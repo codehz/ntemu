@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nt.hpp"
+#include "vm.hpp"
 #include "protocol.hpp"
 
 namespace nt {
@@ -17,9 +18,49 @@ struct ProcIds {
 
 struct ProcessInfo {
     NTSTATUS status = 0;
-    u64 objid = 0, pid = 0, parent_pid = 0, create_time = 0;
-    std::u16string image_path;
+    u64 objid = 0, pid = 0, parent_pid = 0, create_time = 0, host_pid = 0;
+    std::u16string image_path, command_line;
     std::vector<u64> threads;
+};
+
+struct InheritedHandle {
+    u64 handle = 0, objid = 0;
+    u32 access = 0, attributes = 0;
+};
+
+struct CreateProcessInfo {
+    NTSTATUS status = 0;
+    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0, create_time = 0;
+};
+
+struct AttachProcessInfo {
+    NTSTATUS status = 0;
+    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
+    u64 parent_pid = 0, create_time = 0;
+    std::u16string image_path, cmdline, cwd;
+    bool suspended = false;
+    std::vector<InheritedHandle> inherited;
+};
+
+struct ProcessStateInfo {
+    NTSTATUS status = 0;
+    u32 exit_status = 0;
+    u64 host_pid = 0, peb = 0, image_base = 0, pp = 0, arena_base = 0, arena_size = 0;
+    bool ready = false, exited = false;
+};
+
+struct DescribeInfo {
+    NTSTATUS status = 0;
+    u32 type = 0, aux = 0;
+    u64 v[6] = {};
+    std::string s1;
+    std::u16string u1, u2;
+    int fd = -1;
+};
+
+struct RemoteAllocInfo {
+    NTSTATUS status = 0;
+    u64 base = 0, size = 0;
 };
 
 struct ThreadInfo {
@@ -118,6 +159,17 @@ public:
     void disconnect();
     NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc);
     NameInfo create_port(const std::u16string& name, bool csr, bool open_if, bool acquire);
+    CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
+                                     const std::u16string& cwd, u32 flags,
+                                     const std::vector<InheritedHandle>& inherited);
+    AttachProcessInfo attach_process(u64 pid, u64 auth);
+    NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
+    ProcessStateInfo process_state(u64 proc_obj);
+    DescribeInfo describe_object(u64 objid);
+    RemoteAllocInfo remote_alloc(u64 proc_obj, u64 base, u64 size, u32 type, u32 prot);
+    NTSTATUS remote_free(u64 proc_obj, u64 base, u64 size, u32 type);
+    NTSTATUS remote_protect(u64 proc_obj, u64 base, u64 size, u32 prot, u32& old_prot);
+    NTSTATUS remote_query(u64 proc_obj, u64 addr, MemInfo& out);
 
 private:
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);

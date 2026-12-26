@@ -347,19 +347,121 @@ static std::vector<std::u16string> default_environment() {
 
 void csr_init();
 
-[[noreturn]] void boot(const BootSpec& spec) {
-    auto& as = AddressSpace::get();
-    client().start();
-    auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
-    if (!ok(ids.status)) {
-        logf("fatal: kernel server refused process creation (0x%x)", ids.status);
-        _exit(70);
+static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
+    for (const auto& ih : inherited) {
+        auto di = client().describe_object(ih.objid);
+        if (!ok(di.status)) {
+            LOG_TRACE("[boot] inherited handle %llu describe failed 0x%x",
+                      (unsigned long long)ih.handle, di.status);
+            continue;
+        }
+        std::shared_ptr<Object> obj;
+        switch (static_cast<ObjType>(di.type)) {
+            case ObjType::File: {
+                auto f = std::make_shared<File>();
+                f->fd = di.fd;
+                di.fd = -1;
+                f->owns_fd = f->fd >= 0;
+                f->directory = (di.aux & 1) != 0;
+                f->delete_on_close = (di.aux & 2) != 0;
+                f->dev = File::Dev::Disk;
+                f->host_path = di.s1;
+                f->nt_path = di.u1;
+                f->access = static_cast<u32>(di.v[0]);
+                f->options = static_cast<u32>(di.v[1]);
+                obj = f;
+                break;
+            }
+            case ObjType::Section: {
+                auto sec = std::make_shared<SectionImage>();
+                sec->image = di.v[0] != 0;
+                sec->attrs = static_cast<u32>(di.v[1]);
+                sec->prot = static_cast<u32>(di.v[2]);
+                sec->size = di.v[3];
+                sec->nt_path = di.u1;
+                sec->host_path = narrow(di.u2);
+                sec->fd = di.fd;
+                di.fd = -1;
+                sec->owns_fd = sec->fd >= 0;
+                if (sec->image && sec->fd >= 0) {
+                    NTSTATUS is = read_image_info(sec->fd, sec->img);
+                    if (!nt::ok(is)) {
+                        LOG_TRACE("[boot] inherited image section invalid 0x%x", is);
+                    }
+                }
+                obj = sec;
+                break;
+            }
+            case ObjType::Event:
+                obj = std::make_shared<Event>((di.aux & 1) != 0, (di.aux & 2) != 0);
+                break;
+            case ObjType::Mutant: {
+                auto m = std::make_shared<Mutant>(false);
+                m->owner = di.v[0];
+                m->recursion = static_cast<u32>(di.v[1]);
+                obj = m;
+                break;
+            }
+            case ObjType::Semaphore:
+                obj = std::make_shared<Semaphore>(static_cast<i32>(di.v[0]), static_cast<i32>(di.v[1]));
+                break;
+            case ObjType::Process: {
+                auto p = std::make_shared<Process>();
+                p->pid = di.v[0];
+                p->parent_pid = di.v[1];
+                p->create_time = di.v[2];
+                p->host_pid = di.v[3];
+                p->image_path = di.u1;
+                obj = p;
+                break;
+            }
+            case ObjType::Thread: {
+                auto t = std::make_shared<Thread>();
+                t->pid = di.v[0];
+                t->tid = di.v[1];
+                t->teb = di.v[2];
+                t->start = di.v[3];
+                t->param = di.v[4];
+                t->create_time = di.v[5];
+                t->suspended.store((di.aux & 1) != 0);
+                obj = t;
+                break;
+            }
+            case ObjType::Directory:
+                obj = std::make_shared<Object>(ObjType::Directory);
+                break;
+            case ObjType::SymbolicLink:
+                obj = std::make_shared<SymbolicLink>(di.u1);
+                break;
+            case ObjType::Port: {
+                auto p = std::make_shared<Port>();
+                p->csr = (di.aux & 1) != 0;
+                obj = p;
+                break;
+            }
+            default:
+                obj = std::make_shared<Object>(static_cast<ObjType>(di.type));
+                break;
+        }
+        obj->server_obj = ih.objid;
+        if (!handles().insert_at(ih.handle, obj, ih.access, ih.attributes)) {
+            LOG_TRACE("[boot] inherited handle %llu slot occupied", (unsigned long long)ih.handle);
+            if (di.fd >= 0) ::close(di.fd);
+            client().release_object(ih.objid);
+        }
     }
+}
+
+[[noreturn]] static void boot_process(const ProcIds& ids, const BootSpec& spec, u64 auth, u64 parent_pid,
+                                      u64 create_time, const std::vector<InheritedHandle>& inherited) {
+    auto& as = AddressSpace::get();
     auto proc_ptr = std::make_shared<Process>();
     proc_ptr->pid = ids.pid;
-    proc_ptr->parent_pid = 0;
+    proc_ptr->parent_pid = parent_pid;
+    proc_ptr->host_pid = static_cast<u64>(::getpid());
+    proc_ptr->create_time = create_time;
     proc_ptr->server_obj = ids.proc_obj;
-    proc_ptr->auth = ids.auth;
+    proc_ptr->auth = auth;
     proc_ptr->image_path = spec.image;
     proc_ptr->command_line = spec.cmdline;
     set_process_ref(proc_ptr);
@@ -514,6 +616,8 @@ void csr_init();
             }
         }
     }
+    insert_inherited_handles(inherited);
+    if (!inherited.empty()) LOG_TRACE("[boot] inherited %zu handles", inherited.size());
 
     // Process parameters, normalized: every pointer is absolute.
     const std::u16string& cmdline = spec.cmdline;
@@ -580,6 +684,22 @@ void csr_init();
     client().set_thread_info(ids.thread_obj, th->teb, th->stack_base, th->stack_alloc);
     th->create_time = system_time_100ns();
     proc.exit_status = st::PENDING;
+    u64 arena_size = 64ull << 20;
+    u64 arena_base = alloc_guest(arena_size);
+    client().set_process_ready(ids.proc_obj, p, eb, pp, arena_base, arena_size);
+    bool suspended = false;
+    {
+        auto qi = client().query_thread(ids.thread_obj);
+        if (nt::ok(qi.status)) suspended = qi.suspended;
+    }
+    if (suspended) {
+        LOG_INFO("[boot] initial thread suspended");
+        for (;;) {
+            ::pause();
+            auto qi = client().query_thread(ids.thread_obj);
+            if (!nt::ok(qi.status) || !qi.suspended) break;
+        }
+    }
 
     // CONTEXT that the loader will resume with NtContinue.
     Context ctx{};
@@ -611,6 +731,36 @@ void csr_init();
         _exit(70);
     }
     enter_guest(ctx_at, nb, init_rsp, g_ntdll.LdrInitializeThunk);
+}
+
+[[noreturn]] void boot(const BootSpec& spec) {
+    client().start();
+    auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
+    if (!ok(ids.status)) {
+        logf("fatal: kernel server refused process creation (0x%x)", ids.status);
+        _exit(70);
+    }
+    boot_process(ids, spec, ids.auth, 0, 0, {});
+}
+
+[[noreturn]] void boot_child(u64 pid, u64 auth) {
+    auto ap = client().attach_process(pid, auth);
+    if (!ok(ap.status)) {
+        logf("fatal: child process attach failed (0x%x)", ap.status);
+        _exit(70);
+    }
+    ProcIds ids;
+    ids.status = st::SUCCESS;
+    ids.pid = ap.pid;
+    ids.tid = ap.tid;
+    ids.proc_obj = ap.proc_obj;
+    ids.thread_obj = ap.thread_obj;
+    ids.auth = ap.auth;
+    BootSpec spec;
+    spec.image = ap.image_path;
+    spec.cmdline = ap.cmdline;
+    spec.cwd = ap.cwd;
+    boot_process(ids, spec, ap.auth, ap.parent_pid, ap.create_time, ap.inherited);
 }
 
 void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th) {

@@ -78,13 +78,22 @@ make check
   TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
 - 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，宿主故障只打印诊断。
 - 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
-- 进程与共享：没有子进程（`NtCreateUserProcess`/spawn 未实现）。多个同时运行的 ntemu 实例通过同一 server 共享
-  `\BaseNamedObjects` / `\Sessions\1\BaseNamedObjects` 命名对象、事件/互斥体/信号量等待、命名 section 共享内存、
-  进程/线程句柄等待与退出码以及文件共享模式。server 空闲（最后一个客户端断开）后退出。
+- 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
+  server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
+  Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
+  `OBJ_INHERIT` 句柄继承（file/section/event/mutex/semaphore/process/thread/port 等通过 server `DescribeObject` 传递
+  fd/元数据）。子进程标准输入输出继承宿主 0/1/2，环境使用默认环境；尚未复制任意父进程环境块/窗口配置/标准句柄重定向。
+  多实例通过同一 server 共享命名对象、等待、section 与文件共享模式；server 空闲（最后一个客户端断开）后退出。
+- 跨进程内存：`NtReadVirtualMemory`/`NtReadVirtualMemoryEx`、`NtWriteVirtualMemory` 通过 Linux
+  `process_vm_readv`/`process_vm_writev`（进程启动时 `PR_SET_PTRACER_ANY`）；远程 `NtAllocateVirtualMemory(Ex)` 由 server
+  管理每个进程启动时预映射的 64 MiB arena，`NtFreeVirtualMemory` 释放分配元数据，`NtProtectVirtualMemory` 仅更新元数据，
+  `NtQueryVirtualMemory` 基本类（0/8）使用 arena 元数据与 `/proc/<host_pid>/maps` 近似。限制：远程分配仅在 arena 内、
+  释放后 host 映射保留、保护未实际生效、不支持远程映射 section 或其他 Query 信息类。
+- 尚未实现：子进程创建远程线程（`NtCreateThreadEx` 仅当前进程）、跨线程上下文切换、APC、线程优先级/亲和性实际调度、
+  异常/SEH 分发。
 - 文件：server 按规范化主机路径维护 open 组，检查 access/share 冲突（`STATUS_SHARING_VIOLATION`）、删除未决
   （`STATUS_DELETE_PENDING`），`FILE_DELETE_ON_CLOSE` / 删除处置在最后句柄关闭时 unlink，重命名同步更新组；
   读写仍由客户端本地 fd 完成。尚未实现 byte-range locks、oplock、ACL/安全描述符。
-- 尚未实现：子进程创建、跨进程内存读写、跨线程上下文切换、异常/SEH 分发。
 - server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
 
 

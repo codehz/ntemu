@@ -1,6 +1,7 @@
 // ntemu: runs an x86_64 Windows program natively on Linux/x86_64, with this process
 // standing in for the NT kernel.
 #include <limits.h>
+#include <sys/prctl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -42,6 +43,28 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--server") {
         if (argc < 3) return 2;
         return run_server(argv[2]);
+    }
+#ifndef PR_SET_PTRACER
+#define PR_SET_PTRACER 0x59616d61
+#endif
+#ifndef PR_SET_PTRACER_ANY
+#define PR_SET_PTRACER_ANY ((unsigned long)-1)
+#endif
+    ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (argc >= 6 && std::string(argv[1]) == "--child") {
+        signal(SIGPIPE, SIG_IGN);
+        g_verbose = std::atoi(argv[5]);
+        char rbuf[PATH_MAX];
+        if (!realpath(argv[4], rbuf)) {
+            std::fprintf(stderr, "fatal: Windows root '%s' not found\n", argv[4]);
+            return 70;
+        }
+        fs_init(rbuf);
+        AddressSpace::get().init();
+        trap_init();
+        u64 pid = std::strtoull(argv[2], nullptr, 10);
+        u64 auth = std::strtoull(argv[3], nullptr, 10);
+        boot_child(pid, auth);
     }
     if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
     std::string root;

@@ -2,9 +2,13 @@
 #include <sched.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #include <algorithm>
+#include <fcntl.h>
 #include <cstring>
+#include <cerrno>
+#include <cstdio>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -77,23 +81,37 @@ NTSYS(NtQueryInformationProcess) {
     if (!is_self_process(c.arg(0))) {
         std::shared_ptr<Object> o = c.arg(0) == kCurrentProcess ? process_ref() : handles().get(c.arg(0));
         if (!o || o->type != ObjType::Process) return st::INVALID_HANDLE;
-        if (c.arg32(1) == 0) {
-            auto p = std::static_pointer_cast<Process>(o);
-            u32 exit_status = p->exit_status.load();
-            if (p->server_obj) {
-                NTSTATUS rs = client().process_exit_status(p->server_obj, exit_status);
-                if (!nt::ok(rs)) return rs;
+        auto p = std::static_pointer_cast<Process>(o);
+        u32 cls = c.arg32(1);
+        u64 buf = c.arg(2);
+        u32 len = c.arg32(3);
+        u32* ret = out_ptr<u32>(c.arg(4));
+        switch (cls) {
+            case 0: {  // ProcessBasicInformation
+                u32 exit_status = p->exit_status.load();
+                if (p->server_obj) {
+                    NTSTATUS rs = client().process_exit_status(p->server_obj, exit_status);
+                    if (!nt::ok(rs)) return rs;
+                }
+                struct {
+                    u32 ExitStatus, pad0;
+                    u64 PebBaseAddress, AffinityMask;
+                    i32 BasePriority;
+                    u32 pad1;
+                    u64 UniqueProcessId, InheritedFromUniqueProcessId;
+                } pbi{exit_status, 0, p->peb, (1ull << g_config.cpus) - 1, 8, 0, p->pid, p->parent_pid};
+                return put_fixed(buf, len, ret, pbi);
             }
-            struct {
-                u32 ExitStatus, pad0;
-                u64 PebBaseAddress, AffinityMask;
-                i32 BasePriority;
-                u32 pad1;
-                u64 UniqueProcessId, InheritedFromUniqueProcessId;
-            } pbi{exit_status, 0, p->peb, (1ull << g_config.cpus) - 1, 8, 0, p->pid, p->parent_pid};
-            return put_fixed(c.arg(2), c.arg32(3), out_ptr<u32>(c.arg(4)), pbi);
+            case 0x1A: return put_fixed<u64>(buf, len, ret, 0);  // ProcessWow64Information
+            case 0x1B: return put_ustring_info(buf, len, ret, device_path(p->image_path));  // ProcessImageFileName
+            case 0x2B: {  // ProcessImageFileNameWin32
+                std::u16string dos = p->image_path;
+                if (dos.rfind(u"\\??\\", 0) == 0) dos = dos.substr(4);
+                return put_ustring_info(buf, len, ret, dos);
+            }
+            case 0x3C: return put_ustring_info(buf, len, ret, p->command_line);  // ProcessCommandLineInformation
+            default: return st::INVALID_INFO_CLASS;
         }
-        return st::INVALID_HANDLE;
     }
     u32 cls = c.arg32(1);
     u64 buf = c.arg(2);
@@ -383,6 +401,14 @@ NTSYS(NtOpenProcess) {
     p->parent_pid = pi.parent_pid;
     p->image_path = pi.image_path;
     p->create_time = pi.create_time;
+    p->command_line = pi.command_line;
+    auto st_ps = client().process_state(pi.objid);
+    if (nt::ok(st_ps.status)) {
+        p->host_pid = st_ps.host_pid;
+        p->peb = st_ps.peb;
+        p->image_base = st_ps.image_base;
+    }
+    p->host_pid = pi.host_pid;
     p->server_obj = pi.objid;
     *gp<u64>(handle_out) = handles().insert(p, access, handle_attributes(attrs));
     return st::SUCCESS;
@@ -573,6 +599,213 @@ NTSYS(NtSuspendThread) {
         if (!nt::ok(rs)) return rs;
     }
     if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
+    return st::SUCCESS;
+}
+
+static std::u16string read_pp_ustr(u64 pp, u32 off, bool normalized) {
+    const auto* us = gp<const UnicodeString>(pp + off);
+    u64 buf = us->Buffer;
+    if (!buf || !us->Length) return {};
+    if (!normalized) buf += pp;
+    return std::u16string(gp<const char16_t>(buf), us->Length / 2);
+}
+
+static bool spawn_child_host(u64 pid, u64 auth) {
+    pid_t p = ::fork();
+    if (p < 0) return false;
+    if (p == 0) {
+        ::setsid();
+        pid_t p2 = ::fork();
+        if (p2 != 0) ::_exit(0);
+        char ps[32], as[32], ls[16];
+        std::snprintf(ps, sizeof(ps), "%llu", static_cast<unsigned long long>(pid));
+        std::snprintf(as, sizeof(as), "%llu", static_cast<unsigned long long>(auth));
+        std::snprintf(ls, sizeof(ls), "%d", g_verbose);
+        std::string root = fs_root();
+        ::execl("/proc/self/exe", "ntemu", "--child", ps, as, root.c_str(), ls, static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    int st = 0;
+    while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {
+    }
+    return true;
+}
+
+static NTSTATUS wait_child_ready(u64 proc_obj, ProcessStateInfo& out) {
+    for (int i = 0; i < 5000; ++i) {
+        out = client().process_state(proc_obj);
+        if (!nt::ok(out.status)) return out.status;
+        if (out.ready) return st::SUCCESS;
+        if (out.exited) return st::UNSUCCESSFUL;
+        ::usleep(1000);
+    }
+    return st::UNSUCCESSFUL;
+}
+
+static void fill_process_attributes(u64 alist, u64 pid, u64 tid, u64 teb, const SectionImageInformation* img) {
+    if (!alist || !AddressSpace::get().readable(alist, 8)) return;
+    u64 total = *gp<u64>(alist);
+    if (total < 8) return;
+    u32 count = static_cast<u32>((total - 8) / 0x20);
+    u64 at = alist + 8;
+    for (u32 i = 0; i < count; ++i, at += 0x20) {
+        if (!AddressSpace::get().readable(at, 0x20)) break;
+        u64 attribute = *gp<u64>(at);
+        u64 size = *gp<u64>(at + 8);
+        u64 value = *gp<u64>(at + 0x10);
+        u64 number = attribute & 0xFFFFu;
+        if (number == 3 && value && size >= 16 && AddressSpace::get().writable(value, 16)) {
+            *gp<u64>(value) = pid;
+            *gp<u64>(value + 8) = tid;
+        } else if (number == 4 && value && size >= 8 && AddressSpace::get().writable(value, 8)) {
+            *gp<u64>(value) = teb;
+        } else if (number == 6 && value && img && size >= sizeof(SectionImageInformation) &&
+                   AddressSpace::get().writable(value, sizeof(SectionImageInformation))) {
+            std::memcpy(gp<void>(value), img, sizeof(SectionImageInformation));
+        }
+    }
+}
+static void fill_create_info(u64 ci_ptr, const ProcessStateInfo& ps, u64 file_handle, u64 section_handle) {
+    if (!ci_ptr || !AddressSpace::get().readable(ci_ptr, 0x10)) return;
+    u64 size = *gp<u64>(ci_ptr);
+    auto put = [&](u32 off, const void* src, size_t n) {
+        if (off + n <= size && AddressSpace::get().writable(ci_ptr + off, n))
+            std::memcpy(gp<void>(ci_ptr + off), src, n);
+    };
+    u32 success = 6;  // PsCreateSuccess
+    put(8, &success, sizeof(success));
+    u32 z32 = 0;
+    u64 z64 = 0;
+    put(0x10, &z32, 4);            // OutputFlags
+    put(0x18, &file_handle, 8);    // FileHandle
+    put(0x20, &section_handle, 8); // SectionHandle
+    put(0x28, &ps.pp, 8);          // UserProcessParametersNative
+    put(0x30, &z32, 4);
+    put(0x34, &z32, 4);
+    put(0x38, &ps.peb, 8);         // PebAddressNative
+    put(0x40, &z32, 4);
+    put(0x48, &z64, 8);            // ManifestAddress
+    put(0x50, &z32, 4);            // ManifestSize
+}
+
+NTSYS(NtCreateUserProcess) {
+    u64 process_out = c.arg(0);
+    u64 thread_out = c.arg(1);
+    u32 process_access = c.arg32(2);
+    u32 thread_access = c.arg32(3);
+    u64 process_attrs = c.arg(4);
+    u64 thread_attrs = c.arg(5);
+    u32 process_flags = c.arg32(6);
+    u32 thread_flags = c.arg32(7);
+    u64 pp = c.arg(8);
+    u64 ci_ptr = c.arg(9);
+    if (!process_out || !thread_out) return st::ACCESS_VIOLATION;
+    if (!pp || !AddressSpace::get().readable(pp, 0x80)) return st::ACCESS_VIOLATION;
+    u32 pp_flags = *gp<u32>(pp + 0x8);
+    bool normalized = (pp_flags & 1) != 0;
+    std::u16string image = read_pp_ustr(pp, 0x60, normalized);
+    std::u16string cmdline = read_pp_ustr(pp, 0x70, normalized);
+    std::u16string cwd = read_pp_ustr(pp, 0x38, normalized);
+    LOG_TRACE("[process] NtCreateUserProcess flags=%x thread=%x ppflags=%x image=%s cwd=%s ci=%llx",
+              process_flags, thread_flags, pp_flags, narrow(image).c_str(), narrow(cwd).c_str(),
+              (unsigned long long)ci_ptr);
+    if (ci_ptr && AddressSpace::get().readable(ci_ptr, 0x10))
+        LOG_TRACE("[process] create info size %llu state %u", (unsigned long long)*gp<u64>(ci_ptr),
+                  *gp<u32>(ci_ptr + 8));
+    if (image.empty()) {
+        LOG_TRACE("[process] NtCreateUserProcess: empty ImagePathName (pp flags %x)", pp_flags);
+        return st::INVALID_PARAMETER;
+    }
+    image = dos_to_nt(image);
+    if (cmdline.empty()) cmdline = image;
+    if (cwd.empty()) cwd = g_config.cwd;
+    u32 create_flags = process_flags | ((thread_flags & 1u) ? 0x200u : 0u);
+    std::vector<InheritedHandle> inherited;
+    if (process_flags & (0x4u | 0x100u)) {
+        auto all = handles().snapshot();
+        for (auto& [h, e] : all) {
+            if ((e.attributes & 0x2u) && e.obj && e.obj->server_obj)
+                inherited.push_back(InheritedHandle{h, e.obj->server_obj, e.access, e.attributes});
+        }
+    }
+    auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited);
+    if (!nt::ok(ci.status)) {
+        LOG_TRACE("[process] create_process failed 0x%x", ci.status);
+        return ci.status;
+    }
+    if (!spawn_child_host(ci.pid, ci.auth)) {
+        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        return st::INSUFFICIENT_RESOURCES;
+    }
+    ProcessStateInfo ps;
+    NTSTATUS ws = wait_child_ready(ci.proc_obj, ps);
+    if (!nt::ok(ws)) {
+        LOG_TRACE("[process] child %llu failed to become ready", (unsigned long long)ci.pid);
+        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        return ws;
+    }
+    auto p = std::make_shared<Process>();
+    p->pid = ci.pid;
+    p->parent_pid = process().pid;
+    p->image_path = image;
+    p->command_line = cmdline;
+    p->create_time = ci.create_time;
+    p->host_pid = ps.host_pid;
+    p->peb = ps.peb;
+    p->image_base = ps.image_base;
+    p->server_obj = ci.proc_obj;
+    auto t = std::make_shared<Thread>();
+    t->pid = ci.pid;
+    t->tid = ci.tid;
+    t->server_obj = ci.thread_obj;
+    auto qi = client().query_thread(ci.thread_obj);
+    if (nt::ok(qi.status)) {
+        t->pid = qi.pid;
+        t->tid = qi.tid;
+        t->teb = qi.teb;
+        t->start = qi.start;
+        t->param = qi.param;
+        t->stack_base = qi.stack_base;
+        t->stack_alloc = qi.stack_alloc;
+        t->create_time = qi.create_time;
+        t->suspended.store(qi.suspended);
+    }
+    u64 file_handle = 0, section_handle = 0;
+    std::shared_ptr<SectionImage> target_sec;
+    {
+        ResolvedPath rp;
+        if (nt::ok(resolve_nt_path(image, rp)) && rp.exists) {
+            int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                auto f = std::make_shared<File>();
+                f->fd = fd;
+                f->owns_fd = true;
+                f->dev = File::Dev::Disk;
+                f->directory = rp.is_dir;
+                f->host_path = rp.host;
+                f->nt_path = image;
+                f->access = 0x12019F;
+                f->options = 0x40;
+                file_handle = handles().insert(f, 0x12019F, 0);
+            }
+            NTSTATUS ss;
+            target_sec = open_image_section(image, ss);
+            if (target_sec && nt::ok(ss)) section_handle = handles().insert(target_sec, 0x1F0007, 0);
+        }
+    }
+    SectionImageInformation si{};
+    bool have_si = false;
+    if (target_sec) {
+        si = image_information(target_sec->img);
+        si.TransferAddress = ps.image_base + target_sec->img.entry_rva;
+        have_si = true;
+    }
+    fill_process_attributes(c.arg(10), ci.pid, ci.tid, qi.teb ? qi.teb : t->teb, have_si ? &si : nullptr);
+    *gp<u64>(process_out) = handles().insert(p, process_access, handle_attributes(process_attrs));
+    *gp<u64>(thread_out) = handles().insert(t, thread_access, handle_attributes(thread_attrs));
+    fill_create_info(ci_ptr, ps, file_handle, section_handle);
+    LOG_INFO("[process] created pid %llu tid %llu host %llu image %s", (unsigned long long)ci.pid,
+             (unsigned long long)ci.tid, (unsigned long long)ps.host_pid, narrow(image).c_str());
     return st::SUCCESS;
 }
 

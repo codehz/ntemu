@@ -297,7 +297,7 @@ NTSTATUS object_path(u64 attrs, std::u16string& out) {
             return st::SUCCESS;
         }
     }
-    if (name.empty()) return st::OBJECT_NAME_INVALID;
+    if (name.empty()) return st::SUCCESS;  // empty name = unnamed object
     out = name;
     return st::SUCCESS;
 }

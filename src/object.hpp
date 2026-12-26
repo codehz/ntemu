@@ -89,6 +89,7 @@ struct Process : Object {
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
     u64 parent_pid = 0;
+    u64 host_pid = 0;
     u64 peb = 0;
     u64 image_base = 0;
     std::u16string image_path;  // NT path

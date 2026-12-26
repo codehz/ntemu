@@ -198,6 +198,8 @@ ProcessInfo KernelClient::open_process(u64 pid) {
     pi.parent_pid = in.r64();
     pi.create_time = in.r64();
     pi.image_path = in.rstr();
+    pi.host_pid = in.r64();
+    pi.command_line = in.rstr();
     return pi;
 }
 
@@ -722,6 +724,198 @@ void KernelClient::disconnect() {
         sock_ = -1;
     }
     g_client_fd = -1;
+}
+
+CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
+                                               const std::u16string& cwd, u32 flags,
+                                               const std::vector<InheritedHandle>& inherited) {
+    BufOut o;
+    o.wstr(image_path);
+    o.wstr(cmdline);
+    o.wstr(cwd);
+    o.w32(flags);
+    o.w32(static_cast<u32>(inherited.size()));
+    for (auto& h : inherited) {
+        o.w64(h.handle);
+        o.w64(h.objid);
+        o.w32(h.access);
+        o.w32(h.attributes);
+    }
+    std::vector<u8> rsp;
+    call(Op::CreateProcess, o.b, rsp);
+    BufIn in(rsp);
+    CreateProcessInfo ci;
+    ci.status = in.r32();
+    if (!ok(ci.status)) return ci;
+    ci.pid = in.r64();
+    ci.tid = in.r64();
+    ci.proc_obj = in.r64();
+    ci.thread_obj = in.r64();
+    ci.auth = in.r64();
+    ci.create_time = in.r64();
+    return ci;
+}
+
+AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth) {
+    BufOut o;
+    o.w64(pid);
+    o.w64(auth);
+    o.w64(static_cast<u64>(::getpid()));
+    o.w64(static_cast<u64>(::syscall(SYS_gettid)));
+    std::vector<u8> rsp;
+    call(Op::AttachProcess, o.b, rsp);
+    BufIn in(rsp);
+    AttachProcessInfo ai;
+    ai.status = in.r32();
+    if (!ok(ai.status)) return ai;
+    ai.pid = in.r64();
+    ai.tid = in.r64();
+    ai.proc_obj = in.r64();
+    ai.thread_obj = in.r64();
+    ai.auth = in.r64();
+    ai.parent_pid = in.r64();
+    ai.create_time = in.r64();
+    ai.image_path = in.rstr();
+    ai.cmdline = in.rstr();
+    ai.cwd = in.rstr();
+    ai.suspended = in.r8() != 0;
+    u32 n = in.r32();
+    for (u32 i = 0; i < n && in.ok; ++i) {
+        InheritedHandle h;
+        h.handle = in.r64();
+        h.objid = in.r64();
+        h.access = in.r32();
+        h.attributes = in.r32();
+        ai.inherited.push_back(h);
+    }
+    return ai;
+}
+
+NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base,
+                                         u64 arena_size) {
+    BufOut o;
+    o.w64(proc_obj);
+    o.w64(peb);
+    o.w64(image_base);
+    o.w64(pp);
+    o.w64(arena_base);
+    o.w64(arena_size);
+    std::vector<u8> rsp;
+    call(Op::SetProcessReady, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+ProcessStateInfo KernelClient::process_state(u64 proc_obj) {
+    BufOut o;
+    o.w64(proc_obj);
+    std::vector<u8> rsp;
+    call(Op::ProcessState, o.b, rsp);
+    BufIn in(rsp);
+    ProcessStateInfo ps;
+    ps.status = in.r32();
+    if (!ok(ps.status)) return ps;
+    ps.exit_status = in.r32();
+    ps.host_pid = in.r64();
+    ps.peb = in.r64();
+    ps.image_base = in.r64();
+    ps.pp = in.r64();
+    ps.ready = in.r8() != 0;
+    ps.exited = in.r8() != 0;
+    ps.arena_base = in.r64();
+    ps.arena_size = in.r64();
+    return ps;
+}
+
+DescribeInfo KernelClient::describe_object(u64 objid) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    int fd = -1;
+    call(Op::DescribeObject, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    DescribeInfo di;
+    di.status = in.r32();
+    if (!ok(di.status)) {
+        if (fd >= 0) ::close(fd);
+        return di;
+    }
+    di.type = in.r32();
+    di.aux = in.r32();
+    for (u64& x : di.v) x = in.r64();
+    di.s1 = in.rbytes();
+    di.u1 = in.rstr();
+    di.u2 = in.rstr();
+    di.fd = fd;
+    return di;
+}
+
+RemoteAllocInfo KernelClient::remote_alloc(u64 proc_obj, u64 base, u64 size, u32 type, u32 prot) {
+    BufOut o;
+    o.w64(proc_obj);
+    o.w64(base);
+    o.w64(size);
+    o.w32(type);
+    o.w32(prot);
+    std::vector<u8> rsp;
+    call(Op::RemoteAlloc, o.b, rsp);
+    BufIn in(rsp);
+    RemoteAllocInfo ri;
+    ri.status = in.r32();
+    if (!ok(ri.status)) return ri;
+    ri.base = in.r64();
+    ri.size = in.r64();
+    return ri;
+}
+
+NTSTATUS KernelClient::remote_free(u64 proc_obj, u64 base, u64 size, u32 type) {
+    BufOut o;
+    o.w64(proc_obj);
+    o.w64(base);
+    o.w64(size);
+    o.w32(type);
+    std::vector<u8> rsp;
+    call(Op::RemoteFree, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::remote_protect(u64 proc_obj, u64 base, u64 size, u32 prot, u32& old_prot) {
+    BufOut o;
+    o.w64(proc_obj);
+    o.w64(base);
+    o.w64(size);
+    o.w32(prot);
+    std::vector<u8> rsp;
+    call(Op::RemoteProtect, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    old_prot = in.r32();
+    return s;
+}
+
+NTSTATUS KernelClient::remote_query(u64 proc_obj, u64 addr, MemInfo& out) {
+    BufOut o;
+    o.w64(proc_obj);
+    o.w64(addr);
+    std::vector<u8> rsp;
+    call(Op::RemoteQuery, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (!ok(s)) return s;
+    out.BaseAddress = in.r64();
+    out.AllocationBase = in.r64();
+    out.RegionSize = in.r64();
+    u32 prot = in.r32();
+    out.State = in.r32();
+    out.Type = in.r32();
+    u32 aprot = in.r32();
+    out.AllocationProtect = aprot;
+    out.Protect = prot;
+    out.PartitionId = 0;
+    out.pad0 = 0;
+    out.pad1 = 0;
+    return st::SUCCESS;
 }
 
 }  // namespace nt

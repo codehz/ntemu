@@ -51,6 +51,15 @@ enum class Op : u32 {
     QueryThread,
     SetThreadSuspended,
     SetThreadInfo,
+    CreateProcess,
+    AttachProcess,
+    SetProcessReady,
+    ProcessState,
+    DescribeObject,
+    RemoteAlloc,
+    RemoteFree,
+    RemoteProtect,
+    RemoteQuery,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
