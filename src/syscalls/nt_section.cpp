@@ -18,6 +18,9 @@
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
 
 namespace nt {
 
@@ -147,7 +150,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
             sec->nt_path = f->nt_path;
         } else {
             if (!size) return st::INVALID_PARAMETER;
-            sec->fd = static_cast<int>(syscall(SYS_memfd_create, "section", MFD_CLOEXEC));
+            sec->fd = static_cast<int>(syscall(SYS_memfd_create, "section", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
             if (sec->fd < 0 || ftruncate(sec->fd, static_cast<off_t>(align_up(size, kPage))) != 0) return st::NO_MEMORY;
             sec->owns_fd = true;
         }

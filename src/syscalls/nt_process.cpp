@@ -2,6 +2,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <algorithm>
@@ -622,6 +623,7 @@ static bool spawn_child_host(u64 pid, u64 auth) {
         std::snprintf(as, sizeof(as), "%llu", static_cast<unsigned long long>(auth));
         std::snprintf(ls, sizeof(ls), "%d", g_verbose);
         std::string root = fs_root();
+        ::syscall(SYS_close_range, 3u, ~0u, 0);
         ::execl("/proc/self/exe", "ntemu", "--child", ps, as, root.c_str(), ls, static_cast<char*>(nullptr));
         ::_exit(127);
     }

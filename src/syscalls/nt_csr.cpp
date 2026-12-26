@@ -20,6 +20,9 @@
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
 
 namespace nt {
 
@@ -79,7 +82,7 @@ CsrShared& shared() {
     sec->size = kSharedSize;
     sec->prot = PAGE_READWRITE;
     sec->attrs = SEC_COMMIT;
-    sec->fd = static_cast<int>(syscall(SYS_memfd_create, "csr-shared", MFD_CLOEXEC));
+    sec->fd = static_cast<int>(syscall(SYS_memfd_create, "csr-shared", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
     if (sec->fd < 0 || ftruncate(sec->fd, kSharedSize) != 0) {
         logf("fatal: cannot create the CSR shared section");
         _exit(70);

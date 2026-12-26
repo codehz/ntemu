@@ -8,6 +8,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/random.h>
 
 #include <algorithm>
 #include <chrono>
@@ -271,11 +272,7 @@ bool eval_wait_locked(const std::vector<std::shared_ptr<Object>>& objs, bool wai
 
 static u64 make_token() {
     u64 v = 0;
-    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        if (::read(fd, &v, sizeof(v)) != static_cast<ssize_t>(sizeof(v))) v = 0;
-        ::close(fd);
-    }
+    if (::getrandom(&v, sizeof(v), 0) != static_cast<ssize_t>(sizeof(v))) v = 0;
     if (!v) v = system_time_100ns() ^ (static_cast<u64>(::getpid()) << 32) ^ 0x9E3779B97F4A7C15ull;
     return v ? v : 1;
 }

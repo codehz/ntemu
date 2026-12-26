@@ -113,6 +113,7 @@ void KernelClient::connect_server() {
             ::dup2(dn, 2);
             if (dn > 2) ::close(dn);
         }
+        ::syscall(SYS_close_range, 3u, ~0u, 0);
         execl("/proc/self/exe", "ntemu", "--server", path.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -20,6 +21,9 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
 namespace nt {
 
 BootConfig g_config;
@@ -75,7 +79,7 @@ static void keep_time() {
 }
 
 static void setup_kusd() {
-    int fd = static_cast<int>(syscall(SYS_memfd_create, "kusd", MFD_CLOEXEC));
+    int fd = static_cast<int>(syscall(SYS_memfd_create, "kusd", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
     if (fd < 0 || ftruncate(fd, kPage) != 0) {
         logf("fatal: cannot create shared page for KUSER_SHARED_DATA");
         _exit(70);
@@ -118,7 +122,10 @@ static void setup_kusd() {
         static_cast<u32>(sysconf(_SC_PHYS_PAGES) * (sysconf(_SC_PAGESIZE) / 4096));
     *reinterpret_cast<i64*>(k + kusd::QpcFrequency) = 10000000;
     *reinterpret_cast<u32*>(k + kusd::SystemCall) = 0;  // use the syscall instruction
-    *reinterpret_cast<u32*>(k + kusd::Cookie) = static_cast<u32>(now_100ns(CLOCK_MONOTONIC) * 2654435761u) | 1;
+    u32 cookie = 0;
+    if (::getrandom(&cookie, sizeof(cookie), 0) != static_cast<ssize_t>(sizeof(cookie)))
+        cookie = static_cast<u32>(now_100ns(CLOCK_MONOTONIC) * 2654435761u);
+    *reinterpret_cast<u32*>(k + kusd::Cookie) = cookie | 1;
     *reinterpret_cast<u32*>(k + kusd::ActiveProcessorCount) = g_config.cpus;
     k[kusd::ActiveGroupCount] = 1;
     update_kusd();
