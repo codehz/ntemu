@@ -18,7 +18,7 @@
 
 #include "log.hpp"
 #include "vm.hpp"
-#include "kernel.hpp"
+#include "kernel_client.hpp"
 
 extern "C" [[noreturn]] void nt_enter_guest(uint64_t context, uint64_t ntdll_base, uint64_t rsp, uint64_t entry);
 
@@ -244,11 +244,7 @@ void dump_state(ucontext_t* uc, u64 addr) {
 
 
 void exit_process(u32 status) {
-    if (auto p = process_ref()) {
-        std::lock_guard lk(kernel().wait_mutex());
-        p->exit_status = status;
-        kernel().wake_locked(*p);
-    }
+    if (auto p = process_ref(); p && p->server_obj) client().terminate_process(p->server_obj, status);
     LOG_INFO("[process] exit status 0x%x", status);
     _exit(static_cast<int>(status));
 }
@@ -256,7 +252,10 @@ void exit_process(u32 status) {
 void exit_current_thread(u32 status) {
     auto th = thread_ref();
     if (!th) _exit(static_cast<int>(status));
-    if (kernel().terminate_thread(th, status)) exit_process(status);
+    if (th->server_obj && client().terminate_thread(th->server_obj, status)) {
+        LOG_INFO("[process] exit status 0x%x", status);
+        _exit(static_cast<int>(status));
+    }
     // The process has other live threads; only this host thread ends.
     pthread_exit(nullptr);
 }

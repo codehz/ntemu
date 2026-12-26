@@ -14,7 +14,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "kernel.hpp"
+#include "kernel_client.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -116,11 +116,22 @@ CsrShared& shared() {
     *reinterpret_cast<u64*>(b + 0x9E8) = ss.guest + base;
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
 
-    std::shared_ptr<Object> ex;
-    kernel().ns().insert(u"\\Sessions\\1\\Windows\\SharedSection", sec, ex);
+    auto si = client().create_section(u"\\Sessions\\1\\Windows\\SharedSection", false, true, false, sec->attrs,
+                                      sec->prot, sec->size, u"\\Sessions\\1\\Windows\\SharedSection", u"", sec->fd);
+    if (!nt::ok(si.status)) {
+        logf("fatal: cannot register CSR shared section (0x%x)", si.status);
+        _exit(70);
+    }
+    if (si.fd >= 0) ::close(si.fd);
+    sec->server_obj = si.objid;
     ss.port = std::make_shared<Port>();
     ss.port->csr = true;
-    kernel().ns().insert(u"\\Sessions\\1\\Windows\\ApiPort", ss.port, ex);
+    auto pi = client().create_port(u"\\Sessions\\1\\Windows\\ApiPort", true, true, false);
+    if (!nt::ok(pi.status)) {
+        logf("fatal: cannot register CSR ApiPort (0x%x)", pi.status);
+        _exit(70);
+    }
+    ss.port->server_obj = pi.objid;
     return ss;
 }
 
@@ -166,22 +177,34 @@ NTSYS(NtConnectPort) {
     //  ConnectionInformation, ConnectionInformationLength)
     CsrShared& ss = shared();
     std::u16string path = read_ustr(c.arg(1));
-    auto o = kernel().ns().lookup(path);
-    if (!o) {
+    auto ni = client().lookup_name(path);
+    if (!nt::ok(ni.status)) {
         LOG_INFO("[port] %s not found", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
     }
-    if (o->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
+    if (ni.kind != static_cast<u32>(ObjType::Port)) {
+        client().release_object(ni.objid);
+        return st::OBJECT_TYPE_MISMATCH;
+    }
+    auto port = std::make_shared<Port>();
+    port->csr = (ni.aux & 1) != 0;
+    port->server_obj = ni.objid;
     // Client's port memory, if it asks for one.
     if (u64 view = c.arg(3)) {
         NTSTATUS s;
         auto sec = ref_as<SectionImage>(*gp<u64>(view + 0x08), ObjType::Section, s);
-        if (!sec) return s;
+        if (!sec) {
+            client().release_object(port->server_obj);
+            return s;
+        }
         u64 size = *gp<u64>(view + 0x18);
         if (!size) size = sec->size;
         u64 base = 0;
         s = AddressSpace::get().map_view(base, size, MEM_MAPPED, PAGE_READWRITE, sec->fd, 0, true, sec, 0);
-        if (!nt::ok(s)) return s;
+        if (!nt::ok(s)) {
+            client().release_object(port->server_obj);
+            return s;
+        }
         *gp<u64>(view + 0x18) = size;
         *gp<u64>(view + 0x20) = base;
         *gp<u64>(view + 0x28) = base;
@@ -203,7 +226,7 @@ NTSYS(NtConnectPort) {
             *gp<u64>(info + 0x28) = kCsrProcessId;
         }
     }
-    *gp<u64>(c.arg(0)) = handles().insert(o, 0x1F0001, 0);
+    *gp<u64>(c.arg(0)) = handles().insert(port, 0x1F0001, 0);
     return st::SUCCESS;
 }
 

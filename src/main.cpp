@@ -14,6 +14,7 @@
 #include "boot.hpp"
 #include "fs.hpp"
 #include "log.hpp"
+#include "server.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -38,6 +39,10 @@ static bool host_file(const std::string& p) {
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
+    if (argc >= 2 && std::string(argv[1]) == "--server") {
+        if (argc < 3) return 2;
+        return run_server(argv[2]);
+    }
     if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
     std::string root;
     if (const char* e = std::getenv("NTEMU_ROOT")) root = e;

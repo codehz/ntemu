@@ -45,7 +45,7 @@ make check
 | 映射 ntdll/exe，构造 PEB/TEB/ProcessParameters/KUSER_SHARED_DATA，跳转 `LdrInitializeThunk` | 相同；x64 `CONTEXT` 作为参数传入，`NtContinue` 恢复寄存器后进入 `RtlUserThreadStart` |
 | Microsoft ntdll 加载器加载 DLL、解析 API Set、调用 DllMain | 相同；API Set schema 取自 `apisetschema.dll` 的 `.apiset` 节 |
 | win32k 会话 | csrss 替身：`\Sessions\1\Windows\SharedSection` + ApiPort（`NtConnectPort`/`NtAlpcSendWaitReceivePort`），供 kernelbase 初始化读取静态服务器数据 |
-| 每进程独立内核 + 共享会话 | 内核状态（进程/线程注册、命名空间、每进程句柄表、等待队列）集中在 `src/kernel.cpp`；当前是进程内后端，后续可替换为 wineserver 式 server |
+| 每进程独立内核 + 共享会话 | 独立 kernel server 进程（wineserver 式）：进程/线程注册表、对象命名空间、同步对象与等待队列、命名 section 元数据与 fd 都在 server 内；各 ntemu 进程通过 Unix socket RPC 访问 |
 
 模块：
 
@@ -59,8 +59,10 @@ make check
   进程参数、NLS 码表、标准句柄、初始栈和线程。
 - `src/fs.cpp`：Windows 路径（`\??\C:\...`、`\SystemRoot\...`、`\Device\HarddiskVolume3\...`、`Z:`）
   到 rootfs 的大小写不敏感解析。
-- `src/kernel.cpp`：内核边界：进程/线程注册与 CID 分配、对象命名空间、每进程句柄表、可等待对象队列与等待；
-  当前在进程内实现，后续可换成 wineserver 式 server 的客户端。
+- `src/kernel.cpp`：server 侧内核状态：会话 CID 分配、对象命名空间、等待锁与唤醒。
+- `src/server.cpp`：kernel server 进程（`--server` 内部模式，客户端自动拉起）：poll 事件循环、对象引用计数、
+  跨进程等待队列、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
+- `src/kernel_client.cpp`、`src/protocol.cpp`：客户端连接（自动启动 server）、Unix `SOCK_SEQPACKET` 请求/响应协议。
 - `src/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
 - `src/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
@@ -71,12 +73,14 @@ make check
   等依赖注册表版本信息的命令暂无输出。
 - 控制台：未实现 `\Device\ConDrv` + conhost 协议（kernelbase 的 ConsoleInitialize 路径），
   进程按 detached 方式运行，stdin/stdout/stderr 直接接宿主 fd，因此是纯文本管道语义，没有控制台 API。
-- 线程：仅初始线程；`NtCreateThreadEx` 未实现。线程/进程身份已改为 thread-local，等待按对象排队且无轮询，
-  为多线程和 server 拆分打底。
+- 线程：仅初始线程；`NtCreateThreadEx` 未实现。进程/线程身份为 thread-local，server 端等待队列已支持跨进程阻塞。
 - 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，宿主故障只打印诊断。
 - 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
-- 单进程模型：没有子进程（`NtCreateUserProcess`/spawn）；命名对象与跨进程等待目前仅在本进程内可见，
-  跨进程语义需要 wineserver 式 server。
+- 进程创建：没有子进程（`NtCreateUserProcess`/spawn 未实现）。多个同时运行的 ntemu 实例通过同一 server 共享
+  `\BaseNamedObjects` / `\Sessions\1\BaseNamedObjects` 命名对象、事件/互斥体/信号量等待、命名 section 共享内存，
+  以及进程句柄等待与退出码。server 空闲（最后一个客户端断开）后退出。
+- 文件共享模式（share/delete-on-close 的跨进程语义）、跨进程内存读写和线程上下文切换尚未迁入 server。
+- server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
 
 ## 调试
 

@@ -1,0 +1,545 @@
+#include "kernel_client.hpp"
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "fs.hpp"
+#include "log.hpp"
+#include "object.hpp"
+
+namespace nt {
+
+using proto::BufIn;
+using proto::BufOut;
+using proto::Op;
+
+namespace {
+
+std::string socket_path() {
+    if (const char* e = std::getenv("NTEMU_SERVER"); e && *e) return e;
+    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
+    std::string dir = (xdg && *xdg) ? xdg : "/tmp";
+    dir += "/ntemu-" + std::to_string(static_cast<unsigned long>(getuid()));
+    ::mkdir(dir.c_str(), 0700);
+    u64 h = 1469598103934665603ull;
+    for (unsigned char c : fs_root()) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char name[64];
+    std::snprintf(name, sizeof(name), "session-%016llx.sock", static_cast<unsigned long long>(h));
+    return dir + "/" + name;
+}
+
+int try_connect(const std::string& path, std::string& error) {
+    int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        error = "socket() failed";
+        return -1;
+    }
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (path.size() + 1 > sizeof(addr.sun_path)) {
+        error = "server socket path too long";
+        ::close(fd);
+        return -1;
+    }
+    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
+    socklen_t len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path.size() + 1);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), len) == 0) return fd;
+    error = std::strerror(errno);
+    ::close(fd);
+    return -1;
+}
+
+[[noreturn]] void fatal_connection(const std::string& why) {
+    logf("fatal: kernel server connection failed: %s", why.c_str());
+    _exit(70);
+}
+
+}  // namespace
+
+KernelClient& KernelClient::get() {
+    static KernelClient c;
+    return c;
+}
+
+KernelClient& client() { return KernelClient::get(); }
+
+void KernelClient::connect_server() {
+    std::string path = socket_path();
+    std::string err;
+    int fd = try_connect(path, err);
+    if (fd >= 0) {
+        sock_ = fd;
+        return;
+    }
+
+    // Not running: spawn a detached server process. Double-fork so the client does
+    // not have to reap the long-lived server.
+    pid_t p = ::fork();
+    if (p < 0) fatal_connection("fork failed");
+    if (p == 0) {
+        ::setsid();
+        pid_t p2 = ::fork();
+        if (p2 != 0) _exit(0);
+        int dn = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (dn >= 0) {
+            ::dup2(dn, 0);
+            ::dup2(dn, 1);
+            ::dup2(dn, 2);
+            if (dn > 2) ::close(dn);
+        }
+        execl("/proc/self/exe", "ntemu", "--server", path.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    ::waitpid(p, &st, 0);
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        fd = try_connect(path, err);
+        if (fd >= 0) {
+            sock_ = fd;
+            return;
+        }
+        ::usleep(2000);
+    }
+    fatal_connection("cannot start server at " + path + ": " + err);
+}
+
+void KernelClient::start() {
+    std::lock_guard lk(mu_);
+    if (sock_ >= 0) return;
+    connect_server();
+}
+
+int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
+    if (recv_fd) *recv_fd = -1;
+    if (sock_ < 0) {
+        std::lock_guard lk(mu_);
+        if (sock_ < 0) connect_server();
+    }
+    std::lock_guard lk(mu_);
+    if (!proto::send_message(sock_, op, body, send_fd)) fatal_connection("send");
+    Op rop{};
+    int fd = -1;
+    if (!proto::recv_message(sock_, rop, rsp, fd)) fatal_connection("recv");
+    if (recv_fd) {
+        *recv_fd = fd;
+    } else if (fd >= 0) {
+        ::close(fd);
+    }
+    return 0;
+}
+
+ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline) {
+    BufOut o;
+    o.w64(host_pid);
+    o.wstr(image_path);
+    o.wstr(cmdline);
+    std::vector<u8> rsp;
+    call(Op::NewProcess, o.b, rsp);
+    BufIn in(rsp);
+    ProcIds ids;
+    ids.status = in.r32();
+    if (!ok(ids.status)) return ids;
+    ids.pid = in.r64();
+    ids.tid = in.r64();
+    ids.proc_obj = in.r64();
+    ids.thread_obj = in.r64();
+    return ids;
+}
+
+void KernelClient::set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline) {
+    BufOut o;
+    o.w64(pid);
+    o.wstr(image_path);
+    o.wstr(cmdline);
+    std::vector<u8> rsp;
+    call(Op::SetProcessImage, o.b, rsp);
+}
+
+ProcessInfo KernelClient::open_process(u64 pid) {
+    BufOut o;
+    o.w64(pid);
+    std::vector<u8> rsp;
+    call(Op::OpenProcess, o.b, rsp);
+    BufIn in(rsp);
+    ProcessInfo pi;
+    pi.status = in.r32();
+    if (!ok(pi.status)) return pi;
+    pi.objid = in.r64();
+    pi.pid = in.r64();
+    pi.parent_pid = in.r64();
+    pi.create_time = in.r64();
+    pi.image_path = in.rstr();
+    return pi;
+}
+
+ThreadInfo KernelClient::open_thread(u64 pid, u64 tid) {
+    BufOut o;
+    o.w64(pid);
+    o.w64(tid);
+    std::vector<u8> rsp;
+    call(Op::OpenThread, o.b, rsp);
+    BufIn in(rsp);
+    ThreadInfo ti;
+    ti.status = in.r32();
+    if (!ok(ti.status)) return ti;
+    ti.objid = in.r64();
+    ti.pid = in.r64();
+    ti.tid = in.r64();
+    return ti;
+}
+
+bool KernelClient::terminate_thread(u64 thread_objid, NTSTATUS status) {
+    BufOut o;
+    o.w64(thread_objid);
+    o.w32(status);
+    std::vector<u8> rsp;
+    call(Op::TerminateThread, o.b, rsp);
+    BufIn in(rsp);
+    if (!ok(in.r32())) return false;
+    return in.r8() != 0;
+}
+
+void KernelClient::terminate_process(u64 proc_objid, NTSTATUS status) {
+    BufOut o;
+    o.w64(proc_objid);
+    o.w32(status);
+    std::vector<u8> rsp;
+    call(Op::TerminateProcess, o.b, rsp);
+}
+
+std::vector<ProcessInfo> KernelClient::list_processes() {
+    BufOut o;
+    std::vector<u8> rsp;
+    call(Op::ListProcesses, o.b, rsp);
+    BufIn in(rsp);
+    std::vector<ProcessInfo> out;
+    NTSTATUS s = in.r32();
+    if (!ok(s)) return out;
+    u32 n = in.r32();
+    for (u32 i = 0; i < n && in.ok; ++i) {
+        ProcessInfo pi;
+        pi.status = st::SUCCESS;
+        pi.pid = in.r64();
+        pi.parent_pid = in.r64();
+        pi.create_time = in.r64();
+        pi.image_path = in.rstr();
+        u32 nt = in.r32();
+        for (u32 k = 0; k < nt && in.ok; ++k) pi.threads.push_back(in.r64());
+        out.push_back(std::move(pi));
+    }
+    return out;
+}
+
+NameInfo KernelClient::lookup_name(const std::u16string& name) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    call(Op::LookupName, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = in.r32();
+    ni.target = in.rstr();
+    ni.aux = in.r32();
+    return ni;
+}
+
+void KernelClient::release_object(u64 objid) {
+    if (!objid) return;
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ReleaseObject, o.b, rsp);
+}
+
+NameInfo KernelClient::create_directory(const std::u16string& name, bool open_if) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(open_if ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::CreateDirectory, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = static_cast<u32>(ObjType::Directory);
+    return ni;
+}
+
+std::vector<DirEntry> KernelClient::list_directory(u64 objid, NTSTATUS& status) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ListDirectory, o.b, rsp);
+    BufIn in(rsp);
+    std::vector<DirEntry> out;
+    status = in.r32();
+    if (!ok(status)) return out;
+    u32 n = in.r32();
+    for (u32 i = 0; i < n && in.ok; ++i) {
+        DirEntry e;
+        e.name = in.rstr();
+        e.kind = in.r32();
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+NameInfo KernelClient::create_event(const std::u16string& name, bool manual, bool initial, bool open_if) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(manual ? 1 : 0);
+    o.w8(initial ? 1 : 0);
+    o.w8(open_if ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::CreateEvent, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = static_cast<u32>(ObjType::Event);
+    return ni;
+}
+
+NTSTATUS KernelClient::set_event(u64 objid, bool* prev) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::SetEvent, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.r32() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::clear_event(u64 objid, bool* prev) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ClearEvent, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.r32() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::pulse_event(u64 objid, bool* prev) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::PulseEvent, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.r32() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::query_event(u64 objid, bool& manual, bool& state) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QueryEvent, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    manual = in.r32() != 0;
+    state = in.r32() != 0;
+    return s;
+}
+
+NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, bool open_if) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(initial ? 1 : 0);
+    o.w8(open_if ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::CreateMutant, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = static_cast<u32>(ObjType::Mutant);
+    return ni;
+}
+
+NTSTATUS KernelClient::release_mutant(u64 objid, u32* prev) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ReleaseMutant, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.r32();
+    return s;
+}
+
+NTSTATUS KernelClient::query_mutant(u64 objid, u32& recursion) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QueryMutant, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    recursion = in.r32();
+    return s;
+}
+
+NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if) {
+    BufOut o;
+    o.wstr(name);
+    o.wi32(initial);
+    o.wi32(maximum);
+    o.w8(open_if ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::CreateSemaphore, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = static_cast<u32>(ObjType::Semaphore);
+    return ni;
+}
+
+NTSTATUS KernelClient::release_semaphore(u64 objid, i32 count, i32* prev) {
+    BufOut o;
+    o.w64(objid);
+    o.wi32(count);
+    std::vector<u8> rsp;
+    call(Op::ReleaseSemaphore, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.ri32();
+    return s;
+}
+
+NTSTATUS KernelClient::query_semaphore(u64 objid, i32& count, i32& maximum) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QuerySemaphore, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    count = in.ri32();
+    maximum = in.ri32();
+    return s;
+}
+
+NTSTATUS KernelClient::wait(const std::vector<u64>& objs, bool wait_all, bool has_timeout, i64 timeout) {
+    BufOut o;
+    o.w32(static_cast<u32>(objs.size()));
+    o.w8(wait_all ? 1 : 0);
+    o.w8(has_timeout ? 1 : 0);
+    o.wi64(timeout);
+    for (u64 id : objs) o.w64(id);
+    std::vector<u8> rsp;
+    call(Op::Wait, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+static SectionInfo parse_section(BufIn& in, int fd) {
+    SectionInfo si;
+    si.status = in.r32();
+    si.fd = fd;
+    if (!ok(si.status)) {
+        if (fd >= 0) ::close(fd);
+        si.fd = -1;
+        return si;
+    }
+    si.objid = in.r64();
+    si.image = in.r8() != 0;
+    si.attrs = in.r32();
+    si.prot = in.r32();
+    si.size = in.r64();
+    si.nt_path = in.rstr();
+    si.host_path = in.rstr();
+    return si;
+}
+
+SectionInfo KernelClient::create_section(const std::u16string& name, bool image, bool open_if, bool acquire, u32 attrs,
+                                         u32 prot, u64 size, const std::u16string& nt_path,
+                                         const std::u16string& host_path, int fd) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(image ? 1 : 0);
+    o.w8(open_if ? 1 : 0);
+    o.w8(acquire ? 1 : 0);
+    o.w32(attrs);
+    o.w32(prot);
+    o.w64(size);
+    o.wstr(nt_path);
+    o.wstr(host_path);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::CreateSection, o.b, rsp, fd, &rfd);
+    BufIn in(rsp);
+    return parse_section(in, rfd);
+}
+
+SectionInfo KernelClient::open_section(const std::u16string& name) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::OpenSection, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    return parse_section(in, rfd);
+}
+
+NTSTATUS KernelClient::extend_section(u64 objid, u64 size) {
+    BufOut o;
+    o.w64(objid);
+    o.w64(size);
+    std::vector<u8> rsp;
+    call(Op::ExtendSection, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NameInfo KernelClient::create_port(const std::u16string& name, bool csr, bool open_if, bool acquire) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(csr ? 1 : 0);
+    o.w8(open_if ? 1 : 0);
+    o.w8(acquire ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::CreatePort, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (!ok(ni.status)) return ni;
+    ni.objid = in.r64();
+    ni.kind = static_cast<u32>(ObjType::Port);
+    return ni;
+}
+
+NTSTATUS KernelClient::process_exit_status(u64 objid, u32& exit_status) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ProcessStatus, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    exit_status = in.r32();
+    return s;
+}
+
+}  // namespace nt

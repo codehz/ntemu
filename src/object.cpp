@@ -4,7 +4,11 @@
 
 #include <algorithm>
 
+#include "syscall.hpp"
+
 namespace nt {
+
+HandleTable& handles() { return process().handles; }
 
 const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Event", "Mutant", "Semaphore", "Timer",

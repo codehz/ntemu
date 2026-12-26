@@ -1,4 +1,5 @@
-// Section objects: images and mapped files.
+// Section objects: images and mapped files. Section metadata and backing fds live in
+// the kernel server; clients map their local views from a received fd.
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -11,8 +12,8 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "kernel.hpp"
 #include "image.hpp"
+#include "kernel_client.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -47,22 +48,55 @@ static std::shared_ptr<SectionImage> make_image_section(const std::string& host_
     return sec;
 }
 
-// \KnownDlls\name.dll: sections of the System32 DLLs, made on first use.
-static std::shared_ptr<Object> open_known_dll(const std::u16string& path) {
+static std::shared_ptr<SectionImage> section_from_info(const SectionInfo& si) {
+    if (si.fd < 0) return nullptr;
+    auto sec = std::make_shared<SectionImage>();
+    sec->server_obj = si.objid;
+    sec->image = si.image;
+    sec->attrs = si.attrs;
+    sec->prot = si.prot;
+    sec->size = si.size;
+    sec->nt_path = si.nt_path;
+    sec->host_path = narrow(si.host_path);
+    sec->fd = si.fd;
+    sec->owns_fd = true;
+    if (sec->image) {
+        NTSTATUS s = read_image_info(sec->fd, sec->img);
+        if (!nt::ok(s)) return nullptr;
+        sec->size = sec->img.size_of_image;
+    }
+    return sec;
+}
+
+// \KnownDlls\name.dll: sections of the System32 DLLs, created through the server on first
+// use so all clients share the same named section object and backing fd.
+static std::shared_ptr<SectionImage> open_known_dll(const std::u16string& path) {
     std::u16string up = upcase(path);
     const std::u16string prefix = u"\\KNOWNDLLS\\";
     if (up.compare(0, prefix.size(), prefix) != 0) return nullptr;
-    auto existing = kernel().ns().lookup(path);
-    if (existing) return existing;
     std::u16string name = path.substr(prefix.size());
     if (name.empty() || name.find(u'\\') != std::u16string::npos) return nullptr;
     ResolvedPath rp;
-    if (!nt::ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + name, rp)) || !rp.exists) return nullptr;
     NTSTATUS s;
+    if (!nt::ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + name, rp)) || !rp.exists) return nullptr;
     auto sec = make_image_section(rp.host, u"\\??\\C:\\Windows\\System32\\" + name, s);
     if (!sec) return nullptr;
-    std::shared_ptr<Object> old;
-    kernel().ns().insert(path, sec, old);
+    auto si = client().create_section(path, true, true, true, sec->attrs, sec->prot, sec->size, sec->nt_path,
+                                      widen(sec->host_path), sec->fd);
+    if (!nt::ok(si.status)) return nullptr;
+    if (si.fd >= 0) {
+        // Another client created it first: adopt the server's canonical fd/metadata.
+        if (sec->owns_fd && sec->fd >= 0) ::close(sec->fd);
+        sec->fd = si.fd;
+        sec->owns_fd = true;
+        sec->attrs = si.attrs;
+        sec->prot = si.prot;
+        sec->size = si.size;
+        sec->nt_path = si.nt_path;
+        sec->host_path = narrow(si.host_path);
+        if (!nt::ok(read_image_info(sec->fd, sec->img))) return nullptr;
+    }
+    sec->server_obj = si.objid;
     return sec;
 }
 
@@ -124,17 +158,31 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
     NTSTATUS result = st::SUCCESS;
-    std::shared_ptr<Object> obj = sec;
     if (!path.empty()) {
-        std::shared_ptr<Object> old;
-        if (!kernel().ns().insert(path, sec, old)) {
-            if (!(handle_attributes(attrs) & OBJ_OPENIF)) return st::OBJECT_NAME_COLLISION;
-            if (old->type != ObjType::Section) return st::OBJECT_TYPE_MISMATCH;
-            obj = old;
-            result = st::OBJECT_NAME_EXISTS;
+        bool open_if = (handle_attributes(attrs) & OBJ_OPENIF) != 0;
+        auto si = client().create_section(path, sec->image, open_if, true, sec->attrs, sec->prot, sec->size,
+                                          sec->nt_path, widen(sec->host_path), sec->fd);
+        if (!nt::ok(si.status)) return si.status;
+        sec->server_obj = si.objid;
+        result = si.status;
+        if (si.status == st::OBJECT_NAME_EXISTS && si.fd >= 0) {
+            // Shared with an earlier creator: use its backing fd and metadata.
+            if (sec->owns_fd && sec->fd >= 0) ::close(sec->fd);
+            sec->fd = si.fd;
+            sec->owns_fd = true;
+            sec->image = si.image;
+            sec->attrs = si.attrs;
+            sec->prot = si.prot;
+            sec->size = si.size;
+            sec->nt_path = si.nt_path;
+            sec->host_path = narrow(si.host_path);
+            if (sec->image && !nt::ok(read_image_info(sec->fd, sec->img))) {
+                client().release_object(si.objid);
+                return st::INVALID_IMAGE_FORMAT;
+            }
         }
     }
-    *gp<u64>(handle_out) = handles().insert(obj, access, handle_attributes(attrs));
+    *gp<u64>(handle_out) = handles().insert(sec, access, handle_attributes(attrs));
     return result;
 }
 
@@ -151,11 +199,21 @@ NTSYS(NtOpenSection) {
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
     LOG_TRACE("[section] open %s", narrow(path).c_str());
-    std::shared_ptr<Object> o = kernel().ns().lookup(path);
-    if (!o) o = open_known_dll(path);
-    if (!o) return st::OBJECT_NAME_NOT_FOUND;
-    if (o->type != ObjType::Section) return st::OBJECT_TYPE_MISMATCH;
-    *gp<u64>(c.arg(0)) = handles().insert(o, c.arg32(1), handle_attributes(c.arg(2)));
+    auto si = client().open_section(path);
+    std::shared_ptr<SectionImage> sec;
+    if (si.status == st::OBJECT_NAME_NOT_FOUND) {
+        sec = open_known_dll(path);
+        if (!sec) return st::OBJECT_NAME_NOT_FOUND;
+    } else if (!nt::ok(si.status)) {
+        return si.status;
+    } else {
+        sec = section_from_info(si);
+        if (!sec) {
+            client().release_object(si.objid);
+            return st::INVALID_IMAGE_FORMAT;
+        }
+    }
+    *gp<u64>(c.arg(0)) = handles().insert(sec, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
 }
 
@@ -257,6 +315,10 @@ NTSYS(NtExtendSection) {
     if (size > static_cast<u64>(sb.st_size) && ftruncate(sec->fd, static_cast<off_t>(size)) != 0)
         return st::SECTION_NOT_EXTENDED;
     sec->size = std::max(sec->size, size);
+    if (sec->server_obj) {
+        NTSTATUS rs = client().extend_section(sec->server_obj, sec->size);
+        if (!nt::ok(rs)) return rs;
+    }
     *gp<u64>(c.arg(1)) = sec->size;
     return st::SUCCESS;
 }

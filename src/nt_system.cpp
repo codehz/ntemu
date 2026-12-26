@@ -9,7 +9,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "kernel.hpp"
+#include "kernel_client.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -58,38 +58,63 @@ static const char* base_name_of(const std::u16string& path) {
     return out.c_str();
 }
 
-// One process with one thread, in SYSTEM_PROCESS_INFORMATION layout.
+// SYSTEM_PROCESS_INFORMATION entries for all live processes known to the server.
 static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     const u32 per_thread = extended ? 0x88 : 0x50;
-    std::string name = base_name_of(process().image_path);
-    u32 size = static_cast<u32>((0x100 + per_thread + (name.size() + 1) * 2 + 7) & ~7ull);
-    if (ret) *ret = size;
-    if (len < size) return st::INFO_LENGTH_MISMATCH;
-    std::memset(gp<void>(buf), 0, size);
+    auto procs = client().list_processes();
+    struct Entry {
+        const ProcessInfo* pi;
+        std::string name;
+        u32 nthreads;
+        u32 size;
+    };
+    std::vector<Entry> entries;
+    u32 total = 0;
+    for (auto& pi : procs) {
+        Entry e;
+        e.pi = &pi;
+        e.name = base_name_of(pi.image_path);
+        e.nthreads = pi.threads.empty() ? 1 : static_cast<u32>(pi.threads.size());
+        u64 raw = 0x100 + u64(per_thread) * e.nthreads + (e.name.size() + 1) * 2;
+        e.size = static_cast<u32>((raw + 7) & ~7ull);
+        total += e.size;
+        entries.push_back(std::move(e));
+    }
+    if (ret) *ret = total;
+    if (len < total) return st::INFO_LENGTH_MISMATCH;
+    std::memset(gp<void>(buf), 0, total);
     u64 p = buf;
-    u64 created = system_time_100ns() - interrupt_time_100ns();
-    *gp<u32>(p) = 0;                                 // NextEntryOffset
-    *gp<u32>(p + 4) = 1;                             // NumberOfThreads
-    *gp<u32>(p + 0x14) = 1;                          // NumberOfThreadsHighWatermark
-    *gp<u64>(p + 0x20) = created;                    // CreateTime
-    u64 text = p + 0x100 + per_thread;
-    std::memcpy(gp<void>(text), name.data(), name.size());
-    auto* us = gp<UnicodeString>(p + 0x38);
-    us->Length = static_cast<u16>(name.size() * 2);
-    us->MaximumLength = static_cast<u16>(name.size() * 2 + 2);
-    us->Buffer = text;
-    *gp<u32>(p + 0x48) = 8;                          // BasePriority
-    *gp<u64>(p + 0x50) = process().pid;
-    *gp<u64>(p + 0x58) = process().parent_pid;
-    *gp<u32>(p + 0x60) = static_cast<u32>(handles().size());  // HandleCount
-    *gp<u32>(p + 0x64) = 1;                          // SessionId
-    u64 t = p + 0x100;
-    *gp<u64>(t + 0x10) = created;                    // CreateTime
-    *gp<u64>(t + 0x28) = process().pid;              // UniqueProcess
-    *gp<u64>(t + 0x30) = t_self ? t_self->tid : 0;   // UniqueThread
-    *gp<i32>(t + 0x38) = 8;                          // BasePriority
-    *gp<u32>(t + 0x44) = 2;                          // ThreadState = Running
-    *gp<u32>(t + 0x48) = 0;                          // WaitReason
+    for (size_t idx = 0; idx < entries.size(); ++idx) {
+        Entry& e = entries[idx];
+        const ProcessInfo& pi = *e.pi;
+        bool last = idx + 1 == entries.size();
+        *gp<u32>(p + 0) = last ? 0 : e.size;  // NextEntryOffset
+        *gp<u32>(p + 4) = e.nthreads;         // NumberOfThreads
+        *gp<u32>(p + 0x14) = e.nthreads;      // NumberOfThreadsHighWatermark
+        *gp<u64>(p + 0x20) = pi.create_time;  // CreateTime
+        u64 text = p + 0x100 + u64(per_thread) * e.nthreads;
+        std::memcpy(gp<void>(text), e.name.data(), e.name.size());
+        auto* us = gp<UnicodeString>(p + 0x38);
+        us->Length = static_cast<u16>(e.name.size() * 2);
+        us->MaximumLength = static_cast<u16>(e.name.size() * 2 + 2);
+        us->Buffer = text;
+        *gp<u32>(p + 0x48) = 8;                          // BasePriority
+        *gp<u64>(p + 0x50) = pi.pid;
+        *gp<u64>(p + 0x58) = pi.parent_pid;
+        *gp<u32>(p + 0x60) = pi.pid == process().pid ? static_cast<u32>(handles().size()) : 0;
+        *gp<u32>(p + 0x64) = 1;                          // SessionId
+        for (u32 k = 0; k < e.nthreads; ++k) {
+            u64 t = p + 0x100 + u64(k) * per_thread;
+            u64 tid = k < pi.threads.size() ? pi.threads[k] : 0;
+            *gp<u64>(t + 0x10) = pi.create_time;         // CreateTime
+            *gp<u64>(t + 0x28) = pi.pid;                 // UniqueProcess
+            *gp<u64>(t + 0x30) = tid;                    // UniqueThread
+            *gp<i32>(t + 0x38) = 8;                      // BasePriority
+            *gp<u32>(t + 0x44) = 2;                      // ThreadState = Running
+            *gp<u32>(t + 0x48) = 0;                      // WaitReason
+        }
+        p += e.size;
+    }
     return st::SUCCESS;
 }
 
@@ -390,49 +415,36 @@ NTSYS(NtGetNlsSectionPtr) {
 NTSYS(NtGetMUIRegistryInfo) { return st::OBJECT_NAME_NOT_FOUND; }
 
 // ---- object directory ----------------------------------------------------------------------
-
-static void ensure_namespace() {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    auto& ns = kernel().ns();
-    for (const char16_t* path : {u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??"}) {
-        std::shared_ptr<Object> existing;
-        auto d = std::make_shared<Object>(ObjType::Directory);
-        ns.insert(path, d, existing);
-    }
-    std::shared_ptr<Object> existing;
-    ns.insert(u"\\KnownDlls\\KnownDllPath", std::make_shared<SymbolicLink>(u"C:\\Windows\\System32"), existing);
-}
-
 NTSYS(NtOpenDirectoryObject) {
-    ensure_namespace();
     std::u16string path;
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
-    auto o = kernel().ns().lookup(path);
-    if (!o) {
+    auto ni = client().lookup_name(path);
+    if (!nt::ok(ni.status)) {
         LOG_INFO("[object] directory %s not found", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
     }
-    if (o->type != ObjType::Directory) return st::OBJECT_TYPE_MISMATCH;
-    *gp<u64>(c.arg(0)) = handles().insert(o, c.arg32(1), 0);
+    if (ni.kind != static_cast<u32>(ObjType::Directory)) {
+        client().release_object(ni.objid);
+        return st::OBJECT_TYPE_MISMATCH;
+    }
+    auto d = std::make_shared<Object>(ObjType::Directory);
+    d->name = path;
+    d->server_obj = ni.objid;
+    *gp<u64>(c.arg(0)) = handles().insert(d, c.arg32(1), 0);
     return st::SUCCESS;
 }
 
 NTSYS(NtCreateDirectoryObject) {
-    ensure_namespace();
     std::u16string path;
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
+    bool open_if = (handle_attributes(c.arg(2)) & OBJ_OPENIF) != 0;
+    auto ni = client().create_directory(path, open_if);
+    if (!nt::ok(ni.status)) return ni.status;
     auto d = std::make_shared<Object>(ObjType::Directory);
-    if (!path.empty()) {
-        std::shared_ptr<Object> existing;
-        if (!kernel().ns().insert(path, d, existing)) {
-            if (!(handle_attributes(c.arg(2)) & OBJ_OPENIF)) return st::OBJECT_NAME_COLLISION;
-            d = std::static_pointer_cast<Object>(existing);
-        }
-    }
+    d->name = path;
+    d->server_obj = ni.objid;
     *gp<u64>(c.arg(0)) = handles().insert(d, c.arg32(1), 0);
     return st::SUCCESS;
 }
@@ -450,7 +462,10 @@ NTSYS(NtQueryDirectoryObject) {
     u64 ctx_ptr = c.arg(5);
     u64* ret_len = out_ptr<u64>(c.arg(6));
     u32 index = (restart || !ctx_ptr) ? 0 : static_cast<u32>(*gp<u64>(ctx_ptr) & 0xFFFFFFFFu);
-    auto entries = kernel().ns().list(d->name);
+    if (!d->server_obj) return st::INVALID_HANDLE;
+    NTSTATUS ls = st::SUCCESS;
+    auto entries = client().list_directory(d->server_obj, ls);
+    if (!nt::ok(ls)) return ls;
     if (index >= entries.size()) {
         if (ret_len) *ret_len = 0;
         return st::NO_MORE_ENTRIES;
@@ -458,11 +473,10 @@ NTSYS(NtQueryDirectoryObject) {
     u64 at = buf;
     u32 produced = 0;
     for (; index < entries.size() && at + 0x20 <= buf + len; ++index) {
-        const auto& [name, obj] = entries[index];
-        const char* tname = type_name(obj->type);
-        u32 name_bytes = static_cast<u32>(name.size() * 2), tbytes = static_cast<u32>(std::strlen(tname) * 2);
-        u32 need = 0x20 + name_bytes + 2 + tbytes + 2;
-        need = (need + 7) & ~7u;
+        const auto& e = entries[index];
+        const char* tname = type_name(static_cast<ObjType>(e.kind));
+        u32 name_bytes = static_cast<u32>(e.name.size() * 2), tbytes = static_cast<u32>(std::strlen(tname) * 2);
+        u32 need = (0x20 + name_bytes + 2 + tbytes + 2 + 7) & ~7u;
         if (at + need > buf + len) {
             if (produced == 0) return st::BUFFER_TOO_SMALL;
             break;
@@ -472,7 +486,7 @@ NTSYS(NtQueryDirectoryObject) {
         us->Length = static_cast<u16>(name_bytes);
         us->MaximumLength = static_cast<u16>(name_bytes + 2);
         us->Buffer = at + 0x20;
-        std::memcpy(gp<void>(at + 0x20), name.data(), name_bytes);
+        std::memcpy(gp<void>(at + 0x20), e.name.data(), name_bytes);
         auto* ts = gp<UnicodeString>(at + 0x10);
         u64 tbuf = at + 0x20 + align_up(name_bytes + 2, 2);
         ts->Length = static_cast<u16>(tbytes);
@@ -493,13 +507,26 @@ NTSYS(NtQueryDirectoryObject) {
 }
 
 NTSYS(NtOpenSymbolicLinkObject) {
-    ensure_namespace();
     std::u16string path;
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
-    auto o = kernel().ns().lookup(path);
-    if (!o) return st::OBJECT_NAME_NOT_FOUND;
-    if (o->type != ObjType::SymbolicLink && o->type != ObjType::Directory) return st::OBJECT_TYPE_MISMATCH;
+    auto ni = client().lookup_name(path);
+    if (!nt::ok(ni.status)) return st::OBJECT_NAME_NOT_FOUND;
+    if (ni.kind != static_cast<u32>(ObjType::SymbolicLink) && ni.kind != static_cast<u32>(ObjType::Directory)) {
+        client().release_object(ni.objid);
+        return st::OBJECT_TYPE_MISMATCH;
+    }
+    std::shared_ptr<Object> o;
+    if (ni.kind == static_cast<u32>(ObjType::SymbolicLink)) {
+        auto link = std::make_shared<SymbolicLink>(ni.target);
+        link->server_obj = ni.objid;
+        o = link;
+    } else {
+        auto d = std::make_shared<Object>(ObjType::Directory);
+        d->name = path;
+        d->server_obj = ni.objid;
+        o = d;
+    }
     *gp<u64>(c.arg(0)) = handles().insert(o, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
 }

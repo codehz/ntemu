@@ -8,7 +8,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "kernel.hpp"
+#include "kernel_client.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -68,7 +68,27 @@ static NTSTATUS put_ustring_info(u64 buf, u32 len, u32* ret, const std::u16strin
 // ---- process information -------------------------------------------------------------------
 
 NTSYS(NtQueryInformationProcess) {
-    if (!is_self_process(c.arg(0))) return st::INVALID_HANDLE;
+    if (!is_self_process(c.arg(0))) {
+        std::shared_ptr<Object> o = c.arg(0) == kCurrentProcess ? process_ref() : handles().get(c.arg(0));
+        if (!o || o->type != ObjType::Process) return st::INVALID_HANDLE;
+        if (c.arg32(1) == 0) {
+            auto p = std::static_pointer_cast<Process>(o);
+            u32 exit_status = p->exit_status.load();
+            if (p->server_obj) {
+                NTSTATUS rs = client().process_exit_status(p->server_obj, exit_status);
+                if (!nt::ok(rs)) return rs;
+            }
+            struct {
+                u32 ExitStatus, pad0;
+                u64 PebBaseAddress, AffinityMask;
+                i32 BasePriority;
+                u32 pad1;
+                u64 UniqueProcessId, InheritedFromUniqueProcessId;
+            } pbi{exit_status, 0, p->peb, (1ull << g_config.cpus) - 1, 8, 0, p->pid, p->parent_pid};
+            return put_fixed(c.arg(2), c.arg32(3), out_ptr<u32>(c.arg(4)), pbi);
+        }
+        return st::INVALID_HANDLE;
+    }
     u32 cls = c.arg32(1);
     u64 buf = c.arg(2);
     u32 len = c.arg32(3);
@@ -297,8 +317,18 @@ NTSYS(NtOpenThread) {
     if (!cid) return st::OBJECT_NAME_NOT_FOUND;
     u64 pid = *gp<u64>(cid);
     u64 tid = *gp<u64>(cid + 8);
-    auto th = kernel().find_thread(pid ? pid : process().pid, tid);
-    if (!th) return st::OBJECT_NAME_NOT_FOUND;
+    if (!pid) pid = process().pid;
+    auto ti = client().open_thread(pid, tid);
+    if (!nt::ok(ti.status)) return st::OBJECT_NAME_NOT_FOUND;
+    auto self = thread_ref();
+    if (self && pid == process().pid && tid == self->tid) {
+        *gp<u64>(handle_out) = handles().insert(self, access, handle_attributes(attrs));
+        return st::SUCCESS;
+    }
+    auto th = std::make_shared<Thread>();
+    th->pid = ti.pid;
+    th->tid = ti.tid;
+    th->server_obj = ti.objid;
     *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
     return st::SUCCESS;
 }
@@ -309,8 +339,18 @@ NTSYS(NtOpenProcess) {
     u64 attrs = c.arg(2);
     u64 cid = c.arg(3);
     u64 pid = cid ? *gp<u64>(cid) : process().pid;
-    auto p = kernel().find_process(pid);
-    if (!p) return st::OBJECT_NAME_NOT_FOUND;
+    auto pi = client().open_process(pid);
+    if (!nt::ok(pi.status)) return st::OBJECT_NAME_NOT_FOUND;
+    if (pid == process().pid) {
+        *gp<u64>(handle_out) = handles().insert(process_ref(), access, handle_attributes(attrs));
+        return st::SUCCESS;
+    }
+    auto p = std::make_shared<Process>();
+    p->pid = pi.pid;
+    p->parent_pid = pi.parent_pid;
+    p->image_path = pi.image_path;
+    p->create_time = pi.create_time;
+    p->server_obj = pi.objid;
     *gp<u64>(handle_out) = handles().insert(p, access, handle_attributes(attrs));
     return st::SUCCESS;
 }
@@ -374,11 +414,17 @@ NTSYS(NtTerminateProcess) {
     u64 h = c.arg(0);
     u32 status = c.arg32(1);
     if (h == 0) return st::SUCCESS;  // ends the other threads and lets the caller continue
-    if (!is_self_process(h)) {
-        auto o = handles().get(h);
+    std::shared_ptr<Object> o;
+    if (h == kCurrentProcess) {
+        o = process_ref();
+    } else {
+        o = handles().get(h);
         if (!o || o->type != ObjType::Process) return st::INVALID_HANDLE;
     }
-    exit_process(status);
+    if (o.get() == &process()) exit_process(status);
+    if (!o->server_obj) return st::INVALID_HANDLE;
+    client().terminate_process(o->server_obj, status);
+    return st::SUCCESS;
 }
 
 NTSYS(NtTerminateThread) {
@@ -387,7 +433,9 @@ NTSYS(NtTerminateThread) {
     if (!th) return s;
     u32 status = c.arg32(1);
     if (th.get() == t_self) exit_current_thread(status);
-    if (kernel().terminate_thread(th, status)) exit_process(status);
+    if (!th->server_obj) return st::INVALID_HANDLE;
+    bool last = client().terminate_thread(th->server_obj, status);
+    if (last && th->pid == process().pid) exit_process(status);
     return st::SUCCESS;
 }
 
@@ -482,7 +530,7 @@ NTSYS(NtQueryInformationToken) {
         case 5:  // TokenPrimaryGroup
             return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
         case 8: return put_fixed<u32>(buf, len, ret, 1);  // TokenType = TokenPrimary
-        case 12: {  // TokenStatistics
+        case 10: {  // TokenStatistics
             struct {
                 u64 TokenId, AuthenticationId, ExpirationTime, TokenType, ImpersonationLevel;
                 u32 DynamicCharged, DynamicAvailable, GroupCount, PrivilegeCount;
@@ -493,13 +541,16 @@ NTSYS(NtQueryInformationToken) {
             st.PrivilegeCount = 0;
             return put_fixed(buf, len, ret, st);
         }
+        case 12: return put_fixed<u32>(buf, len, ret, 1);  // TokenSessionId
         case 18: return put_fixed<u32>(buf, len, ret, 1);  // TokenElevationTypeDefault
-        case 19: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions
-        case 21: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationAllowed
-        case 22: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationEnabled
+        case 20: return put_fixed<u32>(buf, len, ret, 0);  // TokenElevation
+        case 21: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions
+        case 23: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationAllowed
+        case 24: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationEnabled
         case 25:  // TokenIntegrityLevel
             return put_sid_info(buf, len, ret, kIntegritySid, sizeof(kIntegritySid), 0x20, true, 16);
         case 26: return put_fixed<u32>(buf, len, ret, 0);  // TokenUIAccess
+        case 27: return put_fixed<u32>(buf, len, ret, 1);  // TokenMandatoryPolicy
         case 29: return put_fixed<u32>(buf, len, ret, 0);  // TokenIsAppContainer
         case 30: {  // TokenCapabilities: empty
             if (ret) *ret = 4;
@@ -507,8 +558,15 @@ NTSYS(NtQueryInformationToken) {
             *gp<u32>(buf) = 0;
             return st::SUCCESS;
         }
-        case 0x27: return put_fixed<u32>(buf, len, ret, 1);  // TokenMandatoryPolicy
-        case 0x11: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions? (depends)
+        case 42: return put_fixed<u32>(buf, len, ret, 0);  // TokenPrivateNameSpace
+        case 0x2c: {  // TokenBnoIsolation: isolation disabled
+            if (len < 0x120) return st::INFO_LENGTH_MISMATCH;
+            std::memset(gp<void>(buf), 0, 0x120);
+            if (ret) *ret = 0x120;
+            return st::SUCCESS;
+        }
+        case 0x27: return put_fixed<u32>(buf, len, ret, 1);
+        case 0x11: return put_fixed<u32>(buf, len, ret, 0);
     }
     LOG_TRACE("[token] NtQueryInformationToken class %u not supported", cls);
     return st::INVALID_INFO_CLASS;

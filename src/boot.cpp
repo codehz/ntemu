@@ -14,7 +14,7 @@
 #include <thread>
 
 #include "fs.hpp"
-#include "kernel.hpp"
+#include "kernel_client.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -349,7 +349,18 @@ void csr_init();
 
 [[noreturn]] void boot(const BootSpec& spec) {
     auto& as = AddressSpace::get();
-    auto proc_ptr = kernel().create_process();
+    client().start();
+    auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
+    if (!ok(ids.status)) {
+        logf("fatal: kernel server refused process creation (0x%x)", ids.status);
+        _exit(70);
+    }
+    auto proc_ptr = std::make_shared<Process>();
+    proc_ptr->pid = ids.pid;
+    proc_ptr->parent_pid = 0;
+    proc_ptr->server_obj = ids.proc_obj;
+    proc_ptr->image_path = spec.image;
+    proc_ptr->command_line = spec.cmdline;
     set_process_ref(proc_ptr);
     auto& proc = *proc_ptr;
 
@@ -406,6 +417,7 @@ void csr_init();
     note_module(eb, g_exe->img.size_of_image, image_nt);
     proc.image_base = eb;
     proc.image_path = image_nt;
+    client().set_process_image(proc.pid, image_nt, spec.cmdline);
 
     // PEB.
     u64 p = alloc_guest(0x1000);
@@ -549,7 +561,10 @@ void csr_init();
     *gp<u64>(p + peb::ProcessParameters) = pp;
 
     // The initial thread.
-    auto th = kernel().create_thread(proc_ptr);
+    auto th = std::make_shared<Thread>();
+    th->pid = proc.pid;
+    th->tid = ids.tid;
+    th->server_obj = ids.thread_obj;
     s = setup_thread_memory(th.get(), g_exe->img.stack_reserve);
     if (!nt::ok(s)) {
         logf("fatal: cannot allocate the initial thread");

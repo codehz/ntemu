@@ -1,7 +1,6 @@
 // Kernel objects and the per-process handle table.
 #pragma once
 #include <atomic>
-#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -21,11 +20,11 @@ const char* type_name(ObjType t);
 
 struct Thread;
 
-// A blocked thread registered on one or more waitable objects. Owned by the waiting
-// stack; registration and notification are guarded by Kernel::wait_mutex().
+// A blocked waiter registered on waitable objects. The server implements wake() to
+// mark the request ready; notification is guarded by Kernel::wait_mutex().
 struct Waiter {
-    std::condition_variable cv;
-    bool notified = false;
+    virtual ~Waiter() = default;
+    virtual void wake() = 0;
 };
 
 struct Object {
@@ -34,6 +33,8 @@ struct Object {
     virtual ~Object() = default;
     ObjType type;
     std::u16string name;
+    u64 server_obj = 0;          // id of the owning server object, 0 for client-local objects
+    bool permanent = false;      // server-side: never destroyed while the session lives
     std::vector<Waiter*> waiters;  // guarded by Kernel::wait_mutex()
     virtual bool waitable() const { return false; }
     virtual bool signaled(Thread*) const { return false; }
@@ -85,9 +86,10 @@ struct Process : Object {
     u64 image_base = 0;
     std::u16string image_path;  // NT path
     std::u16string command_line;
+    u64 create_time = 0;  // server registry metadata
     std::atomic<u64> exiting{0};
     std::atomic<u32> exit_status{st::PENDING};
-    HandleTable handles;  // handles are per process, not per kernel
+    HandleTable handles;  // handles are per process, not per kernel (client-side table)
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exit_status.load() != st::PENDING; }
     void set_signaled(bool) override {}
@@ -125,7 +127,7 @@ struct Event : Object {
 
 struct Mutant : Object {
     Mutant(bool initial) : Object(ObjType::Mutant), state(initial) {}
-    u64 owner = 0;     // guarded by Kernel::wait_mutex()
+    u64 owner = 0;      // guarded by Kernel::wait_mutex()
     u32 recursion = 0;  // guarded by Kernel::wait_mutex()
     bool state = false;  // initially owned (abandoned)
     bool waitable() const override { return true; }
@@ -187,7 +189,7 @@ std::shared_ptr<T> ref_as(u64 h, ObjType want, NTSTATUS& s) {
     return std::static_pointer_cast<T>(o);
 }
 
-// Named kernel objects (\KnownDlls, etc.). Owned by Kernel.
+// Named kernel objects (\KnownDlls, etc.). Owned by the server's Kernel.
 class Namespace {
 public:
     std::shared_ptr<Object> lookup(const std::u16string& path);
