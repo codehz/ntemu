@@ -1,0 +1,32 @@
+// NT file namespace on top of the extracted Windows root.
+#pragma once
+#include <string>
+
+#include "nt.hpp"
+
+namespace nt {
+
+struct ResolvedPath {
+    std::string host;          // host path when exists or its parent exists
+    bool exists = false;
+    bool parent_exists = false;
+    bool is_dir = false;
+    std::u16string device;     // non-file device (\Device\...)
+    std::u16string dos;        // normalized DOS path when it maps to a drive
+};
+
+void fs_init(const std::string& root);
+const std::string& fs_root();
+
+// Resolves a DOS or NT path the way the object manager would for files on C: (rootfs) and Z: (/).
+NTSTATUS resolve_nt_path(const std::u16string& nt_path, ResolvedPath& out);
+
+std::u16string dos_to_nt(const std::u16string& dos);
+std::u16string host_to_dos(const std::string& host);
+std::u16string device_path(const std::u16string& nt);
+// Resolves OBJECT_ATTRIBUTES' ObjectName (with RootDirectory) to a full NT path.
+NTSTATUS object_path(u64 attrs, std::u16string& out);
+NTSTATUS object_path_with_root(u64 attrs, const std::u16string& root_prefix, std::u16string& out);
+u32 handle_attributes(u64 attrs);
+
+}  // namespace nt

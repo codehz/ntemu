@@ -1,0 +1,108 @@
+// ntemu: runs an x86_64 Windows program natively on Linux/x86_64, with this process
+// standing in for the NT kernel.
+#include <limits.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "boot.hpp"
+#include "fs.hpp"
+#include "log.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+using namespace nt;
+
+static void usage() {
+    std::fprintf(stderr,
+                 "usage: ntemu [options] PROGRAM [ARGS...]\n"
+                 "  --root DIR     Windows root directory (contains Windows/System32); drive C:\n"
+                 "  --cwd PATH     current directory (default C:\\)\n"
+                 "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
+                 "  -v, -vv        same as --log 2 / --log 3\n"
+                 "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
+                 "Environment: NTEMU_ROOT, NTEMU_LOG.\n");
+    std::exit(2);
+}
+
+static bool host_file(const std::string& p) {
+    struct stat sb;
+    return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
+}
+
+int main(int argc, char** argv) {
+    signal(SIGPIPE, SIG_IGN);
+    if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
+    std::string root;
+    if (const char* e = std::getenv("NTEMU_ROOT")) root = e;
+    std::string cwd;
+
+    int i = 1;
+    for (; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--help" || a == "-h") usage();
+        if (a == "--root" && i + 1 < argc) {
+            root = argv[++i];
+        } else if (a == "--cwd" && i + 1 < argc) {
+            cwd = argv[++i];
+        } else if (a == "--log" && i + 1 < argc) {
+            g_verbose = std::atoi(argv[++i]);
+        } else if (a == "-v") {
+            g_verbose = 2;
+        } else if (a == "-vv") {
+            g_verbose = 3;
+        } else if (a == "--") {
+            ++i;
+            break;
+        } else if (!a.empty() && a[0] == '-') {
+            std::fprintf(stderr, "unknown option %s\n", a.c_str());
+            usage();
+        } else {
+            break;
+        }
+    }
+    if (i >= argc) usage();
+    if (root.empty()) root = "rootfs";
+    char rbuf[PATH_MAX];
+    if (!realpath(root.c_str(), rbuf)) {
+        std::fprintf(stderr, "fatal: Windows root '%s' not found\n", root.c_str());
+        return 70;
+    }
+    fs_init(rbuf);
+    AddressSpace::get().init();
+    trap_init();
+
+    std::string a0 = argv[i];
+    std::u16string prog;
+    if (a0.size() > 2 && a0[1] == ':') {
+        prog = widen(a0);
+    } else if (host_file(a0)) {
+        char buf[PATH_MAX];
+        std::string abs = realpath(a0.c_str(), buf) ? buf : a0;
+        prog = host_to_dos(abs);
+    } else {
+        prog = u"\\??\\C:\\Windows\\System32\\" + widen(a0);
+        ResolvedPath rp;
+        if (!ok(resolve_nt_path(prog, rp)) || !rp.exists) {
+            std::u16string other = u"\\??\\C:\\Windows\\" + widen(a0);
+            if (ok(resolve_nt_path(other, rp)) && rp.exists) prog = other;
+        }
+        if (ok(resolve_nt_path(prog, rp)) && rp.exists) prog = host_to_dos(rp.host);
+    }
+    std::vector<std::u16string> args;
+    std::u16string image_dos = prog.rfind(u"\\??\\", 0) == 0 ? prog.substr(4) : prog;
+    args.push_back(image_dos);
+    for (int k = i + 1; k < argc; ++k) args.push_back(widen(argv[k]));
+
+    BootSpec spec;
+    spec.image = prog;
+    spec.cmdline = command_line(args);
+    spec.cwd = cwd.empty() ? u"C:\\" : widen(cwd);
+    boot(spec);
+}

@@ -1,0 +1,49 @@
+CXX ?= g++
+CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
+LDFLAGS ?= -pthread -Wl,-z,noexecstack
+
+SRCS := $(wildcard src/*.cpp)
+OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
+
+all: build/ntemu
+
+build/ntemu: $(OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
+
+build/obj/%.o: src/%.cpp $(wildcard src/*.hpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# Minimal CRT-free Windows console programs (import kernel32.dll only).
+CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -c
+LLD_WIN = lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
+	/usr/lib/wine/x86_64-windows/libkernel32.a
+
+tools/hello.exe: tools/hello.c
+	@mkdir -p build
+	$(CLANG_WIN) tools/hello.c -o build/hello.obj
+	$(LLD_WIN) build/hello.obj /out:tools/hello.exe
+
+tools/hello_exit.exe: tools/hello_exit.c
+	@mkdir -p build
+	$(CLANG_WIN) tools/hello_exit.c -o build/hello_exit.obj
+	$(LLD_WIN) build/hello_exit.obj /out:tools/hello_exit.exe
+
+hello: tools/hello.exe tools/hello_exit.exe
+
+check: all hello
+	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
+	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \
+	./build/ntemu --log 0 tools/hello_exit.exe; rc=$$?; \
+	[ $$rc -eq 42 ] || { echo "FAIL hello_exit.exe exit $$rc"; exit 1; }; \
+	if [ -f rootfs/Windows/System32/cmd.exe ]; then \
+		out=$$(./build/ntemu --log 0 'C:\Windows\System32\cmd.exe' /c echo hello world | tr -d '\r'); \
+		[ "$$out" = "hello world" ] || { echo "FAIL cmd.exe: '$$out'"; exit 1; }; \
+	fi; \
+	echo "OK"
+
+clean:
+	rm -rf build tools/hello.exe tools/hello_exit.exe
+
+.PHONY: all clean hello check

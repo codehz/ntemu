@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Extracts the minimal Windows root that ntemu needs from a Windows 11 x64 ISO.
+
+usage: scripts/extract_rootfs.py [--iso PATH] [--wim PATH] [--index 3] [--dest rootfs]
+                                 [--add 'Windows/System32/foo.dll' ...]
+
+The Windows ISO is not part of this repository and no Windows file is. The script extracts
+`sources/install.wim` from the ISO with 7z when needed, then pulls the files ntemu uses out of
+the WIM with wimlib-imagex. Extra paths may be added with --add; globs are allowed.
+"""
+import argparse
+import fnmatch
+import os
+import subprocess
+import sys
+
+CORE = [
+    "Windows/System32/ntdll.dll",
+    "Windows/System32/kernel32.dll",
+    "Windows/System32/KernelBase.dll",
+    "Windows/System32/apisetschema.dll",
+    "Windows/System32/ucrtbase.dll",
+    "Windows/System32/msvcrt.dll",
+    "Windows/System32/kernel.appcore.dll",
+    "Windows/System32/C_936.NLS",
+    "Windows/System32/C_1252.NLS",
+    "Windows/System32/l_intl.nls",
+    "Windows/System32/locale.nls",
+    "Windows/System32/cmd.exe",
+    "Windows/System32/conhost.exe",
+]
+# Directories the default environment points at.
+DIRS = [
+    "Users/user/Desktop", "Users/user/Documents", "Users/user/Downloads",
+    "Users/user/AppData/Local/Temp", "Users/user/AppData/Roaming",
+    "Users/Public", "Temp", "ProgramData", "Program Files", "Program Files (x86)",
+]
+
+
+def run(cmd, **kw):
+    print("+", " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def main():
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iso", default=None)
+    ap.add_argument("--wim", default=os.path.join(root, ".work/sources/install.wim"))
+    ap.add_argument("--index", type=int, default=3, help="WIM image index (3 = Windows 11 Pro)")
+    ap.add_argument("--dest", default=os.path.join(root, "rootfs"))
+    ap.add_argument("--add", action="append", default=[], help="extra file path or glob")
+    args = ap.parse_args()
+
+    wim = args.wim
+    if not os.path.exists(wim):
+        if not args.iso or not os.path.exists(args.iso):
+            sys.exit(f"fatal: WIM not found at {wim} and no ISO given (--iso)")
+        os.makedirs(os.path.dirname(wim), exist_ok=True)
+        run(["7z", "x", args.iso, "sources/install.wim", f"-o{os.path.dirname(os.path.dirname(wim))}", "-y"],
+            stdout=subprocess.DEVNULL)
+    os.makedirs(args.dest, exist_ok=True)
+
+    # Listing is needed for exact case: WIM paths are case-sensitive (KernelBase.dll, HOSTNAME.EXE).
+    cache = os.path.join(root, ".work", f"wim{args.index}.list")
+    if not os.path.exists(cache):
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        out = subprocess.check_output(["wimlib-imagex", "dir", wim, str(args.index)], text=True)
+        open(cache, "w").write(out)
+    all_paths = [l.strip().lstrip("/") for l in open(cache) if l.startswith("/")]
+    lower = {p.lower(): p for p in all_paths}
+
+    wanted, missing = [], []
+    for extra in list(CORE) + list(args.add):
+        e = extra.lstrip("/")
+        if "*" in e or "?" in e:
+            hits = [p for p in all_paths if fnmatch.fnmatch(p.lower(), e.lower()) and not p.endswith("/")]
+            if not hits:
+                missing.append(extra)
+            wanted += hits
+        else:
+            p = lower.get(e.lower())
+            (wanted if p else missing).append(p if p else extra)
+    if missing:
+        print("warning: not in the image:", ", ".join(missing), file=sys.stderr)
+
+    if wanted:
+        run(["wimlib-imagex", "extract", wim, str(args.index), *wanted, f"--dest-dir={args.dest}",
+             "--preserve-dir-structure", "--no-acls", "--no-attributes"])
+    for d in DIRS:
+        os.makedirs(os.path.join(args.dest, d), exist_ok=True)
+    print(f"root ready at {args.dest}")
+
+
+if __name__ == "__main__":
+    main()

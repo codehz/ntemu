@@ -1,0 +1,305 @@
+#include "fs.hpp"
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <vector>
+
+#include "log.hpp"
+#include "object.hpp"
+
+namespace nt {
+
+static std::string g_root;
+static constexpr const char16_t* kVolumePrefix = u"\\Device\\HarddiskVolume3";
+
+void fs_init(const std::string& root) {
+    char buf[4096];
+    if (realpath(root.c_str(), buf)) g_root = buf;
+    else g_root = root;
+    while (!g_root.empty() && g_root.back() == '/') g_root.pop_back();
+    LOG_INFO("[fs] root %s", g_root.c_str());
+}
+
+const std::string& fs_root() { return g_root; }
+
+static char lower_ascii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+static bool ieq_bytes(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (lower_ascii(a[i]) != lower_ascii(b[i])) return false;
+    return true;
+}
+
+static bool path_exists(const std::string& p, struct stat* sb = nullptr) {
+    struct stat tmp;
+    if (stat(p.c_str(), sb ? sb : &tmp) == 0) return true;
+    return false;
+}
+
+// Finds the entry of dir whose name matches comp case-insensitively. Returns the real name.
+static bool find_entry(const std::string& dir, const std::string& comp, std::string& real_name) {
+    if (path_exists(dir + "/" + comp)) {
+        real_name = comp;
+        return true;
+    }
+    DIR* d = opendir(dir.c_str());
+    if (!d) return false;
+    bool found = false;
+    while (const dirent* e = readdir(d)) {
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        if (ieq_bytes(e->d_name, comp)) {
+            real_name = e->d_name;
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static bool starts_with_i(const std::u16string& s, const std::u16string& p) {
+    return s.size() >= p.size() && upcase(s.substr(0, p.size())) == upcase(p);
+}
+
+static bool is_drive_path(const std::u16string& s) {
+    return s.size() >= 2 && s[1] == u':' && ((s[0] >= u'A' && s[0] <= u'Z') || (s[0] >= u'a' && s[0] <= u'z'));
+}
+
+// Produces the DOS form (C:\...) plus a device name for paths outside the file namespace.
+static bool normalize_to_dos(const std::u16string& in, std::u16string& dos, std::u16string& device) {
+    std::u16string s = in;
+    for (char16_t& c : s)
+        if (c == u'/') c = u'\\';
+    if (starts_with_i(s, u"\\??\\")) s = s.substr(4);
+    else if (starts_with_i(s, u"\\\\?\\")) s = s.substr(4);
+    else if (starts_with_i(s, u"\\\\.\\")) s = s.substr(4);
+    if (starts_with_i(s, u"\\SystemRoot")) {
+        s = u"C:\\Windows" + s.substr(11);
+    } else if (starts_with_i(s, u"\\Device\\HarddiskVolume")) {
+        // Any harddisk volume in this single-volume world is C:.
+        size_t p = 8;
+        while (p < s.size() && s[p] != u'\\') ++p;
+        s = u"C:" + s.substr(p);
+    } else if (starts_with_i(s, u"\\Device\\")) {
+        device = upcase(s.substr(8));
+        return false;
+    } else if (s.empty()) {
+        return false;
+    }
+    if (is_drive_path(s)) {
+        char16_t letter = static_cast<char16_t>(s[0] >= u'a' ? s[0] - u'a' + u'A' : s[0]);
+        if (letter == u'C' || letter == u'Z') {
+            dos = u"";
+            dos += letter;
+            dos += u':';
+            dos += s.substr(2);
+            return true;
+        }
+        return false;
+    }
+    if (!s.empty() && s[0] == u'\\') {
+        // Windows object namespace directories are not file paths.
+        static const char16_t* reserved[] = {u"\\KnownDlls", u"\\Registry", u"\\REGISTRY", u"\\BaseNamedObjects",
+                                             u"\\KernelObjects", u"\\ObjectTypes", u"\\Sessions"};
+        for (auto* r : reserved)
+            if (starts_with_i(s, r)) return false;
+        dos = u"C:" + s;
+        return true;
+    }
+    // Relative DOS name: treat as relative to the Windows directory? Callers resolve via RootDirectory first.
+    dos = u"C:\\" + s;
+    return true;
+}
+
+static void split_components(const std::u16string& s, std::vector<std::u16string>& parts) {
+    parts.clear();
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && s[i] == u'\\') ++i;
+        size_t j = i;
+        while (j < s.size() && s[j] != u'\\') ++j;
+        if (j > i) parts.push_back(s.substr(i, j - i));
+        i = j;
+    }
+}
+
+static std::u16string join_dos(char16_t drive, const std::vector<std::u16string>& parts) {
+    std::u16string out;
+    out += drive;
+    out += u":\\";
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i) out += u'\\';
+        out += parts[i];
+    }
+    return out;
+}
+
+NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
+    out = {};
+    std::u16string dos, device;
+    if (!normalize_to_dos(nt_in, dos, device)) {
+        if (!device.empty()) {
+            out.device = device;
+            return st::SUCCESS;
+        }
+        return st::OBJECT_PATH_NOT_FOUND;
+    }
+    char16_t drive = dos[0];
+    std::u16string rest = dos.size() > 2 ? dos.substr(2) : u"\\";
+    std::u16string stripped = rest;
+    while (!stripped.empty() && stripped[0] == u'\\') stripped = stripped.substr(1);
+    std::vector<std::u16string> raw_parts;
+    split_components(stripped, raw_parts);
+    // Normalise . and ..
+    std::vector<std::u16string> parts;
+    for (auto& p : raw_parts) {
+        if (p == u".") continue;
+        if (p == u"..") {
+            if (!parts.empty()) parts.pop_back();
+            continue;
+        }
+        parts.push_back(p);
+    }
+
+    std::string base = drive == u'C' ? g_root : "/";
+    if (base != "/" && base.empty()) return st::OBJECT_PATH_NOT_FOUND;
+    std::string cur = base;
+    bool ok = true;
+    bool last_exists = false;
+    bool last_is_dir = false;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string comp = narrow(parts[i]);
+        std::string real;
+        if (!find_entry(cur, comp, real)) {
+            if (i + 1 == parts.size()) {
+                // The final component may be a file being created.
+                last_exists = false;
+                if (i == 0) cur = (base == "/" ? "/" : base + "/") + comp;
+                else cur = cur + "/" + comp;
+                ok = true;  // parent exists
+            } else {
+                ok = false;
+            }
+            break;
+        }
+        cur += (cur == "/" ? "" : "/") + real;
+        if (i + 1 == parts.size()) {
+            last_exists = true;
+            struct stat sb;
+            if (stat(cur.c_str(), &sb) == 0) last_is_dir = S_ISDIR(sb.st_mode);
+        }
+    }
+    if (parts.empty()) {
+        // The root directory itself.
+        last_exists = true;
+        last_is_dir = true;
+        cur = base;
+    }
+    out.host = cur;
+    out.exists = last_exists;
+    out.parent_exists = ok;
+    out.is_dir = last_is_dir;
+    out.dos = join_dos(drive, parts);
+    return st::SUCCESS;
+}
+
+std::u16string dos_to_nt(const std::u16string& dos) {
+    if (starts_with_i(dos, u"\\??\\") || starts_with_i(dos, u"\\\\?\\")) return dos;
+    if (is_drive_path(dos)) return u"\\??\\" + dos;
+    if (!dos.empty() && dos[0] == u'\\') return u"\\??\\C:" + dos;
+    return u"\\??\\C:\\" + dos;
+}
+
+std::u16string host_to_dos(const std::string& host) {
+    std::string trailing = host;
+    while (trailing.size() > 1 && trailing.back() == '/') trailing.pop_back();
+    std::u16string out;
+    if (!g_root.empty() && trailing.compare(0, g_root.size(), g_root) == 0 &&
+        (trailing.size() == g_root.size() || trailing[g_root.size()] == '/')) {
+        out = u"C:";
+        out += widen(trailing.substr(g_root.size()));
+    } else {
+        out = u"Z:";
+        out += widen(trailing);
+    }
+    for (char16_t& c : out)
+        if (c == u'/') c = u'\\';
+    return out;
+}
+
+std::u16string device_path(const std::u16string& nt) {
+    std::u16string s = nt;
+    if (starts_with_i(s, u"\\??\\")) s = s.substr(4);
+    if (is_drive_path(s)) {
+        char16_t letter = static_cast<char16_t>(s[0] >= u'a' ? s[0] - u'a' + u'A' : s[0]);
+        if (letter == u'C') return kVolumePrefix + s.substr(2);
+    }
+    return nt;
+}
+
+u32 handle_attributes(u64 attrs) { return attrs ? gp<ObjectAttributes>(attrs)->Attributes : 0; }
+
+NTSTATUS object_path_with_root(u64 attrs, const std::u16string& root_prefix, std::u16string& out) {
+    out.clear();
+    if (!attrs) return st::SUCCESS;
+    const auto* oa = gp<const ObjectAttributes>(attrs);
+    std::u16string name = oa->ObjectName ? read_ustr(oa->ObjectName) : std::u16string();
+    std::u16string prefix = root_prefix;
+    if (!prefix.empty() && oa->RootDirectory) {
+        // The caller resolved the root handle already; relative names join under it.
+        if (!name.empty() && name[0] != u'\\' && !is_drive_path(name)) {
+            if (prefix.back() != u'\\') prefix += u'\\';
+            out = prefix + name;
+            return st::SUCCESS;
+        }
+    }
+    if (name.empty()) {
+        if (!prefix.empty()) {
+            out = prefix;
+            return st::SUCCESS;
+        }
+        return st::OBJECT_NAME_INVALID;
+    }
+    out = name;
+    return st::SUCCESS;
+}
+
+NTSTATUS object_path(u64 attrs, std::u16string& out) {
+    out.clear();
+    if (!attrs) return st::SUCCESS;  // NULL OBJECT_ATTRIBUTES: an unnamed object
+    const auto* oa = gp<const ObjectAttributes>(attrs);
+    std::u16string name = oa->ObjectName ? read_ustr(oa->ObjectName) : std::u16string();
+    if (oa->RootDirectory) {
+        auto o = handles().get(oa->RootDirectory);
+        if (!o) return st::INVALID_HANDLE;
+        std::u16string prefix;
+        if (o->type == ObjType::File) {
+            prefix = static_cast<const File*>(o.get())->nt_path;
+        } else if (o->type == ObjType::Key) {
+            prefix = o->name;  // registry key's stored NT path
+        } else if (!o->name.empty()) {
+            prefix = o->name;
+        }
+        if (name.empty()) {
+            out = prefix;
+            return st::SUCCESS;
+        }
+        if (name[0] != u'\\' && !is_drive_path(name) && !starts_with_i(name, u"\\??\\") &&
+            !starts_with_i(name, u"\\\\?\\")) {
+            if (!prefix.empty() && prefix.back() != u'\\') prefix += u'\\';
+            out = prefix + name;
+            return st::SUCCESS;
+        }
+    }
+    if (name.empty()) return st::OBJECT_NAME_INVALID;
+    out = name;
+    return st::SUCCESS;
+}
+
+}  // namespace nt

@@ -1,0 +1,44 @@
+// Process creation: everything the Windows kernel prepares before the first instruction of
+// ntdll!LdrInitializeThunk runs.
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "image.hpp"
+#include "nt.hpp"
+
+namespace nt {
+
+struct BootConfig {
+    std::u16string cwd = u"C:\\";
+    u32 acp = 936, oemcp = 936;
+    u32 lcid = 0x804;
+    u32 build = 26300;
+    u32 cpus = 1;
+};
+extern BootConfig g_config;
+
+struct BootSpec {
+    std::u16string image;    // DOS path (C:\...) or NT path
+    std::u16string cmdline;
+    std::u16string cwd;
+};
+
+struct NtdllEntry {
+    u64 base = 0;
+    u64 LdrInitializeThunk = 0, RtlUserThreadStart = 0, KiUserExceptionDispatcher = 0,
+        KiUserApcDispatcher = 0, KiUserCallbackDispatcher = 0, LdrSystemDllInitBlock = 0;
+};
+extern NtdllEntry g_ntdll;
+
+[[noreturn]] void boot(const BootSpec& spec);
+std::u16string command_line(const std::vector<std::u16string>& argv);
+
+std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status);
+SectionImage& exe_image();
+u64 system_time_100ns();
+u64 interrupt_time_100ns();
+u64 perf_counter_100ns();
+
+}  // namespace nt

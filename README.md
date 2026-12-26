@@ -1,0 +1,80 @@
+# ntemu
+
+在 Linux/x86_64 上运行的 **用户态 Windows NT 内核模拟器**，思路与 [PocketNT](https://github.com/everettjf/PocketNT) 相同：
+不跑虚拟机、不做指令翻译/JIT，直接把未经修改的 x86_64 Windows PE 程序和微软自己的 DLL
+映射进普通 Linux 进程，用 `seccomp` + `SIGSYS` 截获 Windows 代码发出的 `syscall`，由本进程扮演
+NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbase、ucrtbase 等真实代码照常在
+用户态执行。
+
+当前已验证（Windows 11 26H2 x64 中文商业版 ISO，build 26300.9457）：
+
+- 自带的 CRT-free `hello.exe`：加载 kernel32/kernelbase，输出 `hello world`，返回码 0。
+- 该 ISO 里真实的 `cmd.exe /c echo hello world`：额外加载 ucrtbase、kernel.appcore、msvcrt，
+  输出 `hello world`，`cmd.exe /c exit /b 7` 返回 7。
+- `--cwd`、stdout 重定向到文件、管道等基本路径。
+
+## 快速开始
+
+```bash
+# 1. 从 Windows ISO 提取最小 rootfs（会调用 7z / wimlib-imagex）
+scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
+# 或手动指定：--wim .work/sources/install.wim --index 3
+
+# 2. 编译模拟器和测试程序
+make -j$(nproc)
+make hello
+
+# 3. 运行
+./build/ntemu tools/hello.exe
+./build/ntemu --log 0 tools/hello.exe
+./build/ntemu 'C:\Windows\System32\cmd.exe' /c echo hello world
+
+# 4. 自动验证
+make check
+```
+
+参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，
+3 更详细）、`-v`/`-vv`。`PROGRAM` 可以是宿主机路径（映射为 `Z:`）或 Windows 路径（`C:\...`）。
+
+## 工作原理
+
+| PocketNT（Android/ARM64） | ntemu（Linux/x86_64） |
+| --- | --- |
+| `svc #0` 触发 seccomp `SIGSYS`，按 ntdll 导出 stub 里的立即数绑定服务号 | `syscall` 触发 seccomp `SIGSYS`，从 ntdll 导出 stub 的 `mov r10,rcx; mov eax,ssn; syscall` 读出 SSN 并绑定 handler |
+| `x18` 存 TEB，主机代码用独立 x18 | `GS` 基址存 TEB（`arch_prctl(ARCH_SET_GS)`），主机代码使用 Linux `FS` TLS，两者共存 |
+| 映射 ntdll/exe，构造 PEB/TEB/ProcessParameters/KUSER_SHARED_DATA，跳转 `LdrInitializeThunk` | 相同；x64 `CONTEXT` 作为参数传入，`NtContinue` 恢复寄存器后进入 `RtlUserThreadStart` |
+| Microsoft ntdll 加载器加载 DLL、解析 API Set、调用 DllMain | 相同；API Set schema 取自 `apisetschema.dll` 的 `.apiset` 节 |
+| win32k 会话 | csrss 替身：`\Sessions\1\Windows\SharedSection` + ApiPort（`NtConnectPort`/`NtAlpcSendWaitReceivePort`），供 kernelbase 初始化读取静态服务器数据 |
+| 每进程独立内核 + 共享会话 | 目前单进程单线程；对象/句柄/等待都在进程内 |
+
+模块：
+
+- `src/trap.cpp`：seccomp BPF（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`）、寄存器上下文转换、
+  `NtContinue` 恢复、崩溃诊断。
+- `src/syscall.cpp`：解析 ntdll `Nt*` 导出 stub → SSN，分发，未实现服务记录日志。
+- `src/vm.cpp`：Windows 视角的地址空间（MEM_RESERVE/COMMIT/DECOMMIT/RELEASE、占位符、保护、查询、
+  section view 映射），底层是 mmap/mprotect。
+- `src/image.cpp`：PE32+ 解析、映射、重定位（DIR64/HIGHLOW）、节保护、导出表、section 信息。
+- `src/boot.cpp`：KUSER_SHARED_DATA（含 0x7FFE0308 `SystemCall=0` 走 `syscall`）、PEB/TEB、
+  进程参数、NLS 码表、标准句柄、初始栈和线程。
+- `src/fs.cpp`：Windows 路径（`\??\C:\...`、`\SystemRoot\...`、`\Device\HarddiskVolume3\...`、`Z:`）
+  到 rootfs 的大小写不敏感解析。
+- `src/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
+- `src/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
+- `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
+
+## 当前边界
+
+- 注册表：`NtOpenKey` 等一律返回 `STATUS_OBJECT_NAME_NOT_FOUND`，加载器/CRT 走默认值；因此 `ver`
+  等依赖注册表版本信息的命令暂无输出。
+- 控制台：未实现 `\Device\ConDrv` + conhost 协议（kernelbase 的 ConsoleInitialize 路径），
+  进程按 detached 方式运行，stdin/stdout/stderr 直接接宿主 fd，因此是纯文本管道语义，没有控制台 API。
+- 线程：仅初始线程；`NtCreateThreadEx` 未实现。
+- 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，宿主故障只打印诊断。
+- 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
+- 单进程模型：没有子进程（`NtCreateUserProcess`/spawn）。
+
+## 调试
+
+`--log 2` 会打印每个系统调用及参数、返回值、调用方模块+偏移（如 `KERNELBASE.dll+0xbf56c`）。
+未实现的服务只提示一次。`--log 3` 额外打印对象/文件/内存操作细节。

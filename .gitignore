@@ -1,0 +1,6 @@
+build/
+.work/
+rootfs/
+tools/*.exe
+__pycache__/
+tools/*.obj
