@@ -685,7 +685,8 @@ void KernelClient::disconnect() {
 
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                                const std::u16string& cwd, u32 flags,
-                                               const std::vector<InheritedHandle>& inherited) {
+                                               const std::vector<InheritedHandle>& inherited,
+                                               const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err) {
     BufOut o;
     o.wstr(image_path);
     o.wstr(cmdline);
@@ -697,7 +698,14 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
         o.w64(h.objid);
         o.w32(h.access);
         o.w32(h.attributes);
+        o.w8(h.kind);
+        o.w8(h.con_kind);
+        o.wbytes(h.console_sock);
     }
+    o.wbytes(console_sock);
+    o.w64(std_in);
+    o.w64(std_out);
+    o.w64(std_err);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::CreateProcess, o.b, rsp, -1, &rfd);
@@ -748,8 +756,13 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth) {
         h.objid = in.r64();
         h.access = in.r32();
         h.attributes = in.r32();
+        h.kind = in.r8();
+        h.con_kind = in.r8();
+        h.console_sock = in.rbytes();
         ai.inherited.push_back(h);
     }
+    ai.console_sock = in.rbytes();
+    for (int i = 0; i < 3; ++i) ai.std_handle[i] = in.r64();
     return ai;
 }
 

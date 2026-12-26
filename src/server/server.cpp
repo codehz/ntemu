@@ -72,6 +72,9 @@ struct ServerFile : Object {
 struct InheritedHandle {
     u64 handle = 0, objid = 0;
     u32 access = 0, attributes = 0;
+    u8 kind = 0;      // 0: server object, 1: client-local console file
+    u8 con_kind = 0;
+    std::string console_sock;
 };
 struct RemoteRegion {
     u64 size = 0;
@@ -102,6 +105,8 @@ struct ProcState {
     u64 auth = 0;
     u64 initial_tid = 0;
     std::u16string boot_cwd;
+    std::string boot_console;
+    u64 boot_std[3] = {};
     bool ready = false;
     int ready_fd = -1;
     int proc_pidfd = -1;
@@ -502,8 +507,10 @@ struct Server {
         if (!th->exited) {
             th->exited = true;
             th->exit_status = status;
-            signal_exit(*th);
+            // Abandon the thread's mutexes before waking waiters on the thread object;
+            // a waiter that sees the thread exit may immediately wait on the mutex.
             abandon_mutants(th->tid);
+            signal_exit(*th);
         }
         bool last = true;
         for (auto& [tid, t] : ps.threads) {
@@ -1239,8 +1246,13 @@ struct Server {
                     h.objid = in.r64();
                     h.access = in.r32();
                     h.attributes = in.r32();
+                    h.kind = in.r8();
+                    h.con_kind = in.r8();
+                    h.console_sock = in.rbytes();
                     inh.push_back(h);
                 }
+                std::string console_sock = in.rbytes();
+                u64 std_in = in.r64(), std_out = in.r64(), std_err = in.r64();
                 close_in_fd();
                 if (!in.ok || conn.pid == 0 || image.empty()) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -1248,7 +1260,17 @@ struct Server {
                 }
                 bool refs_ok = true;
                 for (auto& h : inh) {
-                    if (!h.objid || !ss.holds_ref(conn.pid, h.objid) || !ss.find_object(h.objid)) {
+                    if (h.kind == 0) {
+                        if (!h.objid || !ss.holds_ref(conn.pid, h.objid) || !ss.find_object(h.objid)) {
+                            refs_ok = false;
+                            break;
+                        }
+                    } else if (h.kind == 1) {
+                        if (h.con_kind == 0 || h.console_sock.empty()) {
+                            refs_ok = false;
+                            break;
+                        }
+                    } else {
                         refs_ok = false;
                         break;
                     }
@@ -1297,6 +1319,10 @@ struct Server {
                 ps->auth = make_token();
                 ps->initial_tid = tid;
                 ps->boot_cwd = cwd;
+                ps->boot_console = console_sock;
+                ps->boot_std[0] = std_in;
+                ps->boot_std[1] = std_out;
+                ps->boot_std[2] = std_err;
                 ps->ready_fd = ready_fd;
                 ps->inherited = inh;
                 ps->threads[tid] = t;
@@ -1308,7 +1334,8 @@ struct Server {
                 ss.acquire(pid, thread_obj);
                 ss.acquire(conn.pid, proc_obj);
                 ss.acquire(conn.pid, thread_obj);
-                for (auto& h : inh) ss.acquire(pid, h.objid);
+                for (auto& h : inh)
+                    if (h.kind == 0) ss.acquire(pid, h.objid);
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(pid);
@@ -1380,7 +1407,12 @@ struct Server {
                     o.w64(h.objid);
                     o.w32(h.access);
                     o.w32(h.attributes);
+                    o.w8(h.kind);
+                    o.w8(h.con_kind);
+                    o.wbytes(h.console_sock);
                 }
+                o.wbytes(ps.boot_console);
+                for (int k = 0; k < 3; ++k) o.w64(ps.boot_std[k]);
                 reply(conn, o);
                 break;
             }

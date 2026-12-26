@@ -358,6 +358,14 @@ void csr_init();
 
 static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
     for (const auto& ih : inherited) {
+        if (ih.kind == 1) {
+            auto f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_sock);
+            if (!handles().insert_at(ih.handle, f, ih.access, ih.attributes)) {
+                LOG_TRACE("[boot] inherited console handle %llu slot occupied",
+                          (unsigned long long)ih.handle);
+            }
+            continue;
+        }
         auto di = client().describe_object(ih.objid);
         if (!ok(di.status)) {
             LOG_TRACE("[boot] inherited handle %llu describe failed 0x%x",
@@ -602,26 +610,34 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     *gp<u64>(p + peb::OemCodePageData) = oem_data;
     *gp<u64>(p + peb::UnicodeCaseTableData) = case_data;
 
-    // Attach to a console when this process has a terminal. Other processes start detached.
-    bool console_tty = isatty(0) || isatty(1) || isatty(2);
-    if (console_tty && !console_attached()) {
-        std::string csock = console_alloc_socket_path();
-        std::string cerr;
-        if (console_spawn_host(csock, true, false, cerr) && console_wait_host(csock, 3000)) {
-            console_attach(csock);
-        } else {
-            LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
+    // Console policy: a top-level process uses its terminal, or gets a hidden console if it is
+    // a console program without one. A child was given its console socket by its parent.
+    if (spec.console_decided) {
+        if (!spec.console_sock.empty()) console_attach(spec.console_sock);
+    } else {
+        bool console_tty = isatty(0) || isatty(1) || isatty(2);
+        bool want_console = console_tty || g_exe->img.subsystem == 3;
+        if (want_console && !console_attached()) {
+            std::string csock = console_alloc_socket_path();
+            std::string cerr;
+            bool started = console_spawn_host(csock, console_tty, false, cerr) && console_wait_host(csock, 3000);
+            if (started) console_attach(csock);
+            else LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
         }
     }
-    // Standard handles: console handles when attached to a console, host descriptors otherwise.
+    // Inherited handles go in first so that inherited standard handles keep their numbers.
+    insert_inherited_handles(inherited);
+    if (!inherited.empty()) LOG_TRACE("[boot] inherited %zu handles", inherited.size());
+
+    // Standard handles: explicit console/inherited handles, else the host descriptors.
     auto dev_of = [](int fd) {
         struct stat sb;
         if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode)) return File::Dev::Disk;
         return File::Dev::Pipe;
     };
-    auto std_file = [&](int fd) {
-        if (console_attached() && isatty(fd)) {
-            auto f = console_make_file(fd == 0 ? ConKind::Input : ConKind::Output, console_socket(), fd);
+    auto std_file = [&](int fd, bool force_console, bool input) {
+        if (force_console || (console_attached() && isatty(fd))) {
+            auto f = console_make_file(input ? ConKind::Input : ConKind::Output, console_socket(), fd);
             f->options = 0x40;
             return f;
         }
@@ -633,9 +649,21 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         f->nt_path = u"\\Device\\HarddiskVolume3\\Windows\\System32\\hello";
         return f;
     };
-    u64 hin = handles().insert(std_file(0), 0x12019F, 0);
-    u64 hout = handles().insert(std_file(1), 0x12019F, 0);
-    u64 herr = handles().insert(std_file(2), 0x12019F, 0);
+    auto insert_std = [&](int fd, u64 want) -> u64 {
+        if (want == 1 || want == 2) {
+            if (console_attached()) {
+                bool input = want == 1;
+                return handles().insert(std_file(fd, true, input), 0x12019F, 0);
+            }
+            // Console allocation failed: fall back to the host descriptors.
+        } else if (want != 0) {
+            if (auto existing = handles().get(want)) return want;
+        }
+        return handles().insert(std_file(fd, false, fd == 0), 0x12019F, 0);
+    };
+    u64 hin = insert_std(0, spec.std_handle[0]);
+    u64 hout = insert_std(1, spec.std_handle[1]);
+    u64 herr = insert_std(2, spec.std_handle[2]);
 
     // Current directory handle.
     std::u16string cwd = spec.cwd.empty() ? g_config.cwd : spec.cwd;
@@ -657,9 +685,6 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
             }
         }
     }
-    insert_inherited_handles(inherited);
-    if (!inherited.empty()) LOG_TRACE("[boot] inherited %zu handles", inherited.size());
-
     // Process parameters, normalized: every pointer is absolute.
     const std::u16string& cmdline = spec.cmdline;
     std::vector<std::u16string> env = default_environment();
@@ -802,6 +827,9 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     spec.image = ap.image_path;
     spec.cmdline = ap.cmdline;
     spec.cwd = ap.cwd;
+    spec.console_sock = ap.console_sock;
+    for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
+    spec.console_decided = true;
     boot_process(ids, spec, ap.auth, ap.parent_pid, ap.create_time, ap.inherited);
 }
 

@@ -16,6 +16,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "console.hpp"
 #include "kernel_client.hpp"
 #include "image.hpp"
 #include "log.hpp"
@@ -811,11 +812,110 @@ NTSYS(NtCreateUserProcess) {
     if (process_flags & (0x4u | 0x100u)) {
         auto all = handles().snapshot();
         for (auto& [h, e] : all) {
-            if ((e.attributes & 0x2u) && e.obj && e.obj->server_obj)
-                inherited.push_back(InheritedHandle{h, e.obj->server_obj, e.access, e.attributes});
+            if (!(e.attributes & 0x2u) || !e.obj) continue;
+            InheritedHandle ih;
+            ih.handle = h;
+            ih.access = e.access;
+            ih.attributes = e.attributes;
+            if (e.obj->server_obj) {
+                ih.objid = e.obj->server_obj;
+            } else if (e.obj->type == ObjType::File) {
+                auto f = std::static_pointer_cast<File>(e.obj);
+                if (f->dev != File::Dev::Console) continue;
+                ih.kind = 1;
+                ih.con_kind = f->con;
+                ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
+            } else {
+                continue;
+            }
+            inherited.push_back(std::move(ih));
         }
     }
-    auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited);
+
+    // Console policy. KernelBase encodes the child's console request in the child's
+    // RTL_USER_PROCESS_PARAMETERS.ConsoleHandle; see the value table below.
+    u64 child_console = AddressSpace::get().readable(pp, 0x40) ? *gp<u64>(pp + 0x10) : 0;
+    u64 child_std[3] = {0, 0, 0};
+    if (AddressSpace::get().readable(pp, 0x40)) {
+        child_std[0] = *gp<u64>(pp + 0x20);
+        child_std[1] = *gp<u64>(pp + 0x28);
+        child_std[2] = *gp<u64>(pp + 0x30);
+    }
+    // Windows 11 KernelBase values (observed in the child process parameters):
+    //   -1 (0xffff...ffff)   DETACHED_PROCESS / no console
+    //   -2 (0xffff...fffe)   CREATE_NEW_CONSOLE, allocate a console with a window
+    //   -3 (0xffff...fffd)   CREATE_NO_WINDOW, allocate a hidden console
+    //   any other nonzero   inherit the parent's console reference
+    constexpr u64 kConsoleDetached = ~0ull;
+    constexpr u64 kConsoleAlloc = ~0ull - 1;
+    constexpr u64 kConsoleAllocNoWindow = ~0ull - 2;
+    bool inherit_console = child_console != 0 && child_console != kConsoleDetached &&
+                           child_console != kConsoleAlloc && child_console != kConsoleAllocNoWindow;
+    std::string child_console_sock;
+    u64 std_want[3] = {0, 0, 0};
+    if (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow) {
+        // Create a console host for the child. A windowed request tries a Linux terminal first and
+        // falls back to a hidden console when there is no display/emulator.
+        std::string sock = console_alloc_socket_path();
+        std::string err;
+        bool want_window = child_console == kConsoleAlloc;
+        bool started = false;
+        if (want_window) {
+            started = console_spawn_host(sock, false, true, err);
+            if (started) started = console_wait_host(sock, 5000);
+            if (!started)
+                LOG_INFO("[console] new terminal for child unavailable (%s), using hidden console", err.c_str());
+        }
+        if (!started) {
+            err.clear();
+            started = console_spawn_host(sock, false, false, err);
+            if (started) started = console_wait_host(sock, 3000);
+        }
+        if (started) {
+            child_console_sock = sock;
+            std_want[0] = 1;  // fresh unbound console input
+            std_want[1] = 2;  // fresh unbound console output
+            std_want[2] = 2;
+        } else {
+            LOG_INFO("[console] cannot start console host for child: %s", err.c_str());
+        }
+    } else if (inherit_console && console_attached()) {
+        // Inherit the parent's console.
+        child_console_sock = console_socket();
+    }
+    // STARTF_USESTDHANDLES arrives as explicit child process params. Handles with value 0
+    // or -1 mean "no explicit standard handle" when the child is on a named console device.
+    if (child_std[0] && child_std[0] != ~0ull) std_want[0] = child_std[0];
+    if (child_std[1] && child_std[1] != ~0ull) std_want[1] = child_std[1];
+    if (child_std[2] && child_std[2] != ~0ull) std_want[2] = child_std[2];
+    // Without explicit handles, a child that inherits the console keeps console standard
+    // handles when its parent had them, and inheritable file/pipe handles otherwise.
+    if (inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
+        u64 parent_pp = process().peb ? *gp<u64>(process().peb + 0x20) : 0;
+        if (parent_pp && AddressSpace::get().readable(parent_pp, 0x40)) {
+            constexpr u32 kStdOff[3] = {0x20, 0x28, 0x30};
+            for (int i = 0; i < 3; ++i) {
+                u64 ph = *gp<u64>(parent_pp + kStdOff[i]);
+                if (!ph || ph == ~0ull) continue;
+                HandleEntry pe;
+                if (!handles().entry(ph, pe) || !pe.obj) continue;
+                if (pe.obj->type == ObjType::File) {
+                    auto pf = std::static_pointer_cast<File>(pe.obj);
+                    if (pf->dev == File::Dev::Console) {
+                        std_want[i] = i == 0 ? 1 : 2;
+                        continue;
+                    }
+                }
+                if ((pe.attributes & 0x2u) && pe.obj->server_obj) std_want[i] = ph;
+            }
+        }
+    }
+    LOG_TRACE("[process] child console=%llx -> sock='%s' std %llx/%llx/%llx", (unsigned long long)child_console,
+              child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
+              (unsigned long long)std_want[2]);
+
+    auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited, child_console_sock,
+                                      std_want[0], std_want[1], std_want[2]);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;

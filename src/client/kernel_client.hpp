@@ -26,6 +26,9 @@ struct ProcessInfo {
 struct InheritedHandle {
     u64 handle = 0, objid = 0;
     u32 access = 0, attributes = 0;
+    u8 kind = 0;         // 0: server object, 1: client-local console file
+    u8 con_kind = 0;     // ConKind for console files
+    std::string console_sock;
 };
 
 struct CreateProcessInfo {
@@ -41,6 +44,8 @@ struct AttachProcessInfo {
     std::u16string image_path, cmdline, cwd;
     bool suspended = false;
     std::vector<InheritedHandle> inherited;
+    std::string console_sock;
+    u64 std_handle[3] = {};
 };
 
 struct ProcessStateInfo {
@@ -156,7 +161,8 @@ public:
     NameInfo create_port(const std::u16string& name, bool csr, bool open_if, bool acquire);
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                      const std::u16string& cwd, u32 flags,
-                                     const std::vector<InheritedHandle>& inherited);
+                                     const std::vector<InheritedHandle>& inherited,
+                                     const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err);
     AttachProcessInfo attach_process(u64 pid, u64 auth);
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
     ProcessStateInfo process_state(u64 proc_obj);

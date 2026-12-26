@@ -23,6 +23,9 @@ struct BootSpec {
     std::u16string image;    // DOS path (C:\...) or NT path
     std::u16string cmdline;
     std::u16string cwd;
+    std::string console_sock;  // attach to an existing console host
+    u64 std_handle[3] = {};    // 0: host fd, 1: console input, 2: console output, else inherited handle
+    bool console_decided = false;  // child process: console_sock empty means detached
 };
 
 struct NtdllEntry {

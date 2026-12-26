@@ -2,6 +2,7 @@
 #include "console.hpp"
 
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -119,8 +120,17 @@ std::string unique_socket_path() {
     dir += "/ntemu-con-" + std::to_string(static_cast<unsigned long>(::getuid()));
     ::mkdir(dir.c_str(), 0700);
     char name[96];
-    std::snprintf(name, sizeof(name), "/c-%d-%u-%llu.sock", static_cast<int>(::getpid()),
-                  g_sock_seq.fetch_add(1), static_cast<unsigned long long>(system_time_100ns()));
+    u32 seq = g_sock_seq.fetch_add(1);
+    std::snprintf(name, sizeof(name), "/c-%d-%u-%llu-%u.sock", static_cast<int>(::getpid()),
+                  seq, static_cast<unsigned long long>(system_time_100ns()), seq);
+    // Never reuse a path a live helper still owns.
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        std::string p = dir + name;
+        if (::access(p.c_str(), F_OK) != 0) return p;
+        seq = g_sock_seq.fetch_add(1);
+        std::snprintf(name, sizeof(name), "/c-%d-%u-%llu-%u.sock", static_cast<int>(::getpid()),
+                      seq, static_cast<unsigned long long>(system_time_100ns()), seq);
+    }
     return dir + name;
 }
 
@@ -153,32 +163,70 @@ std::string console_alloc_socket_path() { return unique_socket_path(); }
 
 bool console_spawn_host(const std::string& sock, bool tty, bool new_terminal, std::string& err) {
     if (new_terminal) {
-        // Stage 2: launch a Linux terminal emulator with the host inside it.
-        const char* term = std::getenv("NTEMU_TERMINAL");
-        if (!term || !*term) term = std::getenv("TERMINAL");
-        if (!term || !*term) {
-            const char* candidates[] = {"foot", "alacritty", "kitty", "xterm", "gnome-terminal"};
-            for (const char* c : candidates) {
-                if (::access(c, X_OK) == 0 || ::access((std::string("/usr/bin/") + c).c_str(), X_OK) == 0) {
-                    term = c;
-                    break;
+        // Launch a Linux terminal emulator with the host inside its pty.
+        const char* term = nullptr;
+        const char* forced = std::getenv("NTEMU_TERMINAL");
+        if (forced && *forced) term = forced;
+        else {
+            const char* envterm = std::getenv("TERMINAL");
+            if (envterm && *envterm && (::access(envterm, X_OK) == 0 || ::access((std::string("/usr/bin/") + envterm).c_str(), X_OK) == 0))
+                term = envterm;
+            if (!term) {
+                const char* candidates[] = {"foot", "alacritty", "kitty", "xterm", "gnome-terminal"};
+                for (const char* c : candidates) {
+                    if (::access(c, X_OK) == 0 || ::access((std::string("/usr/bin/") + c).c_str(), X_OK) == 0) {
+                        term = c;
+                        break;
+                    }
                 }
+            }
+            const char* disp = std::getenv("WAYLAND_DISPLAY");
+            const char* xdisp = std::getenv("DISPLAY");
+            if (!(disp && *disp) && !(xdisp && *xdisp)) {
+                err = "no graphical display available";
+                return false;
             }
         }
         if (!term || !*term) {
             err = "no terminal emulator found";
             return false;
         }
+        char exe[PATH_MAX];
+        ssize_t elen = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        if (elen <= 0) { err = "cannot resolve executable"; return false; }
+        exe[elen] = 0;
         pid_t p = ::fork();
         if (p < 0) { err = "fork failed"; return false; }
         if (p == 0) {
-            std::string exe = "/proc/self/exe";
+            ::setsid();
+            // The launcher is short-lived for terminals that fork a server (kitty, foot).
+            // Its child host will be reparented and keeps running.
+            pid_t keeper = ::fork();
+            if (keeper != 0) ::_exit(0);
+            ::setsid();
+            int dn = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+            if (dn >= 0) {
+                ::dup2(dn, 0);
+                ::dup2(dn, 1);
+                ::dup2(dn, 2);
+                if (dn > 2) ::close(dn);
+            }
+            ::syscall(SYS_close_range, 3u, ~0u, 0);
             char ps[64];
             std::snprintf(ps, sizeof(ps), "%d", g_verbose);
-            ::execlp(term, term, "-e", exe.c_str(), "--console-host", sock.c_str(), "tty", ps,
-                     static_cast<char*>(nullptr));
+            const char* base = std::strrchr(term, '/');
+            base = base ? base + 1 : term;
+            if (std::strstr(base, "gnome-terminal")) {
+                ::execlp(term, term, "--", exe, "--console-host", sock.c_str(), "tty", ps,
+                         static_cast<char*>(nullptr));
+            } else {
+                ::execlp(term, term, "-e", exe, "--console-host", sock.c_str(), "tty", ps,
+                         static_cast<char*>(nullptr));
+            }
             ::_exit(127);
         }
+        int st = 0;
+        while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {}
         return true;
     }
     pid_t p = ::fork();

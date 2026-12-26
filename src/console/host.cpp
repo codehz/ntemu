@@ -1186,8 +1186,8 @@ void set_raw_terminal(State& st, bool raw) {
     if (raw == st.raw_set) return;
     if (raw) {
         termios t = st.saved;
-        t.c_lflag &= ~(ICANON | ECHO | IEXTEN);
-        t.c_iflag &= ~(ICRNL | IXON);
+        t.c_lflag &= ~(ICANON | ECHO | IEXTEN | ISIG);
+        t.c_iflag &= ~(ICRNL | IXON | IXOFF);
         t.c_cc[VMIN] = 1;
         t.c_cc[VTIME] = 0;
         tcsetattr(st.in_fd, TCSANOW, &t);
@@ -1248,7 +1248,8 @@ void host_shutdown() {
     set_raw_terminal(st, false);
 }
 
-void handle_client(int fd, std::atomic<int>& clients) {
+void handle_client(int fd, std::atomic<int>& attached, std::atomic<bool>& ever_attached) {
+    bool here = false;
     u32 op = 0;
     std::vector<u8> body;
     while (conproto::recv_frame(fd, op, body)) {
@@ -1256,6 +1257,11 @@ void handle_client(int fd, std::atomic<int>& clients) {
         proto::BufOut o;
         if (op == conproto::Attach) {
             (void)in.r64();
+            if (!here) {
+                here = true;
+                ever_attached.store(true);
+                attached.fetch_add(1);
+            }
             o.w32(0);
         } else if (op == conproto::GetServerPid) {
             o.w32(0);
@@ -1326,7 +1332,7 @@ void handle_client(int fd, std::atomic<int>& clients) {
         if (!conproto::send_frame(fd, op, o.b)) break;
     }
     ::close(fd);
-    clients.fetch_sub(1);
+    if (here) attached.fetch_sub(1);
 }
 
 }  // namespace
@@ -1353,10 +1359,10 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
         host_shutdown();
         return 1;
     }
-    std::atomic<int> clients{0};
-    bool had_client = false;
+    std::atomic<int> attached{0};
+    std::atomic<bool> ever_attached{false};
     for (;;) {
-        if (had_client && clients.load() == 0) break;
+        if (ever_attached.load() && attached.load() == 0) break;
         pollfd p{lfd, POLLIN, 0};
         int pr = ::poll(&p, 1, 200);
         if (pr < 0) {
@@ -1369,9 +1375,7 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
             if (errno == EINTR) continue;
             break;
         }
-        had_client = true;
-        clients.fetch_add(1);
-        std::thread(handle_client, fd, std::ref(clients)).detach();
+        std::thread(handle_client, fd, std::ref(attached), std::ref(ever_attached)).detach();
     }
     ::close(lfd);
     ::unlink(sock_path);
