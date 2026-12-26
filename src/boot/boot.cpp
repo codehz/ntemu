@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "fs.hpp"
+#include "console.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "registry.hpp"
@@ -601,13 +602,29 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     *gp<u64>(p + peb::OemCodePageData) = oem_data;
     *gp<u64>(p + peb::UnicodeCaseTableData) = case_data;
 
-    // Standard handles: plain host stdin/stdout/stderr.
+    // Attach to a console when this process has a terminal. Other processes start detached.
+    bool console_tty = isatty(0) || isatty(1) || isatty(2);
+    if (console_tty && !console_attached()) {
+        std::string csock = console_alloc_socket_path();
+        std::string cerr;
+        if (console_spawn_host(csock, true, false, cerr) && console_wait_host(csock, 3000)) {
+            console_attach(csock);
+        } else {
+            LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
+        }
+    }
+    // Standard handles: console handles when attached to a console, host descriptors otherwise.
     auto dev_of = [](int fd) {
         struct stat sb;
         if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode)) return File::Dev::Disk;
         return File::Dev::Pipe;
     };
     auto std_file = [&](int fd) {
+        if (console_attached() && isatty(fd)) {
+            auto f = console_make_file(fd == 0 ? ConKind::Input : ConKind::Output, console_socket(), fd);
+            f->options = 0x40;
+            return f;
+        }
         auto f = std::make_shared<File>();
         f->fd = fd;
         f->owns_fd = false;
@@ -654,7 +671,9 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     u64 pool = pp + align_up(upp::Size, 16);
     std::memset(gp<void>(pp), 0, upp::Size);
     *gp<u32>(pp + upp::Flags) = 0x1;  // RTL_USER_PROC_PARAMS_NORMALIZED
-    *gp<u64>(pp + upp::ConsoleHandle) = ~0ull;  // no console: plain std handles
+    u64 hcon = ~0ull;
+    if (console_attached()) hcon = handles().insert(console_make_file(ConKind::Reference, console_socket()), 0x12019F, 0);
+    *gp<u64>(pp + upp::ConsoleHandle) = hcon;
     *gp<u64>(pp + upp::StandardInput) = hin;
     *gp<u64>(pp + upp::StandardOutput) = hout;
     *gp<u64>(pp + upp::StandardError) = herr;

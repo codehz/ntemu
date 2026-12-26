@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "fs.hpp"
+#include "console.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "ntsync.hpp"
@@ -107,11 +108,22 @@ static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
 // ---- open/create ---------------------------------------------------------------------------
 
 static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 iosb, u32 disposition, u32 options,
-                          u32 share, u32 file_attributes) {
+                          u32 share, u32 file_attributes, u64 ea_buf = 0, u32 ea_len = 0) {
     std::u16string path;
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
     LOG_TRACE("[file] open %s (access %x disp %u opts %x share %x)", narrow(path).c_str(), access, disposition, options, share);
+    {
+        std::shared_ptr<File> cf;
+        bool handled = false;
+        NTSTATUS cs = console_open(attrs, path, access, options, disposition, ea_buf, ea_len, cf, handled);
+        if (handled) {
+            if (!nt::ok(cs)) return cs;
+            *gp<u64>(handle_out) = handles().insert(cf, access, handle_attributes(attrs));
+            put_iosb(iosb, st::SUCCESS, FILE_OPENED);
+            return st::SUCCESS;
+        }
+    }
     ResolvedPath rp;
     s = resolve_nt_path(path, rp);
     if (!nt::ok(s)) {
@@ -163,7 +175,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
 }
 
 NTSYS(NtCreateFile) {
-    return open_file(c, c.arg(0), c.arg32(1), c.arg(2), c.arg(3), c.arg32(7), c.arg32(8), c.arg32(6), c.arg32(5));
+    return open_file(c, c.arg(0), c.arg32(1), c.arg(2), c.arg(3), c.arg32(7), c.arg32(8), c.arg32(6), c.arg32(5), c.arg(9), c.arg32(10));
 }
 
 NTSYS(NtOpenFile) {
@@ -177,6 +189,17 @@ NTSYS(NtClose) {
     return handles().close(h);
 }
 
+// Signals an event when one was supplied to an I/O request.
+static bool event_signal(u64 event) {
+    if (!event) return false;
+    NTSTATUS es;
+    if (auto ev = ref_as<Event>(event, ObjType::Event, es)) {
+        if (ev->sync_fd >= 0) ntsync::event_set(ev->sync_fd);
+        return true;
+    }
+    return false;
+}
+
 // ---- read/write ----------------------------------------------------------------------------
 
 NTSYS(NtReadFile) {
@@ -187,6 +210,13 @@ NTSYS(NtReadFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     ssize_t n;
+    if (f->dev == File::Dev::Console) {
+        u64 done = 0;
+        NTSTATUS cs = console_read(*f, buf, len, done);
+        put_iosb(c.arg(4), cs, done);
+        if (event_signal(c.arg(1))) {}
+        return cs;
+    }
     if (f->dev == File::Dev::Pipe || f->dev == File::Dev::Null) {
         n = ::read(f->fd, gp<void>(buf), len);
     } else {
@@ -213,6 +243,13 @@ NTSYS(NtWriteFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     ssize_t n;
+    if (f->dev == File::Dev::Console) {
+        u64 done = 0;
+        NTSTATUS cs = console_write(*f, buf, len, done);
+        put_iosb(c.arg(4), cs, done);
+        if (event_signal(c.arg(1))) {}
+        return cs;
+    }
     if (f->dev == File::Dev::Pipe || f->dev == File::Dev::Null) {
         n = ::write(f->fd, gp<void>(buf), len);
     } else {
@@ -555,7 +592,7 @@ NTSYS(NtQueryVolumeInformationFile) {
             switch (f->dev) {
                 case File::Dev::Pipe: type = 0x11; break;  // FILE_DEVICE_NAMED_PIPE
                 case File::Dev::Null: type = 0x15; break;  // FILE_DEVICE_NULL
-                case File::Dev::Console: type = 0x12; break;
+                case File::Dev::Console: type = 0x50; break;  // FILE_DEVICE_CONSOLE
                 default: break;
             }
             *gp<u32>(buf) = type;
@@ -630,6 +667,58 @@ NTSYS(NtQueryVolumeInformationFile) {
     put_iosb(c.arg(1), r, written);
     return r;
 }
+
+NTSYS(NtDeviceIoControlFile) {
+    // (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode,
+    //  InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength)
+    if (!c.arg(5) && false) {}
+    if (c.arg32(5) == 0x500016 && c.arg(6) && c.arg32(7) >= 16 && *gp<u64>(c.arg(6)) == ~1ull) {
+        u64 pp = *gp<u64>(process().peb + 0x20);
+        LOG_INFO("[dbg] ioctl -2: pp=%llx std %llx %llx %llx con %llx flags %x", (unsigned long long)pp,
+                 (unsigned long long)*gp<u64>(pp + 0x20), (unsigned long long)*gp<u64>(pp + 0x28),
+                 (unsigned long long)*gp<u64>(pp + 0x30), (unsigned long long)*gp<u64>(pp + 0x10),
+                 *gp<u32>(pp + 0xa4));
+    }
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    u64 iosb = c.arg(4), event = c.arg(1);
+    u32 code = c.arg32(5);
+    u64 inbuf = c.arg(6);
+    u32 inlen = c.arg32(7);
+    u64 outbuf = c.arg(8);
+    u32 outlen = c.arg32(9);
+    if (f->dev != File::Dev::Console) {
+        LOG_TRACE("[ioctl] %x on non-console device", code);
+        if (iosb) put_iosb(iosb, st::INVALID_DEVICE_REQUEST, 0);
+        event_signal(event);
+        return st::INVALID_DEVICE_REQUEST;
+    }
+    u64 info = 0;
+    NTSTATUS r = console_ioctl(*f, code, inbuf, inlen, outbuf, outlen, info);
+    if (iosb) put_iosb(iosb, r, info);
+    event_signal(event);
+    return r;
+}
+
+NTSYS(NtFsControlFile) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    u64 iosb = c.arg(4), event = c.arg(1);
+    if (f->dev == File::Dev::Console) {
+        u64 info = 0;
+        NTSTATUS r = console_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
+        if (iosb) put_iosb(iosb, r, info);
+        event_signal(event);
+        return r;
+    }
+    if (iosb) put_iosb(iosb, st::INVALID_DEVICE_REQUEST, 0);
+    event_signal(event);
+    return st::INVALID_DEVICE_REQUEST;
+}
+
+NTSYS(NtCreateNamedPipeFile) { return st::NOT_SUPPORTED; }
 
 // ---- directory enumeration ------------------------------------------------------------------
 

@@ -3,7 +3,7 @@ CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-fram
 LDLIBS ?= -lsqlite3
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry
+INCLUDE_DIRS := common runtime memory boot fs server client registry console
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)

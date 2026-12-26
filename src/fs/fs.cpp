@@ -317,10 +317,15 @@ NTSTATUS object_path(u64 attrs, std::u16string& out) {
             out = prefix;
             return st::SUCCESS;
         }
-        if (name[0] != u'\\' && !is_drive_path(name) && !starts_with_i(name, u"\\??\\") &&
-            !starts_with_i(name, u"\\\\?\\")) {
-            if (!prefix.empty() && prefix.back() != u'\\') prefix += u'\\';
-            out = prefix + name;
+        if (!is_drive_path(name) && !starts_with_i(name, u"\\??\\") && !starts_with_i(name, u"\\\\?\\")) {
+            // Like the NT object manager: a relative name is appended to the root, even if it starts
+            // with a backslash. This is how kernelbase opens \Connect under a ConDrv handle.
+            if (!prefix.empty() && prefix.back() == u'\\') prefix.pop_back();
+            if (!name.empty() && name[0] == u'\\') {
+                out = prefix + name;
+            } else {
+                out = prefix + u"\\" + name;
+            }
             return st::SUCCESS;
         }
     }

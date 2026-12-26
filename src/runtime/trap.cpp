@@ -20,6 +20,7 @@
 
 #include "log.hpp"
 #include "vm.hpp"
+#include "console.hpp"
 #include "kernel_client.hpp"
 
 extern "C" [[noreturn]] void nt_enter_guest(uint64_t context, uint64_t ntdll_base, uint64_t rsp, uint64_t entry);
@@ -294,6 +295,7 @@ void dump_state(ucontext_t* uc, u64 addr) {
 
 
 void exit_process(u32 status) {
+    console_shutdown_process();
     if (auto p = process_ref(); p && p->server_obj) client().terminate_process(p->server_obj, status);
     LOG_INFO("[process] exit status 0x%x", status);
     _exit(static_cast<int>(status));
@@ -306,6 +308,7 @@ void exit_current_thread(u32 status) {
     if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
     client().disconnect();
     if (last) {
+        console_shutdown_process();
         LOG_INFO("[process] exit status 0x%x", status);
         _exit(static_cast<int>(status));
     }

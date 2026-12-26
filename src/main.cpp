@@ -16,6 +16,7 @@
 #include "fs.hpp"
 #include "log.hpp"
 #include "server.hpp"
+#include "console.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -43,6 +44,9 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--server") {
         if (argc < 3) return 2;
         return run_server(argv[2]);
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--console-host") {
+        return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
     }
 #ifndef PR_SET_PTRACER
 #define PR_SET_PTRACER 0x59616d61
