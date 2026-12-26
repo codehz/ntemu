@@ -69,6 +69,7 @@ extern thread_local Thread* t_self;
 Process& process();
 std::shared_ptr<Process> process_ref();
 std::shared_ptr<Thread> thread_ref();
+void set_process_ref(std::shared_ptr<Process> p);
 void set_thread_ref(std::shared_ptr<Thread> th);
 
 // Register state conversion.

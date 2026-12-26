@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -348,7 +349,9 @@ void csr_init();
 
 [[noreturn]] void boot(const BootSpec& spec) {
     auto& as = AddressSpace::get();
-    auto& proc = process();
+    auto proc_ptr = kernel().create_process();
+    set_process_ref(proc_ptr);
+    auto& proc = *proc_ptr;
 
     setup_kusd();
     csr_init();
@@ -403,8 +406,6 @@ void csr_init();
     note_module(eb, g_exe->img.size_of_image, image_nt);
     proc.image_base = eb;
     proc.image_path = image_nt;
-    proc.pid = static_cast<u64>(getpid()) * 8;
-    proc.parent_pid = 0;
 
     // PEB.
     u64 p = alloc_guest(0x1000);
@@ -548,15 +549,13 @@ void csr_init();
     *gp<u64>(p + peb::ProcessParameters) = pp;
 
     // The initial thread.
-    auto th = std::make_shared<Thread>();
-    th->tid = proc.pid + 4;
+    auto th = kernel().create_thread(proc_ptr);
     s = setup_thread_memory(th.get(), g_exe->img.stack_reserve);
     if (!nt::ok(s)) {
         logf("fatal: cannot allocate the initial thread");
         _exit(70);
     }
     *gp<u16>(th->teb + teb::SameTebFlags) = 0x400;  // InitialThread
-    t_self = th.get();
     set_thread_ref(th);
     proc.exit_status = st::PENDING;
 

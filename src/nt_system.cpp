@@ -9,6 +9,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -394,7 +395,7 @@ static void ensure_namespace() {
     static bool done = false;
     if (done) return;
     done = true;
-    auto& ns = Namespace::get();
+    auto& ns = kernel().ns();
     for (const char16_t* path : {u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??"}) {
         std::shared_ptr<Object> existing;
         auto d = std::make_shared<Object>(ObjType::Directory);
@@ -409,7 +410,7 @@ NTSYS(NtOpenDirectoryObject) {
     std::u16string path;
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
-    auto o = Namespace::get().lookup(path);
+    auto o = kernel().ns().lookup(path);
     if (!o) {
         LOG_INFO("[object] directory %s not found", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
@@ -427,7 +428,7 @@ NTSYS(NtCreateDirectoryObject) {
     auto d = std::make_shared<Object>(ObjType::Directory);
     if (!path.empty()) {
         std::shared_ptr<Object> existing;
-        if (!Namespace::get().insert(path, d, existing)) {
+        if (!kernel().ns().insert(path, d, existing)) {
             if (!(handle_attributes(c.arg(2)) & OBJ_OPENIF)) return st::OBJECT_NAME_COLLISION;
             d = std::static_pointer_cast<Object>(existing);
         }
@@ -449,7 +450,7 @@ NTSYS(NtQueryDirectoryObject) {
     u64 ctx_ptr = c.arg(5);
     u64* ret_len = out_ptr<u64>(c.arg(6));
     u32 index = (restart || !ctx_ptr) ? 0 : static_cast<u32>(*gp<u64>(ctx_ptr) & 0xFFFFFFFFu);
-    auto entries = Namespace::get().list(d->name);
+    auto entries = kernel().ns().list(d->name);
     if (index >= entries.size()) {
         if (ret_len) *ret_len = 0;
         return st::NO_MORE_ENTRIES;
@@ -496,7 +497,7 @@ NTSYS(NtOpenSymbolicLinkObject) {
     std::u16string path;
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
-    auto o = Namespace::get().lookup(path);
+    auto o = kernel().ns().lookup(path);
     if (!o) return st::OBJECT_NAME_NOT_FOUND;
     if (o->type != ObjType::SymbolicLink && o->type != ObjType::Directory) return st::OBJECT_TYPE_MISMATCH;
     *gp<u64>(c.arg(0)) = handles().insert(o, c.arg32(1), handle_attributes(c.arg(2)));

@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -74,8 +75,7 @@ static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
     if (event) {
         NTSTATUS es;
         if (auto ev = ref_as<Event>(event, ObjType::Event, es)) {
-            ev->set_signaled(true);
-            wake_waiters();
+            kernel().signal(*ev, true);
         }
     }
 }
@@ -178,10 +178,7 @@ NTSYS(NtOpenFile) {
 }
 
 NTSYS(NtClose) {
-    u64 h = c.arg(0);
-    NTSTATUS s = handles().close(h);
-    wake_waiters();
-    return s;
+    return handles().close(c.arg(0));
 }
 
 // ---- read/write ----------------------------------------------------------------------------

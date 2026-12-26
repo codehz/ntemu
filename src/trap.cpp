@@ -18,6 +18,7 @@
 
 #include "log.hpp"
 #include "vm.hpp"
+#include "kernel.hpp"
 
 extern "C" [[noreturn]] void nt_enter_guest(uint64_t context, uint64_t ntdll_base, uint64_t rsp, uint64_t entry);
 
@@ -58,12 +59,16 @@ static unsigned long g_direct_start, g_direct_len;
 }
 
 thread_local Thread* t_self = nullptr;
-static std::shared_ptr<Process> g_process = std::make_shared<Process>();
-static std::shared_ptr<Thread> g_thread;
-Process& process() { return *g_process; }
-std::shared_ptr<Process> process_ref() { return g_process; }
-std::shared_ptr<Thread> thread_ref() { return g_thread; }
-void set_thread_ref(std::shared_ptr<Thread> th) { g_thread = std::move(th); }
+static thread_local std::shared_ptr<Process> t_process;
+static thread_local std::shared_ptr<Thread> t_thread;
+Process& process() { return *t_process; }
+std::shared_ptr<Process> process_ref() { return t_process; }
+std::shared_ptr<Thread> thread_ref() { return t_thread; }
+void set_process_ref(std::shared_ptr<Process> p) { t_process = std::move(p); }
+void set_thread_ref(std::shared_ptr<Thread> th) {
+    t_thread = std::move(th);
+    t_self = t_thread.get();
+}
 
 static std::vector<std::pair<u64, u64>> g_host_text;  // executable host code ranges
 // Collect the executable host mappings, used to recognise host PCs and the SIGSYS restorer.
@@ -239,16 +244,21 @@ void dump_state(ucontext_t* uc, u64 addr) {
 
 
 void exit_process(u32 status) {
+    if (auto p = process_ref()) {
+        std::lock_guard lk(kernel().wait_mutex());
+        p->exit_status = status;
+        kernel().wake_locked(*p);
+    }
     LOG_INFO("[process] exit status 0x%x", status);
     _exit(static_cast<int>(status));
 }
 
 void exit_current_thread(u32 status) {
-    if (t_self) {
-        t_self->exited = true;
-        t_self->exit_status = status;
-    }
-    _exit(static_cast<int>(status));
+    auto th = thread_ref();
+    if (!th) _exit(static_cast<int>(status));
+    if (kernel().terminate_thread(th, status)) exit_process(status);
+    // The process has other live threads; only this host thread ends.
+    pthread_exit(nullptr);
 }
 
 // ---- signal handlers ---------------------------------------------------------------------

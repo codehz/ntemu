@@ -12,27 +12,8 @@ const char* type_name(ObjType t) {
     return names[static_cast<int>(t)];
 }
 
-std::mutex& wait_mutex() {
-    static std::mutex m;
-    return m;
-}
-
-std::condition_variable& wait_cv() {
-    static std::condition_variable cv;
-    return cv;
-}
-
-void wake_waiters() {
-    wait_cv().notify_all();
-}
-
 File::~File() {
     if (fd >= 0 && owns_fd) ::close(fd);
-}
-
-HandleTable& handles() {
-    static HandleTable t;
-    return t;
 }
 
 u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes) {
@@ -110,12 +91,6 @@ size_t HandleTable::size() {
         if (e.obj) ++n;
     return n;
 }
-
-Namespace& Namespace::get() {
-    static Namespace ns;
-    return ns;
-}
-
 std::shared_ptr<Object> Namespace::lookup(const std::u16string& path) {
     std::lock_guard lk(mu_);
     auto key = upcase(path);

@@ -21,32 +21,58 @@ const char* type_name(ObjType t);
 
 struct Thread;
 
+// A blocked thread registered on one or more waitable objects. Owned by the waiting
+// stack; registration and notification are guarded by Kernel::wait_mutex().
+struct Waiter {
+    std::condition_variable cv;
+    bool notified = false;
+};
+
 struct Object {
     explicit Object(ObjType t) : type(t) {}
     Object() : type(ObjType::Other) {}
     virtual ~Object() = default;
     ObjType type;
     std::u16string name;
+    std::vector<Waiter*> waiters;  // guarded by Kernel::wait_mutex()
     virtual bool waitable() const { return false; }
     virtual bool signaled(Thread*) const { return false; }
     virtual void consume(Thread*) {}
     virtual void set_signaled(bool) {}
 };
 
-// Process-wide wait lock: a thread that blocks sleeps on wait_cv until state changes.
-std::mutex& wait_mutex();
-std::condition_variable& wait_cv();
-void wake_waiters();
+struct HandleEntry {
+    std::shared_ptr<Object> obj;
+    u32 access = 0;
+    u32 attributes = 0;
+};
+
+class HandleTable {
+public:
+    u64 insert(std::shared_ptr<Object> obj, u32 access, u32 attributes);
+    bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
+    std::shared_ptr<Object> get(u64 handle);
+    bool entry(u64 handle, HandleEntry& out);
+    NTSTATUS close(u64 handle);
+    std::vector<std::pair<u64, HandleEntry>> snapshot();
+    size_t size();
+
+private:
+    std::mutex mu_;
+    std::vector<HandleEntry> entries_;
+    std::vector<u32> free_;
+};
 
 struct Thread : Object {
     Thread() : Object(ObjType::Thread) {}
+    u64 pid = 0;  // owning process
     u64 tid = 0;
     u64 teb = 0;
     u64 stack_base = 0;   // high end
     u64 stack_alloc = 0;  // low end
     u64 start = 0, param = 0;
-    u32 exit_status = st::PENDING;
-    bool exited = false;
+    std::atomic<u32> exit_status{st::PENDING};
+    bool exited = false;  // guarded by Kernel::wait_mutex()
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exited; }
 };
@@ -60,9 +86,10 @@ struct Process : Object {
     std::u16string image_path;  // NT path
     std::u16string command_line;
     std::atomic<u64> exiting{0};
-    u32 exit_status = st::PENDING;
+    std::atomic<u32> exit_status{st::PENDING};
+    HandleTable handles;  // handles are per process, not per kernel
     bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return exit_status != st::PENDING; }
+    bool signaled(Thread*) const override { return exit_status.load() != st::PENDING; }
     void set_signaled(bool) override {}
 };
 
@@ -87,7 +114,7 @@ struct File : Object {
 struct Event : Object {
     Event(bool manual, bool initial) : Object(ObjType::Event), manual(manual), state(initial) {}
     bool manual;
-    bool state;
+    bool state;  // guarded by Kernel::wait_mutex()
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return state; }
     void consume(Thread*) override {
@@ -98,8 +125,8 @@ struct Event : Object {
 
 struct Mutant : Object {
     Mutant(bool initial) : Object(ObjType::Mutant), state(initial) {}
-    u64 owner = 0;
-    u32 recursion = 0;
+    u64 owner = 0;     // guarded by Kernel::wait_mutex()
+    u32 recursion = 0;  // guarded by Kernel::wait_mutex()
     bool state = false;  // initially owned (abandoned)
     bool waitable() const override { return true; }
     bool signaled(Thread* t) const override { return !owner || (t && owner == t->tid); }
@@ -111,7 +138,7 @@ struct Mutant : Object {
 
 struct Semaphore : Object {
     Semaphore(i32 initial, i32 max) : Object(ObjType::Semaphore), count(initial), maximum(max) {}
-    i32 count;
+    i32 count;    // guarded by Kernel::wait_mutex()
     i32 maximum;
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return count > 0; }
@@ -139,28 +166,6 @@ struct Token : Object {
     u32 session_id = 1;
 };
 
-struct HandleEntry {
-    std::shared_ptr<Object> obj;
-    u32 access = 0;
-    u32 attributes = 0;
-};
-
-class HandleTable {
-public:
-    u64 insert(std::shared_ptr<Object> obj, u32 access, u32 attributes);
-    bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
-    std::shared_ptr<Object> get(u64 handle);
-    bool entry(u64 handle, HandleEntry& out);
-    NTSTATUS close(u64 handle);
-    std::vector<std::pair<u64, HandleEntry>> snapshot();
-    size_t size();
-
-private:
-    std::mutex mu_;
-    std::vector<HandleEntry> entries_;
-    std::vector<u32> free_;
-};
-
 HandleTable& handles();
 
 template <class T>
@@ -182,10 +187,9 @@ std::shared_ptr<T> ref_as(u64 h, ObjType want, NTSTATUS& s) {
     return std::static_pointer_cast<T>(o);
 }
 
-// Named kernel objects (\KnownDlls, etc.).
+// Named kernel objects (\KnownDlls, etc.). Owned by Kernel.
 class Namespace {
 public:
-    static Namespace& get();
     std::shared_ptr<Object> lookup(const std::u16string& path);
     bool insert(const std::u16string& path, std::shared_ptr<Object> obj, std::shared_ptr<Object>& existing);
     void remove(const std::u16string& path, Object* obj);

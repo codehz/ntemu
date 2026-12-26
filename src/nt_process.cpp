@@ -8,6 +8,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -81,7 +82,7 @@ NTSYS(NtQueryInformationProcess) {
                 i32 BasePriority;
                 u32 pad1;
                 u64 UniqueProcessId, InheritedFromUniqueProcessId;
-            } pbi{p.exit_status, 0, p.peb, (1ull << g_config.cpus) - 1, 8, 0, p.pid, p.parent_pid};
+            } pbi{static_cast<u32>(p.exit_status.load()), 0, p.peb, (1ull << g_config.cpus) - 1, 8, 0, p.pid, p.parent_pid};
             return put_fixed(buf, len, ret, pbi);
         }
         case 1: {  // ProcessIoCounters
@@ -244,7 +245,7 @@ NTSYS(NtQueryInformationThread) {
                 u64 UniqueProcess, UniqueThread;
                 u64 AffinityMask;
                 i32 Priority, BasePriority;
-            } tbi{th->exit_status, 0, th->teb, process().pid, th->tid, (1ull << g_config.cpus) - 1, 8, 0};
+            } tbi{th->exit_status.load(), 0, th->teb, process().pid, th->tid, (1ull << g_config.cpus) - 1, 8, 0};
             return put_fixed(buf, len, ret, tbi);
         }
         case 1: {  // ThreadTimes
@@ -293,13 +294,13 @@ NTSYS(NtOpenThread) {
     u32 access = c.arg32(1);
     u64 attrs = c.arg(2);
     u64 cid = c.arg(3);
-    auto self = thread_ref();
-    if (!self) return st::INVALID_HANDLE;
-    if (cid && *gp<u64>(cid + 8) == self->tid) {
-        *gp<u64>(handle_out) = handles().insert(self, access, handle_attributes(attrs));
-        return st::SUCCESS;
-    }
-    return st::OBJECT_NAME_NOT_FOUND;
+    if (!cid) return st::OBJECT_NAME_NOT_FOUND;
+    u64 pid = *gp<u64>(cid);
+    u64 tid = *gp<u64>(cid + 8);
+    auto th = kernel().find_thread(pid ? pid : process().pid, tid);
+    if (!th) return st::OBJECT_NAME_NOT_FOUND;
+    *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
+    return st::SUCCESS;
 }
 
 NTSYS(NtOpenProcess) {
@@ -307,11 +308,11 @@ NTSYS(NtOpenProcess) {
     u32 access = c.arg32(1);
     u64 attrs = c.arg(2);
     u64 cid = c.arg(3);
-    if (!cid || *gp<u64>(cid) == process().pid) {
-        *gp<u64>(handle_out) = handles().insert(process_ref(), access, handle_attributes(attrs));
-        return st::SUCCESS;
-    }
-    return st::OBJECT_NAME_NOT_FOUND;
+    u64 pid = cid ? *gp<u64>(cid) : process().pid;
+    auto p = kernel().find_process(pid);
+    if (!p) return st::OBJECT_NAME_NOT_FOUND;
+    *gp<u64>(handle_out) = handles().insert(p, access, handle_attributes(attrs));
+    return st::SUCCESS;
 }
 
 // ---- contexts and exceptions -----------------------------------------------------------------
@@ -386,9 +387,7 @@ NTSYS(NtTerminateThread) {
     if (!th) return s;
     u32 status = c.arg32(1);
     if (th.get() == t_self) exit_current_thread(status);
-    th->exited = true;
-    th->exit_status = status;
-    wake_waiters();
+    if (kernel().terminate_thread(th, status)) exit_process(status);
     return st::SUCCESS;
 }
 

@@ -11,6 +11,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -51,7 +52,7 @@ static std::shared_ptr<Object> open_known_dll(const std::u16string& path) {
     std::u16string up = upcase(path);
     const std::u16string prefix = u"\\KNOWNDLLS\\";
     if (up.compare(0, prefix.size(), prefix) != 0) return nullptr;
-    auto existing = Namespace::get().lookup(path);
+    auto existing = kernel().ns().lookup(path);
     if (existing) return existing;
     std::u16string name = path.substr(prefix.size());
     if (name.empty() || name.find(u'\\') != std::u16string::npos) return nullptr;
@@ -61,7 +62,7 @@ static std::shared_ptr<Object> open_known_dll(const std::u16string& path) {
     auto sec = make_image_section(rp.host, u"\\??\\C:\\Windows\\System32\\" + name, s);
     if (!sec) return nullptr;
     std::shared_ptr<Object> old;
-    Namespace::get().insert(path, sec, old);
+    kernel().ns().insert(path, sec, old);
     return sec;
 }
 
@@ -126,7 +127,7 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
     std::shared_ptr<Object> obj = sec;
     if (!path.empty()) {
         std::shared_ptr<Object> old;
-        if (!Namespace::get().insert(path, sec, old)) {
+        if (!kernel().ns().insert(path, sec, old)) {
             if (!(handle_attributes(attrs) & OBJ_OPENIF)) return st::OBJECT_NAME_COLLISION;
             if (old->type != ObjType::Section) return st::OBJECT_TYPE_MISMATCH;
             obj = old;
@@ -150,7 +151,7 @@ NTSYS(NtOpenSection) {
     NTSTATUS s = object_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
     LOG_TRACE("[section] open %s", narrow(path).c_str());
-    std::shared_ptr<Object> o = Namespace::get().lookup(path);
+    std::shared_ptr<Object> o = kernel().ns().lookup(path);
     if (!o) o = open_known_dll(path);
     if (!o) return st::OBJECT_NAME_NOT_FOUND;
     if (o->type != ObjType::Section) return st::OBJECT_TYPE_MISMATCH;

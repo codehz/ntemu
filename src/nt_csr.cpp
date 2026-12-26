@@ -14,6 +14,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "kernel.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -116,10 +117,10 @@ CsrShared& shared() {
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
 
     std::shared_ptr<Object> ex;
-    Namespace::get().insert(u"\\Sessions\\1\\Windows\\SharedSection", sec, ex);
+    kernel().ns().insert(u"\\Sessions\\1\\Windows\\SharedSection", sec, ex);
     ss.port = std::make_shared<Port>();
     ss.port->csr = true;
-    Namespace::get().insert(u"\\Sessions\\1\\Windows\\ApiPort", ss.port, ex);
+    kernel().ns().insert(u"\\Sessions\\1\\Windows\\ApiPort", ss.port, ex);
     return ss;
 }
 
@@ -165,7 +166,7 @@ NTSYS(NtConnectPort) {
     //  ConnectionInformation, ConnectionInformationLength)
     CsrShared& ss = shared();
     std::u16string path = read_ustr(c.arg(1));
-    auto o = Namespace::get().lookup(path);
+    auto o = kernel().ns().lookup(path);
     if (!o) {
         LOG_INFO("[port] %s not found", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
