@@ -20,7 +20,6 @@
 #include "vm.hpp"
 
 namespace nt {
-extern "C" [[noreturn]] void nt_enter_guest(u64 context, u64 ntdll_base, u64 rsp, u64 entry);
 
 BootConfig g_config;
 NtdllEntry g_ntdll;
@@ -590,7 +589,7 @@ void csr_init();
         logf("fatal: ARCH_SET_GS failed: %s", strerror(errno));
         _exit(70);
     }
-    nt_enter_guest(ctx_at, nb, init_rsp, g_ntdll.LdrInitializeThunk);
+    enter_guest(ctx_at, nb, init_rsp, g_ntdll.LdrInitializeThunk);
 }
 
 }  // namespace nt

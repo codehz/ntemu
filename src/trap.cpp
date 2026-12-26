@@ -1,17 +1,15 @@
 #include "syscall.hpp"
 
-#include <asm/prctl.h>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
+#include <linux/prctl.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
-#include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 
@@ -42,9 +40,22 @@ nt_enter_guest:
     xor %edi, %edi
     jmp *%rax
 .size nt_enter_guest, .-nt_enter_guest
+
 )");
 
+
 namespace nt {
+
+// One-byte thread-local switch read by the kernel: BLOCK traps Windows syscalls, ALLOW lets host
+// libc make its own syscalls while a handler or setup code runs.
+static thread_local constinit volatile u8 t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+// Always-allowed executable range containing the installed SIGSYS restorer, for rt_sigreturn.
+static unsigned long g_direct_start, g_direct_len;
+
+[[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
+    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
+    nt_enter_guest(context_ptr, ntdll_base, stack_rsp, entry);
+}
 
 thread_local Thread* t_self = nullptr;
 static std::shared_ptr<Process> g_process = std::make_shared<Process>();
@@ -55,6 +66,24 @@ std::shared_ptr<Thread> thread_ref() { return g_thread; }
 void set_thread_ref(std::shared_ptr<Thread> th) { g_thread = std::move(th); }
 
 static std::vector<std::pair<u64, u64>> g_host_text;  // executable host code ranges
+// Collect the executable host mappings, used to recognise host PCs and the SIGSYS restorer.
+static void collect_host_text() {
+    FILE* f = std::fopen("/proc/self/maps", "re");
+    if (!f) {
+        logf("fatal: cannot read /proc/self/maps");
+        _exit(70);
+    }
+    char line[512];
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned long long a, b;
+        char perms[8] = {};
+        if (std::sscanf(line, "%llx-%llx %7s", &a, &b, perms) == 3 && perms[2] == 'x') {
+            // Ignore mappings above the 47-bit user range (e.g. the x86_64 vsyscall page).
+            if (b <= (1ull << 47)) g_host_text.emplace_back(a, b);
+        }
+    }
+    std::fclose(f);
+}
 
 namespace {
 struct Module { u64 base, size; std::string name; };
@@ -224,14 +253,25 @@ void exit_current_thread(u32 status) {
 
 // ---- signal handlers ---------------------------------------------------------------------
 
+#ifndef SYS_USER_DISPATCH
+static constexpr int SYS_USER_DISPATCH = 2;
+#endif
+
 static void on_sigsys(int, siginfo_t* si, void* ucv) {
+    u8 prev = t_dispatch;
+    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+    if (prev != SYSCALL_DISPATCH_FILTER_BLOCK || !si || si->si_code != SYS_USER_DISPATCH ||
+        si->si_arch != AUDIT_ARCH_X86_64) {
+        static constexpr char msg[] = "fatal: unexpected SIGSYS\n";
+        ssize_t n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+        (void)n;
+        _exit(128 + SIGSYS);
+    }
     auto* uc = static_cast<ucontext_t*>(ucv);
-    u64 pc = static_cast<u64>(uc->uc_mcontext.gregs[REG_RIP]);
-    u32 ssn = static_cast<u32>(uc->uc_mcontext.gregs[REG_RAX]) & 0xFFFFu;
-    (void)pc;
-    (void)si;
+    u32 ssn = static_cast<u32>(si->si_syscall) & 0xFFFFu;
     Call c{uc};
     dispatch_syscall(ssn, c);
+    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
 }
 
 static const char* signal_name(int sig) {
@@ -247,6 +287,7 @@ static const char* signal_name(int sig) {
 }
 
 static void on_fault(int sig, siginfo_t* si, void* ucv) {
+    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
     auto* uc = static_cast<ucontext_t*>(ucv);
     LOG_WARN("[crash] %s in %s code: addr=%llx", signal_name(sig),
              host_pc(static_cast<u64>(uc->uc_mcontext.gregs[REG_RIP])) ? "host" : "Windows",
@@ -255,75 +296,54 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
     _exit(128 + sig);
 }
 
-// ---- seccomp -----------------------------------------------------------------------------
 
-static void install_seccomp() {
-    FILE* f = std::fopen("/proc/self/maps", "re");
-    if (!f) {
-        logf("fatal: cannot read /proc/self/maps");
-        _exit(70);
-    }
-    char line[512];
-    while (std::fgets(line, sizeof(line), f)) {
-        unsigned long long a, b;
-        char perms[8] = {};
-        if (std::sscanf(line, "%llx-%llx %7s", &a, &b, perms) == 3 && perms[2] == 'x') {
-            // Ignore mappings above the 47-bit user range (e.g. the x86_64 vsyscall page),
-            // whose addresses would overflow the 4 GiB window split below.
-            if (b <= (1ull << 47)) g_host_text.emplace_back(a, b);
-        }
-    }
-    std::fclose(f);
-
-    std::vector<std::pair<u64, u64>> parts;
-    for (auto [a, b] : g_host_text) {
-        while (a < b) {
-            u64 win_end = (a | 0xFFFFFFFFull) + 1;
-            u64 e = std::min<u64>(b, win_end);
-            parts.emplace_back(a, e);
-            a = e;
-        }
-    }
-    constexpr u32 kIpLo = offsetof(seccomp_data, instruction_pointer);
-    constexpr u32 kIpHi = kIpLo + 4;
-    std::vector<sock_filter> prog;
-    prog.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch)));
-    prog.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
-    prog.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
-    prog.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kIpHi));
-    for (auto [a, e] : parts) {
-        u32 hi = static_cast<u32>(a >> 32);
-        u32 lo = static_cast<u32>(a);
-        u32 last = static_cast<u32>(e - 1);
-        prog.push_back(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, hi, 0, 5));
-        prog.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kIpLo));
-        prog.push_back(BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, lo, 0, 2));
-        prog.push_back(BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, last, 1, 0));
-        prog.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
-        prog.push_back(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kIpHi));
-    }
-    prog.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP));
-    sock_fprog fp{static_cast<unsigned short>(prog.size()), prog.data()};
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-        logf("fatal: PR_SET_NO_NEW_PRIVS failed: %s", strerror(errno));
-        _exit(70);
-    }
-    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fp) != 0) {
-        logf("fatal: seccomp filter rejected: %s", strerror(errno));
-        _exit(70);
-    }
-    LOG_INFO("[trap] seccomp active: %zu host code ranges pass, every other syscall traps", g_host_text.size());
+[[noreturn]] static void fatal_syscall(const char* operation, int error) {
+    logf("fatal: %s failed: %s", operation, strerror(error));
+    _exit(70);
 }
 
 void trap_init() {
+    collect_host_text();
+
     struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = on_sigsys;
-    sigaction(SIGSYS, &sa, nullptr);
+    if (sigaction(SIGSYS, &sa, nullptr) != 0) {
+        int e = errno;
+        fatal_syscall("sigaction", e);
+    }
+
+    struct sigaction installed{};
+    if (sigaction(SIGSYS, nullptr, &installed) != 0) {
+        int e = errno;
+        fatal_syscall("sigaction query SIGSYS", e);
+    }
+    u64 restorer = reinterpret_cast<u64>(installed.sa_restorer);
+    bool found = false;
+    if (restorer) {
+        for (auto& [a, b] : g_host_text) {
+            if (a <= restorer && restorer < b) {
+                g_direct_start = a;
+                g_direct_len = b - a;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        logf("fatal: cannot locate SIGSYS restorer in host executable mappings");
+        _exit(70);
+    }
+
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sa.sa_sigaction = on_fault;
-    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) sigaction(s, &sa, nullptr);
-    install_seccomp();
+    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) {
+        if (sigaction(s, &sa, nullptr) != 0) {
+            int e = errno;
+            fatal_syscall("sigaction", e);
+        }
+    }
 }
 
 void trap_thread_init(Thread* th) {
@@ -336,7 +356,24 @@ void trap_thread_init(Thread* th) {
     ss.ss_sp = p;
     ss.ss_size = 1u << 20;
     ss.ss_flags = 0;
-    sigaltstack(&ss, nullptr);
+    if (sigaltstack(&ss, nullptr) != 0) {
+        int e = errno;
+        fatal_syscall("sigaltstack", e);
+    }
+
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGSYS);
+    int err = pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
+    if (err != 0) fatal_syscall("pthread_sigmask", err);
+
+    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+    if (prctl(PR_SET_SYSCALL_USER_DISPATCH, static_cast<unsigned long>(PR_SYS_DISPATCH_ON), g_direct_start,
+              g_direct_len, reinterpret_cast<unsigned long>(const_cast<u8*>(&t_dispatch))) != 0) {
+        int e = errno;
+        fatal_syscall("PR_SET_SYSCALL_USER_DISPATCH", e);
+    }
+    LOG_INFO("[trap] syscall user dispatch active");
     (void)th;
 }
 
