@@ -94,10 +94,9 @@ struct RemoteRegion {
     u32 prot = 0;
 };
 
-
 struct ThreadGate {
     int fd = -1;
-    u32* word = nullptr;
+    ThreadControl* page = nullptr;
 };
 
 struct ProcState {
@@ -108,7 +107,7 @@ struct ProcState {
             if (fd >= 0) ::close(fd);
         for (auto& [tid, gate] : thread_gates) {
             if (gate.fd >= 0) ::close(gate.fd);
-            if (gate.word) ::munmap(gate.word, 0x1000);
+            if (gate.page) ::munmap(gate.page, 0x1000);
         }
     }
     std::shared_ptr<Process> proc;
@@ -527,17 +526,19 @@ struct Server {
             ::close(fd);
             return;
         }
-        auto* word = static_cast<u32*>(p);
-        __atomic_store_n(word, suspended ? 1u : 0u, __ATOMIC_RELEASE);
-        ps.thread_gates[tid] = ThreadGate{fd, word};
+        auto* page = static_cast<ThreadControl*>(p);
+        __atomic_store_n(&page->suspended, suspended ? 1u : 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&page->parked, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&page->apply, 0u, __ATOMIC_RELEASE);
+        ps.thread_gates[tid] = ThreadGate{fd, page};
     }
 
     static void set_gate_state(ProcState& ps, u64 tid, bool suspended) {
         auto it = ps.thread_gates.find(tid);
-        if (it == ps.thread_gates.end() || !it->second.word) return;
-        __atomic_store_n(it->second.word, suspended ? 1u : 0u, __ATOMIC_RELEASE);
+        if (it == ps.thread_gates.end() || !it->second.page) return;
+        __atomic_store_n(&it->second.page->suspended, suspended ? 1u : 0u, __ATOMIC_RELEASE);
         if (!suspended)
-            ::syscall(SYS_futex, it->second.word, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
+            ::syscall(SYS_futex, &it->second.page->suspended, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
     }
 
 

@@ -697,7 +697,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     u64 arena_size = 64ull << 20;
     u64 arena_base = alloc_guest(arena_size);
     client().set_process_ready(ids.proc_obj, p, eb, pp, arena_base, arena_size);
-    if (th->suspend_gate && __atomic_load_n(th->suspend_gate, __ATOMIC_ACQUIRE)) {
+    if (th->suspend_gate && __atomic_load_n(&th->suspend_gate->suspended, __ATOMIC_ACQUIRE)) {
         LOG_INFO("[boot] initial thread suspended");
         wait_thread_gate(th->suspend_gate);
     }

@@ -77,7 +77,7 @@ struct Thread : Object {
     u64 create_time = 0;
     std::atomic<u64> host_tid{0};
     std::atomic<bool> suspended{false};
-    u32* suspend_gate = nullptr;
+    ThreadControl* suspend_gate = nullptr;
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exited; }
 };

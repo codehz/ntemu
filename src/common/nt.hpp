@@ -173,6 +173,15 @@ static_assert(offsetof(Context, Rsp) == 0x98);
 static_assert(offsetof(Context, R8) == 0xB8);
 static_assert(offsetof(Context, Rip) == 0xF8);
 
+struct alignas(16) ThreadControl {
+    u32 suspended;
+    u32 parked;
+    u32 apply;
+    u32 pad;
+    Context context;
+};
+static_assert(sizeof(ThreadControl) <= 0x1000);
+
 constexpr u32 EXCEPTION_MAXIMUM_PARAMETERS = 15;
 struct ExceptionRecord {
     u32 ExceptionCode;

@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <linux/futex.h>
 
 #include <poll.h>
 #include <algorithm>
@@ -436,33 +437,95 @@ NTSYS(NtContinueEx) {
     return st::SUCCESS;
 }
 
+static bool wait_thread_parked(ThreadControl* page, u32 want, int timeout_ms = 1000) {
+    if (!page) return false;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (__atomic_load_n(&page->parked, __ATOMIC_ACQUIRE) != want) {
+        auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) return false;
+        timespec ts{static_cast<time_t>(left / 1000000000LL), static_cast<long>(left % 1000000000LL)};
+        long r = ::syscall(SYS_futex, &page->parked, FUTEX_WAIT, want == 1u ? 0u : 1u, &ts, nullptr, 0);
+        if (r != 0 && errno != EAGAIN && errno != ETIMEDOUT && errno != EINTR) return false;
+    }
+    return true;
+}
+
+static NTSTATUS suspend_for_context(const std::shared_ptr<Thread>& th, ThreadControl* page, bool& auto_suspend) {
+    auto_suspend = false;
+    if (__atomic_load_n(&page->suspended, __ATOMIC_ACQUIRE) == 0) {
+        if (!th->server_obj) return st::NOT_SUPPORTED;
+        NTSTATUS rs = client().set_thread_suspended(th->server_obj, true, nullptr);
+        if (!nt::ok(rs)) return rs;
+        th->suspended.store(true);
+        auto_suspend = true;
+    }
+    if (!wait_thread_parked(page, 1)) {
+        if (auto_suspend) {
+            client().set_thread_suspended(th->server_obj, false, nullptr);
+            th->suspended.store(false);
+        }
+        return st::TIMEOUT;
+    }
+    return st::SUCCESS;
+}
+
+static NTSTATUS resume_from_context(const std::shared_ptr<Thread>& th, ThreadControl* page, bool auto_suspend,
+                                    bool wait_cleared) {
+    if (!auto_suspend) return st::SUCCESS;
+    NTSTATUS rs = client().set_thread_suspended(th->server_obj, false, nullptr);
+    if (!nt::ok(rs)) return rs;
+    th->suspended.store(false);
+    if (wait_cleared) wait_thread_parked(page, 0);
+    return st::SUCCESS;
+}
+
 NTSYS(NtGetContextThread) {
     NTSTATUS s;
     auto th = thread_of(c, c.arg(0), s);
     if (!th) return s;
     u64 out = c.arg(1);
     if (!out) return st::ACCESS_VIOLATION;
-    Context cur;
-    context_from_uc(c.uc, cur);
     u32 flags = *gp<u32>(out);
+    if (th.get() == t_self) {
+        Context cur;
+        context_from_uc(c.uc, cur);
+        cur.ContextFlags = flags;
+        cur.Rax = st::SUCCESS;
+        std::memcpy(gp<void>(out), &cur, sizeof(cur));
+        return st::SUCCESS;
+    }
+    ThreadControl* page = th->suspend_gate;
+    if (!page) return st::NOT_SUPPORTED;
+    bool auto_suspend = false;
+    NTSTATUS es = suspend_for_context(th, page, auto_suspend);
+    if (!nt::ok(es)) return es;
+    Context cur = page->context;
     cur.ContextFlags = flags;
-    if (th.get() == t_self) cur.Rax = st::SUCCESS;
     std::memcpy(gp<void>(out), &cur, sizeof(cur));
-    return st::SUCCESS;
+    NTSTATUS rs = resume_from_context(th, page, auto_suspend, true);
+    return nt::ok(rs) ? st::SUCCESS : rs;
 }
 
 NTSYS(NtSetContextThread) {
     NTSTATUS s;
     auto th = thread_of(c, c.arg(0), s);
     if (!th) return s;
+    if (!c.arg(1)) return st::ACCESS_VIOLATION;
     Context ctx;
     std::memcpy(&ctx, gp<void>(c.arg(1)), sizeof(ctx));
     if (th.get() == t_self) {
         apply_context(c, ctx);
         return st::SUCCESS;
     }
-    LOG_TRACE("[thread] NtSetContextThread on another thread not supported");
-    return st::NOT_SUPPORTED;
+    ThreadControl* page = th->suspend_gate;
+    if (!page) return st::NOT_SUPPORTED;
+    bool auto_suspend = false;
+    NTSTATUS es = suspend_for_context(th, page, auto_suspend);
+    if (!nt::ok(es)) return es;
+    page->context = ctx;
+    __atomic_store_n(&page->apply, 1u, __ATOMIC_RELEASE);
+    NTSTATUS rs = resume_from_context(th, page, auto_suspend, true);
+    return nt::ok(rs) ? st::SUCCESS : rs;
 }
 
 NTSYS(NtRaiseException) {

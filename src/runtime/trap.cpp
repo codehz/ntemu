@@ -95,26 +95,26 @@ std::shared_ptr<Process> process_ref() { return t_process; }
 std::shared_ptr<Thread> thread_ref() { return t_thread; }
 void set_process_ref(std::shared_ptr<Process> p) { t_process = std::move(p); }
 
-static thread_local u32* t_suspend_word = nullptr;
+static thread_local ThreadControl* t_suspend_page = nullptr;
 
-u32* map_thread_gate(int fd) {
+ThreadControl* map_thread_gate(int fd) {
     if (fd < 0) return nullptr;
     void* p = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     ::close(fd);
     if (p == MAP_FAILED) return nullptr;
-    return static_cast<u32*>(p);
+    return static_cast<ThreadControl*>(p);
 }
 
-static void gate_wait(u32* word) {
-    if (!word) return;
-    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) != 0) {
-        long r = ::syscall(SYS_futex, word, FUTEX_WAIT, 1u, nullptr, nullptr, 0);
+static void gate_wait(ThreadControl* page) {
+    if (!page) return;
+    while (__atomic_load_n(&page->suspended, __ATOMIC_ACQUIRE) != 0) {
+        long r = ::syscall(SYS_futex, &page->suspended, FUTEX_WAIT, 1u, nullptr, nullptr, 0);
         if (r != 0 && errno != EAGAIN && errno != EINTR) break;
     }
 }
 
-void wait_thread_gate(u32* word) { gate_wait(word); }
-void set_thread_suspend_gate(u32* word) { t_suspend_word = word; }
+void wait_thread_gate(ThreadControl* page) { gate_wait(page); }
+void set_thread_suspend_gate(ThreadControl* page) { t_suspend_page = page; }
 void set_thread_ref(std::shared_ptr<Thread> th) {
     t_thread = std::move(th);
     t_self = t_thread.get();
@@ -364,10 +364,25 @@ static void on_thread_kill(int, siginfo_t*, void*) {
     ::syscall(SYS_exit, 0);
 }
 
-static void on_thread_suspend(int, siginfo_t*, void*) {
+static void on_thread_suspend(int, siginfo_t*, void* ucv) {
     u8 prev = t_dispatch;
     t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
-    gate_wait(t_suspend_word);
+    if (ThreadControl* page = t_suspend_page) {
+        auto* uc = static_cast<ucontext_t*>(ucv);
+        context_from_uc(uc, page->context);
+        __atomic_store_n(&page->parked, 1u, __ATOMIC_RELEASE);
+        ::syscall(SYS_futex, &page->parked, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
+        while (__atomic_load_n(&page->suspended, __ATOMIC_ACQUIRE) != 0) {
+            long r = ::syscall(SYS_futex, &page->suspended, FUTEX_WAIT, 1u, nullptr, nullptr, 0);
+            if (r != 0 && errno != EAGAIN && errno != EINTR) break;
+        }
+        if (__atomic_load_n(&page->apply, __ATOMIC_ACQUIRE) != 0) {
+            context_to_uc(page->context, uc);
+            __atomic_store_n(&page->apply, 0u, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&page->parked, 0u, __ATOMIC_RELEASE);
+        ::syscall(SYS_futex, &page->parked, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
+    }
     t_dispatch = prev;
 }
 
