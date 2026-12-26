@@ -346,52 +346,6 @@ NameInfo KernelClient::create_event(const std::u16string& name, bool manual, boo
     ni.kind = static_cast<u32>(ObjType::Event);
     return ni;
 }
-
-NTSTATUS KernelClient::set_event(u64 objid, bool* prev) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::SetEvent, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (prev) *prev = in.r32() != 0;
-    return s;
-}
-
-NTSTATUS KernelClient::clear_event(u64 objid, bool* prev) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::ClearEvent, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (prev) *prev = in.r32() != 0;
-    return s;
-}
-
-NTSTATUS KernelClient::pulse_event(u64 objid, bool* prev) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::PulseEvent, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (prev) *prev = in.r32() != 0;
-    return s;
-}
-
-NTSTATUS KernelClient::query_event(u64 objid, bool& manual, bool& state) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::QueryEvent, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    manual = in.r32() != 0;
-    state = in.r32() != 0;
-    return s;
-}
-
 NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, bool open_if) {
     BufOut o;
     o.wstr(name);
@@ -406,28 +360,6 @@ NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, b
     ni.objid = in.r64();
     ni.kind = static_cast<u32>(ObjType::Mutant);
     return ni;
-}
-
-NTSTATUS KernelClient::release_mutant(u64 objid, u32* prev) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::ReleaseMutant, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (prev) *prev = in.r32();
-    return s;
-}
-
-NTSTATUS KernelClient::query_mutant(u64 objid, u32& recursion) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::QueryMutant, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    recursion = in.r32();
-    return s;
 }
 
 NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if) {
@@ -447,42 +379,47 @@ NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial,
     return ni;
 }
 
-NTSTATUS KernelClient::release_semaphore(u64 objid, i32 count, i32* prev) {
-    BufOut o;
-    o.w64(objid);
-    o.wi32(count);
-    std::vector<u8> rsp;
-    call(Op::ReleaseSemaphore, o.b, rsp);
-    BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (prev) *prev = in.ri32();
-    return s;
-}
 
-NTSTATUS KernelClient::query_semaphore(u64 objid, i32& count, i32& maximum) {
+NTSTATUS KernelClient::get_sync_fd(u64 objid, int& fd) {
+    fd = -1;
     BufOut o;
     o.w64(objid);
     std::vector<u8> rsp;
-    call(Op::QuerySemaphore, o.b, rsp);
+    int rfd = -1;
+    call(Op::GetSyncFd, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
-    count = in.ri32();
-    maximum = in.ri32();
-    return s;
+    if (!ok(s)) {
+        if (rfd >= 0) ::close(rfd);
+        return s;
+    }
+    if (rfd < 0) return st::UNSUCCESSFUL;
+    fd = rfd;
+    return st::SUCCESS;
 }
 
-NTSTATUS KernelClient::wait(const std::vector<u64>& objs, bool wait_all, bool has_timeout, i64 timeout) {
+int KernelClient::ntsync_device() {
+    static std::mutex mu;
+    static int cached = -1;
+    static bool attempted = false;
+    std::lock_guard lk(mu);
+    if (attempted) return cached;
+    attempted = true;
     BufOut o;
-    o.w32(static_cast<u32>(objs.size()));
-    o.w8(wait_all ? 1 : 0);
-    o.w8(has_timeout ? 1 : 0);
-    o.wi64(timeout);
-    for (u64 id : objs) o.w64(id);
     std::vector<u8> rsp;
-    call(Op::Wait, o.b, rsp);
+    int rfd = -1;
+    call(Op::GetNtsyncDevice, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
-    return in.r32();
+    NTSTATUS s = in.r32();
+    if (ok(s) && rfd >= 0) {
+        cached = rfd;
+        return cached;
+    }
+    if (rfd >= 0) ::close(rfd);
+    return -1;
 }
+
+int ntsync_device_fd() { return client().ntsync_device(); }
 
 static SectionInfo parse_section(BufIn& in, int fd) {
     SectionInfo si;

@@ -12,6 +12,7 @@
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -98,7 +99,7 @@ static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
     if (event) {
         NTSTATUS es;
         if (auto ev = ref_as<Event>(event, ObjType::Event, es)) {
-            if (ev->server_obj) client().set_event(ev->server_obj);
+            if (ev->sync_fd >= 0) ntsync::event_set(ev->sync_fd);
         }
     }
 }

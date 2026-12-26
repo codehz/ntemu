@@ -131,17 +131,10 @@ public:
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
 
     NameInfo create_event(const std::u16string& name, bool manual, bool initial, bool open_if);
-    NTSTATUS set_event(u64 objid, bool* prev = nullptr);
-    NTSTATUS clear_event(u64 objid, bool* prev = nullptr);
-    NTSTATUS pulse_event(u64 objid, bool* prev = nullptr);
-    NTSTATUS query_event(u64 objid, bool& manual, bool& state);
     NameInfo create_mutant(const std::u16string& name, bool initial, bool open_if);
-    NTSTATUS release_mutant(u64 objid, u32* prev = nullptr);
-    NTSTATUS query_mutant(u64 objid, u32& recursion);
     NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if);
-    NTSTATUS release_semaphore(u64 objid, i32 count, i32* prev = nullptr);
-    NTSTATUS query_semaphore(u64 objid, i32& count, i32& maximum);
-    NTSTATUS wait(const std::vector<u64>& objs, bool wait_all, bool has_timeout, i64 timeout);
+    NTSTATUS get_sync_fd(u64 objid, int& fd);
+    int ntsync_device();
 
     SectionInfo create_section(const std::u16string& name, bool image, bool open_if, bool acquire, u32 attrs, u32 prot,
                                u64 size, const std::u16string& nt_path, const std::u16string& host_path, int fd);
@@ -182,5 +175,6 @@ private:
 
 KernelClient& client();
 void close_current_client_socket();
+int ntsync_device_fd();
 
 }  // namespace nt

@@ -400,17 +400,13 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 break;
             }
             case ObjType::Event:
-                obj = std::make_shared<Event>((di.aux & 1) != 0, (di.aux & 2) != 0);
+                obj = std::make_shared<Event>();
                 break;
-            case ObjType::Mutant: {
-                auto m = std::make_shared<Mutant>(false);
-                m->owner = di.v[0];
-                m->recursion = static_cast<u32>(di.v[1]);
-                obj = m;
+            case ObjType::Mutant:
+                obj = std::make_shared<Mutant>();
                 break;
-            }
             case ObjType::Semaphore:
-                obj = std::make_shared<Semaphore>(static_cast<i32>(di.v[0]), static_cast<i32>(di.v[1]));
+                obj = std::make_shared<Semaphore>();
                 break;
             case ObjType::Process: {
                 auto p = std::make_shared<Process>();
@@ -450,6 +446,16 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 obj = std::make_shared<Object>(static_cast<ObjType>(di.type));
                 break;
         }
+        if (is_waitable_type(obj->type)) {
+            NTSTATUS fs = client().get_sync_fd(ih.objid, obj->sync_fd);
+            if (!nt::ok(fs) || obj->sync_fd < 0) {
+                LOG_TRACE("[boot] inherited handle %llu ntsync fd failed 0x%x",
+                          (unsigned long long)ih.handle, fs);
+                if (di.fd >= 0) ::close(di.fd);
+                client().release_object(ih.objid);
+                continue;
+            }
+        }
         obj->server_obj = ih.objid;
         if (!handles().insert_at(ih.handle, obj, ih.access, ih.attributes)) {
             LOG_TRACE("[boot] inherited handle %llu slot occupied", (unsigned long long)ih.handle);
@@ -462,12 +468,21 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
 [[noreturn]] static void boot_process(const ProcIds& ids, const BootSpec& spec, u64 auth, u64 parent_pid,
                                       u64 create_time, const std::vector<InheritedHandle>& inherited) {
     auto& as = AddressSpace::get();
+    if (ntsync_device_fd() < 0) {
+        logf("fatal: /dev/ntsync is required on Linux 7.1+");
+        _exit(70);
+    }
     auto proc_ptr = std::make_shared<Process>();
     proc_ptr->pid = ids.pid;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
     proc_ptr->create_time = create_time;
     proc_ptr->server_obj = ids.proc_obj;
+    NTSTATUS psync = client().get_sync_fd(ids.proc_obj, proc_ptr->sync_fd);
+    if (!nt::ok(psync) || proc_ptr->sync_fd < 0) {
+        logf("fatal: cannot acquire ntsync process handle (0x%x)", psync);
+        _exit(70);
+    }
     proc_ptr->auth = auth;
     proc_ptr->image_path = spec.image;
     proc_ptr->command_line = spec.cmdline;
@@ -677,6 +692,11 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     th->pid = proc.pid;
     th->tid = ids.tid;
     th->server_obj = ids.thread_obj;
+    NTSTATUS tsync = client().get_sync_fd(ids.thread_obj, th->sync_fd);
+    if (!nt::ok(tsync) || th->sync_fd < 0) {
+        logf("fatal: cannot acquire ntsync thread handle (0x%x)", tsync);
+        _exit(70);
+    }
     s = setup_thread_memory(th.get(), g_exe->img.stack_reserve);
     if (!nt::ok(s)) {
         logf("fatal: cannot allocate the initial thread");

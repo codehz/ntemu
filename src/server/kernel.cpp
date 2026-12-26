@@ -27,10 +27,4 @@ u64 Kernel::alloc_thread_id() {
     return id;
 }
 
-std::mutex& Kernel::wait_mutex() { return wait_mu_; }
-
-void Kernel::wake_locked(Object& obj) {
-    for (Waiter* w : obj.waiters) w->wake();
-}
-
 }  // namespace nt

@@ -33,6 +33,7 @@
 
 #include "boot.hpp"
 #include "kernel.hpp"
+#include "ntsync.hpp"
 #include "log.hpp"
 #include "protocol.hpp"
 
@@ -46,23 +47,6 @@ using proto::Op;
 
 struct Conn;
 
-struct ServerWaiter : Waiter {
-    Conn* conn = nullptr;
-    std::vector<std::shared_ptr<Object>> objs;
-    std::vector<ServerWaiter*>* queue = nullptr;
-    bool wait_all = false;
-    bool has_deadline = false;
-    Clock::time_point deadline;
-    bool notified = false;
-    bool queued = false;
-    void wake() override {
-        notified = true;
-        if (!queued && queue) {
-            queued = true;
-            queue->push_back(this);
-        }
-    }
-};
 
 using FileId = std::pair<u64, u64>;
 
@@ -138,7 +122,6 @@ struct Conn {
     u64 pid = 0, tid = 0, host_pid = 0;
     u64 host_tid = 0;
     std::shared_ptr<Thread> thread;
-    std::unique_ptr<ServerWaiter> wait;
     bool dead = false;
 };
 
@@ -254,62 +237,6 @@ struct Session {
     }
 };
 
-struct WaitTimeout {
-    bool immediate = false;
-    bool infinite = true;
-    Clock::time_point deadline;
-};
-
-WaitTimeout parse_timeout(bool has, i64 raw) {
-    WaitTimeout t;
-    if (!has) return t;
-    if (raw == 0) {
-        t.immediate = true;
-        t.infinite = false;
-        return t;
-    }
-    i64 rel = raw;
-    if (raw > 0) {  // absolute NT time, 100ns since 1601
-        i64 rem = raw - static_cast<i64>(system_time_100ns());
-        if (rem <= 0) {
-            t.immediate = true;
-            t.infinite = false;
-            return t;
-        }
-        rel = -rem;
-    }
-    constexpr u64 kMaxDur = 86400ull * 10000000ull;  // 24h in 100ns units
-    u64 dur = rel == INT64_MIN ? kMaxDur : static_cast<u64>(-rel);
-    if (dur > kMaxDur) dur = kMaxDur;
-    t.infinite = false;
-    t.immediate = false;
-    t.deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(dur * 100));
-    return t;
-}
-
-bool eval_wait_locked(const std::vector<std::shared_ptr<Object>>& objs, bool wait_all, Thread* self, NTSTATUS& result) {
-    bool any = false, all = true;
-    for (auto& o : objs) {
-        bool sig = o->waitable() && o->signaled(self);
-        any |= sig;
-        all &= sig;
-    }
-    if (wait_all) {
-        if (!all) return false;
-        for (auto& o : objs) o->consume(self);
-        result = st::SUCCESS;
-        return true;
-    }
-    if (!any) return false;
-    for (u32 i = 0; i < objs.size(); ++i) {
-        if (!objs[i]->waitable() || !objs[i]->signaled(self)) continue;
-        objs[i]->consume(self);
-        result = i;  // STATUS_WAIT_0 + index
-        return true;
-    }
-    return false;
-}
-
 static u64 make_token() {
     u64 v = 0;
     if (::getrandom(&v, sizeof(v), 0) != static_cast<ssize_t>(sizeof(v))) v = 0;
@@ -357,11 +284,42 @@ struct Server {
     Kernel& k = kernel();
     int epoll_fd = -1;
     int timer_fd = -1;
-    std::vector<ServerWaiter*> ready_waits;
+    int ntsync_fd = -1;
 
     ~Server() {
         if (epoll_fd >= 0) ::close(epoll_fd);
         if (timer_fd >= 0) ::close(timer_fd);
+        if (ntsync_fd >= 0) ::close(ntsync_fd);
+    }
+
+    int ntsync_device() {
+        if (ntsync_fd < 0) ntsync_fd = ntsync::open_device();
+        return ntsync_fd;
+    }
+
+    int make_wait_fd() {
+        int dev = ntsync_device();
+        if (dev < 0) return -ENODEV;
+        return ntsync::create_event(dev, true, false);
+    }
+
+    static NTSTATUS sync_status(int r) {
+        if (r >= 0) return st::SUCCESS;
+        switch (-r) {
+            case EINVAL: return st::INVALID_PARAMETER;
+            case EOVERFLOW: return st::SEMAPHORE_LIMIT_EXCEEDED;
+            case EPERM: return st::MUTANT_NOT_OWNED;
+            case EOWNERDEAD: return st::ABANDONED;
+            case ENOMEM:
+            case EMFILE:
+            case ENFILE: return st::NO_MEMORY;
+            case ENODEV: return st::NOT_SUPPORTED;
+            default: return st::UNSUCCESSFUL;
+        }
+    }
+
+    static void signal_exit(Object& obj) {
+        if (obj.sync_fd >= 0) ntsync::event_set(obj.sync_fd, nullptr);
     }
 
     void watch_fd(int fd) {
@@ -459,14 +417,12 @@ struct Server {
         o.w8(last ? 1 : 0);
     }
 
-    void abandon_mutants_locked(u64 tid) {
+    void abandon_mutants(u64 tid) {
+        u32 owner = static_cast<u32>(tid);
+        if (!owner) return;
         for (auto& [id, o] : ss.objects) {
-            if (o->type != ObjType::Mutant) continue;
-            auto m = std::static_pointer_cast<Mutant>(o);
-            if (m->owner != tid) continue;
-            m->owner = 0;
-            m->recursion = 0;
-            k.wake_locked(*m);
+            if (o->type != ObjType::Mutant || o->sync_fd < 0) continue;
+            ntsync::mutex_kill(o->sync_fd, owner);
         }
     }
 
@@ -546,8 +502,8 @@ struct Server {
         if (!th->exited) {
             th->exited = true;
             th->exit_status = status;
-            k.wake_locked(*th);
-            abandon_mutants_locked(th->tid);
+            signal_exit(*th);
+            abandon_mutants(th->tid);
         }
         bool last = true;
         for (auto& [tid, t] : ps.threads) {
@@ -559,7 +515,7 @@ struct Server {
         if (last && !ps.exited) {
             ps.exited = true;
             ps.proc->exit_status = status;
-            k.wake_locked(*ps.proc);
+            signal_exit(*ps.proc);
             signal_ready(ps);
         }
         return last;
@@ -606,6 +562,16 @@ struct Server {
                 t->tid = k.alloc_thread_id();
                 t->create_time = p->create_time;
                 t->permanent = true;
+                int pfd = make_wait_fd();
+                int tfd = make_wait_fd();
+                if (pfd < 0 || tfd < 0) {
+                    if (pfd >= 0) ::close(pfd);
+                    if (tfd >= 0) ::close(tfd);
+                    reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                    break;
+                }
+                p->sync_fd = pfd;
+                t->sync_fd = tfd;
                 u64 pid = p->pid, tid = t->tid;
                 u64 proc_obj = ss.add_object(p);
                 u64 thread_obj = ss.add_object(t);
@@ -713,11 +679,7 @@ struct Server {
                 ss.acquire(conn.pid, objid);
                 BufOut o;
                 o.w32(st::SUCCESS);
-                bool last = false;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    last = last_thread_of(ps, *tit->second);
-                }
+                bool last = last_thread_of(ps, *tit->second);
                 put_thread_tail(o, *tit->second, objid, last);
                 reply(conn, o);
                 break;
@@ -738,7 +700,6 @@ struct Server {
                 u64 target_host_tid = 0, host_pid = 0;
                 int target_pidfd = -1, proc_pidfd = -1;
                 {
-                    std::lock_guard lk(k.wait_mutex());
                     auto pit = ss.procs.find(th->pid);
                     if (pit != ss.procs.end()) {
                         ProcState& ps = *pit->second;
@@ -796,19 +757,18 @@ struct Server {
                 bool was_exited = ps.exited;
                 int proc_pidfd = ps.proc_pidfd;
                 {
-                    std::lock_guard lk(k.wait_mutex());
                     for (auto& [tid, t] : ps.threads) {
                         if (!t->exited) {
                             t->exited = true;
                             t->exit_status = status;
-                            k.wake_locked(*t);
+                            signal_exit(*t);
                         }
-                        abandon_mutants_locked(tid);
+                        abandon_mutants(tid);
                     }
                     if (!ps.exited) {
                         ps.exited = true;
                         ps.proc->exit_status = status;
-                        k.wake_locked(*ps.proc);
+                        signal_exit(*ps.proc);
                         signal_ready(ps);
                     }
                 }
@@ -1118,6 +1078,12 @@ struct Server {
                 t->create_time = system_time_100ns();
                 t->suspended.store((flags & 1) != 0);
                 t->permanent = true;
+                int tfd = make_wait_fd();
+                if (tfd < 0) {
+                    reply_status(conn, sync_status(tfd));
+                    break;
+                }
+                t->sync_fd = tfd;
                 u64 tid = t->tid;
                 u64 thread_obj = ss.add_object(t);
                 ps.threads[tid] = t;
@@ -1185,12 +1151,8 @@ struct Server {
                     break;
                 }
                 auto th = std::static_pointer_cast<Thread>(obj);
-                bool last = false;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto pit = ss.procs.find(th->pid);
-                    if (pit != ss.procs.end()) last = last_thread_of(*pit->second, *th);
-                }
+                auto pit = ss.procs.find(th->pid);
+                bool last = pit != ss.procs.end() && last_thread_of(*pit->second, *th);
                 BufOut o;
                 o.w32(st::SUCCESS);
                 put_thread_tail(o, *th, id, last);
@@ -1308,6 +1270,16 @@ struct Server {
                 t->create_time = p->create_time;
                 t->suspended.store((flags & 0x200u) != 0);
                 t->permanent = true;
+                int pfd = make_wait_fd();
+                int tfd = make_wait_fd();
+                if (pfd < 0 || tfd < 0) {
+                    if (pfd >= 0) ::close(pfd);
+                    if (tfd >= 0) ::close(tfd);
+                    reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                    break;
+                }
+                p->sync_fd = pfd;
+                t->sync_fd = tfd;
                 u64 pid = p->pid, tid = t->tid;
                 u64 proc_obj = ss.add_object(p);
                 u64 thread_obj = ss.add_object(t);
@@ -1540,23 +1512,6 @@ struct Server {
                         aux = t->suspended.load() ? 1u : 0u;
                         break;
                     }
-                    case ObjType::Event: {
-                        auto e = std::static_pointer_cast<Event>(obj);
-                        aux = (e->manual ? 1u : 0u) | (e->state ? 2u : 0u);
-                        break;
-                    }
-                    case ObjType::Mutant: {
-                        auto m = std::static_pointer_cast<Mutant>(obj);
-                        v[0] = m->owner;
-                        v[1] = m->recursion;
-                        break;
-                    }
-                    case ObjType::Semaphore: {
-                        auto sem = std::static_pointer_cast<Semaphore>(obj);
-                        v[0] = static_cast<u64>(sem->count);
-                        v[1] = static_cast<u64>(sem->maximum);
-                        break;
-                    }
                     case ObjType::SymbolicLink: {
                         u1 = std::static_pointer_cast<SymbolicLink>(obj)->target;
                         break;
@@ -1578,6 +1533,51 @@ struct Server {
                 o.wstr(u2);
                 reply(conn, o, sendfd);
                 if (close_fd && sendfd >= 0) ::close(sendfd);
+                break;
+            }
+            case Op::GetNtsyncDevice: {
+                close_in_fd();
+                int dev = ntsync_device();
+                if (dev < 0) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                int sendfd = ::fcntl(dev, F_DUPFD_CLOEXEC, 0);
+                if (sendfd < 0) {
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                reply(conn, o, sendfd);
+                ::close(sendfd);
+                break;
+            }
+            case Op::GetSyncFd: {
+                u64 id = in.r64();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0 || !ss.holds_ref(conn.pid, id)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto obj = ss.find_object(id);
+                if (!obj) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                if (obj->sync_fd < 0) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                int sendfd = ::fcntl(obj->sync_fd, F_DUPFD_CLOEXEC, 0);
+                if (sendfd < 0) {
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                reply(conn, o, sendfd);
+                ::close(sendfd);
                 break;
             }
             case Op::RemoteAlloc: {
@@ -1922,7 +1922,18 @@ struct Server {
                         break;
                     }
                 }
-                auto ev = std::make_shared<Event>(manual, initial);
+                int dev = ntsync_device();
+                if (dev < 0) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                int fd = ntsync::create_event(dev, manual, initial);
+                if (fd < 0) {
+                    reply_status(conn, sync_status(fd));
+                    break;
+                }
+                auto ev = std::make_shared<Event>();
+                ev->sync_fd = fd;
                 u64 id = ss.add_object(ev);
                 if (!name.empty()) {
                     std::shared_ptr<Object> old;
@@ -1932,94 +1943,6 @@ struct Server {
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(id);
-                reply(conn, o);
-                break;
-            }
-            case Op::SetEvent: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Event, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                bool prev;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto ev = std::static_pointer_cast<Event>(obj);
-                    prev = ev->state;
-                    ev->state = true;
-                    k.wake_locked(*ev);
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(prev ? 1 : 0);
-                reply(conn, o);
-                break;
-            }
-            case Op::ClearEvent: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Event, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                bool prev;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto ev = std::static_pointer_cast<Event>(obj);
-                    prev = ev->state;
-                    ev->state = false;
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(prev ? 1 : 0);
-                reply(conn, o);
-                break;
-            }
-            case Op::PulseEvent: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Event, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                bool prev;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto ev = std::static_pointer_cast<Event>(obj);
-                    prev = ev->state;
-                    ev->state = true;
-                    k.wake_locked(*ev);
-                    ev->state = false;
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(prev ? 1 : 0);
-                reply(conn, o);
-                break;
-            }
-            case Op::QueryEvent: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Event, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                bool manual, state;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto ev = std::static_pointer_cast<Event>(obj);
-                    manual = ev->manual;
-                    state = ev->state;
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(manual ? 1 : 0);
-                o.w32(state ? 1 : 0);
                 reply(conn, o);
                 break;
             }
@@ -2050,11 +1973,23 @@ struct Server {
                         break;
                     }
                 }
-                auto m = std::make_shared<Mutant>(false);
-                if (initial) {
-                    m->owner = conn.tid;
-                    m->recursion = 1;
+                int dev = ntsync_device();
+                if (dev < 0) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
                 }
+                u32 owner = initial ? static_cast<u32>(conn.tid) : 0;
+                if (initial && owner == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                int fd = ntsync::create_mutex(dev, owner, initial ? 1u : 0u);
+                if (fd < 0) {
+                    reply_status(conn, sync_status(fd));
+                    break;
+                }
+                auto m = std::make_shared<Mutant>();
+                m->sync_fd = fd;
                 u64 id = ss.add_object(m);
                 if (!name.empty()) {
                     std::shared_ptr<Object> old;
@@ -2064,50 +1999,6 @@ struct Server {
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(id);
-                reply(conn, o);
-                break;
-            }
-            case Op::ReleaseMutant: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Mutant, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                std::lock_guard lk(k.wait_mutex());
-                auto m = std::static_pointer_cast<Mutant>(obj);
-                if (m->owner != conn.tid) {
-                    reply_status(conn, st::MUTANT_NOT_OWNED);
-                    break;
-                }
-                u32 prev = m->recursion;
-                if (--m->recursion == 0) {
-                    m->owner = 0;
-                    k.wake_locked(*m);
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(prev);
-                reply(conn, o);
-                break;
-            }
-            case Op::QueryMutant: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Mutant, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                u32 rec;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    rec = std::static_pointer_cast<Mutant>(obj)->recursion;
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.w32(rec);
                 reply(conn, o);
                 break;
             }
@@ -2139,7 +2030,18 @@ struct Server {
                         break;
                     }
                 }
-                auto sem = std::make_shared<Semaphore>(initial, maximum);
+                int dev = ntsync_device();
+                if (dev < 0) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                int fd = ntsync::create_semaphore(dev, static_cast<u32>(initial), static_cast<u32>(maximum));
+                if (fd < 0) {
+                    reply_status(conn, sync_status(fd));
+                    break;
+                }
+                auto sem = std::make_shared<Semaphore>();
+                sem->sync_fd = fd;
                 u64 id = ss.add_object(sem);
                 if (!name.empty()) {
                     std::shared_ptr<Object> old;
@@ -2150,113 +2052,6 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w64(id);
                 reply(conn, o);
-                break;
-            }
-            case Op::ReleaseSemaphore: {
-                u64 id = in.r64();
-                i32 count = in.ri32();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Semaphore, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                std::lock_guard lk(k.wait_mutex());
-                auto sem = std::static_pointer_cast<Semaphore>(obj);
-                if (count <= 0 || sem->count + count > sem->maximum) {
-                    reply_status(conn, st::SEMAPHORE_LIMIT_EXCEEDED);
-                    break;
-                }
-                i32 prev = sem->count;
-                sem->count += count;
-                k.wake_locked(*sem);
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.wi32(prev);
-                reply(conn, o);
-                break;
-            }
-            case Op::QuerySemaphore: {
-                u64 id = in.r64();
-                close_in_fd();
-                auto obj = lookup_held(conn, id, ObjType::Semaphore, s);
-                if (!obj) {
-                    reply_status(conn, s);
-                    break;
-                }
-                i32 count, maximum;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    auto sem = std::static_pointer_cast<Semaphore>(obj);
-                    count = sem->count;
-                    maximum = sem->maximum;
-                }
-                BufOut o;
-                o.w32(st::SUCCESS);
-                o.wi32(count);
-                o.wi32(maximum);
-                reply(conn, o);
-                break;
-            }
-            case Op::Wait: {
-                u32 count = in.r32();
-                bool wait_all = in.r8() != 0;
-                bool has_timeout = in.r8() != 0;
-                i64 raw_timeout = in.ri64();
-                std::vector<u64> ids(count);
-                for (u32 i = 0; i < count; ++i) ids[i] = in.r64();
-                close_in_fd();
-                if (!in.ok || count == 0 || conn.pid == 0 || conn.tid == 0) {
-                    reply_status(conn, st::INVALID_PARAMETER);
-                    break;
-                }
-                std::vector<std::shared_ptr<Object>> objs;
-                objs.reserve(count);
-                NTSTATUS err = st::SUCCESS;
-                for (u64 id : ids) {
-                    if (!ss.holds_ref(conn.pid, id)) {
-                        err = st::INVALID_HANDLE;
-                        break;
-                    }
-                    auto o = ss.find_object(id);
-                    if (!o) {
-                        err = st::INVALID_HANDLE;
-                        break;
-                    }
-                    if (!o->waitable()) {
-                        err = st::UNSUCCESSFUL;
-                        break;
-                    }
-                    objs.push_back(std::move(o));
-                }
-                if (err != st::SUCCESS) {
-                    reply_status(conn, err);
-                    break;
-                }
-                WaitTimeout to = parse_timeout(has_timeout, raw_timeout);
-                bool done = false;
-                NTSTATUS result = st::TIMEOUT;
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    done = eval_wait_locked(objs, wait_all, conn.thread.get(), result);
-                    if (!done) {
-                        if (to.immediate || (!to.infinite && to.deadline <= Clock::now())) {
-                            result = st::TIMEOUT;
-                            done = true;
-                        } else {
-                            auto w = std::make_unique<ServerWaiter>();
-                            w->conn = &conn;
-                            w->queue = &ready_waits;
-                            w->objs = objs;
-                            w->wait_all = wait_all;
-                            w->has_deadline = !to.infinite;
-                            w->deadline = to.deadline;
-                            for (auto& o : objs) o->waiters.push_back(w.get());
-                            conn.wait = std::move(w);
-                        }
-                    }
-                }
-                if (done) reply_status(conn, result);
                 break;
             }
             case Op::CreateSection: {
@@ -2416,67 +2211,20 @@ struct Server {
         }
     }
 
-    void complete_wait(Conn& conn, ServerWaiter& w, bool due) {
-        bool done = false;
-        NTSTATUS result = st::TIMEOUT;
-        std::unique_ptr<ServerWaiter> finished;
-        {
-            std::lock_guard lk(k.wait_mutex());
-            if (eval_wait_locked(w.objs, w.wait_all, conn.thread.get(), result)) {
-                done = true;
-            } else if (due) {
-                result = st::TIMEOUT;
-                done = true;
-            } else {
-                w.notified = false;
-                return;
-            }
-            for (auto& o : w.objs) {
-                auto& ws = o->waiters;
-                ws.erase(std::remove(ws.begin(), ws.end(), &w), ws.end());
-            }
-            finished = std::move(conn.wait);
-        }
-        if (done) reply_status(conn, result);
-    }
-
-    void check_waits(bool check_deadlines) {
-        std::vector<ServerWaiter*> ready;
-        ready.swap(ready_waits);
-        for (ServerWaiter* p : ready) {
-            if (!p || !p->conn) continue;
-            Conn& conn = *p->conn;
-            if (conn.wait.get() != p) continue;
-            p->queued = false;
-            bool due = p->has_deadline && Clock::now() >= p->deadline;
-            if (!p->notified && !due) continue;
-            complete_wait(conn, *p, due);
-        }
-        if (!check_deadlines) return;
-        auto now = Clock::now();
-        for (auto& [fd, connp] : ss.conns) {
-            Conn& conn = *connp;
-            if (!conn.wait) continue;
-            ServerWaiter& w = *conn.wait;
-            if (w.has_deadline && w.deadline <= now) complete_wait(conn, w, true);
-        }
-    }
-
     void cleanup_process(ProcState& ps) {
         u64 pid = ps.proc->pid;
         if (!ps.exited) {
-            std::lock_guard lk(k.wait_mutex());
             for (auto& [tid, t] : ps.threads) {
                 if (!t->exited) {
                     t->exited = true;
                     t->exit_status = st::ACCESS_VIOLATION;
-                    k.wake_locked(*t);
+                    signal_exit(*t);
                 }
-                abandon_mutants_locked(tid);
+                abandon_mutants(tid);
             }
             ps.exited = true;
             ps.proc->exit_status = st::ACCESS_VIOLATION;
-            k.wake_locked(*ps.proc);
+            signal_exit(*ps.proc);
             signal_ready(ps);
         }
         close_all_pidfds(ps);
@@ -2488,33 +2236,17 @@ struct Server {
         if (it == ss.conns.end()) return;
         std::unique_ptr<Conn> conn = std::move(it->second);
         ss.conns.erase(it);
-        if (conn->wait) {
-            {
-                std::lock_guard lk(k.wait_mutex());
-                for (auto& o : conn->wait->objs) {
-                    auto& ws = o->waiters;
-                    ws.erase(std::remove(ws.begin(), ws.end(), conn->wait.get()), ws.end());
-                }
-            }
-            if (conn->wait->queued) {
-                ServerWaiter* w = conn->wait.get();
-                ready_waits.erase(std::remove(ready_waits.begin(), ready_waits.end(), w), ready_waits.end());
-                w->queued = false;
-            }
-            conn->wait.reset();
-        }
         close_fd(conn->fd);
         if (conn->pid) {
             auto pit = ss.procs.find(conn->pid);
             if (pit != ss.procs.end()) {
                 ProcState& ps = *pit->second;
                 if (conn->thread && !ps.exited) {
-                    std::lock_guard lk(k.wait_mutex());
                     if (!conn->thread->exited) {
                         conn->thread->exited = true;
                         conn->thread->exit_status = st::ACCESS_VIOLATION;
-                        k.wake_locked(*conn->thread);
-                        abandon_mutants_locked(conn->tid);
+                        signal_exit(*conn->thread);
+                        abandon_mutants(conn->tid);
                     }
                     bool live = false;
                     for (auto& [tid, t] : ps.threads)
@@ -2525,7 +2257,7 @@ struct Server {
                     if (!live && !ps.exited) {
                         ps.exited = true;
                         ps.proc->exit_status = st::ACCESS_VIOLATION;
-                        k.wake_locked(*ps.proc);
+                        signal_exit(*ps.proc);
                         signal_ready(ps);
                     }
                 }
@@ -2549,23 +2281,20 @@ struct Server {
             ProcState& ps = *psp;
             if (ps.proc_pidfd == fd) {
                 close_fd(ps.proc_pidfd);
-                {
-                    std::lock_guard lk(k.wait_mutex());
-                    for (auto& [tid, t] : ps.threads) {
-                        if (!t->exited) {
-                            t->exited = true;
-                            t->exit_status = st::ACCESS_VIOLATION;
-                            k.wake_locked(*t);
-                        }
-                        abandon_mutants_locked(tid);
+                for (auto& [tid, t] : ps.threads) {
+                    if (!t->exited) {
+                        t->exited = true;
+                        t->exit_status = st::ACCESS_VIOLATION;
+                        signal_exit(*t);
                     }
-                    if (!ps.exited) {
-                        ps.exited = true;
-                        ps.proc->exit_status = st::ACCESS_VIOLATION;
-                        k.wake_locked(*ps.proc);
-                    }
-                    signal_ready(ps);
+                    abandon_mutants(tid);
                 }
+                if (!ps.exited) {
+                    ps.exited = true;
+                    ps.proc->exit_status = st::ACCESS_VIOLATION;
+                    signal_exit(*ps.proc);
+                }
+                signal_ready(ps);
                 close_all_pidfds(ps);
                 return;
             }
@@ -2578,8 +2307,7 @@ struct Server {
             ps.thread_pidfds.erase(it);
             auto tit = ps.threads.find(tid);
             if (tit != ps.threads.end()) {
-                std::lock_guard lk(k.wait_mutex());
-                if (!tit->second->exited) mark_thread_exited_locked(ps, tit->second, st::ACCESS_VIOLATION);
+                mark_thread_exited_locked(ps, tit->second, st::ACCESS_VIOLATION);
             }
             return;
         }
@@ -2656,9 +2384,6 @@ int run_server(const std::string& socket_path) {
     for (;;) {
         auto now = Clock::now();
         Clock::time_point next_wake = Clock::time_point::max();
-        for (auto& [fd, c] : srv->ss.conns) {
-            if (c->wait && c->wait->has_deadline) next_wake = std::min(next_wake, c->wait->deadline);
-        }
         if (srv->ss.conns.empty()) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now;
@@ -2677,7 +2402,6 @@ int run_server(const std::string& socket_path) {
             if (errno == EINTR) continue;
             break;
         }
-        bool timer_fired = false;
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
             if (fd == lfd) {
@@ -2694,7 +2418,6 @@ int run_server(const std::string& socket_path) {
                 u64 expirations = 0;
                 ssize_t r = ::read(fd, &expirations, sizeof(expirations));
                 (void)r;
-                timer_fired = true;
                 continue;
             }
             auto it = srv->ss.conns.find(fd);
@@ -2725,7 +2448,6 @@ int run_server(const std::string& socket_path) {
                 }
             }
         }
-        srv->check_waits(timer_fired);
         srv->reap_dead();
         auto now2 = Clock::now();
         if (srv->ss.conns.empty()) {

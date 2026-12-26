@@ -20,26 +20,21 @@ const char* type_name(ObjType t);
 
 struct Thread;
 
-// A blocked waiter registered on waitable objects. The server implements wake() to
-// mark the request ready; notification is guarded by Kernel::wait_mutex().
-struct Waiter {
-    virtual ~Waiter() = default;
-    virtual void wake() = 0;
-};
+inline bool is_waitable_type(ObjType t) {
+    return t == ObjType::Event || t == ObjType::Mutant || t == ObjType::Semaphore ||
+           t == ObjType::Process || t == ObjType::Thread;
+}
+
 
 struct Object {
     explicit Object(ObjType t) : type(t) {}
     Object() : type(ObjType::Other) {}
-    virtual ~Object() = default;
+    virtual ~Object();
     ObjType type;
     std::u16string name;
     u64 server_obj = 0;          // id of the owning server object, 0 for client-local objects
+    int sync_fd = -1;            // ntsync object fd (master fd on the server, dup on clients)
     bool permanent = false;      // server-side: never destroyed while the session lives
-    std::vector<Waiter*> waiters;  // guarded by Kernel::wait_mutex()
-    virtual bool waitable() const { return false; }
-    virtual bool signaled(Thread*) const { return false; }
-    virtual void consume(Thread*) {}
-    virtual void set_signaled(bool) {}
 };
 
 struct HandleEntry {
@@ -73,13 +68,11 @@ struct Thread : Object {
     u64 stack_alloc = 0;  // low end
     u64 start = 0, param = 0;
     std::atomic<u32> exit_status{st::PENDING};
-    bool exited = false;  // guarded by Kernel::wait_mutex()
+    bool exited = false;
     u64 create_time = 0;
     std::atomic<u64> host_tid{0};
     std::atomic<bool> suspended{false};
     ThreadControl* suspend_gate = nullptr;
-    bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return exited; }
 };
 
 struct Process : Object {
@@ -98,9 +91,6 @@ struct Process : Object {
     u64 auth = 0;          // server-issued token authorizing new thread connections
     std::mutex threads_mu;
     std::map<u64, std::shared_ptr<Thread>> local_threads;  // client-side tid -> thread
-    bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return exit_status.load() != st::PENDING; }
-    void set_signaled(bool) override {}
 };
 
 struct File : Object {
@@ -122,37 +112,15 @@ struct File : Object {
 };
 
 struct Event : Object {
-    Event(bool manual, bool initial) : Object(ObjType::Event), manual(manual), state(initial) {}
-    bool manual;
-    bool state;  // guarded by Kernel::wait_mutex()
-    bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return state; }
-    void consume(Thread*) override {
-        if (!manual) state = false;
-    }
-    void set_signaled(bool on) override { state = on; }
+    Event() : Object(ObjType::Event) {}
 };
 
 struct Mutant : Object {
-    Mutant(bool initial) : Object(ObjType::Mutant), state(initial) {}
-    u64 owner = 0;      // guarded by Kernel::wait_mutex()
-    u32 recursion = 0;  // guarded by Kernel::wait_mutex()
-    bool state = false;  // initially owned (abandoned)
-    bool waitable() const override { return true; }
-    bool signaled(Thread* t) const override { return !owner || (t && owner == t->tid); }
-    void consume(Thread* t) override {
-        owner = t ? t->tid : 0;
-        ++recursion;
-    }
+    Mutant() : Object(ObjType::Mutant) {}
 };
 
 struct Semaphore : Object {
-    Semaphore(i32 initial, i32 max) : Object(ObjType::Semaphore), count(initial), maximum(max) {}
-    i32 count;    // guarded by Kernel::wait_mutex()
-    i32 maximum;
-    bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return count > 0; }
-    void consume(Thread*) override { --count; }
+    Semaphore() : Object(ObjType::Semaphore) {}
 };
 
 struct SymbolicLink : Object {

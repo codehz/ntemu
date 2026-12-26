@@ -26,6 +26,7 @@ run thread "thread ok"
 run ctx "context ok"
 run file "file ok"
 run sync "sync ok"
+run sync_edge "sync edge ok"
 rm -f "$dir"/nt-file-*.tmp
 
 if [ "$fail" -eq 0 ]; then

@@ -15,6 +15,9 @@ typedef void* LPVOID;
 #define WAIT_OBJECT_0 0u
 #define WAIT_TIMEOUT 258u
 #define CREATE_SUSPENDED 4u
+#define WAIT_ABANDONED 0x80u
+#define INFINITE ((DWORD)-1)
+#define EVENT_ALL_ACCESS 0x1F0003u
 #define FILE_FLAG_DELETE_ON_CLOSE 0x04000000u
 
 struct STARTUPINFOA {
@@ -62,6 +65,11 @@ __declspec(dllimport) HANDLE __stdcall CreateEventA(void* sa, BOOL manual, BOOL 
 __declspec(dllimport) BOOL __stdcall SetEvent(HANDLE h);
 __declspec(dllimport) HANDLE __stdcall CreateSemaphoreA(void* sa, long initial, long maximum, LPCSTR name);
 __declspec(dllimport) BOOL __stdcall ReleaseSemaphore(HANDLE h, long count, long* prev);
+__declspec(dllimport) HANDLE __stdcall CreateMutexA(void* sa, BOOL initial, LPCSTR name);
+__declspec(dllimport) BOOL __stdcall ReleaseMutex(HANDLE h);
+__declspec(dllimport) HANDLE __stdcall OpenEventA(DWORD access, BOOL inherit, LPCSTR name);
+__declspec(dllimport) BOOL __stdcall ResetEvent(HANDLE h);
+__declspec(dllimport) BOOL __stdcall PulseEvent(HANDLE h);
 
 __declspec(dllimport) HANDLE __stdcall CreateFileA(LPCSTR name, DWORD access, DWORD share, void* sa, DWORD disp,
                                                    DWORD flags, HANDLE tmpl);

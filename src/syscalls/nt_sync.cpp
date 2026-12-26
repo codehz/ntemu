@@ -1,16 +1,22 @@
-// Waitable objects: events, mutants, semaphores and waits. Object state and wait
-// queues live in the kernel server; these handlers validate handles and talk RPC.
+// Waitable objects: events, mutants, semaphores and waits. Every object is backed by a Linux
+// ntsync file descriptor; state transitions go directly to the kernel and waits run on the
+// session-wide /dev/ntsync device descriptor.
 #include <sched.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstring>
+#include <ctime>
 #include <thread>
 #include <vector>
 
+#include "boot.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 
@@ -27,19 +33,83 @@ static std::shared_ptr<Object> wait_object(u64 h) {
     return handles().get(h);
 }
 
+static NTSTATUS err_status(int r) {
+    if (r == 0) return st::SUCCESS;
+    switch (-r) {
+        case EINVAL: return st::INVALID_PARAMETER;
+        case EOVERFLOW: return st::SEMAPHORE_LIMIT_EXCEEDED;
+        case EPERM: return st::MUTANT_NOT_OWNED;
+        case EOWNERDEAD: return st::ABANDONED;
+        case EBADF: return st::INVALID_HANDLE;
+        case ENOMEM:
+        case EMFILE:
+        case ENFILE: return st::NO_MEMORY;
+        case ENODEV: return st::NOT_SUPPORTED;
+        default: return st::UNSUCCESSFUL;
+    }
+}
+
+static constexpr u64 kMaxWaitNs = 24ull * 3600 * 1000000000ull;
+
+// Convert an NT LARGE_INTEGER timeout (pointer may be null = infinite) to an absolute
+// CLOCK_MONOTONIC nanosecond deadline. UINT64_MAX means infinite.
+static u64 wait_timeout_ns(const u64* timeout_ptr) {
+    if (!timeout_ptr) return UINT64_MAX;
+    i64 raw = *reinterpret_cast<const i64*>(timeout_ptr);
+    if (raw == 0) return 0;  // immediate poll
+    u64 dur = 0;
+    if (raw > 0) {  // absolute NT time (100 ns since 1601)
+        i64 rem = raw - static_cast<i64>(system_time_100ns());
+        if (rem <= 0) return 0;
+        __int128 ns = static_cast<__int128>(rem) * 100;
+        dur = ns > kMaxWaitNs ? kMaxWaitNs : static_cast<u64>(ns);
+    } else {  // relative interval
+        if (raw == INT64_MIN) {
+            dur = kMaxWaitNs;
+        } else {
+            __int128 ns = -static_cast<__int128>(raw) * 100;
+            dur = ns > kMaxWaitNs ? kMaxWaitNs : static_cast<u64>(ns);
+        }
+    }
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    u64 now = static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
+    if (dur > UINT64_MAX - now) return UINT64_MAX - 1;
+    return now + dur;
+}
+
 static NTSTATUS wait_handles(const u64* hs, u32 count, bool all, const u64* timeout_ptr) {
-    std::vector<u64> ids;
-    ids.reserve(count);
+    std::vector<std::shared_ptr<Object>> objs;
+    std::vector<int> fds;
+    objs.reserve(count);
+    fds.reserve(count);
     for (u32 i = 0; i < count; ++i) {
         auto o = wait_object(hs[i]);
         if (!o) return st::INVALID_HANDLE;
-        if (!o->waitable()) return st::UNSUCCESSFUL;
-        if (!o->server_obj) return st::UNSUCCESSFUL;
-        ids.push_back(o->server_obj);
+        if (!is_waitable_type(o->type) || o->sync_fd < 0) return st::UNSUCCESSFUL;
+        fds.push_back(o->sync_fd);
+        objs.push_back(std::move(o));
     }
-    bool has_timeout = timeout_ptr != nullptr;
-    i64 raw = has_timeout ? *reinterpret_cast<const i64*>(timeout_ptr) : 0;
-    return client().wait(ids, all, has_timeout, raw);
+    auto self = thread_ref();
+    if (!self) return st::INVALID_HANDLE;
+    u32 owner = static_cast<u32>(self->tid);
+    if (!owner) return st::INVALID_PARAMETER;
+    int dev = ntsync_device_fd();
+    if (dev < 0) return st::NOT_SUPPORTED;
+    u64 timeout_ns = wait_timeout_ns(timeout_ptr);
+    u32 index = 0;
+    int r = 0;
+    do {
+        index = 0;
+        r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index)
+                : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index);
+    } while (r == -EINTR);
+    if (r == 0) return all ? st::SUCCESS : static_cast<NTSTATUS>(index);
+    if (r == -EOWNERDEAD)
+        return all ? st::ABANDONED : static_cast<NTSTATUS>(st::ABANDONED + index);
+    if (r == -ETIMEDOUT) return st::TIMEOUT;
+    if (r == -EINVAL) return st::INVALID_PARAMETER;
+    return st::UNSUCCESSFUL;
 }
 
 static NTSTATUS wait_single(u64 handle, const u64* timeout_ptr) {
@@ -60,7 +130,12 @@ NTSYS(NtCreateEvent) {
     if (!nt::ok(ps)) return ps;
     auto ni = client().create_event(path, type == 0, initial, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
     if (!nt::ok(ni.status)) return ni.status;
-    auto ev = std::make_shared<Event>(type == 0, initial);
+    auto ev = std::make_shared<Event>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, ev->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     ev->server_obj = ni.objid;
     u64 h = handles().insert(ev, access, handle_attributes(attrs));
     *gp<u64>(handle_out) = h;
@@ -79,7 +154,12 @@ NTSYS(NtOpenEvent) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
     }
-    auto ev = std::make_shared<Event>(false, false);
+    auto ev = std::make_shared<Event>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, ev->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     ev->server_obj = ni.objid;
     *gp<u64>(c.arg(0)) = handles().insert(ev, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
@@ -89,20 +169,22 @@ NTSYS(NtSetEvent) {
     NTSTATUS s;
     auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
+    if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
-    NTSTATUS rs = client().set_event(ev->server_obj, &prev);
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
-    return rs;
+    int r = ntsync::event_set(ev->sync_fd, &prev);
+    if (r == 0 && c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
+    return err_status(r);
 }
 
 NTSYS(NtResetEvent) {
     NTSTATUS s;
     auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
+    if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
-    NTSTATUS rs = client().clear_event(ev->server_obj, &prev);
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
-    return rs;
+    int r = ntsync::event_reset(ev->sync_fd, &prev);
+    if (r == 0 && c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
+    return err_status(r);
 }
 
 // Windows 11 ntdll's real syscall; takes only the event handle.
@@ -110,28 +192,31 @@ NTSYS(NtClearEvent) {
     NTSTATUS s;
     auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
-    return client().clear_event(ev->server_obj, nullptr);
+    if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
+    return err_status(ntsync::event_reset(ev->sync_fd, nullptr));
 }
 
 NTSYS(NtPulseEvent) {
     NTSTATUS s;
     auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
+    if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
-    NTSTATUS rs = client().pulse_event(ev->server_obj, &prev);
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
-    return rs;
+    int r = ntsync::event_pulse(ev->sync_fd, &prev);
+    if (r == 0 && c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1 : 0;
+    return err_status(r);
 }
 
 NTSYS(NtQueryEvent) {
     NTSTATUS s;
     auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
+    if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
     if (c.arg32(3) < 8) return st::INFO_LENGTH_MISMATCH;
     bool manual = false, state = false;
-    NTSTATUS rs = client().query_event(ev->server_obj, manual, state);
-    if (!nt::ok(rs)) return rs;
+    int r = ntsync::event_read(ev->sync_fd, manual, state);
+    if (r < 0) return err_status(r);
     *gp<u32>(c.arg(2)) = manual ? 0 : 1;
     *gp<u32>(c.arg(2) + 4) = state ? 1 : 0;
     if (c.arg(4)) *gp<u32>(c.arg(4)) = 8;
@@ -150,7 +235,12 @@ NTSYS(NtCreateMutant) {
     if (!nt::ok(ps)) return ps;
     auto ni = client().create_mutant(path, initial, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
     if (!nt::ok(ni.status)) return ni.status;
-    auto m = std::make_shared<Mutant>(false);
+    auto m = std::make_shared<Mutant>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, m->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     m->server_obj = ni.objid;
     *gp<u64>(handle_out) = handles().insert(m, access, handle_attributes(attrs));
     return ni.status;
@@ -166,7 +256,12 @@ NTSYS(NtOpenMutant) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
     }
-    auto m = std::make_shared<Mutant>(false);
+    auto m = std::make_shared<Mutant>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, m->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     m->server_obj = ni.objid;
     *gp<u64>(c.arg(0)) = handles().insert(m, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
@@ -176,23 +271,30 @@ NTSYS(NtReleaseMutant) {
     NTSTATUS s;
     auto m = obj_as<Mutant>(c.arg(0), ObjType::Mutant, s);
     if (!m) return s;
+    if (m->sync_fd < 0) return st::UNSUCCESSFUL;
+    auto self = thread_ref();
+    if (!self) return st::INVALID_HANDLE;
+    u32 owner = static_cast<u32>(self->tid);
+    if (!owner) return st::INVALID_PARAMETER;
     u32 prev = 0;
-    NTSTATUS rs = client().release_mutant(m->server_obj, &prev);
+    int r = ntsync::mutex_unlock(m->sync_fd, owner, &prev);
+    if (r < 0) return err_status(r);
     if (c.arg(1)) *gp<u32>(c.arg(1)) = prev;
-    return rs;
+    return st::SUCCESS;
 }
 
 NTSYS(NtQueryMutant) {
     NTSTATUS s;
     auto m = obj_as<Mutant>(c.arg(0), ObjType::Mutant, s);
     if (!m) return s;
+    if (m->sync_fd < 0) return st::UNSUCCESSFUL;
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
     if (c.arg32(3) < 16) return st::INFO_LENGTH_MISMATCH;
-    u32 recursion = 0;
-    NTSTATUS rs = client().query_mutant(m->server_obj, recursion);
-    if (!nt::ok(rs)) return rs;
-    *gp<u32>(c.arg(2)) = recursion > 0 ? 1 : 0;
-    *gp<u32>(c.arg(2) + 4) = recursion;
+    u32 owner = 0, count = 0;
+    int r = ntsync::mutex_read(m->sync_fd, owner, count);
+    if (r < 0 && r != -EOWNERDEAD) return err_status(r);
+    *gp<u32>(c.arg(2)) = count > 0 ? 1 : 0;
+    *gp<u32>(c.arg(2) + 4) = count;
     *gp<u64>(c.arg(2) + 8) = 0;
     if (c.arg(4)) *gp<u32>(c.arg(4)) = 16;
     return st::SUCCESS;
@@ -212,7 +314,12 @@ NTSYS(NtCreateSemaphore) {
     if (!nt::ok(ps)) return ps;
     auto ni = client().create_semaphore(path, initial, maximum, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
     if (!nt::ok(ni.status)) return ni.status;
-    auto sem = std::make_shared<Semaphore>(initial, maximum);
+    auto sem = std::make_shared<Semaphore>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, sem->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     sem->server_obj = ni.objid;
     *gp<u64>(handle_out) = handles().insert(sem, access, handle_attributes(attrs));
     return ni.status;
@@ -228,7 +335,12 @@ NTSYS(NtOpenSemaphore) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
     }
-    auto sem = std::make_shared<Semaphore>(0, 0);
+    auto sem = std::make_shared<Semaphore>();
+    NTSTATUS fs = client().get_sync_fd(ni.objid, sem->sync_fd);
+    if (!nt::ok(fs)) {
+        client().release_object(ni.objid);
+        return fs;
+    }
     sem->server_obj = ni.objid;
     *gp<u64>(c.arg(0)) = handles().insert(sem, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
@@ -238,24 +350,28 @@ NTSYS(NtReleaseSemaphore) {
     NTSTATUS s;
     auto sem = obj_as<Semaphore>(c.arg(0), ObjType::Semaphore, s);
     if (!sem) return s;
+    if (sem->sync_fd < 0) return st::UNSUCCESSFUL;
     i32 count = static_cast<i32>(c.arg32(1));
-    i32 prev = 0;
-    NTSTATUS rs = client().release_semaphore(sem->server_obj, count, &prev);
-    if (nt::ok(rs) && c.arg(2)) *gp<i32>(c.arg(2)) = prev;
-    return rs;
+    if (count <= 0) return st::SEMAPHORE_LIMIT_EXCEEDED;
+    u32 prev = 0;
+    int r = ntsync::semaphore_release(sem->sync_fd, static_cast<u32>(count), &prev);
+    if (r < 0) return err_status(r);
+    if (c.arg(2)) *gp<i32>(c.arg(2)) = static_cast<i32>(prev);
+    return st::SUCCESS;
 }
 
 NTSYS(NtQuerySemaphore) {
     NTSTATUS s;
     auto sem = obj_as<Semaphore>(c.arg(0), ObjType::Semaphore, s);
     if (!sem) return s;
+    if (sem->sync_fd < 0) return st::UNSUCCESSFUL;
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
     if (c.arg32(3) < 12) return st::INFO_LENGTH_MISMATCH;
-    i32 count = 0, maximum = 0;
-    NTSTATUS rs = client().query_semaphore(sem->server_obj, count, maximum);
-    if (!nt::ok(rs)) return rs;
-    *gp<u32>(c.arg(2)) = static_cast<u32>(count);
-    *gp<u32>(c.arg(2) + 4) = static_cast<u32>(maximum);
+    u32 count = 0, maximum = 0;
+    int r = ntsync::semaphore_read(sem->sync_fd, count, maximum);
+    if (r < 0) return err_status(r);
+    *gp<u32>(c.arg(2)) = count;
+    *gp<u32>(c.arg(2) + 4) = maximum;
     if (c.arg(4)) *gp<u32>(c.arg(4)) = 12;
     return st::SUCCESS;
 }
@@ -283,12 +399,25 @@ NTSYS(NtWaitForMultipleObjects) {
 NTSYS(NtSignalAndWaitForSingleObject) {
     auto sig = wait_object(c.arg(0));
     if (!sig) return st::INVALID_HANDLE;
-    if (!sig->waitable() || !sig->server_obj) return st::UNSUCCESSFUL;
+    if (!is_waitable_type(sig->type) || sig->sync_fd < 0) return st::UNSUCCESSFUL;
     NTSTATUS ss = st::UNSUCCESSFUL;
     switch (sig->type) {
-        case ObjType::Event: ss = client().set_event(sig->server_obj); break;
-        case ObjType::Mutant: ss = client().release_mutant(sig->server_obj); break;
-        case ObjType::Semaphore: ss = client().release_semaphore(sig->server_obj, 1); break;
+        case ObjType::Event:
+            ss = err_status(ntsync::event_set(sig->sync_fd));
+            break;
+        case ObjType::Mutant: {
+            auto self = thread_ref();
+            if (!self) return st::INVALID_HANDLE;
+            u32 owner = static_cast<u32>(self->tid);
+            if (!owner) return st::INVALID_PARAMETER;
+            ss = err_status(ntsync::mutex_unlock(sig->sync_fd, owner));
+            break;
+        }
+        case ObjType::Semaphore: {
+            u32 prev = 0;
+            ss = err_status(ntsync::semaphore_release(sig->sync_fd, 1, &prev));
+            break;
+        }
         default: break;
     }
     if (!nt::ok(ss)) return ss;

@@ -21,10 +21,6 @@ public:
     u64 alloc_process_id();
     u64 alloc_thread_id();
 
-    // Waitable-object state and wait queues are guarded by wait_mutex().
-    std::mutex& wait_mutex();
-    // Wakes waiters registered on obj. Caller holds wait_mutex().
-    void wake_locked(Object& obj);
 
 private:
     Kernel() = default;
@@ -32,7 +28,6 @@ private:
     std::mutex id_mu_;
     u64 next_cid_ = 0;
 
-    std::mutex wait_mu_;
     Namespace ns_;
 };
 

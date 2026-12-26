@@ -382,6 +382,11 @@ NTSYS(NtOpenThread) {
         th->stack_alloc = ti.stack_alloc;
         th->create_time = ti.create_time;
         th->suspended.store(ti.suspended);
+        NTSTATUS fs = client().get_sync_fd(ti.objid, th->sync_fd);
+        if (!nt::ok(fs) || th->sync_fd < 0) {
+            client().release_object(ti.objid);
+            return nt::ok(fs) ? st::UNSUCCESSFUL : fs;
+        }
         chosen = th;
     }
     *gp<u64>(handle_out) = handles().insert(chosen, access, handle_attributes(attrs));
@@ -414,6 +419,11 @@ NTSYS(NtOpenProcess) {
     }
     p->host_pid = pi.host_pid;
     p->server_obj = pi.objid;
+    NTSTATUS pfs = client().get_sync_fd(pi.objid, p->sync_fd);
+    if (!nt::ok(pfs) || p->sync_fd < 0) {
+        client().release_object(pi.objid);
+        return nt::ok(pfs) ? st::UNSUCCESSFUL : pfs;
+    }
     *gp<u64>(handle_out) = handles().insert(p, access, handle_attributes(attrs));
     return st::SUCCESS;
 }
@@ -593,6 +603,11 @@ NTSYS(NtCreateThreadEx) {
     th->start = start;
     th->param = param;
     th->suspended.store((flags & 1) != 0);
+    NTSTATUS tfs = client().get_sync_fd(ti.objid, th->sync_fd);
+    if (!nt::ok(tfs) || th->sync_fd < 0) {
+        client().terminate_thread(ti.objid, st::UNSUCCESSFUL);
+        return nt::ok(tfs) ? st::UNSUCCESSFUL : tfs;
+    }
     u64 reserve = c.arg(9);
     if (!reserve) reserve = exe_image().img.stack_reserve;
     if (!reserve) reserve = 1u << 20;
@@ -805,8 +820,20 @@ NTSYS(NtCreateUserProcess) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;
     }
+    int pfd = -1, tfd = -1;
+    NTSTATUS gs = client().get_sync_fd(ci.proc_obj, pfd);
+    if (nt::ok(gs)) gs = client().get_sync_fd(ci.thread_obj, tfd);
+    if (!nt::ok(gs) || pfd < 0 || tfd < 0) {
+        if (pfd >= 0) ::close(pfd);
+        if (tfd >= 0) ::close(tfd);
+        if (ci.ready_fd >= 0) ::close(ci.ready_fd);
+        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
+    }
     if (!spawn_child_host(ci.pid, ci.auth)) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
+        ::close(pfd);
+        ::close(tfd);
         client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
         return st::INSUFFICIENT_RESOURCES;
     }
@@ -815,6 +842,8 @@ NTSYS(NtCreateUserProcess) {
     if (ci.ready_fd >= 0) ::close(ci.ready_fd);
     if (!nt::ok(ws)) {
         LOG_TRACE("[process] child %llu failed to become ready", (unsigned long long)ci.pid);
+        ::close(pfd);
+        ::close(tfd);
         client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
         return ws;
     }
@@ -828,10 +857,12 @@ NTSYS(NtCreateUserProcess) {
     p->peb = ps.peb;
     p->image_base = ps.image_base;
     p->server_obj = ci.proc_obj;
+    p->sync_fd = pfd;
     auto t = std::make_shared<Thread>();
     t->pid = ci.pid;
     t->tid = ci.tid;
     t->server_obj = ci.thread_obj;
+    t->sync_fd = tfd;
     auto qi = client().query_thread(ci.thread_obj);
     if (nt::ok(qi.status)) {
         t->pid = qi.pid;

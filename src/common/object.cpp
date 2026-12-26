@@ -8,6 +8,10 @@
 
 namespace nt {
 
+Object::~Object() {
+    if (sync_fd >= 0) ::close(sync_fd);
+}
+
 HandleTable& handles() { return process().handles; }
 
 const char* type_name(ObjType t) {
