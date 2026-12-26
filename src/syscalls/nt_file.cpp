@@ -671,14 +671,6 @@ NTSYS(NtQueryVolumeInformationFile) {
 NTSYS(NtDeviceIoControlFile) {
     // (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode,
     //  InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength)
-    if (!c.arg(5) && false) {}
-    if (c.arg32(5) == 0x500016 && c.arg(6) && c.arg32(7) >= 16 && *gp<u64>(c.arg(6)) == ~1ull) {
-        u64 pp = *gp<u64>(process().peb + 0x20);
-        LOG_INFO("[dbg] ioctl -2: pp=%llx std %llx %llx %llx con %llx flags %x", (unsigned long long)pp,
-                 (unsigned long long)*gp<u64>(pp + 0x20), (unsigned long long)*gp<u64>(pp + 0x28),
-                 (unsigned long long)*gp<u64>(pp + 0x30), (unsigned long long)*gp<u64>(pp + 0x10),
-                 *gp<u32>(pp + 0xa4));
-    }
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
     if (!f) return s;
