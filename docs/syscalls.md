@@ -4,11 +4,11 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 143 implemented
+[syscall] ntdll.dll: 488 services, 147 implemented
 ```
 
-- 源码注册 handler：145 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
-- 该 ntdll 可识别服务：488 个；已绑定实现：143 个；其余由 `dispatch_syscall` 返回
+- 源码注册 handler：149 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- 该 ntdll 可识别服务：488 个；已绑定实现：147 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；注册表等部分 handler 当前仍是固定返回值占位，见各分组说明。
 
@@ -77,11 +77,17 @@
 
 - `NtConnectPort` `NtAlpcSendWaitReceivePort`
 
+### WNF
+
+- `NtCreateWnfStateName` `NtDeleteWnfStateName` `NtDeleteWnfStateData`
+- `NtUpdateWnfStateData` `NtQueryWnfStateData`
+
+说明：当前在进程内维护一张 WNF 状态表，支持名称创建/删除、状态数据覆盖与查询以及
+变更序号；订阅和名称信息查询仍未实现。
+
 ### 其余占位或部分实现
 
 - `NtCreateEventPair` `NtCreateIoCompletion` `NtCreateWaitCompletionPacket`：返回未实现/不支持。
-- `NtQueryWnfStateData`：返回 `STATUS_NOT_IMPLEMENTED`；`NtUpdateWnfStateData` 尚未注册。
-- `NtQueryWnfStateData` 之外，WNF 的 create/delete/subscribe/update 均未实现。
 
 ## 未实现
 
@@ -213,10 +219,9 @@
 
 ### WNF
 
-`NtCreateWnfStateName` `NtDeleteWnfStateData` `NtDeleteWnfStateName`
 `NtGetCompleteWnfStateSubscription` `NtQueryWnfStateNameInformation`
-`NtSetWnfProcessNotificationEvent` `NtSubscribeWnfStateChange` `NtUnsubscribeWnfStateChange`
-`NtUpdateWnfStateData`
+`NtSetWnfProcessNotificationEvent` `NtSubscribeWnfStateChange`
+`NtUnsubscribeWnfStateChange`
 
 ### 其他
 

@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <atomic>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -568,7 +572,100 @@ NTSYS(NtFlushProcessWriteBuffers) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     return st::SUCCESS;
 }
-NTSYS(NtQueryWnfStateData) { return st::NOT_IMPLEMENTED; }
+namespace {
+
+struct WnfState {
+    std::vector<u8> data;
+    u32 change_stamp = 0;
+};
+
+std::mutex& wnf_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::unordered_map<u64, WnfState>& wnf_states() {
+    static std::unordered_map<u64, WnfState> states;
+    return states;
+}
+
+std::atomic<u64>& wnf_next_name() {
+    static std::atomic<u64> next{1};
+    return next;
+}
+
+}  // namespace
+
+NTSYS(NtCreateWnfStateName) {
+    u64 out = c.arg(0);
+    if (!out || !AddressSpace::get().writable(out, 8)) return st::ACCESS_VIOLATION;
+    u64 name = 0x574E460000000000ull | wnf_next_name().fetch_add(1);
+    std::lock_guard lk(wnf_mutex());
+    wnf_states()[name] = WnfState{};
+    *gp<u64>(out) = name;
+    return st::SUCCESS;
+}
+
+NTSYS(NtDeleteWnfStateName) {
+    u64 name_ptr = c.arg(0);
+    if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
+    u64 name = *gp<u64>(name_ptr);
+    std::lock_guard lk(wnf_mutex());
+    if (!wnf_states().erase(name)) return st::OBJECT_NAME_NOT_FOUND;
+    return st::SUCCESS;
+}
+
+NTSYS(NtDeleteWnfStateData) {
+    u64 name_ptr = c.arg(0);
+    if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
+    u64 name = *gp<u64>(name_ptr);
+    std::lock_guard lk(wnf_mutex());
+    auto it = wnf_states().find(name);
+    if (it == wnf_states().end()) return st::OBJECT_NAME_NOT_FOUND;
+    it->second.data.clear();
+    ++it->second.change_stamp;
+    return st::SUCCESS;
+}
+
+NTSYS(NtUpdateWnfStateData) {
+    u64 name_ptr = c.arg(0);
+    if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
+    u64 name = *gp<u64>(name_ptr);
+    u64 buf = c.arg(1);
+    u32 len = c.arg32(2);
+    if (len && (!buf || !AddressSpace::get().readable(buf, len))) return st::ACCESS_VIOLATION;
+    std::lock_guard lk(wnf_mutex());
+    WnfState& state = wnf_states()[name];
+    state.data.resize(len);
+    if (len) std::memcpy(state.data.data(), gp<const void>(buf), len);
+    ++state.change_stamp;
+    return st::SUCCESS;
+}
+
+NTSYS(NtQueryWnfStateData) {
+    u64 name_ptr = c.arg(0);
+    if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
+    u64 name = *gp<u64>(name_ptr);
+    u64 stamp_ptr = c.arg(3);
+    u64 buf = c.arg(4);
+    u64 size_ptr = c.arg(5);
+    if (!size_ptr || !AddressSpace::get().writable(size_ptr, 4)) return st::ACCESS_VIOLATION;
+    if (stamp_ptr && !AddressSpace::get().writable(stamp_ptr, 4)) return st::ACCESS_VIOLATION;
+    std::lock_guard lk(wnf_mutex());
+    auto it = wnf_states().find(name);
+    if (it == wnf_states().end()) return st::OBJECT_NAME_NOT_FOUND;
+    const WnfState& state = it->second;
+    u32 capacity = *gp<u32>(size_ptr);
+    u32 need = static_cast<u32>(state.data.size());
+    *gp<u32>(size_ptr) = need;
+    if (stamp_ptr) *gp<u32>(stamp_ptr) = state.change_stamp;
+    if (capacity < need || (need && (!buf || !AddressSpace::get().writable(buf, capacity)))) {
+        if (buf && capacity && !AddressSpace::get().writable(buf, capacity)) return st::ACCESS_VIOLATION;
+        return st::BUFFER_TOO_SMALL;
+    }
+    if (need) std::memcpy(gp<void>(buf), state.data.data(), need);
+    return st::SUCCESS;
+}
 NTSYS(NtManageHotPatch) { return st::SUCCESS; }
 NTSYS(NtCreateIoCompletion) { return st::NOT_SUPPORTED; }
 NTSYS(NtCreateWaitCompletionPacket) { return st::NOT_SUPPORTED; }
