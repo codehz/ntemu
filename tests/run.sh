@@ -20,16 +20,17 @@ run() {
     fi
 }
 
-rm -f "$dir"/nt-file-*.tmp
+rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 run process "$(printf 'child ok\nprocess ok')"
 run wnf "wnf ok"
 run object "object ok"
+run directory "dir ok"
 run thread "thread ok"
 run ctx "context ok"
 run file "file ok"
 run sync "sync ok"
 run sync_edge "sync edge ok"
-rm -f "$dir"/nt-file-*.tmp
+rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 
 if [ "$fail" -eq 0 ]; then
     echo "ALL OK"

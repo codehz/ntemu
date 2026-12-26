@@ -81,6 +81,23 @@ __declspec(dllimport) void* __stdcall GetProcAddress(void* module, LPCSTR name);
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
 __declspec(dllimport) BOOL __stdcall DuplicateHandle(HANDLE src_proc, HANDLE src, HANDLE dst_proc, HANDLE* out,
                                                      DWORD access, BOOL inherit, DWORD options);
+typedef struct {
+    DWORD dwFileAttributes;
+    DWORD ftCreationTime[2];
+    DWORD ftLastAccessTime[2];
+    DWORD ftLastWriteTime[2];
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    char cFileName[260];
+    char cAlternateFileName[14];
+    char pad[2];
+} WIN32_FIND_DATAA;
+
+__declspec(dllimport) HANDLE __stdcall FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA* data);
+__declspec(dllimport) BOOL __stdcall FindNextFileA(HANDLE find, WIN32_FIND_DATAA* data);
+__declspec(dllimport) BOOL __stdcall FindClose(HANDLE find);
 
 static unsigned test_strlen(const char* s) {
     unsigned n = 0;

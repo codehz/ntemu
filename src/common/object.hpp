@@ -105,6 +105,8 @@ struct File : Object {
     std::u16string nt_path;
     u32 access = 0, options = 0;
     bool delete_on_close = false;
+    std::u16string dir_pattern;  // captured on the first NtQueryDirectoryFile(Ex) call
+    bool dir_pattern_set = false;
     std::mutex mu;
     i64 pos_value = 0;
     i64 pos() const { return pos_value; }

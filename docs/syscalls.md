@@ -4,11 +4,11 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 149 implemented
+[syscall] ntdll.dll: 488 services, 151 implemented
 ```
 
-- 源码注册 handler：151 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
-- 该 ntdll 可识别服务：488 个；已绑定实现：149 个；其余由 `dispatch_syscall` 返回
+- 源码注册 handler：153 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- 该 ntdll 可识别服务：488 个；已绑定实现：151 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；注册表等部分 handler 当前仍是固定返回值占位，见各分组说明。
 
@@ -20,8 +20,13 @@
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtQueryInformationFile` `NtSetInformationFile`
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
+- `NtQueryDirectoryFile` `NtQueryDirectoryFileEx`
 - `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
 - `NtUnmapViewOfSection` `NtUnmapViewOfSectionEx` `NtQuerySection` `NtExtendSection` `NtAreMappedFilesTheSame`
+
+说明：目录枚举支持常用的目录信息类（Directory/Full/Both/Names/IdBoth/IdFull/IdExtd），
+按句柄缓存首次查询的 `FileName` 搜索表达式，并支持重启扫描、单条返回以及 kernelbase
+使用的 DOS 通配符字符（`<`、`>`、`"`）。
 
 ### 内存与地址空间
 
@@ -107,7 +112,7 @@
 `NtCancelIoFileEx` `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
 `NtCreateNamedPipeFile` `NtCreateSymbolicLinkObject` `NtDeleteFile` `NtDeviceIoControlFile`
 `NtFsControlFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
-`NtNotifyChangeDirectoryFileEx` `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtQueryEaFile`
+`NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryInformationByName` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`
 `NtSetVolumeInformationFile` `NtReadFileScatter` `NtWriteFileGather` `NtSetInformationSymbolicLink`
 `NtGetCachedSigningLevel` `NtSetCachedSigningLevel` `NtSetCachedSigningLevel2` `NtTranslateFilePath`
