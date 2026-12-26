@@ -78,3 +78,7 @@ make check
 
 `--log 2` 会打印每个系统调用及参数、返回值、调用方模块+偏移（如 `KERNELBASE.dll+0xbf56c`）。
 未实现的服务只提示一次。`--log 3` 额外打印对象/文件/内存操作细节。
+
+## 参考文档
+
+实现时查到的结构布局、加载器行为、来源链接和踩坑记录整理在 [docs/reference.md](docs/reference.md)。
