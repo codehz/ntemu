@@ -8,6 +8,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
+#include <sys/pidfd.h>
 #include <sys/syscall.h>
 #include <sys/random.h>
 
@@ -77,6 +78,9 @@ struct RemoteRegion {
 struct ProcState {
     ~ProcState() {
         if (ready_fd >= 0) ::close(ready_fd);
+        if (proc_pidfd >= 0) ::close(proc_pidfd);
+        for (auto& [tid, fd] : thread_pidfds)
+            if (fd >= 0) ::close(fd);
     }
     std::shared_ptr<Process> proc;
     u64 proc_obj = 0;
@@ -88,12 +92,14 @@ struct ProcState {
     std::u16string boot_cwd;
     bool ready = false;
     int ready_fd = -1;
+    int proc_pidfd = -1;
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
     u64 arena_base = 0, arena_size = 0;
     std::map<u64, RemoteRegion> remote_allocs;
     std::map<u64, std::shared_ptr<Thread>> threads;  // tid -> thread
     std::map<u64, u64> thread_objs;                   // tid -> object id
+    std::map<u64, int> thread_pidfds;                 // tid -> thread pidfd
     std::set<Conn*> conns;
     bool exited = false;
 };
@@ -437,6 +443,39 @@ struct Server {
         (void)r;
     }
 
+    static void close_fd(int& fd) {
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+
+    static void ensure_process_pidfd(ProcState& ps) {
+        if (ps.proc_pidfd < 0 && ps.host_pid)
+            ps.proc_pidfd = ::pidfd_open(static_cast<pid_t>(ps.host_pid), 0);
+    }
+
+    static void ensure_thread_pidfd(ProcState& ps, u64 tid, u64 host_tid) {
+        if (!host_tid) return;
+        auto it = ps.thread_pidfds.find(tid);
+        if (it != ps.thread_pidfds.end() && it->second >= 0) return;
+        ps.thread_pidfds[tid] = ::pidfd_open(static_cast<pid_t>(host_tid), PIDFD_THREAD);
+    }
+
+    static void close_thread_pidfd(ProcState& ps, u64 tid) {
+        auto it = ps.thread_pidfds.find(tid);
+        if (it == ps.thread_pidfds.end()) return;
+        close_fd(it->second);
+        ps.thread_pidfds.erase(it);
+    }
+
+    static void close_all_pidfds(ProcState& ps) {
+        close_fd(ps.proc_pidfd);
+        for (auto& [tid, fd] : ps.thread_pidfds) close_fd(fd);
+        ps.thread_pidfds.clear();
+    }
+
+
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
         if (!th->exited) {
             th->exited = true;
@@ -522,6 +561,8 @@ struct Server {
                 conn.host_pid = host_pid;
                 conn.host_tid = host_tid;
                 conn.thread = t;
+                ensure_process_pidfd(*ss.procs[pid]);
+                ensure_thread_pidfd(*ss.procs[pid], tid, host_tid);
                 ss.acquire(pid, proc_obj);
                 ss.acquire(pid, thread_obj);
                 BufOut o;
@@ -628,11 +669,15 @@ struct Server {
                 bool last = false;
                 bool remote = false;
                 u64 target_host_tid = 0, host_pid = 0;
+                int target_pidfd = -1, proc_pidfd = -1;
                 {
                     std::lock_guard lk(k.wait_mutex());
                     auto pit = ss.procs.find(th->pid);
                     if (pit != ss.procs.end()) {
                         ProcState& ps = *pit->second;
+                        auto pfit = ps.thread_pidfds.find(th->tid);
+                        if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
+                        proc_pidfd = ps.proc_pidfd;
                         last = mark_thread_exited_locked(ps, th, status);
                         remote = conn.pid != ps.proc->pid;
                         host_pid = ps.host_pid;
@@ -650,7 +695,12 @@ struct Server {
                 reply(conn, o);
                 if (!self && host_pid) {
                     if (last && remote) {
-                        ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                        if (proc_pidfd >= 0)
+                            ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
+                        else
+                            ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                    } else if (target_pidfd >= 0) {
+                        ::syscall(SYS_pidfd_send_signal, target_pidfd, SIGUSR1, nullptr, 0);
                     } else if (target_host_tid) {
                         ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(target_host_tid),
                                   SIGUSR1);
@@ -677,6 +727,7 @@ struct Server {
                 bool remote = conn.pid != ps.proc->pid;
                 u64 host_pid = ps.host_pid;
                 bool was_exited = ps.exited;
+                int proc_pidfd = ps.proc_pidfd;
                 {
                     std::lock_guard lk(k.wait_mutex());
                     for (auto& [tid, t] : ps.threads) {
@@ -695,7 +746,12 @@ struct Server {
                     }
                 }
                 reply_status(conn, st::SUCCESS);
-                if (remote && host_pid && !was_exited) ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                if (remote && host_pid && !was_exited) {
+                    if (proc_pidfd >= 0)
+                        ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
+                    else
+                        ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                }
                 break;
             }
             case Op::ListProcesses: {
@@ -1035,6 +1091,8 @@ struct Server {
                 t->stack_alloc = stack_alloc;
                 t->host_tid.store(host_tid);
                 ps.conns.insert(&conn);
+                ensure_process_pidfd(ps);
+                ensure_thread_pidfd(ps, tid, host_tid);
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w8(t->exited ? 1 : 0);
@@ -1074,13 +1132,17 @@ struct Server {
                 }
                 auto th = std::static_pointer_cast<Thread>(obj);
                 bool prev = th->suspended.exchange(susp);
+                bool self = conn.pid == th->pid && conn.tid == th->tid;
                 u64 host_tid = 0, host_pid = 0;
+                int target_pidfd = -1;
                 auto pit = ss.procs.find(th->pid);
                 if (pit != ss.procs.end()) {
                     ProcState& ps = *pit->second;
                     host_pid = ps.host_pid;
+                    auto pfit = ps.thread_pidfds.find(th->tid);
+                    if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
                     for (Conn* c : ps.conns) {
-                        if (c != &conn && c->tid == th->tid) {
+                        if (c->tid == th->tid) {
                             host_tid = c->host_tid;
                             break;
                         }
@@ -1090,9 +1152,12 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w8(prev ? 1 : 0);
                 reply(conn, o);
-                if (host_pid && host_tid && prev != susp) {
-                    ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(host_tid),
-                              susp ? SIGUSR2 : SIGURG);
+                if (!self && prev != susp) {
+                    int sig = susp ? SIGUSR2 : SIGURG;
+                    if (target_pidfd >= 0)
+                        ::syscall(SYS_pidfd_send_signal, target_pidfd, sig, nullptr, 0);
+                    else if (host_pid && host_tid)
+                        ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(host_tid), sig);
                 }
                 break;
             }
@@ -1236,6 +1301,8 @@ struct Server {
                 ps.proc->host_pid = host_pid;
                 ps.conns.insert(&conn);
                 tit->second->host_tid.store(host_tid);
+                ensure_process_pidfd(ps);
+                ensure_thread_pidfd(ps, ps.initial_tid, host_tid);
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(pid);
@@ -2318,6 +2385,7 @@ struct Server {
             k.wake_locked(*ps.proc);
             signal_ready(ps);
         }
+        close_all_pidfds(ps);
         ss.release_all(pid);
     }
 
@@ -2360,6 +2428,8 @@ struct Server {
                         signal_ready(ps);
                     }
                 }
+                close_thread_pidfd(ps, conn->tid);
+                if (ps.conns.empty()) close_all_pidfds(ps);
                 ps.conns.erase(conn.get());
                 if (ps.conns.empty()) cleanup_process(ps);
             }
@@ -2371,6 +2441,47 @@ struct Server {
         for (auto& [fd, c] : ss.conns)
             if (c->dead) dead.push_back(fd);
         for (int fd : dead) close_conn(fd);
+    }
+
+    void handle_pidfd(int fd) {
+        for (auto& [pid, psp] : ss.procs) {
+            ProcState& ps = *psp;
+            if (ps.proc_pidfd == fd) {
+                close_fd(ps.proc_pidfd);
+                {
+                    std::lock_guard lk(k.wait_mutex());
+                    for (auto& [tid, t] : ps.threads) {
+                        if (!t->exited) {
+                            t->exited = true;
+                            t->exit_status = st::ACCESS_VIOLATION;
+                            k.wake_locked(*t);
+                        }
+                        abandon_mutants_locked(tid);
+                    }
+                    if (!ps.exited) {
+                        ps.exited = true;
+                        ps.proc->exit_status = st::ACCESS_VIOLATION;
+                        k.wake_locked(*ps.proc);
+                    }
+                    signal_ready(ps);
+                }
+                close_all_pidfds(ps);
+                return;
+            }
+            auto it = ps.thread_pidfds.begin();
+            for (; it != ps.thread_pidfds.end(); ++it)
+                if (it->second == fd) break;
+            if (it == ps.thread_pidfds.end()) continue;
+            u64 tid = it->first;
+            close_fd(it->second);
+            ps.thread_pidfds.erase(it);
+            auto tit = ps.threads.find(tid);
+            if (tit != ps.threads.end()) {
+                std::lock_guard lk(k.wait_mutex());
+                if (!tit->second->exited) mark_thread_exited_locked(ps, tit->second, st::ACCESS_VIOLATION);
+            }
+            return;
+        }
     }
 };
 
@@ -2422,9 +2533,15 @@ int run_server(const std::string& socket_path) {
     Clock::time_point idle_since;
     for (;;) {
         std::vector<pollfd> pfds;
-        pfds.reserve(1 + srv->ss.conns.size());
+        pfds.reserve(1 + srv->ss.conns.size() + 16);
         pfds.push_back({lfd, POLLIN, 0});
         for (auto& [fd, c] : srv->ss.conns) pfds.push_back({fd, POLLIN, 0});
+        size_t conn_end = pfds.size();
+        for (auto& [pid, psp] : srv->ss.procs) {
+            if (psp->proc_pidfd >= 0) pfds.push_back({psp->proc_pidfd, POLLIN, 0});
+            for (auto& [tid, pfd] : psp->thread_pidfds)
+                if (pfd >= 0) pfds.push_back({pfd, POLLIN, 0});
+        }
 
         int timeout_ms = 1000;
         auto now = Clock::now();
@@ -2449,7 +2566,7 @@ int run_server(const std::string& socket_path) {
                 srv->ss.conns[cfd] = std::move(c);
             }
         }
-        for (size_t i = 1; i < pfds.size(); ++i) {
+        for (size_t i = 1; i < conn_end; ++i) {
             if (!pfds[i].revents) continue;
             int fd = pfds[i].fd;
             auto it = srv->ss.conns.find(fd);
@@ -2477,6 +2594,8 @@ int run_server(const std::string& socket_path) {
                 }
             }
         }
+        for (size_t i = conn_end; i < pfds.size(); ++i)
+            if (pfds[i].revents) srv->handle_pidfd(pfds[i].fd);
         srv->check_waits();
         srv->reap_dead();
         auto now2 = Clock::now();
