@@ -35,6 +35,20 @@ tools/hello_exit.exe: tools/hello_exit.c
 
 hello: tools/hello.exe tools/hello_exit.exe
 
+
+TEST_SRCS := $(wildcard tests/guest/*.c)
+TEST_EXES := $(patsubst tests/guest/%.c,build/tests/%.exe,$(TEST_SRCS))
+TEST_CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c
+
+build/tests/%.exe: tests/guest/%.c tests/guest/win.h
+	@mkdir -p build/tests
+	$(TEST_CLANG_WIN) $< -o build/tests/$*.obj
+	$(LLD_WIN) build/tests/$*.obj /out:$@
+
+tests: $(TEST_EXES)
+
+test: all $(TEST_EXES)
+	@sh tests/run.sh ./build/ntemu build/tests
 check: all hello
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
 	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \
@@ -49,4 +63,4 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check
+.PHONY: all clean hello check tests test

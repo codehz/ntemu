@@ -27,6 +27,7 @@ python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 ./build/ntemu --log 2 tools/hello.exe
 ./build/ntemu 'C:\Windows\System32\cmd.exe' /c echo hello world
 make check                       # builds host and fixtures, runs smoke tests
+make test                        # build/run guest regression fixtures
 make clean                       # removes build/ and generated test PEs
 ~~~
 

@@ -31,6 +31,9 @@ make hello
 
 # 4. 自动验证
 make check
+
+# 5. 完整回归套件（进程/线程/同步/文件/上下文）
+make test
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，
@@ -68,6 +71,7 @@ make check
 - `src/common/nt.hpp`、`src/common/object.*`：NT 类型/状态码/结构布局、对象类型与句柄表。
 - `src/common/log.*`、`src/common/util.cpp`：日志与 UTF-16/字符串辅助。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
+- `tests/guest/`、`tests/run.sh`：进程/线程/同步/文件/上下文回归测试程序与运行脚本（`make test`）。
 
 ## 当前边界
 
