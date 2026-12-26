@@ -2,7 +2,10 @@ CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-SRCS := $(wildcard src/*.cpp)
+INCLUDE_DIRS := common runtime memory boot fs server client
+INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
+SRCS := $(wildcard src/*.cpp src/*/*.cpp)
+HDRS := $(wildcard src/*.hpp src/*/*.hpp)
 OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
@@ -11,9 +14,9 @@ build/ntemu: $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
 
-build/obj/%.o: src/%.cpp $(wildcard src/*.hpp)
+build/obj/%.o: src/%.cpp $(HDRS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
 
 # Minimal CRT-free Windows console programs (import kernel32.dll only).
 CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -c

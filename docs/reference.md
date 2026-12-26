@@ -261,7 +261,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
    必要时 `NtGetNlsSectionPtr`（码表/规范化表）。
 7. kernelbase 初始化时连接 csrss：打开 `\Sessions\1\Windows\SharedSection`，创建 section，
    `NtConnectPort(\Sessions\1\Windows\ApiPort)`，`NtMapViewOfSection` 映射 SharedSection，
-   后续通过 `NtAlpcSendWaitReceivePort` 发 CSR API 消息。需要 `src/nt_csr.cpp` 的最小替身。
+  后续通过 `NtAlpcSendWaitReceivePort` 发 CSR API 消息。需要 `src/syscalls/nt_csr.cpp` 的最小替身。
 8. 处理隐式 TLS：`NtSetInformationProcess(ProcessTlsInformation=0x23)` 把新 TLS 向量写回 TEB+`0x58`
    （`ThreadLocalStoragePointer`）。
 9. `NtContinue` → `RtlUserThreadStart` → exe 入口 → `ExitProcess` → `NtTerminateProcess`。
@@ -286,7 +286,7 @@ KernelBase 的 `BaseDllInitialize` 在 `ConsoleHandle` 为 0 / -2 / -3 时调用
 
 KernelBase 打开 `\Device\ConDrv\Server` 下的 `\Reference` 时，`OBJECT_ATTRIBUTES.ObjectName`
 是 `L"\\Reference"` 且 `RootDirectory = server handle`。对象管理器把这当作相对名字：
-`root_path + name`（即使 name 以 `\` 开头），随后简化重复的 `\`。`src/fs.cpp:object_path`
+`root_path + name`（即使 name 以 `\` 开头），随后简化重复的 `\`。`src/fs/fs.cpp:object_path`
 已按此处理。对文件对象，`RootDirectory` 指向目录句柄时同样做前缀拼接。
 
 另外 `NtCreateSection` 的 `ObjectAttributes` 可以为 NULL（匿名 section）；此时应返回成功且
@@ -295,7 +295,7 @@ path 为空，不能返回 `STATUS_INVALID_PARAMETER`。
 ## CSR SharedSection / ApiPort 替身
 
 来源：PocketNT `kernel/src/nt/csr.cpp`（[链接](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/csr.cpp)）。
-ntemu 的 `src/nt_csr.cpp` 做了单进程最小版：
+ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
 
 - 匿名 `SectionImage`：`memfd` 0x10000 字节，`SEC_COMMIT`，`PAGE_READWRITE`，宿主有可写别名。
 - 命名对象：

@@ -49,22 +49,24 @@ make check
 
 模块：
 
-- `src/trap.cpp`：Syscall User Dispatch（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`；每线程 selector）、
+- `src/runtime/trap.cpp`：Syscall User Dispatch（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`；每线程 selector）、
   寄存器上下文转换、`NtContinue` 恢复、线程暂停/终止信号、崩溃诊断。
-- `src/syscall.cpp`：解析 ntdll `Nt*` 导出 stub → SSN，分发，未实现服务记录日志。
-- `src/vm.cpp`：Windows 视角的地址空间（MEM_RESERVE/COMMIT/DECOMMIT/RELEASE、占位符、保护、查询、
+- `src/runtime/syscall.cpp`：解析 ntdll `Nt*` 导出 stub → SSN，分发，未实现服务记录日志。
+- `src/memory/vm.cpp`：Windows 视角的地址空间（MEM_RESERVE/COMMIT/DECOMMIT/RELEASE、占位符、保护、查询、
   section view 映射），底层是 mmap/mprotect。
-- `src/image.cpp`：PE32+ 解析、映射、重定位（DIR64/HIGHLOW）、节保护、导出表、section 信息。
-- `src/boot.cpp`：KUSER_SHARED_DATA（含 0x7FFE0308 `SystemCall=0` 走 `syscall`）、PEB/TEB、
+- `src/memory/image.cpp`：PE32+ 解析、映射、重定位（DIR64/HIGHLOW）、节保护、导出表、section 信息。
+- `src/boot/boot.cpp`：KUSER_SHARED_DATA（含 0x7FFE0308 `SystemCall=0` 走 `syscall`）、PEB/TEB、
   进程参数、NLS 码表、标准句柄、初始栈和线程。
-- `src/fs.cpp`：Windows 路径（`\??\C:\...`、`\SystemRoot\...`、`\Device\HarddiskVolume3\...`、`Z:`）
+- `src/fs/fs.cpp`：Windows 路径（`\??\C:\...`、`\SystemRoot\...`、`\Device\HarddiskVolume3\...`、`Z:`）
   到 rootfs 的大小写不敏感解析。
-- `src/kernel.cpp`：server 侧内核状态：会话 CID 分配、对象命名空间、等待锁与唤醒。
-- `src/server.cpp`：kernel server 进程（`--server` 内部模式，客户端自动拉起）：poll 事件循环、对象引用计数、
+- `src/server/kernel.cpp`：server 侧内核状态：会话 CID 分配、对象命名空间、等待锁与唤醒。
+- `src/server/server.cpp`：kernel server 进程（`--server` 内部模式，客户端自动拉起）：poll 事件循环、对象引用计数、
   跨进程等待队列、文件 share/delete-pending 组、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
-- `src/kernel_client.cpp`、`src/protocol.cpp`：客户端连接（自动启动 server、每线程独立连接）、Unix `SOCK_SEQPACKET` 请求/响应协议。
-- `src/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
-- `src/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
+- `src/client/kernel_client.cpp`、`src/common/protocol.cpp`：客户端连接（自动启动 server、每线程独立连接）、Unix `SOCK_SEQPACKET` 请求/响应协议。
+- `src/syscalls/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
+- `src/syscalls/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
+- `src/common/nt.hpp`、`src/common/object.*`：NT 类型/状态码/结构布局、对象类型与句柄表。
+- `src/common/log.*`、`src/common/util.cpp`：日志与 UTF-16/字符串辅助。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
 
 ## 当前边界
