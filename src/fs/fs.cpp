@@ -1,6 +1,9 @@
 #include "fs.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
+#include <linux/openat2.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -36,20 +39,27 @@ static bool ieq_bytes(const std::string& a, const std::string& b) {
     return true;
 }
 
-static bool path_exists(const std::string& p, struct stat* sb = nullptr) {
-    struct stat tmp;
-    if (stat(p.c_str(), sb ? sb : &tmp) == 0) return true;
-    return false;
+static int open_component_at(int dirfd, const std::string& name) {
+    open_how how{};
+    how.flags = O_PATH | O_CLOEXEC;
+    how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
+    return static_cast<int>(::syscall(SYS_openat2, dirfd, name.c_str(), &how, sizeof(how)));
 }
 
-// Finds the entry of dir whose name matches comp case-insensitively. Returns the real name.
-static bool find_entry(const std::string& dir, const std::string& comp, std::string& real_name) {
-    if (path_exists(dir + "/" + comp)) {
+// Finds the entry of dirfd whose name matches comp case-insensitively and opens it.
+static bool find_entry_at(int dirfd, const std::string& comp, std::string& real_name, int& out_fd) {
+    out_fd = open_component_at(dirfd, comp);
+    if (out_fd >= 0) {
         real_name = comp;
         return true;
     }
-    DIR* d = opendir(dir.c_str());
-    if (!d) return false;
+    int scanfd = ::openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (scanfd < 0) return false;
+    DIR* d = fdopendir(scanfd);
+    if (!d) {
+        ::close(scanfd);
+        return false;
+    }
     bool found = false;
     while (const dirent* e = readdir(d)) {
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
@@ -60,7 +70,9 @@ static bool find_entry(const std::string& dir, const std::string& comp, std::str
         }
     }
     closedir(d);
-    return found;
+    if (!found) return false;
+    out_fd = open_component_at(dirfd, real_name);
+    return out_fd >= 0;
 }
 
 static bool starts_with_i(const std::u16string& s, const std::u16string& p) {
@@ -173,10 +185,13 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     bool ok = true;
     bool last_exists = false;
     bool last_is_dir = false;
+    int cur_fd = ::open(base.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (cur_fd < 0) return st::OBJECT_PATH_NOT_FOUND;
     for (size_t i = 0; i < parts.size(); ++i) {
         std::string comp = narrow(parts[i]);
         std::string real;
-        if (!find_entry(cur, comp, real)) {
+        int child = -1;
+        if (!find_entry_at(cur_fd, comp, real, child)) {
             if (i + 1 == parts.size()) {
                 // The final component may be a file being created.
                 last_exists = false;
@@ -192,9 +207,21 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
         if (i + 1 == parts.size()) {
             last_exists = true;
             struct stat sb;
-            if (stat(cur.c_str(), &sb) == 0) last_is_dir = S_ISDIR(sb.st_mode);
+            if (::fstat(child, &sb) == 0) last_is_dir = S_ISDIR(sb.st_mode);
+            ::close(child);
+        } else {
+            struct stat sb;
+            bool isdir = ::fstat(child, &sb) == 0 && S_ISDIR(sb.st_mode);
+            if (!isdir) {
+                ::close(child);
+                ok = false;
+                break;
+            }
+            ::close(cur_fd);
+            cur_fd = child;
         }
     }
+    ::close(cur_fd);
     if (parts.empty()) {
         // The root directory itself.
         last_exists = true;

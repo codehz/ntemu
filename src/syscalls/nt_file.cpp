@@ -35,6 +35,11 @@ static u64 nt_time(const struct stat& sb) {
            116444736000000000ull;
 }
 
+static u64 nt_time(const struct statx_timestamp& ts) {
+    return static_cast<u64>(ts.tv_sec) * 10000000ull + static_cast<u64>(ts.tv_nsec) / 100 +
+           116444736000000000ull;
+}
+
 static u32 attributes_of(const struct stat& sb) {
     if (S_ISDIR(sb.st_mode)) return FILE_ATTRIBUTE_DIRECTORY;
     if (S_ISFIFO(sb.st_mode) || S_ISSOCK(sb.st_mode)) return FILE_ATTRIBUTE_NORMAL;
@@ -48,9 +53,25 @@ struct BasicInfo {
     u32 FileAttributes, pad;
 };
 
-static BasicInfo basic_of(const struct stat& sb) {
+static BasicInfo basic_with_statx(const struct stat& sb, const struct statx* sx) {
     u64 t = nt_time(sb);
-    return BasicInfo{t, t, t, t, attributes_of(sb), 0};
+    BasicInfo b{t, t, t, t, attributes_of(sb), 0};
+    if (!sx) return b;
+    auto pick = [&](u32 bit, const struct statx_timestamp& ts, u64 fallback) {
+        return (sx->stx_mask & bit) ? nt_time(ts) : fallback;
+    };
+    b.CreationTime = (sx->stx_mask & STATX_BTIME) ? nt_time(sx->stx_btime) : t;
+    b.LastAccessTime = pick(STATX_ATIME, sx->stx_atime, t);
+    b.LastWriteTime = pick(STATX_MTIME, sx->stx_mtime, t);
+    b.ChangeTime = pick(STATX_CTIME, sx->stx_ctime, t);
+    return b;
+}
+
+static BasicInfo basic_of_fd(int fd, const struct stat& sb) {
+    struct statx sx{};
+    bool ok = fd >= 0 && ::statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT,
+                                 STATX_BTIME | STATX_ATIME | STATX_MTIME | STATX_CTIME, &sx) == 0;
+    return basic_with_statx(sb, ok ? &sx : nullptr);
 }
 
 static NTSTATUS errno_status(int e) {
@@ -247,7 +268,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
     switch (cls) {
         case 4: {  // FileBasicInformation
             if (!need(sizeof(BasicInfo))) return st::INFO_LENGTH_MISMATCH;
-            BasicInfo bi = (have && f->dev == File::Dev::Disk) ? basic_of(sb) : BasicInfo{};
+            BasicInfo bi = (have && f->dev == File::Dev::Disk) ? basic_of_fd(f->fd, sb) : BasicInfo{};
             if (f->dev != File::Dev::Disk) bi.FileAttributes = FILE_ATTRIBUTE_NORMAL;
             std::memcpy(gp<void>(buf), &bi, sizeof(bi));
             return st::SUCCESS;
@@ -336,7 +357,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             if (!need(0x38)) return st::INFO_LENGTH_MISMATCH;
             std::memset(gp<void>(buf), 0, 0x38);
             if (have) {
-                BasicInfo bi = basic_of(sb);
+                BasicInfo bi = basic_of_fd(f->fd, sb);
                 std::memcpy(gp<void>(buf), &bi, 32);
                 *gp<u64>(buf + 32) = align_up(static_cast<u64>(sb.st_size), 4096);
                 *gp<u64>(buf + 40) = static_cast<u64>(sb.st_size);
@@ -367,7 +388,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             std::memset(gp<void>(buf), 0, 0x48);
             if (have) {
                 *gp<u64>(buf) = static_cast<u64>(sb.st_ino);
-                BasicInfo bi = basic_of(sb);
+                BasicInfo bi = basic_of_fd(f->fd, sb);
                 std::memcpy(gp<void>(buf + 8), &bi, 32);
                 *gp<u64>(buf + 40) = align_up(static_cast<u64>(sb.st_size), 4096);
                 *gp<u64>(buf + 48) = static_cast<u64>(sb.st_size);
@@ -461,7 +482,7 @@ NTSYS(NtSetInformationFile) {
 
 // ---- attributes and directory --------------------------------------------------------------
 
-static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error) {
+static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error, BasicInfo* basic = nullptr) {
     std::u16string path;
     error = object_path(attrs, path);
     if (!nt::ok(error)) return error;
@@ -476,29 +497,35 @@ static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error
         error = errno_status(errno);
         return error;
     }
+    if (basic) {
+        struct statx sx{};
+        bool ok = ::statx(AT_FDCWD, rp.host.c_str(), AT_STATX_SYNC_AS_STAT,
+                          STATX_BTIME | STATX_ATIME | STATX_MTIME | STATX_CTIME, &sx) == 0;
+        *basic = basic_with_statx(sb, ok ? &sx : nullptr);
+    }
     error = st::SUCCESS;
     return st::SUCCESS;
 }
 
 NTSYS(NtQueryAttributesFile) {
     struct stat sb;
+    BasicInfo bi{};
     NTSTATUS s;
-    attributes_from_path(c.arg(0), sb, s);
+    attributes_from_path(c.arg(0), sb, s, &bi);
     if (!nt::ok(s)) return s;
     if (c.arg32(2) < sizeof(BasicInfo)) return st::INFO_LENGTH_MISMATCH;
-    BasicInfo bi = basic_of(sb);
     std::memcpy(gp<void>(c.arg(1)), &bi, sizeof(bi));
     return st::SUCCESS;
 }
 
 NTSYS(NtQueryFullAttributesFile) {
     struct stat sb;
+    BasicInfo bi{};
     NTSTATUS s;
-    attributes_from_path(c.arg(0), sb, s);
+    attributes_from_path(c.arg(0), sb, s, &bi);
     if (!nt::ok(s)) return s;
     if (c.arg32(2) < 0x38) return st::INFO_LENGTH_MISMATCH;
     std::memset(gp<void>(c.arg(1)), 0, 0x38);
-    BasicInfo bi = basic_of(sb);
     std::memcpy(gp<void>(c.arg(1)), &bi, 32);
     *gp<u64>(c.arg(1) + 32) = align_up(static_cast<u64>(sb.st_size), 4096);
     *gp<u64>(c.arg(1) + 40) = static_cast<u64>(sb.st_size);
