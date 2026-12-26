@@ -1,8 +1,9 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
+LDLIBS ?= -lsqlite3
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client
+INCLUDE_DIRS := common runtime memory boot fs server client registry
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
@@ -12,7 +13,7 @@ all: build/ntemu
 
 build/ntemu: $(OBJS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
+	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
 build/obj/%.o: src/%.cpp $(HDRS)
 	@mkdir -p $(dir $@)

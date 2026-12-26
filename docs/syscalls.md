@@ -7,10 +7,10 @@
 [syscall] ntdll.dll: 488 services, 151 implemented
 ```
 
-- 源码注册 handler：153 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
-- 该 ntdll 可识别服务：488 个；已绑定实现：151 个；其余由 `dispatch_syscall` 返回
+- 源码注册 handler：155 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- 该 ntdll 可识别服务：488 个；已绑定实现：153 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
-- “已实现”只表示存在 handler；注册表等部分 handler 当前仍是固定返回值占位，见各分组说明。
+- “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
 ## 已实现
 
@@ -69,14 +69,19 @@
 - `NtApphelpCacheControl` `NtManageHotPatch` `NtIsUILanguageComitted`
 - `NtQuerySecurityObject` `NtQuerySecurityAttributesToken`
 
-### 注册表（占位）
+### 注册表
 
 - `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
 - `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
-- `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtFlushKey` `NtNotifyChangeKey`
+- `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtRenameKey` `NtQueryMultipleValueKey` `NtFlushKey`
+- `NtNotifyChangeKey`（返回 `STATUS_NOT_SUPPORTED`）
 
-说明：当前除 `NtFlushKey` 返回成功外，查询/枚举统一返回“不存在/无更多项”，创建和写入返回拒绝；
-尚无注册表存储。
+说明：底层存储使用 SQLite（`<root>/registry.db`，WAL 模式）。启动时从
+`Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}` 和 `Users/Default/NTUSER.DAT`
+解析原生 regf hive 并导入，挂载到 `\REGISTRY\MACHINE\*` 与
+`\REGISTRY\USER\.DEFAULT` / `\REGISTRY\USER\<SID>`；`SYSTEM\CurrentControlSet` 按 `Select\Current`
+解析为 `ControlSet00N`。支持键/值查询、枚举、创建、改名、写入、删除（非空键返回
+`STATUS_KEY_HAS_CHILDREN`）及常用 Key/Value 信息类。
 
 ### CSR / ALPC
 

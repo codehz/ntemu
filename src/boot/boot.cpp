@@ -17,6 +17,7 @@
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "registry.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -473,6 +474,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         _exit(70);
     }
     auto proc_ptr = std::make_shared<Process>();
+    registry_init(fs_root());
     proc_ptr->pid = ids.pid;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());

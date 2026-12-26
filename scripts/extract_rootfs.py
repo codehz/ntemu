@@ -16,6 +16,12 @@ import sys
 
 CORE = [
     "Windows/System32/ntdll.dll",
+    "Windows/System32/config/SYSTEM",
+    "Windows/System32/config/SOFTWARE",
+    "Windows/System32/config/SAM",
+    "Windows/System32/config/SECURITY",
+    "Windows/System32/config/DEFAULT",
+    "Users/Default/NTUSER.DAT",
     "Windows/System32/kernel32.dll",
     "Windows/System32/KernelBase.dll",
     "Windows/System32/apisetschema.dll",
