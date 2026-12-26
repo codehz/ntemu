@@ -1,0 +1,227 @@
+# NT 系统调用覆盖情况
+
+以当前 `src/syscalls/*.cpp` 中注册的 `NTSYS(...)` handler 为准，对照 `rootfs/Windows/System32/ntdll.dll`
+导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
+
+```text
+[syscall] ntdll.dll: 488 services, 143 implemented
+```
+
+- 源码注册 handler：145 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- 该 ntdll 可识别服务：488 个；已绑定实现：143 个；其余由 `dispatch_syscall` 返回
+  `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
+- “已实现”只表示存在 handler；注册表等部分 handler 当前仍是固定返回值占位，见各分组说明。
+
+## 已实现
+
+### 文件、设备与 Section
+
+- `NtClose` `NtCreateFile` `NtOpenFile` `NtReadFile` `NtWriteFile`
+- `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
+- `NtQueryInformationFile` `NtSetInformationFile`
+- `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
+- `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
+- `NtUnmapViewOfSection` `NtUnmapViewOfSectionEx` `NtQuerySection` `NtExtendSection` `NtAreMappedFilesTheSame`
+
+### 内存与地址空间
+
+- `NtAllocateVirtualMemory` `NtAllocateVirtualMemoryEx` `NtFreeVirtualMemory`
+- `NtProtectVirtualMemory` `NtQueryVirtualMemory` `NtFlushVirtualMemory` `NtFlushInstructionCache`
+- `NtReadVirtualMemory` `NtReadVirtualMemoryEx` `NtWriteVirtualMemory`
+- `NtGetWriteWatch` `NtResetWriteWatch` `NtLockVirtualMemory` `NtUnlockVirtualMemory`
+- `NtSetInformationVirtualMemory`
+
+### 进程、线程与令牌
+
+- `NtCreateUserProcess` `NtCreateThreadEx` `NtOpenProcess` `NtOpenThread`
+- `NtTerminateProcess` `NtTerminateThread` `NtSuspendThread` `NtResumeThread`
+- `NtGetContextThread` `NtSetContextThread` `NtContinue` `NtContinueEx` `NtRaiseException`
+- `NtQueryInformationProcess` `NtSetInformationProcess` `NtQueryInformationThread` `NtSetInformationThread`
+- `NtGetCurrentProcessorNumber` `NtGetCurrentProcessorNumberEx`
+- `NtOpenProcessToken` `NtOpenProcessTokenEx` `NtOpenThreadToken` `NtOpenThreadTokenEx`
+- `NtQueryInformationToken` `NtSetInformationToken` `NtAdjustPrivilegesToken` `NtDuplicateToken`
+- `NtImpersonateThread` `NtSetThreadExecutionState`
+
+### 同步、等待与事件
+
+- `NtCreateEvent` `NtOpenEvent` `NtSetEvent` `NtResetEvent` `NtClearEvent` `NtPulseEvent` `NtQueryEvent`
+- `NtCreateMutant` `NtOpenMutant` `NtReleaseMutant` `NtQueryMutant`
+- `NtCreateSemaphore` `NtOpenSemaphore` `NtReleaseSemaphore` `NtQuerySemaphore`
+- `NtWaitForSingleObject` `NtWaitForMultipleObjects` `NtSignalAndWaitForSingleObject`
+- `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`
+
+### 系统信息、时间、区域设置与对象目录
+
+- `NtQuerySystemInformation` `NtQuerySystemInformationEx` `NtSetSystemInformation`
+- `NtQuerySystemTime` `NtQueryPerformanceCounter` `NtQueryTimerResolution` `NtSetTimerResolution`
+- `NtAllocateLocallyUniqueId` `NtQueryDefaultLocale` `NtSetDefaultLocale`
+- `NtQueryDefaultUILanguage` `NtQueryInstallUILanguage` `NtSetDefaultUILanguage`
+- `NtInitializeNlsFiles` `NtGetNlsSectionPtr` `NtGetMUIRegistryInfo`
+- `NtOpenDirectoryObject` `NtCreateDirectoryObject` `NtCreateDirectoryObjectEx` `NtQueryDirectoryObject`
+- `NtOpenSymbolicLinkObject` `NtQuerySymbolicLinkObject`
+- `NtDeletePrivateNamespace` `NtDisplayString` `NtFlushProcessWriteBuffers`
+- `NtQueryLicenseValue` `NtQuerySystemEnvironmentValueEx` `NtSetSystemEnvironmentValueEx`
+- `NtApphelpCacheControl` `NtManageHotPatch` `NtIsUILanguageComitted`
+- `NtQuerySecurityObject` `NtQuerySecurityAttributesToken`
+
+### 注册表（占位）
+
+- `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
+- `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
+- `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtFlushKey` `NtNotifyChangeKey`
+
+说明：当前除 `NtFlushKey` 返回成功外，查询/枚举统一返回“不存在/无更多项”，创建和写入返回拒绝；
+尚无注册表存储。
+
+### CSR / ALPC
+
+- `NtConnectPort` `NtAlpcSendWaitReceivePort`
+
+### 其余占位或部分实现
+
+- `NtCreateEventPair` `NtCreateIoCompletion` `NtCreateWaitCompletionPacket`：返回未实现/不支持。
+- `NtQueryWnfStateData`：返回 `STATUS_NOT_IMPLEMENTED`；`NtUpdateWnfStateData` 尚未注册。
+- `NtQueryWnfStateData` 之外，WNF 的 create/delete/subscribe/update 均未实现。
+
+## 未实现
+
+以下名称存在于该 ntdll 导出表，但没有对应 `NTSYS` handler。按功能分组列出。
+
+### 文件、目录、设备与管道
+
+`NtCancelIoFileEx` `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
+`NtCreateNamedPipeFile` `NtCreateSymbolicLinkObject` `NtDeleteFile` `NtDeviceIoControlFile`
+`NtFsControlFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
+`NtNotifyChangeDirectoryFileEx` `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtQueryEaFile`
+`NtSetEaFile` `NtQueryInformationByName` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`
+`NtSetVolumeInformationFile` `NtReadFileScatter` `NtWriteFileGather` `NtSetInformationSymbolicLink`
+`NtGetCachedSigningLevel` `NtSetCachedSigningLevel` `NtSetCachedSigningLevel2` `NtTranslateFilePath`
+`NtSetSystemEnvironmentValue` `NtQuerySystemEnvironmentValue` `NtEnumerateSystemEnvironmentValuesEx`
+
+### 注册表与 Atom
+
+`NtAddAtom` `NtAddAtomEx` `NtDeleteAtom` `NtFindAtom` `NtQueryInformationAtom`
+`NtCompactKeys` `NtCompressKey` `NtFreezeRegistry` `NtThawRegistry` `NtInitializeRegistry`
+`NtLoadKey` `NtLoadKey2` `NtLoadKey3` `NtLoadKeyEx` `NtUnloadKey` `NtUnloadKey2` `NtUnloadKeyEx`
+`NtLockRegistryKey` `NtNotifyChangeMultipleKeys` `NtQueryMultipleValueKey` `NtQueryOpenSubKeys`
+`NtQueryOpenSubKeysEx` `NtRenameKey` `NtReplaceKey` `NtRestoreKey` `NtSaveKey` `NtSaveKeyEx`
+`NtSaveMergedKeys` `NtSetInformationKey` `NtCreatePrivateNamespace` `NtOpenPrivateNamespace`
+`NtCreateRegistryTransaction` `NtOpenRegistryTransaction` `NtCommitRegistryTransaction`
+`NtRollbackRegistryTransaction`
+
+### 同步、等待、定时器与 APC
+
+`NtAlertThreadByThreadId` `NtAlertThreadByThreadIdEx` `NtAlertMultipleThreadByThreadId`
+`NtWaitForAlertByThreadId` `NtWaitForMultipleObjects32`
+`NtCreateTimer` `NtCreateTimer2` `NtCreateIRTimer` `NtOpenTimer` `NtSetTimer` `NtSetTimer2`
+`NtSetTimerEx` `NtSetIRTimer` `NtCancelTimer` `NtCancelTimer2` `NtQueryTimer`
+`NtQueueApcThread` `NtQueueApcThreadEx` `NtQueueApcThreadEx2`
+`NtCreateKeyedEvent` `NtOpenKeyedEvent` `NtReleaseKeyedEvent` `NtWaitForKeyedEvent`
+`NtOpenEventPair` `NtSetHighEventPair` `NtSetLowEventPair` `NtSetHighWaitLowEventPair`
+`NtSetLowWaitHighEventPair` `NtWaitHighEventPair` `NtWaitLowEventPair`
+`NtSetEventBoostPriority` `NtSetEventEx`
+
+### 进程、线程、Job、调试与 Worker
+
+`NtCreateProcess` `NtCreateProcessEx` `NtCreateThread` `NtSuspendProcess` `NtResumeProcess`
+`NtGetNextProcess` `NtGetNextThread` `NtCreateProcessStateChange` `NtCreateThreadStateChange`
+`NtChangeProcessState` `NtChangeThreadState` `NtRaiseHardError` `NtSetDefaultHardErrorPort`
+`NtCreateJobObject` `NtCreateJobSet` `NtOpenJobObject` `NtAssignProcessToJobObject`
+`NtIsProcessInJob` `NtQueryInformationJobObject` `NtSetInformationJobObject` `NtTerminateJobObject`
+`NtCreateWorkerFactory` `NtQueryInformationWorkerFactory` `NtSetInformationWorkerFactory`
+`NtReleaseWorkerFactoryWorker` `NtShutdownWorkerFactory` `NtWaitForWorkViaWorkerFactory`
+`NtWorkerFactoryWorkerReady` `NtCreateDebugObject` `NtDebugActiveProcess` `NtDebugContinue`
+`NtQueryDebugFilterState` `NtSetDebugFilterState` `NtSetInformationDebugObject` `NtRemoveProcessDebug`
+`NtWaitForDebugEvent` `NtCreateProfile` `NtCreateProfileEx` `NtStartProfile` `NtStopProfile`
+`NtSetIntervalProfile` `NtQueryIntervalProfile` `NtPssCaptureVaSpaceBulk` `NtAcquireProcessActivityReference`
+
+### 内存、物理页、Enclave 与分区
+
+`NtAllocateUserPhysicalPages` `NtAllocateUserPhysicalPagesEx` `NtFreeUserPhysicalPages`
+`NtMapUserPhysicalPages` `NtMapUserPhysicalPagesScatter` `NtAllocateReserveObject`
+`NtCreateEnclave` `NtInitializeEnclave` `NtLoadEnclaveData` `NtTerminateEnclave` `NtCallEnclave`
+`NtCreatePagingFile`
+`NtCreateCpuPartition` `NtOpenCpuPartition` `NtQueryInformationCpuPartition`
+`NtSetInformationCpuPartition` `NtManagePartition` `NtCreatePartition` `NtOpenPartition`
+`NtReplacePartitionUnit`
+
+### 对象、句柄与查询
+
+`NtDuplicateObject` `NtQueryObject` `NtSetInformationObject`
+
+### 安全、令牌与审计
+
+`NtAccessCheck` `NtAccessCheckAndAuditAlarm` `NtAccessCheckByType` `NtAccessCheckByTypeAndAuditAlarm`
+`NtAccessCheckByTypeResultList` `NtAccessCheckByTypeResultListAndAuditAlarm`
+`NtAccessCheckByTypeResultListAndAuditAlarmByHandle` `NtAdjustGroupsToken`
+`NtAdjustTokenClaimsAndDeviceGroups` `NtCompareObjects` `NtCompareSigningLevels` `NtCompareTokens`
+`NtCreateLowBoxToken` `NtCreateToken` `NtCreateTokenEx` `NtFilterToken` `NtFilterTokenEx`
+`NtImpersonateAnonymousToken` `NtImpersonateClientOfPort` `NtPrivilegeCheck`
+`NtPrivilegeObjectAuditAlarm` `NtPrivilegedServiceAuditAlarm` `NtQuerySecurityPolicy`
+`NtSetSecurityObject` `NtRevertContainerImpersonation` `NtCloseObjectAuditAlarm`
+`NtDeleteObjectAuditAlarm` `NtOpenObjectAuditAlarm`
+
+### ALPC 与端口
+
+`NtAcceptConnectPort` `NtCompleteConnectPort` `NtListenPort` `NtCreatePort` `NtCreateWaitablePort`
+`NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx` `NtReplyWaitReplyPort`
+`NtRequestPort` `NtRequestWaitReplyPort` `NtQueryInformationPort` `NtQueryPortInformationProcess`
+`NtReadRequestData` `NtWriteRequestData`
+`NtRegisterProtocolAddressInformation` `NtRegisterThreadTerminatePort` `NtSecureConnectPort`
+`NtAlpcAcceptConnectPort` `NtAlpcCancelMessage` `NtAlpcConnectPort` `NtAlpcConnectPortEx`
+`NtAlpcCreatePort` `NtAlpcCreatePortSection` `NtAlpcCreateResourceReserve` `NtAlpcCreateSectionView`
+`NtAlpcCreateSecurityContext` `NtAlpcDeletePortSection` `NtAlpcDeleteResourceReserve`
+`NtAlpcDeleteSectionView` `NtAlpcDeleteSecurityContext` `NtAlpcDisconnectPort`
+`NtAlpcImpersonateClientContainerOfPort` `NtAlpcImpersonateClientOfPort` `NtAlpcOpenSenderProcess`
+`NtAlpcOpenSenderThread` `NtAlpcQueryInformation` `NtAlpcQueryInformationMessage`
+`NtAlpcRevokeSecurityContext` `NtAlpcSetInformation`
+
+### IO 完成、IoRing、等待完成包与跨 VM 对象
+
+`NtOpenIoCompletion` `NtQueryIoCompletion` `NtSetIoCompletion` `NtSetIoCompletionEx`
+`NtRemoveIoCompletion` `NtRemoveIoCompletionEx` `NtAssociateWaitCompletionPacket`
+`NtCancelWaitCompletionPacket` `NtCreateIoRing` `NtSetInformationIoRing`
+`NtQueryIoRingCapabilities` `NtSubmitIoRing` `NtAcquireCrossVmMutant` `NtCreateCrossVmEvent`
+`NtCreateCrossVmMutant`
+
+### 电源、时间、引导、驱动与系统调试
+
+`NtPowerInformation` `NtGetDevicePowerState` `NtInitiatePowerAction` `NtSetSystemPowerState`
+`NtIsSystemResumeAutomatic` `NtGetTickCount` `NtQueryAuxiliaryCounterFrequency`
+`NtConvertBetweenAuxiliaryCounterAndPerformanceCounter` `NtSetSystemTime` `NtSetLdtEntries`
+`NtQueryBootEntryOrder` `NtSetBootEntryOrder` `NtQueryBootOptions` `NtSetBootOptions`
+`NtAddBootEntry` `NtDeleteBootEntry` `NtModifyBootEntry` `NtAddDriverEntry` `NtDeleteDriverEntry`
+`NtModifyDriverEntry` `NtEnumerateBootEntries` `NtEnumerateDriverEntries`
+`NtQueryDriverEntryOrder` `NtSetDriverEntryOrder` `NtSerializeBoot` `NtDisableLastKnownGood`
+`NtEnableLastKnownGood` `NtFilterBootOption` `NtLoadDriver` `NtUnloadDriver` `NtSystemDebugControl`
+`NtTraceControl` `NtTraceEvent` `NtVdmControl` `NtUmsThreadYield` `NtShutdownSystem`
+
+### 事务、资源管理器与 Enlistment
+
+`NtCreateTransaction` `NtOpenTransaction` `NtQueryInformationTransaction`
+`NtSetInformationTransaction` `NtCommitTransaction` `NtRollbackTransaction` `NtCreateTransactionManager`
+`NtOpenTransactionManager` `NtQueryInformationTransactionManager`
+`NtSetInformationTransactionManager` `NtRollforwardTransactionManager` `NtRenameTransactionManager`
+`NtRecoverTransactionManager` `NtCreateResourceManager` `NtOpenResourceManager`
+`NtQueryInformationResourceManager` `NtSetInformationResourceManager` `NtRecoverResourceManager`
+`NtGetNotificationResourceManager` `NtCreateEnlistment` `NtOpenEnlistment` `NtQueryInformationEnlistment`
+`NtSetInformationEnlistment` `NtRecoverEnlistment` `NtPrepareEnlistment` `NtPrePrepareEnlistment`
+`NtCommitEnlistment` `NtRollbackEnlistment` `NtReadOnlyEnlistment` `NtSinglePhaseReject`
+`NtPrepareComplete` `NtPrePrepareComplete` `NtCommitComplete` `NtRollbackComplete`
+`NtPropagationComplete` `NtPropagationFailed` `NtFreezeTransactions` `NtThawTransactions`
+`NtEnumerateTransactionObject`
+
+### WNF
+
+`NtCreateWnfStateName` `NtDeleteWnfStateData` `NtDeleteWnfStateName`
+`NtGetCompleteWnfStateSubscription` `NtQueryWnfStateNameInformation`
+`NtSetWnfProcessNotificationEvent` `NtSubscribeWnfStateChange` `NtUnsubscribeWnfStateChange`
+`NtUpdateWnfStateData`
+
+### 其他
+
+`NtDirectGraphicsCall` `NtDrawText` `NtMapCMFModule` `NtFlushWriteBuffer` `NtLockProductActivationKeys`
+`NtPlugPlayControl` `NtMakePermanentObject` `NtMakeTemporaryObject` `NtAllocateUuids`
+`NtSetUuidSeed` `NtCallbackReturn` `NtFlushInstallUILanguage` `NtNotifyChangeSession` `NtOpenSession`
+
+少数名称与其他功能域相关，以上分组按首次出现归档；未实现总数以差集为准。
