@@ -41,4 +41,6 @@ u64 system_time_100ns();
 u64 interrupt_time_100ns();
 u64 perf_counter_100ns();
 
+NTSTATUS setup_thread_memory(Thread* th, u64 reserve);
+void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th);
 }  // namespace nt

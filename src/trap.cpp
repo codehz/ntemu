@@ -8,6 +8,7 @@
 #include <linux/audit.h>
 #include <linux/prctl.h>
 #include <pthread.h>
+#include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/ucontext.h>
@@ -21,6 +22,7 @@
 #include "kernel_client.hpp"
 
 extern "C" [[noreturn]] void nt_enter_guest(uint64_t context, uint64_t ntdll_base, uint64_t rsp, uint64_t entry);
+extern "C" [[noreturn]] void nt_enter_thread(uint64_t start, uint64_t param, uint64_t rsp, uint64_t entry);
 
 asm(R"(
 .text
@@ -44,6 +46,27 @@ nt_enter_guest:
 
 )");
 
+asm(R"(
+.text
+.global nt_enter_thread
+.type nt_enter_thread, @function
+nt_enter_thread:
+    mov %rcx, %rax        # entry (4th SysV argument)
+    mov %rdx, %rsp        # Windows stack, with a fake return address at [rsp]
+    mov %rdi, %rcx        # Windows RCX = start routine
+    mov %rsi, %rdx        # Windows RDX = parameter
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    xor %r10d, %r10d
+    xor %r11d, %r11d
+    xor %ebx, %ebx
+    xor %ebp, %ebp
+    xor %esi, %esi
+    xor %edi, %edi
+    jmp *%rax
+.size nt_enter_thread, .-nt_enter_thread
+)");
+
 
 namespace nt {
 
@@ -56,6 +79,11 @@ static unsigned long g_direct_start, g_direct_len;
 [[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
     t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
     nt_enter_guest(context_ptr, ntdll_base, stack_rsp, entry);
+}
+
+[[noreturn]] void enter_thread_guest(u64 start, u64 param, u64 stack_rsp, u64 entry) {
+    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
+    nt_enter_thread(start, param, stack_rsp, entry);
 }
 
 thread_local Thread* t_self = nullptr;
@@ -252,12 +280,15 @@ void exit_process(u32 status) {
 void exit_current_thread(u32 status) {
     auto th = thread_ref();
     if (!th) _exit(static_cast<int>(status));
-    if (th->server_obj && client().terminate_thread(th->server_obj, status)) {
+    bool last = true;
+    if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
+    client().disconnect();
+    if (last) {
         LOG_INFO("[process] exit status 0x%x", status);
         _exit(static_cast<int>(status));
     }
-    // The process has other live threads; only this host thread ends.
-    pthread_exit(nullptr);
+    ::syscall(SYS_exit, 0);
+    __builtin_unreachable();
 }
 
 // ---- signal handlers ---------------------------------------------------------------------
@@ -304,6 +335,23 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
     dump_state(uc, reinterpret_cast<u64>(si->si_addr));
     _exit(128 + sig);
 }
+
+static void on_thread_kill(int, siginfo_t*, void*) {
+    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+    close_current_client_socket();
+    ::syscall(SYS_exit, 0);
+}
+
+static thread_local volatile sig_atomic_t t_suspend_pending = 0;
+static void on_thread_suspend(int, siginfo_t*, void*) {
+    u8 prev = t_dispatch;
+    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+    t_suspend_pending = 1;
+    while (t_suspend_pending) ::pause();
+    t_dispatch = prev;
+}
+
+static void on_thread_continue(int, siginfo_t*, void*) { t_suspend_pending = 0; }
 
 
 [[noreturn]] static void fatal_syscall(const char* operation, int error) {
@@ -352,6 +400,23 @@ void trap_init() {
             int e = errno;
             fatal_syscall("sigaction", e);
         }
+    }
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sa.sa_sigaction = on_thread_kill;
+    if (sigaction(SIGUSR1, &sa, nullptr) != 0) {
+        int e = errno;
+        fatal_syscall("sigaction SIGUSR1", e);
+    }
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sa.sa_sigaction = on_thread_suspend;
+    if (sigaction(SIGUSR2, &sa, nullptr) != 0) {
+        int e = errno;
+        fatal_syscall("sigaction SIGUSR2", e);
+    }
+    sa.sa_sigaction = on_thread_continue;
+    if (sigaction(SIGURG, &sa, nullptr) != 0) {
+        int e = errno;
+        fatal_syscall("sigaction SIGURG", e);
     }
 }
 

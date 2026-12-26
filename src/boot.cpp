@@ -215,7 +215,7 @@ constexpr u32 ExceptionList = 0x0, StackBase = 0x8, StackLimit = 0x10, Self = 0x
               DeallocationStack = 0x1478, SameTebFlags = 0x17EE;
 }
 
-static NTSTATUS setup_thread_memory(Thread* th, u64 reserve) {
+NTSTATUS setup_thread_memory(Thread* th, u64 reserve) {
     auto& as = AddressSpace::get();
     u64 t = 0, ts = 0x2000;
     NTSTATUS s = as.allocate(t, ts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -359,6 +359,7 @@ void csr_init();
     proc_ptr->pid = ids.pid;
     proc_ptr->parent_pid = 0;
     proc_ptr->server_obj = ids.proc_obj;
+    proc_ptr->auth = ids.auth;
     proc_ptr->image_path = spec.image;
     proc_ptr->command_line = spec.cmdline;
     set_process_ref(proc_ptr);
@@ -572,6 +573,12 @@ void csr_init();
     }
     *gp<u16>(th->teb + teb::SameTebFlags) = 0x400;  // InitialThread
     set_thread_ref(th);
+    {
+        std::lock_guard lk(proc.threads_mu);
+        proc.local_threads[ids.tid] = th;
+    }
+    client().set_thread_info(ids.thread_obj, th->teb, th->stack_base, th->stack_alloc);
+    th->create_time = system_time_100ns();
     proc.exit_status = st::PENDING;
 
     // CONTEXT that the loader will resume with NtContinue.
@@ -604,6 +611,50 @@ void csr_init();
         _exit(70);
     }
     enter_guest(ctx_at, nb, init_rsp, g_ntdll.LdrInitializeThunk);
+}
+
+void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th) {
+    std::thread([proc, th]() {
+        set_process_ref(proc);
+        set_thread_ref(th);
+        u64 host_tid = static_cast<u64>(::syscall(SYS_gettid));
+        th->host_tid.store(host_tid);
+        trap_thread_init(th.get());
+        auto ai = client().attach_thread(proc->pid, proc->auth, th->tid, host_tid, th->teb, th->stack_base,
+                                         th->stack_alloc);
+        if (!ok(ai.status)) {
+            LOG_TRACE("[thread] attach tid %llu failed 0x%x", (unsigned long long)th->tid, ai.status);
+            close_current_client_socket();
+            ::syscall(SYS_exit, 0);
+            return;
+        }
+        if (ai.exited) {
+            close_current_client_socket();
+            ::syscall(SYS_exit, 0);
+            return;
+        }
+        {
+            std::unique_lock lk(th->gate_mu);
+            th->gate_cv.wait(lk, [&] { return !th->suspended.load() || th->exit_requested.load(); });
+            if (th->exit_requested.load()) {
+                lk.unlock();
+                close_current_client_socket();
+                ::syscall(SYS_exit, 0);
+                return;
+            }
+        }
+        if (::syscall(SYS_arch_prctl, ARCH_SET_GS, th->teb) != 0) {
+            logf("fatal: ARCH_SET_GS failed for thread: %s", strerror(errno));
+            _exit(70);
+        }
+        u64 rsp = align_down(th->stack_base - 0x100, 16) - 8;
+        *gp<u64>(rsp) = 0;
+        LOG_INFO("[thread] tid %llu start %llx param %llx teb %llx stack %llx",
+                 (unsigned long long)th->tid, (unsigned long long)th->start,
+                 (unsigned long long)th->param, (unsigned long long)th->teb, (unsigned long long)th->stack_base);
+        enter_thread_guest(th->start, th->param, rsp, g_ntdll.RtlUserThreadStart);
+        _exit(70);
+    }).detach();
 }
 
 }  // namespace nt

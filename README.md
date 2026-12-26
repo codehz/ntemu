@@ -40,17 +40,17 @@ make check
 
 | PocketNT（Android/ARM64） | ntemu（Linux/x86_64） |
 | --- | --- |
-| `svc #0` 触发 seccomp `SIGSYS`，按 ntdll 导出 stub 里的立即数绑定服务号 | `syscall` 触发 seccomp `SIGSYS`，从 ntdll 导出 stub 的 `mov r10,rcx; mov eax,ssn; syscall` 读出 SSN 并绑定 handler |
+| `svc #0` 触发 seccomp `SIGSYS`，按 ntdll 导出 stub 里的立即数绑定服务号 | `syscall` 由 Syscall User Dispatch（`PR_SET_SYSCALL_USER_DISPATCH` + 每线程 selector）在 ntdll 导出 stub 读出 SSN 并绑定 handler |
 | `x18` 存 TEB，主机代码用独立 x18 | `GS` 基址存 TEB（`arch_prctl(ARCH_SET_GS)`），主机代码使用 Linux `FS` TLS，两者共存 |
 | 映射 ntdll/exe，构造 PEB/TEB/ProcessParameters/KUSER_SHARED_DATA，跳转 `LdrInitializeThunk` | 相同；x64 `CONTEXT` 作为参数传入，`NtContinue` 恢复寄存器后进入 `RtlUserThreadStart` |
 | Microsoft ntdll 加载器加载 DLL、解析 API Set、调用 DllMain | 相同；API Set schema 取自 `apisetschema.dll` 的 `.apiset` 节 |
 | win32k 会话 | csrss 替身：`\Sessions\1\Windows\SharedSection` + ApiPort（`NtConnectPort`/`NtAlpcSendWaitReceivePort`），供 kernelbase 初始化读取静态服务器数据 |
-| 每进程独立内核 + 共享会话 | 独立 kernel server 进程（wineserver 式）：进程/线程注册表、对象命名空间、同步对象与等待队列、命名 section 元数据与 fd 都在 server 内；各 ntemu 进程通过 Unix socket RPC 访问 |
+| 每进程独立内核 + 共享会话 | 独立 kernel server 进程（wineserver 式）：进程/线程注册表、对象命名空间、同步对象与等待队列、文件共享模式、命名 section 元数据与 fd 都在 server 内；各 ntemu 进程/线程通过 Unix socket RPC 访问 |
 
 模块：
 
-- `src/trap.cpp`：seccomp BPF（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`）、寄存器上下文转换、
-  `NtContinue` 恢复、崩溃诊断。
+- `src/trap.cpp`：Syscall User Dispatch（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`；每线程 selector）、
+  寄存器上下文转换、`NtContinue` 恢复、线程暂停/终止信号、崩溃诊断。
 - `src/syscall.cpp`：解析 ntdll `Nt*` 导出 stub → SSN，分发，未实现服务记录日志。
 - `src/vm.cpp`：Windows 视角的地址空间（MEM_RESERVE/COMMIT/DECOMMIT/RELEASE、占位符、保护、查询、
   section view 映射），底层是 mmap/mprotect。
@@ -61,8 +61,8 @@ make check
   到 rootfs 的大小写不敏感解析。
 - `src/kernel.cpp`：server 侧内核状态：会话 CID 分配、对象命名空间、等待锁与唤醒。
 - `src/server.cpp`：kernel server 进程（`--server` 内部模式，客户端自动拉起）：poll 事件循环、对象引用计数、
-  跨进程等待队列、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
-- `src/kernel_client.cpp`、`src/protocol.cpp`：客户端连接（自动启动 server）、Unix `SOCK_SEQPACKET` 请求/响应协议。
+  跨进程等待队列、文件 share/delete-pending 组、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
+- `src/kernel_client.cpp`、`src/protocol.cpp`：客户端连接（自动启动 server、每线程独立连接）、Unix `SOCK_SEQPACKET` 请求/响应协议。
 - `src/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
 - `src/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
@@ -73,14 +73,20 @@ make check
   等依赖注册表版本信息的命令暂无输出。
 - 控制台：未实现 `\Device\ConDrv` + conhost 协议（kernelbase 的 ConsoleInitialize 路径），
   进程按 detached 方式运行，stdin/stdout/stderr 直接接宿主 fd，因此是纯文本管道语义，没有控制台 API。
-- 线程：仅初始线程；`NtCreateThreadEx` 未实现。进程/线程身份为 thread-local，server 端等待队列已支持跨进程阻塞。
+- 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、
+  同/跨进程 `NtOpenThread`/`NtTerminateThread`、线程句柄等待/退出码、`ThreadAmILastThread`、每线程独立 server 连接与
+  TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
 - 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，宿主故障只打印诊断。
 - 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
-- 进程创建：没有子进程（`NtCreateUserProcess`/spawn 未实现）。多个同时运行的 ntemu 实例通过同一 server 共享
-  `\BaseNamedObjects` / `\Sessions\1\BaseNamedObjects` 命名对象、事件/互斥体/信号量等待、命名 section 共享内存，
-  以及进程句柄等待与退出码。server 空闲（最后一个客户端断开）后退出。
-- 文件共享模式（share/delete-on-close 的跨进程语义）、跨进程内存读写和线程上下文切换尚未迁入 server。
+- 进程与共享：没有子进程（`NtCreateUserProcess`/spawn 未实现）。多个同时运行的 ntemu 实例通过同一 server 共享
+  `\BaseNamedObjects` / `\Sessions\1\BaseNamedObjects` 命名对象、事件/互斥体/信号量等待、命名 section 共享内存、
+  进程/线程句柄等待与退出码以及文件共享模式。server 空闲（最后一个客户端断开）后退出。
+- 文件：server 按规范化主机路径维护 open 组，检查 access/share 冲突（`STATUS_SHARING_VIOLATION`）、删除未决
+  （`STATUS_DELETE_PENDING`），`FILE_DELETE_ON_CLOSE` / 删除处置在最后句柄关闭时 unlink，重命名同步更新组；
+  读写仍由客户端本地 fd 完成。尚未实现 byte-range locks、oplock、ACL/安全描述符。
+- 尚未实现：子进程创建、跨进程内存读写、跨线程上下文切换、异常/SEH 分发。
 - server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
+
 
 ## 调试
 

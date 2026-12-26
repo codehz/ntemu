@@ -7,9 +7,11 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
 #include <climits>
 #include <cstring>
 #include <map>
@@ -43,12 +45,29 @@ struct ServerWaiter : Waiter {
     void wake() override { notified = true; }
 };
 
+struct FileGroup {
+    std::set<u64> ids;
+    bool delete_pending = false;
+    std::string host_path;
+    std::string key;
+};
+
+struct ServerFile : Object {
+    ServerFile() : Object(ObjType::File) {}
+    std::string key;
+    std::string host_path;
+    std::u16string nt_path;
+    u32 access = 0, share = 0, options = 0;
+    bool directory = false;
+};
+
 struct ProcState {
     std::shared_ptr<Process> proc;
     u64 proc_obj = 0;
     u64 parent_pid = 0;
     u64 create_time = 0;
     u64 host_pid = 0;
+    u64 auth = 0;
     std::map<u64, std::shared_ptr<Thread>> threads;  // tid -> thread
     std::map<u64, u64> thread_objs;                   // tid -> object id
     std::set<Conn*> conns;
@@ -58,6 +77,7 @@ struct ProcState {
 struct Conn {
     int fd = -1;
     u64 pid = 0, tid = 0, host_pid = 0;
+    u64 host_tid = 0;
     std::shared_ptr<Thread> thread;
     std::unique_ptr<ServerWaiter> wait;
     bool dead = false;
@@ -83,6 +103,7 @@ struct Session {
     std::map<u64, std::map<u64, u32>> user_refs;  // pid -> objid -> count
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
+    std::map<std::string, FileGroup> file_groups;
     u64 next_obj = 1;
 
     u64 add_object(const std::shared_ptr<Object>& obj) {
@@ -128,6 +149,17 @@ struct Session {
         auto it = objects.find(objid);
         if (it == objects.end()) return;
         if (it->second->permanent) return;
+        if (it->second->type == ObjType::File) {
+            auto f = std::static_pointer_cast<ServerFile>(it->second);
+            auto git = file_groups.find(f->key);
+            if (git != file_groups.end()) {
+                git->second.ids.erase(objid);
+                if (git->second.ids.empty()) {
+                    if (git->second.delete_pending) ::unlink(git->second.host_path.c_str());
+                    file_groups.erase(git);
+                }
+            }
+        }
         obj_ids.erase(it->second.get());
         objects.erase(it);
         // The namespace holds a weak reference for ephemeral objects, so the name
@@ -219,6 +251,67 @@ bool eval_wait_locked(const std::vector<std::shared_ptr<Object>>& objs, bool wai
     return false;
 }
 
+static u64 make_token() {
+    u64 v = 0;
+    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (::read(fd, &v, sizeof(v)) != static_cast<ssize_t>(sizeof(v))) v = 0;
+        ::close(fd);
+    }
+    if (!v) v = system_time_100ns() ^ (static_cast<u64>(::getpid()) << 32) ^ 0x9E3779B97F4A7C15ull;
+    return v ? v : 1;
+}
+
+static std::string canonical_key(const std::string& path) {
+    char buf[4096];
+    if (::realpath(path.c_str(), buf)) return std::string(buf);
+    auto slash = path.find_last_of('/');
+    if (slash != std::string::npos) {
+        std::string parent = slash ? path.substr(0, slash) : "/";
+        if (::realpath(parent.c_str(), buf)) {
+            std::string base = path.substr(slash + 1);
+            std::string p = buf;
+            if (p != "/") p += "/";
+            return p + base;
+        }
+    }
+    return path;
+}
+
+static bool requests_read(u32 access) {
+    return (access & (0x1u | 0x8u | 0x20u | 0x80000000u | 0x10000000u)) != 0;
+}
+static bool requests_write(u32 access) {
+    return (access & (0x2u | 0x4u | 0x10u | 0x40000000u | 0x10000000u)) != 0;
+}
+static bool requests_delete(u32 access) { return (access & (0x10000u | 0x10000000u)) != 0; }
+
+static bool share_conflict(u32 old_access, u32 old_share, u32 new_access, u32 new_share) {
+    constexpr u32 kRead = 1, kWrite = 2, kDelete = 4;
+    if (requests_read(new_access) && !(old_share & kRead)) return true;
+    if (requests_write(new_access) && !(old_share & kWrite)) return true;
+    if (requests_delete(new_access) && !(old_share & kDelete)) return true;
+    if (requests_read(old_access) && !(new_share & kRead)) return true;
+    if (requests_write(old_access) && !(new_share & kWrite)) return true;
+    if (requests_delete(old_access) && !(new_share & kDelete)) return true;
+    return false;
+}
+
+static NTSTATUS fs_errno_status(int e) {
+    switch (e) {
+        case ENOENT: return st::OBJECT_NAME_NOT_FOUND;
+        case ENOTDIR: return st::OBJECT_PATH_NOT_FOUND;
+        case EEXIST: return st::OBJECT_NAME_COLLISION;
+        case EACCES:
+        case EPERM: return st::ACCESS_DENIED;
+        case EISDIR: return st::FILE_IS_A_DIRECTORY;
+        case ENOTEMPTY: return st::DIRECTORY_NOT_EMPTY;
+        case ENOSPC: return 0xC000007F;
+        case EPIPE: return st::PIPE_BROKEN;
+    }
+    return st::UNSUCCESSFUL;
+}
+
 struct Server {
     Session ss;
     Kernel& k = kernel();
@@ -290,6 +383,64 @@ struct Server {
 
     std::unique_ptr<ProcState> make_proc_state() { return std::make_unique<ProcState>(); }
 
+    static void put_thread_tail(BufOut& o, const Thread& t, u64 id, bool last) {
+        o.w64(id);
+        o.w64(t.pid);
+        o.w64(t.tid);
+        o.w64(t.start);
+        o.w64(t.param);
+        o.w64(t.teb);
+        o.w64(t.stack_base);
+        o.w64(t.stack_alloc);
+        o.w64(t.create_time);
+        o.w32(t.exit_status.load());
+        o.w8(t.exited ? 1 : 0);
+        o.w8(t.suspended.load() ? 1 : 0);
+        o.w8(last ? 1 : 0);
+    }
+
+    void abandon_mutants_locked(u64 tid) {
+        for (auto& [id, o] : ss.objects) {
+            if (o->type != ObjType::Mutant) continue;
+            auto m = std::static_pointer_cast<Mutant>(o);
+            if (m->owner != tid) continue;
+            m->owner = 0;
+            m->recursion = 0;
+            k.wake_locked(*m);
+        }
+    }
+
+    bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
+        if (!th->exited) {
+            th->exited = true;
+            th->exit_status = status;
+            k.wake_locked(*th);
+            abandon_mutants_locked(th->tid);
+        }
+        bool last = true;
+        for (auto& [tid, t] : ps.threads) {
+            if (!t->exited) {
+                last = false;
+                break;
+            }
+        }
+        if (last && !ps.exited) {
+            ps.exited = true;
+            ps.proc->exit_status = status;
+            k.wake_locked(*ps.proc);
+        }
+        return last;
+    }
+
+    bool last_thread_of(ProcState& ps, const Thread& th) {
+        if (th.exited) return false;
+        int live = 0;
+        for (auto& [tid, t] : ps.threads) {
+            if (!t->exited && ++live > 1) return false;
+        }
+        return live == 1;
+    }
+
     void handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         NTSTATUS s;
         auto close_in_fd = [&] {
@@ -301,6 +452,7 @@ struct Server {
         switch (op) {
             case Op::NewProcess: {
                 u64 host_pid = in.r64();
+                u64 host_tid = in.r64();
                 std::u16string image = in.rstr();
                 std::u16string cmdline = in.rstr();
                 if (!in.ok || conn.pid != 0) {
@@ -328,6 +480,8 @@ struct Server {
                 ps->parent_pid = 0;
                 ps->create_time = p->create_time;
                 ps->host_pid = host_pid;
+                u64 auth = make_token();
+                ps->auth = auth;
                 ps->threads[tid] = t;
                 ps->thread_objs[tid] = thread_obj;
                 ps->conns.insert(&conn);
@@ -335,6 +489,7 @@ struct Server {
                 conn.pid = pid;
                 conn.tid = tid;
                 conn.host_pid = host_pid;
+                conn.host_tid = host_tid;
                 conn.thread = t;
                 ss.acquire(pid, proc_obj);
                 ss.acquire(pid, thread_obj);
@@ -344,6 +499,7 @@ struct Server {
                 o.w64(tid);
                 o.w64(proc_obj);
                 o.w64(thread_obj);
+                o.w64(auth);
                 reply(conn, o);
                 break;
             }
@@ -386,12 +542,27 @@ struct Server {
                 u64 pid = in.r64();
                 u64 tid = in.r64();
                 close_in_fd();
-                auto it = ss.procs.find(pid);
-                if (!in.ok || it == ss.procs.end() || conn.pid == 0) {
+                if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
                     break;
                 }
-                ProcState& ps = *it->second;
+                ProcState* psp = nullptr;
+                if (pid) {
+                    auto it = ss.procs.find(pid);
+                    if (it != ss.procs.end()) psp = it->second.get();
+                } else {
+                    for (auto& [p, candidate] : ss.procs) {
+                        if (candidate->threads.find(tid) != candidate->threads.end()) {
+                            psp = candidate.get();
+                            break;
+                        }
+                    }
+                }
+                if (!psp) {
+                    reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                    break;
+                }
+                ProcState& ps = *psp;
                 auto tit = ps.threads.find(tid);
                 if (tit == ps.threads.end()) {
                     reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
@@ -401,9 +572,12 @@ struct Server {
                 ss.acquire(conn.pid, objid);
                 BufOut o;
                 o.w32(st::SUCCESS);
-                o.w64(objid);
-                o.w64(pid);
-                o.w64(tid);
+                bool last = false;
+                {
+                    std::lock_guard lk(k.wait_mutex());
+                    last = last_thread_of(ps, *tit->second);
+                }
+                put_thread_tail(o, *tit->second, objid, last);
                 reply(conn, o);
                 break;
             }
@@ -417,27 +591,23 @@ struct Server {
                     break;
                 }
                 auto th = std::static_pointer_cast<Thread>(obj);
-                auto pit = ss.procs.find(th->pid);
-                bool last = true;
+                bool self = conn.pid == th->pid && conn.tid == th->tid;
+                bool last = false;
+                bool remote = false;
+                u64 target_host_tid = 0, host_pid = 0;
                 {
                     std::lock_guard lk(k.wait_mutex());
-                    if (!th->exited) {
-                        th->exited = true;
-                        th->exit_status = status;
-                        k.wake_locked(*th);
-                    }
+                    auto pit = ss.procs.find(th->pid);
                     if (pit != ss.procs.end()) {
                         ProcState& ps = *pit->second;
-                        last = true;
-                        for (auto& [tid, t] : ps.threads)
-                            if (!t->exited) {
-                                last = false;
+                        last = mark_thread_exited_locked(ps, th, status);
+                        remote = conn.pid != ps.proc->pid;
+                        host_pid = ps.host_pid;
+                        for (Conn* c : ps.conns) {
+                            if (c->tid == th->tid) {
+                                target_host_tid = c->host_tid;
                                 break;
                             }
-                        if (last && !ps.exited) {
-                            ps.exited = true;
-                            ps.proc->exit_status = status;
-                            k.wake_locked(*ps.proc);
                         }
                     }
                 }
@@ -445,6 +615,14 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w8(last ? 1 : 0);
                 reply(conn, o);
+                if (!self && host_pid) {
+                    if (last && remote) {
+                        ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                    } else if (target_host_tid) {
+                        ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(target_host_tid),
+                                  SIGUSR1);
+                    }
+                }
                 break;
             }
             case Op::TerminateProcess: {
@@ -464,6 +642,8 @@ struct Server {
                 }
                 ProcState& ps = *pit->second;
                 bool remote = conn.pid != ps.proc->pid;
+                u64 host_pid = ps.host_pid;
+                bool was_exited = ps.exited;
                 {
                     std::lock_guard lk(k.wait_mutex());
                     for (auto& [tid, t] : ps.threads) {
@@ -472,6 +652,7 @@ struct Server {
                             t->exit_status = status;
                             k.wake_locked(*t);
                         }
+                        abandon_mutants_locked(tid);
                     }
                     if (!ps.exited) {
                         ps.exited = true;
@@ -480,7 +661,7 @@ struct Server {
                     }
                 }
                 reply_status(conn, st::SUCCESS);
-                if (remote && ps.host_pid) ::kill(static_cast<pid_t>(ps.host_pid), SIGKILL);
+                if (remote && host_pid && !was_exited) ::kill(static_cast<pid_t>(host_pid), SIGKILL);
                 break;
             }
             case Op::ListProcesses: {
@@ -522,6 +703,370 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w32(proc->exit_status.load());
                 reply(conn, o);
+                break;
+            }
+            case Op::OpenFile: {
+                std::string host = in.rbytes();
+                std::u16string nt_path = in.rstr();
+                u32 access = in.r32(), disposition = in.r32(), options = in.r32(), share = in.r32();
+                u32 file_attributes = in.r32();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0 || host.empty()) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                (void)file_attributes;
+                constexpr u32 kFileDir = 1, kFileNonDir = 0x40, kFileDeleteOnClose = 0x1000;
+                constexpr u32 kDispOpen = 1, kDispCreate = 2, kDispOverwrite = 4;
+                std::string key = canonical_key(host);
+                auto git = ss.file_groups.find(key);
+                if (git != ss.file_groups.end() && !git->second.ids.empty()) {
+                    if (git->second.delete_pending) {
+                        reply_status(conn, st::DELETE_PENDING);
+                        break;
+                    }
+                    bool conflict = false;
+                    for (u64 id : git->second.ids) {
+                        auto o = ss.find_object(id);
+                        if (!o || o->type != ObjType::File) continue;
+                        auto f = std::static_pointer_cast<ServerFile>(o);
+                        if (share_conflict(f->access, f->share, access, share)) {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if (conflict) {
+                        reply_status(conn, st::SHARING_VIOLATION);
+                        break;
+                    }
+                }
+                struct stat sb {};
+                bool exists = ::stat(host.c_str(), &sb) == 0;
+                if (exists) {
+                    if (disposition == kDispCreate) {
+                        reply_status(conn, st::OBJECT_NAME_COLLISION);
+                        break;
+                    }
+                    if (S_ISDIR(sb.st_mode) && (options & kFileNonDir)) {
+                        reply_status(conn, st::FILE_IS_A_DIRECTORY);
+                        break;
+                    }
+                    if (!S_ISDIR(sb.st_mode) && (options & kFileDir)) {
+                        reply_status(conn, st::NOT_A_DIRECTORY);
+                        break;
+                    }
+                } else {
+                    if (disposition == kDispOpen || disposition == kDispOverwrite) {
+                        reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                        break;
+                    }
+                    if (options & kFileDir) {
+                        reply_status(conn, st::OBJECT_PATH_NOT_FOUND);
+                        break;
+                    }
+                }
+                bool dir = exists && S_ISDIR(sb.st_mode);
+                bool replaces = exists && !dir && (disposition == 0 || disposition == 4 || disposition == 5);
+                u32 info = 1;  // FILE_OPENED
+                int fd = -1;
+                if (!exists) {
+                    fd = ::open(host.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0644);
+                    if (fd < 0) {
+                        reply_status(conn, fs_errno_status(errno));
+                        break;
+                    }
+                    info = 2;  // FILE_CREATED
+                    ::stat(host.c_str(), &sb);
+                } else if (dir) {
+                    fd = ::open(host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    if (fd < 0) {
+                        reply_status(conn, fs_errno_status(errno));
+                        break;
+                    }
+                } else {
+                    bool want_write =
+                        (access & (0x2u | 0x4u | 0x40000000u | 0x10000000u | 0x02000000u | 0x10000u | 0x100u)) != 0 ||
+                        replaces;
+                    fd = ::open(host.c_str(), (want_write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+                    if (fd < 0) {
+                        reply_status(conn, fs_errno_status(errno));
+                        break;
+                    }
+                    if (replaces) {
+                        if (::ftruncate(fd, 0) != 0) {
+                            int e = errno;
+                            ::close(fd);
+                            reply_status(conn, fs_errno_status(e));
+                            break;
+                        }
+                        info = disposition == 0 ? 0 : 3;  // SUPERSEDED / OVERWRITTEN
+                    }
+                }
+                auto sf = std::make_shared<ServerFile>();
+                sf->key = key;
+                sf->host_path = host;
+                sf->nt_path = nt_path;
+                sf->access = access;
+                sf->share = share;
+                sf->options = options;
+                sf->directory = dir;
+                auto& grp = ss.file_groups[key];
+                grp.key = key;
+                grp.host_path = host;
+                if (options & kFileDeleteOnClose) grp.delete_pending = true;
+                u64 id = ss.add_object(sf);
+                grp.ids.insert(id);
+                ss.acquire(conn.pid, id);
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(id);
+                o.w32(info);
+                o.w8(dir ? 1 : 0);
+                o.w8(grp.delete_pending ? 1 : 0);
+                reply(conn, o, fd);
+                ::close(fd);
+                break;
+            }
+            case Op::SetFileDelete: {
+                u64 id = in.r64();
+                bool pending = in.r8() != 0;
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::File, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto f = std::static_pointer_cast<ServerFile>(obj);
+                auto git = ss.file_groups.find(f->key);
+                if (git != ss.file_groups.end()) git->second.delete_pending = pending;
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
+            case Op::QueryFile: {
+                u64 id = in.r64();
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::File, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto f = std::static_pointer_cast<ServerFile>(obj);
+                bool pending = false;
+                auto git = ss.file_groups.find(f->key);
+                if (git != ss.file_groups.end()) pending = git->second.delete_pending;
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w8(pending ? 1 : 0);
+                reply(conn, o);
+                break;
+            }
+            case Op::RenameFile: {
+                u64 id = in.r64();
+                std::string new_host = in.rbytes();
+                std::u16string new_nt = in.rstr();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto obj = lookup_held(conn, id, ObjType::File, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto sf = std::static_pointer_cast<ServerFile>(obj);
+                std::string new_key = canonical_key(new_host);
+                if (sf->key != new_key) {
+                    auto oldit = ss.file_groups.find(sf->key);
+                    if (oldit != ss.file_groups.end()) {
+                        FileGroup moved = oldit->second;
+                        ss.file_groups.erase(oldit);
+                        auto& dst = ss.file_groups[new_key];
+                        dst.delete_pending = dst.delete_pending || moved.delete_pending;
+                        dst.ids.insert(moved.ids.begin(), moved.ids.end());
+                        dst.key = new_key;
+                        dst.host_path = new_host;
+                    } else {
+                        ss.file_groups[new_key].key = new_key;
+                        ss.file_groups[new_key].host_path = new_host;
+                        ss.file_groups[new_key].ids.insert(id);
+                    }
+                }
+                auto& grp = ss.file_groups[new_key];
+                for (u64 fid : grp.ids) {
+                    auto o = ss.find_object(fid);
+                    if (!o || o->type != ObjType::File) continue;
+                    auto f = std::static_pointer_cast<ServerFile>(o);
+                    f->key = new_key;
+                    f->host_path = new_host;
+                    f->nt_path = new_nt;
+                }
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
+            case Op::CreateThread: {
+                u64 proc_objid = in.r64();
+                u64 start = in.r64();
+                u64 param = in.r64();
+                u32 flags = in.r32();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0 || conn.tid == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto obj = lookup_held(conn, proc_objid, ObjType::Process, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto proc = std::static_pointer_cast<Process>(obj);
+                auto pit = ss.procs.find(proc->pid);
+                if (pit == ss.procs.end()) {
+                    reply_status(conn, st::NOT_FOUND);
+                    break;
+                }
+                ProcState& ps = *pit->second;
+                if (ps.proc->pid != conn.pid) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                if (ps.exited) {
+                    reply_status(conn, st::PROCESS_IS_TERMINATING);
+                    break;
+                }
+                auto t = std::make_shared<Thread>();
+                t->pid = ps.proc->pid;
+                t->tid = k.alloc_thread_id();
+                t->start = start;
+                t->param = param;
+                t->create_time = system_time_100ns();
+                t->suspended.store((flags & 1) != 0);
+                t->permanent = true;
+                u64 tid = t->tid;
+                u64 thread_obj = ss.add_object(t);
+                ps.threads[tid] = t;
+                ps.thread_objs[tid] = thread_obj;
+                ss.acquire(conn.pid, thread_obj);
+                ss.acquire(conn.pid, thread_obj);  // implicit process ownership plus returned handle
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(tid);
+                o.w64(thread_obj);
+                reply(conn, o);
+                break;
+            }
+            case Op::AttachThread: {
+                u64 pid = in.r64();
+                u64 auth = in.r64();
+                u64 tid = in.r64();
+                u64 host_tid = in.r64();
+                u64 teb = in.r64();
+                u64 stack_base = in.r64();
+                u64 stack_alloc = in.r64();
+                close_in_fd();
+                if (!in.ok || conn.pid != 0 || auth == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto pit = ss.procs.find(pid);
+                if (pit == ss.procs.end() || pit->second->auth != auth) {
+                    reply_status(conn, st::ACCESS_DENIED);
+                    break;
+                }
+                ProcState& ps = *pit->second;
+                auto tit = ps.threads.find(tid);
+                if (tit == ps.threads.end()) {
+                    reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                    break;
+                }
+                auto t = tit->second;
+                conn.pid = pid;
+                conn.tid = tid;
+                conn.host_pid = ps.host_pid;
+                conn.host_tid = host_tid;
+                conn.thread = t;
+                t->teb = teb;
+                t->stack_base = stack_base;
+                t->stack_alloc = stack_alloc;
+                t->host_tid.store(host_tid);
+                ps.conns.insert(&conn);
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w8(t->exited ? 1 : 0);
+                o.w32(t->exit_status.load());
+                reply(conn, o);
+                break;
+            }
+            case Op::QueryThread: {
+                u64 id = in.r64();
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::Thread, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto th = std::static_pointer_cast<Thread>(obj);
+                bool last = false;
+                {
+                    std::lock_guard lk(k.wait_mutex());
+                    auto pit = ss.procs.find(th->pid);
+                    if (pit != ss.procs.end()) last = last_thread_of(*pit->second, *th);
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                put_thread_tail(o, *th, id, last);
+                reply(conn, o);
+                break;
+            }
+            case Op::SetThreadSuspended: {
+                u64 id = in.r64();
+                bool susp = in.r8() != 0;
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::Thread, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto th = std::static_pointer_cast<Thread>(obj);
+                bool prev = th->suspended.exchange(susp);
+                u64 host_tid = 0, host_pid = 0;
+                auto pit = ss.procs.find(th->pid);
+                if (pit != ss.procs.end()) {
+                    ProcState& ps = *pit->second;
+                    host_pid = ps.host_pid;
+                    for (Conn* c : ps.conns) {
+                        if (c != &conn && c->tid == th->tid) {
+                            host_tid = c->host_tid;
+                            break;
+                        }
+                    }
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w8(prev ? 1 : 0);
+                reply(conn, o);
+                if (host_pid && host_tid && prev != susp) {
+                    ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(host_tid),
+                              susp ? SIGUSR2 : SIGURG);
+                }
+                break;
+            }
+            case Op::SetThreadInfo: {
+                u64 id = in.r64();
+                u64 teb = in.r64();
+                u64 stack_base = in.r64();
+                u64 stack_alloc = in.r64();
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::Thread, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto th = std::static_pointer_cast<Thread>(obj);
+                th->teb = teb;
+                th->stack_base = stack_base;
+                th->stack_alloc = stack_alloc;
+                reply_status(conn, st::SUCCESS);
                 break;
             }
             case Op::LookupName: {
@@ -1185,6 +1730,7 @@ struct Server {
                     t->exit_status = st::ACCESS_VIOLATION;
                     k.wake_locked(*t);
                 }
+                abandon_mutants_locked(tid);
             }
             ps.exited = true;
             ps.proc->exit_status = st::ACCESS_VIOLATION;
@@ -1211,6 +1757,26 @@ struct Server {
             auto pit = ss.procs.find(conn->pid);
             if (pit != ss.procs.end()) {
                 ProcState& ps = *pit->second;
+                if (conn->thread && !ps.exited) {
+                    std::lock_guard lk(k.wait_mutex());
+                    if (!conn->thread->exited) {
+                        conn->thread->exited = true;
+                        conn->thread->exit_status = st::ACCESS_VIOLATION;
+                        k.wake_locked(*conn->thread);
+                        abandon_mutants_locked(conn->tid);
+                    }
+                    bool live = false;
+                    for (auto& [tid, t] : ps.threads)
+                        if (!t->exited) {
+                            live = true;
+                            break;
+                        }
+                    if (!live && !ps.exited) {
+                        ps.exited = true;
+                        ps.proc->exit_status = st::ACCESS_VIOLATION;
+                        k.wake_locked(*ps.proc);
+                    }
+                }
                 ps.conns.erase(conn.get());
                 if (ps.conns.empty()) cleanup_process(ps);
             }

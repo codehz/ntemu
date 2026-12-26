@@ -80,6 +80,7 @@ void apply_context(Call& c, const Context& ctx);
 void trap_init();
 void trap_thread_init(Thread* th);
 [[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry);
+[[noreturn]] void enter_thread_guest(u64 start, u64 param, u64 stack_rsp, u64 entry);
 [[noreturn]] void exit_process(u32 status);
 [[noreturn]] void exit_current_thread(u32 status);
 void dump_state(ucontext_t* uc, u64 addr);

@@ -1,6 +1,7 @@
 // Kernel objects and the per-process handle table.
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -74,6 +75,12 @@ struct Thread : Object {
     u64 start = 0, param = 0;
     std::atomic<u32> exit_status{st::PENDING};
     bool exited = false;  // guarded by Kernel::wait_mutex()
+    u64 create_time = 0;
+    std::atomic<u64> host_tid{0};
+    std::atomic<bool> suspended{false};
+    std::atomic<bool> exit_requested{false};
+    std::mutex gate_mu;
+    std::condition_variable gate_cv;
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exited; }
 };
@@ -90,6 +97,9 @@ struct Process : Object {
     std::atomic<u64> exiting{0};
     std::atomic<u32> exit_status{st::PENDING};
     HandleTable handles;  // handles are per process, not per kernel (client-side table)
+    u64 auth = 0;          // server-issued token authorizing new thread connections
+    std::mutex threads_mu;
+    std::map<u64, std::shared_ptr<Thread>> local_threads;  // client-side tid -> thread
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exit_status.load() != st::PENDING; }
     void set_signaled(bool) override {}

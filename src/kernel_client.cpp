@@ -3,6 +3,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -18,6 +19,17 @@
 #include "object.hpp"
 
 namespace nt {
+
+namespace {
+thread_local int g_client_fd = -1;
+}
+
+void close_current_client_socket() {
+    if (g_client_fd >= 0) {
+        ::close(g_client_fd);
+        g_client_fd = -1;
+    }
+}
 
 using proto::BufIn;
 using proto::BufOut;
@@ -70,7 +82,7 @@ int try_connect(const std::string& path, std::string& error) {
 }  // namespace
 
 KernelClient& KernelClient::get() {
-    static KernelClient c;
+    static thread_local KernelClient c;
     return c;
 }
 
@@ -82,6 +94,7 @@ void KernelClient::connect_server() {
     int fd = try_connect(path, err);
     if (fd >= 0) {
         sock_ = fd;
+        g_client_fd = fd;
         return;
     }
 
@@ -109,6 +122,7 @@ void KernelClient::connect_server() {
         fd = try_connect(path, err);
         if (fd >= 0) {
             sock_ = fd;
+            g_client_fd = fd;
             return;
         }
         ::usleep(2000);
@@ -144,6 +158,7 @@ int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp,
 ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline) {
     BufOut o;
     o.w64(host_pid);
+    o.w64(static_cast<u64>(::syscall(SYS_gettid)));
     o.wstr(image_path);
     o.wstr(cmdline);
     std::vector<u8> rsp;
@@ -156,6 +171,7 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     ids.tid = in.r64();
     ids.proc_obj = in.r64();
     ids.thread_obj = in.r64();
+    ids.auth = in.r64();
     return ids;
 }
 
@@ -198,6 +214,16 @@ ThreadInfo KernelClient::open_thread(u64 pid, u64 tid) {
     ti.objid = in.r64();
     ti.pid = in.r64();
     ti.tid = in.r64();
+    ti.start = in.r64();
+    ti.param = in.r64();
+    ti.teb = in.r64();
+    ti.stack_base = in.r64();
+    ti.stack_alloc = in.r64();
+    ti.create_time = in.r64();
+    ti.exit_status = in.r32();
+    ti.exited = in.r8() != 0;
+    ti.suspended = in.r8() != 0;
+    ti.last = in.r8() != 0;
     return ti;
 }
 
@@ -540,6 +566,162 @@ NTSTATUS KernelClient::process_exit_status(u64 objid, u32& exit_status) {
     NTSTATUS s = in.r32();
     exit_status = in.r32();
     return s;
+}
+
+FileInfo KernelClient::open_file(const std::string& host_path, const std::u16string& nt_path, u32 access,
+                                 u32 disposition, u32 options, u32 share, u32 file_attributes) {
+    BufOut o;
+    o.wbytes(host_path);
+    o.wstr(nt_path);
+    o.w32(access);
+    o.w32(disposition);
+    o.w32(options);
+    o.w32(share);
+    o.w32(file_attributes);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::OpenFile, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    FileInfo fi;
+    fi.status = in.r32();
+    fi.fd = rfd;
+    if (!ok(fi.status)) {
+        if (rfd >= 0) ::close(rfd);
+        fi.fd = -1;
+        return fi;
+    }
+    fi.objid = in.r64();
+    fi.info = in.r32();
+    fi.directory = in.r8() != 0;
+    fi.delete_pending = in.r8() != 0;
+    return fi;
+}
+
+NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
+    BufOut o;
+    o.w64(objid);
+    o.w8(pending ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::SetFileDelete, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::query_file(u64 objid, bool& delete_pending) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QueryFile, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    delete_pending = in.r8() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path) {
+    BufOut o;
+    o.w64(objid);
+    o.wbytes(new_host_path);
+    o.wstr(new_nt_path);
+    std::vector<u8> rsp;
+    call(Op::RenameFile, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+ThreadInfo KernelClient::create_thread(u64 proc_objid, u64 start, u64 param, u32 flags) {
+    BufOut o;
+    o.w64(proc_objid);
+    o.w64(start);
+    o.w64(param);
+    o.w32(flags);
+    std::vector<u8> rsp;
+    call(Op::CreateThread, o.b, rsp);
+    BufIn in(rsp);
+    ThreadInfo ti;
+    ti.status = in.r32();
+    if (!ok(ti.status)) return ti;
+    ti.tid = in.r64();
+    ti.objid = in.r64();
+    return ti;
+}
+
+AttachInfo KernelClient::attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid, u64 teb, u64 stack_base,
+                                       u64 stack_alloc) {
+    BufOut o;
+    o.w64(pid);
+    o.w64(auth);
+    o.w64(tid);
+    o.w64(host_tid);
+    o.w64(teb);
+    o.w64(stack_base);
+    o.w64(stack_alloc);
+    std::vector<u8> rsp;
+    call(Op::AttachThread, o.b, rsp);
+    BufIn in(rsp);
+    AttachInfo ai;
+    ai.status = in.r32();
+    if (!ok(ai.status)) return ai;
+    ai.exited = in.r8() != 0;
+    ai.exit_status = in.r32();
+    return ai;
+}
+
+ThreadInfo KernelClient::query_thread(u64 objid) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QueryThread, o.b, rsp);
+    BufIn in(rsp);
+    ThreadInfo ti;
+    ti.status = in.r32();
+    if (!ok(ti.status)) return ti;
+    ti.objid = in.r64();
+    ti.pid = in.r64();
+    ti.tid = in.r64();
+    ti.start = in.r64();
+    ti.param = in.r64();
+    ti.teb = in.r64();
+    ti.stack_base = in.r64();
+    ti.stack_alloc = in.r64();
+    ti.create_time = in.r64();
+    ti.exit_status = in.r32();
+    ti.exited = in.r8() != 0;
+    ti.suspended = in.r8() != 0;
+    ti.last = in.r8() != 0;
+    return ti;
+}
+
+NTSTATUS KernelClient::set_thread_suspended(u64 objid, bool suspended, bool* prev) {
+    BufOut o;
+    o.w64(objid);
+    o.w8(suspended ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::SetThreadSuspended, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (prev) *prev = in.r8() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc) {
+    BufOut o;
+    o.w64(objid);
+    o.w64(teb);
+    o.w64(stack_base);
+    o.w64(stack_alloc);
+    std::vector<u8> rsp;
+    call(Op::SetThreadInfo, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+void KernelClient::disconnect() {
+    if (sock_ >= 0) {
+        ::close(sock_);
+        sock_ = -1;
+    }
+    g_client_fd = -1;
 }
 
 }  // namespace nt

@@ -42,6 +42,15 @@ enum class Op : u32 {
     ExtendSection,
     CreatePort,
     ProcessStatus,
+    OpenFile,
+    SetFileDelete,
+    QueryFile,
+    RenameFile,
+    CreateThread,
+    AttachThread,
+    QueryThread,
+    SetThreadSuspended,
+    SetThreadInfo,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
@@ -53,6 +62,7 @@ struct BufOut {
     void w64(u64 v) { put_raw(&v, 8); }
     void wi64(i64 v) { put_raw(&v, 8); }
     void wstr(const std::u16string& s);
+    void wbytes(const std::string& s);
     void raw(const void* p, size_t n) { put_raw(p, n); }
     void put_raw(const void* p, size_t n) {
         const auto* q = static_cast<const u8*>(p);
@@ -73,6 +83,7 @@ struct BufIn {
     u64 r64() { return take(8, 0); }
     i64 ri64() { return static_cast<i64>(take(8, 0)); }
     std::u16string rstr();
+    std::string rbytes();
     u64 take(size_t len, u64 def);
 };
 

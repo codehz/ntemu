@@ -64,9 +64,7 @@ static NTSTATUS errno_status(int e) {
     return st::UNSUCCESSFUL;
 }
 
-static bool wants_write(u32 access) {
-    return access & (0x2 | 0x4 | 0x40000000 | 0x10000000 | 0x02000000 | 0x10000 | 0x100);
-}
+
 
 static std::shared_ptr<File> file_of(u64 h, NTSTATUS& s) { return ref_as<File>(h, ObjType::File, s); }
 
@@ -114,58 +112,27 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     }
     if (!rp.parent_exists) return st::OBJECT_PATH_NOT_FOUND;
 
-    struct stat sb;
-    bool exists = rp.exists && stat(rp.host.c_str(), &sb) == 0;
-    u32 info = FILE_OPENED;
-    if (exists) {
-        if (disposition == FILE_CREATE) return st::OBJECT_NAME_COLLISION;
-        if (S_ISDIR(sb.st_mode) && (options & FILE_NON_DIRECTORY_FILE)) return st::FILE_IS_A_DIRECTORY;
-        if (!S_ISDIR(sb.st_mode) && (options & FILE_DIRECTORY_FILE)) return st::NOT_A_DIRECTORY;
-    } else {
-        if (disposition == FILE_OPEN || disposition == FILE_OVERWRITE) return st::OBJECT_NAME_NOT_FOUND;
-        if (options & FILE_DIRECTORY_FILE) {
-            return st::OBJECT_PATH_NOT_FOUND;  // we only extract existing root files; creation unsupported
-        } else {
-            int fd = ::open(rp.host.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
-            if (fd < 0) return errno_status(errno);
-            ::close(fd);
-            info = FILE_CREATED;
-            (void)file_attributes;
-            stat(rp.host.c_str(), &sb);
-        }
-    }
-
-    bool dir = S_ISDIR(sb.st_mode);
-    int fd;
-    if (dir) {
-        fd = ::open(rp.host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    } else {
-        fd = wants_write(access) ? ::open(rp.host.c_str(), O_RDWR | O_CLOEXEC) : -1;
-        if (fd < 0) fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
-    }
-    if (fd < 0) return errno_status(errno);
-    bool replaces = exists && !dir &&
-                    (disposition == FILE_SUPERSEDE || disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF);
-    if (replaces) {
-        ftruncate(fd, 0);
-        info = disposition == FILE_SUPERSEDE ? FILE_SUPERSEDED : FILE_OVERWRITTEN;
+    auto fi = client().open_file(rp.host, path, access, disposition, options, share, file_attributes);
+    if (!nt::ok(fi.status)) {
+        LOG_TRACE("[file] open %s rejected 0x%x", narrow(path).c_str(), fi.status);
+        return fi.status;
     }
     auto f = std::make_shared<File>();
-    f->fd = fd;
+    f->fd = fi.fd;
     f->owns_fd = true;
-    f->directory = dir;
+    f->directory = fi.directory;
     f->dev = File::Dev::Disk;
     f->host_path = rp.host;
     f->nt_path = path;
     f->access = access;
     f->options = options;
-    f->delete_on_close = (options & FILE_DELETE_ON_CLOSE) != 0;
+    f->delete_on_close = fi.delete_pending;
+    f->server_obj = fi.objid;
     *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
-    put_iosb(iosb, st::SUCCESS, info);
-    LOG_TRACE("[file] open %s -> handle %llx (%s)", narrow(path).c_str(),
-              (unsigned long long)*gp<u64>(handle_out), exists ? "existing" : "created");
+    put_iosb(iosb, st::SUCCESS, fi.info);
+    LOG_TRACE("[file] open %s -> handle %llx server %llu (%s)", narrow(path).c_str(),
+              (unsigned long long)*gp<u64>(handle_out), (unsigned long long)fi.objid, fi.directory ? "dir" : "file");
     (void)c;
-    (void)share;
     return st::SUCCESS;
 }
 
@@ -292,7 +259,12 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             } else {
                 *gp<u32>(buf + 16) = 1;
             }
-            gp<u8>(buf)[20] = f->delete_on_close ? 1 : 0;
+            bool delete_pending = f->delete_on_close;
+            if (f->server_obj) {
+                bool dp = false;
+                if (nt::ok(client().query_file(f->server_obj, dp))) delete_pending = dp;
+            }
+            gp<u8>(buf)[20] = delete_pending ? 1 : 0;
             return st::SUCCESS;
         }
         case 6: {  // FileInternalInformation
@@ -431,6 +403,8 @@ NTSYS(NtSetInformationFile) {
         }
         case 13:
         case 64: {  // disposition: delete on close
+            NTSTATUS rs = f->server_obj ? client().set_file_delete(f->server_obj, true) : st::SUCCESS;
+            if (!nt::ok(rs)) return rs;
             f->delete_on_close = true;
             break;
         }
@@ -466,6 +440,10 @@ NTSYS(NtSetInformationFile) {
             if (rename(f->host_path.c_str(), rp.host.c_str()) != 0) return errno_status(errno);
             f->host_path = rp.host;
             f->nt_path = dos_to_nt(rp.dos);
+            if (f->server_obj) {
+                NTSTATUS rs = client().rename_file(f->server_obj, f->host_path, f->nt_path);
+                if (!nt::ok(rs)) return rs;
+            }
             break;
         }
         default:

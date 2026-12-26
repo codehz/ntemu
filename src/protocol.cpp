@@ -15,6 +15,11 @@ void BufOut::wstr(const std::u16string& s) {
     if (!s.empty()) raw(s.data(), s.size() * 2);
 }
 
+void BufOut::wbytes(const std::string& s) {
+    w32(static_cast<u32>(s.size()));
+    if (!s.empty()) raw(s.data(), s.size());
+}
+
 u64 BufIn::take(size_t len, u64 def) {
     if (!ok || at + len > n) {
         ok = false;
@@ -36,6 +41,18 @@ std::u16string BufIn::rstr() {
     std::u16string s(len, u'\0');
     if (len) std::memcpy(s.data(), p + at, static_cast<size_t>(len) * 2);
     at += static_cast<size_t>(len) * 2;
+    return s;
+}
+
+std::string BufIn::rbytes() {
+    u32 len = r32();
+    if (!ok) return {};
+    if (len > n - at) {
+        ok = false;
+        return {};
+    }
+    std::string s(reinterpret_cast<const char*>(p + at), len);
+    at += len;
     return s;
 }
 

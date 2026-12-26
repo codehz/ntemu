@@ -12,7 +12,7 @@ namespace nt {
 
 struct ProcIds {
     NTSTATUS status = 0;
-    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0;
+    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
 };
 
 struct ProcessInfo {
@@ -25,6 +25,24 @@ struct ProcessInfo {
 struct ThreadInfo {
     NTSTATUS status = 0;
     u64 objid = 0, pid = 0, tid = 0;
+    u64 start = 0, param = 0, teb = 0, stack_base = 0, stack_alloc = 0, create_time = 0;
+    u32 exit_status = 0;
+    bool exited = false, suspended = false, last = false;
+};
+
+struct AttachInfo {
+    NTSTATUS status = 0;
+    bool exited = false;
+    u32 exit_status = 0;
+};
+
+struct FileInfo {
+    NTSTATUS status = 0;
+    u64 objid = 0;
+    u32 info = 0;
+    bool directory = false;
+    bool delete_pending = false;
+    int fd = -1;
 };
 
 struct NameInfo {
@@ -88,6 +106,17 @@ public:
     SectionInfo open_section(const std::u16string& name);
     NTSTATUS extend_section(u64 objid, u64 size);
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
+    FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
+                       u32 options, u32 share, u32 file_attributes);
+    NTSTATUS set_file_delete(u64 objid, bool pending);
+    NTSTATUS query_file(u64 objid, bool& delete_pending);
+    NTSTATUS rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path);
+    ThreadInfo create_thread(u64 proc_objid, u64 start, u64 param, u32 flags);
+    AttachInfo attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid, u64 teb, u64 stack_base, u64 stack_alloc);
+    ThreadInfo query_thread(u64 objid);
+    NTSTATUS set_thread_suspended(u64 objid, bool suspended, bool* prev);
+    void disconnect();
+    NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc);
     NameInfo create_port(const std::u16string& name, bool csr, bool open_if, bool acquire);
 
 private:
@@ -99,5 +128,6 @@ private:
 };
 
 KernelClient& client();
+void close_current_client_socket();
 
 }  // namespace nt

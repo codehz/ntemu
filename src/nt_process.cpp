@@ -43,6 +43,12 @@ static std::shared_ptr<Thread> thread_of(Call& c, u64 h, NTSTATUS& s) {
     return std::static_pointer_cast<Thread>(o);
 }
 
+static std::shared_ptr<Thread> local_thread_by_tid(u64 tid) {
+    std::lock_guard lk(process().threads_mu);
+    auto it = process().local_threads.find(tid);
+    return it == process().local_threads.end() ? nullptr : it->second;
+}
+
 template <typename T>
 static NTSTATUS put_fixed(u64 buf, u32 len, u32* ret, const T& v) {
     if (ret) *ret = sizeof(T);
@@ -257,6 +263,17 @@ NTSYS(NtQueryInformationThread) {
     u64 buf = c.arg(2);
     u32 len = c.arg32(3);
     u32* ret = out_ptr<u32>(c.arg(4));
+    ThreadInfo qi;
+    bool have_qi = false;
+    if (th->server_obj) {
+        qi = client().query_thread(th->server_obj);
+        if (nt::ok(qi.status)) {
+            have_qi = true;
+            if (qi.teb) th->teb = qi.teb;
+            if (qi.start) th->start = qi.start;
+            th->param = qi.param;
+        }
+    }
     switch (cls) {
         case 0: {  // ThreadBasicInformation
             struct {
@@ -265,15 +282,17 @@ NTSYS(NtQueryInformationThread) {
                 u64 UniqueProcess, UniqueThread;
                 u64 AffinityMask;
                 i32 Priority, BasePriority;
-            } tbi{th->exit_status.load(), 0, th->teb, process().pid, th->tid, (1ull << g_config.cpus) - 1, 8, 0};
+            } tbi{have_qi ? qi.exit_status : th->exit_status.load(), 0,
+                  have_qi && qi.teb ? qi.teb : th->teb, have_qi ? qi.pid : process().pid,
+                  have_qi ? qi.tid : th->tid, (1ull << g_config.cpus) - 1, 8, 0};
             return put_fixed(buf, len, ret, tbi);
         }
         case 1: {  // ThreadTimes
             u64 v[4] = {};
             return put_fixed(buf, len, ret, v);
         }
-        case 9: return put_fixed<u64>(buf, len, ret, th->start);
-        case 0xC: return put_fixed<u32>(buf, len, ret, 1);  // ThreadAmILastThread
+        case 9: return put_fixed<u64>(buf, len, ret, have_qi && qi.start ? qi.start : th->start);
+        case 0xC: return put_fixed<u32>(buf, len, ret, have_qi ? (qi.last ? 1u : 0u) : 1u);  // ThreadAmILastThread
         case 0x10: return put_fixed<u32>(buf, len, ret, 0);
         case 0x11: return put_fixed<u8>(buf, len, ret, 0);
         case 0x14: return put_fixed<u32>(buf, len, ret, 0);
@@ -317,19 +336,33 @@ NTSYS(NtOpenThread) {
     if (!cid) return st::OBJECT_NAME_NOT_FOUND;
     u64 pid = *gp<u64>(cid);
     u64 tid = *gp<u64>(cid + 8);
-    if (!pid) pid = process().pid;
+
     auto ti = client().open_thread(pid, tid);
     if (!nt::ok(ti.status)) return st::OBJECT_NAME_NOT_FOUND;
-    auto self = thread_ref();
-    if (self && pid == process().pid && tid == self->tid) {
-        *gp<u64>(handle_out) = handles().insert(self, access, handle_attributes(attrs));
-        return st::SUCCESS;
+    std::shared_ptr<Thread> chosen;
+    if (pid == 0 || pid == process().pid) {
+        auto self = thread_ref();
+        if (self && tid == self->tid && (!self->server_obj || self->server_obj == ti.objid)) chosen = self;
+        if (!chosen) {
+            auto local = local_thread_by_tid(tid);
+            if (local && (!local->server_obj || local->server_obj == ti.objid)) chosen = local;
+        }
     }
-    auto th = std::make_shared<Thread>();
-    th->pid = ti.pid;
-    th->tid = ti.tid;
-    th->server_obj = ti.objid;
-    *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
+    if (!chosen) {
+        auto th = std::make_shared<Thread>();
+        th->pid = ti.pid;
+        th->tid = ti.tid;
+        th->server_obj = ti.objid;
+        th->start = ti.start;
+        th->param = ti.param;
+        th->teb = ti.teb;
+        th->stack_base = ti.stack_base;
+        th->stack_alloc = ti.stack_alloc;
+        th->create_time = ti.create_time;
+        th->suspended.store(ti.suspended);
+        chosen = th;
+    }
+    *gp<u64>(handle_out) = handles().insert(chosen, access, handle_attributes(attrs));
     return st::SUCCESS;
 }
 
@@ -428,20 +461,119 @@ NTSYS(NtTerminateProcess) {
 }
 
 NTSYS(NtTerminateThread) {
-    NTSTATUS s;
-    auto th = thread_of(c, c.arg(0), s);
-    if (!th) return s;
+    u64 h = c.arg(0);
+    std::shared_ptr<Thread> th;
+    if (!h) {
+        th = thread_ref();
+        if (!th) return st::INVALID_HANDLE;
+    } else {
+        NTSTATUS s;
+        th = thread_of(c, h, s);
+        if (!th) return s;
+    }
     u32 status = c.arg32(1);
     if (th.get() == t_self) exit_current_thread(status);
     if (!th->server_obj) return st::INVALID_HANDLE;
-    bool last = client().terminate_thread(th->server_obj, status);
-    if (last && th->pid == process().pid) exit_process(status);
+    client().terminate_thread(th->server_obj, status);
     return st::SUCCESS;
 }
 
 NTSYS(NtCreateThreadEx) {
-    LOG_WARN("[thread] NtCreateThreadEx not implemented (start %llx)", (unsigned long long)c.arg(3));
-    return st::NOT_SUPPORTED;
+    u64 handle_out = c.arg(0);
+    u32 access = c.arg32(1);
+    u64 attrs = c.arg(2);
+    u64 process_handle = c.arg(3);
+    u64 start = c.arg(4);
+    u64 param = c.arg(5);
+    u32 flags = c.arg32(6);
+    if (!handle_out) return st::ACCESS_VIOLATION;
+    if (process_handle != kCurrentProcess) {
+        auto po = handles().get(process_handle);
+        if (!po || po->type != ObjType::Process) return st::INVALID_HANDLE;
+        if (po.get() != &process()) return st::NOT_SUPPORTED;
+    }
+    auto ti = client().create_thread(process().server_obj, start, param, flags);
+    if (!nt::ok(ti.status)) return ti.status;
+    auto th = std::make_shared<Thread>();
+    th->pid = process().pid;
+    th->tid = ti.tid;
+    th->server_obj = ti.objid;
+    th->start = start;
+    th->param = param;
+    th->suspended.store((flags & 1) != 0);
+    u64 reserve = c.arg(9);
+    if (!reserve) reserve = exe_image().img.stack_reserve;
+    if (!reserve) reserve = 1u << 20;
+    NTSTATUS rs = setup_thread_memory(th.get(), reserve);
+    if (!nt::ok(rs)) {
+        client().terminate_thread(th->server_obj, rs);
+        return rs;
+    }
+    client().set_thread_info(th->server_obj, th->teb, th->stack_base, th->stack_alloc);
+    {
+        std::lock_guard lk(process().threads_mu);
+        process().local_threads[th->tid] = th;
+    }
+    *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
+    spawn_guest_thread(process_ref(), th);
+    if (u64 alist = c.arg(10)) {
+        if (AddressSpace::get().readable(alist, 8)) {
+            u64 total = *gp<u64>(alist);
+            if (total >= 8) {
+                u32 count = static_cast<u32>((total - 8) / 0x20);
+                u64 at = alist + 8;
+                for (u32 i = 0; i < count; ++i, at += 0x20) {
+                    if (!AddressSpace::get().readable(at, 0x20)) break;
+                    u64 attribute = *gp<u64>(at);
+                    u64 size = *gp<u64>(at + 8);
+                    u64 value = *gp<u64>(at + 0x10);
+                    u64 number = attribute & 0xFFFFu;
+                    if (number == 3 && value && size >= 16 && AddressSpace::get().writable(value, 16)) {
+                        *gp<u64>(value) = process().pid;
+                        *gp<u64>(value + 8) = th->tid;
+                    } else if (number == 4 && value && size >= 8 && AddressSpace::get().writable(value, 8)) {
+                        *gp<u64>(value) = th->teb;
+                    }
+                }
+            }
+        }
+    }
+    return st::SUCCESS;
+}
+
+NTSYS(NtResumeThread) {
+    NTSTATUS s;
+    auto th = thread_of(c, c.arg(0), s);
+    if (!th) return s;
+    bool prev = th->suspended.load();
+    if (th->server_obj) {
+        NTSTATUS rs = client().set_thread_suspended(th->server_obj, false, nullptr);
+        if (!nt::ok(rs)) return rs;
+    }
+    {
+        std::lock_guard lk(th->gate_mu);
+        th->suspended.store(false);
+        th->gate_cv.notify_all();
+    }
+    if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
+    return st::SUCCESS;
+}
+
+NTSYS(NtSuspendThread) {
+    NTSTATUS s;
+    auto th = thread_of(c, c.arg(0), s);
+    if (!th) return s;
+    bool prev;
+    {
+        std::lock_guard lk(th->gate_mu);
+        prev = th->suspended.exchange(true);
+    }
+    if (th->server_obj) {
+        NTSTATUS rs = client().set_thread_suspended(th->server_obj, true, nullptr);
+        if (!nt::ok(rs)) return rs;
+    }
+    if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
+    return st::SUCCESS;
 }
 
 NTSYS(NtGetCurrentProcessorNumber) { return 0; }
