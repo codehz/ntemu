@@ -55,16 +55,21 @@ struct ServerWaiter : Waiter {
     void wake() override { notified = true; }
 };
 
+using FileId = std::pair<u64, u64>;
+
 struct FileGroup {
     std::set<u64> ids;
     bool delete_pending = false;
     std::string host_path;
-    std::string key;
 };
 
 struct ServerFile : Object {
     ServerFile() : Object(ObjType::File) {}
-    std::string key;
+    ~ServerFile() override {
+        if (fd >= 0) ::close(fd);
+    }
+    FileId key{};
+    int fd = -1;
     std::string host_path;
     std::u16string nt_path;
     u32 access = 0, share = 0, options = 0;
@@ -149,7 +154,7 @@ struct Session {
     std::map<u64, std::map<u64, u32>> user_refs;  // pid -> objid -> count
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
-    std::map<std::string, FileGroup> file_groups;
+    std::map<FileId, FileGroup> file_groups;
     u64 next_obj = 1;
 
     u64 add_object(const std::shared_ptr<Object>& obj) {
@@ -304,21 +309,6 @@ static u64 make_token() {
     return v ? v : 1;
 }
 
-static std::string canonical_key(const std::string& path) {
-    char buf[4096];
-    if (::realpath(path.c_str(), buf)) return std::string(buf);
-    auto slash = path.find_last_of('/');
-    if (slash != std::string::npos) {
-        std::string parent = slash ? path.substr(0, slash) : "/";
-        if (::realpath(parent.c_str(), buf)) {
-            std::string base = path.substr(slash + 1);
-            std::string p = buf;
-            if (p != "/") p += "/";
-            return p + base;
-        }
-    }
-    return path;
-}
 
 static bool requests_read(u32 access) {
     return (access & (0x1u | 0x8u | 0x20u | 0x80000000u | 0x10000000u)) != 0;
@@ -861,31 +851,26 @@ struct Server {
                 (void)file_attributes;
                 constexpr u32 kFileDir = 1, kFileNonDir = 0x40, kFileDeleteOnClose = 0x1000;
                 constexpr u32 kDispOpen = 1, kDispCreate = 2, kDispOverwrite = 4;
-                std::string key = canonical_key(host);
-                auto git = ss.file_groups.find(key);
-                if (git != ss.file_groups.end() && !git->second.ids.empty()) {
-                    if (git->second.delete_pending) {
-                        reply_status(conn, st::DELETE_PENDING);
-                        break;
-                    }
-                    bool conflict = false;
+                struct stat sb {};
+                bool exists = ::stat(host.c_str(), &sb) == 0;
+                auto check_group = [&](const FileId& key) -> NTSTATUS {
+                    auto git = ss.file_groups.find(key);
+                    if (git == ss.file_groups.end() || git->second.ids.empty()) return st::SUCCESS;
+                    if (git->second.delete_pending) return st::DELETE_PENDING;
                     for (u64 id : git->second.ids) {
                         auto o = ss.find_object(id);
                         if (!o || o->type != ObjType::File) continue;
                         auto f = std::static_pointer_cast<ServerFile>(o);
-                        if (share_conflict(f->access, f->share, access, share)) {
-                            conflict = true;
-                            break;
-                        }
+                        if (share_conflict(f->access, f->share, access, share)) return st::SHARING_VIOLATION;
                     }
-                    if (conflict) {
-                        reply_status(conn, st::SHARING_VIOLATION);
+                    return st::SUCCESS;
+                };
+                if (exists) {
+                    NTSTATUS cs = check_group(FileId{static_cast<u64>(sb.st_dev), static_cast<u64>(sb.st_ino)});
+                    if (!nt::ok(cs)) {
+                        reply_status(conn, cs);
                         break;
                     }
-                }
-                struct stat sb {};
-                bool exists = ::stat(host.c_str(), &sb) == 0;
-                if (exists) {
                     if (disposition == kDispCreate) {
                         reply_status(conn, st::OBJECT_NAME_COLLISION);
                         break;
@@ -919,7 +904,6 @@ struct Server {
                         break;
                     }
                     info = 2;  // FILE_CREATED
-                    ::stat(host.c_str(), &sb);
                 } else if (dir) {
                     fd = ::open(host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
                     if (fd < 0) {
@@ -935,18 +919,40 @@ struct Server {
                         reply_status(conn, fs_errno_status(errno));
                         break;
                     }
-                    if (replaces) {
-                        if (::ftruncate(fd, 0) != 0) {
-                            int e = errno;
-                            ::close(fd);
-                            reply_status(conn, fs_errno_status(e));
-                            break;
-                        }
-                        info = disposition == 0 ? 0 : 3;  // SUPERSEDED / OVERWRITTEN
+                }
+                struct stat fsb {};
+                if (::fstat(fd, &fsb) != 0) {
+                    int e = errno;
+                    ::close(fd);
+                    reply_status(conn, fs_errno_status(e));
+                    break;
+                }
+                FileId key{static_cast<u64>(fsb.st_dev), static_cast<u64>(fsb.st_ino)};
+                NTSTATUS cs = check_group(key);
+                if (!nt::ok(cs)) {
+                    ::close(fd);
+                    reply_status(conn, cs);
+                    break;
+                }
+                if (replaces) {
+                    if (::ftruncate(fd, 0) != 0) {
+                        int e = errno;
+                        ::close(fd);
+                        reply_status(conn, fs_errno_status(e));
+                        break;
                     }
+                    info = disposition == 0 ? 0 : 3;  // SUPERSEDED / OVERWRITTEN
+                }
+                int sendfd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+                if (sendfd < 0) {
+                    int e = errno;
+                    ::close(fd);
+                    reply_status(conn, fs_errno_status(e));
+                    break;
                 }
                 auto sf = std::make_shared<ServerFile>();
                 sf->key = key;
+                sf->fd = fd;
                 sf->host_path = host;
                 sf->nt_path = nt_path;
                 sf->access = access;
@@ -954,7 +960,6 @@ struct Server {
                 sf->options = options;
                 sf->directory = dir;
                 auto& grp = ss.file_groups[key];
-                grp.key = key;
                 grp.host_path = host;
                 if (options & kFileDeleteOnClose) grp.delete_pending = true;
                 u64 id = ss.add_object(sf);
@@ -966,8 +971,8 @@ struct Server {
                 o.w32(info);
                 o.w8(dir ? 1 : 0);
                 o.w8(grp.delete_pending ? 1 : 0);
-                reply(conn, o, fd);
-                ::close(fd);
+                reply(conn, o, sendfd);
+                ::close(sendfd);
                 break;
             }
             case Op::SetFileDelete: {
@@ -981,7 +986,10 @@ struct Server {
                 }
                 auto f = std::static_pointer_cast<ServerFile>(obj);
                 auto git = ss.file_groups.find(f->key);
-                if (git != ss.file_groups.end()) git->second.delete_pending = pending;
+                if (git != ss.file_groups.end()) {
+                    git->second.delete_pending = pending;
+                    if (pending) git->second.host_path = f->host_path;
+                }
                 reply_status(conn, st::SUCCESS);
                 break;
             }
@@ -1018,31 +1026,21 @@ struct Server {
                     break;
                 }
                 auto sf = std::static_pointer_cast<ServerFile>(obj);
-                std::string new_key = canonical_key(new_host);
-                if (sf->key != new_key) {
-                    auto oldit = ss.file_groups.find(sf->key);
-                    if (oldit != ss.file_groups.end()) {
-                        FileGroup moved = oldit->second;
-                        ss.file_groups.erase(oldit);
-                        auto& dst = ss.file_groups[new_key];
-                        dst.delete_pending = dst.delete_pending || moved.delete_pending;
-                        dst.ids.insert(moved.ids.begin(), moved.ids.end());
-                        dst.key = new_key;
-                        dst.host_path = new_host;
-                    } else {
-                        ss.file_groups[new_key].key = new_key;
-                        ss.file_groups[new_key].host_path = new_host;
-                        ss.file_groups[new_key].ids.insert(id);
+                std::string old_host = sf->host_path;
+                sf->host_path = new_host;
+                sf->nt_path = new_nt;
+                auto git = ss.file_groups.find(sf->key);
+                if (git != ss.file_groups.end()) {
+                    if (git->second.host_path == old_host) git->second.host_path = new_host;
+                    for (u64 fid : git->second.ids) {
+                        auto o = ss.find_object(fid);
+                        if (!o || o->type != ObjType::File) continue;
+                        auto f = std::static_pointer_cast<ServerFile>(o);
+                        if (f->host_path == old_host) {
+                            f->host_path = new_host;
+                            f->nt_path = new_nt;
+                        }
                     }
-                }
-                auto& grp = ss.file_groups[new_key];
-                for (u64 fid : grp.ids) {
-                    auto o = ss.find_object(fid);
-                    if (!o || o->type != ObjType::File) continue;
-                    auto f = std::static_pointer_cast<ServerFile>(o);
-                    f->key = new_key;
-                    f->host_path = new_host;
-                    f->nt_path = new_nt;
                 }
                 reply_status(conn, st::SUCCESS);
                 break;
@@ -1470,17 +1468,9 @@ struct Server {
                         if (git != ss.file_groups.end() && git->second.delete_pending) aux |= 2u;
                         s1 = f->host_path;
                         u1 = f->nt_path;
-                        int fd = -1;
-                        if (f->directory) {
-                            fd = ::open(f->host_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-                        } else {
-                            bool ww = (f->access &
-                                       (0x2u | 0x4u | 0x40000000u | 0x10000000u | 0x02000000u | 0x10000u | 0x100u)) != 0;
-                            fd = ::open(f->host_path.c_str(), (ww ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-                        }
-                        if (fd >= 0) {
-                            sendfd = fd;
-                            close_fd = true;
+                        if (f->fd >= 0) {
+                            sendfd = ::fcntl(f->fd, F_DUPFD_CLOEXEC, 0);
+                            if (sendfd >= 0) close_fd = true;
                         }
                         break;
                     }

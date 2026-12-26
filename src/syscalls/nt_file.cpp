@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -15,6 +16,9 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE 1
+#endif
 namespace nt {
 
 constexpr u32 FILE_ATTRIBUTE_READONLY = 0x1, FILE_ATTRIBUTE_HIDDEN = 0x2, FILE_ATTRIBUTE_SYSTEM = 0x4,
@@ -436,8 +440,9 @@ NTSYS(NtSetInformationFile) {
             ResolvedPath rp;
             s = resolve_nt_path(name, rp);
             if (!nt::ok(s)) return s;
-            if (rp.exists && !replace) return st::OBJECT_NAME_COLLISION;
-            if (rename(f->host_path.c_str(), rp.host.c_str()) != 0) return errno_status(errno);
+            int rflags = replace ? 0 : RENAME_NOREPLACE;
+            if (::syscall(SYS_renameat2, AT_FDCWD, f->host_path.c_str(), AT_FDCWD, rp.host.c_str(), rflags) != 0)
+                return errno_status(errno);
             f->host_path = rp.host;
             f->nt_path = dos_to_nt(rp.dos);
             if (f->server_obj) {
