@@ -743,17 +743,22 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
         o.w32(h.attributes);
     }
     std::vector<u8> rsp;
-    call(Op::CreateProcess, o.b, rsp);
+    int rfd = -1;
+    call(Op::CreateProcess, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
     CreateProcessInfo ci;
     ci.status = in.r32();
-    if (!ok(ci.status)) return ci;
+    if (!ok(ci.status)) {
+        if (rfd >= 0) ::close(rfd);
+        return ci;
+    }
     ci.pid = in.r64();
     ci.tid = in.r64();
     ci.proc_obj = in.r64();
     ci.thread_obj = in.r64();
     ci.auth = in.r64();
     ci.create_time = in.r64();
+    ci.ready_fd = rfd;
     return ci;
 }
 

@@ -5,11 +5,13 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
+#include <poll.h>
 #include <algorithm>
 #include <fcntl.h>
 #include <cstring>
 #include <cerrno>
 #include <cstdio>
+#include <chrono>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -633,15 +635,26 @@ static bool spawn_child_host(u64 pid, u64 auth) {
     return true;
 }
 
-static NTSTATUS wait_child_ready(u64 proc_obj, ProcessStateInfo& out) {
-    for (int i = 0; i < 5000; ++i) {
+static NTSTATUS wait_child_ready(u64 proc_obj, int ready_fd, ProcessStateInfo& out) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return st::UNSUCCESSFUL;
+        pollfd pfd{ready_fd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, static_cast<int>(left.count()));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return st::UNSUCCESSFUL;
+        }
+        if (pr == 0) return st::UNSUCCESSFUL;
+        u64 v = 0;
+        ssize_t r = ::read(ready_fd, &v, sizeof(v));
+        (void)r;
         out = client().process_state(proc_obj);
         if (!nt::ok(out.status)) return out.status;
         if (out.ready) return st::SUCCESS;
         if (out.exited) return st::UNSUCCESSFUL;
-        ::usleep(1000);
     }
-    return st::UNSUCCESSFUL;
 }
 
 static void fill_process_attributes(u64 alist, u64 pid, u64 tid, u64 teb, const SectionImageInformation* img) {
@@ -736,11 +749,13 @@ NTSYS(NtCreateUserProcess) {
         return ci.status;
     }
     if (!spawn_child_host(ci.pid, ci.auth)) {
+        if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
         return st::INSUFFICIENT_RESOURCES;
     }
     ProcessStateInfo ps;
-    NTSTATUS ws = wait_child_ready(ci.proc_obj, ps);
+    NTSTATUS ws = wait_child_ready(ci.proc_obj, ci.ready_fd, ps);
+    if (ci.ready_fd >= 0) ::close(ci.ready_fd);
     if (!nt::ok(ws)) {
         LOG_TRACE("[process] child %llu failed to become ready", (unsigned long long)ci.pid);
         client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);

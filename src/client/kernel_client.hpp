@@ -31,6 +31,7 @@ struct InheritedHandle {
 struct CreateProcessInfo {
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0, create_time = 0;
+    int ready_fd = -1;
 };
 
 struct AttachProcessInfo {

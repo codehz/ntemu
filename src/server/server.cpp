@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <sys/eventfd.h>
 #include <sys/syscall.h>
 #include <sys/random.h>
 
@@ -74,6 +75,9 @@ struct RemoteRegion {
 
 
 struct ProcState {
+    ~ProcState() {
+        if (ready_fd >= 0) ::close(ready_fd);
+    }
     std::shared_ptr<Process> proc;
     u64 proc_obj = 0;
     u64 parent_pid = 0;
@@ -83,6 +87,7 @@ struct ProcState {
     u64 initial_tid = 0;
     std::u16string boot_cwd;
     bool ready = false;
+    int ready_fd = -1;
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
     u64 arena_base = 0, arena_size = 0;
@@ -425,6 +430,13 @@ struct Server {
         }
     }
 
+    static void signal_ready(ProcState& ps) {
+        if (ps.ready_fd < 0) return;
+        u64 one = 1;
+        ssize_t r = ::write(ps.ready_fd, &one, sizeof(one));
+        (void)r;
+    }
+
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
         if (!th->exited) {
             th->exited = true;
@@ -443,6 +455,7 @@ struct Server {
             ps.exited = true;
             ps.proc->exit_status = status;
             k.wake_locked(*ps.proc);
+            signal_ready(ps);
         }
         return last;
     }
@@ -678,6 +691,7 @@ struct Server {
                         ps.exited = true;
                         ps.proc->exit_status = status;
                         k.wake_locked(*ps.proc);
+                        signal_ready(ps);
                     }
                 }
                 reply_status(conn, st::SUCCESS);
@@ -1147,6 +1161,11 @@ struct Server {
                 u64 pid = p->pid, tid = t->tid;
                 u64 proc_obj = ss.add_object(p);
                 u64 thread_obj = ss.add_object(t);
+                int ready_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+                if (ready_fd < 0) {
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
                 auto ps = make_proc_state();
                 ps->proc = p;
                 ps->proc_obj = proc_obj;
@@ -1156,6 +1175,7 @@ struct Server {
                 ps->auth = make_token();
                 ps->initial_tid = tid;
                 ps->boot_cwd = cwd;
+                ps->ready_fd = ready_fd;
                 ps->inherited = inh;
                 ps->threads[tid] = t;
                 ps->thread_objs[tid] = thread_obj;
@@ -1174,7 +1194,7 @@ struct Server {
                 o.w64(thread_obj);
                 o.w64(auth);
                 o.w64(p->create_time);
-                reply(conn, o);
+                reply(conn, o, ready_fd);
                 break;
             }
             case Op::AttachProcess: {
@@ -1264,6 +1284,7 @@ struct Server {
                 pit->second->arena_base = arena_base;
                 pit->second->arena_size = arena_size;
                 pit->second->ready = true;
+                signal_ready(*pit->second);
                 reply_status(conn, st::SUCCESS);
                 break;
             }
@@ -2295,6 +2316,7 @@ struct Server {
             ps.exited = true;
             ps.proc->exit_status = st::ACCESS_VIOLATION;
             k.wake_locked(*ps.proc);
+            signal_ready(ps);
         }
         ss.release_all(pid);
     }
@@ -2335,6 +2357,7 @@ struct Server {
                         ps.exited = true;
                         ps.proc->exit_status = st::ACCESS_VIOLATION;
                         k.wake_locked(*ps.proc);
+                        signal_ready(ps);
                     }
                 }
                 ps.conns.erase(conn.get());
