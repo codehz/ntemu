@@ -8,6 +8,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
+#include <linux/futex.h>
+#include <sys/mman.h>
 #include <sys/pidfd.h>
 #include <sys/syscall.h>
 #include <sys/random.h>
@@ -23,6 +25,10 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
 
 #include "boot.hpp"
 #include "kernel.hpp"
@@ -75,12 +81,21 @@ struct RemoteRegion {
 };
 
 
+struct ThreadGate {
+    int fd = -1;
+    u32* word = nullptr;
+};
+
 struct ProcState {
     ~ProcState() {
         if (ready_fd >= 0) ::close(ready_fd);
         if (proc_pidfd >= 0) ::close(proc_pidfd);
         for (auto& [tid, fd] : thread_pidfds)
             if (fd >= 0) ::close(fd);
+        for (auto& [tid, gate] : thread_gates) {
+            if (gate.fd >= 0) ::close(gate.fd);
+            if (gate.word) ::munmap(gate.word, 0x1000);
+        }
     }
     std::shared_ptr<Process> proc;
     u64 proc_obj = 0;
@@ -100,6 +115,7 @@ struct ProcState {
     std::map<u64, std::shared_ptr<Thread>> threads;  // tid -> thread
     std::map<u64, u64> thread_objs;                   // tid -> object id
     std::map<u64, int> thread_pidfds;                 // tid -> thread pidfd
+    std::map<u64, ThreadGate> thread_gates;           // tid -> suspend gate
     std::set<Conn*> conns;
     bool exited = false;
 };
@@ -475,6 +491,31 @@ struct Server {
         ps.thread_pidfds.clear();
     }
 
+    static void create_gate(ProcState& ps, u64 tid, bool suspended) {
+        int fd = static_cast<int>(::syscall(SYS_memfd_create, "tgate", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
+        if (fd < 0) return;
+        if (ftruncate(fd, 0x1000) != 0) {
+            ::close(fd);
+            return;
+        }
+        void* p = ::mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) {
+            ::close(fd);
+            return;
+        }
+        auto* word = static_cast<u32*>(p);
+        __atomic_store_n(word, suspended ? 1u : 0u, __ATOMIC_RELEASE);
+        ps.thread_gates[tid] = ThreadGate{fd, word};
+    }
+
+    static void set_gate_state(ProcState& ps, u64 tid, bool suspended) {
+        auto it = ps.thread_gates.find(tid);
+        if (it == ps.thread_gates.end() || !it->second.word) return;
+        __atomic_store_n(it->second.word, suspended ? 1u : 0u, __ATOMIC_RELEASE);
+        if (!suspended)
+            ::syscall(SYS_futex, it->second.word, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
+    }
+
 
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
         if (!th->exited) {
@@ -563,6 +604,7 @@ struct Server {
                 conn.thread = t;
                 ensure_process_pidfd(*ss.procs[pid]);
                 ensure_thread_pidfd(*ss.procs[pid], tid, host_tid);
+                create_gate(*ss.procs[pid], tid, false);
                 ss.acquire(pid, proc_obj);
                 ss.acquire(pid, thread_obj);
                 BufOut o;
@@ -1047,6 +1089,7 @@ struct Server {
                 u64 thread_obj = ss.add_object(t);
                 ps.threads[tid] = t;
                 ps.thread_objs[tid] = thread_obj;
+                create_gate(ps, tid, (flags & 1) != 0);
                 ss.acquire(conn.pid, thread_obj);
                 ss.acquire(conn.pid, thread_obj);  // implicit process ownership plus returned handle
                 BufOut o;
@@ -1141,6 +1184,7 @@ struct Server {
                     host_pid = ps.host_pid;
                     auto pfit = ps.thread_pidfds.find(th->tid);
                     if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
+                    set_gate_state(ps, th->tid, susp);
                     for (Conn* c : ps.conns) {
                         if (c->tid == th->tid) {
                             host_tid = c->host_tid;
@@ -1152,8 +1196,8 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w8(prev ? 1 : 0);
                 reply(conn, o);
-                if (!self && prev != susp) {
-                    int sig = susp ? SIGUSR2 : SIGURG;
+                if (!self && prev != susp && susp) {
+                    int sig = SIGUSR2;
                     if (target_pidfd >= 0)
                         ::syscall(SYS_pidfd_send_signal, target_pidfd, sig, nullptr, 0);
                     else if (host_pid && host_tid)
@@ -1176,7 +1220,15 @@ struct Server {
                 th->teb = teb;
                 th->stack_base = stack_base;
                 th->stack_alloc = stack_alloc;
-                reply_status(conn, st::SUCCESS);
+                int gate_fd = -1;
+                auto pit = ss.procs.find(th->pid);
+                if (pit != ss.procs.end()) {
+                    auto git = pit->second->thread_gates.find(th->tid);
+                    if (git != pit->second->thread_gates.end()) gate_fd = git->second.fd;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                reply(conn, o, gate_fd);
                 break;
             }
             case Op::CreateProcess: {
@@ -1245,6 +1297,7 @@ struct Server {
                 ps->threads[tid] = t;
                 ps->thread_objs[tid] = thread_obj;
                 ss.procs[pid] = std::move(ps);
+                create_gate(*ss.procs[pid], tid, (flags & 0x200u) != 0);
                 u64 auth = ss.procs[pid]->auth;
                 ss.acquire(pid, proc_obj);
                 ss.acquire(pid, thread_obj);

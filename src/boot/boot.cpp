@@ -688,24 +688,18 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         std::lock_guard lk(proc.threads_mu);
         proc.local_threads[ids.tid] = th;
     }
-    client().set_thread_info(ids.thread_obj, th->teb, th->stack_base, th->stack_alloc);
+    int gate_fd = -1;
+    client().set_thread_info(ids.thread_obj, th->teb, th->stack_base, th->stack_alloc, &gate_fd);
+    th->suspend_gate = map_thread_gate(gate_fd);
+    set_thread_suspend_gate(th->suspend_gate);
     th->create_time = system_time_100ns();
     proc.exit_status = st::PENDING;
     u64 arena_size = 64ull << 20;
     u64 arena_base = alloc_guest(arena_size);
     client().set_process_ready(ids.proc_obj, p, eb, pp, arena_base, arena_size);
-    bool suspended = false;
-    {
-        auto qi = client().query_thread(ids.thread_obj);
-        if (nt::ok(qi.status)) suspended = qi.suspended;
-    }
-    if (suspended) {
+    if (th->suspend_gate && __atomic_load_n(th->suspend_gate, __ATOMIC_ACQUIRE)) {
         LOG_INFO("[boot] initial thread suspended");
-        for (;;) {
-            ::pause();
-            auto qi = client().query_thread(ids.thread_obj);
-            if (!nt::ok(qi.status) || !qi.suspended) break;
-        }
+        wait_thread_gate(th->suspend_gate);
     }
 
     // CONTEXT that the loader will resume with NtContinue.
@@ -777,6 +771,7 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
         u64 host_tid = static_cast<u64>(::syscall(SYS_gettid));
         th->host_tid.store(host_tid);
         trap_thread_init(th.get());
+        set_thread_suspend_gate(th->suspend_gate);
         auto ai = client().attach_thread(proc->pid, proc->auth, th->tid, host_tid, th->teb, th->stack_base,
                                          th->stack_alloc);
         if (!ok(ai.status)) {
@@ -790,16 +785,7 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
             ::syscall(SYS_exit, 0);
             return;
         }
-        {
-            std::unique_lock lk(th->gate_mu);
-            th->gate_cv.wait(lk, [&] { return !th->suspended.load() || th->exit_requested.load(); });
-            if (th->exit_requested.load()) {
-                lk.unlock();
-                close_current_client_socket();
-                ::syscall(SYS_exit, 0);
-                return;
-            }
-        }
+        wait_thread_gate(th->suspend_gate);
         if (::syscall(SYS_arch_prctl, ARCH_SET_GS, th->teb) != 0) {
             logf("fatal: ARCH_SET_GS failed for thread: %s", strerror(errno));
             _exit(70);

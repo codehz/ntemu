@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <linux/audit.h>
+#include <linux/futex.h>
 #include <linux/prctl.h>
 #include <pthread.h>
 #include <sys/syscall.h>
@@ -93,6 +94,27 @@ Process& process() { return *t_process; }
 std::shared_ptr<Process> process_ref() { return t_process; }
 std::shared_ptr<Thread> thread_ref() { return t_thread; }
 void set_process_ref(std::shared_ptr<Process> p) { t_process = std::move(p); }
+
+static thread_local u32* t_suspend_word = nullptr;
+
+u32* map_thread_gate(int fd) {
+    if (fd < 0) return nullptr;
+    void* p = mmap(nullptr, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED) return nullptr;
+    return static_cast<u32*>(p);
+}
+
+static void gate_wait(u32* word) {
+    if (!word) return;
+    while (__atomic_load_n(word, __ATOMIC_ACQUIRE) != 0) {
+        long r = ::syscall(SYS_futex, word, FUTEX_WAIT, 1u, nullptr, nullptr, 0);
+        if (r != 0 && errno != EAGAIN && errno != EINTR) break;
+    }
+}
+
+void wait_thread_gate(u32* word) { gate_wait(word); }
+void set_thread_suspend_gate(u32* word) { t_suspend_word = word; }
 void set_thread_ref(std::shared_ptr<Thread> th) {
     t_thread = std::move(th);
     t_self = t_thread.get();
@@ -342,16 +364,12 @@ static void on_thread_kill(int, siginfo_t*, void*) {
     ::syscall(SYS_exit, 0);
 }
 
-static thread_local volatile sig_atomic_t t_suspend_pending = 0;
 static void on_thread_suspend(int, siginfo_t*, void*) {
     u8 prev = t_dispatch;
     t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
-    t_suspend_pending = 1;
-    while (t_suspend_pending) ::pause();
+    gate_wait(t_suspend_word);
     t_dispatch = prev;
 }
-
-static void on_thread_continue(int, siginfo_t*, void*) { t_suspend_pending = 0; }
 
 
 [[noreturn]] static void fatal_syscall(const char* operation, int error) {
@@ -412,11 +430,6 @@ void trap_init() {
     if (sigaction(SIGUSR2, &sa, nullptr) != 0) {
         int e = errno;
         fatal_syscall("sigaction SIGUSR2", e);
-    }
-    sa.sa_sigaction = on_thread_continue;
-    if (sigaction(SIGURG, &sa, nullptr) != 0) {
-        int e = errno;
-        fatal_syscall("sigaction SIGURG", e);
     }
 }
 

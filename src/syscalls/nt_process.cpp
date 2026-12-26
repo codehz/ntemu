@@ -538,7 +538,9 @@ NTSYS(NtCreateThreadEx) {
         client().terminate_thread(th->server_obj, rs);
         return rs;
     }
-    client().set_thread_info(th->server_obj, th->teb, th->stack_base, th->stack_alloc);
+    int gate_fd = -1;
+    client().set_thread_info(th->server_obj, th->teb, th->stack_base, th->stack_alloc, &gate_fd);
+    th->suspend_gate = map_thread_gate(gate_fd);
     {
         std::lock_guard lk(process().threads_mu);
         process().local_threads[th->tid] = th;
@@ -579,11 +581,7 @@ NTSYS(NtResumeThread) {
         NTSTATUS rs = client().set_thread_suspended(th->server_obj, false, nullptr);
         if (!nt::ok(rs)) return rs;
     }
-    {
-        std::lock_guard lk(th->gate_mu);
-        th->suspended.store(false);
-        th->gate_cv.notify_all();
-    }
+    th->suspended.store(false);
     if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
     return st::SUCCESS;
 }
@@ -592,11 +590,7 @@ NTSYS(NtSuspendThread) {
     NTSTATUS s;
     auto th = thread_of(c, c.arg(0), s);
     if (!th) return s;
-    bool prev;
-    {
-        std::lock_guard lk(th->gate_mu);
-        prev = th->suspended.exchange(true);
-    }
+    bool prev = th->suspended.exchange(true);
     if (th->server_obj) {
         NTSTATUS rs = client().set_thread_suspended(th->server_obj, true, nullptr);
         if (!nt::ok(rs)) return rs;

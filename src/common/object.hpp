@@ -1,7 +1,6 @@
 // Kernel objects and the per-process handle table.
 #pragma once
 #include <atomic>
-#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,9 +77,7 @@ struct Thread : Object {
     u64 create_time = 0;
     std::atomic<u64> host_tid{0};
     std::atomic<bool> suspended{false};
-    std::atomic<bool> exit_requested{false};
-    std::mutex gate_mu;
-    std::condition_variable gate_cv;
+    u32* suspend_gate = nullptr;
     bool waitable() const override { return true; }
     bool signaled(Thread*) const override { return exited; }
 };

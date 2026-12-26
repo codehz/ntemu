@@ -707,16 +707,25 @@ NTSTATUS KernelClient::set_thread_suspended(u64 objid, bool suspended, bool* pre
     return s;
 }
 
-NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc) {
+NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc, int* gate_fd) {
+    if (gate_fd) *gate_fd = -1;
     BufOut o;
     o.w64(objid);
     o.w64(teb);
     o.w64(stack_base);
     o.w64(stack_alloc);
     std::vector<u8> rsp;
-    call(Op::SetThreadInfo, o.b, rsp);
+    int rfd = -1;
+    call(Op::SetThreadInfo, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
-    return in.r32();
+    NTSTATUS s = in.r32();
+    if (!nt::ok(s)) {
+        if (rfd >= 0) ::close(rfd);
+        return s;
+    }
+    if (gate_fd) *gate_fd = rfd;
+    else if (rfd >= 0) ::close(rfd);
+    return s;
 }
 
 void KernelClient::disconnect() {
