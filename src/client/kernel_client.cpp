@@ -296,6 +296,16 @@ void KernelClient::release_object(u64 objid) {
     call(Op::ReleaseObject, o.b, rsp);
 }
 
+NTSTATUS KernelClient::acquire_object(u64 objid) {
+    if (!objid) return st::SUCCESS;
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::AcquireObject, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
 NameInfo KernelClient::create_directory(const std::u16string& name, bool open_if) {
     BufOut o;
     o.wstr(name);

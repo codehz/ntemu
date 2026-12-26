@@ -78,6 +78,9 @@ __declspec(dllimport) DWORD __stdcall GetFileAttributesA(LPCSTR name);
 __declspec(dllimport) BOOL __stdcall DeleteFileA(LPCSTR name);
 __declspec(dllimport) void* __stdcall GetModuleHandleA(LPCSTR name);
 __declspec(dllimport) void* __stdcall GetProcAddress(void* module, LPCSTR name);
+__declspec(dllimport) HANDLE __stdcall GetCurrentProcess(void);
+__declspec(dllimport) BOOL __stdcall DuplicateHandle(HANDLE src_proc, HANDLE src, HANDLE dst_proc, HANDLE* out,
+                                                     DWORD access, BOOL inherit, DWORD options);
 
 static unsigned test_strlen(const char* s) {
     unsigned n = 0;

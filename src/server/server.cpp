@@ -1831,6 +1831,17 @@ struct Server {
                 reply_status(conn, st::SUCCESS);
                 break;
             }
+            case Op::AcquireObject: {
+                u64 id = in.r64();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0 || !ss.holds_ref(conn.pid, id) || !ss.find_object(id)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                ss.acquire(conn.pid, id);
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
             case Op::CreateDirectory: {
                 std::u16string name = in.rstr();
                 bool open_if = in.r8() != 0;

@@ -53,6 +53,7 @@ enum class Op : u32 {
     RemoteQuery = 46,
     GetNtsyncDevice = 47,
     GetSyncFd = 48,
+    AcquireObject = 49,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

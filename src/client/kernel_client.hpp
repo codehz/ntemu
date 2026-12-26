@@ -127,6 +127,7 @@ public:
 
     NameInfo lookup_name(const std::u16string& name);
     void release_object(u64 objid);
+    NTSTATUS acquire_object(u64 objid);
     NameInfo create_directory(const std::u16string& name, bool open_if);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
 

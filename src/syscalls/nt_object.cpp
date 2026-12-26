@@ -1,0 +1,165 @@
+// Object handle duplication and generic object queries.
+#include <algorithm>
+#include <cstring>
+#include <string>
+
+#include "kernel_client.hpp"
+#include "object.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+namespace nt {
+
+namespace {
+
+static bool is_self_process(u64 h) {
+    if (h == kCurrentProcess) return true;
+    auto o = handles().get(h);
+    return o && o.get() == &process();
+}
+
+static std::u16string object_name(const Object* obj) {
+    if (!obj->name.empty()) return obj->name;
+    if (obj->type == ObjType::File) {
+        const auto* f = static_cast<const File*>(obj);
+        return f->nt_path;
+    }
+    return std::u16string();
+}
+
+static NTSTATUS query_basic(u64 h, const HandleEntry& e, u64 buf, u32 len, u32* ret) {
+    constexpr u32 need = 0x38;
+    if (ret) *ret = need;
+    if (len < need) return st::INFO_LENGTH_MISMATCH;
+    if (!buf || !AddressSpace::get().writable(buf, need)) return st::ACCESS_VIOLATION;
+    u32 refs = 0;
+    for (auto& [h2, e2] : handles().snapshot())
+        if (e2.obj.get() == e.obj.get()) ++refs;
+    struct Basic {
+        u32 Attributes, GrantedAccess, HandleCount, PointerCount, Reserved[10];
+    } b{e.attributes, e.access, std::max<u32>(refs, 1), std::max<u32>(refs, 1), {}};
+    static_assert(sizeof(Basic) == need);
+    std::memcpy(gp<void>(buf), &b, need);
+    (void)h;
+    return st::SUCCESS;
+}
+
+static NTSTATUS query_name(const Object* obj, u64 buf, u32 len, u32* ret) {
+    std::u16string name = object_name(obj);
+    u32 bytes = static_cast<u32>(name.size() * 2);
+    u32 need = sizeof(UnicodeString) + bytes + 2;
+    if (ret) *ret = need;
+    if (len < need) return st::INFO_LENGTH_MISMATCH;
+    if (!buf || !AddressSpace::get().writable(buf, need)) return st::ACCESS_VIOLATION;
+    std::memset(gp<void>(buf), 0, need);
+    auto* us = gp<UnicodeString>(buf);
+    us->Length = static_cast<u16>(bytes);
+    us->MaximumLength = static_cast<u16>(bytes + 2);
+    us->Buffer = buf + sizeof(UnicodeString);
+    if (bytes) std::memcpy(gp<void>(us->Buffer), name.data(), bytes);
+    return st::SUCCESS;
+}
+
+static NTSTATUS query_type(const Object* obj, u64 buf, u32 len, u32* ret) {
+    std::u16string name = widen(type_name(obj->type));
+    constexpr u32 fixed = 0x68;
+    u32 bytes = static_cast<u32>(name.size() * 2);
+    u32 need = fixed + bytes + 2;
+    if (ret) *ret = need;
+    if (len < need) return st::INFO_LENGTH_MISMATCH;
+    if (!buf || !AddressSpace::get().writable(buf, need)) return st::ACCESS_VIOLATION;
+    std::memset(gp<void>(buf), 0, need);
+    auto* us = gp<UnicodeString>(buf);
+    us->Length = static_cast<u16>(bytes);
+    us->MaximumLength = static_cast<u16>(bytes + 2);
+    us->Buffer = buf + fixed;
+    if (bytes) std::memcpy(gp<void>(us->Buffer), name.data(), bytes);
+    return st::SUCCESS;
+}
+
+}  // namespace
+
+NTSYS(NtDuplicateObject) {
+    u64 source_process = c.arg(0);
+    u64 source_handle = c.arg(1);
+    u64 target_process = c.arg(2);
+    u64 target_out = c.arg(3);
+    u32 desired_access = c.arg32(4);
+    u32 handle_attributes = c.arg32(5);
+    u32 options = c.arg32(6);
+    constexpr u32 kCloseSource = 0x1, kSameAccess = 0x2;
+
+    if (!is_self_process(source_process) || !is_self_process(target_process)) return st::NOT_SUPPORTED;
+
+    std::shared_ptr<Object> obj;
+    HandleEntry source;
+    bool source_real_handle = false;
+    if (handles().entry(source_handle, source) && source.obj) {
+        obj = source.obj;
+        source_real_handle = true;
+    } else if (source_handle == kCurrentProcess) {
+        obj = process_ref();
+    } else if (source_handle == kCurrentThread) {
+        obj = thread_ref();
+    }
+    if (!obj) return st::INVALID_HANDLE;
+
+    bool close_source = (options & kCloseSource) != 0;
+    u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
+    if (target_out && !AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
+
+    if (target_out) {
+        if (obj->server_obj) {
+            NTSTATUS as = client().acquire_object(obj->server_obj);
+            if (!nt::ok(as)) return as;
+        }
+        *gp<u64>(target_out) = handles().insert(obj, access, handle_attributes);
+    }
+    if (close_source && source_real_handle) {
+        if (obj->server_obj) client().release_object(obj->server_obj);
+        handles().close(source_handle);
+    }
+    return st::SUCCESS;
+}
+
+NTSYS(NtQueryObject) {
+    u64 h = c.arg(0);
+    u32 cls = c.arg32(1);
+    u64 buf = c.arg(2);
+    u32 len = c.arg32(3);
+    u64 ret_ptr = c.arg(4);
+    HandleEntry e;
+    if (!handles().entry(h, e) || !e.obj) return st::INVALID_HANDLE;
+    u32 ret = 0;
+    NTSTATUS s = st::INVALID_INFO_CLASS;
+    switch (cls) {
+        case 0:  // ObjectBasicInformation
+            s = query_basic(h, e, buf, len, &ret);
+            break;
+        case 1:  // ObjectNameInformation
+            s = query_name(e.obj.get(), buf, len, &ret);
+            break;
+        case 2:  // ObjectTypeInformation
+            s = query_type(e.obj.get(), buf, len, &ret);
+            break;
+        case 4: {  // ObjectHandleFlagInformation
+            ret = 2;
+            if (len < 2) {
+                s = st::INFO_LENGTH_MISMATCH;
+            } else if (!buf || !AddressSpace::get().writable(buf, 2)) {
+                s = st::ACCESS_VIOLATION;
+            } else {
+                gp<u8>(buf)[0] = (e.attributes & OBJ_INHERIT) ? 1 : 0;
+                gp<u8>(buf)[1] = 0;
+                s = st::SUCCESS;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    if (ret_ptr && AddressSpace::get().writable(ret_ptr, 4)) *gp<u32>(ret_ptr) = ret;
+    return s;
+}
+
+}  // namespace nt

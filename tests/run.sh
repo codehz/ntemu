@@ -23,6 +23,7 @@ run() {
 rm -f "$dir"/nt-file-*.tmp
 run process "$(printf 'child ok\nprocess ok')"
 run wnf "wnf ok"
+run object "object ok"
 run thread "thread ok"
 run ctx "context ok"
 run file "file ok"
