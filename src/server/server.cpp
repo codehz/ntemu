@@ -1,10 +1,11 @@
 #include "server.hpp"
 
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
@@ -48,11 +49,19 @@ struct Conn;
 struct ServerWaiter : Waiter {
     Conn* conn = nullptr;
     std::vector<std::shared_ptr<Object>> objs;
+    std::vector<ServerWaiter*>* queue = nullptr;
     bool wait_all = false;
     bool has_deadline = false;
     Clock::time_point deadline;
     bool notified = false;
-    void wake() override { notified = true; }
+    bool queued = false;
+    void wake() override {
+        notified = true;
+        if (!queued && queue) {
+            queued = true;
+            queue->push_back(this);
+        }
+    }
 };
 
 using FileId = std::pair<u64, u64>;
@@ -347,6 +356,26 @@ static NTSTATUS fs_errno_status(int e) {
 struct Server {
     Session ss;
     Kernel& k = kernel();
+    int epoll_fd = -1;
+    int timer_fd = -1;
+    std::vector<ServerWaiter*> ready_waits;
+
+    ~Server() {
+        if (epoll_fd >= 0) ::close(epoll_fd);
+        if (timer_fd >= 0) ::close(timer_fd);
+    }
+
+    void watch_fd(int fd) {
+        if (epoll_fd < 0 || fd < 0) return;
+        epoll_event ev{};
+        ev.events = EPOLLIN;
+        ev.data.fd = fd;
+        ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+    }
+
+    void unwatch_fd(int fd) {
+        if (epoll_fd >= 0 && fd >= 0) ::epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
+    }
 
     void init_namespace() {
         for (const char16_t* path : {u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
@@ -449,33 +478,38 @@ struct Server {
         (void)r;
     }
 
-    static void close_fd(int& fd) {
+    void close_fd(int& fd) {
         if (fd >= 0) {
+            unwatch_fd(fd);
             ::close(fd);
             fd = -1;
         }
     }
 
-    static void ensure_process_pidfd(ProcState& ps) {
-        if (ps.proc_pidfd < 0 && ps.host_pid)
+    void ensure_process_pidfd(ProcState& ps) {
+        if (ps.proc_pidfd < 0 && ps.host_pid) {
             ps.proc_pidfd = ::pidfd_open(static_cast<pid_t>(ps.host_pid), 0);
+            if (ps.proc_pidfd >= 0) watch_fd(ps.proc_pidfd);
+        }
     }
 
-    static void ensure_thread_pidfd(ProcState& ps, u64 tid, u64 host_tid) {
+    void ensure_thread_pidfd(ProcState& ps, u64 tid, u64 host_tid) {
         if (!host_tid) return;
         auto it = ps.thread_pidfds.find(tid);
         if (it != ps.thread_pidfds.end() && it->second >= 0) return;
-        ps.thread_pidfds[tid] = ::pidfd_open(static_cast<pid_t>(host_tid), PIDFD_THREAD);
+        int fd = ::pidfd_open(static_cast<pid_t>(host_tid), PIDFD_THREAD);
+        if (fd >= 0) watch_fd(fd);
+        ps.thread_pidfds[tid] = fd;
     }
 
-    static void close_thread_pidfd(ProcState& ps, u64 tid) {
+    void close_thread_pidfd(ProcState& ps, u64 tid) {
         auto it = ps.thread_pidfds.find(tid);
         if (it == ps.thread_pidfds.end()) return;
         close_fd(it->second);
         ps.thread_pidfds.erase(it);
     }
 
-    static void close_all_pidfds(ProcState& ps) {
+    void close_all_pidfds(ProcState& ps) {
         close_fd(ps.proc_pidfd);
         for (auto& [tid, fd] : ps.thread_pidfds) close_fd(fd);
         ps.thread_pidfds.clear();
@@ -2211,6 +2245,7 @@ struct Server {
                         } else {
                             auto w = std::make_unique<ServerWaiter>();
                             w->conn = &conn;
+                            w->queue = &ready_waits;
                             w->objs = objs;
                             w->wait_all = wait_all;
                             w->has_deadline = !to.infinite;
@@ -2380,34 +2415,49 @@ struct Server {
         }
     }
 
-    void check_waits() {
+    void complete_wait(Conn& conn, ServerWaiter& w, bool due) {
+        bool done = false;
+        NTSTATUS result = st::TIMEOUT;
+        std::unique_ptr<ServerWaiter> finished;
+        {
+            std::lock_guard lk(k.wait_mutex());
+            if (eval_wait_locked(w.objs, w.wait_all, conn.thread.get(), result)) {
+                done = true;
+            } else if (due) {
+                result = st::TIMEOUT;
+                done = true;
+            } else {
+                w.notified = false;
+                return;
+            }
+            for (auto& o : w.objs) {
+                auto& ws = o->waiters;
+                ws.erase(std::remove(ws.begin(), ws.end(), &w), ws.end());
+            }
+            finished = std::move(conn.wait);
+        }
+        if (done) reply_status(conn, result);
+    }
+
+    void check_waits(bool check_deadlines) {
+        std::vector<ServerWaiter*> ready;
+        ready.swap(ready_waits);
+        for (ServerWaiter* p : ready) {
+            if (!p || !p->conn) continue;
+            Conn& conn = *p->conn;
+            if (conn.wait.get() != p) continue;
+            p->queued = false;
+            bool due = p->has_deadline && Clock::now() >= p->deadline;
+            if (!p->notified && !due) continue;
+            complete_wait(conn, *p, due);
+        }
+        if (!check_deadlines) return;
+        auto now = Clock::now();
         for (auto& [fd, connp] : ss.conns) {
             Conn& conn = *connp;
             if (!conn.wait) continue;
             ServerWaiter& w = *conn.wait;
-            bool due = w.has_deadline && Clock::now() >= w.deadline;
-            if (!w.notified && !due) continue;
-            bool done = false;
-            NTSTATUS result = st::TIMEOUT;
-            std::unique_ptr<ServerWaiter> finished;
-            {
-                std::lock_guard lk(k.wait_mutex());
-                if (eval_wait_locked(w.objs, w.wait_all, conn.thread.get(), result)) {
-                    done = true;
-                } else if (due) {
-                    result = st::TIMEOUT;
-                    done = true;
-                } else {
-                    w.notified = false;
-                    continue;
-                }
-                for (auto& o : w.objs) {
-                    auto& ws = o->waiters;
-                    ws.erase(std::remove(ws.begin(), ws.end(), &w), ws.end());
-                }
-                finished = std::move(conn.wait);
-            }
-            if (done) reply_status(conn, result);
+            if (w.has_deadline && w.deadline <= now) complete_wait(conn, w, true);
         }
     }
 
@@ -2438,14 +2488,21 @@ struct Server {
         std::unique_ptr<Conn> conn = std::move(it->second);
         ss.conns.erase(it);
         if (conn->wait) {
-            std::lock_guard lk(k.wait_mutex());
-            for (auto& o : conn->wait->objs) {
-                auto& ws = o->waiters;
-                ws.erase(std::remove(ws.begin(), ws.end(), conn->wait.get()), ws.end());
+            {
+                std::lock_guard lk(k.wait_mutex());
+                for (auto& o : conn->wait->objs) {
+                    auto& ws = o->waiters;
+                    ws.erase(std::remove(ws.begin(), ws.end(), conn->wait.get()), ws.end());
+                }
+            }
+            if (conn->wait->queued) {
+                ServerWaiter* w = conn->wait.get();
+                ready_waits.erase(std::remove(ready_waits.begin(), ready_waits.end(), w), ready_waits.end());
+                w->queued = false;
             }
             conn->wait.reset();
         }
-        if (conn->fd >= 0) ::close(conn->fd);
+        close_fd(conn->fd);
         if (conn->pid) {
             auto pit = ss.procs.find(conn->pid);
             if (pit != ss.procs.end()) {
@@ -2569,57 +2626,87 @@ int run_server(const std::string& socket_path) {
 
     g_verbose = 0;
     auto* srv = new Server();
+    srv->epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
+    srv->timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    if (srv->epoll_fd < 0 || srv->timer_fd < 0) {
+        delete srv;
+        ::close(lfd);
+        ::unlink(socket_path.c_str());
+        return 1;
+    }
     srv->init_namespace();
+    srv->watch_fd(lfd);
+    srv->watch_fd(srv->timer_fd);
+
+    auto arm_timer = [&](Clock::time_point wake) {
+        itimerspec its{};
+        if (wake != Clock::time_point::max()) {
+            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wake - Clock::now()).count();
+            if (ns < 1) ns = 1;
+            its.it_value.tv_sec = static_cast<time_t>(ns / 1000000000LL);
+            its.it_value.tv_nsec = static_cast<long>(ns % 1000000000LL);
+        }
+        ::timerfd_settime(srv->timer_fd, 0, &its, nullptr);
+    };
 
     auto started = Clock::now();
     auto had_client = false;
     Clock::time_point idle_since;
     for (;;) {
-        std::vector<pollfd> pfds;
-        pfds.reserve(1 + srv->ss.conns.size() + 16);
-        pfds.push_back({lfd, POLLIN, 0});
-        for (auto& [fd, c] : srv->ss.conns) pfds.push_back({fd, POLLIN, 0});
-        size_t conn_end = pfds.size();
-        for (auto& [pid, psp] : srv->ss.procs) {
-            if (psp->proc_pidfd >= 0) pfds.push_back({psp->proc_pidfd, POLLIN, 0});
-            for (auto& [tid, pfd] : psp->thread_pidfds)
-                if (pfd >= 0) pfds.push_back({pfd, POLLIN, 0});
-        }
-
-        int timeout_ms = 1000;
         auto now = Clock::now();
+        Clock::time_point next_wake = Clock::time_point::max();
         for (auto& [fd, c] : srv->ss.conns) {
-            if (c->wait && c->wait->has_deadline) {
-                auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(c->wait->deadline - now).count();
-                if (diff < 0) diff = 0;
-                if (diff < timeout_ms) timeout_ms = static_cast<int>(diff);
-            }
+            if (c->wait && c->wait->has_deadline) next_wake = std::min(next_wake, c->wait->deadline);
         }
-        if (had_client && srv->ss.conns.empty() && timeout_ms > 25) timeout_ms = 25;
-        int pr = ::poll(pfds.data(), pfds.size(), timeout_ms);
-        if (pr < 0) {
+        if (srv->ss.conns.empty()) {
+            if (had_client) {
+                if (idle_since == Clock::time_point{}) idle_since = now;
+                next_wake = std::min(next_wake, idle_since + std::chrono::milliseconds(300));
+            } else {
+                next_wake = std::min(next_wake, started + std::chrono::seconds(5));
+            }
+        } else {
+            idle_since = Clock::time_point{};
+        }
+        arm_timer(next_wake);
+
+        epoll_event events[64];
+        int n = ::epoll_wait(srv->epoll_fd, events, 64, -1);
+        if (n < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pfds[0].revents & POLLIN) {
-            int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
-            if (cfd >= 0) {
-                auto c = std::make_unique<Conn>();
-                c->fd = cfd;
-                srv->ss.conns[cfd] = std::move(c);
+        bool timer_fired = false;
+        for (int i = 0; i < n; ++i) {
+            int fd = events[i].data.fd;
+            if (fd == lfd) {
+                int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
+                if (cfd >= 0) {
+                    auto c = std::make_unique<Conn>();
+                    c->fd = cfd;
+                    srv->watch_fd(cfd);
+                    srv->ss.conns[cfd] = std::move(c);
+                }
+                continue;
             }
-        }
-        for (size_t i = 1; i < conn_end; ++i) {
-            if (!pfds[i].revents) continue;
-            int fd = pfds[i].fd;
+            if (fd == srv->timer_fd) {
+                u64 expirations = 0;
+                ssize_t r = ::read(fd, &expirations, sizeof(expirations));
+                (void)r;
+                timer_fired = true;
+                continue;
+            }
             auto it = srv->ss.conns.find(fd);
-            if (it == srv->ss.conns.end()) continue;
+            if (it == srv->ss.conns.end()) {
+                srv->handle_pidfd(fd);
+                continue;
+            }
             Conn& conn = *it->second;
-            if (pfds[i].revents & (POLLHUP | POLLERR)) {
+            if (events[i].events & (EPOLLHUP | EPOLLERR)) {
                 srv->close_conn(fd);
                 continue;
             }
-            if (pfds[i].revents & POLLIN) {
+            if (events[i].events & EPOLLIN) {
                 Op op{};
                 std::vector<u8> body;
                 int in_fd = -1;
@@ -2637,9 +2724,7 @@ int run_server(const std::string& socket_path) {
                 }
             }
         }
-        for (size_t i = conn_end; i < pfds.size(); ++i)
-            if (pfds[i].revents) srv->handle_pidfd(pfds[i].fd);
-        srv->check_waits();
+        srv->check_waits(timer_fired);
         srv->reap_dead();
         auto now2 = Clock::now();
         if (srv->ss.conns.empty()) {
