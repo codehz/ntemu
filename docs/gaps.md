@@ -1,35 +1,37 @@
-# Windows CLI 兼容性路线
+# Windows CLI 兼容性缺口
 
-近期目标：在不替换微软 DLL 的前提下，让批处理、子进程和多线程命令行程序得到正确的输出与退出码。以真实命令和可重复的 guest 用例判断进展；[服务清单](syscalls.md)只说明入口覆盖，不代表完整语义。
+目标是在不替换微软 DLL 的前提下，让 Windows x64 命令行程序得到正确的输出、退出码和跨进程行为。[服务清单](syscalls.md)记录入口；下文区分实现限制和还没有回归用例的场景。
 
-## 已有能力与验证边界
+## 已知限制
 
-| 路径 | 已实现 | 还需区分 |
+| 路径 | 已有能力 | 仍有限制 |
 | --- | --- | --- |
-| 文件系统 | 常用卷信息类已按 `FS_INFORMATION_CLASS` 编号分发，支持目录枚举 | `dir /b` 应列出 System32，`cd` 应改变当前目录，`vol` 输出受语言资源影响 |
-| 令牌 | 识别当前进程、线程及有效线程伪令牌 | 无模拟令牌的线程查询与有效令牌回退不是同一种行为 |
-| 管道 | 匿名及命名管道基础读写、对端关闭，见 `tests/guest/pipes.c` | 管道创建成功不代表外部筛选器能加载 |
-| 异常 | x64 SEH 基础分发与恢复，见 `seh.c`、`unhandled.c` | 尚未验证栈增长、栈溢出和 MSVC C++ 析构展开 |
+| 句柄传递 | 同一 server 内可跨进程复制管道、信号量、IOCP、注册表键和注册表事务 | 不能在两个其他进程之间代为复制；普通磁盘文件等可继承的句柄不一定可跨进程复制。关闭源句柄另有限制，见[对象与句柄](syscalls.md#对象句柄与查询) |
+| 文件与异步 I/O | 共享模式、删除未决、字节范围锁、文件与管道重叠 I/O、取消及完成通知 | 异步句柄遇到锁冲突不排队等待；缺少目录变更通知、完整 oplock 和文件 ACL 语义 |
+| IOCP 与原生线程池 | 单包和批量取包、跨进程消费、工作/等待/定时器/I/O 回调 | 未实施 IOCP 工作线程并发配额；等待完成包不支持互斥体，工作线程工厂不支持 ALPC 延迟工作 |
+| 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
+| 注册表 | 原生 hive、持久化修改、跨进程通知、WOW64 视图、基本 DACL 和事务 | 权限检查使用固定身份；并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
+| 网络 | AFD 支持 IPv4/IPv6 回环、异步 Poll、AcceptEx/ConnectEx、取消和半关闭 | 不支持双栈套接字、外部网络或外部 DNS；通配地址绑定也限制在回环 |
+| 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
-## P0：批处理和多进程
+## 还需验证
 
-- **真实命令回归**：`make compat` 需要 `cmd.exe`，额外的 `findstr.exe`、`where.exe` 和 `sort.exe` 缺失时单独记为 SKIP。检查输出、退出码与超时，不用本地化错误消息判断结果。
-- **环境继承**：`make compat` 检查嵌套 `cmd /c set`，`tests/guest/process.c` 检查 `CreateProcess` 的环境传递。
-- **注册表冷启动**：用 `make registry-cold` 在独立临时目录通过四个独立 socket 并发启动读者，检查 SYSTEM 和 `CurrentControlSet` 查询，并确认共享 owner 创建二进制状态文件且不生成 SQLite 数据库。测试要求中文镜像的 ACP 为 936。
+- **异常展开**：`seh.c` 和 `unhandled.c` 检查访问违例恢复和未捕获退出。栈增长、栈溢出、浮点异常映射和带析构函数的 MSVC C++ 展开需单独验证。
+- **命令行应用**：`make compat` 检查单条或组合命令，不覆盖复杂批处理。可用多层重定向、管道中途退出和子进程错误传播补充用例。Python 的 SQLite WAL 回归也不能替代 SQLite CLI 或 7-Zip CLI 的端到端验证。
+- **Python 生态**：当前使用 Windows Embeddable 包验证选定的标准库场景，不据此推断 pip、第三方扩展或完整标准库兼容。
 
-## P1：让原生 ntdll 线程池工作
+## 按症状选择回归
 
-1. **IOCP**：`tests/guest/iocp.c` 覆盖手动投递、超时、批量取包及跨线程唤醒；尚缺工作线程并发配额。
-2. **等待完成包与线程池**：`iocp.c` 检查取消与重用；`threadpool.c` 检查原生工作、等待、定时回调及自定义池双线程并发。还需覆盖工作线程回收和复杂并发调度。
-3. **可警报等待与定时器**：`apc.c` 覆盖同进程排队、按序回调、显式警报、等待中断及 IOCP；`timer.c` 覆盖周期、取消、状态查询和定时器 APC。还缺跨进程、线程启动前分发和特殊 APC。
-4. **重叠 I/O**：`overlapped.c` 覆盖文件与管道，`tp_io.c` 检查原生线程池接收管道读取和取消通知。仍需完善跨进程继承后的完成端口关联。
+先按 [README](../README.md#快速开始) 准备 `--cli` 文件集。Python 目标另需 Windows Python，可用 `NTEMU_PYTHON` 指定 `python.exe`。以下目标各自运行，`make test` 不包含其余套件。
 
-## 后续按应用阻塞程度排序
+| 入口 | 检查内容 |
+| --- | --- |
+| `make check` / `make compat` | 前者检查 hello 输出、退出码和可选的 cmd 回显；后者必须有 `cmd.exe`，检查 `dir /b`、`cd`、环境继承和子进程退出码。缺少 `findstr.exe`、`where.exe` 或 `sort.exe` 时只跳过对应项 |
+| `make test` | [guest 用例列表](../tests/run.sh)，含进程、同步、SEH、注册表、IOCP、线程池、管道、Winsock 和 localhost 解析 |
+| `make registry-host` / `make registry-mutation-host` / `make registry-persistence-host` | 分别检查名称、hive、树和信息布局，键修改，以及日志、快照与恢复 |
+| `make registry-cold` | 在临时 root 用四个独立 socket 并发读取 SYSTEM（要求 ACP 936）。随后跨 server 读写，检查其他客户端仍活跃时原 owner 不退出；全部退出后重启，持久值应保留、易失键应消失 |
+| `make python-concurrency` | 线程、子进程、spawn、队列、进程池、文件、SQLite WAL、共享内存、Manager 和 worker 异常退出 |
+| `make python-soak` | 多轮采样同一 guest 和私有 server 的资源。可用 `make python-soak-io`、`make python-soak-shared-io`、`make python-soak-consumers` 分别定位进程退出清理、共享 IOCP、并发与批量取包 |
+| `make python-net` / `python3 tests/curl_http.py` | Windows Python 的 socket、selectors、asyncio Proactor 回环收发与取消；Windows curl 请求本地 HTTP 服务 |
 
-- `make python-net` 使用 Windows Python Embeddable 验证 socket、selectors、asyncio 默认 Proactor 的回环收发、任务取消和并发 Streams。未覆盖 pip、第三方扩展或完整标准库。7-Zip CLI、SQLite CLI 仍是文件兼容性验证候选。
-- 用带析构函数的 MSVC C++ 程序验证异常展开；进程与系统信息类按实际失败补齐。
-- AFD 限 IPv4/IPv6 回环；`winsock.c` 覆盖异步 Poll、AcceptEx/ConnectEx 初始数据与上下文更新、并发取消与重用、连接被拒绝、复位和半关闭。`inet6.c` 覆盖 IPv6 TCP 和重叠 UDP，`resolve.c` 验证 localhost。尚缺双栈套接字、外部 DNS、完整 ALPC 和 win32k。跨进程句柄复制仍未支持。
-
-## 如何定位失败
-
-用 `--log 0` 采集 stdout 和退出码，再对失败命令用 `--log 2` 检查返回状态与调用模块；文件和对象路径用 `--log 3`。先确认目标程序、依赖 DLL 和语言资源存在。加载器和 CRT 会探测可选服务，单条 `not implemented` 日志不足以认定根因。
+定位失败时，先用 `--log 0` 记录 stdout、退出码和超时，再用 `--log 2` 检查返回状态与调用模块，必要时用 `--log 3` 查看对象、文件和内存操作。先排除缺少 EXE、DLL、语言资源或宿主设备的情况。加载器和 CRT 会探测可选服务，单条 `not implemented` 日志不足以认定根因。

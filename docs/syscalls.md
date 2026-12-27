@@ -1,16 +1,11 @@
 # NT 系统调用覆盖情况
 
-以当前 `src/syscalls/*.cpp` 中注册的 `NTSYS(...)` handler 为准，对照 `rootfs/Windows/System32/ntdll.dll`
-导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
+下表按 `src/syscalls/*.cpp` 的 `NTSYS(...)` 注册名分组，与 Windows 11 x64 Build 26300 的 ntdll 导出对照。
+源码注册名、DLL 导出和实际绑定的服务是三个不同集合。例如，源码有 `NtQueryValueKeyEx`，但该镜像的 ntdll 没有此导出。
 
-```text
-[syscall] ntdll.dll: 488 services, 188 implemented
-```
-
-- `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
-  仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
-- 该 ntdll 可识别服务：488 个；启动时绑定实现：188 个；其余由 `dispatch_syscall` 返回
-  `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
+- 用 `./build/ntemu --log 1 tools/hello.exe` 查看当前镜像的 `[syscall] ntdll.dll` 统计。`src/runtime/syscall.cpp` 只统计可识别服务号的 `Nt*` stub，再按名称匹配 handler。
+- `win32u.dll` 在映射时单独绑定，不计入 ntdll 统计。`NtGdiInit2` 和 `NtUserGetThreadState` 仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
+- 未绑定的服务由 `dispatch_syscall` 返回 `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
 ## 已实现
@@ -21,6 +16,7 @@
 - `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtCancelIoFileEx`：提交取消后返回，原请求独立完成；调用方须等到通知后再重用缓冲区。达到挂起请求上限时，新请求返回 `STATUS_INSUFFICIENT_RESOURCES`，已提交请求仍可取消。
+- `NtLockFile` `NtUnlockFile`：磁盘文件支持共享和独占字节范围锁。冲突时同步句柄可重试；要求立即失败或使用异步句柄时返回 `STATUS_LOCK_NOT_GRANTED`。
 - `NtQueryInformationFile` `NtSetInformationFile`：含文件完成端口关联。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryInformationByName`：FileStatInformation / FileStatBasicInformation；`NtSetInformationObject`：继承与保护关闭标志。
@@ -114,10 +110,12 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 - `NtDuplicateObject` `NtQueryObject`
 
-说明：`NtDuplicateObject` 支持当前进程内的句柄复制、`DUPLICATE_CLOSE_SOURCE`、
-`DUPLICATE_SAME_ACCESS` 和继承属性，并在复制时增加 server 对象引用；
-跨进程目标暂返回 `STATUS_NOT_SUPPORTED`。`NtQueryObject` 支持基本信息、对象名、对象类型
-和句柄标志信息类。
+`NtDuplicateObject` 支持进程内复制、`DUPLICATE_CLOSE_SOURCE`、`DUPLICATE_SAME_ACCESS` 和继承属性。
+跨进程复制要求调用方是源或目标之一，另一端属于同一 server，且进程句柄具有 `PROCESS_DUP_HANDLE` 或 `GENERIC_ALL`。
+可传递管道、信号量、IOCP、注册表键及注册表事务；不能借复制扩大注册表对象权限。
+跨进程 `DUPLICATE_CLOSE_SOURCE` 仅适用于仍由 server 暂存、尚未在源进程本地使用且未受关闭保护的副本。
+
+`NtQueryObject` 支持基本信息、对象名、对象类型和句柄标志信息类。
 
 ### I/O 完成端口
 
@@ -143,7 +141,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 ### 文件、目录、设备与管道
 
 `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
-`NtCreateSymbolicLinkObject` `NtDeleteFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
+`NtCreateSymbolicLinkObject` `NtDeleteFile` `NtNotifyChangeDirectoryFile`
 `NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`
 `NtSetVolumeInformationFile` `NtReadFileScatter` `NtWriteFileGather` `NtSetInformationSymbolicLink`
@@ -263,4 +261,4 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 `NtPlugPlayControl` `NtMakePermanentObject` `NtMakeTemporaryObject` `NtAllocateUuids`
 `NtSetUuidSeed` `NtCallbackReturn` `NtFlushInstallUILanguage` `NtNotifyChangeSession` `NtOpenSession`
 
-少数名称与其他功能域相关，以上分组按首次出现归档；未实现总数以差集为准。
+此处按导出名列出，不等于启动日志中的未绑定服务数。

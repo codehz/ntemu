@@ -334,11 +334,13 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
   提取前应先 `wimlib-imagex dir WIM INDEX` 并做大小写不敏感映射（见 `scripts/extract_rootfs.py`）。
 - `wimlib-imagex extract WIM INDEX 'Windows/System32/ntdll.dll' ... --dest-dir=rootfs
   --preserve-dir-structure --no-acls --no-attributes`；路径相对且不带前导 `/`。
-- 最小文件集：
+- `scripts/extract_rootfs.py` 默认优先使用已有的 `.work/sources/install.wim`；缺少 WIM 时需明确传入 `--iso`。基础文件集（`CORE`）：
+  - `Windows/System32/config/` 下的 `SYSTEM`、`SOFTWARE`、`SAM`、`SECURITY`、`DEFAULT` 和 `Users/Default/NTUSER.DAT`
   - `ntdll.dll`、`kernel32.dll`、`KernelBase.dll`、`apisetschema.dll`
   - `ucrtbase.dll`、`msvcrt.dll`、`kernel.appcore.dll`（真实 `cmd.exe` 需要）
-  - NLS：`C_936.NLS`、`C_1252.NLS`、`l_intl.nls`、`locale.nls`
-  - `cmd.exe`、`conhost.exe`（测试/后续控制台用）
+  - NLS：`C_936.NLS`、`C_1252.NLS`、`l_intl.nls`、`locale.nls` 和 `Windows/Globalization/Sorting/SortDefault.nls`
+  - `cmd.exe`、`conhost.exe`（ntemu 使用内置 console host）
+- `--cli` 额外提取 `findstr.exe`、`where.exe`、`sort.exe`、中文资源、Winsock、curl 和 Python 测试所需的系统依赖，不含 Python 本身。
 - 目录：`Users/user/{Desktop,Documents,Downloads,AppData/Local/Temp,AppData/Roaming}`、
   `Users/Public`、`Temp`、`ProgramData`、`Program Files`、`Program Files (x86)`。
 - `C:` 映射 rootfs 根；`Z:` 映射宿主机 `/`。宿主路径可执行为 `Z:\...`。
@@ -347,7 +349,7 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
 
 - 编译器：`g++ -std=c++20`；PE 测试程序用 `clang --target=x86_64-pc-windows-msvc -c` +
   `lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib ...`，
-  导入库用本机 Wine 提供的 `/usr/lib/wine/x86_64-windows/libkernel32.a`。
+  使用 `/usr/lib/wine/x86_64-windows/` 下的 `libkernel32.a`；SEH 和 IOCP 用例还链接 `libntdll.a`，网络用例还链接 `libws2_32.a`。
   `winegcc` 默认产出的是 Unix 侧包装脚本/`.so`（wine 11 模式），不适合直接当 Windows PE 测试程序。
 - WSL/系统工具：`7z`、`wimlib-imagex`、`objdump`（`objdump -d --start-address=0x1800XXXXX ...` 可直接反汇编 PE）。
 - 解析 PE 导出表的脚本思路在 `.work/peinfo.py`（已随临时工作目录清理；需要时可按
@@ -359,8 +361,8 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
 - 宿主机 stdout 是 tty/管道时，`NtWriteFile` 走 `read/write`；重定向到普通文件时走
   `pread/pwrite`，文件位置从 0 开始。`GetFileType` 通过 `NtQueryVolumeInformationFile`
   （FileFsDeviceInformation class 4）区分 disk/pipe。
-- `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
-  也会运行真实 `cmd.exe /c echo hello world`。
-- 已知未实现/可选失败：`NtQuerySecurityAttributesToken`、特殊 APC 等。未绑定服务在 `--log >= 1` 时首次触发会提示；
+- `make check` 检查 `tools/hello.exe` 输出和 `tools/hello_exit.exe` 的退出码 42。
+  仅当默认路径 `rootfs/Windows/System32/cmd.exe` 存在时才检查真实 cmd 回显；即使设置 `NTEMU_ROOT`，此判断仍看默认路径。
+- `NtQuerySecurityAttributesToken` 有 handler，但固定返回 `STATUS_NOT_SUPPORTED`。未绑定服务在 `--log >= 1` 时首次触发会提示；
   判断影响时需检查调用者是否有回退路径，不能只统计日志次数。
   当前缺口清单见 [gaps.md](gaps.md)。
