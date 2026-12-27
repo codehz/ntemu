@@ -48,6 +48,7 @@ static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method,
     prepare(t);
     t->request = WinHttpOpenRequest(connection, method, path, 0, 0, 0, flags);
     if (!t->request) fail_http("request");
+    if (failure == 't' && !WinHttpSetTimeouts(t->request, 0, 3000, 3000, 300)) fail_http("timeouts");
     if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | WRITTEN | ERROR | CLOSING, 0)
         == (HttpCallback)-1) fail_http("callback");
 }
@@ -108,6 +109,22 @@ static void send_failure(HANDLE connection, DWORD flags) {
     report_error("callback", t.error);
 }
 
+static void read_failure(HANDLE connection, DWORD flags) {
+    static Transfer t, trigger;
+    start(&t, connection, flags, failure == 't' ? L"/pending" : L"/reset");
+    begin_read(&t);
+    if (failure == 'r') {
+        start(&trigger, connection, flags, L"/release");
+        begin_read(&trigger);
+        drain(&trigger);
+    }
+    expect(&t, ERROR, "expected read error");
+    if (t.operation != 3) test_fail("not API_READ_DATA", 2);
+    if (!WinHttpCloseHandle(t.request)) fail_http("close failed read");
+    finish(&t);
+    report_error("callback", t.error);
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -152,7 +169,8 @@ void mainCRTStartup(void) {
     if (!session) fail_http("open");
     HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");
-    if (failure) send_failure(connection, flags);
+    if (failure == 'r' || failure == 't') read_failure(connection, flags);
+    else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!WinHttpCloseHandle(connection) || !WinHttpCloseHandle(session))

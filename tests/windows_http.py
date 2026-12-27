@@ -3,6 +3,7 @@ import http.server
 import os
 import socket
 import ssl
+import struct
 import sys
 import tempfile
 import subprocess
@@ -20,6 +21,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         requests.append((self.path, self.client_address))
+        if self.path == '/reset':
+            self.send_response(200)
+            self.send_header('Content-Length', '1024')
+            self.end_headers()
+            # Only reset after the guest has issued its read and sent /release.
+            if release.wait(5):
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                self.connection.close()
+            self.close_connection = True
+            return
         if self.path in ('/hold', '/release'):
             held = self.path == '/hold'
             payload = b'held\0response' if held else b'released'
@@ -103,7 +114,7 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
             modes = ['trusted', 'mismatch', 'untrusted'] if secure else ['plain']
             failures = ['mismatch', 'untrusted'] if secure else ['dns', 'refused']
             cases = [] if '--async-only' in sys.argv else [(m, False) for m in modes]
-            cases.extend((m, True) for m in ['async', *failures])
+            cases.extend((m, True) for m in ['async', *failures, 'timeout', 'reset'])
             for mode, asynchronous in cases:
                 release = threading.Event()
                 names.clear()
@@ -122,8 +133,8 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                     if mode == 'async':
                         suffix = 'async-tls' if secure else 'async'
                     else:
-                        suffix = 'async-' + mode
-                        prefix = ('d' if mode == 'dns' else 'e') + prefix
+                        suffix = 'async-' + mode + ('-tls' if secure else '')
+                        prefix = {'dns': 'd', 'timeout': 't', 'reset': 'r'}.get(mode, 'e') + prefix
                     prefix = 'a' + prefix
                 log = Path(f'build/{client}-{suffix}.log')
                 with log.open('wb') as errors:
@@ -136,6 +147,13 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                           and [path for path, peer in requests] == paths
                           and requests[0][1] != requests[1][1]
                           and len({peer for path, peer in requests}) == 2)
+                elif mode in ('timeout', 'reset'):
+                    reset = mode == 'reset'
+                    paths = ['/reset', '/release'] if reset else ['/pending']
+                    code = (12030 if client == 'winhttp' else 12031) if reset else 12002
+                    output = (b'released' if reset else b'') + f'callback 0x{code:08x}\n'.encode()
+                    ok = (result.returncode == 1 and result.stdout == output
+                          and [path for path, peer in requests] == paths)
                 elif mode in ('dns', 'refused'):
                     code = 12007 if mode == 'dns' else 12029
                     ok = (result.returncode == 1 and not requests
@@ -157,7 +175,7 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                     ok = (result.returncode == 1 and result.stdout == stage + b' 0x' + code + b'\n'
                           and not requests and rejected)
                 if secure:
-                    if mode in ('trusted', 'async'):
+                    if mode in ('trusted', 'async', 'timeout', 'reset'):
                         ok = ok and names == ['localhost'] * len({peer for path, peer in requests})
                     else:
                         ok = ok and names == [None if mode == 'mismatch' else 'localhost']

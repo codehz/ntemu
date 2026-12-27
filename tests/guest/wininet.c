@@ -55,6 +55,8 @@ static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method,
     prepare(t);
     t->request = HttpOpenRequestW(connection, method, path, 0, 0, 0, 0x84400000 | flags, (ULONG_PTR)t);
     if (!t->request) fail_http("request");
+    DWORD timeout = 300;
+    if (failure == 't' && !InternetSetOptionW(t->request, 6, &timeout, sizeof(timeout))) fail_http("timeouts");
     if (InternetSetStatusCallbackW(t->request, callback) == (HttpCallback)-1) fail_http("callback");
 }
 
@@ -112,6 +114,21 @@ static void send_failure(HANDLE connection, DWORD flags) {
     report_error("callback", t.error);
 }
 
+static void read_failure(HANDLE connection, DWORD flags) {
+    static Transfer t, trigger;
+    start(&t, connection, flags, failure == 't' ? L"/pending" : L"/reset");
+    if (!begin_read(&t)) test_fail("expected pending read", 2);
+    if (failure == 'r') {
+        start(&trigger, connection, flags, L"/release");
+        drain(&trigger, begin_read(&trigger));
+    }
+    wait_for(t.ready, "read error callback");
+    if (t.status || !t.error) test_fail("expected read error", 2);
+    if (!InternetCloseHandle(t.request)) fail_http("close failed read");
+    finish(&t);
+    report_error("callback", t.error);
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -162,7 +179,8 @@ void mainCRTStartup(void) {
     if (!session) fail_http("open");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");
-    if (failure) send_failure(connection, flags);
+    if (failure == 'r' || failure == 't') read_failure(connection, flags);
+    else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!InternetCloseHandle(connection) || !InternetCloseHandle(session))

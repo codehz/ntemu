@@ -32,7 +32,7 @@ static void prepare(Transfer* t) {
 }
 
 static void wait_for(HANDLE event, const char* stage) {
-    if (WaitForSingleObject(event, 4000) != WAIT_OBJECT_0) test_fail(stage, 2);
+    if (WaitForSingleObject(event, 7000) != WAIT_OBJECT_0) test_fail(stage, 2);
 }
 
 static void finish(Transfer* t) {
@@ -56,7 +56,8 @@ static WORD http_port(Wide* host, DWORD* flags) {
         ++port;
     }
     *host = L"localhost";
-    if (async_mode && (*port == 'd' || *port == 'e')) {
+    // Async error cases: DNS, connect/TLS, receive timeout, peer reset.
+    if (async_mode && (*port == 'd' || *port == 'e' || *port == 't' || *port == 'r')) {
         failure = *port++;
         if (failure == 'd') *host = L"ntemu.invalid.";
     }
