@@ -157,7 +157,9 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
         return cached;
     }
     auto obj = import_object(info);
-    if (!obj) return nullptr;
+    // Commit a staged copy only after successful import. Update also checks
+    // that a concurrent move did not revoke the source during import.
+    if (!obj || !ok(client().publish_handle(handle, info.objid, info.access, info.attributes, true))) return nullptr;
     auto& entry = remote_[handle];
     entry = HandleEntry{std::move(obj), info.access, info.attributes};
     entry.validated_epoch = epoch;
@@ -246,6 +248,15 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
         file.close_io();
     }
     return st::SUCCESS;
+}
+
+void HandleTable::local_counts(const std::shared_ptr<Object>& obj, u32& handles, u32& pointers) {
+    std::lock_guard lk(mu_);
+    handles = 0;
+    for (const auto& e : entries_) handles += e.obj == obj;
+    for (const auto& [h, e] : remote_) handles += e.obj == obj;
+    // No snapshot copies: the caller's reference is the query pin.
+    pointers = obj.use_count();
 }
 
 size_t HandleTable::size() {

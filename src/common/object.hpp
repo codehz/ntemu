@@ -87,6 +87,7 @@ public:
     ~HandleTable();
     u64 insert(std::shared_ptr<Object> obj, u32 access, u32 attributes);
     bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
+    void local_counts(const std::shared_ptr<Object>& obj, u32& handles, u32& pointers);
     std::shared_ptr<Object> get(u64 handle);
     bool entry(u64 handle, HandleEntry& out);
     NTSTATUS completion_entry(u64 handle, HandleEntry& out);

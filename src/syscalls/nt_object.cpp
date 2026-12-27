@@ -46,9 +46,7 @@ static NTSTATUS query_basic(u64 h, const HandleEntry& e, u64 buf, u32 len, u32* 
         auto status = client().object_counts(e.obj->server_obj, refs, pointers);
         if (!ok(status)) return status;
     } else {
-        for (auto& [h2, e2] : handles().snapshot())
-            if (e2.obj == e.obj) ++refs;
-        pointers = refs;
+        handles().local_counts(e.obj, refs, pointers);
     }
     struct Basic {
         u32 Attributes, GrantedAccess, HandleCount, PointerCount, Reserved[10];

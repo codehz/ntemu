@@ -243,6 +243,7 @@ struct InheritedHandle {
 struct TransferHandle {
     u64 objid = 0;
     u32 access = 0, attributes = 0;
+    bool staged = false;
 };
 struct RemoteRegion {
     u64 size = 0;

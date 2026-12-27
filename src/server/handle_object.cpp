@@ -309,11 +309,13 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 handles = 0;
             for (const auto& [pid, ps] : ss.procs)
                 for (const auto& [h, e] : ps->transfers)
-                    if (e.objid == id) ++handles;
+                    if (e.objid == id && !e.staged) ++handles;
             BufOut o;
             o.w32(st::SUCCESS);
             o.w32(handles);
-            o.w32(ss.total_refs.at(id));
+            // Logical references, including the query itself, not the x64
+            // handle-table reference cache consumed by Windows lookups.
+            o.w32(ss.total_refs.at(id) + 1);
             reply(conn, o);
             break;
         }
@@ -400,6 +402,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             entry.objid = it->second.objid;
             entry.access = (options & 2) ? it->second.access : access;
             entry.attributes = (options & 4) ? it->second.attributes : attributes;
+            entry.staged = true;
             ss.acquire(dst, entry.objid);
             if (options & 1) {
                 table.erase(it);

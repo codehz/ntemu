@@ -134,7 +134,7 @@ void mainCRTStartup(void) {
 
     // B hasn't touched its handle. Move it back out before allowing any import.
     if (!DuplicateHandle(a, src, b, &dst, 0, 0, SAME)) test_fail("ob_remote: third party\n", 18);
-    count(event, 3, 19);
+    count(event, 2, 19); // Staged copy pins the object but is not yet imported.
     if (!DuplicateHandle(b, dst, self, &copy, 0, 0, MOVE) || !SetEvent(copy) || WaitForSingleObject(event, 0) ||
         !ResetEvent(event) || !CloseHandle(copy)) test_fail("ob_remote: staged move\n", 20);
     count(event, 2, 21);

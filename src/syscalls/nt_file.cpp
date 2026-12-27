@@ -110,6 +110,20 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     std::unique_ptr<SocketMessage> message;
     int range_fd = -1;
     std::shared_ptr<DirectoryWatch> watch;
+
+    // Pending requests outlive the submitting syscall. Charge their pins
+    // to the process so abrupt exit also drops them via release_all().
+    NTSTATUS pin_io() {
+        auto status = client().acquire_object(file->server_obj);
+        if (!ok(status) || !event_obj) return status;
+        status = client().acquire_object(event_obj->server_obj);
+        if (!ok(status) && file->server_obj) client().release_object(file->server_obj);
+        return status;
+    }
+    void unpin_io() {
+        if (file->server_obj) client().release_object(file->server_obj);
+        if (event_obj && event_obj->server_obj) client().release_object(event_obj->server_obj);
+    }
     ~PendingOp() { if (range_fd >= 0) ::close(range_fd); }
 };
 
@@ -166,6 +180,12 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     {
         std::lock_guard lk(op->mu);
         op->phase = PendingOp::Phase::Completing;
+    }
+    // Retire the pins before waking a waiter that can immediately query.
+    if (f->server_obj || (op->event_obj && op->event_obj->server_obj)) {
+        auto& c = client();
+        if (ok(c.attach_factory(op->pid, op->auth))) op->unpin_io();
+        c.disconnect();
     }
     put_iosb(op->iosb, status, info);
     if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
@@ -679,6 +699,11 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
         auto status = pin_completion(*f, op->iocp_port, op->iocp_key);
         if (!ok(status)) return status;
     }
+    auto pin_status = op->pin_io();
+    if (!ok(pin_status)) {
+        if (op->iocp_port) client().release_object(op->iocp_port);
+        return pin_status;
+    }
     if (!f->io_state) f->io_state = std::make_shared<FileIoState>();
     auto& st = f->io_state;
     op->state = st;
@@ -695,6 +720,7 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     if (!io_ring().submit(*op)) {
         st->pending.remove(op);
         t_self->issued_io.pop_back();
+        op->unpin_io();
         if (op->iocp_port) client().release_object(op->iocp_port);
         put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
         if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
