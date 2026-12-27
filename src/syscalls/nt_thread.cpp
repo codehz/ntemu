@@ -116,6 +116,26 @@ NTSYS(NtSetInformationThread) {
     NTSTATUS s;
     auto th = thread_of(c, c.arg(0), s);
     if (!th) return s;
+    if (c.arg32(1) == 5) {  // ThreadImpersonationToken
+        if (c.arg32(3) != sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
+        if (!c.arg(2)) return st::ACCESS_VIOLATION;
+        if (th->pid != process().pid) return st::NOT_SUPPORTED;
+        HandleEntry e;
+        if (c.arg(0) != kCurrentThread) {
+            if (!handles().entry(c.arg(0), e) || e.obj != th) return st::INVALID_HANDLE;
+            if (!(e.access & 0x80)) return st::ACCESS_DENIED;
+        }
+        std::shared_ptr<Token> tok;
+        if (u64 h = *gp<u64>(c.arg(2))) {
+            if (!handles().entry(h, e)) return st::INVALID_HANDLE;
+            if (e.obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
+            if (!(e.access & 4)) return st::ACCESS_DENIED;
+            tok = std::static_pointer_cast<Token>(e.obj);
+            if (tok->kind != 2) return 0xc00000a8; // STATUS_BAD_TOKEN_TYPE
+        }
+        th->impersonation.store(std::move(tok));
+        return st::SUCCESS;
+    }
     if (c.arg32(1) == 10) {  // ThreadZeroTlsCell
         u32 i = *gp<u32>(c.arg(2));
         if (th->teb) {

@@ -93,6 +93,7 @@ struct UserApc {
 
 struct Thread : Object {
     Thread() : Object(ObjType::Thread) {}
+    std::atomic<std::shared_ptr<struct Token>> impersonation;
     u64 pid = 0;  // owning process
     u64 tid = 0;
     u64 teb = 0;
@@ -210,6 +211,7 @@ struct Port : Object {
 
 struct Token : Object {
     Token() : Object(ObjType::Token) {}
+    u32 kind = 1, level = 0;
     u32 user_sid_len = 0;
     u8 user_sid[40] = {};  // own SID
     u32 session_id = 1;
