@@ -215,21 +215,5 @@ NTSYS(NtQueryMultipleValueKey) {
     return st::SUCCESS;
 }
 
-NTSYS(NtNotifyChangeKey) {
-    if (!c.flag(9) || !c.arg(1) || c.arg(2) || c.arg32(8)) return st::NOT_SUPPORTED;
-    cm::Request req;
-    req.op = Command::Watch;
-    NTSTATUS s = key_ref(c.arg(0), notify, req);
-    if (!ok(s)) return s;
-    auto event = ref_as<Event>(c.arg(1), ObjType::Event, s);
-    if (!event) return s;
-    if (!writable(c.arg(4), sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
-    req.options = c.arg32(5);
-    req.index = c.flag(6);
-    ntsync::event_reset(event->sync_fd);
-    cm::Reply reply;
-    s = cm::call(req, reply, event->sync_fd);
-    return ok(s) ? st::PENDING : s;
-}
 
 }  // namespace nt

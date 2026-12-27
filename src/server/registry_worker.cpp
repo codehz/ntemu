@@ -145,7 +145,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
     if (!cm::wire::decode(in, fd, r)) return fail(st::INVALID_PARAMETER);
     if (conn.registry_peer) {
         if (r.op == Command::Watch) conn.peer_watches.insert(r.name);
-        if (r.op == Command::Unwatch) conn.peer_watches.erase(r.name);
+        if (r.op == Command::Unwatch && !r.type) conn.peer_watches.erase(r.name);
     } else {
         if (!conn.pid) return fail(st::INVALID_HANDLE);
         if (r.key) {
@@ -159,6 +159,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
                     key.token.assign(token.begin(), token.end());
                 }
                 r.name = key.token;
+                r.access = conn.pid;
             }
             r.key = key.key_id;
         } else if (!opens_key(r.op) && r.op != Command::Flush) {

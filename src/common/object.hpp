@@ -188,6 +188,8 @@ struct SymbolicLink : Object {
     std::u16string target;
 };
 
+bool transferable(const Object& obj);
+
 struct Key : Object {
     Key() : Object(ObjType::Key) {}
 };

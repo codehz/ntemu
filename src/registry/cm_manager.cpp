@@ -1,8 +1,9 @@
 #include "cm_manager.hpp"
-#include "ntsync.hpp"
 #include "overlay_codec.hpp"
 #include "store.hpp"
 
+#include <cerrno>
+#include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -17,11 +18,19 @@ struct Manager::State {
         bool subtree;
         int fd;
         ~Watch() { close(fd); }
+        void complete(NTSTATUS status) const {
+            while (send(fd, &status, sizeof(status), MSG_NOSIGNAL | MSG_DONTWAIT) < 0 && errno == EINTR) {}
+        }
     };
-    std::map<std::u16string, Watch> watches;
+    using WatchId = std::pair<std::u16string, u64>;
+    static WatchId watch_id(const Request& req) {
+        return {req.name, (u64(req.access) << 32) | req.type};
+    }
+    std::map<WatchId, Watch> watches;
 
     NTSTATUS watch(const Request& req, int event) {
-        if (req.name.empty() || watches.contains(req.name)) return st::INVALID_PARAMETER;
+        auto id = watch_id(req);
+        if (req.name.empty() || !req.type || watches.contains(id)) return st::INVALID_PARAMETER;
         Request query;
         query.op = Command::QueryKey;
         query.key = req.key;
@@ -31,11 +40,7 @@ struct Manager::State {
         if (event < 0) return st::INVALID_HANDLE;
         int fd = fcntl(event, F_DUPFD_CLOEXEC, 0);
         if (fd < 0) return st::INSUFFICIENT_RESOURCES;
-        if (ntsync::event_reset(fd)) {
-            close(fd);
-            return st::INVALID_HANDLE;
-        }
-        watches.try_emplace(req.name, req.key, req.options, req.index != 0, fd);
+        watches.try_emplace(std::move(id), req.key, req.options, req.index != 0, fd);
         return st::SUCCESS;
     }
 
@@ -44,7 +49,7 @@ struct Manager::State {
             const auto& w = it->second;
             if (w.key == deleted || ((w.mask & mask) &&
                 (key == w.key || (w.subtree && tree.below(key, w.key))))) {
-                ntsync::event_set(w.fd);
+                w.complete(w.key == deleted ? 0x10b : st::SUCCESS); // STATUS_NOTIFY_CLEANUP
                 it = watches.erase(it);
             } else ++it;
         }
@@ -55,7 +60,15 @@ struct Manager::State {
         switch (req.op) {
         case Command::Watch: return watch(req, event);
         case Command::Unwatch:
-            watches.erase(req.name);
+            if (req.type) {
+                watches.erase(watch_id(req));
+            } else {
+                auto it = watches.lower_bound({req.name, 0});
+                while (it != watches.end() && it->first.first == req.name) {
+                    it->second.complete(0x10b); // STATUS_NOTIFY_CLEANUP
+                    it = watches.erase(it);
+                }
+            }
             return st::SUCCESS;
         case Command::Flush: return store.flush();
         case Command::SetValue:

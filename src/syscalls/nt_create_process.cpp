@@ -224,7 +224,7 @@ NTSYS(NtCreateUserProcess) {
         }
         auto all = handles().snapshot();
         for (auto& [h, e] : all) {
-            if (!(e.attributes & 0x2u) || !e.obj) continue;
+            if (!(e.attributes & OBJ_INHERIT) || !e.obj) continue;
             if (!allowed.empty() && !allowed.contains(h)) continue;
             InheritedHandle ih;
             ih.handle = h;

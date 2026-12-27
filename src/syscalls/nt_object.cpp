@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "cm_rpc.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "object.hpp"
@@ -46,7 +47,18 @@ static NTSTATUS query_basic(u64 h, const HandleEntry& e, u64 buf, u32 len, u32* 
 }
 
 static NTSTATUS query_name(const Object* obj, u64 buf, u32 len, u32* ret) {
-    std::u16string name = object_name(obj);
+    std::u16string name;
+    if (obj->type == ObjType::Key) {
+        cm::Request request;
+        request.op = cm::Command::QueryKey;
+        request.key = obj->server_obj;
+        cm::Reply reply;
+        NTSTATUS status = cm::call(request, reply);
+        if (!ok(status)) return status;
+        name = std::move(reply.key.path);
+    } else {
+        name = object_name(obj);
+    }
     u32 bytes = static_cast<u32>(name.size() * 2);
     u32 need = sizeof(UnicodeString) + bytes + 2;
     if (ret) *ret = need;
@@ -108,8 +120,7 @@ NTSYS(NtDuplicateObject) {
     // with DUPLICATE_CLOSE_SOURCE. Keep it server-owned until the first local use.
     if (target_process != kCurrentProcess && target_out && !(options & kCloseSource)) {
         auto obj = handles().get(source_handle);
-        if (obj && (is_transferable_sync(obj->type) ||
-                    (obj->type == ObjType::File && static_cast<File&>(*obj).dev == File::Dev::Pipe))) {
+        if (obj && transferable(*obj)) {
             if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
             return client().duplicate_handle(process().pid, source_handle & ~3ull, process().pid,
                                            handle_attributes, desired_access, options, *gp<u64>(target_out));
@@ -131,6 +142,7 @@ NTSYS(NtDuplicateObject) {
 
     bool close_source = (options & kCloseSource) != 0;
     u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
+    if (obj->type == ObjType::Key && (access & ~source.access)) return st::ACCESS_DENIED;
     if (target_out && !AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
 
     if (target_out) {

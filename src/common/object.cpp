@@ -46,8 +46,8 @@ File::~File() {
     if (local_close_fd >= 0) ::close(local_close_fd);
 }
 
-static bool transferable(const Object& obj) {
-    return obj.server_obj && (is_transferable_sync(obj.type) ||
+bool transferable(const Object& obj) {
+    return obj.server_obj && (obj.type == ObjType::Key || is_transferable_sync(obj.type) ||
         (obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe));
 }
 
@@ -110,12 +110,17 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     auto it = remote_.find(handle);
     if (it != remote_.end()) return &it->second;
 
-    // The transfer acquired the target reference; fetch its fd only on first use.
+    // The transfer acquired the target reference; materialize it on first use.
     InheritedHandle info;
     if (!ok(client().lookup_handle(handle, info))) return nullptr;
     auto di = client().describe_object(info.objid);
     if (!ok(di.status)) return nullptr;
     auto type = static_cast<ObjType>(di.type);
+    if (type == ObjType::Key) {
+        auto key = std::make_shared<Key>();
+        key->server_obj = info.objid;
+        return &remote_.emplace(handle, HandleEntry{std::move(key), info.access, info.attributes}).first->second;
+    }
     if (is_transferable_sync(type)) {
         std::shared_ptr<Object> obj;
         if (type == ObjType::Semaphore) obj = std::make_shared<Semaphore>();

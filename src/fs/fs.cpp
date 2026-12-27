@@ -321,7 +321,8 @@ NTSTATUS object_path(u64 attrs, std::u16string& out) {
         if (o->type == ObjType::File) {
             prefix = static_cast<const File*>(o.get())->nt_path;
         } else if (o->type == ObjType::Key) {
-            prefix = o->name;  // registry key's stored NT path
+            // Only CM can resolve a relative name under a registry key.
+            return st::OBJECT_TYPE_MISMATCH;
         } else if (!o->name.empty()) {
             prefix = o->name;
         }

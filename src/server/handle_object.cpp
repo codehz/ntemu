@@ -186,7 +186,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ReleaseObject: {
             u64 id = in.r64();
             close_in_fd();
-            if (!in.ok || conn.pid == 0) {
+            if (!in.ok || conn.pid == 0 || !ss.holds_ref(conn.pid, id)) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
@@ -201,7 +201,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto pit = ss.procs.find(conn.pid);
             auto obj = ss.find_object(id);
             if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
-                (obj->type != ObjType::Pipe && !is_transferable_sync(obj->type)) ||
+                (obj->type != ObjType::Pipe && obj->type != ObjType::Key && !is_transferable_sync(obj->type)) ||
                 !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
@@ -233,6 +233,11 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& dest = *target->second;
             if (it == table.end() || !ss.holds_ref(src, it->second.objid)) {
                 reply_status(conn, st::INVALID_HANDLE);
+                break;
+            }
+            if (!(options & 2) && (access & ~it->second.access) &&
+                ss.find_object(it->second.objid)->type == ObjType::Key) {
+                reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
             // A staged duplicate can be moved atomically until its owner maps an fd.
