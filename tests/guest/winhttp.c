@@ -12,9 +12,12 @@ IMPORT BOOL WinHttpCloseHandle(HANDLE);
 void mainCRTStartup(void) {
     HANDLE session = WinHttpOpen(L"ntemu", 1, 0, 0, 0); // direct
     if (!session) fail_http("open");
-    HANDLE connection = WinHttpConnect(session, L"localhost", http_port(), 0);
+    Wide host;
+    DWORD flags;
+    WORD port = http_port(&host, &flags);
+    HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");
-    HANDLE request = WinHttpOpenRequest(connection, L"GET", L"/ntemu", 0, 0, 0, 0);
+    HANDLE request = WinHttpOpenRequest(connection, L"GET", L"/ntemu", 0, 0, 0, flags);
     if (!request) fail_http("request");
     if (!WinHttpSendRequest(request, 0, 0, 0, 0, 0, 0)) fail_http("send");
     if (!WinHttpReceiveResponse(request, 0)) fail_http("receive");

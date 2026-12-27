@@ -1,5 +1,9 @@
 """Exercise the Windows inbox HTTP clients against a local chunked response."""
 import http.server
+import os
+import ssl
+import sys
+import tempfile
 import subprocess
 import threading
 from pathlib import Path
@@ -24,18 +28,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'0\r\n\r\n')
 
 
-with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+secure = '--https' in sys.argv
+with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    names = []
+    if secure:
+        cert = Path(tmp).resolve() / 'localhost.pem'
+        key = cert.with_suffix('.key')
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                        '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                        '-keyout', key, '-out', cert], check=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        tls.set_alpn_protocols(['http/1.1'])
+        tls.sni_callback = lambda sock, host, ctx: names.append(host)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     try:
         for client in ['winhttp', 'wininet']:
-            log = Path(f'build/{client}.log')
-            with log.open('wb') as errors:
-                result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
-                                         str(server.server_port)], stdout=subprocess.PIPE, stderr=errors, timeout=8)
-            if result.returncode or result.stdout != b''.join(chunks):
-                raise SystemExit(f'{client} exit={result.returncode}, stdout={result.stdout[:128]!r}; see {log}')
-            print(f'PASS {client} chunked HTTP')
+            for mode in (['trusted', 'mismatch', 'untrusted'] if secure else ['plain']):
+                names.clear()
+                env = os.environ.copy()
+                prefix = ''
+                if secure:
+                    prefix = 'i' if mode == 'mismatch' else 's'
+                    if mode == 'untrusted':
+                        env.pop('SSL_CERT_FILE', None)
+                    else:
+                        env['SSL_CERT_FILE'] = str(cert)
+                log = Path(f'build/{client}-{mode}.log')
+                with log.open('wb') as errors:
+                    result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
+                                             prefix + str(server.server_port)], stdout=subprocess.PIPE,
+                                            stderr=errors, timeout=8, env=env)
+                if mode in ('plain', 'trusted'):
+                    ok = result.returncode == 0 and result.stdout == b''.join(chunks)
+                else:
+                    ok = result.returncode == 1 and result.stdout.startswith(b'send 0x')
+                if secure:
+                    ok = ok and names == [None if mode == 'mismatch' else 'localhost']
+                if not ok:
+                    raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
+                                     f'SNI={names}; see {log}')
+                print(f'PASS {client} {mode}')
     finally:
         server.shutdown()
         thread.join()

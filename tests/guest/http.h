@@ -6,10 +6,16 @@ typedef const WORD* Wide;
 IMPORT DWORD GetLastError(void);
 IMPORT char* GetCommandLineA(void);
 
-static WORD http_port(void) {
+static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
     char* port = arg;
     while (*arg) if (*arg++ == ' ') port = arg;
+    *host = L"localhost";
+    *flags = 0;
+    if (*port == 's' || *port == 'i') {
+        if (*port++ == 'i') *host = L"127.0.0.1";
+        *flags = 0x00800000; // WINHTTP_FLAG_SECURE / INTERNET_FLAG_SECURE
+    }
     DWORD value = 0;
     while (*port >= '0' && *port <= '9') value = value * 10 + *port++ - '0';
     if (*port || !value || value > 65535) test_fail("invalid port", 1);

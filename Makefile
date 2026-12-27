@@ -123,9 +123,12 @@ cmake-projects: all
 cmake-upstream: all
 	@python3 tests/cmake_upstream.py $(PROJECTS)
 
-.PHONY: windows-http
+.PHONY: windows-http windows-https
 windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py
+
+windows-https: all build/tests/winhttp.exe build/tests/wininet.exe
+	@python3 tests/windows_http.py --https
 
 python-net: all
 	@python3 tests/python_net.py
