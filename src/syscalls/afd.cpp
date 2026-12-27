@@ -22,6 +22,8 @@ struct Selection {
 };
 
 struct Endpoint : File {
+    u16 family = AF_INET;
+    socklen_t address_size() const { return family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in); }
     std::vector<u8> context;
     std::shared_ptr<Selection> selection;
     bool nonblocking = false;
@@ -101,13 +103,38 @@ NTSTATUS socket_error(int error = errno) {
     }
 }
 
+void export_address(void* dest, const sockaddr_storage& address, socklen_t len) {
+    std::memcpy(dest, &address, len);
+    if (address.ss_family == AF_INET6) std::memcpy(dest, &kWinInet6, sizeof(kWinInet6));
+}
+
 namespace {
+// Snapshot before validating so the host operation always uses exactly the
+// address we checked. Wildcards are permitted only for binding.
+bool loopback(sockaddr_storage& storage, bool bind) {
+    if (storage.ss_family == AF_INET6) {
+        auto& addr = reinterpret_cast<sockaddr_in6&>(storage);
+        if (bind && IN6_IS_ADDR_UNSPECIFIED(&addr.sin6_addr)) addr.sin6_addr = in6addr_loopback;
+        return IN6_IS_ADDR_LOOPBACK(&addr.sin6_addr) && !addr.sin6_scope_id;
+    }
+    auto& addr = reinterpret_cast<sockaddr_in&>(storage);
+    if (bind && !addr.sin_addr.s_addr) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return addr.sin_family == AF_INET && addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+}
+
+NTSTATUS import_address(sockaddr_storage& addr, u64 src, u32 size, u16 family, bool bind = false) {
+    auto len = family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
+    if (size < len) return st::INVALID_PARAMETER;
+    std::memcpy(&addr, gp<void>(src), len);
+    if (addr.ss_family != (family == AF_INET6 ? kWinInet6 : AF_INET)) return st::INVALID_PARAMETER;
+    addr.ss_family = family;
+    return loopback(addr, bind) ? st::SUCCESS : st::ACCESS_DENIED;
+}
 
 // GetAcceptExSockaddrs returns the beginning of each aligned address slot
 // and reads its actual sockaddr length from the last two bytes.
-void write_address(u64 slot, u32 capacity, const sockaddr_in& address) {
-    const u16 length = sizeof(address);
-    std::memcpy(gp<void>(slot), &address, length);
+void write_address(u64 slot, u32 capacity, const sockaddr_storage& address, u16 length) {
+    export_address(gp<void>(slot), address, length);
     std::memcpy(gp<void>(slot + capacity - sizeof(length)), &length, sizeof(length));
 }
 
@@ -123,30 +150,32 @@ NTSTATUS accept_ex(Endpoint& listener, u64 in, u32 size, u64 out, u32 capacity,
     if (size < sizeof(AcceptRequest) || !listener.listening) return st::INVALID_PARAMETER;
     AcceptRequest request;
     std::memcpy(&request, gp<void>(in), sizeof(request));
-    if (request.remote < 32 || (request.local && request.local < 32) ||
+    auto minimum = listener.address_size() + 16;
+    if (request.remote < minimum || (request.local && request.local < minimum) ||
         u64(request.initial) + request.local + request.remote > capacity) return st::INVALID_PARAMETER;
     NTSTATUS s;
     auto target = ref_as<File>(request.handle, ObjType::File, s);
     if (!target || target->dev != File::Dev::Afd || target.get() == &listener) return st::INVALID_HANDLE;
     auto peer = std::static_pointer_cast<Endpoint>(target);
     std::unique_lock lock(peer->mu, std::try_to_lock);
-    if (!lock || !peer->stream || peer->listening) return st::INVALID_PARAMETER;
-    sockaddr_in current{};
+    if (!lock || !peer->stream || peer->listening || peer->family != listener.family) return st::INVALID_PARAMETER;
+    sockaddr_storage current{};
     socklen_t len = sizeof(current);
-    if (::getsockname(peer->fd, reinterpret_cast<sockaddr*>(&current), &len) || current.sin_port ||
+    if (::getsockname(peer->fd, reinterpret_cast<sockaddr*>(&current), &len) ||
+        reinterpret_cast<sockaddr_in&>(current).sin_port ||
         peer->accepting.exchange(true)) return st::INVALID_PARAMETER;
     auto op = std::make_unique<SocketMessage>();
     auto* msg = op.get();
     // Release the reservation on every path, including submission failure and cancellation.
     auto reservation = std::shared_ptr<Endpoint>(peer.get(), [peer](Endpoint*) { peer->accepting = false; });
     op->attach = [reservation, msg, request, out]() -> NTSTATUS {
-        sockaddr_in local{};
+        sockaddr_storage local{};
         socklen_t len = sizeof(local);
         if (::getsockname(msg->accepted_fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
         std::lock_guard lk(reservation->mu);
         if (::dup3(msg->accepted_fd, reservation->fd, O_CLOEXEC) < 0) return socket_error();
-        if (request.local) write_address(out + request.initial, request.local, local);
-        write_address(out + request.initial + request.local, request.remote, msg->destination);
+        if (request.local) write_address(out + request.initial, request.local, local, len);
+        write_address(out + request.initial + request.local, request.remote, msg->destination, msg->peer_length);
         return st::SUCCESS;
     };
     op->accepted = [msg, request, out](int fd, u32&) -> NTSTATUS {
@@ -183,18 +212,18 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
     msg.msg_iovlen = args.count;
     if (send && !stream) {
         auto& dest = *gp<const SendInfo>(in);
-        if (dest.length < 16 || !vm.readable(dest.address, 16)) return st::INVALID_PARAMETER;
-        auto& addr = packet->destination;
-        std::memcpy(&addr, gp<void>(dest.address), sizeof(addr));
-        if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
-        msg.msg_name = &addr;
-        msg.msg_namelen = 16;
+        if (!vm.readable(dest.address, ep.address_size())) return st::ACCESS_VIOLATION;
+        auto s = import_address(packet->destination, dest.address, dest.length, ep.family);
+        if (!ok(s)) return s;
+        msg.msg_name = &packet->destination;
+        msg.msg_namelen = ep.address_size();
     } else if (!stream && args.address) {
-        if (!vm.writable(args.length, 4) || !vm.writable(args.address, 16)) return st::ACCESS_VIOLATION;
+        if (!vm.writable(args.length, 4) || !vm.writable(args.address, ep.address_size())) return st::ACCESS_VIOLATION;
         packet->address_length = gp<u32>(args.length);
-        if (*packet->address_length < 16) return st::BUFFER_TOO_SMALL;
-        msg.msg_name = gp<void>(args.address);
-        msg.msg_namelen = 16;
+        if (*packet->address_length < ep.address_size()) return st::BUFFER_TOO_SMALL;
+        packet->source = gp<void>(args.address);
+        msg.msg_name = &packet->destination;
+        msg.msg_namelen = ep.address_size();
     }
     auto n = send ? ::sendmsg(ep.fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT)
                   : ::recvmsg(ep.fd, &msg, MSG_DONTWAIT | packet->flags);
@@ -210,7 +239,10 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
         }
         return socket_error();
     }
-    if (packet->address_length) *packet->address_length = msg.msg_namelen;
+    if (packet->address_length) {
+        export_address(packet->source, packet->destination, msg.msg_namelen);
+        *packet->address_length = msg.msg_namelen;
+    }
     info = n;
     return msg.msg_flags & MSG_TRUNC ? st::BUFFER_OVERFLOW : st::SUCCESS;
 }
@@ -227,11 +259,16 @@ NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
         LOG_TRACE("[afd] family %u type %u protocol %u transport %u", p.family, p.type, p.protocol, p.transport_length);
         ep->stream = p.type == SOCK_STREAM;
         u32 protocol = ep->stream ? IPPROTO_TCP : IPPROTO_UDP;
-        if (p.family != AF_INET || (!ep->stream && p.type != SOCK_DGRAM) ||
+        if ((p.family != AF_INET && p.family != kWinInet6) || (!ep->stream && p.type != SOCK_DGRAM) ||
             (p.protocol && p.protocol != protocol) || p.transport_length) return st::NOT_SUPPORTED;
-        ep->fd = ::socket(AF_INET, p.type | SOCK_CLOEXEC, protocol);
+        ep->family = p.family == kWinInet6 ? AF_INET6 : AF_INET;
+        ep->fd = ::socket(ep->family, p.type | SOCK_CLOEXEC, protocol);
         if (ep->fd < 0) return socket_error();
         ep->owns_fd = true;
+        if (ep->family == AF_INET6) {
+            int only = 1;
+            if (::setsockopt(ep->fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only))) return socket_error();
+        }
     }
     file = std::move(ep);
     return st::SUCCESS;
@@ -324,30 +361,28 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         case 0x12007: { // CONNECT_JOIN_INFO_TL
             u32 offset = code == 0x120c7 ? 2 : 24;
             // Hybrid providers use a TRANSPORT_ADDRESS at +4: count,
-            // address length, then the address type and IPv4 payload.
-            if (code == 0x120c7 && size == 26 && *gp<u32>(in + 4) == 1 && *gp<u16>(in + 8) == 14)
+            // address length, then the address type and payload.
+            if (code == 0x120c7 && size >= 26 && *gp<u32>(in + 4) == 1 && *gp<u16>(in + 8) == size - 12)
                 offset = 10;
             if (size < offset + sizeof(sockaddr_in)) return st::INVALID_PARAMETER;
-            if (code == 0x12007 && size >= 46 && *gp<u32>(in + 24) == 1 && *gp<u16>(in + 28) == 14)
+            if (code == 0x12007 && size >= 46 && *gp<u32>(in + 24) == 1)
                 offset = 30;
             if (code == 0x120c7 && !ep.stream) return st::INVALID_PARAMETER;
-            sockaddr_in addr;
-            std::memcpy(&addr, gp<void>(in + offset), sizeof(addr));
-            if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+            std::shared_ptr<File> target;
+            auto* endpoint = &ep;
             if (ep.fd < 0 && code == 0x12007) {
-                // mswsock attaches the completion port to AsyncConnectHlp,
-                // but the connection belongs to the specified endpoint.
                 NTSTATUS s;
-                auto target = ref_as<File>(*gp<u64>(in + 16), ObjType::File, s);
+                target = ref_as<File>(*gp<u64>(in + 16), ObjType::File, s);
                 if (!target || target->dev != File::Dev::Afd || target->fd < 0) return st::INVALID_HANDLE;
+                endpoint = static_cast<Endpoint*>(target.get());
+            }
+            sockaddr_storage addr{};
+            auto s = import_address(addr, in + offset, size - offset, endpoint->family);
+            if (!ok(s)) return s;
+            if (endpoint->stream) {
                 pending = std::make_unique<SocketMessage>();
                 pending->connect_target = std::move(target);
-                pending->connecting = true;
-                pending->destination = addr;
-                return st::PENDING;
-            }
-            if (ep.stream) {
-                pending = std::make_unique<SocketMessage>();
+                pending->peer_length = endpoint->address_size();
                 pending->connecting = true;
                 pending->destination = addr;
                 if (code == 0x120c7 && capacity) {
@@ -357,14 +392,14 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
                 }
                 return st::PENDING;
             }
-            return ::connect(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ? socket_error() : st::SUCCESS;
+            return ::connect(endpoint->fd, reinterpret_cast<sockaddr*>(&addr), endpoint->address_size()) ? socket_error() : st::SUCCESS;
         }
         case 0x1200b: { // START_LISTEN
             if (size < 8 || !ep.stream) return st::INVALID_PARAMETER;
-            sockaddr_in local{};
+            sockaddr_storage local{};
             socklen_t len = sizeof(local);
             if (::getsockname(ep.fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
-            if (local.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::INVALID_ADDRESS;
+            if (!loopback(local, false)) return st::INVALID_ADDRESS;
             auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
             if (::listen(ep.fd, backlog)) return socket_error();
             ep.listening = true;
@@ -374,14 +409,14 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             return accept_ex(ep, in, size, out, capacity, pending);
         case 0x1200c: // WAIT_FOR_LISTEN
         case 0x12090: { // WAIT_FOR_LISTEN_LIFO
-            if (!ep.stream || capacity < 20) return st::INVALID_PARAMETER;
+            if (!ep.stream || capacity < 4 + ep.address_size()) return st::INVALID_PARAMETER;
             pending = std::make_unique<SocketMessage>();
             pending->accepted = [&ep, out, msg = pending.get()](int fd, u32& bytes) {
                 std::lock_guard lock(ep.mu);
                 ep.incoming.emplace(++ep.sequence, fd);
                 *gp<u32>(out) = ep.sequence;
-                std::memcpy(gp<void>(out + 4), &msg->destination, sizeof(msg->destination));
-                bytes = 20;
+                export_address(gp<void>(out + 4), msg->destination, msg->peer_length);
+                bytes = 4 + msg->peer_length;
                 return st::SUCCESS;
             };
             return st::PENDING;
@@ -420,23 +455,22 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             return st::SUCCESS;
         }
         case 0x12003: { // BIND
-            if (size < 20 || capacity < 16) return st::INVALID_PARAMETER;
-            sockaddr_in addr;
-            std::memcpy(&addr, gp<void>(in + 4), sizeof(addr));
-            // Winsock implicitly binds wildcard before connect. Keep even
-            // wildcard listeners confined to the loopback interface.
-            if (!addr.sin_addr.s_addr) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
-            if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return socket_error();
+            if (size < 4 || capacity < ep.address_size()) return st::INVALID_PARAMETER;
+            sockaddr_storage addr{};
+            auto s = import_address(addr, in + 4, size - 4, ep.family, true);
+            if (!ok(s)) return s;
+            if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), ep.address_size())) return socket_error();
             [[fallthrough]];
         }
         case 0x1203f: // GET_REMOTE_ADDRESS
         case 0x1202f: { // GET_ADDRESS
-            if (capacity < 16) return st::BUFFER_TOO_SMALL;
-            socklen_t len = 16;
-            int rc = code == 0x1203f ? ::getpeername(ep.fd, gp<sockaddr>(out), &len)
-                                     : ::getsockname(ep.fd, gp<sockaddr>(out), &len);
+            if (capacity < ep.address_size()) return st::BUFFER_TOO_SMALL;
+            sockaddr_storage address{};
+            socklen_t len = sizeof(address);
+            auto* ptr = reinterpret_cast<sockaddr*>(&address);
+            int rc = code == 0x1203f ? ::getpeername(ep.fd, ptr, &len) : ::getsockname(ep.fd, ptr, &len);
             if (rc) return socket_error();
+            export_address(gp<void>(out), address, len);
             info = len;
             return st::SUCCESS;
         }

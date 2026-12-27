@@ -287,7 +287,10 @@ class IoRing {
                 op->transferred = op->message->collect();
             } else if (op->message) {
                 auto& d = *op->message;
-                if (d.address_length) *d.address_length = d.msg.msg_namelen;
+                if (d.address_length) {
+                    export_address(d.source, d.destination, d.msg.msg_namelen);
+                    *d.address_length = d.msg.msg_namelen;
+                }
                 if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
                 op->transferred = result;
                 if (d.attach) status = d.attach();
@@ -337,7 +340,7 @@ public:
             if (m.connect_target) fd = m.connect_target->fd;
             if (m.accepted_fd >= 0) fd = m.accepted_fd;
             if (m.connecting && !m.sending)
-                io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
+                io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), m.peer_length);
             else if (m.accepted) io_uring_prep_accept(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), &m.peer_length, SOCK_CLOEXEC);
             else if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
             else if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);

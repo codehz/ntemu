@@ -8,16 +8,20 @@
 namespace nt {
 u64 watch_socket(int fd, short mask, std::function<void(int)> notify);
 void unwatch_socket(u64 id);
+// Windows and Linux share IPv4/IPv6 sockaddr layouts, but not AF_INET6.
+constexpr u16 kWinInet6 = 23;
+void export_address(void* dest, const sockaddr_storage& address, socklen_t len);
 struct SocketMessage {
     bool sending = false;
     int flags = 0;
-    sockaddr_in destination{};
+    sockaddr_storage destination{};
+    void* source = nullptr;
     msghdr msg{};
     std::vector<iovec> buffers;
     u32* address_length = nullptr;
     bool connecting = false;
     std::shared_ptr<File> connect_target;
-    socklen_t peer_length = sizeof(sockaddr_in);
+    socklen_t peer_length = sizeof(destination);
     std::function<NTSTATUS(int, u32&)> accepted;
     // AcceptEx owns the new descriptor until the optional first read succeeds.
     int accepted_fd = -1;
