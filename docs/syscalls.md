@@ -88,6 +88,8 @@
 
 ### 注册表
 
+同一 Windows 根目录下，不同 server 可以共用注册表。已连接的注册表 peer 会使 owner 在本地客户退出后继续运行。
+
 - `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
 - `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
 - `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtRenameKey` `NtQueryMultipleValueKey` `NtFlushKey`
