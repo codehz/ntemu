@@ -17,6 +17,9 @@ typedef struct { long seconds, usec; } Timeout;
 typedef struct { Socket fd; short events, returned; } PollFd;
 WS int select(int, Set*, Set*, Set*, const Timeout*);
 WS int WSAPoll(PollFd*, DWORD, int);
+typedef struct { long mask; int errors[10]; } NetworkEvents;
+WS int WSAEventSelect(Socket, HANDLE, long);
+WS int WSAEnumNetworkEvents(Socket, HANDLE, NetworkEvents*);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
 
 static void udp_async(Socket a, Socket b, Addr local) {
@@ -151,17 +154,31 @@ static void accept_extensions(Socket server, Addr local) {
     }
 }
 
+static void connect_event(Addr local, int expected) {
+    Socket client = socket(2, 1, 6);
+    HANDLE event = CreateEventA(0, 1, 0, 0);
+    NetworkEvents events;
+    if (WSAEventSelect(client, event, 16)) fail("event select\n");
+    if (connect(client, &local, 16) && WSAGetLastError() != 10035) fail("event connect\n");
+    if (WaitForSingleObject(event, 2000) || WSAEnumNetworkEvents(client, event, &events) ||
+        events.mask != 16 || events.errors[4] != expected) fail("connect notification\n");
+    closesocket(client);
+    CloseHandle(event);
+}
+
 static void tcp_errors(void) {
     // Keep the port allocated but not listening so refusal is deterministic.
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f};
     int len = 16;
     if (bind(server, &local, 16) || getsockname(server, &local, &len)) fail("error bind\n");
+    connect_event(local, 10061);
     if (connect(client, &local, len) != -1 || WSAGetLastError() != 10061) fail("refused\n");
     closesocket(client);
     client = socket(2, 1, 6);
     if (listen(server, 4) || connect(client, &local, len)) fail("reset connect\n");
     Socket peer = accept(server, 0, 0);
+    connect_event(local, 0);
     WORD abortive[] = {1, 0};
     if (setsockopt(peer, 0xffff, 0x80, abortive, 4) || closesocket(peer)) fail("reset close\n");
     char data;

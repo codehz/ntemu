@@ -21,6 +21,7 @@ struct SocketMessage {
     u32* address_length = nullptr;
     bool connecting = false;
     std::shared_ptr<File> connect_target;
+    std::function<void(NTSTATUS)> connected;
     socklen_t peer_length = sizeof(destination);
     std::function<NTSTATUS(int, u32&)> accepted;
     // AcceptEx owns the new descriptor until the optional first read succeeds.

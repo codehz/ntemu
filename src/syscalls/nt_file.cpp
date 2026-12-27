@@ -484,6 +484,7 @@ class IoRing {
                     if (status == st::PENDING) continue;
                 }
             }
+            if (op->message && op->message->connected) op->message->connected(status);
             // Release the AcceptEx reservation before signaling completion.
             if (op->message && op->message->attach) op->message.reset();
             finish_pending(op, status, op->transferred);

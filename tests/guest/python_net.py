@@ -14,6 +14,12 @@ def sockets():
         results = socket.getaddrinfo('localhost', 0, family, socket.SOCK_STREAM)
         assert any(entry[4][0] == host for entry in results)
         with socket.socket(family) as server:
+            for level, option, value in ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+                                         (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+                                         (socket.IPPROTO_IP, socket.IP_TTL, 53) if family == socket.AF_INET else
+                                         (socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS, 53)):
+                server.setsockopt(level, option, value)
+                assert server.getsockopt(level, option) == value
             server.bind((host, 0))
             server.listen()
             with socket.create_connection((host, server.getsockname()[1])) as client:

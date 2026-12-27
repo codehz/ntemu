@@ -17,6 +17,7 @@ struct Selection {
     std::mutex mu;
     std::shared_ptr<Event> event;
     u32 mask = 0, occurred = 0;
+    NTSTATUS connect_error = st::SUCCESS;
     u64 watch = 0;
     ~Selection() { unwatch_socket(watch); }
 };
@@ -29,6 +30,7 @@ struct Endpoint : File {
     bool nonblocking = false;
     bool stream = false;
     bool listening = false;
+    bool connected = false;
     std::atomic<bool> accepting = false;
     u32 sequence = 0;
     std::map<u32, int> incoming;
@@ -41,14 +43,18 @@ struct Endpoint : File {
 bool arm_selection(Endpoint& ep) {
     auto& selection = ep.selection;
     if (!selection) return true;
+    // An unconnected TCP fd is already writable/hung up on Linux. Arm it
+    // only when connect or accept installs a live connection.
+    if (ep.stream && !ep.listening && !ep.connected) return true;
     std::lock_guard lock(selection->mu);
     if (selection->watch) return true;
     short interest = 0;
     auto mask = selection->mask;
     if (mask & (1 | 128)) interest |= POLLIN;
     if (mask & 2) interest |= POLLPRI;
-    if (mask & (4 | 64)) interest |= POLLOUT;
+    if (mask & 4) interest |= POLLOUT;
     if (mask & 8) interest |= POLLRDHUP;
+    if (!interest && !(mask & 16)) return true;
     selection->watch = watch_socket(ep.fd, interest, [weak = std::weak_ptr(selection)](int re) {
         auto state = weak.lock();
         if (!state) return;
@@ -57,13 +63,29 @@ bool arm_selection(Endpoint& ep) {
         u32 events = 0;
         if (re & POLLIN) events |= 1 | 128;
         if (re & POLLPRI) events |= 2;
-        if (re & POLLOUT) events |= 4 | 64;
+        if (re & POLLOUT) events |= 4;
         if (re & (POLLHUP | POLLRDHUP)) events |= 8;
-        if (re & POLLERR) events = 16 | 256;
+        if (re & POLLERR) events = 16;
         state->occurred |= events & state->mask;
         if (state->occurred) ntsync::event_set(state->event->sync_fd);
     });
     return selection->watch != 0;
+}
+
+void connection_result(Endpoint& ep, NTSTATUS status) {
+    std::lock_guard lock(ep.mu);
+    ep.connected = ok(status);
+    if (!ep.selection || status == st::CANCELLED) return;
+    {
+        auto& state = *ep.selection;
+        std::lock_guard lk(state.mu);
+        if (state.mask & (ok(status) ? 64u : 256u)) {
+            state.occurred |= ok(status) ? 64u : 256u;
+            state.connect_error = status;
+            ntsync::event_set(state.event->sync_fd);
+        }
+    }
+    if (ep.connected) arm_selection(ep);
 }
 struct OpenPacket {
     u32 next;
@@ -92,6 +114,11 @@ NTSTATUS socket_error(int error = errno) {
         case ESHUTDOWN: case EPIPE: return 0xc000020c;
         case ENETUNREACH: return 0xc000023c;
         case EHOSTUNREACH: return 0xc000023d;
+        case EAFNOSUPPORT: case EPROTONOSUPPORT: case ENOPROTOOPT: case EOPNOTSUPP: return st::NOT_SUPPORTED;
+        case ENETDOWN: return 0xc00000c4; // STATUS_UNEXPECTED_NETWORK_ERROR
+        case EALREADY: case EINPROGRESS: return st::DEVICE_NOT_READY;
+        case EBADF: case ENOTSOCK: return st::INVALID_HANDLE;
+        case EPERM: return st::ACCESS_DENIED;
         case EINVAL: return st::INVALID_PARAMETER;
         case ECANCELED: return st::CANCELLED;
         case EADDRNOTAVAIL: return st::INVALID_ADDRESS;
@@ -162,6 +189,8 @@ NTSTATUS accept_ex(Endpoint& listener, u64 in, u32 size, u64 out, u32 capacity,
         if (::getsockname(msg->accepted_fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
         std::lock_guard lk(reservation->mu);
         if (::dup3(msg->accepted_fd, reservation->fd, O_CLOEXEC) < 0) return socket_error();
+        reservation->connected = true;
+        arm_selection(*reservation);
         if (request.local) write_address(out + request.initial, request.local, local, len);
         write_address(out + request.initial + request.local, request.remote, msg->destination, msg->peer_length);
         return st::SUCCESS;
@@ -234,6 +263,58 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
     info = n;
     return msg.msg_flags & MSG_TRUNC ? st::BUFFER_OVERFLOW : st::SUCCESS;
 }
+
+// The TLI provider uses a pointer for SET and the IOCTL output buffer for GET.
+// Never pass Windows level/option numbers straight through to Linux.
+NTSTATUS transport_option(int fd, u64 in, u32 size, u64 out, u32 capacity, u64& info) {
+    if (size < 32) return st::INVALID_PARAMETER;
+    auto* args = gp<const u32>(in);
+    auto type = args[0], level = args[1], option = args[2];
+    LOG_TRACE("[afd] transport type %u level %x option %x", type, level, option);
+    struct Option { u32 level, name; int host_level, host_name; bool boolean; };
+    static constexpr Option options[] = {
+        {0xffff, 4, SOL_SOCKET, SO_REUSEADDR, true},
+        {0xffff, 8, SOL_SOCKET, SO_KEEPALIVE, true},
+        {0xffff, 0x20, SOL_SOCKET, SO_BROADCAST, true},
+        {0xffff, 0x80, SOL_SOCKET, SO_LINGER, false},
+        {0xffff, 0x100, SOL_SOCKET, SO_OOBINLINE, true},
+        {0xffff, 0x3007, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, true},
+        {0, 3, IPPROTO_IP, IP_TOS, false},
+        {0, 4, IPPROTO_IP, IP_TTL, false},
+        {6, 1, IPPROTO_TCP, TCP_NODELAY, true},
+        {6, 3, IPPROTO_TCP, TCP_KEEPIDLE, false},
+        {6, 16, IPPROTO_TCP, TCP_KEEPCNT, false},
+        {6, 17, IPPROTO_TCP, TCP_KEEPINTVL, false},
+        {41, 4, IPPROTO_IPV6, IPV6_UNICAST_HOPS, false},
+        {41, 27, IPPROTO_IPV6, IPV6_V6ONLY, true},
+    };
+    for (auto& opt : options) {
+        if (level != opt.level || option != opt.name) continue;
+        bool is_linger = level == 0xffff && option == 0x80;
+        linger delay{};
+        int value = 0;
+        void* data = is_linger ? static_cast<void*>(&delay) : &value;
+        socklen_t length = is_linger ? sizeof(delay) : sizeof(value);
+        if (type == 1) {
+            auto ptr = *gp<u64>(in + 16), len = *gp<u64>(in + 24);
+            auto need = opt.boolean && len < 4 ? 1u : 4u;
+            if (len < need || !AddressSpace::get().readable(ptr, need)) return st::INVALID_PARAMETER;
+            if (is_linger) delay = {*gp<u16>(ptr), *gp<u16>(ptr + 2)};
+            else value = need == 1 ? *gp<u8>(ptr) : *gp<int>(ptr);
+            return ::setsockopt(fd, opt.host_level, opt.host_name, data, length) ? socket_error() : st::SUCCESS;
+        }
+        if (type != 2) return st::NOT_SUPPORTED;
+        if (capacity < 4) return st::BUFFER_TOO_SMALL;
+        if (::getsockopt(fd, opt.host_level, opt.host_name, data, &length)) return socket_error();
+        if (is_linger) {
+            *gp<u16>(out) = delay.l_onoff;
+            *gp<u16>(out + 2) = delay.l_linger;
+        } else *gp<int>(out) = value;
+        info = 4;
+        return st::SUCCESS;
+    }
+    return st::NOT_SUPPORTED;
+}
 }  // namespace
 
 NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
@@ -300,47 +381,16 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (ep.selection) {
                 std::lock_guard lock(ep.selection->mu);
                 *gp<u32>(out) = ep.selection->occurred;
+                // AFD_EVENT_SELECT_INFO has one NTSTATUS per event bit.
+                if (ep.selection->occurred & 256) gp<NTSTATUS>(out + 4)[8] = ep.selection->connect_error;
+                if (ep.selection->occurred & 16) gp<NTSTATUS>(out + 4)[4] = socket_error(ECONNRESET);
                 ep.selection->occurred = 0;
                 if (size >= 8 && *gp<u64>(in)) ntsync::event_reset(ep.selection->event->sync_fd);
             }
             info = 56;
             return st::SUCCESS;
         }
-        case 0x120bf: { // TRANSPORT_IOCTL: SO_REUSE_UNICASTPORT
-            if (size < 32) return st::INVALID_PARAMETER;
-            auto* args = gp<const u32>(in);
-            LOG_TRACE("[afd] transport type %u level %x option %x", args[0], args[1], args[2]);
-            if (args[0] == 1 && args[1] == IPPROTO_IPV6 && args[2] == 27) { // IPV6_V6ONLY
-                auto ptr = *gp<u64>(in + 16);
-                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
-                int only = *gp<u8>(ptr) != 0;
-                return ::setsockopt(ep.fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only)) ? socket_error() : st::SUCCESS;
-            }
-            if (args[0] == 1 && args[1] == 0xffff && args[2] == 0x80) {
-                auto ptr = *gp<u64>(in + 16);
-                if (*gp<u64>(in + 24) < 4 || !vm.readable(ptr, 4)) return st::INVALID_PARAMETER;
-                linger option{*gp<u16>(ptr), *gp<u16>(ptr + 2)};
-                return ::setsockopt(ep.fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option)) ? socket_error() : st::SUCCESS;
-            }
-            if (args[0] == 1 && args[1] == 0xffff && args[2] == 8) {
-                auto ptr = *gp<u64>(in + 16);
-                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
-                int enabled = *gp<u8>(ptr) != 0;
-                return ::setsockopt(ep.fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled)) ? socket_error() : st::SUCCESS;
-            }
-            if (args[0] == 1 && args[1] == IPPROTO_TCP && args[2] == TCP_NODELAY) {
-                auto ptr = *gp<u64>(in + 16);
-                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
-                int enabled = *gp<u8>(ptr) != 0;
-                return ::setsockopt(ep.fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) ? socket_error() : st::SUCCESS;
-            }
-            if (args[0] != 1 || args[1] != 0xffff || args[2] != 0x3007) return st::NOT_SUPPORTED;
-            u64 value = *gp<u64>(in + 16);
-            if (!*gp<u64>(in + 24) || !vm.readable(value, 1)) return st::INVALID_PARAMETER;
-            int enabled = *gp<u8>(value) != 0;
-            return ::setsockopt(ep.fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &enabled, sizeof(enabled))
-                       ? socket_error() : st::SUCCESS;
-        }
+        case 0x120bf: return transport_option(ep.fd, in, size, out, capacity, info);
         case 0x12047: // SET_CONTEXT
             if (!size || size > 65536) return st::INVALID_PARAMETER;
             ep.context.assign(gp<u8>(in), gp<u8>(in) + size);
@@ -378,6 +428,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
                 pending->connect_target = std::move(target);
                 pending->peer_length = endpoint->address_size();
                 pending->connecting = true;
+                pending->connected = [endpoint](NTSTATUS status) { connection_result(*endpoint, status); };
                 pending->destination = addr;
                 if (code == 0x120c7 && capacity) {
                     pending->buffers.push_back({gp<void>(out), capacity});
@@ -393,6 +444,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
             if (::listen(ep.fd, backlog)) return socket_error();
             ep.listening = true;
+            arm_selection(ep);
             return st::SUCCESS;
         }
         case 0x12083:
@@ -424,6 +476,9 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (::dup3(it->second, peer.fd, O_CLOEXEC) < 0) return socket_error();
             ::close(it->second);
             ep.incoming.erase(it);
+            peer.connected = true;
+            arm_selection(peer);
+            arm_selection(ep);
             return st::SUCCESS;
         }
         case 0x1202b: { // PARTIAL_DISCONNECT
@@ -465,7 +520,13 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             return st::SUCCESS;
         }
         case 0x1203b: // SET_INFORMATION
-            if (size < 9 || *gp<u32>(in) != 2) return st::NOT_SUPPORTED;
+            if (size < 9) return st::INVALID_PARAMETER;
+            if (*gp<u32>(in) == 6 || *gp<u32>(in) == 7) {
+                if (size < 12) return st::INVALID_PARAMETER;
+                int opt = *gp<u32>(in) == 6 ? SO_RCVBUF : SO_SNDBUF;
+                return ::setsockopt(ep.fd, SOL_SOCKET, opt, gp<void>(in + 8), 4) ? socket_error() : st::SUCCESS;
+            }
+            if (*gp<u32>(in) != 2) return st::NOT_SUPPORTED;
             ep.nonblocking = *gp<u8>(in + 8) != 0;
             return st::SUCCESS;
         case 0x1207b: { // GET_INFORMATION
