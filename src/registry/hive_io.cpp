@@ -211,6 +211,7 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
     if (load) {
         Request create;
         create.op = Command::Create;
+        create.subject = req.subject;
         create.key = req.key;
         create.name = req.name;
         create.options = kCreateVolatile;

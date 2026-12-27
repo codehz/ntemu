@@ -33,6 +33,19 @@ inline bool transferable_type(ObjType t) {
            t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section || t == ObjType::Job;
 }
 
+inline bool duplicate_access(ObjType type, u32 source, u32& access) {
+    if (type != ObjType::File && type != ObjType::Token && !is_registry_object(type)) return true;
+    const bool file = type == ObjType::File, token = type == ObjType::Token;
+    u32 mapped = access & 0x0dffffff;
+    if (access & 0x02000000) mapped |= source;
+    if (access & 0x10000000) mapped |= file ? 0x1f01ff : token ? 0xf01ff : 0xf003f;
+    if (access & 0x80000000) mapped |= file ? 0x120089 : token ? 0x20008 : 0x20019;
+    if (access & 0x40000000) mapped |= file ? 0x120116 : token ? 0x200e0 : 0x20006;
+    if (access & 0x20000000) mapped |= file ? 0x1200a0 : token ? 0x20000 : 0x20019;
+    access = mapped;
+    return !(mapped & ~source);
+}
+
 inline bool is_waitable_type(ObjType t) {
     return t == ObjType::Event || t == ObjType::Mutant || t == ObjType::Semaphore ||
            t == ObjType::Process || t == ObjType::Thread || t == ObjType::Timer;
@@ -215,6 +228,16 @@ struct Token : Object {
     u32 user_sid_len = 0;
     u8 user_sid[40] = {};  // own SID
     u32 session_id = 1;
+    struct State {
+        u32 groups = 15, available_groups = 15;
+        u32 privileges = 1u << 23;  // SeChangeNotifyPrivilege
+        u32 available_privileges = (1u << 23) | (1u << 9);  // also SeTakeOwnershipPrivilege
+    } state;
+    std::mutex mu;
+    State snapshot() {
+        std::lock_guard lock(mu);
+        return state;
+    }
 };
 
 HandleTable& handles();

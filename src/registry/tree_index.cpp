@@ -144,7 +144,7 @@ NTSTATUS Tree::read(const Request& req, Reply& out) {
         if (status != st::SUCCESS) return status;
         status = node(id, key);
         if (status != st::SUCCESS) return status;
-        status = key_access(key->security, req.access, out.granted);
+        status = key_access(key->security, req.access, out.granted, req.subject);
         if (status != st::SUCCESS) return status;
         return info(id, out.key, false);
     }

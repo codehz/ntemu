@@ -18,6 +18,7 @@ struct Request {
     std::u16string name, class_name;
     std::vector<u8> data;
     std::vector<std::u16string> names;
+    Subject subject{};
 };
 struct Reply {
     u64 object = 0;

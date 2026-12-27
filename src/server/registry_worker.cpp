@@ -227,7 +227,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
 
 NTSTATUS RegistryWorker::forward(Job& job) {
     cm::wire::Packet packet;
-    if (!cm::wire::encode(packet, job.request)) return st::NO_MEMORY;
+    if (!cm::wire::encode(packet, job.request, job.request.subject)) return st::NO_MEMORY;
     int send_fd = job.event >= 0 ? job.event : packet.storage;
     if (!proto::send_message(owner, Op::Registry, packet.body.b, send_fd)) return st::UNSUCCESSFUL;
     std::vector<u8> response;

@@ -38,7 +38,7 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
             if (status != st::SUCCESS) return status;
             out.key.id = id;
             out.key.name = key->name;
-            return key_access(key->security, req.access, out.granted);
+            return key_access(key->security, req.access, out.granted, req.subject);
         }
         if (status != st::OBJECT_NAME_NOT_FOUND && status != st::OBJECT_PATH_NOT_FOUND) return status;
 
@@ -73,9 +73,9 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         auto& updated = batch.changes.emplace(parent, *key).first->second;
         updated.children[fold(leaf)] = id;
         auto& created = batch.changes[id];
-        status = create_security(key->security, req.data, created.security);
+        status = create_security(key->security, req.data, created.security, req.subject);
         if (!ok(status)) return status;
-        status = key_access(created.security, req.access, out.granted);
+        status = key_access(created.security, req.access, out.granted, req.subject);
         if (!ok(status)) return status;
         created.parent = parent;
         created.time = updated.time = file_time();

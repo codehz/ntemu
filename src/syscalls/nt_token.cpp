@@ -8,6 +8,7 @@
 
 #include <poll.h>
 #include <algorithm>
+#include <bit>
 #include <fcntl.h>
 #include <cstring>
 #include <cerrno>
@@ -42,6 +43,65 @@ static std::shared_ptr<Token> current_primary_token() {
         return t;
     }();
     return tok;
+}
+static cm::Subject subject_of(Token& token) {
+    auto state = token.snapshot();
+    return {state.groups, state.privileges};
+}
+
+cm::Subject cm::effective_subject() {
+    if (auto thread = thread_ref()) {
+        if (auto token = thread->impersonation.load()) return subject_of(*token);
+    }
+    return subject_of(*current_primary_token());
+}
+
+struct TokenPrivilege {
+    u32 low, high, attributes;
+    u32 bit() const { return !high && low < 32 ? 1u << low : 0; }
+};
+
+struct TokenGroup {
+    u64 sid;
+    u32 attributes, padding;
+};
+
+static NTSTATUS put_privileges(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
+    u32 count = std::popcount(mask);
+    u32 need = 4 + count * sizeof(TokenPrivilege);
+    if (ret) *ret = need;
+    if (len < need) return st::BUFFER_TOO_SMALL;
+    if (!buf) return st::ACCESS_VIOLATION;
+    *gp<u32>(buf) = count;
+    auto out = gp<TokenPrivilege>(buf + 4);
+    for (; mask; mask &= mask - 1) {
+        u32 id = std::countr_zero(mask);
+        *out++ = {id, 0, (id == 23 ? 1u : 0u) | ((enabled & (1u << id)) ? 2u : 0u)};
+    }
+    return st::SUCCESS;
+}
+
+static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
+    u32 count = std::popcount(mask);
+    u32 offset = 8 + count * sizeof(TokenGroup);
+    u32 need = offset;
+    for (u32 bits = mask; bits; bits &= bits - 1) need += cm::group_sids[std::countr_zero(bits)].size();
+    if (ret) *ret = need;
+    if (len < need) return st::BUFFER_TOO_SMALL;
+    if (!buf) return st::ACCESS_VIOLATION;
+    *gp<u64>(buf) = count;
+    auto out = gp<TokenGroup>(buf + 8);
+    for (; mask; mask &= mask - 1) {
+        u32 index = std::countr_zero(mask);
+        auto sid = cm::group_sids[index];
+        // Enabled by default; unlike mandatory groups, Administrators can be disabled.
+        u32 attrs = index == 3 ? 2u : 3u;
+        if (enabled & (1u << index)) attrs |= 4;
+        *out++ = {buf + offset, attrs, 0};
+        std::memcpy(gp<void>(buf + offset), sid.data(), sid.size());
+        offset += sid.size();
+    }
+    return st::SUCCESS;
 }
 
 static std::shared_ptr<Token> token_of(u64 h, NTSTATUS& s, u32 required = 8, u32* access = nullptr) {
@@ -139,17 +199,13 @@ NTSYS(NtQueryInformationToken) {
     switch (cls) {
         case 1:  // TokenUser
             return put_sid_info(buf, len, ret, tok->user_sid, tok->user_sid_len, 0, true, 16);
-        case 2: {  // TokenGroups: empty
-            if (ret) *ret = 8;
-            if (len < 8) return st::INFO_LENGTH_MISMATCH;
-            std::memset(gp<void>(buf), 0, 8);
-            return st::SUCCESS;
+        case 2: {
+            auto state = tok->snapshot();
+            return put_groups(buf, len, ret, state.available_groups, state.groups);
         }
-        case 3: {  // TokenPrivileges: empty
-            if (ret) *ret = 4;
-            if (len < 4) return st::INFO_LENGTH_MISMATCH;
-            *gp<u32>(buf) = 0;
-            return st::SUCCESS;
+        case 3: {
+            auto state = tok->snapshot();
+            return put_privileges(buf, len, ret, state.available_privileges, state.privileges);
         }
         case 4:  // TokenOwner
             return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
@@ -168,7 +224,9 @@ NTSYS(NtQueryInformationToken) {
             } st{};
             st.TokenType = tok->kind;
             st.ImpersonationLevel = tok->level;
-            st.PrivilegeCount = 0;
+            auto state = tok->snapshot();
+            st.GroupCount = std::popcount(state.available_groups);
+            st.PrivilegeCount = std::popcount(state.available_privileges);
             static_assert(sizeof(st) == 0x38);
             return put_fixed(buf, len, ret, st);
         }
@@ -203,12 +261,144 @@ NTSYS(NtQueryInformationToken) {
     return st::INVALID_INFO_CLASS;
 }
 
-NTSYS(NtSetInformationToken) { return st::SUCCESS; }
+NTSYS(NtSetInformationToken) {
+    NTSTATUS s;
+    if (!token_of(c.arg(0), s, c.arg32(1) == 12 ? 0x100 : 0x80)) return s;
+    return st::NOT_SUPPORTED;
+}
+
+static constexpr NTSTATUS not_all_assigned = 0x106;
 
 NTSYS(NtAdjustPrivilegesToken) {
-    if (c.arg(1) && c.arg32(2) >= 16) *gp<u32>(c.arg(1)) = 0;
-    if (c.arg(5)) *gp<u32>(c.arg(5)) = 4;
-    if (c.arg(4) && c.arg32(3) >= 4) *gp<u32>(c.arg(4)) = 0;
+    NTSTATUS s;
+    u64 previous = c.arg(4);
+    auto tok = token_of(c.arg(0), s, previous ? 0x28 : 0x20);
+    if (!tok) return s;
+    std::lock_guard lock(tok->mu);
+    auto next = tok->state;
+    if (c.flag(1)) {
+        next.privileges = 0;
+    } else {
+        if (!c.arg(2)) return st::ACCESS_VIOLATION;
+        u32 count = *gp<u32>(c.arg(2));
+        if (count > (0xffffffffu - 4) / sizeof(TokenPrivilege)) return st::INVALID_PARAMETER;
+        auto entries = gp<TokenPrivilege>(c.arg(2) + 4);
+        for (u32 i = 0; i < count; ++i) {
+            auto entry = entries[i];
+            u32 bit = entry.bit();
+            if (!(next.available_privileges & bit)) {
+                s = not_all_assigned;
+                continue;
+            }
+            if (entry.attributes & 4) next.available_privileges &= ~bit;
+            if ((entry.attributes & 6) == 2) next.privileges |= bit;
+            else next.privileges &= ~bit;
+        }
+    }
+    if (previous) {
+        if (!c.arg(5)) return st::ACCESS_VIOLATION;
+        // Removed privileges cannot be restored and are excluded from PreviousState.
+        u32 changed = (next.privileges ^ tok->state.privileges) & next.available_privileges;
+        auto status = put_privileges(previous, c.arg32(3), gp<u32>(c.arg(5)), changed, tok->state.privileges);
+        if (!ok(status)) return status;
+    }
+    tok->state = next;
+    return s;
+}
+
+NTSYS(NtAdjustGroupsToken) {
+    NTSTATUS s;
+    u64 previous = c.arg(4);
+    auto tok = token_of(c.arg(0), s, previous ? 0x48 : 0x40);
+    if (!tok) return s;
+    std::lock_guard lock(tok->mu);
+    u32 next = tok->state.groups;
+    if (c.flag(1)) {
+        next = tok->state.available_groups;
+    } else {
+        if (!c.arg(2)) return st::ACCESS_VIOLATION;
+        u32 count = *gp<u32>(c.arg(2));
+        if (count > (0xffffffffu - 8) / sizeof(TokenGroup)) return st::INVALID_PARAMETER;
+        auto entries = gp<TokenGroup>(c.arg(2) + 8);
+        for (u32 i = 0; i < count; ++i) {
+            auto entry = entries[i];
+            if (!entry.sid) return st::ACCESS_VIOLATION;
+            u32 bit = 1;
+            for (auto sid : cm::group_sids) {
+                if (!std::memcmp(gp<void>(entry.sid), sid.data(), sid.size())) break;
+                bit <<= 1;
+            }
+            if (!(tok->state.available_groups & bit)) s = not_all_assigned;
+            else if (entry.attributes & 4) next |= bit;
+            else if (bit != 8) return 0xc000005d;  // STATUS_CANT_DISABLE_MANDATORY
+            else next &= ~bit;
+        }
+    }
+    if (previous) {
+        if (!c.arg(5)) return st::ACCESS_VIOLATION;
+        auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups, tok->state.groups);
+        if (!ok(status)) return status;
+    }
+    tok->state.groups = next;
+    return s;
+}
+
+NTSYS(NtPrivilegeCheck) {
+    NTSTATUS s;
+    auto tok = token_of(c.arg(0), s);
+    if (!tok) return s;
+    if (tok->kind == 2 && !tok->level) return 0xc00000a5;
+    if (!c.arg(1) || !c.arg(2)) return st::ACCESS_VIOLATION;
+    auto set = gp<u32>(c.arg(1));
+    u32 count = set[0];
+    if (count > (0xffffffffu - 8) / sizeof(TokenPrivilege)) return st::INVALID_PARAMETER;
+    bool all = set[1] & 1;
+    auto entries = gp<TokenPrivilege>(c.arg(1) + 8);
+    u32 enabled = tok->snapshot().privileges;
+    u32 matched = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (!(entries[i].bit() & enabled)) continue;
+        entries[i].attributes |= 0x80000000u;  // SE_PRIVILEGE_USED_FOR_ACCESS
+        ++matched;
+        if (!all) break;
+    }
+    *gp<u8>(c.arg(2)) = all ? matched == count : matched != 0;
+    return st::SUCCESS;
+}
+
+NTSYS(NtAccessCheck) {
+    NTSTATUS s;
+    auto tok = token_of(c.arg(1), s);
+    if (!tok) return s;
+    if (tok->kind != 2) return 0xc000005c;  // STATUS_NO_IMPERSONATION_TOKEN
+    if (!tok->level) return 0xc00000a5;
+    u32 desired = c.arg32(2);
+    if (desired & 0xf0000000) return 0xc00000e6;  // STATUS_GENERIC_NOT_MAPPED
+    if (!c.arg(0) || !c.arg(3) || !c.arg(5) || !c.arg(6) || !c.arg(7)) return st::ACCESS_VIOLATION;
+    auto mapping = *gp<cm::Mapping>(c.arg(3));
+    auto subject = subject_of(*tok);
+    auto length = gp<u32>(c.arg(5));
+    bool take = (desired & 0x80000) && (subject.privileges & (1u << 9));
+    u32 need = 8 + (take ? sizeof(TokenPrivilege) : 0);
+    if (*length < need) {
+        *length = need;
+        return st::BUFFER_TOO_SMALL;
+    }
+    if (!c.arg(4)) return st::ACCESS_VIOLATION;
+    std::vector<u8> sd;
+    s = cm::capture_security(c.arg(0), sd);
+    if (!ok(s)) return s;
+    if (sd.empty()) return cm::invalid_sd;
+    u32 granted = 0;
+    s = cm::access_check(sd, desired, granted, subject, mapping);
+    if (s == cm::invalid_sd) return s;
+    *length = need;
+    auto set = gp<u32>(c.arg(4));
+    set[0] = take;
+    set[1] = 0;
+    if (take) *gp<TokenPrivilege>(c.arg(4) + 8) = {9, 0, 0x80000000u};
+    *gp<u32>(c.arg(6)) = ok(s) ? granted : 0;
+    *gp<NTSTATUS>(c.arg(7)) = s;
     return st::SUCCESS;
 }
 
@@ -231,7 +421,15 @@ NTSYS(NtDuplicateToken) {
     }
     if (level > 3 || (tok->kind == 2 && (level > tok->level || (kind == 1 && tok->level < 2))))
         return 0xc00000a5; // STATUS_BAD_IMPERSONATION_LEVEL
-    auto copy = std::make_shared<Token>(*tok);
+    auto copy = std::make_shared<Token>();
+    copy->user_sid_len = tok->user_sid_len;
+    std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
+    copy->session_id = tok->session_id;
+    copy->state = tok->snapshot();
+    if (c.flag(3)) {  // EffectiveOnly
+        copy->state.available_groups = copy->state.groups;
+        copy->state.available_privileges = copy->state.privileges;
+    }
     copy->kind = kind;
     copy->level = kind == 2 ? level : 0;
     u32 access = c.arg32(1) ? token_access(c.arg32(1)) : original;

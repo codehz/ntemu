@@ -6,7 +6,8 @@ namespace nt::cm {
 namespace {
 using Bytes = std::vector<u8>;
 using View = std::span<const u8>;
-constexpr u32 all = 0xf003f, maximum = 0x02000000;
+constexpr Mapping key_mapping{0x20019, 0x20006, 0x20019, 0xf003f};
+constexpr u32 maximum = 0x02000000;
 constexpr u16 present = 4, protected_acl = 0x1000, inherited = 0x400;
 constexpr u8 container = 2, no_propagate = 4, inherit_only = 8;
 struct SD {
@@ -92,21 +93,19 @@ bool load(View v, SD& sd) {
 }
 
 bool same(View a, View b) { return std::ranges::equal(a, b); }
-bool member(View sid) {
-    static constexpr u8 world[] = {1,1,0,0,0,0,0,1,0,0,0,0};
-    static constexpr u8 authenticated[] = {1,1,0,0,0,0,0,5,11,0,0,0};
-    static constexpr u8 users[] = {1,2,0,0,0,0,0,5,32,0,0,0,33,2,0,0};
-    // The emulator's machine-wide registry writer is a local administrator.
-    static constexpr u8 admins[] = {1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
-    return same(sid, kUserSid) || same(sid, world) || same(sid, authenticated) ||
-           same(sid, users) || same(sid, admins);
+bool member(View sid, Subject subject) {
+    if (same(sid, kUserSid)) return true;
+    for (unsigned i = 0; i < std::size(group_sids); ++i)
+        if ((subject.groups & (1u << i)) && same(sid, group_sids[i])) return true;
+    return false;
 }
 
-u32 map_access(u32 mask) {
-    u32 rights = mask & 0x0ffffcff;
-    if (mask & 0x10000000) rights |= all;
-    if (mask & 0xa0000000) rights |= 0x20019;
-    if (mask & 0x40000000) rights |= 0x20006;
+u32 map_access(u32 mask, Mapping mapping) {
+    u32 rights = mask & 0x0fffffff;
+    if (mask & 0x10000000) rights |= mapping.all;
+    if (mask & 0x20000000) rights |= mapping.execute;
+    if (mask & 0x40000000) rights |= mapping.write;
+    if (mask & 0x80000000) rights |= mapping.read;
     return rights;
 }
 
@@ -133,11 +132,28 @@ bool valid_security(const Bytes& v) {
     return parse(v, sd);
 }
 
-NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted) {
+const Bytes& default_file_security() {
+    static const Bytes descriptor = [] {
+        SD sd;
+        load({}, sd);
+        Bytes acl(sd.dacl.begin(), sd.dacl.end());
+        put<u32>(acl, 12, file_mapping.all);
+        sd.dacl = acl;
+        return pack(sd);
+    }();
+    return descriptor;
+}
+
+NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, Subject subject) {
+    return access_check(v, desired & ~0x300u, granted, subject, key_mapping);
+}
+
+NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject, Mapping mapping) {
+    granted = 0;
     SD sd;
     if (!load(v, sd)) return invalid_sd;
     if (desired & 0x01000000) return st::PRIVILEGE_NOT_HELD;
-    u32 allowed = sd.dacl.empty() ? all : 0;
+    u32 allowed = sd.dacl.empty() ? mapping.all : 0;
     bool owner = same(sd.owner, kUserSid), owner_rights = false;
     u32 denied = 0;
     each_ace(sd.dacl, [&](View ace) {
@@ -145,13 +161,14 @@ NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted) {
         static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
         View sid = ace.subspan(8);
         if (owner && same(sid, owner_sid)) owner_rights = true;
-        else if (!member(sid)) return;
-        u32 mask = map_access(get<u32>(ace, 4)) & all;
+        else if (!member(sid, subject)) return;
+        u32 mask = map_access(get<u32>(ace, 4), mapping) & mapping.all;
         if (ace[0]) denied |= mask & ~allowed;
         else allowed |= mask & ~denied;
     });
-    if (owner && !owner_rights) allowed |= 0x60000;
-    u32 requested = map_access(desired) & ~maximum;
+    if (owner && !owner_rights) allowed |= 0x60000 & mapping.all;
+    if ((desired & 0x80000) && (subject.privileges & (1u << 9))) allowed |= 0x80000;
+    u32 requested = map_access(desired, mapping) & ~maximum;
     if ((requested & ~allowed) || ((desired & maximum) && !allowed)) return st::ACCESS_DENIED;
     granted = desired & maximum ? allowed : requested;
     return st::SUCCESS;
@@ -192,9 +209,12 @@ NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied) {
     return st::SUCCESS;
 }
 
-NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out) {
+enum class Child { Key, Directory, File };
+
+static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject, Child child) {
     u32 grant;
-    auto status = key_access(parent, 4, grant);
+    auto status = child == Child::Key ? key_access(parent, 4, grant, subject) :
+        access_check(parent, child == Child::Directory ? 4 : 2, grant, subject, file_mapping);
     if (!ok(status)) return status;
     SD p, sd;
     if (!load(parent, p) || (!supplied.empty() && !parse(supplied, sd))) return invalid_sd;
@@ -219,15 +239,22 @@ NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out)
         each_ace(sd.dacl, [&](View ace) { append(ace, ace[1], ace.subspan(8)); });
         unsigned explicit_count = count;
         each_ace(p.dacl, [&](View ace) {
-            if (!(ace[1] & container)) return;
             u8 flags = (ace[1] & ~inherit_only) | 0x10;
-            if (flags & no_propagate) flags &= ~7;
+            if (child == Child::File) {
+                if (!(flags & 1)) return;
+                flags &= ~7;
+            } else if (!(flags & container)) {
+                // Object-only ACEs pass through directories without applying to them.
+                if (child == Child::Directory && (flags & 1) && !(flags & no_propagate))
+                    append(ace, flags | inherit_only, ace.subspan(8));
+                return;
+            } else if (flags & no_propagate) flags &= ~7;
             View sid = ace.subspan(8);
             static constexpr u8 creator[] = {1,1,0,0,0,0,0,3,0,0,0,0};
             static constexpr u8 group[] = {1,1,0,0,0,0,0,3,1,0,0,0};
             if (same(sid, creator) || same(sid, group)) {
                 append(ace, flags & ~3, same(sid, creator) ? sd.owner : sd.group);
-                if (!(flags & container)) return;
+                if (!(flags & 3)) return;
                 flags |= inherit_only;
             }
             append(ace, flags, sid);
@@ -242,11 +269,21 @@ NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out)
     }
     if (!(sd.control & present)) {
         SD defaults;
-        load({}, defaults);
+        if (child == Child::Key) load({}, defaults);
+        else parse(default_file_security(), defaults);
         sd.dacl = defaults.dacl;
         sd.control |= present;
     }
     out = pack(sd);
     return st::SUCCESS;
+}
+
+NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject) {
+    return inherit_security(parent, supplied, out, subject, Child::Key);
+}
+
+NTSTATUS create_file_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject, bool directory) {
+    return inherit_security(parent.empty() ? default_file_security() : parent, supplied, out, subject,
+                            directory ? Child::Directory : Child::File);
 }
 }  // namespace nt::cm

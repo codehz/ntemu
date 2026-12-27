@@ -1,4 +1,5 @@
 #include "registry_wire.hpp"
+#include "key_security.hpp"
 #include "kernel_client.hpp"
 
 #include <fcntl.h>
@@ -65,7 +66,7 @@ bool Packet::pack() {
     return true;
 }
 
-bool encode(Packet& packet, const Request& r) {
+bool encode(Packet& packet, const Request& r, Subject subject) {
     auto& out = packet.body;
     out.w32(static_cast<u32>(r.op));
     out.w64(r.key);
@@ -74,6 +75,8 @@ bool encode(Packet& packet, const Request& r) {
     out.w32(r.options);
     out.w32(r.index);
     out.w32(r.type);
+    out.w32(subject.groups);
+    out.w32(subject.privileges);
     out.wstr(r.name);
     out.wstr(r.class_name);
     put_data(out, r.data);
@@ -92,6 +95,8 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
     r.options = in.r32();
     r.index = in.r32();
     r.type = in.r32();
+    r.subject.groups = in.r32();
+    r.subject.privileges = in.r32();
     r.name = in.rstr();
     r.class_name = in.rstr();
     get_data(in, r.data);
@@ -178,7 +183,11 @@ namespace nt::cm {
 NTSTATUS call(const Request& request, Reply& reply, int event_fd) {
     reply = {};
     wire::Packet packet;
-    if (!wire::encode(packet, request) || (packet.storage >= 0 && event_fd >= 0)) return st::INVALID_PARAMETER;
+    const bool capture = request.op == Command::Open || request.op == Command::Create ||
+                         request.op == Command::LoadHive;
+    const auto subject = capture ? effective_subject() : request.subject;
+    if (!wire::encode(packet, request, subject) || (packet.storage >= 0 && event_fd >= 0))
+        return st::INVALID_PARAMETER;
     std::vector<u8> bytes;
     int fd = -1;
     client().registry(packet.body.b, bytes, event_fd >= 0 ? event_fd : packet.storage, fd);

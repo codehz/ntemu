@@ -8,6 +8,11 @@
 
 namespace nt::cm {
 
+// Request-time token snapshot; never persisted as part of a descriptor.
+struct Subject {
+    u32 groups = 15, privileges = 1u << 23;
+};
+
 using NameView = std::u16string_view;
 
 // Stable mount slots, independent of which hive is first touched.
