@@ -1,0 +1,438 @@
+#include <sched.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <linux/futex.h>
+#include <sys/mman.h>
+
+#include <poll.h>
+#include <algorithm>
+#include <fcntl.h>
+#include <cstring>
+#include <cerrno>
+#include <cstdio>
+#include <chrono>
+#include <set>
+
+#include "boot.hpp"
+#include "fs.hpp"
+#include "console.hpp"
+#include "kernel_client.hpp"
+#include "image.hpp"
+#include "log.hpp"
+#include "object.hpp"
+#include "ntsync.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+namespace nt {
+
+static std::u16string read_pp_ustr(u64 pp, u32 off, bool normalized) {
+    const auto* us = gp<const UnicodeString>(pp + off);
+    u64 buf = us->Buffer;
+    if (!buf || !us->Length) return {};
+    if (!normalized) buf += pp;
+    return std::u16string(gp<const char16_t>(buf), us->Length / 2);
+}
+
+// Environment is separately allocated, unlike the inline relative UNICODE_STRINGs.
+static NTSTATUS child_environment(u64 pp, u64& addr, size_t& bytes) {
+    addr = *gp<u64>(pp + 0x80);
+    if (!addr) {
+        u64 parent = *gp<u64>(process().peb + 0x20);
+        if (!AddressSpace::get().readable(parent, 0x88)) return st::ACCESS_VIOLATION;
+        addr = *gp<u64>(parent + 0x80);
+    }
+    if (addr & 1) return st::INVALID_PARAMETER;
+    bool zero = false;
+    for (bytes = 0; bytes < kMaxEnvironmentBytes;) {
+        u64 cur = addr + bytes;
+        size_t n = std::min<size_t>(4096 - (cur & 4095), kMaxEnvironmentBytes - bytes);
+        if (!AddressSpace::get().readable(cur, n)) return st::ACCESS_VIOLATION;
+        auto* p = gp<const char16_t>(cur);
+        for (size_t i = 0; i < n / 2; ++i) {
+            bytes += 2;
+            if (!p[i] && zero) return st::SUCCESS;
+            zero = !p[i];
+        }
+    }
+    return st::INVALID_PARAMETER;
+}
+
+static bool spawn_child_host(u64 pid, u64 auth, u64 env, size_t bytes) {
+    // Keep large blocks out of both the server's RPC packet and Linux argv/envp.
+    int fd = ::memfd_create("ntemu-env", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    if (::write(fd, gp<const void>(env), bytes) != static_cast<ssize_t>(bytes)) {
+        ::close(fd);
+        return false;
+    }
+    pid_t p = ::fork();
+    if (p != 0) ::close(fd);
+    if (p < 0) return false;
+    if (p == 0) {
+        ::setsid();
+        pid_t p2 = ::fork();
+        if (p2 != 0) ::_exit(0);
+        char ps[32], as[32], ls[16];
+        std::snprintf(ps, sizeof(ps), "%llu", static_cast<unsigned long long>(pid));
+        std::snprintf(as, sizeof(as), "%llu", static_cast<unsigned long long>(auth));
+        std::snprintf(ls, sizeof(ls), "%d", g_verbose);
+        std::string root = fs_root();
+        if (fd == kChildEnvironmentFd) {
+            if (::fcntl(fd, F_SETFD, 0) < 0) ::_exit(127);
+        } else if (::dup2(fd, kChildEnvironmentFd) < 0) ::_exit(127);
+        ::syscall(SYS_close_range, kChildEnvironmentFd + 1, ~0u, 0);
+        ::execl("/proc/self/exe", "ntemu", "--child", ps, as, root.c_str(), ls, static_cast<char*>(nullptr));
+        ::_exit(127);
+    }
+    int st = 0;
+    while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {
+    }
+    return true;
+}
+
+static NTSTATUS wait_child_ready(u64 proc_obj, int ready_fd, ProcessStateInfo& out) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return st::UNSUCCESSFUL;
+        pollfd pfd{ready_fd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, static_cast<int>(left.count()));
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return st::UNSUCCESSFUL;
+        }
+        if (pr == 0) return st::UNSUCCESSFUL;
+        u64 v = 0;
+        ssize_t r = ::read(ready_fd, &v, sizeof(v));
+        (void)r;
+        out = client().process_state(proc_obj);
+        if (!nt::ok(out.status)) return out.status;
+        if (out.ready) return st::SUCCESS;
+        if (out.exited) return st::UNSUCCESSFUL;
+    }
+}
+
+static void fill_process_attributes(u64 alist, u64 pid, u64 tid, u64 teb, const SectionImageInformation* img) {
+    if (!alist || !AddressSpace::get().readable(alist, 8)) return;
+    u64 total = *gp<u64>(alist);
+    if (total < 8) return;
+    u32 count = static_cast<u32>((total - 8) / 0x20);
+    u64 at = alist + 8;
+    for (u32 i = 0; i < count; ++i, at += 0x20) {
+        if (!AddressSpace::get().readable(at, 0x20)) break;
+        u64 attribute = *gp<u64>(at);
+        u64 size = *gp<u64>(at + 8);
+        u64 value = *gp<u64>(at + 0x10);
+        u64 number = attribute & 0xFFFFu;
+        if (number == 3 && value && size >= 16 && AddressSpace::get().writable(value, 16)) {
+            *gp<u64>(value) = pid;
+            *gp<u64>(value + 8) = tid;
+        } else if (number == 4 && value && size >= 8 && AddressSpace::get().writable(value, 8)) {
+            *gp<u64>(value) = teb;
+        } else if (number == 6 && value && img && size >= sizeof(SectionImageInformation) &&
+                   AddressSpace::get().writable(value, sizeof(SectionImageInformation))) {
+            std::memcpy(gp<void>(value), img, sizeof(SectionImageInformation));
+        }
+    }
+}
+static void fill_create_info(u64 ci_ptr, const ProcessStateInfo& ps, u64 file_handle, u64 section_handle) {
+    if (!ci_ptr || !AddressSpace::get().readable(ci_ptr, 0x10)) return;
+    u64 size = *gp<u64>(ci_ptr);
+    auto put = [&](u32 off, const void* src, size_t n) {
+        if (off + n <= size && AddressSpace::get().writable(ci_ptr + off, n))
+            std::memcpy(gp<void>(ci_ptr + off), src, n);
+    };
+    u32 success = 6;  // PsCreateSuccess
+    put(8, &success, sizeof(success));
+    u32 z32 = 0;
+    u64 z64 = 0;
+    put(0x10, &z32, 4);            // OutputFlags
+    put(0x18, &file_handle, 8);    // FileHandle
+    put(0x20, &section_handle, 8); // SectionHandle
+    put(0x28, &ps.pp, 8);          // UserProcessParametersNative
+    put(0x30, &z32, 4);
+    put(0x34, &z32, 4);
+    put(0x38, &ps.peb, 8);         // PebAddressNative
+    put(0x40, &z32, 4);
+    put(0x48, &z64, 8);            // ManifestAddress
+    put(0x50, &z32, 4);            // ManifestSize
+}
+
+NTSYS(NtCreateUserProcess) {
+    u64 process_out = c.arg(0);
+    u64 thread_out = c.arg(1);
+    u32 process_access = c.arg32(2);
+    u32 thread_access = c.arg32(3);
+    // CreateProcess requests MAXIMUM_ALLOWED. Store the granted rights on
+    // the new handles, not the request bit, for later PROCESS_DUP_HANDLE checks.
+    constexpr u32 maximum_allowed = 0x02000000;
+    if (process_access & maximum_allowed) process_access = 0x1fffff;
+    if (thread_access & maximum_allowed) thread_access = 0x1fffff;
+    u64 process_attrs = c.arg(4);
+    u64 thread_attrs = c.arg(5);
+    u32 process_flags = c.arg32(6);
+    u32 thread_flags = c.arg32(7);
+    u64 pp = c.arg(8);
+    u64 ci_ptr = c.arg(9);
+    if (!process_out || !thread_out) return st::ACCESS_VIOLATION;
+    if (!pp || !AddressSpace::get().readable(pp, 0x88)) return st::ACCESS_VIOLATION;
+    u64 env;
+    size_t env_bytes;
+    NTSTATUS es = child_environment(pp, env, env_bytes);
+    if (!ok(es)) return es;
+    u32 pp_flags = *gp<u32>(pp + 0x8);
+    bool normalized = (pp_flags & 1) != 0;
+    std::u16string image = read_pp_ustr(pp, 0x60, normalized);
+    std::u16string cmdline = read_pp_ustr(pp, 0x70, normalized);
+    std::u16string cwd = read_pp_ustr(pp, 0x38, normalized);
+    LOG_TRACE("[process] NtCreateUserProcess flags=%x thread=%x ppflags=%x image=%s cwd=%s ci=%llx",
+              process_flags, thread_flags, pp_flags, narrow(image).c_str(), narrow(cwd).c_str(),
+              (unsigned long long)ci_ptr);
+    if (ci_ptr && AddressSpace::get().readable(ci_ptr, 0x10))
+        LOG_TRACE("[process] create info size %llu state %u", (unsigned long long)*gp<u64>(ci_ptr),
+                  *gp<u32>(ci_ptr + 8));
+    if (image.empty()) {
+        LOG_TRACE("[process] NtCreateUserProcess: empty ImagePathName (pp flags %x)", pp_flags);
+        return st::INVALID_PARAMETER;
+    }
+    image = dos_to_nt(image);
+    if (cmdline.empty()) cmdline = image;
+    if (cwd.empty()) cwd = g_config.cwd;
+    u32 create_flags = process_flags | ((thread_flags & 1u) ? 0x200u : 0u);
+    std::vector<InheritedHandle> inherited;
+    if (process_flags & (0x4u | 0x100u)) {
+        // STARTUPINFOEX supplies PS_ATTRIBUTE_HANDLE_LIST when close_fds is
+        // requested with redirected streams. Don't leak unrelated pipe writers.
+        std::set<u64> allowed;
+        u64 list = c.arg(10);
+        if (list) {
+            auto& as = AddressSpace::get();
+            if (!as.readable(list, 8)) return st::ACCESS_VIOLATION;
+            u64 total = *gp<u64>(list);
+            if (total < 8 || (total - 8) % 32 || total > 65536) return st::INVALID_PARAMETER;
+            if (!as.readable(list, total)) return st::ACCESS_VIOLATION;
+            for (u64 at = list + 8; at < list + total; at += 32) {
+                if (*gp<u64>(at) != 0x2000b) continue;
+                u64 size = *gp<u64>(at + 8), ptr = *gp<u64>(at + 16);
+                if (!size || size % 8 || !allowed.empty()) return st::INVALID_PARAMETER;
+                if (!as.readable(ptr, size)) return st::ACCESS_VIOLATION;
+                for (u64 i = 0; i < size; i += 8) allowed.insert(*gp<u64>(ptr + i));
+            }
+        }
+        auto all = handles().snapshot();
+        for (auto& [h, e] : all) {
+            if (!(e.attributes & 0x2u) || !e.obj) continue;
+            if (!allowed.empty() && !allowed.contains(h)) continue;
+            InheritedHandle ih;
+            ih.handle = h;
+            ih.access = e.access;
+            ih.attributes = e.attributes;
+            if (e.obj->server_obj) {
+                ih.objid = e.obj->server_obj;
+            } else if (e.obj->type == ObjType::File) {
+                auto f = std::static_pointer_cast<File>(e.obj);
+                if (f->dev == File::Dev::Null) {
+                    ih.kind = 2;
+                } else if (f->dev == File::Dev::Console) {
+                    ih.kind = 1;
+                    ih.con_kind = f->con;
+                    ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
+                } else continue;
+            } else {
+                continue;
+            }
+            inherited.push_back(std::move(ih));
+        }
+    }
+
+    // Console policy. KernelBase encodes the child's console request in the child's
+    // RTL_USER_PROCESS_PARAMETERS.ConsoleHandle; see the value table below.
+    u64 child_console = AddressSpace::get().readable(pp, 0x40) ? *gp<u64>(pp + 0x10) : 0;
+    u64 child_std[3] = {0, 0, 0};
+    if (AddressSpace::get().readable(pp, 0x40)) {
+        child_std[0] = *gp<u64>(pp + 0x20);
+        child_std[1] = *gp<u64>(pp + 0x28);
+        child_std[2] = *gp<u64>(pp + 0x30);
+    }
+    // Windows 11 KernelBase values (observed in the child process parameters):
+    //   -1 (0xffff...ffff)   DETACHED_PROCESS / no console
+    //   -2 (0xffff...fffe)   CREATE_NEW_CONSOLE, allocate a console with a window
+    //   -3 (0xffff...fffd)   CREATE_NO_WINDOW, allocate a hidden console
+    //   any other nonzero   inherit the parent's console reference
+    constexpr u64 kConsoleDetached = ~0ull;
+    constexpr u64 kConsoleAlloc = ~0ull - 1;
+    constexpr u64 kConsoleAllocNoWindow = ~0ull - 2;
+    bool inherit_console = child_console != 0 && child_console != kConsoleDetached &&
+                           child_console != kConsoleAlloc && child_console != kConsoleAllocNoWindow;
+    std::string child_console_sock;
+    u64 std_want[3] = {0, 0, 0};
+    if (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow) {
+        // Create a console host for the child. A windowed request tries a Linux terminal first and
+        // falls back to a hidden console when there is no display/emulator.
+        std::string sock = console_alloc_socket_path();
+        std::string err;
+        bool want_window = child_console == kConsoleAlloc;
+        bool started = false;
+        if (want_window) {
+            started = console_spawn_host(sock, false, true, err);
+            if (started) started = console_wait_host(sock, 5000);
+            if (!started)
+                LOG_INFO("[console] new terminal for child unavailable (%s), using hidden console", err.c_str());
+        }
+        if (!started) {
+            err.clear();
+            started = console_spawn_host(sock, false, false, err);
+            if (started) started = console_wait_host(sock, 3000);
+        }
+        if (started) {
+            child_console_sock = sock;
+            std_want[0] = 1;  // fresh unbound console input
+            std_want[1] = 2;  // fresh unbound console output
+            std_want[2] = 2;
+        } else {
+            LOG_INFO("[console] cannot start console host for child: %s", err.c_str());
+        }
+    } else if (inherit_console && console_attached()) {
+        // Inherit the parent's console.
+        child_console_sock = console_socket();
+    }
+    // STARTF_USESTDHANDLES arrives as explicit child process params. Handles with value 0
+    // or -1 mean "no explicit standard handle" when the child is on a named console device.
+    if (child_std[0] && child_std[0] != ~0ull) std_want[0] = child_std[0];
+    if (child_std[1] && child_std[1] != ~0ull) std_want[1] = child_std[1];
+    if (child_std[2] && child_std[2] != ~0ull) std_want[2] = child_std[2];
+    // Without explicit handles, a child that inherits the console keeps console standard
+    // handles when its parent had them, and inheritable file/pipe handles otherwise.
+    if (inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
+        u64 parent_pp = process().peb ? *gp<u64>(process().peb + 0x20) : 0;
+        if (parent_pp && AddressSpace::get().readable(parent_pp, 0x40)) {
+            constexpr u32 kStdOff[3] = {0x20, 0x28, 0x30};
+            for (int i = 0; i < 3; ++i) {
+                u64 ph = *gp<u64>(parent_pp + kStdOff[i]);
+                if (!ph || ph == ~0ull) continue;
+                HandleEntry pe;
+                if (!handles().entry(ph, pe) || !pe.obj) continue;
+                if (pe.obj->type == ObjType::File) {
+                    auto pf = std::static_pointer_cast<File>(pe.obj);
+                    if (pf->dev == File::Dev::Console) {
+                        std_want[i] = i == 0 ? 1 : 2;
+                        continue;
+                    }
+                }
+                if ((pe.attributes & 0x2u) && pe.obj->server_obj) std_want[i] = ph;
+            }
+        }
+    }
+    LOG_TRACE("[process] child console=%llx -> sock='%s' std %llx/%llx/%llx", (unsigned long long)child_console,
+              child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
+              (unsigned long long)std_want[2]);
+
+    auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited, child_console_sock,
+                                      std_want[0], std_want[1], std_want[2]);
+    if (!nt::ok(ci.status)) {
+        LOG_TRACE("[process] create_process failed 0x%x", ci.status);
+        return ci.status;
+    }
+    auto abort_child = [&] {
+        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        client().release_object(ci.thread_obj);
+        client().release_object(ci.proc_obj);
+    };
+    int pfd = -1, tfd = -1;
+    NTSTATUS gs = client().get_sync_fd(ci.proc_obj, pfd);
+    if (nt::ok(gs)) gs = client().get_sync_fd(ci.thread_obj, tfd);
+    if (!nt::ok(gs) || pfd < 0 || tfd < 0) {
+        if (pfd >= 0) ::close(pfd);
+        if (tfd >= 0) ::close(tfd);
+        if (ci.ready_fd >= 0) ::close(ci.ready_fd);
+        abort_child();
+        return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
+    }
+    if (!spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
+        if (ci.ready_fd >= 0) ::close(ci.ready_fd);
+        ::close(pfd);
+        ::close(tfd);
+        abort_child();
+        return st::INSUFFICIENT_RESOURCES;
+    }
+    ProcessStateInfo ps;
+    NTSTATUS ws = wait_child_ready(ci.proc_obj, ci.ready_fd, ps);
+    if (ci.ready_fd >= 0) ::close(ci.ready_fd);
+    if (!nt::ok(ws)) {
+        LOG_TRACE("[process] child %llu failed to become ready", (unsigned long long)ci.pid);
+        ::close(pfd);
+        ::close(tfd);
+        abort_child();
+        return ws;
+    }
+    auto p = std::make_shared<Process>();
+    p->pid = ci.pid;
+    p->parent_pid = process().pid;
+    p->image_path = image;
+    p->command_line = cmdline;
+    p->create_time = ci.create_time;
+    p->host_pid = ps.host_pid;
+    p->peb = ps.peb;
+    p->image_base = ps.image_base;
+    p->server_obj = ci.proc_obj;
+    p->sync_fd = pfd;
+    auto t = std::make_shared<Thread>();
+    t->pid = ci.pid;
+    t->tid = ci.tid;
+    t->server_obj = ci.thread_obj;
+    t->sync_fd = tfd;
+    auto qi = client().query_thread(ci.thread_obj);
+    if (nt::ok(qi.status)) {
+        t->pid = qi.pid;
+        t->tid = qi.tid;
+        t->teb = qi.teb;
+        t->start = qi.start;
+        t->param = qi.param;
+        t->stack_base = qi.stack_base;
+        t->stack_alloc = qi.stack_alloc;
+        t->create_time = qi.create_time;
+        t->suspended.store(qi.suspended);
+    }
+    u64 file_handle = 0, section_handle = 0;
+    std::shared_ptr<SectionImage> target_sec;
+    {
+        ResolvedPath rp;
+        if (nt::ok(resolve_nt_path(image, rp)) && rp.exists) {
+            int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                auto f = std::make_shared<File>();
+                f->fd = fd;
+                f->owns_fd = true;
+                f->dev = File::Dev::Disk;
+                f->directory = rp.is_dir;
+                f->host_path = rp.host;
+                f->nt_path = image;
+                f->access = 0x12019F;
+                f->options = 0x40;
+                file_handle = handles().insert(f, 0x12019F, 0);
+            }
+            NTSTATUS ss;
+            target_sec = open_image_section(image, ss);
+            if (target_sec && nt::ok(ss)) section_handle = handles().insert(target_sec, 0x1F0007, 0);
+        }
+    }
+    SectionImageInformation si{};
+    bool have_si = false;
+    if (target_sec) {
+        si = image_information(target_sec->img);
+        si.TransferAddress = ps.image_base + target_sec->img.entry_rva;
+        have_si = true;
+    }
+    fill_process_attributes(c.arg(10), ci.pid, ci.tid, qi.teb ? qi.teb : t->teb, have_si ? &si : nullptr);
+    *gp<u64>(process_out) = handles().insert(p, process_access, handle_attributes(process_attrs));
+    *gp<u64>(thread_out) = handles().insert(t, thread_access, handle_attributes(thread_attrs));
+    fill_create_info(ci_ptr, ps, file_handle, section_handle);
+    LOG_INFO("[process] created pid %llu tid %llu host %llu image %s", (unsigned long long)ci.pid,
+             (unsigned long long)ci.tid, (unsigned long long)ps.host_pid, narrow(image).c_str());
+    return st::SUCCESS;
+}
+
+}  // namespace nt
