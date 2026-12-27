@@ -95,10 +95,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
     try:
         for client in ['winhttp', 'wininet']:
             modes = ['trusted', 'mismatch', 'untrusted'] if secure else ['plain']
-            if client == 'winhttp':
-                modes.append('async')
-            if '--async-only' in sys.argv:
-                modes = [mode for mode in modes if mode == 'async']
+            modes = ['async'] if '--async-only' in sys.argv else modes + ['async']
             for mode in modes:
                 release = threading.Event()
                 names.clear()

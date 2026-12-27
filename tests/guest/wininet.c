@@ -20,6 +20,68 @@ IMPORT BOOL HttpSendRequestExW(HANDLE, InternetBuffers*, InternetBuffers*, DWORD
 IMPORT BOOL InternetWriteFile(HANDLE, const void*, DWORD, DWORD*);
 IMPORT BOOL HttpEndRequestW(HANDLE, InternetBuffers*, DWORD, ULONG_PTR);
 IMPORT BOOL InternetSetOptionW(HANDLE, DWORD, void*, DWORD);
+IMPORT HttpCallback InternetSetStatusCallbackW(HANDLE, HttpCallback);
+
+enum { CLOSING = 70, COMPLETE = 100, PENDING = 997 };
+
+static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info, DWORD size) {
+    if (status != COMPLETE && status != CLOSING) return;
+    Transfer* t = (Transfer*)context;
+    if (!t || t->request != request) test_fail("wrong context", 2);
+    if (status == CLOSING) {
+        SetEvent(t->closed);
+        return;
+    }
+    if (size != sizeof(AsyncResult)) test_fail("wrong completion size", 2);
+    AsyncResult* result = info;
+    t->error = result->error;
+    t->status = (DWORD)result->result;
+    SetEvent(t->ready);
+}
+
+// WinINet may satisfy a buffered read inline without sending REQUEST_COMPLETE.
+static BOOL pending(BOOL success, const char* stage) {
+    if (success) return 0;
+    if (GetLastError() != PENDING) fail_http(stage);
+    return 1;
+}
+
+static void complete(Transfer* t, const char* stage) {
+    wait_for(t->ready, stage);
+    if (!t->status || t->error) test_fail(stage, 2);
+}
+
+static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+    prepare(t);
+    t->request = HttpOpenRequestW(connection, L"GET", path, 0, 0, 0, 0x84400000 | flags, (ULONG_PTR)t);
+    if (!t->request) fail_http("request");
+    if (InternetSetStatusCallbackW(t->request, callback) == (HttpCallback)-1) fail_http("callback");
+    if (pending(HttpSendRequestW(t->request, 0, 0, 0, 0), "async send")) complete(t, "send callback");
+}
+
+static BOOL begin_read(Transfer* t) {
+    return pending(InternetReadFile(t->request, t->data, sizeof(t->data), &t->count), "async read");
+}
+
+static void drain(Transfer* t, BOOL waiting) {
+    for (;;) {
+        if (waiting) complete(t, "read callback");
+        if (!t->count) break;
+        emit(t);
+        waiting = begin_read(t);
+    }
+    if (!InternetCloseHandle(t->request)) fail_http("async close");
+    finish(t);
+}
+
+static void run_async(HANDLE connection, DWORD flags) {
+    static Transfer held, release;
+    start(&held, connection, flags, L"/hold");
+    if (!begin_read(&held)) test_fail("expected pending read", 2);
+    start(&release, connection, flags, L"/release");
+    drain(&release, begin_read(&release));
+    drain(&held, 1);
+}
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     // Keep alive, reload, and avoid persistent cache writes.
@@ -46,14 +108,15 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
 }
 
 void mainCRTStartup(void) {
-    HANDLE session = InternetOpenW(L"ntemu", 1, 0, 0, 0); // direct
-    if (!session) fail_http("open");
     Wide host;
     DWORD flags;
     WORD port = http_port(&host, &flags);
+    HANDLE session = InternetOpenW(L"ntemu", 1, 0, 0, async_mode ? HTTP_ASYNC : 0); // direct
+    if (!session) fail_http("open");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");
-    for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
+    if (async_mode) run_async(connection, flags);
+    else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!InternetCloseHandle(connection) || !InternetCloseHandle(session))
         fail_http("close");
     ExitProcess(0);
