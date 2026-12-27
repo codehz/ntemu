@@ -89,6 +89,10 @@ ninja-compat: all
 llvm-compat: all
 	@python3 tests/llvm_compat.py
 
+.PHONY: ninja-toolchain
+ninja-toolchain: all
+	@python3 tests/ninja_toolchain.py
+
 python-net: all
 	@python3 tests/python_net.py
 
