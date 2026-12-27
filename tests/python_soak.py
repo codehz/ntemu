@@ -1,9 +1,11 @@
 """Sample the same Windows process and private server between workload rounds."""
 from collections import deque
+import csv
 import os
 from pathlib import Path
 import re
 import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -79,7 +81,8 @@ def check_growth(scenario, role, samples, report):
 def run(scenario, rounds, path):
     log = Path(f'build/soak-{scenario}.log')
     report = log.with_suffix('.tsv')
-    env = dict(os.environ, NTEMU_SERVER=path, MALLOC_ARENA_MAX='2')
+    stats = Path(path + '.tsv')
+    env = dict(os.environ, NTEMU_SERVER=path, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats))
     level = '1' if scenario == 'manager' else '0'
     args = ['./build/ntemu', '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
@@ -114,6 +117,20 @@ def run(scenario, rounds, path):
         finally:
             if proc.poll() is None:
                 proc.kill()
+    # Each process releases its references before waking the parent. Count
+    # stale names directly, even when allocator caching masks the RSS change.
+    retention = report.with_suffix('.server.tsv')
+    if not stats.is_file():
+        raise SystemExit(f'{scenario}: missing server retention samples')
+    shutil.copyfile(stats, retention)
+    with retention.open() as stream:
+        rows = 0
+        for row in csv.DictReader(stream, delimiter='\t'):
+            rows += 1
+            if int(row['expired']):
+                raise SystemExit(f"{scenario}: expired namespace entries after PID {row['pid']}; see {retention}")
+        if rows < rounds:
+            raise SystemExit(f'{scenario}: incomplete server retention samples; see {retention}')
     for role, history in samples.items():
         check_growth(scenario, role, history, report)
     print(f'PASS {scenario}: {rounds} rounds; {report}')

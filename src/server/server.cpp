@@ -462,10 +462,11 @@ struct Session {
         }
         // Wake outstanding removals on the final close, even for an empty port.
         if (it->second->type == ObjType::IoCompletion) ntsync::event_set(it->second->sync_fd, nullptr);
+        // A weak_ptr still retains its control block (and make_shared
+        // allocation). Unique per-process names may never be looked up again.
+        if (!it->second->name.empty()) kernel().ns().remove(it->second->name, it->second.get());
         obj_ids.erase(it->second.get());
         objects.erase(it);
-        // The namespace holds a weak reference for ephemeral objects, so the name
-        // expires together with the object.
     }
 
     void release_locks(u64 pid, u64 id) {
@@ -567,17 +568,18 @@ struct Server {
     Server() {
         if (const char* path = std::getenv("NTEMU_SERVER_STATS"); path && *path) {
             stats = std::fopen(path, "wex");
-            if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\tprocs\towners\tfiles\tpipes\theap_used\theap_free\n");
+            if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\texpired\tprocs\towners\tfiles\tpipes\theap_used\theap_free\n");
         }
     }
 
     void sample_retention(u64 pid) {
         size_t permanent = 0;
         for (const auto& [id, obj] : ss.objects) permanent += obj->permanent;
+        auto [names, expired] = k.ns().temporary_names();
         auto heap = ::mallinfo2();
-        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
+        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
                      static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
-                     k.ns().temporary_names(), ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
+                     names, expired, ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
                      ss.pipes.size(), heap.uordblks, heap.fordblks);
         std::fflush(stats);
     }

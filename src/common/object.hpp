@@ -214,9 +214,11 @@ public:
     bool insert(const std::u16string& path, std::shared_ptr<Object> obj, std::shared_ptr<Object>& existing);
     void remove(const std::u16string& path, Object* obj);
     std::vector<std::pair<std::u16string, std::shared_ptr<Object>>> list(const std::u16string& dir);
-    size_t temporary_names() {
+    std::pair<size_t, size_t> temporary_names() {
         std::lock_guard lk(mu_);
-        return names_.size();
+        size_t expired = 0;
+        for (const auto& [name, ref] : names_) expired += ref.expired();
+        return {names_.size(), expired};
     }
 
 private:
