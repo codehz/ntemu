@@ -50,5 +50,7 @@ u64 interrupt_time_100ns();
 u64 perf_counter_100ns();
 
 NTSTATUS setup_thread_memory(Thread* th, u64 reserve);
+// On success the caller owns one server reference and must spawn the thread.
+NTSTATUS create_guest_thread(u64 start, u64 param, u32 flags, u64 reserve, std::shared_ptr<Thread>& th);
 void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th);
 }  // namespace nt

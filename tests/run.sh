@@ -39,6 +39,7 @@ run file "file ok"
 run sync "sync ok"
 run sync_edge "sync edge ok"
 run iocp "iocp ok"
+run threadpool "threadpool ok"
 run pipes "pipes ok"
 rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 

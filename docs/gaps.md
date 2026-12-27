@@ -20,7 +20,7 @@
 ## P1：让原生 ntdll 线程池工作
 
 1. **IOCP**：`tests/guest/iocp.c` 覆盖手动投递、超时、批量取包及跨线程唤醒；尚缺工作线程并发配额和文件关联。
-2. **等待完成包**：将可等待对象关联到完成端口，验证触发与取消竞争不会重复投递。`NtCreateWaitCompletionPacket` 仍未支持。用原生 `CreateThreadpoolWork` 和 `CreateThreadpoolWait` 检验实际调用链。
+2. **等待完成包与线程池**：`iocp.c` 检查已触发与未触发的取消、取包后重用；`threadpool.c` 检查原生 `CreateThreadpoolWork` 和 `CreateThreadpoolWait` 的回调、撤销、重用及超时。还需覆盖工作线程回收和复杂并发调度。
 3. **可警报等待与定时器**：`NtAlertThread`、`NtAlertResumeThread`、`NtTestAlert` 目前仅返回成功。区分普通等待、可警报等待、超时和周期定时器取消。
 4. **重叠 I/O**：覆盖同步完成、`STATUS_PENDING`、取消和关闭；检查最终 `IO_STATUS_BLOCK`、事件与完成包的一致性。
 

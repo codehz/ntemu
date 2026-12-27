@@ -593,23 +593,10 @@ NTSYS(NtTerminateThread) {
     return st::SUCCESS;
 }
 
-NTSYS(NtCreateThreadEx) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
-    u64 process_handle = c.arg(3);
-    u64 start = c.arg(4);
-    u64 param = c.arg(5);
-    u32 flags = c.arg32(6);
-    if (!handle_out) return st::ACCESS_VIOLATION;
-    if (process_handle != kCurrentProcess) {
-        auto po = handles().get(process_handle);
-        if (!po || po->type != ObjType::Process) return st::INVALID_HANDLE;
-        if (po.get() != &process()) return st::NOT_SUPPORTED;
-    }
+NTSTATUS create_guest_thread(u64 start, u64 param, u32 flags, u64 reserve, std::shared_ptr<Thread>& th) {
     auto ti = client().create_thread(process().server_obj, start, param, flags);
     if (!nt::ok(ti.status)) return ti.status;
-    auto th = std::make_shared<Thread>();
+    th = std::make_shared<Thread>();
     th->pid = process().pid;
     th->tid = ti.tid;
     th->server_obj = ti.objid;
@@ -619,14 +606,15 @@ NTSYS(NtCreateThreadEx) {
     NTSTATUS tfs = client().get_sync_fd(ti.objid, th->sync_fd);
     if (!nt::ok(tfs) || th->sync_fd < 0) {
         client().terminate_thread(ti.objid, st::UNSUCCESSFUL);
+        client().release_object(ti.objid);
         return nt::ok(tfs) ? st::UNSUCCESSFUL : tfs;
     }
-    u64 reserve = c.arg(9);
     if (!reserve) reserve = exe_image().img.stack_reserve;
     if (!reserve) reserve = 1u << 20;
     NTSTATUS rs = setup_thread_memory(th.get(), reserve);
     if (!nt::ok(rs)) {
         client().terminate_thread(th->server_obj, rs);
+        client().release_object(th->server_obj);
         return rs;
     }
     int gate_fd = -1;
@@ -636,6 +624,23 @@ NTSYS(NtCreateThreadEx) {
         std::lock_guard lk(process().threads_mu);
         process().local_threads[th->tid] = th;
     }
+    return st::SUCCESS;
+}
+
+NTSYS(NtCreateThreadEx) {
+    u64 handle_out = c.arg(0);
+    u32 access = c.arg32(1);
+    u64 attrs = c.arg(2);
+    u64 process_handle = c.arg(3);
+    if (!handle_out) return st::ACCESS_VIOLATION;
+    if (process_handle != kCurrentProcess) {
+        auto po = handles().get(process_handle);
+        if (!po || po->type != ObjType::Process) return st::INVALID_HANDLE;
+        if (po.get() != &process()) return st::NOT_SUPPORTED;
+    }
+    std::shared_ptr<Thread> th;
+    NTSTATUS s = create_guest_thread(c.arg(4), c.arg(5), c.arg32(6), c.arg(9), th);
+    if (!ok(s)) return s;
     *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
     spawn_guest_thread(process_ref(), th);
     if (u64 alist = c.arg(10)) {

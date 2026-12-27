@@ -4,12 +4,12 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 161 implemented
+[syscall] ntdll.dll: 488 services, 173 implemented
 ```
 
 - `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
   仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
-- 该 ntdll 可识别服务：488 个；启动时绑定实现：161 个；其余由 `dispatch_syscall` 返回
+- 该 ntdll 可识别服务：488 个；启动时绑定实现：173 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -114,11 +114,17 @@
 - `NtCreateIoCompletion` `NtOpenIoCompletion` `NtQueryIoCompletion` `NtSetIoCompletion`
   `NtRemoveIoCompletion` `NtRemoveIoCompletionEx`：手动投递、深度查询、单包及批量提取、超时。
   未实施工作线程并发配额、可警报等待或文件关联。
+- `NtCreateWaitCompletionPacket` `NtAssociateWaitCompletionPacket` `NtCancelWaitCompletionPacket`：
+  支持事件、信号量和进程/线程结束通知，一次关联投递一次；不支持互斥体。
+- `NtCreateTimer2` `NtSetTimer2` `NtCancelTimer2`：匿名计时器、重设与取消，支持线程池等待超时。
+- `NtCreateWorkerFactory` `NtQueryInformationWorkerFactory` `NtSetInformationWorkerFactory`
+  `NtReleaseWorkerFactoryWorker` `NtShutdownWorkerFactory` `NtWaitForWorkViaWorkerFactory`
+  `NtWorkerFactoryWorkerReady`：当前进程内的线程池工作和等待回调；不支持完整调度策略及 ALPC 延迟工作。
 
 ### 其余占位或部分实现
 
 - `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`：固定返回成功，不代表已实现可警报等待。
-- `NtCreateEventPair` `NtCreateWaitCompletionPacket`：返回未实现/不支持。
+- `NtCreateEventPair`：返回未实现。
 - `NtQuerySecurityAttributesToken`：返回 `STATUS_NOT_SUPPORTED`。
 
 ## 未实现
@@ -150,8 +156,8 @@
 
 `NtAlertThreadByThreadId` `NtAlertThreadByThreadIdEx` `NtAlertMultipleThreadByThreadId`
 `NtWaitForAlertByThreadId` `NtWaitForMultipleObjects32`
-`NtCreateTimer` `NtCreateTimer2` `NtCreateIRTimer` `NtOpenTimer` `NtSetTimer` `NtSetTimer2`
-`NtSetTimerEx` `NtSetIRTimer` `NtCancelTimer` `NtCancelTimer2` `NtQueryTimer`
+`NtCreateTimer` `NtCreateIRTimer` `NtOpenTimer` `NtSetTimer`
+`NtSetTimerEx` `NtSetIRTimer` `NtCancelTimer` `NtQueryTimer`
 `NtQueueApcThread` `NtQueueApcThreadEx` `NtQueueApcThreadEx2`
 `NtCreateKeyedEvent` `NtOpenKeyedEvent` `NtReleaseKeyedEvent` `NtWaitForKeyedEvent`
 `NtOpenEventPair` `NtSetHighEventPair` `NtSetLowEventPair` `NtSetHighWaitLowEventPair`
@@ -165,9 +171,7 @@
 `NtChangeProcessState` `NtChangeThreadState` `NtRaiseHardError` `NtSetDefaultHardErrorPort`
 `NtCreateJobObject` `NtCreateJobSet` `NtOpenJobObject` `NtAssignProcessToJobObject`
 `NtIsProcessInJob` `NtQueryInformationJobObject` `NtSetInformationJobObject` `NtTerminateJobObject`
-`NtCreateWorkerFactory` `NtQueryInformationWorkerFactory` `NtSetInformationWorkerFactory`
-`NtReleaseWorkerFactoryWorker` `NtShutdownWorkerFactory` `NtWaitForWorkViaWorkerFactory`
-`NtWorkerFactoryWorkerReady` `NtCreateDebugObject` `NtDebugActiveProcess` `NtDebugContinue`
+`NtCreateDebugObject` `NtDebugActiveProcess` `NtDebugContinue`
 `NtQueryDebugFilterState` `NtSetDebugFilterState` `NtSetInformationDebugObject` `NtRemoveProcessDebug`
 `NtWaitForDebugEvent` `NtCreateProfile` `NtCreateProfileEx` `NtStartProfile` `NtStopProfile`
 `NtSetIntervalProfile` `NtQueryIntervalProfile` `NtPssCaptureVaSpaceBulk` `NtAcquireProcessActivityReference`
@@ -215,8 +219,7 @@
 
 ### IO 完成、IoRing、等待完成包与跨 VM 对象
 
-`NtSetIoCompletionEx` `NtAssociateWaitCompletionPacket`
-`NtCancelWaitCompletionPacket` `NtCreateIoRing` `NtSetInformationIoRing`
+`NtSetIoCompletionEx` `NtCreateIoRing` `NtSetInformationIoRing`
 `NtQueryIoRingCapabilities` `NtSubmitIoRing` `NtAcquireCrossVmMutant` `NtCreateCrossVmEvent`
 `NtCreateCrossVmMutant`
 
