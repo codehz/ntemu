@@ -424,7 +424,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             for (const auto& h : inh) {
                 auto obj = ss.find_object(h.objid);
                 if (obj && transferable_type(obj->type))
-                    ps->transfers[h.handle] = {h.objid, h.access, h.attributes, true};
+                    ps->transfers[h.handle] = {h.objid, h.access, h.attributes};
             }
             ps->threads[tid] = t;
             ps->thread_objs[tid] = thread_obj;

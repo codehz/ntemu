@@ -34,11 +34,42 @@ void KernelClient::release_object(u64 objid) {
     call(Op::ReleaseObject, o.b, rsp);
 }
 
-NTSTATUS KernelClient::publish_handle(u64 handle, u64 id, u32 access) {
+NTSTATUS KernelClient::object_counts(u64 id, u32& handles, u32& pointers) {
+    BufOut o;
+    o.w64(id);
+    std::vector<u8> rsp;
+    call(Op::ObjectCounts, o.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (ok(status)) {
+        handles = in.r32();
+        pointers = in.r32();
+    }
+    return status;
+}
+
+std::vector<u64> KernelClient::list_transfers() {
+    std::vector<u64> result;
+    u64 cursor = 0;
+    do {
+        BufOut o;
+        o.w64(cursor);
+        std::vector<u8> rsp;
+        call(Op::ListTransfers, o.b, rsp);
+        BufIn in(rsp);
+        cursor = in.r64();
+        while (in.at < in.n && in.ok) result.push_back(in.r64());
+    } while (cursor);
+    return result;
+}
+
+NTSTATUS KernelClient::publish_handle(u64 handle, u64 id, u32 access, u32 attributes, bool update) {
     BufOut o;
     o.w64(handle);
     o.w64(id);
     o.w32(access);
+    o.w32(attributes);
+    o.w8(update);
     std::vector<u8> rsp;
     call(Op::PublishHandle, o.b, rsp);
     return BufIn(rsp).r32();

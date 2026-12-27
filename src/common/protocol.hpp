@@ -77,6 +77,8 @@ enum class Op : u32 {
     PublishHandle = 64,
     DuplicateHandle = 65,
     LookupHandle = 66,
+    ObjectCounts = 67,
+    ListTransfers = 68,
     FileRange = 75,
     Registry = 83,
 };

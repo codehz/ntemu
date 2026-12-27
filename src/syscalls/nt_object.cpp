@@ -14,10 +14,17 @@ namespace nt {
 
 namespace {
 
-static bool is_self_process(u64 h) {
-    if (h == kCurrentProcess) return true;
-    auto o = handles().get(h);
-    return o && o.get() == &process();
+static NTSTATUS duplicate_endpoint(u64 h, u64& pid) {
+    if (h == kCurrentProcess) {
+        pid = process().pid;
+        return st::SUCCESS;
+    }
+    HandleEntry e;
+    if (!handles().entry(h, e)) return st::INVALID_HANDLE;
+    if (e.obj->type != ObjType::Process) return st::OBJECT_TYPE_MISMATCH;
+    if (!(e.access & (0x40u | 0x10000000u))) return st::ACCESS_DENIED;
+    pid = static_cast<Process&>(*e.obj).pid;
+    return st::SUCCESS;
 }
 
 static std::u16string object_name(const Object* obj) {
@@ -34,12 +41,18 @@ static NTSTATUS query_basic(u64 h, const HandleEntry& e, u64 buf, u32 len, u32* 
     if (ret) *ret = need;
     if (len < need) return st::INFO_LENGTH_MISMATCH;
     if (!buf || !AddressSpace::get().writable(buf, need)) return st::ACCESS_VIOLATION;
-    u32 refs = 0;
-    for (auto& [h2, e2] : handles().snapshot())
-        if (e2.obj.get() == e.obj.get()) ++refs;
+    u32 refs = 0, pointers = 0;
+    if (transferable(*e.obj)) {
+        auto status = client().object_counts(e.obj->server_obj, refs, pointers);
+        if (!ok(status)) return status;
+    } else {
+        for (auto& [h2, e2] : handles().snapshot())
+            if (e2.obj == e.obj) ++refs;
+        pointers = refs;
+    }
     struct Basic {
         u32 Attributes, GrantedAccess, HandleCount, PointerCount, Reserved[10];
-    } b{e.attributes, e.access, std::max<u32>(refs, 1), std::max<u32>(refs, 1), {}};
+    } b{e.attributes, e.access, refs, pointers, {}};
     static_assert(sizeof(Basic) == need);
     std::memcpy(gp<void>(buf), &b, need);
     (void)h;
@@ -102,19 +115,17 @@ NTSYS(NtDuplicateObject) {
     u32 options = c.arg32(6);
     constexpr u32 kCloseSource = 0x1, kSameAccess = 0x2;
 
-    bool local_source = is_self_process(source_process), local_target = is_self_process(target_process);
-    if (!local_source || !local_target) {
-        if (local_source == local_target || (options & ~(kSameAccess | kCloseSource)) || !target_out)
-            return st::NOT_SUPPORTED;
+    u64 src, dst;
+    auto status = duplicate_endpoint(source_process, src);
+    if (!ok(status)) return status;
+    status = duplicate_endpoint(target_process, dst);
+    if (!ok(status)) return status;
+    if (options & ~7u) return st::NOT_SUPPORTED;
+    if (src != process().pid || dst != process().pid) {
+        if (!target_out) return st::NOT_SUPPORTED;
         if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
-        HandleEntry remote;
-        if (!handles().entry(local_source ? target_process : source_process, remote)) return st::INVALID_HANDLE;
-        if (remote.obj->type != ObjType::Process) return st::OBJECT_TYPE_MISMATCH;
-        if (!(remote.access & (0x40u | 0x10000000u))) return st::ACCESS_DENIED; // PROCESS_DUP_HANDLE
-        u64 pid = static_cast<Process&>(*remote.obj).pid;
-        return client().duplicate_handle(local_source ? process().pid : pid, source_handle & ~3ull,
-                                       local_target ? process().pid : pid, handle_attributes, desired_access,
-                                       options, *gp<u64>(target_out));
+        return client().duplicate_handle(src, source_handle & ~3ull, dst, handle_attributes,
+                                         desired_access, options, *gp<u64>(target_out));
     }
     // A real target process handle can stage a duplicate for another process to take
     // with DUPLICATE_CLOSE_SOURCE. Keep it server-owned until the first local use.
@@ -141,8 +152,10 @@ NTSYS(NtDuplicateObject) {
     if (!obj) return st::INVALID_HANDLE;
 
     bool close_source = (options & kCloseSource) != 0;
+    if (close_source && (source.attributes & 1)) return 0xc0000235;
+    if (options & 4) handle_attributes = source.attributes;
     u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
-    if (obj->type == ObjType::Key && (access & ~source.access)) return st::ACCESS_DENIED;
+    if (is_registry_object(obj->type) && (access & ~source.access)) return st::ACCESS_DENIED;
     if (target_out && !AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
 
     if (target_out) {

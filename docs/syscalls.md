@@ -111,9 +111,9 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 - `NtDuplicateObject` `NtQueryObject`
 
 `NtDuplicateObject` 支持进程内复制、`DUPLICATE_CLOSE_SOURCE`、`DUPLICATE_SAME_ACCESS` 和继承属性。
-跨进程复制要求调用方是源或目标之一，另一端属于同一 server，且进程句柄具有 `PROCESS_DUP_HANDLE` 或 `GENERIC_ALL`。
+跨进程复制要求两端属于同一 server，双方真实进程句柄都具有 `PROCESS_DUP_HANDLE` 或 `GENERIC_ALL`，调用方可以是第三个进程。
 可传递磁盘文件、管道、Section、事件、互斥体、信号量、计时器、IOCP、注册表键及注册表事务；不能借复制扩大注册表对象权限。
-跨进程 `DUPLICATE_CLOSE_SOURCE` 仅适用于仍由 server 暂存、尚未在源进程本地使用且未受关闭保护的副本。
+跨进程 `DUPLICATE_CLOSE_SOURCE` 支持暂存和已使用的句柄，受保护的源拒绝移动。可传递对象的基本信息统计所有进程中的句柄（含尚未领取的副本），指针计数反映 server 跟踪的引用，不包括仅由 client 持有的临时引用。
 
 `NtQueryObject` 支持基本信息、对象名、对象类型和句柄标志信息类。
 

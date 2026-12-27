@@ -54,6 +54,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::PublishHandle:
         case Op::DuplicateHandle:
         case Op::LookupHandle:
+        case Op::ObjectCounts:
+        case Op::ListTransfers:
         case Op::AcquireObject:
         case Op::CreateDirectory:
         case Op::ListDirectory:

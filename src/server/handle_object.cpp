@@ -194,26 +194,66 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply_status(conn, st::SUCCESS);
             break;
         }
+        case Op::ObjectCounts: {
+            u64 id = in.r64();
+            close_in_fd();
+            if (!in.ok || !ss.holds_ref(conn.pid, id)) {
+                reply_status(conn, st::INVALID_HANDLE);
+                break;
+            }
+            u32 handles = 0;
+            for (const auto& [pid, ps] : ss.procs)
+                for (const auto& [h, e] : ps->transfers)
+                    if (e.objid == id) ++handles;
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w32(handles);
+            o.w32(ss.total_refs.at(id));
+            reply(conn, o);
+            break;
+        }
+        case Op::ListTransfers: {
+            u64 cursor = in.r64();
+            close_in_fd();
+            BufOut o;
+            auto pit = ss.procs.find(conn.pid);
+            if (!in.ok || pit == ss.procs.end()) {
+                o.w64(0);
+            } else {
+                const auto& table = pit->second->transfers;
+                auto first = table.upper_bound(cursor), last = first;
+                for (unsigned n = 0; last != table.end() && n < 512; ++n) ++last;
+                o.w64(last == table.end() ? 0 : std::prev(last)->first);
+                for (; first != last; ++first) o.w64(first->first);
+            }
+            reply(conn, o);
+            break;
+        }
         case Op::PublishHandle: {
             u64 handle = in.r64(), id = in.r64();
-            u32 access = in.r32();
+            u32 access = in.r32(), attributes = in.r32();
+            bool update = in.r8();
             close_in_fd();
             auto pit = ss.procs.find(conn.pid);
             auto obj = ss.find_object(id);
             if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
                 !transferable_type(obj->type) ||
-                !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
+                !ss.holds_ref(conn.pid, id) || (!update && handle >= kRemoteHandleBase)))) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
             auto& table = pit->second->transfers;
-            if (!id) table.erase(handle);
-            else {
-                auto& entry = table[handle];
-                entry.objid = id;
-                entry.access = access;
-                entry.materialized = true;
+            auto slot = table.find(handle);
+            if (update && (slot == table.end() || slot->second.objid != id)) {
+                reply_status(conn, st::INVALID_HANDLE);
+                break;
             }
+            if (!id) {
+                if (!table.erase(handle)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+            } else table[handle] = {id, access, attributes};
             reply_status(conn, st::SUCCESS);
             break;
         }
@@ -224,7 +264,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             close_in_fd();
             auto source = ss.procs.find(src), target = ss.procs.find(dst);
             if (!in.ok || source == ss.procs.end() || target == ss.procs.end() ||
-                source->second->exited || target->second->exited || (src != conn.pid && dst != conn.pid)) {
+                source->second->exited || target->second->exited || !conn.pid) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
@@ -240,9 +280,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
-            // A staged duplicate can be moved atomically until its owner maps an fd.
-            if ((options & 1) && (it->second.materialized || (it->second.attributes & 1))) {
-                reply_status(conn, st::NOT_SUPPORTED);
+            // Validate before allocating the destination; the source may already be cached.
+            if ((options & 1) && (it->second.attributes & 1)) {
+                reply_status(conn, 0xc0000235); // STATUS_HANDLE_NOT_CLOSABLE
                 break;
             }
             while (dest.transfers.count(dest.next_remote_handle)) dest.next_remote_handle += 4;
@@ -255,7 +295,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& entry = dest.transfers[h];
             entry.objid = it->second.objid;
             entry.access = (options & 2) ? it->second.access : access;
-            entry.attributes = attributes;
+            entry.attributes = (options & 4) ? it->second.attributes : attributes;
             ss.acquire(dst, entry.objid);
             if (options & 1) {
                 table.erase(it);
@@ -276,7 +316,6 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto& entry = pit->second->transfers.at(handle);
-            entry.materialized = true;
             BufOut o;
             o.w32(st::SUCCESS);
             o.w64(entry.objid);

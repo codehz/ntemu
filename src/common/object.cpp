@@ -73,7 +73,7 @@ u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes)
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
     u64 handle = (static_cast<u64>(idx) + 1) * 4;
     auto& entry = entries_[idx];
-    if (transferable(*entry.obj)) client().publish_handle(handle, entry.obj->server_obj, access);
+    if (transferable(*entry.obj)) client().publish_handle(handle, entry.obj->server_obj, access, attributes);
     return handle;
 }
 
@@ -91,7 +91,6 @@ bool HandleTable::insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access,
     if (entries_[idx].obj) return false;
     free_.erase(std::remove(free_.begin(), free_.end(), static_cast<u32>(idx)), free_.end());
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
-    if (transferable(*entries_[idx].obj)) client().publish_handle(handle, entries_[idx].obj->server_obj, access);
     return true;
 }
 
@@ -99,9 +98,16 @@ bool HandleTable::insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access,
 std::vector<std::pair<u64, HandleEntry>> HandleTable::snapshot() {
     std::lock_guard lk(mu_);
     std::vector<std::pair<u64, HandleEntry>> out;
+    auto live = client().list_transfers();
+    for (auto h : live)
+        if (h >= kRemoteHandleBase && !remote_.contains(h)) lookup_locked(h);
+    auto visible = [&](u64 h, const HandleEntry& e) {
+        return !transferable(*e.obj) || std::binary_search(live.begin(), live.end(), h);
+    };
     for (size_t i = 0; i < entries_.size(); ++i)
-        if (entries_[i].obj) out.emplace_back((i + 1) * 4, entries_[i]);
-    out.insert(out.end(), remote_.begin(), remote_.end());
+        if (entries_[i].obj && visible((i + 1) * 4, entries_[i])) out.emplace_back((i + 1) * 4, entries_[i]);
+    for (auto& [h, e] : remote_)
+        if (visible(h, e)) out.emplace_back(h, e);
     return out;
 }
 
@@ -111,17 +117,33 @@ std::shared_ptr<Object> HandleTable::get(u64 handle) {
 }
 
 HandleEntry* HandleTable::lookup_locked(u64 handle) {
-    if (handle < kRemoteHandleBase) {
-        u64 idx = handle / 4 - 1;
-        return idx < entries_.size() && entries_[idx].obj ? &entries_[idx] : nullptr;
-    }
-    if (handle >= 0x80000000) return nullptr;
-    auto it = remote_.find(handle);
-    if (it != remote_.end()) return &it->second;
-
-    // The transfer acquired the target reference; materialize it on first use.
+    if (!handle || handle >= 0x80000000) return nullptr;
+    bool remote = handle >= kRemoteHandleBase;
+    auto idx = handle / 4 - 1;
+    HandleEntry* cached = nullptr;
+    if (!remote) {
+        if (idx >= entries_.size() || !entries_[idx].obj) return nullptr;
+        cached = &entries_[idx];
+    } else if (auto it = remote_.find(handle); it != remote_.end()) cached = &it->second;
+    if (cached && !transferable(*cached->obj)) return cached;
     InheritedHandle info;
-    if (!ok(client().lookup_handle(handle, info))) return nullptr;
+    if (!ok(client().lookup_handle(handle, info))) {
+        // A remote move already released this reference. Never release it twice.
+        if (cached) {
+            if (cached->wait) {
+                std::lock_guard guard(cached->wait->mu);
+                cached->wait->closed = true;
+                if (cached->wait->sync_fd >= 0) ntsync::event_set(cached->wait->sync_fd);
+            }
+            if (remote) remote_.erase(handle);
+            else {
+                *cached = {};
+                free_.push_back(static_cast<u32>(idx));
+            }
+        }
+        return nullptr;
+    }
+    if (cached) return cached;
     auto obj = import_object(info);
     if (!obj) return nullptr;
     return &remote_.emplace(handle, HandleEntry{std::move(obj), info.access, info.attributes}).first->second;
@@ -153,7 +175,12 @@ NTSTATUS HandleTable::set_flags(u64 handle, bool inherit, bool protect) {
     auto e = lookup_locked(handle & ~3ull);
     if (!e) return st::INVALID_HANDLE;
     auto& flags = e->attributes;
-    flags = (flags & ~3u) | (inherit ? OBJ_INHERIT : 0) | (protect ? 1 : 0);
+    u32 updated = (flags & ~3u) | (inherit ? OBJ_INHERIT : 0) | (protect ? 1 : 0);
+    if (transferable(*e->obj)) {
+        auto s = client().publish_handle(handle & ~3ull, e->obj->server_obj, e->access, updated, true);
+        if (!ok(s)) return s;
+    }
+    flags = updated;
     return st::SUCCESS;
 }
 
@@ -173,7 +200,10 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
             if (e->wait->sync_fd >= 0) ntsync::event_set(e->wait->sync_fd);
         }
         server_obj = e->obj->server_obj;
-        if (transferable(*e->obj)) client().publish_handle(handle, 0, 0);
+        if (transferable(*e->obj) && !ok(client().publish_handle(handle, 0, 0, 0))) {
+            server_obj = 0;
+            return st::INVALID_HANDLE;
+        }
         dropped = std::move(e->obj);
         if (handle >= kRemoteHandleBase) remote_.erase(handle);
         else {
@@ -198,10 +228,10 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
 }
 
 size_t HandleTable::size() {
+    auto n = client().list_transfers().size();
     std::lock_guard lk(mu_);
-    size_t n = remote_.size();
     for (auto& e : entries_)
-        if (e.obj) ++n;
+        if (e.obj && !transferable(*e.obj)) ++n;
     return n;
 }
 std::shared_ptr<Object> Namespace::lookup(const std::u16string& path) {
