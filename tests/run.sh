@@ -51,6 +51,7 @@ run ctx "context ok"
 run seh "seh ok"
 run stack_guard "stack guard ok"
 run unwind "unwind ok"
+run unwind_dll "unwind_dll ok"
 run unhandled "" 5
 run file "file ok"
 run range_wait "range wait ok"

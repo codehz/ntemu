@@ -39,13 +39,24 @@ hello: tools/hello.exe tools/hello_exit.exe
 
 TEST_SRCS := $(wildcard tests/guest/*.c)
 TEST_EXES := $(patsubst tests/guest/%.c,build/tests/%.exe,$(TEST_SRCS))
-TEST_EXES += build/tests/unwind.exe
+UNWIND_EXES := build/tests/unwind.exe build/tests/unwind_dll.exe
+TEST_EXES += $(UNWIND_EXES)
 TEST_CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c
 
-build/tests/unwind.exe: tests/guest/unwind.cpp tests/guest/win.h
+UNWIND_CXX = $(TEST_CLANG_WIN) -std=c++17 -fexceptions -fcxx-exceptions -fno-rtti
+UNWIND_CRT = /usr/lib/wine/x86_64-windows/libmsvcrt.a
+
+build/tests/thrower.dll build/tests/thrower.lib &: tests/guest/thrower.cpp tests/guest/unwind.h
 	@mkdir -p build/tests
-	$(TEST_CLANG_WIN) -fexceptions -fcxx-exceptions -fno-rtti $< -o build/tests/unwind.obj
-	$(LLD_WIN) build/tests/unwind.obj /usr/lib/wine/x86_64-windows/libmsvcrt.a /out:$@
+	$(UNWIND_CXX) $< -o build/tests/thrower.obj
+	lld-link /dll /noentry /nodefaultlib build/tests/thrower.obj $(UNWIND_CRT) \
+		/out:build/tests/thrower.dll /implib:build/tests/thrower.lib
+
+build/tests/unwind_dll.exe: build/tests/thrower.dll build/tests/thrower.lib
+$(UNWIND_EXES): build/tests/%.exe: tests/guest/%.cpp tests/guest/win.h tests/guest/unwind.h
+	@mkdir -p build/tests
+	$(UNWIND_CXX) $< -o build/tests/$*.obj
+	$(LLD_WIN) build/tests/$*.obj $(filter %.lib,$^) $(UNWIND_CRT) /out:$@
 
 build/tests/seh.exe build/tests/stack_guard.exe build/tests/iocp.exe build/tests/token.exe build/tests/security.exe \
 build/tests/namespace.exe build/tests/lpc.exe build/tests/alpc.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a

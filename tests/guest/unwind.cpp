@@ -3,15 +3,7 @@ extern "C" {
 }
 
 extern "C" int _fltused = 1;
-// Only the type name is needed for int matching; emit the ABI descriptor's vtable
-// via a concrete polymorphic class, without a CRT initializer or allocator.
-class type_info {
-public:
-    virtual const char* raw_name() const { return name; }
-    void* cache;
-    char name[1];
-};
-[[clang::no_destroy]] type_info descriptor;
+#include "unwind.h"
 
 static volatile int order;
 struct Cleanup {
