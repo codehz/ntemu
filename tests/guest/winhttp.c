@@ -6,6 +6,7 @@ IMPORT HANDLE WinHttpOpenRequest(HANDLE, Wide, Wide, Wide, Wide, Wide*, DWORD);
 IMPORT BOOL WinHttpSendRequest(HANDLE, Wide, DWORD, void*, DWORD, DWORD, ULONG_PTR);
 IMPORT BOOL WinHttpReceiveResponse(HANDLE, void*);
 IMPORT BOOL WinHttpQueryHeaders(HANDLE, DWORD, Wide, void*, DWORD*, DWORD*);
+IMPORT BOOL WinHttpQueryOption(HANDLE, DWORD, void*, DWORD*);
 IMPORT BOOL WinHttpReadData(HANDLE, void*, DWORD, DWORD*);
 IMPORT BOOL WinHttpCloseHandle(HANDLE);
 IMPORT BOOL WinHttpWriteData(HANDLE, const void*, DWORD, DWORD*);
@@ -224,6 +225,11 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     if (!WinHttpReceiveResponse(request, 0)) fail_http("receive");
     DWORD status, size = sizeof(status);
     if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("status");
+    if (protocol) {
+        DWORD used, len = sizeof(used);
+        if (!WinHttpQueryOption(request, 134, &used, &len)) fail_http("HTTP_PROTOCOL_USED");
+        if (used != (protocol == 'h' ? 1u : 0u)) test_fail("unexpected protocol", 2);
+    }
     if (policy == 'c') {
         if (status != 302) test_fail("redirect status", 2);
         size = sizeof(destination);
@@ -238,6 +244,8 @@ void mainCRTStartup(void) {
     WORD port = http_port(&host, &flags);
     HANDLE session = WinHttpOpen(L"ntemu", named_proxy ? 3 : 1, named_proxy, 0, async_mode ? HTTP_ASYNC : 0);
     if (!session) fail_http("open");
+    DWORD http2 = 1; // WINHTTP_PROTOCOL_FLAG_HTTP2
+    if (protocol && !WinHttpSetOption(session, 133, &http2, sizeof(http2))) fail_http("ENABLE_HTTP_PROTOCOL");
     HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");
     if (failure == 'g' || failure == 'x' || failure == 'z') bulk(connection, flags);
@@ -245,6 +253,11 @@ void mainCRTStartup(void) {
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);
+    else if (protocol) {
+        run(connection, flags, RECOVER);
+        run(connection, flags, POST);
+        run(connection, flags, STREAM);
+    }
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (policy == 'c') {

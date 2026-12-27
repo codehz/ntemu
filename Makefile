@@ -142,7 +142,9 @@ windows-proxy: all build/tests/proxy_settings.exe build/tests/autoproxy.exe buil
 	@python3 tests/autoproxy.py
 	@python3 tests/host_proxy.py
 
-.PHONY: windows-http windows-https
+build/tests/alpn.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libsecur32.a
+
+.PHONY: windows-http windows-https windows-http2
 windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py
 	@python3 tests/http_policy.py
@@ -150,6 +152,10 @@ windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 windows-https: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py --https
 	@python3 tests/http_policy.py --https
+
+windows-http2: all build/tests/alpn.exe build/tests/winhttp.exe build/tests/wininet.exe
+	@./build/ntemu --log 0 build/tests/alpn.exe
+	@python3 tests/windows_http2.py
 
 python-net: all
 	@python3 tests/python_net.py

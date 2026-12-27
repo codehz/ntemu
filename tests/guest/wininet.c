@@ -20,6 +20,7 @@ IMPORT BOOL HttpSendRequestExW(HANDLE, InternetBuffers*, InternetBuffers*, DWORD
 IMPORT BOOL InternetWriteFile(HANDLE, const void*, DWORD, DWORD*);
 IMPORT BOOL HttpEndRequestW(HANDLE, InternetBuffers*, DWORD, ULONG_PTR);
 IMPORT BOOL InternetSetOptionW(HANDLE, DWORD, void*, DWORD);
+IMPORT BOOL InternetQueryOptionW(HANDLE, DWORD, void*, DWORD*);
 IMPORT HttpCallback InternetSetStatusCallbackW(HANDLE, HttpCallback);
 
 enum { CLOSING = 70, COMPLETE = 100, PENDING = 997 };
@@ -219,6 +220,11 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     } else if (!HttpSendRequestW(request, 0, 0, 0, 0)) fail_http("send");
     DWORD status, size = sizeof(status);
     if (!HttpQueryInfoW(request, STATUS_NUMBER, &status, &size, 0)) fail_http("status");
+    if (protocol) {
+        DWORD used, len = sizeof(used);
+        if (!InternetQueryOptionW(request, 149, &used, &len)) fail_http("HTTP_PROTOCOL_USED");
+        if (used != (protocol == 'h' ? 2u : 0u)) test_fail("unexpected protocol", 2);
+    }
     if (policy == 'c' || policy == 'b') {
         if (policy == 'c' ? status != 302 : (status != 307 && status != 308)) test_fail("redirect status", 2);
         size = sizeof(destination);
@@ -233,6 +239,8 @@ void mainCRTStartup(void) {
     WORD port = http_port(&host, &flags);
     HANDLE session = InternetOpenW(L"ntemu", named_proxy ? 3 : 1, named_proxy, 0, async_mode ? HTTP_ASYNC : 0);
     if (!session) fail_http("open");
+    DWORD http2 = 2; // HTTP_PROTOCOL_FLAG_HTTP2
+    if (protocol && !InternetSetOptionW(session, 148, &http2, sizeof(http2))) fail_http("ENABLE_HTTP_PROTOCOL");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");
     if (failure == 'g' || failure == 'x' || failure == 'z') bulk(connection, flags);
@@ -240,6 +248,11 @@ void mainCRTStartup(void) {
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);
+    else if (protocol) {
+        run(connection, flags, RECOVER);
+        run(connection, flags, POST);
+        run(connection, flags, STREAM);
+    }
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) {
         // HttpSendRequestExW adds Content-Length even with Transfer-Encoding: chunked.
