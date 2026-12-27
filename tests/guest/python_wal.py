@@ -26,6 +26,9 @@ if len(sys.argv) == 3:
     assert rows(db) == ([(1,)] if sys.argv[2] == 'write' else [(1,), (2,)])
     if sys.argv[2] == 'write':
         db.execute('insert into data values (2)')
+        # The parent pins a read snapshot while the child tries to truncate the WAL.
+        busy, log, copied = db.execute('pragma wal_checkpoint(truncate)').fetchone()
+        assert busy == 1 and 0 <= copied < log, (busy, log, copied)
     else:
         try:
             db.execute('begin immediate')
