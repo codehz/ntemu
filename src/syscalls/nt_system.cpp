@@ -16,6 +16,7 @@
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "object.hpp"
+#include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -569,6 +570,21 @@ struct WnfState {
     u32 change_stamp = 0;
 };
 
+struct WnfSubscription {
+    u64 id;
+    u32 mask, pending;
+};
+std::unordered_map<u64, WnfSubscription> wnf_subscriptions;
+std::shared_ptr<Event> wnf_event;
+
+void wnf_notify(u64 name, u32 mask) {
+    auto it = wnf_subscriptions.find(name);
+    if (it == wnf_subscriptions.end()) return;
+    auto& sub = it->second;
+    sub.pending |= mask & sub.mask;
+    if (sub.pending && wnf_event) ntsync::event_set(wnf_event->sync_fd);
+}
+
 std::mutex& wnf_mutex() {
     static std::mutex m;
     return m;
@@ -586,6 +602,65 @@ std::atomic<u64>& wnf_next_name() {
 
 }  // namespace
 
+NTSYS(NtSetWnfProcessNotificationEvent) {
+    NTSTATUS status;
+    auto event = ref_as<Event>(c.arg(0), ObjType::Event, status);
+    if (!event) return status;
+    std::lock_guard lk(wnf_mutex());
+    wnf_event = std::move(event);
+    return st::SUCCESS;
+}
+
+NTSYS(NtSubscribeWnfStateChange) {
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(0), 8) || !vm.writable(c.arg(3), 8)) return st::ACCESS_VIOLATION;
+    auto name = *gp<u64>(c.arg(0));
+    std::lock_guard lk(wnf_mutex());
+    auto& sub = wnf_subscriptions[name];
+    if (!sub.id) sub.id = wnf_next_name().fetch_add(1);
+    sub.mask = c.arg32(2);
+    *gp<u64>(c.arg(3)) = sub.id;
+    auto it = wnf_states().find(name);
+    if (it != wnf_states().end() && it->second.change_stamp != c.arg32(1)) wnf_notify(name, 1);
+    return st::SUCCESS;
+}
+
+NTSYS(NtUnsubscribeWnfStateChange) {
+    if (!AddressSpace::get().readable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+    std::lock_guard lk(wnf_mutex());
+    return wnf_subscriptions.erase(*gp<u64>(c.arg(0))) ? st::SUCCESS : st::NOT_FOUND;
+}
+
+NTSYS(NtGetCompleteWnfStateSubscription) {
+    struct Delivery {
+        u64 id, name;
+        u32 stamp, length, mask, type[4], offset;
+    };
+    static_assert(sizeof(Delivery) == 48);
+    u64 out = c.arg(4);
+    u32 size = c.arg32(5);
+    if (!out && !size) return st::SUCCESS; // Complete without fetching another record.
+    if (size < sizeof(Delivery)) return st::BUFFER_TOO_SMALL;
+    if (!AddressSpace::get().writable(out, size)) return st::ACCESS_VIOLATION;
+    std::lock_guard lk(wnf_mutex());
+    for (auto& [name, sub] : wnf_subscriptions) {
+        if (!sub.pending) continue;
+        Delivery d{sub.id, name, 0, 0, sub.pending, {}, sizeof(Delivery)};
+        auto it = wnf_states().find(name);
+        if (it != wnf_states().end()) {
+            auto& state = it->second;
+            d.stamp = state.change_stamp;
+            d.length = state.data.size();
+            if (d.length > size - sizeof(d)) return st::BUFFER_TOO_SMALL;
+            if (d.length) std::memcpy(gp<void>(out + sizeof(d)), state.data.data(), d.length);
+        }
+        std::memcpy(gp<void>(out), &d, sizeof(d));
+        sub.pending = 0;
+        return st::SUCCESS;
+    }
+    return st::NO_MORE_ENTRIES;
+}
+
 NTSYS(NtCreateWnfStateName) {
     u64 out = c.arg(0);
     if (!out || !AddressSpace::get().writable(out, 8)) return st::ACCESS_VIOLATION;
@@ -602,6 +677,7 @@ NTSYS(NtDeleteWnfStateName) {
     u64 name = *gp<u64>(name_ptr);
     std::lock_guard lk(wnf_mutex());
     if (!wnf_states().erase(name)) return st::OBJECT_NAME_NOT_FOUND;
+    wnf_notify(name, 2);
     return st::SUCCESS;
 }
 
@@ -614,6 +690,7 @@ NTSYS(NtDeleteWnfStateData) {
     if (it == wnf_states().end()) return st::OBJECT_NAME_NOT_FOUND;
     it->second.data.clear();
     ++it->second.change_stamp;
+    wnf_notify(name, 1);
     return st::SUCCESS;
 }
 
@@ -629,6 +706,7 @@ NTSYS(NtUpdateWnfStateData) {
     state.data.resize(len);
     if (len) std::memcpy(state.data.data(), gp<const void>(buf), len);
     ++state.change_stamp;
+    wnf_notify(name, 1);
     return st::SUCCESS;
 }
 
