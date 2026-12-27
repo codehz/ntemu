@@ -98,6 +98,20 @@ static void post_async(HANDLE connection, DWORD flags) {
     drain(&post, begin_read(&post));
 }
 
+static void send_failure(HANDLE connection, DWORD flags) {
+    static Transfer t;
+    open_async(&t, connection, flags, L"POST", L"/stream");
+    InternetBuffers input = {.size = sizeof(input), .headers = headers, .header_length = HEADER_LEN,
+                             .total = sizeof(body)};
+    if (!pending(HttpSendRequestExW(t.request, &input, 0, 0, (ULONG_PTR)&t), "immediate send"))
+        test_fail("expected pending send", 2);
+    wait_for(t.ready, "send error callback");
+    if (t.status || !t.error) test_fail("expected send error", 2);
+    if (!InternetCloseHandle(t.request)) fail_http("close failed request");
+    finish(&t);
+    report_error("callback", t.error);
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -148,7 +162,8 @@ void mainCRTStartup(void) {
     if (!session) fail_http("open");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");
-    if (async_mode) run_async(connection, flags);
+    if (failure) send_failure(connection, flags);
+    else if (async_mode) run_async(connection, flags);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!InternetCloseHandle(connection) || !InternetCloseHandle(session))
         fail_http("close");

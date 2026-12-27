@@ -18,10 +18,12 @@ typedef struct { ULONG_PTR result; DWORD error; } AsyncResult;
 typedef struct {
     HANDLE request, ready, closed;
     DWORD status, count, error;
+    ULONG_PTR operation;
     char data[8];
 } Transfer;
 
 static BOOL async_mode;
+static char failure;
 
 static void prepare(Transfer* t) {
     t->ready = CreateEventA(0, 0, 0, 0);
@@ -54,6 +56,10 @@ static WORD http_port(Wide* host, DWORD* flags) {
         ++port;
     }
     *host = L"localhost";
+    if (async_mode && (*port == 'd' || *port == 'e')) {
+        failure = *port++;
+        if (failure == 'd') *host = L"ntemu.invalid.";
+    }
     *flags = 0;
     if (*port == 's' || *port == 'i') {
         if (*port++ == 'i') *host = L"127.0.0.1";
@@ -65,12 +71,15 @@ static WORD http_port(Wide* host, DWORD* flags) {
     return (WORD)value;
 }
 
-static void fail_http(const char* stage) {
-    DWORD error = GetLastError();
+static void report_error(const char* stage, DWORD error) {
     char hex[] = " 0x00000000\n";
     for (int i = 0; i < 8; ++i) hex[10-i] = "0123456789abcdef"[(error >> (4*i)) & 15];
     test_out(stage);
     test_fail(hex, 1);
+}
+
+static void fail_http(const char* stage) {
+    report_error(stage, GetLastError());
 }
 
 static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD, DWORD*)) {

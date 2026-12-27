@@ -1,6 +1,7 @@
 """Exercise native Windows HTTP/1.1 clients against a local persistent server."""
 import http.server
 import os
+import socket
 import ssl
 import sys
 import tempfile
@@ -77,7 +78,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 secure = '--https' in sys.argv
-with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+with (tempfile.TemporaryDirectory(dir='build') as tmp,
+      http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server,
+      socket.socket() as refused):
+    # Keep the port reserved but never listen on it.
+    refused.bind(('127.0.0.1', 0))
     names = []
     requests = []
     if secure:
@@ -96,8 +101,10 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
     try:
         for client in ['winhttp', 'wininet']:
             modes = ['trusted', 'mismatch', 'untrusted'] if secure else ['plain']
-            modes = ['async'] if '--async-only' in sys.argv else modes + ['async']
-            for mode in modes:
+            failures = ['mismatch', 'untrusted'] if secure else ['dns', 'refused']
+            cases = [] if '--async-only' in sys.argv else [(m, False) for m in modes]
+            cases.extend((m, True) for m in ['async', *failures])
+            for mode, asynchronous in cases:
                 release = threading.Event()
                 names.clear()
                 requests.clear()
@@ -109,13 +116,19 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                         env.pop('SSL_CERT_FILE', None)
                     else:
                         env['SSL_CERT_FILE'] = str(cert)
-                if mode == 'async':
+                port = refused.getsockname()[1] if mode == 'refused' else server.server_port
+                suffix = mode
+                if asynchronous:
+                    if mode == 'async':
+                        suffix = 'async-tls' if secure else 'async'
+                    else:
+                        suffix = 'async-' + mode
+                        prefix = ('d' if mode == 'dns' else 'e') + prefix
                     prefix = 'a' + prefix
-                suffix = 'async-tls' if secure and mode == 'async' else mode
                 log = Path(f'build/{client}-{suffix}.log')
                 with log.open('wb') as errors:
                     result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
-                                             prefix + str(server.server_port)], stdout=subprocess.PIPE,
+                                             prefix + str(port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode == 'async':
                     paths = ['/hold', '/release', '/stream', '/pending']
@@ -123,6 +136,10 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                           and [path for path, peer in requests] == paths
                           and requests[0][1] != requests[1][1]
                           and len({peer for path, peer in requests}) == 2)
+                elif mode in ('dns', 'refused'):
+                    code = 12007 if mode == 'dns' else 12029
+                    ok = (result.returncode == 1 and not requests
+                          and result.stdout == f'callback 0x{code:08x}\n'.encode())
                 elif mode in ('plain', 'trusted'):
                     ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2 + b''.join(chunks)
                           and [path for path, peer in requests] == expected
@@ -136,7 +153,8 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                        for line in trace)
                     # WinINet maps both SSPI failures to ERROR_INTERNET_SECURITY_CHANNEL_ERROR.
                     code = reason if client == 'winhttp' else b'00002f7d'
-                    ok = (result.returncode == 1 and result.stdout == b'send 0x' + code + b'\n'
+                    stage = b'callback' if asynchronous else b'send'
+                    ok = (result.returncode == 1 and result.stdout == stage + b' 0x' + code + b'\n'
                           and not requests and rejected)
                 if secure:
                     if mode in ('trusted', 'async'):

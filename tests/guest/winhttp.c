@@ -30,7 +30,11 @@ static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info
         if (!info || size != sizeof(DWORD)) test_fail("write result", 2);
         t->count = *(DWORD*)info;
     }
-    if (status == ERROR) t->error = ((AsyncResult*)info)->error;
+    if (status == ERROR) {
+        if (!info || size != sizeof(AsyncResult)) test_fail("error result", 2);
+        t->operation = ((AsyncResult*)info)->result;
+        t->error = ((AsyncResult*)info)->error;
+    }
     t->status = status;
     SetEvent(t->ready);
 }
@@ -92,6 +96,18 @@ static void post_async(HANDLE connection, DWORD flags) {
     drain(&post);
 }
 
+static void send_failure(HANDLE connection, DWORD flags) {
+    static Transfer t;
+    open_async(&t, connection, flags, L"POST", L"/stream");
+    if (!WinHttpSendRequest(t.request, headers, HEADER_LEN, 0, 0, sizeof(body), (ULONG_PTR)&t))
+        fail_http("immediate send");
+    expect(&t, ERROR, "expected send error");
+    if (t.operation != 5) test_fail("not API_SEND_REQUEST", 2);
+    if (!WinHttpCloseHandle(t.request)) fail_http("close failed request");
+    finish(&t);
+    report_error("callback", t.error);
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -136,7 +152,8 @@ void mainCRTStartup(void) {
     if (!session) fail_http("open");
     HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");
-    if (async_mode) run_async(connection, flags);
+    if (failure) send_failure(connection, flags);
+    else if (async_mode) run_async(connection, flags);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!WinHttpCloseHandle(connection) || !WinHttpCloseHandle(session))
         fail_http("close");
