@@ -86,7 +86,7 @@ def run(scenario, rounds, path, depth):
     level = '1' if scenario == 'manager' else '0'
     args = ['./build/ntemu', '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
-    if scenario in ('io-exit', 'shared-io'):
+    if scenario in ('io-exit', 'shared-io', 'consumers'):
         args.append(str(depth))
     with log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
             args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
@@ -139,6 +139,11 @@ def run(scenario, rounds, path, depth):
                     raise SystemExit(f"PID {row['pid']} did not release its IOCP backlog; see {retention}")
                 ports += int(row['exit_ports'])
                 packets += int(row['exit_packets'])
+            if scenario == 'consumers':
+                final = not int(row['owners'])
+                if int(row['surviving_ports']) != int(not final):
+                    raise SystemExit(f'Unexpected surviving port count after consumer exit; see {retention}')
+                exits += not final
             if scenario == 'shared-io':
                 # Each round retires the previous port before spawning the
                 # next child. No shared queue may outlive the final parent.
@@ -154,6 +159,10 @@ def run(scenario, rounds, path, depth):
                 raise SystemExit(f'Expected {2 * rounds} worker exits, saw {exits}; see {retention}')
             print(f'io-exit: {exits} workers, {depth * exits} pending reads, '
                   f'{ports} ports and {packets} queued packets released')
+        if scenario == 'consumers':
+            if exits != 4 * rounds or not final:
+                raise SystemExit(f'Incomplete consumer teardown; see {retention}')
+            print(f'consumers: {rounds} terminated waiters, {3 * depth * rounds} unique completions')
         if scenario == 'shared-io':
             if exits != rounds or not final:
                 raise SystemExit(f'Incomplete shared IOCP teardown; see {retention}')
@@ -176,7 +185,7 @@ if __name__ == '__main__':
         raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
     if not 1 <= depth <= 512:
         raise SystemExit('NTEMU_SOAK_DEPTH must be between 1 and 512')
-    available = ('pools', 'manager', 'shm', 'churn', 'io-exit', 'shared-io')
+    available = ('pools', 'manager', 'shm', 'churn', 'io-exit', 'shared-io', 'consumers')
     selected = os.getenv('NTEMU_SOAK_SCENARIOS', ','.join(available)).replace(',', ' ').split()
     if not selected or not set(selected).issubset(available):
         raise SystemExit(f'NTEMU_SOAK_SCENARIOS must select from {", ".join(available)}')

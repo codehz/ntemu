@@ -2808,13 +2808,19 @@ struct Server {
                     u32 count = std::min<size_t>(limit, queue.size());
                     o.b.reserve(8 + count * sizeof(CompletionPacket));
                     o.w32(count);
+                    for (u32 i = 0; i < count; ++i)
+                        o.raw(&queue[i].packet, sizeof(CompletionPacket));
+                    // The dequeuing client may have exited after sending its
+                    // request. Commit only once the seqpacket reply was sent.
+                    reply(conn, o);
+                    if (conn.dead) break;
                     for (u32 i = 0; i < count; ++i) {
                         auto& entry = queue.front();
-                        o.raw(&entry.packet, sizeof(CompletionPacket));
                         if (entry.registration) entry.registration->busy = false;
                         queue.pop_front();
                     }
                     if (queue.empty()) ntsync::event_reset(obj->sync_fd);
+                    break;
                 }
                 reply(conn, o);
                 break;

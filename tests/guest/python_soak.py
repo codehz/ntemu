@@ -252,6 +252,68 @@ def shared_io(ctx, iteration, depth):
             win.CloseHandle(port)
 
 
+def consume_packets(control, depth):
+    import _overlapped as ov
+
+    port = control.recv()
+    assert ov.GetQueuedCompletionStatus(port, 0) is None
+    control.send('ready')
+    packets = []
+    for _ in range(depth):
+        packet = ov.GetQueuedCompletionStatus(port, 5000)
+        assert packet is not None, 'missing completion'
+        packets.append(packet)
+    control.send(packets)
+
+
+def consumers(ctx, iteration, depth):
+    import _overlapped as ov
+    import _winapi as win
+
+    port = ov.CreateIoCompletionPort(ov.INVALID_HANDLE_VALUE, 0, 0, 0)
+    workers = []
+    try:
+        for _ in range(4):
+            control, remote = ctx.Pipe()
+            child = ctx.Process(target=consume_packets, args=(remote, depth))
+            with remote:
+                child.start()
+            workers.append((child, control))
+            control.send(win.DuplicateHandle(win.GetCurrentProcess(), port, child.sentinel,
+                                             0, False, win.DUPLICATE_SAME_ACCESS))
+        for _, control in workers:
+            assert control.poll(5) and control.recv() == 'ready'
+        # No packets have been posted. Kill one waiting consumer before
+        # releasing the burst so a successful dequeue cannot be lost to exit.
+        victim, _ = workers[iteration % len(workers)]
+        victim.terminate()
+        victim.join(5)
+        assert victim.exitcode == -15, victim.exitcode
+        expected = set()
+        for i in range((len(workers) - 1) * depth):
+            key = (iteration + 1) << 32 | i
+            ov.PostQueuedCompletionStatus(port, i, key, i + 1)
+            expected.add((0, i, key, i + 1))
+        for child, control in workers:
+            if child is victim:
+                continue
+            assert control.poll(8), 'consumer stalled'
+            for packet in control.recv():
+                assert packet in expected, ('duplicate or unexpected packet', packet)
+                expected.remove(packet)
+            child.join(5)
+            assert child.exitcode == 0, child.exitcode
+        assert not expected and ov.GetQueuedCompletionStatus(port, 0) is None
+    finally:
+        for child, control in workers:
+            if child.is_alive():
+                child.kill()
+                child.join(5)
+            child.close()
+            control.close()
+        win.CloseHandle(port)
+
+
 def checkpoint(i, manager):
     gc.collect()
     assert mp.active_children() == ([manager._process] if manager else [])
@@ -274,6 +336,8 @@ if __name__ == '__main__':
                 io_exit(ctx, i, int(options[0]))
             elif scenario == 'shared-io':
                 shared_io(ctx, i, int(options[0]))
+            elif scenario == 'consumers':
+                consumers(ctx, i, int(options[0]))
             else:
                 workload(ctx, i)
             checkpoint(i, manager)
