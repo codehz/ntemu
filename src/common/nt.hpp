@@ -28,6 +28,7 @@ constexpr NTSTATUS REPARSE = 0x00000104;
 constexpr NTSTATUS MORE_ENTRIES = 0x00000105;
 constexpr NTSTATUS NOT_ALL_ASSIGNED = 0x00000106;
 constexpr NTSTATUS OBJECT_NAME_EXISTS = 0x40000000;
+constexpr NTSTATUS TIMER_RESUME_IGNORED = 0x40000025;
 constexpr NTSTATUS IMAGE_NOT_AT_BASE = 0x40000003;
 constexpr NTSTATUS NO_YIELD_PERFORMED = 0x40000024;
 constexpr NTSTATUS GUARD_PAGE_VIOLATION = 0x80000001;
@@ -143,6 +144,14 @@ struct IoStatusBlock {
     u64 Status;
     u64 Information;
 };
+
+struct TimerSettings {
+    i64 due;
+    u64 routine, context, wake;
+    u32 period, tolerance;
+    u64 previous;
+};
+static_assert(sizeof(TimerSettings) == 48);
 
 struct CompletionPacket {
     u64 key, context;

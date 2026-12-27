@@ -78,7 +78,8 @@ void context_to_uc(const Context& c, ucontext_t* uc);
 void apply_context(Call& c, const Context& ctx);
 NTSTATUS dispatch_exception(Call& c, const ExceptionRecord& record, const Context& ctx);
 NTSTATUS deliver_alert(Call& c, NTSTATUS resume_status);
-int prepare_alert_wait();
+NTSTATUS enqueue_apc(Thread& th, const UserApc& apc);
+int prepare_alert_wait(bool timer = false);
 
 void trap_init();
 void trap_thread_init(Thread* th);

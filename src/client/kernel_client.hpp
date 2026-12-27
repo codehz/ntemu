@@ -153,8 +153,11 @@ public:
     NTSTATUS create_wait_packet(u64& id);
     NTSTATUS associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled);
     NTSTATUS cancel_wait_packet(u64 id, bool remove);
-    NTSTATUS create_timer(bool manual, u64& id);
-    NTSTATUS update_timer(u64 id, bool arm, u64 deadline = 0, u64 period = 0);
+    NameInfo create_timer(const std::u16string& name, bool manual, bool open_if);
+    NTSTATUS update_timer(u64 id, bool arm, u64 deadline = 0, u64 period = 0, u8* previous = nullptr,
+                          u64 routine = 0, u64 context = 0, int alert = -1);
+    NTSTATUS query_timer(u64 id, i64& remaining, u8& signaled);
+    bool take_timer_apc(u64& routine, u64& context, u64& time);
     NTSTATUS get_sync_fd(u64 objid, int& fd);
     int ntsync_device();
 

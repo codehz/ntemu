@@ -4,12 +4,12 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 176 implemented
+[syscall] ntdll.dll: 488 services, 182 implemented
 ```
 
 - `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
   仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
-- 该 ntdll 可识别服务：488 个；启动时绑定实现：176 个；其余由 `dispatch_syscall` 返回
+- 该 ntdll 可识别服务：488 个；启动时绑定实现：182 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -60,6 +60,7 @@
 - `NtWaitForSingleObject` `NtWaitForMultipleObjects` `NtSignalAndWaitForSingleObject`
 - `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`：支持同进程警报和可警报等待。
 - `NtQueueApcThread` `NtQueueApcThreadEx` `NtQueueApcThreadEx2`：同进程普通用户 APC；不支持预留对象或特殊标志。
+- `NtCreateTimer` `NtOpenTimer` `NtSetTimer` `NtSetTimerEx` `NtCancelTimer` `NtQueryTimer`：命名、手动/自动复位、周期与设置线程 APC；不支持唤醒系统或随时钟调整重算绝对期限。
 
 ### 系统信息、时间、区域设置与对象目录
 
@@ -156,8 +157,7 @@
 
 `NtAlertThreadByThreadId` `NtAlertThreadByThreadIdEx` `NtAlertMultipleThreadByThreadId`
 `NtWaitForAlertByThreadId` `NtWaitForMultipleObjects32`
-`NtCreateTimer` `NtCreateIRTimer` `NtOpenTimer` `NtSetTimer`
-`NtSetTimerEx` `NtSetIRTimer` `NtCancelTimer` `NtQueryTimer`
+`NtCreateIRTimer` `NtSetIRTimer`
 `NtCreateKeyedEvent` `NtOpenKeyedEvent` `NtReleaseKeyedEvent` `NtWaitForKeyedEvent`
 `NtOpenEventPair` `NtSetHighEventPair` `NtSetLowEventPair` `NtSetHighWaitLowEventPair`
 `NtSetLowWaitHighEventPair` `NtWaitHighEventPair` `NtWaitLowEventPair`

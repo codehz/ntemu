@@ -432,11 +432,9 @@ NTSYS(NtOpenProcess) {
 }
 
 namespace {
-NTSTATUS notify_thread(Call& c, const UserApc* apc) {
-    NTSTATUS s;
-    auto th = thread_of(c, c.arg(0), s);
-    if (!th) return s;
-    if (th->pid != process().pid) return st::NOT_SUPPORTED;
+thread_local bool has_timer_apcs = false;
+
+NTSTATUS notify(Thread* th, const UserApc* apc) {
     std::lock_guard lk(th->alert_mu);
     if (th->exited) return st::THREAD_IS_TERMINATING;
     if (th->alert_fd >= 0 && !th->alerted && th->apcs.empty() && ntsync::event_set(th->alert_fd) < 0)
@@ -444,6 +442,14 @@ NTSTATUS notify_thread(Call& c, const UserApc* apc) {
     if (apc) th->apcs.push_back(*apc);
     else th->alerted = true;
     return st::SUCCESS;
+}
+
+NTSTATUS notify_thread(Call& c, const UserApc* apc) {
+    NTSTATUS s;
+    auto th = thread_of(c, c.arg(0), s);
+    if (!th) return s;
+    if (th->pid != process().pid) return st::NOT_SUPPORTED;
+    return notify(th.get(), apc);
 }
 
 NTSTATUS queue_apc(Call& c, int first) {
@@ -467,7 +473,12 @@ NTSYS(NtQueueApcThreadEx) { return c.arg(1) ? st::NOT_SUPPORTED : queue_apc(c, 2
 NTSYS(NtQueueApcThreadEx2) { return c.arg(1) || c.arg32(2) ? st::NOT_SUPPORTED : queue_apc(c, 3); }
 NTSYS(NtAlertThread) { return notify_thread(c, nullptr); }
 
-int prepare_alert_wait() {
+NTSTATUS enqueue_apc(Thread& th, const UserApc& apc) {
+    return notify(&th, &apc);
+}
+
+int prepare_alert_wait(bool timer) {
+    if (timer) has_timer_apcs = true;
     auto& th = *t_self;
     std::lock_guard lk(th.alert_mu);
     if (th.alert_fd < 0)
@@ -482,8 +493,16 @@ NTSTATUS deliver_alert(Call& c, NTSTATUS resume_status) {
     std::lock_guard lk(th.alert_mu);
     if (th.alerted) {
         th.alerted = false;
-        if (th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
+        if (!has_timer_apcs && th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
         return st::ALERTED;
+    }
+    if (has_timer_apcs && th.apcs.empty()) {
+        // Reset before dequeuing: an expiry racing the RPC either participates
+        // in this dequeue or leaves the event set for the next wait.
+        ntsync::event_reset(th.alert_fd);
+        u64 routine, context, fired;
+        if (client().take_timer_apc(routine, context, fired))
+            th.apcs.push_back({routine, context, static_cast<u32>(fired), fired >> 32});
     }
     if (th.apcs.empty()) return st::SUCCESS;
     if (!g_ntdll.KiUserApcDispatcher) return st::NOT_SUPPORTED;
@@ -510,7 +529,7 @@ NTSTATUS deliver_alert(Call& c, NTSTATUS resume_status) {
     frame.rsp = ctx.Rsp;
     frame.ss = ctx.SegSs;
     th.apcs.pop_front();
-    if (th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
+    if (!has_timer_apcs && th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
     c.reg(REG_RSP) = sp;
     c.reg(REG_RIP) = g_ntdll.KiUserApcDispatcher;
     c.reg(REG_EFL) &= ~0x500ull;

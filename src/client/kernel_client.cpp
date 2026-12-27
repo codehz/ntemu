@@ -473,28 +473,64 @@ NTSTATUS KernelClient::cancel_wait_packet(u64 id, bool remove) {
     return BufIn(rsp).r32();
 }
 
-NTSTATUS KernelClient::create_timer(bool manual, u64& id) {
+NameInfo KernelClient::create_timer(const std::u16string& name, bool manual, bool open_if) {
     BufOut o;
+    o.wstr(name);
+    o.w8(open_if);
     o.w8(manual);
     std::vector<u8> rsp;
     call(Op::CreateTimer, o.b, rsp);
     BufIn in(rsp);
-    NTSTATUS s = in.r32();
-    if (ok(s)) id = in.r64();
-    return s;
+    NameInfo ni;
+    ni.status = in.r32();
+    if (ok(ni.status)) {
+        ni.objid = in.r64();
+        ni.kind = static_cast<u32>(ObjType::Timer);
+    }
+    return ni;
 }
 
-NTSTATUS KernelClient::update_timer(u64 id, bool arm, u64 deadline, u64 period) {
+NTSTATUS KernelClient::update_timer(u64 id, bool arm, u64 deadline, u64 period, u8* previous,
+                                    u64 routine, u64 context, int alert) {
     BufOut o;
     o.w64(id);
     o.w8(arm);
     o.w64(deadline);
     o.w64(period);
+    o.w64(routine);
+    o.w64(context);
     std::vector<u8> rsp;
-    call(Op::UpdateTimer, o.b, rsp);
-    return BufIn(rsp).r32();
+    call(Op::UpdateTimer, o.b, rsp, alert);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s) && previous) *previous = in.r8();
+    return s;
 }
 
+NTSTATUS KernelClient::query_timer(u64 id, i64& remaining, u8& signaled) {
+    BufOut o;
+    o.w64(id);
+    std::vector<u8> rsp;
+    call(Op::QueryTimer, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s)) {
+        remaining = in.ri64();
+        signaled = in.r8();
+    }
+    return s;
+}
+
+bool KernelClient::take_timer_apc(u64& routine, u64& context, u64& time) {
+    std::vector<u8> rsp;
+    call(Op::TakeTimerApc, {}, rsp);
+    BufIn in(rsp);
+    if (in.r32() != st::SUCCESS) return false;
+    routine = in.r64();
+    context = in.r64();
+    time = in.r64();
+    return true;
+}
 
 NTSTATUS KernelClient::get_sync_fd(u64 objid, int& fd) {
     fd = -1;

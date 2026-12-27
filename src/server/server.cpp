@@ -264,20 +264,32 @@ struct ServerPipe : Object {
     int side = 0;
 };
 
+struct ServerTimer : Object {
+    ServerTimer() : Object(ObjType::Timer) {}
+    Clock::time_point due{};
+    Clock::duration period{};
+};
+
 struct Session {
     std::map<u64, std::shared_ptr<Object>> objects;
-    struct TimerSchedule {
-        Clock::time_point due;
-        Clock::duration period;
+    std::map<u64, ServerTimer*> timers; // active only; objects owns timers
+    struct TimerApc {
+        Thread* thread;
+        u64 routine, context, fired;
     };
-    std::map<u64, TimerSchedule> timers;
+    std::map<u64, TimerApc> timer_apcs;
 
     Clock::time_point expire_timers(Clock::time_point now) {
         auto next = Clock::time_point::max();
         for (auto it = timers.begin(); it != timers.end();) {
-            auto& t = it->second;
+            auto& t = *it->second;
             if (t.due <= now) {
-                ntsync::event_set(objects.at(it->first)->sync_fd);
+                ntsync::event_set(t.sync_fd);
+                auto a = timer_apcs.find(it->first);
+                if (a != timer_apcs.end() && !a->second.fired) {
+                    a->second.fired = system_time_100ns();
+                    ntsync::event_set(a->second.thread->alert_fd);
+                }
                 if (!t.period.count()) {
                     it = timers.erase(it);
                     continue;
@@ -342,7 +354,10 @@ struct Session {
         auto it = objects.find(objid);
         if (it == objects.end()) return;
         if (it->second->permanent) return;
-        if (it->second->type == ObjType::Timer) timers.erase(objid);
+        if (it->second->type == ObjType::Timer) {
+            timers.erase(objid);
+            timer_apcs.erase(objid);
+        }
         if (it->second->type == ObjType::File) {
             auto f = std::static_pointer_cast<ServerFile>(it->second);
             auto git = file_groups.find(f->key);
@@ -2285,45 +2300,83 @@ struct Server {
                 reply(conn, o);
                 break;
             }
-            case Op::CreateTimer: {
+            case Op::TakeTimerApc: {
                 close_in_fd();
-                bool manual = in.r8();
-                if (!in.ok || !conn.pid) {
-                    reply_status(conn, st::INVALID_PARAMETER);
+                auto first = ss.timer_apcs.end();
+                for (auto it = ss.timer_apcs.begin(); it != ss.timer_apcs.end(); ++it) {
+                    auto& a = it->second;
+                    if (a.thread == conn.thread.get() && a.fired &&
+                        (first == ss.timer_apcs.end() || a.fired < first->second.fired)) first = it;
+                }
+                if (first == ss.timer_apcs.end()) {
+                    reply_status(conn, st::TIMEOUT);
                     break;
                 }
-                auto timer = std::make_shared<Object>(ObjType::Timer);
-                timer->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
-                if (timer->sync_fd < 0) {
-                    reply_status(conn, sync_status(timer->sync_fd));
-                    break;
-                }
-                u64 id = ss.add_object(timer);
-                ss.acquire(conn.pid, id);
+                auto& a = first->second;
                 BufOut o;
                 o.w32(st::SUCCESS);
-                o.w64(id);
+                o.w64(a.routine);
+                o.w64(a.context);
+                o.w64(a.fired);
+                a.fired = 0;
+                if (!ss.timers.contains(first->first)) ss.timer_apcs.erase(first);
                 reply(conn, o);
                 break;
             }
+            case Op::QueryTimer:
             case Op::UpdateTimer: {
-                close_in_fd();
                 u64 id = in.r64();
-                bool arm = in.r8();
-                u64 deadline = in.r64(), period = in.r64();
-                auto timer = lookup_held(conn, id, ObjType::Timer, s);
-                if (!timer || !in.ok || deadline > INT64_MAX || period > INT64_MAX / 2) {
+                auto timer = std::static_pointer_cast<ServerTimer>(lookup_held(conn, id, ObjType::Timer, s));
+                if (!timer || !in.ok) {
+                    close_in_fd();
                     reply_status(conn, timer ? st::INVALID_PARAMETER : s);
                     break;
                 }
+                bool manual, state;
+                int r = ntsync::event_read(timer->sync_fd, manual, state);
+                if (r < 0) {
+                    close_in_fd();
+                    reply_status(conn, sync_status(r));
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                if (op == Op::QueryTimer) {
+                    close_in_fd();
+                    o.wi64((timer->due - Clock::now()).count() / 100);
+                    o.w8(state);
+                    reply(conn, o);
+                    break;
+                }
+                bool arm = in.r8();
+                u64 deadline = in.r64(), period = in.r64();
+                u64 routine = in.r64(), context = in.r64();
+                if (!in.ok || deadline > INT64_MAX || period > INT64_MAX / 2 ||
+                    (routine && (!arm || !conn.thread || in_fd < 0))) {
+                    close_in_fd();
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                ss.timer_apcs.erase(id);
+                if (routine) {
+                    if (conn.thread->alert_fd < 0) {
+                        conn.thread->alert_fd = in_fd;
+                        in_fd = -1;
+                    }
+                    ss.timer_apcs[id] = {conn.thread.get(), routine, context, 0};
+                }
+                close_in_fd();
                 if (arm) {
-                    ntsync::event_reset(timer->sync_fd);
-                    ss.timers[id] = {Clock::time_point(std::chrono::nanoseconds(deadline)),
-                                     std::chrono::nanoseconds(period)};
+                    ntsync::event_reset(timer->sync_fd, &state);
+                    timer->due = deadline ? Clock::time_point(std::chrono::nanoseconds(deadline)) : Clock::now();
+                    timer->period = std::chrono::nanoseconds(period);
+                    ss.timers[id] = timer.get();
+                    ss.expire_timers(Clock::now());
                 } else {
                     ss.timers.erase(id);
                 }
-                reply_status(conn, st::SUCCESS);
+                o.w8(state);
+                reply(conn, o);
                 break;
             }
             case Op::CreateWaitPacket: {
@@ -2370,9 +2423,13 @@ struct Server {
                 reply(conn, o);
                 break;
             }
+            case Op::CreateTimer:
             case Op::CreateCompletion: {
                 auto name = in.rstr();
                 bool open_if = in.r8();
+                bool is_timer = op == Op::CreateTimer;
+                bool manual = is_timer && in.r8();
+                auto type = is_timer ? ObjType::Timer : ObjType::IoCompletion;
                 close_in_fd();
                 if (!in.ok || !conn.pid) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -2381,15 +2438,19 @@ struct Server {
                 auto obj = name.empty() ? nullptr : k.ns().lookup(name);
                 NTSTATUS status = st::SUCCESS;
                 if (obj) {
-                    if (obj->type != ObjType::IoCompletion || !open_if) {
-                        reply_status(conn, obj->type != ObjType::IoCompletion ? st::OBJECT_TYPE_MISMATCH
-                                                                               : st::OBJECT_NAME_COLLISION);
+                    if (obj->type != type || !open_if) {
+                        reply_status(conn, obj->type != type ? st::OBJECT_TYPE_MISMATCH : st::OBJECT_NAME_COLLISION);
                         break;
                     }
                     status = st::OBJECT_NAME_EXISTS;
                 } else {
-                    obj = std::make_shared<ServerCompletion>();
-                    obj->sync_fd = make_wait_fd();
+                    if (is_timer) {
+                        obj = std::make_shared<ServerTimer>();
+                        obj->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
+                    } else {
+                        obj = std::make_shared<ServerCompletion>();
+                        obj->sync_fd = make_wait_fd();
+                    }
                     if (obj->sync_fd < 0) {
                         reply_status(conn, sync_status(obj->sync_fd));
                         break;
@@ -2710,6 +2771,14 @@ struct Server {
         std::unique_ptr<Conn> conn = std::move(it->second);
         ss.conns.erase(it);
         close_fd(conn->fd);
+        if (conn->thread && conn->thread->alert_fd >= 0) {
+            std::erase_if(ss.timer_apcs, [&](const auto& item) {
+                if (item.second.thread != conn->thread.get()) return false;
+                ss.timers.erase(item.first);
+                return true;
+            });
+            close_fd(conn->thread->alert_fd);
+        }
         if (conn->pid) {
             auto pit = ss.procs.find(conn->pid);
             if (pit != ss.procs.end()) {

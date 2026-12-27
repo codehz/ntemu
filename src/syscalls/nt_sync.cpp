@@ -55,7 +55,7 @@ static constexpr u64 kMaxWaitNs = 24ull * 3600 * 1000000000ull;
 
 // Convert an NT LARGE_INTEGER timeout (pointer may be null = infinite) to an absolute
 // CLOCK_MONOTONIC nanosecond deadline. UINT64_MAX means infinite.
-static u64 wait_timeout_ns(const u64* timeout_ptr) {
+static u64 wait_timeout_ns(const u64* timeout_ptr, u64 limit = kMaxWaitNs) {
     if (!timeout_ptr) return UINT64_MAX;
     i64 raw = *reinterpret_cast<const i64*>(timeout_ptr);
     if (raw == 0) return 0;  // immediate poll
@@ -64,19 +64,19 @@ static u64 wait_timeout_ns(const u64* timeout_ptr) {
         i64 rem = raw - static_cast<i64>(system_time_100ns());
         if (rem <= 0) return 0;
         __int128 ns = static_cast<__int128>(rem) * 100;
-        dur = ns > kMaxWaitNs ? kMaxWaitNs : static_cast<u64>(ns);
+        dur = ns > limit ? limit : static_cast<u64>(ns);
     } else {  // relative interval
         if (raw == INT64_MIN) {
-            dur = kMaxWaitNs;
+            dur = limit;
         } else {
             __int128 ns = -static_cast<__int128>(raw) * 100;
-            dur = ns > kMaxWaitNs ? kMaxWaitNs : static_cast<u64>(ns);
+            dur = ns > limit ? limit : static_cast<u64>(ns);
         }
     }
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     u64 now = static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
-    if (dur > UINT64_MAX - now) return UINT64_MAX - 1;
+    if (dur >= INT64_MAX - now) return INT64_MAX - 1;
     return now + dur;
 }
 
@@ -103,12 +103,16 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     u64 timeout_ns = wait_timeout_ns(timeout_ptr);
     u32 index = 0;
     int r = 0;
-    do {
+    for (;;) {
         index = 0;
         r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index, alert)
                 : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index, alert);
-    } while (r == -EINTR);
-    if (!r && alert && index == count) return deliver_alert(c, st::USER_APC);
+        if (r == -EINTR) continue;
+        if (r || !alert || index != count) break;
+        NTSTATUS s = deliver_alert(c, st::USER_APC);
+        if (s != st::SUCCESS) return s;
+        // A timer APC may have been cancelled after waking the waiter.
+    }
     if (r == 0) return all ? st::SUCCESS : static_cast<NTSTATUS>(index);
     if (r == -EOWNERDEAD)
         return all ? st::ABANDONED : static_cast<NTSTATUS>(st::ABANDONED + index);
@@ -352,7 +356,10 @@ NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32
         } while (r == -EINTR);
         if (r == -ETIMEDOUT) return st::TIMEOUT;
         if (r < 0) return err_status(r);
-        if (alert && index == 1) return deliver_alert(*alertable, st::USER_APC);
+        if (alert && index == 1) {
+            s = deliver_alert(*alertable, st::USER_APC);
+            if (s != st::SUCCESS) return s;
+        }
     }
 }
 }  // namespace
@@ -437,19 +444,94 @@ NTSYS(NtCancelWaitCompletionPacket) {
     return wait ? client().cancel_wait_packet(wait->server_obj, c.flag(1)) : s;
 }
 
-NTSYS(NtCreateTimer2) {
-    if (c.arg(1) || c.arg(2) || (c.arg32(3) & ~0x8000000cu)) return st::NOT_SUPPORTED;
+namespace {
+NTSTATUS timer_handle(Call& c, bool create, bool manual, u64 attrs, u32 access) {
     if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
-    auto timer = std::make_shared<Object>(ObjType::Timer);
-    NTSTATUS s = client().create_timer(c.arg32(3) & 0x80000000u, timer->server_obj);
+    std::u16string path;
+    auto s = object_path(attrs, path);
     if (!ok(s)) return s;
-    s = client().get_sync_fd(timer->server_obj, timer->sync_fd);
+    u32 flags = handle_attributes(attrs);
+    auto ni = create ? client().create_timer(path, manual, flags & OBJ_OPENIF) : client().lookup_name(path);
+    if (!ok(ni.status)) return ni.status;
+    auto timer = std::make_shared<Object>(ObjType::Timer);
+    timer->server_obj = ni.objid;
+    s = ni.kind == static_cast<u32>(ObjType::Timer) ? client().get_sync_fd(ni.objid, timer->sync_fd)
+                                                   : st::OBJECT_TYPE_MISMATCH;
     if (!ok(s)) {
-        client().release_object(timer->server_obj);
+        client().release_object(ni.objid);
         return s;
     }
-    *gp<u64>(c.arg(0)) = handles().insert(timer, c.arg32(4), 0);
-    return st::SUCCESS;
+    *gp<u64>(c.arg(0)) = handles().insert(timer, access, flags);
+    return ni.status;
+}
+
+NTSTATUS arm_timer(u64 handle, const TimerSettings& settings) {
+    NTSTATUS s;
+    auto timer = ref_as<Object>(handle, ObjType::Timer, s);
+    if (!timer) return s;
+    if (settings.period > INT32_MAX) return invalid_param(6);
+    if (settings.previous && !AddressSpace::get().writable(settings.previous, 1)) return st::ACCESS_VIOLATION;
+    int alert = settings.routine ? prepare_alert_wait(true) : -1;
+    if (settings.routine && alert < 0) return err_status(alert);
+    u64 due = settings.due;
+    s = client().update_timer(timer->server_obj, true, wait_timeout_ns(&due, INT64_MAX), settings.period * 1000000ull,
+                              out_ptr<u8>(settings.previous), settings.routine, settings.context, alert);
+    return ok(s) && settings.wake ? st::TIMER_RESUME_IGNORED : s;
+}
+}  // namespace
+
+NTSYS(NtCreateTimer) {
+    if (c.arg32(3) > 1) return invalid_param(4);
+    return timer_handle(c, true, !c.arg32(3), c.arg(2), c.arg32(1));
+}
+
+NTSYS(NtOpenTimer) { return timer_handle(c, false, false, c.arg(2), c.arg32(1)); }
+
+NTSYS(NtSetTimer) {
+    if (!AddressSpace::get().readable(c.arg(1), 8)) return st::ACCESS_VIOLATION;
+    return arm_timer(c.arg(0), {*gp<i64>(c.arg(1)), c.arg(2), c.arg(3), c.flag(4), c.arg32(5), 0, c.arg(6)});
+}
+
+NTSYS(NtSetTimerEx) {
+    if (c.arg32(1)) return st::INVALID_INFO_CLASS;
+    if (c.arg32(3) != sizeof(TimerSettings)) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(TimerSettings))) return st::ACCESS_VIOLATION;
+    TimerSettings settings;
+    std::memcpy(&settings, gp<void>(c.arg(2)), sizeof(settings));
+    if (settings.period > INT32_MAX) return invalid_param(3);
+    return arm_timer(c.arg(0), settings);
+}
+
+NTSYS(NtCancelTimer) {
+    NTSTATUS s;
+    auto timer = ref_as<Object>(c.arg(0), ObjType::Timer, s);
+    if (!timer) return s;
+    if (c.arg(1) && !AddressSpace::get().writable(c.arg(1), 1)) return st::ACCESS_VIOLATION;
+    return client().update_timer(timer->server_obj, false, 0, 0, out_ptr<u8>(c.arg(1)));
+}
+
+NTSYS(NtQueryTimer) {
+    if (c.arg32(1)) return st::INVALID_INFO_CLASS;
+    if (c.arg32(3) != 16) return st::INFO_LENGTH_MISMATCH;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(2), 16) || (c.arg(4) && !vm.writable(c.arg(4), 4))) return st::ACCESS_VIOLATION;
+    NTSTATUS s;
+    auto timer = ref_as<Object>(c.arg(0), ObjType::Timer, s);
+    if (!timer) return s;
+    i64 remaining;
+    u8 state;
+    s = client().query_timer(timer->server_obj, remaining, state);
+    if (ok(s)) {
+        std::memcpy(gp<void>(c.arg(2)), &remaining, 8);
+        *gp<u8>(c.arg(2) + 8) = state;
+        if (c.arg(4)) *gp<u32>(c.arg(4)) = 16;
+    }
+    return s;
+}
+
+NTSYS(NtCreateTimer2) {
+    if (c.arg(1) || c.arg(2) || (c.arg32(3) & ~0x8000000cu)) return st::NOT_SUPPORTED;
+    return timer_handle(c, true, c.arg32(3) & 0x80000000u, 0, c.arg32(4));
 }
 
 NTSYS(NtSetTimer2) {
@@ -463,7 +545,7 @@ NTSYS(NtSetTimer2) {
     if (c.arg(3) && (*gp<u32>(c.arg(3)) || *gp<i64>(c.arg(3) + 8) < -1)) return invalid_param(3);
     u64 period = c.arg(2) ? *gp<u64>(c.arg(2)) : 0;
     if (period > INT64_MAX / 200) return st::INVALID_PARAMETER;
-    u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));
+    u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)), INT64_MAX);
     return client().update_timer(timer->server_obj, true, deadline, period * 100);
 }
 
@@ -604,12 +686,13 @@ NTSYS(NtDelayExecution) {
     if (c.flag(0)) {
         int alert = prepare_alert_wait();
         if (alert < 0) return err_status(alert);
-        int r;
-        do {
-            r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
-        } while (r == -EINTR);
-        if (!r) return deliver_alert(c, st::USER_APC);
-        return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
+        for (;;) {
+            int r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
+            if (r == -EINTR) continue;
+            if (r) return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
+            NTSTATUS s = deliver_alert(c, st::USER_APC);
+            if (s != st::SUCCESS) return s;
+        }
     }
     if (deadline) std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(deadline)));
     return st::SUCCESS;
