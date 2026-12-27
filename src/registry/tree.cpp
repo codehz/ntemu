@@ -73,9 +73,9 @@ NTSTATUS Tree::init(const std::string& root) {
         d.name = name;
         return baseline_.emplace(id, std::move(d)).first->second;
     };
-    add_synthetic(kRegistry, 0, u"Registry");
-    add_synthetic(kMachine, kRegistry, u"Machine");
-    add_synthetic(kUser, kRegistry, u"User");
+    add_synthetic(kRegistry, 0, u"REGISTRY");
+    add_synthetic(kMachine, kRegistry, u"MACHINE");
+    add_synthetic(kUser, kRegistry, u"USER");
     baseline_.at(kRegistry).children.emplace(fold(u"Machine"), kMachine);
     baseline_.at(kRegistry).children.emplace(fold(u"User"), kUser);
 
@@ -162,7 +162,7 @@ NTSTATUS Tree::init(const std::string& root) {
                     link.parent = system_;
                     link.name = u"CurrentControlSet";
                     link.link = true;
-                    link.target = u"\\Registry\\Machine\\System\\" + target_name;
+                    link.target = u"\\REGISTRY\\MACHINE\\SYSTEM\\" + target_name;
                     baseline_.emplace(alias_, std::move(link));
                     baseline_.at(system_).children[fold(u"CurrentControlSet")] = alias_;
                 }

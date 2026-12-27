@@ -1,9 +1,9 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
-LDLIBS ?= -lsqlite3 -luring
+LDLIBS ?= -luring
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry console
+INCLUDE_DIRS := common runtime memory boot fs server client registry console syscalls
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
@@ -117,7 +117,7 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
 
 .PHONY: registry-host
-registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree
+registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree build/tests/cm_info
 	@for t in $^; do $$t || exit 1; done
 
 build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/registry/registry_name.cpp \
@@ -128,6 +128,15 @@ build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/regi
 build/tests/cm_names: tests/registry/names.cpp src/registry/registry_name.cpp src/registry/cm.hpp src/common/nt.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+build/tests/cm_info: tests/registry/info.cpp src/syscalls/registry_info.cpp src/syscalls/registry_info.hpp \
+                     src/registry/registry.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+.PHONY: registry-info-host
+registry-info-host: build/tests/cm_info
+	@$<
 
 build/tests/cm_tree: tests/registry/tree.cpp src/registry/tree.cpp src/registry/tree_index.cpp \
                      src/registry/hive_view.cpp src/registry/registry_name.cpp \

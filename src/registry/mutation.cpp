@@ -125,7 +125,7 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         const Index* visible;
         status = index(req.key, visible);
         if (status != st::SUCCESS) return status;
-        if (!visible->children.empty()) return st::CANNOT_DELETE;
+        if (!visible->children.empty()) return st::KEY_HAS_CHILDREN;
         auto& tombstone = batch.changes[req.key];
         tombstone.parent = key->parent;
         tombstone.name = key->name;

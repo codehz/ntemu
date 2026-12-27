@@ -25,7 +25,7 @@ scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 # 已有 WIM 时补齐 make compat 的命令、依赖和中文资源
 python3 scripts/extract_rootfs.py --cli
 
-# 2. 编译模拟器和测试程序（需要 SQLite 和 liburing 开发包）
+# 2. 编译模拟器和测试程序（需要 liburing 开发包）
 make -j$(nproc)
 make hello
 
@@ -84,10 +84,10 @@ NTEMU_PYTHON=.work/python315/python.exe make python-net
   跨进程等待队列、文件 share/delete-pending 组、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
 - `src/client/kernel_client.cpp`、`src/common/protocol.cpp`：客户端连接（自动启动 server、每线程独立连接）、Unix `SOCK_SEQPACKET` 请求/响应协议。
 - `src/syscalls/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、
-  WNF、SQLite 注册表）。
+  WNF、注册表）。
 - `src/syscalls/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
 - `src/console/`：`\Device\ConDrv` 设备、虚拟控制台屏幕/输入和 console host 进程。
-- `src/registry/`：SQLite 注册表存储与原生 regf hive 导入。
+- `src/registry/`：只读原生 regf hive 视图、注册表树、稀疏 overlay、二进制 journal 和 snapshot。
 - `src/common/nt.hpp`、`src/common/object.*`：NT 类型/状态码/结构布局、对象类型与句柄表。
 - `src/common/log.*`、`src/common/util.cpp`：日志与 UTF-16/字符串辅助。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
@@ -95,10 +95,8 @@ NTEMU_PYTHON=.work/python315/python.exe make python-net
 
 ## 当前边界
 
-- 注册表：`NtOpenKey` 等由 SQLite（`<root>/registry.db`）支撑，启动时导入
-  `Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}` 与 `Users/Default/NTUSER.DAT`，
-  支持查询、枚举、创建、改名、写入和删除。`NtNotifyChangeKey` 支持本进程的键和键值变更事件，
-  hive 加载/保存、事务和 `NtQueryMultipleValueKey` 等未完整实现。
+- 注册表支持只读 mmap Windows regf hive，server 按 root 管理共享键对象及稀疏修改。Guest 写入进入版本化二进制 journal，
+  定期折叠为 snapshot，原始 Windows hive 不会被修改。支持键值查询、枚举、创建、改名、写入和删除。事务与同步/APC 通知尚未实现。
 - 控制台：已实现 `\Device\ConDrv` + console host（`src/console/`），包括虚拟控制台屏幕、输入、
   核心控制台 API、宿主终端启动和子进程控制台创建/继承；尚未实现 win32k 窗口/消息 API。
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、

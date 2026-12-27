@@ -241,7 +241,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 1. ntdll 读 PEB/ProcessParameters；`NtQueryPerformanceCounter`、一堆 `NtProtectVirtualMemory`
    （只读页临时改为 RW 再改回）、`NtQueryVirtualMemory(MemoryImageInformation=6)`。
 2. ntdll 初始化会创建线程池完成端口、工作线程工厂和等待完成包。
-   注册表探测（现在由 SQLite 注册表从真实 hive 导入提供）：
+   注册表探测（现在由只读 regf hive 与 server overlay 提供）：
    - `\Registry\Machine\System\CurrentControlSet\Control\Nls\CodePage`
    - `\Registry\MACHINE\System\CurrentControlSet\Control\Session Manager`
    - `\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`

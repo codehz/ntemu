@@ -84,14 +84,14 @@
 - `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
 - `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
 - `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtRenameKey` `NtQueryMultipleValueKey` `NtFlushKey`
-- `NtNotifyChangeKey`（本进程的异步注册表变更事件，不支持 APC 和同步等待）
+- `NtNotifyChangeKey`（当前支持异步 event 通知；同步等待、APC 与多键通知尚未实现）
 
-说明：底层存储使用 SQLite（`<root>/registry.db`，WAL 模式）。启动时从
-`Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}` 和 `Users/Default/NTUSER.DAT`
-解析原生 regf hive 并导入，挂载到 `\REGISTRY\MACHINE\*` 与
-`\REGISTRY\USER\.DEFAULT` / `\REGISTRY\USER\<SID>`；`SYSTEM\CurrentControlSet` 按 `Select\Current`
-解析为 `ControlSet00N`。支持键/值查询、枚举、创建、改名、写入、删除（非空键返回
-`STATUS_KEY_HAS_CHILDREN`）及常用 Key/Value 信息类。
+原始 `SYSTEM`、`SOFTWARE`、`SAM`、`SECURITY`、`DEFAULT` 和用户 hive 以只读 mmap 方式按需查询。
+server 按 canonical root 管理共享 RegistryTree，guest 修改写入稀疏内存 overlay，并使用
+`<root>/.ntemu/registry/registry.log` 保存校验过的二进制变更记录和 snapshot。`NtFlushKey` 等待日志同步，
+原始 Windows hive 不会被修改。`CurrentControlSet` 作为链接解析到 `Select\Current` 选定的控制集。
+当前支持键和值查询、枚举、创建、重命名、写入、删除及常用 Key/Value 信息类。注册表事务、同步/APC 通知、
+完整安全描述符检查、WOW64 视图和动态 hive 保存/恢复尚未实现。
 
 ### CSR / ALPC
 

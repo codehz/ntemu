@@ -69,7 +69,7 @@ int main() {
     CHECK(reply.key.values == 0);
 
     const auto child = commit(request(Command::Create, first, u"Child"), first, 1);
-    CHECK(tree.prepare(request(Command::Delete, first), batch, reply) == st::CANNOT_DELETE);
+    CHECK(tree.prepare(request(Command::Delete, first), batch, reply) == st::KEY_HAS_CHILDREN);
     commit(request(Command::Rename, first, u"Moved"), software, 1);
     CHECK(read(request(Command::Open, software, u"Moved\\Child")) == child);
     CHECK(tree.read(request(Command::Open, software, create.name), reply) == st::OBJECT_NAME_NOT_FOUND);

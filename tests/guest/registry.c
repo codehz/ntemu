@@ -1,4 +1,4 @@
-// Registry syscall coverage on the SQLite-backed store.
+// Native hive reads and guest registry mutations.
 #include "win.h"
 
 typedef unsigned short WCHAR; typedef unsigned int NTSTATUS;
@@ -110,7 +110,8 @@ void mainCRTStartup(void) {
     // Enumeration of fixed base keys and values.
     ret = 0;
     st = NtEnumerateValueKey(h, 0, 0, buf, sizeof(buf), &ret);
-    if (st != 0 || ret != 22) test_fail("registry: first value enum failed\n", 9);
+    if (st != 0 || ret < 12 || ret != 12 + *(DWORD*)(buf + 8))
+        test_fail("registry: first value enum failed\n", 9);
     DWORD last = 0;
     for (DWORD i = 0;; ++i) {
         ret = 0;
@@ -129,7 +130,10 @@ void mainCRTStartup(void) {
     if (NtOpenKey(&h, 0x20019, &soa) != 0) test_fail("registry: SYSTEM open failed\n", 12);
     ret = 0;
     st = NtEnumerateKey(h, 0, 0, buf, 4, &ret);
-    if (st != 0xC0000023u || ret != 48) test_fail("registry: enumerate small buffer\n", 13);
+    if (st != 0xC0000023u || ret <= 16 || ret > sizeof(buf)) test_fail("registry: enumerate small buffer\n", 13);
+    DWORD required = ret;
+    if (NtEnumerateKey(h, 0, 0, buf, required, &ret) || ret != required || ret != 16 + *(DWORD*)(buf + 12))
+        test_fail("registry: enumerate exact buffer\n", 51);
     int saw_ccs = 0;
     for (DWORD i = 0; i < 40; ++i) {
         ret = 0;
@@ -160,7 +164,7 @@ void mainCRTStartup(void) {
     OA coa = {sizeof(OA), 0, parent, &cn, 0x40, 0, 0, 0};
     HANDLE child = 0;
     DWORD disp = 0;
-    st = NtCreateKey(&child, 0x2001F, &coa, 0, 0, 0, &disp);
+    st = NtCreateKey(&child, 0xf003f, &coa, 0, 0, 0, &disp);
     if (st != 0 || disp != 1 || !child) test_fail("registry: create child failed\n", 16);
 
     static WCHAR vname[] = L"TestValue";
@@ -185,11 +189,11 @@ void mainCRTStartup(void) {
     if (st != 0 || ret != 30 || !u16_eq_ascii(buf + 12, 18, "TestValue"))
         test_fail("registry: enum custom value mismatch\n", 21);
 
-    // Existing create returns OBJECT_NAME_EXISTS and disposal.
+    // Existing create succeeds with REG_OPENED_EXISTING_KEY.
     HANDLE again = 0;
     disp = 0;
     st = NtCreateKey(&again, 0x2001F, &coa, 0, 0, 0, &disp);
-    if (st != 0 || disp != 2) test_fail("registry: existing create mismatch\n", 22);
+    if (st != 0 || disp != 2 || !again) test_fail("registry: existing create mismatch\n", 22);
     if (again) CloseHandle(again);
 
     // Rename the key, verify child protection, then delete values and key.
@@ -200,7 +204,7 @@ void mainCRTStartup(void) {
     USTR subu = wstr(subname);
     OA suboa = {sizeof(OA), 0, child, &subu, 0x40, 0, 0, 0};
     HANDLE subh = 0;
-    if (NtCreateKey(&subh, 0x2001F, &suboa, 0, 0, 0, &disp) != 0 || !subh)
+    if (NtCreateKey(&subh, 0xf003f, &suboa, 0, 0, 0, &disp) != 0 || !subh)
         test_fail("registry: create child failed\n", 22);
     if (NtDeleteKey(child) != 0xC0000180u) test_fail("registry: delete parent with child status\n", 22);
     if (NtDeleteKey(subh) != 0) test_fail("registry: delete child key failed\n", 22);
