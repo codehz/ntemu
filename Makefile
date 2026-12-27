@@ -126,6 +126,7 @@ cmake-upstream: all
 .PHONY: windows-http windows-https
 windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py
+	@python3 tests/http_policy.py
 
 windows-https: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py --https

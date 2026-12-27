@@ -11,6 +11,7 @@ static const WORD headers[] = L"X-Upload: binary\r\n";
 #define HEADER_LEN (sizeof(headers) / sizeof(WORD) - 1)
 enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
 static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
+static WORD target[128];
 
 #define HTTP_ASYNC 0x10000000
 typedef void (*HttpCallback)(HANDLE, ULONG_PTR, DWORD, void*, DWORD);
@@ -68,6 +69,11 @@ static WORD http_port(Wide* host, DWORD* flags) {
     }
     DWORD value = 0;
     while (*port >= '0' && *port <= '9') value = value * 10 + *port++ - '0';
+    if (*port == '/') {
+        DWORD n = 0;
+        while (*port && n + 1 < sizeof(target) / sizeof(*target)) target[n++] = *port++;
+        paths[POST] = target;
+    }
     if (*port || !value || value > 65535) test_fail("invalid port", 1);
     return (WORD)value;
 }

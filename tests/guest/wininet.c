@@ -182,6 +182,7 @@ void mainCRTStartup(void) {
     if (failure == 'r' || failure == 't') read_failure(connection, flags);
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
+    else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!InternetCloseHandle(connection) || !InternetCloseHandle(session))
         fail_http("close");
