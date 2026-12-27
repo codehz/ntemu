@@ -78,7 +78,7 @@ def check_growth(scenario, role, samples, report):
             raise SystemExit(f'{scenario} {role}: rising {metric} idle minima {series}; see {report}')
 
 
-def run(scenario, rounds, path):
+def run(scenario, rounds, path, depth):
     log = Path(f'build/soak-{scenario}.log')
     report = log.with_suffix('.tsv')
     stats = Path(path + '.tsv')
@@ -127,10 +127,24 @@ def run(scenario, rounds, path):
     shutil.copyfile(stats, retention)
     with retention.open() as stream:
         rows = 0
+        exits = ports = packets = 0
         for row in csv.DictReader(stream, delimiter='\t'):
             rows += 1
+            # In this isolated session only the parent remains after the
+            # second worker exits; the parent itself leaves zero owners.
+            if scenario == 'io-exit' and int(row['owners']):
+                exits += 1
+                if not int(row['exit_ports']) or int(row['exit_packets']) < 8:
+                    raise SystemExit(f"PID {row['pid']} did not release its IOCP backlog; see {retention}")
+                ports += int(row['exit_ports'])
+                packets += int(row['exit_packets'])
             if int(row['expired']):
                 raise SystemExit(f"{scenario}: expired namespace entries after PID {row['pid']}; see {retention}")
+        if scenario == 'io-exit':
+            if exits != 2 * rounds:
+                raise SystemExit(f'Expected {2 * rounds} worker exits, saw {exits}; see {retention}')
+            print(f'io-exit: {exits} workers, {depth * exits} pending reads, '
+                  f'{ports} ports and {packets} queued packets released')
         if rows < rounds:
             raise SystemExit(f'{scenario}: incomplete server retention samples; see {retention}')
     for role, history in samples.items():
@@ -155,4 +169,4 @@ if __name__ == '__main__':
         raise SystemExit(f'NTEMU_SOAK_SCENARIOS must select from {", ".join(available)}')
     for scenario in dict.fromkeys(selected):
         with tempfile.TemporaryDirectory() as directory:
-            run(scenario, rounds, directory + '/nt.sock')
+            run(scenario, rounds, directory + '/nt.sock', depth)

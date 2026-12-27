@@ -494,7 +494,11 @@ struct Session {
         if (tit->second == 0) drop_if_unused(objid);
     }
 
-    void release_all(u64 pid) {
+    struct ExitIo {
+        size_t ports = 0, packets = 0;
+    };
+
+    void release_all(u64 pid, ExitIo* io) {
         auto pit = user_refs.find(pid);
         if (pit == user_refs.end()) return;
         std::vector<std::pair<u64, u32>> held(pit->second.begin(), pit->second.end());
@@ -505,7 +509,19 @@ struct Session {
             if (tit == total_refs.end()) continue;
             if (tit->second > count) tit->second -= count;
             else tit->second = 0;
-            if (tit->second == 0) drop_if_unused(id);
+            if (tit->second) continue;
+            // Count only completion ports losing their last reference here,
+            // never shared ports that survive in another process.
+            if (io) {
+                auto it = objects.find(id);
+                if (it != objects.end() && it->second->type == ObjType::IoCompletion) {
+                    auto& port = static_cast<ServerCompletion&>(*it->second);
+                    std::lock_guard lk(port.mu);
+                    ++io->ports;
+                    io->packets += port.packets.size();
+                }
+            }
+            drop_if_unused(id);
         }
     }
 };
@@ -568,19 +584,20 @@ struct Server {
     Server() {
         if (const char* path = std::getenv("NTEMU_SERVER_STATS"); path && *path) {
             stats = std::fopen(path, "wex");
-            if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\texpired\tprocs\towners\tfiles\tpipes\theap_used\theap_free\n");
+            if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\texpired\tprocs\towners\tfiles\tpipes\t"
+                                           "heap_used\theap_free\texit_ports\texit_packets\n");
         }
     }
 
-    void sample_retention(u64 pid) {
+    void sample_retention(u64 pid, const Session::ExitIo& io) {
         size_t permanent = 0;
         for (const auto& [id, obj] : ss.objects) permanent += obj->permanent;
         auto [names, expired] = k.ns().temporary_names();
         auto heap = ::mallinfo2();
-        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
+        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
                      static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
                      names, expired, ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
-                     ss.pipes.size(), heap.uordblks, heap.fordblks);
+                     ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets);
         std::fflush(stats);
     }
 
@@ -3103,8 +3120,9 @@ struct Server {
         // Release mappings, locks and pipes before waking process waiters.
         // Dropping the implicit reference may erase ps itself.
         auto proc = ps.proc;
-        ss.release_all(pid);
-        if (stats) sample_retention(pid);
+        Session::ExitIo io;
+        ss.release_all(pid, stats ? &io : nullptr);
+        if (stats) sample_retention(pid, io);
         signal_exit(*proc);
     }
 
