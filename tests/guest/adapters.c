@@ -79,6 +79,52 @@ void mainCRTStartup(void) {
                 test_fail("interface entry", 11);
         }
     }
+    typedef DWORD (__stdcall *Adapters)(DWORD,DWORD,void*,void*,DWORD*);
+    Adapters adapters = (Adapters)GetProcAddress(dll, "GetAdaptersAddresses");
+    typedef struct Unicast {
+        DWORD length, flags;
+        struct Unicast *next;
+        BYTE *address;
+        DWORD size;
+    } Unicast;
+    typedef struct Adapter {
+        DWORD length, index;
+        struct Adapter *next;
+        char *name;
+        Unicast *first;
+    } Adapter;
+    static ULONG_PTR buffer[8192];
+    if (!adapters) test_fail("missing adapters", 13);
+    const DWORD families[] = {0, 2, 23};
+    for (int f = 0; f < 3; ++f) {
+        DWORD family = families[f], size = 0;
+        // Skip anycast, multicast, DNS servers, friendly names and DNS suffixes.
+        DWORD flags = 0x82e;
+        err = adapters(family, flags, 0, 0, &size);
+        if (err != 111 || !size || size > sizeof(buffer)) test_fail("adapter sizing", err | 1);
+        err = adapters(family, flags, 0, buffer, &size);
+        if (err) test_fail("adapters", err);
+        for (DWORD i = 0; i < table->count; ++i) {
+            Row *row = table->rows + i;
+            if (family && family != row->address[0]) continue;
+            Adapter *a = (Adapter*)buffer;
+            while (a && a->index != row->index) a = a->next;
+            if (!a || !a->name || !*a->name) test_fail("adapter identity", 14);
+            int matched = 0;
+            for (Unicast *u = a->first; u; u = u->next) {
+                if (!u->address || u->size < 16 || (family && u->address[0] != family))
+                    test_fail("adapter family", 15);
+                if (u->address[0] != row->address[0]) continue;
+                DWORD start = row->address[0] == 2 ? 4 : 8;
+                DWORD end = start == 4 ? 8 : 24;
+                if (u->size < end) test_fail("short sockaddr", 16);
+                DWORD j = start;
+                while (j < end && row->address[j] == u->address[j]) ++j;
+                if (j == end) matched = 1;
+            }
+            if (!matched) test_fail("adapter address", 17);
+        }
+    }
     release(links);
     if (!found) test_fail("loopback interface", 12);
     release(table);

@@ -211,6 +211,13 @@ NTSYS(NtQueryInformationToken) {
             return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
         case 5:  // TokenPrimaryGroup
             return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
+        case 6: { // TokenDefaultDacl: one GENERIC_ALL ACE for the token user.
+            u8 acl[16 + sizeof(kUserSid)] = {2, 0, sizeof(acl), 0, 1, 0, 0, 0,
+                                             0, 0, sizeof(acl) - 8, 0, 0, 0, 0, 0x10};
+            std::memcpy(acl + 16, kUserSid, sizeof(kUserSid));
+            return put_sid_info(buf, len, ret, acl, sizeof(acl), 0, false, 8);
+        }
+        case 41: return put_fixed<u64>(buf, len, ret, 0); // TokenProcessTrustLevel: unprotected
         case 8: return put_fixed<u32>(buf, len, ret, tok->kind);
         case 9:
             if (tok->kind != 2) return st::INVALID_INFO_CLASS;

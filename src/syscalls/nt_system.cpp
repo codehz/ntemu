@@ -696,12 +696,14 @@ NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
     return valid_security(out) ? st::SUCCESS : invalid_sd;
 }
 
-static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file) {
+static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file, bool* directory = nullptr) {
     HandleEntry entry;
     if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
     if (entry.obj->type == ObjType::File) {
         file = std::static_pointer_cast<File>(entry.obj);
         if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
+    } else if (directory && entry.obj->type == ObjType::Directory) {
+        *directory = true;
     } else if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
     if (!file && !entry.obj->server_obj) return st::INVALID_HANDLE;
     req.key = entry.obj->server_obj;
@@ -718,12 +720,17 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
 NTSYS(NtQuerySecurityObject) {
     cm::Request req;
     std::shared_ptr<File> file;
-    auto s = security_request(c, req, false, file);
+    bool directory = false;
+    auto s = security_request(c, req, false, file, &directory);
     if (!ok(s)) return s;
     auto& vm = AddressSpace::get();
     if (!c.arg(4) || !vm.writable(c.arg(4), 4)) return st::ACCESS_VIOLATION;
     std::vector<u8> data;
-    if (file) {
+    if (directory) {
+        // Object directories have no explicit mandatory label.
+        s = cm::query_security(cm::default_file_security(), req.options & ~0x10u, data);
+        if (!ok(s)) return s;
+    } else if (file) {
         std::vector<u8> sd;
         s = disk::load(file->fd, sd);
         if (ok(s)) s = cm::query_security(sd, req.options, data);
