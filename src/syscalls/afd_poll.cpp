@@ -2,6 +2,8 @@
 #include <poll.h>
 #include <cerrno>
 #include <chrono>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
 #include "boot.hpp"
 
 namespace nt {
@@ -15,7 +17,7 @@ constexpr u32 receive = 1, expedited = 2, send_ready = 4, disconnect = 8, abort_
 
 // AFD_POLL is buffered. Snapshot all entries before compacting results into
 // the same guest buffer, and keep the file descriptions alive while sleeping.
-NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info) {
+NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info, std::unique_ptr<SocketMessage>& pending) {
     if (size < sizeof(PollHeader)) return st::INVALID_PARAMETER;
     auto header = *gp<PollHeader>(in);
     auto n = header.count;
@@ -38,34 +40,57 @@ NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info) {
         fds.push_back({file->fd, mask, 0});
         refs.push_back(std::move(file));
     }
-    using namespace std::chrono;
-    bool forever = header.timeout == INT64_MAX || header.timeout == INT64_MIN;
-    auto ticks = header.timeout < 0 ? -(__int128)header.timeout : (__int128)header.timeout - system_time_100ns();
-    auto now = steady_clock::now();
-    auto max_ns = (steady_clock::time_point::max() - now).count();
-    auto deadline = now + nanoseconds(ticks <= 0 ? 0 : ticks > max_ns / 100 ? max_ns : (i64)ticks * 100);
-    for (;;) {
-        auto ns = std::max<i64>(0, (deadline - steady_clock::now()).count());
-        timespec ts{ns / 1000000000, ns % 1000000000};
-        if (::ppoll(fds.data(), n, forever ? nullptr : &ts, nullptr) >= 0) break;
-        if (errno != EINTR) return st::UNSUCCESSFUL;
+    auto collect = [header, out, requests = std::move(requests), refs = std::move(refs), fds = std::move(fds)]
+                   (int epoll) mutable -> u32 {
+        u32 n = fds.size();
+        if (epoll >= 0) {
+            std::map<int, u32> masks;
+            for (auto& fd : fds) masks[fd.fd] |= fd.events;
+            for (auto [fd, mask] : masks) {
+                epoll_event ev{mask, {}};
+                if (epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &ev)) return 0;
+            }
+            return 1;
+        }
+        int rc;
+        do rc = ::poll(fds.data(), n, 0); while (rc < 0 && errno == EINTR);
+        if (!rc && epoll == -1) return 0;
+        header.count = 0;
+        auto* result = gp<PollEntry>(out + 16);
+        for (u32 i = 0; i < n; ++i) {
+            auto re = fds[i].revents;
+            if (!re) continue;
+            u32 events = 0;
+            if (re & POLLIN) events |= receive | accept_ready;
+            if (re & POLLPRI) events |= expedited;
+            if (re & POLLOUT) events |= send_ready | connect_ready;
+            if (re & (POLLHUP | POLLRDHUP)) events |= disconnect | receive;
+            if (re & POLLERR) events = abort_event | connect_failed;
+            events &= requests[i].events;
+            if (events) result[header.count++] = {requests[i].handle, events, st::SUCCESS};
+        }
+        *gp<PollHeader>(out) = header;
+        return 16 + 16 * header.count;
+    };
+    info = collect(header.timeout ? -1 : -2);
+    if (info) return st::SUCCESS;
+
+    // A single ring poll watches the entire set plus its deadline. Cancellation
+    // therefore needs only one CQE, even when several descriptors wake together.
+    auto op = std::make_unique<SocketMessage>();
+    op->poll_fd = epoll_create1(EPOLL_CLOEXEC);
+    if (op->poll_fd < 0 || !collect(op->poll_fd)) return st::INSUFFICIENT_RESOURCES;
+    if (header.timeout != INT64_MAX && header.timeout != INT64_MIN) {
+        auto ticks = header.timeout < 0 ? -header.timeout : std::max<i64>(1, header.timeout - system_time_100ns());
+        itimerspec spec{};
+        spec.it_value = {ticks / 10000000, ticks % 10000000 * 100};
+        op->timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+        epoll_event ev{EPOLLIN, {}};
+        if (op->timer_fd < 0 || timerfd_settime(op->timer_fd, 0, &spec, nullptr) ||
+            epoll_ctl(op->poll_fd, EPOLL_CTL_ADD, op->timer_fd, &ev)) return st::INSUFFICIENT_RESOURCES;
     }
-    header.count = 0;
-    auto* result = gp<PollEntry>(out + 16);
-    for (u32 i = 0; i < n; ++i) {
-        auto re = fds[i].revents;
-        if (!re) continue;
-        u32 events = 0;
-        if (re & POLLIN) events |= receive | accept_ready;
-        if (re & POLLPRI) events |= expedited;
-        if (re & POLLOUT) events |= send_ready | connect_ready;
-        if (re & (POLLHUP | POLLRDHUP)) events |= disconnect | receive;
-        if (re & POLLERR) events |= abort_event | connect_failed;
-        events &= requests[i].events;
-        if (events) result[header.count++] = {requests[i].handle, events, st::SUCCESS};
-    }
-    *gp<PollHeader>(out) = header;
-    info = 16 + 16ull * header.count;
-    return st::SUCCESS;
+    op->collect = [collect = std::move(collect)]() mutable { return collect(-2); };
+    pending = std::move(op);
+    return st::PENDING;
 }
 }  // namespace nt

@@ -239,6 +239,8 @@ class IoRing {
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
                 status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+            } else if (op->message && op->message->collect) {
+                op->transferred = op->message->collect();
             } else if (op->message) {
                 auto& d = *op->message;
                 if (d.address_length) *d.address_length = d.msg.msg_namelen;
@@ -285,7 +287,8 @@ public:
         auto len = op.len - op.transferred;
         if (op.message) {
             auto& m = *op.message;
-            if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
+            if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
+            else if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
             else io_uring_prep_recvmsg(entry, fd, &m.msg, m.flags);
         } else if (op.file->dev == File::Dev::Pipe) {
             if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);

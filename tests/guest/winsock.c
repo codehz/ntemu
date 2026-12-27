@@ -62,6 +62,22 @@ WS int send(Socket, const char*, int, int);
 WS int recv(Socket, char*, int, int);
 WS int shutdown(Socket, int);
 
+static void async_poll(Socket a, Socket b, Addr local) {
+    DWORD (__stdcall *ioctl)(Socket, HANDLE, void*, void*, ULONG_PTR*, DWORD, void*, DWORD, void*, DWORD) =
+        GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtDeviceIoControlFile");
+    struct { long long timeout; DWORD count, unique; Socket socket; DWORD mask, status; } p = {-20000000,1,0,a,1,0};
+    HANDLE ev = CreateEventA(0, 1, 0, 0);
+    ULONG_PTR iosb[2];
+    if (ioctl(a, ev, 0, 0, iosb, 0x12024, &p, 32, &p, 32) != 259 || !CancelIoEx((HANDLE)a, (void*)iosb) ||
+        WaitForSingleObject(ev, 1000) || (DWORD)iosb[0] != 0xc0000120) fail("poll cancel\n");
+    if (ioctl(a, ev, 0, 0, iosb, 0x12024, &p, 32, &p, 32) != 259 ||
+        sendto(b, "p", 1, 0, &local, 16) != 1 || WaitForSingleObject(ev, 1000) ||
+        iosb[0] || iosb[1] != 32 || p.count != 1 || p.mask != 1) fail("poll pending\n");
+    char ch;
+    if (recvfrom(a, &ch, 1, 0, 0, 0) != 1 || ch != 'p') fail("poll drain\n");
+    CloseHandle(ev);
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
@@ -103,6 +119,7 @@ void mainCRTStartup(void) {
     char buf[8];
     if (recvfrom(a, buf, 8, 0, &peer, &size) != 3 || peer.address != local.address || !peer.port ||
         buf[0] != 'u' || buf[1] != 'd' || buf[2] != 'p') fail("receive\n");
+    async_poll(a, b, local);
     udp_async(a, b, local);
     if (closesocket(a) || closesocket(b)) fail("close\n");
     tcp_loopback();

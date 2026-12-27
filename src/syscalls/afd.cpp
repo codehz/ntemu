@@ -128,7 +128,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
     LOG_TRACE("[afd] ioctl %x input %u output %u", code, size, capacity);
     auto& vm = AddressSpace::get();
     if ((size && !vm.readable(in, size)) || (capacity && !vm.writable(out, capacity))) return st::ACCESS_VIOLATION;
-    if (code == 0x12024) return afd_poll(in, size, out, capacity, info);
+    if (code == 0x12024) return afd_poll(in, size, out, capacity, info, pending);
     std::unique_lock lk(ep.mu);
     switch (code) {
         case 0x12037: // QUERY_HANDLES: TLI endpoints have no separate TDI file objects.
