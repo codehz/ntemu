@@ -11,6 +11,7 @@
 #include <sys/eventfd.h>
 #include <liburing.h>
 #include "afd.hpp"
+#include "dir_notify.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -107,6 +108,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
     int range_fd = -1;
+    std::shared_ptr<DirectoryWatch> watch;
     ~PendingOp() { if (range_fd >= 0) ::close(range_fd); }
 };
 
@@ -399,6 +401,12 @@ class IoRing {
                         c.file_range(op->file->server_obj, RangeOp::Cancel, 0, 0, 0, op->offset);
                     c.disconnect();
                 }
+            } else if (op->watch) {
+                status = op->watch->collect(op->buf, op->len, op->offset, op->transferred);
+                if (status == st::PENDING) {
+                    status = resubmit(*op);
+                    if (status == st::PENDING) continue;
+                }
             } else if (op->range_fd >= 0) {
                 // POLLIN is a grant, not a byte count.
                 status = st::SUCCESS;
@@ -483,7 +491,9 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.range_fd >= 0) {
+        if (op.watch) {
+            io_uring_prep_poll_add(entry, op.watch->fd, POLLIN);
+        } else if (op.range_fd >= 0) {
             io_uring_prep_poll_add(entry, op.range_fd, POLLIN);
         } else if (op.message) {
             auto& m = *op.message;
@@ -633,9 +643,11 @@ static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& er
 
 static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0,
-                               u64 offset = 0, std::unique_ptr<SocketMessage> message = {}, int range_fd = -1) {
+                               u64 offset = 0, std::unique_ptr<SocketMessage> message = {}, int range_fd = -1,
+                               std::shared_ptr<DirectoryWatch> watch = {}) {
     auto op = std::make_shared<PendingOp>();
     op->range_fd = range_fd;
+    op->watch = std::move(watch);
     op->message = std::move(message);
     op->file = f;
     op->event_raw = event_raw;
@@ -896,6 +908,46 @@ NTSYS(NtClose) {
 }
 
 // ---- read/write ----------------------------------------------------------------------------
+
+static NTSTATUS notify_directory(Call& c, u32 cls) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    if (!f->directory) return st::NOT_A_DIRECTORY;
+    if (cls != 1 && cls != 2) return st::INVALID_INFO_CLASS;
+    u64 iosb = c.arg(4), buf = c.arg(5);
+    u32 len = c.arg32(6), filter = c.arg32(7);
+    bool tree = c.flag(8);
+    if (!filter || (filter & ~0x17fu) || !len || (buf & 3)) return st::INVALID_PARAMETER;
+    auto& as = AddressSpace::get();
+    if (!as.writable(iosb, 16) || !as.writable(buf, len)) return st::ACCESS_VIOLATION;
+    std::shared_ptr<DirectoryWatch> watch;
+    {
+        std::lock_guard lk(f->mu);
+        watch = f->directory_watch;
+        if (!watch || watch->filter != filter || watch->tree != tree) {
+            watch = std::make_shared<DirectoryWatch>(f->fd, filter, tree);
+            if (watch->fd < 0) return errno_status(errno);
+            f->directory_watch = watch;
+        }
+    }
+    if (!file_is_sync(*f))
+        return submit_pending(f, c.arg(1), c.arg(2), c.arg(3), iosb, buf, len, false, 0, cls, {}, -1, watch);
+    u32 used = 0;
+    pollfd ready{watch->fd, POLLIN, 0};
+    do {
+        if (::poll(&ready, 1, -1) < 0) {
+            if (errno == EINTR && !thread_terminating()) { s = st::PENDING; continue; }
+            return errno_status(errno);
+        }
+        s = watch->collect(buf, len, cls, used);
+    } while (s == st::PENDING);
+    complete_io(f, c.arg(1), c.arg(2), c.arg(3), iosb, s, used, false);
+    return s;
+}
+
+NTSYS(NtNotifyChangeDirectoryFile) { return notify_directory(c, 1); }
+NTSYS(NtNotifyChangeDirectoryFileEx) { return notify_directory(c, c.arg32(9)); }
 
 NTSYS(NtLockFile) {
     NTSTATUS s;

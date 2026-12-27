@@ -22,6 +22,7 @@
   重命名替换检查目标的删除共享权限。独立打开保留各自的文件位置，`FileNameInformation` 随同一路径的重命名更新。可撤销删除未决；被替换的旧句柄关闭时不会删除新文件。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryInformationByName`：FileStatInformation / FileStatBasicInformation；`NtSetInformationObject`：继承与保护关闭标志。
+- `NtNotifyChangeDirectoryFile` `NtNotifyChangeDirectoryFileEx`：普通和扩展记录、子树相对路径、名称与元数据过滤、取消和溢出重枚举。跨批次移动可能拆成删除与新增；已删除对象的扩展元数据不完整。大小和写入过滤共用修改事件。
 - `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtDeviceIoControlFile` `NtFsControlFile`
 - `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
 - `NtUnmapViewOfSection` `NtUnmapViewOfSectionEx` `NtQuerySection` `NtExtendSection` `NtAreMappedFilesTheSame`

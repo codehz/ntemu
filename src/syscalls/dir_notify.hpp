@@ -1,0 +1,20 @@
+#pragma once
+#include "file_internal.hpp"
+#include <map>
+
+namespace nt {
+struct DirectoryWatch {
+    int fd = -1;
+    u32 filter;
+    bool tree;
+    std::string root;
+    std::map<int, std::string> paths;
+    std::mutex mu;
+
+    DirectoryWatch(int directory, u32 filter, bool tree);
+    ~DirectoryWatch();
+    NTSTATUS collect(u64 buffer, u32 size, u32 cls, u32& used);
+private:
+    bool add(const std::string& prefix);
+};
+}  // namespace nt

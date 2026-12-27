@@ -174,6 +174,7 @@ struct File : Object {
     std::shared_ptr<FileIoState> io_state;
     int local_close_fd = -1; // lazy eventfd shared by AFD polls observing last close
     bool locally_closed = false;
+    std::shared_ptr<struct DirectoryWatch> directory_watch;
     void close_io();
 };
 
