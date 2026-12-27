@@ -16,6 +16,7 @@
 - `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtCancelIoFileEx`：提交取消后返回，原请求独立完成；调用方须等到通知后再重用缓冲区。达到挂起请求上限时，新请求返回 `STATUS_INSUFFICIENT_RESOURCES`，已提交请求仍可取消。
+  取消与正常完成并发时，原请求仍可成功。最终状态发布前已写入传输字节数；事件唤醒与 IOCP 包对应同一份完成结果。
 - `NtLockFile` `NtUnlockFile`：磁盘文件支持共享和独占字节范围锁。冲突时同步句柄可重试；要求立即失败或使用异步句柄时返回 `STATUS_LOCK_NOT_GRANTED`。
 - `NtQueryInformationFile` `NtSetInformationFile`：含文件完成端口关联。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`

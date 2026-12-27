@@ -387,6 +387,56 @@ static void test_kill_reads(void) {
     CloseHandle(port);
 }
 
+struct Writer {
+    HANDLE pipe, start;
+};
+
+static DWORD __stdcall race_write(void* arg) {
+    struct Writer* w = arg;
+    DWORD n;
+    if (WaitForSingleObject(w->start, 5000) || !WriteFile(w->pipe, "x", 1, &n, 0) || n != 1)
+        test_fail("race writer\n", 81);
+    return 0;
+}
+
+static void test_completion_race(void) {
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
+    OVERLAPPED o;
+    for (DWORD i = 1; i <= 16; ++i) {
+        struct Writer w;
+        HANDLE reader = make_pipe_pair("\\\\.\\pipe\\nt-ovl-complete", &w.pipe);
+        w.start = CreateEventA(0, 0, 0, 0);
+        zero_ovl(&o);
+        o.hEvent = CreateEventA(0, 1, 0, 0);
+        if (!port || !w.start || !o.hEvent || CreateIoCompletionPort(reader, port, i, 0) != port)
+            test_fail("race setup\n", 82);
+        char data = 0;
+        DWORD n;
+        expect_pending(ReadFile(reader, &data, 1, &n, &o));
+        HANDLE writer = CreateThread(0, 0, race_write, &w, 0, 0);
+        if (!writer || !SetEvent(w.start)) test_fail("race start\n", 83);
+        if (!CancelIoEx(reader, &o) && GetLastError() != 1168) test_fail("race cancel result\n", 84);
+        if (WaitForSingleObject(o.hEvent, 5000)) test_fail("race event\n", 85);
+        BOOL success = o.Internal == 0;
+        if (success ? (o.InternalHigh != 1 || data != 'x') : (o.Internal != STATUS_CANCELLED || o.InternalHigh))
+            test_fail("race iosb\n", 86);
+        ULONG_PTR key;
+        void* ctx;
+        BOOL ok = GetQueuedCompletionStatus(port, &n, &key, &ctx, 5000);
+        if (!!ok != success || (!ok && GetLastError() != ERROR_OPERATION_ABORTED) ||
+            key != i || ctx != &o || n != o.InternalHigh) test_fail("race packet\n", 87);
+        if (WaitForSingleObject(writer, 5000)) test_fail("race join\n", 88);
+        CloseHandle(writer);
+        CloseHandle(w.start);
+        CloseHandle(reader);
+        CloseHandle(w.pipe);
+        CloseHandle(o.hEvent);
+        if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+            test_fail("extra race packet\n", 89);
+    }
+    CloseHandle(port);
+}
+
 void mainCRTStartup(void) {
     test_file_offsets();
     test_apc();
@@ -394,6 +444,7 @@ void mainCRTStartup(void) {
     test_cancel_pressure();
     test_close_race();
     test_kill_reads();
+    test_completion_race();
     test_out("overlapped ok\n");
     ExitProcess(0);
 }

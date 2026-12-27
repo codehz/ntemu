@@ -60,8 +60,9 @@ inline T* out_ptr(u64 p) { return p ? reinterpret_cast<T*>(p) : nullptr; }
 inline void put_iosb(u64 iosb, NTSTATUS s, u64 info) {
     if (!iosb) return;
     auto* io = reinterpret_cast<IoStatusBlock*>(iosb);
-    io->Status = s;
     io->Information = info;
+    // Pollers can reuse the IOSB as soon as they observe the final status.
+    __atomic_store_n(&io->Status, static_cast<u64>(s), __ATOMIC_RELEASE);
 }
 
 // Runtime state, defined in trap.cpp.

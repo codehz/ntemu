@@ -101,8 +101,8 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     std::shared_ptr<Event> event_obj;
     std::shared_ptr<Thread> apc_thread;
     std::mutex mu;
-    bool cancel_requested = false;
-    bool completing = false;
+    enum class Phase { Pending, Cancelling, Completing };
+    Phase phase = Phase::Pending; // protected by mu, independent of ring membership
     bool in_ring = false; // protected by IoRing::sq
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
@@ -144,7 +144,7 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     // request again. Close still waits for notification before releasing IOCP.
     {
         std::lock_guard lk(op->mu);
-        op->completing = true;
+        op->phase = PendingOp::Phase::Completing;
     }
     put_iosb(op->iosb, status, info);
     if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
@@ -343,6 +343,12 @@ class IoRing {
         return entry;
     }
 
+    NTSTATUS resubmit(PendingOp& op) {
+        std::lock_guard lk(op.mu);
+        if (op.phase == PendingOp::Phase::Cancelling) return st::CANCELLED;
+        return submit(op) ? st::PENDING : st::INSUFFICIENT_RESOURCES;
+    }
+
     void consume() {
         for (;;) {
             io_uring_cqe* cqe;
@@ -375,10 +381,8 @@ class IoRing {
                 m.accepted = nullptr;
                 status = accepted(result, op->transferred);
                 if (status == st::PENDING) {
-                    std::lock_guard lk(op->mu);
-                    if (op->cancel_requested) status = st::CANCELLED;
-                    else if (submit(*op)) continue;
-                    else status = st::INSUFFICIENT_RESOURCES;
+                    status = resubmit(*op);
+                    if (status == st::PENDING) continue;
                 }
             } else if (op->message && op->message->connecting && !op->message->buffers.empty()) {
                 // Keep one cancellation identity across connect and partial sends.
@@ -389,11 +393,9 @@ class IoRing {
                 data.iov_len -= result;
                 if (m.sending && !result) status = socket_error(EPIPE);
                 else if (data.iov_len) {
-                    std::lock_guard lk(op->mu);
                     m.sending = true;
-                    if (op->cancel_requested) status = st::CANCELLED;
-                    else if (submit(*op)) continue;
-                    else status = st::INSUFFICIENT_RESOURCES;
+                    status = resubmit(*op);
+                    if (status == st::PENDING) continue;
                 }
             } else if (op->message && op->message->collect) {
                 op->transferred = op->message->collect();
@@ -409,20 +411,16 @@ class IoRing {
             } else if (op->file->pipe_message) {
                 status = pipe_message_try(*op->file, op->buf, op->len, op->writing, op->transferred);
                 if (status == st::PENDING) {
-                    std::lock_guard lk(op->mu);
-                    if (op->cancel_requested) status = st::CANCELLED;
-                    else if (submit(*op)) continue;
-                    else status = st::INSUFFICIENT_RESOURCES;
+                    status = resubmit(*op);
+                    if (status == st::PENDING) continue;
                 }
             } else if (!result && op->len) {
                 status = op->file->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
             } else {
                 op->transferred += result;
                 if (op->writing && op->transferred < op->len) {
-                    std::lock_guard lk(op->mu);
-                    if (op->cancel_requested) status = st::CANCELLED;
-                    else if (submit(*op)) continue;
-                    else status = st::INSUFFICIENT_RESOURCES;
+                    status = resubmit(*op);
+                    if (status == st::PENDING) continue;
                 }
             }
             // Release the AcceptEx reservation before signaling completion.
@@ -508,7 +506,7 @@ public:
 
     void cancel(PendingOp& op) {
         std::lock_guard lk(sq);
-        // Between stages cancel_requested prevents resubmission. Never send
+        // Between stages the cancelling phase prevents resubmission. Never send
         // a cancel for an already consumed tag that can be reused later.
         if (!op.in_ring) return;
         auto* entry = reserve(true);
@@ -535,9 +533,9 @@ void unwatch_socket(u64 id) {
 
 static bool request_cancel(PendingOp& op) {
     std::lock_guard lk(op.mu);
-    if (op.completing) return false;
-    if (!op.cancel_requested) {
-        op.cancel_requested = true;
+    if (op.phase == PendingOp::Phase::Completing) return false;
+    if (op.phase == PendingOp::Phase::Pending) {
+        op.phase = PendingOp::Phase::Cancelling;
         io_ring().cancel(op);
     }
     return true;
