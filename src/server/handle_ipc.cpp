@@ -1,0 +1,277 @@
+#include "server_internal.hpp"
+
+namespace nt::server {
+namespace {
+constexpr NTSTATUS disconnected = 0xc0000037, mismatch = 0xc000021f;
+struct Signal {
+    int fd = -1;
+    ~Signal() { if (fd >= 0) ::close(fd); }
+    NTSTATUS pending(int& out) {
+        if (fd < 0) fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        out = fd;
+        return fd < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
+    }
+    void wake() {
+        if (fd < 0) return;
+        while (::eventfd_write(fd, 1) < 0 && errno == EINTR) {}
+        ::close(fd);
+        fd = -1;
+    }
+};
+
+// Queue pins are independent of the sender's handle table. Materialize only
+// after checking receiver capacity, including for synchronous replies.
+struct Packet {
+    Session& ss;
+    Ipc msg;
+    u64 from = 0;
+    explicit Packet(Session& s) : ss(s) {}
+    ~Packet() {
+        if (msg.handle) ss.release(0, msg.handle);
+        if (msg.view) ss.release(0, msg.view);
+    }
+    NTSTATUS capture(Conn& c, Ipc& io, u16 type) {
+        if (io.data.size() < 40) return st::INVALID_PARAMETER;
+        if (io.handle) {
+            auto& table = ss.procs.at(c.pid)->transfers;
+            auto it = table.find(io.handle);
+            if (it == table.end()) return st::INVALID_HANDLE;
+            auto& e = it->second;
+            if (io.access & ~e.access) return st::ACCESS_DENIED;
+            msg.access = io.access ? io.access : e.access;
+            ss.acquire(0, e.objid);
+            msg.handle = e.objid;
+        }
+        if (io.view) {
+            auto obj = ss.find_object(io.view);
+            if (!obj || obj->type != ObjType::Section || !ss.holds_ref(c.pid, io.view)) return st::INVALID_HANDLE;
+            ss.acquire(0, io.view);
+            msg.view = io.view;
+            msg.size = io.size;
+        }
+        from = io.port;
+        msg.data = std::move(io.data);
+        msg.id = io.id;
+        auto p = msg.data.data();
+        std::memcpy(p + 4, &type, 2);
+        std::memcpy(p + 8, &c.pid, 8);
+        std::memcpy(p + 16, &c.tid, 8);
+        std::memcpy(p + 24, &io.id, 4);
+        return st::SUCCESS;
+    }
+    NTSTATUS deliver(Conn& c, Ipc& io) {
+        if (msg.data.size() > io.capacity) {
+            io.capacity = msg.data.size();
+            return st::BUFFER_TOO_SMALL;
+        }
+        auto& ps = *ss.procs.at(c.pid);
+        if ((msg.handle || msg.view) && ps.next_remote_handle >= 0x7ffffff8) return st::NO_MEMORY;
+        auto stage = [&](u64 id, u32 access) -> u64 {
+            if (!id) return 0;
+            u64 h = ps.next_remote_handle;
+            ps.next_remote_handle += 4;
+            auto& e = ps.transfers[h];
+            e.objid = id;
+            e.access = access;
+            ss.acquire(c.pid, id);
+            return h;
+        };
+        io.handle = stage(msg.handle, msg.access);
+        io.access = msg.access;
+        io.view = stage(msg.view, 6);
+        io.size = msg.size;
+        io.id = msg.id;
+        io.data = std::move(msg.data);
+        return st::SUCCESS;
+    }
+};
+struct Transaction {
+    Signal signal;
+    NTSTATUS status = st::PENDING;
+    bool async = false;
+    std::unique_ptr<Packet> reply;
+    void finish(NTSTATUS s) { status = s; signal.wake(); }
+};
+} // namespace
+
+struct Session::Endpoint {
+    bool listener = false, closed = false;
+    u64 peer = 0, parent = 0, context = 0, limit = 0;
+    u32 handshake = 0;
+    Signal ready;
+    std::deque<std::unique_ptr<Packet>> queue;
+    std::map<u32, Transaction> requests;
+    void enqueue(std::unique_ptr<Packet> msg) {
+        queue.push_back(std::move(msg));
+        ready.wake();
+    }
+    void stop() {
+        closed = true;
+        ready.wake();
+        queue.clear();
+        for (auto& [id, t] : requests) if (t.status == st::PENDING) t.finish(disconnected);
+    }
+};
+
+void Session::disconnect_port(Port& port) {
+    auto node = ipc_ports.extract(port.server_obj);
+    if (!node) return;
+    auto& ep = *node.mapped();
+    ep.stop();
+    for (auto& [id, other] : ipc_ports) {
+        if (other->peer == port.server_obj) other->stop();
+        if (ep.peer == id && other->listener)
+            std::erase_if(other->queue, [&](auto& p) { return p->from == port.server_obj; });
+    }
+}
+
+NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
+    using A = IpcAction;
+    auto& ports = ss.ipc_ports;
+    auto create = [&](bool listener) -> Session::Endpoint& {
+        auto obj = std::make_shared<Port>();
+        io.port = ss.add_object(obj);
+        ss.acquire(c.pid, io.port);
+        if (listener && !io.name.empty()) {
+            std::shared_ptr<Object> old;
+            k.ns().insert(io.name, obj, old);
+        }
+        auto ep = std::make_shared<Session::Endpoint>();
+        ep->listener = listener;
+        ports.emplace(io.port, ep);
+        return *ep;
+    };
+    auto id = [&] { if (!ss.next_ipc_transaction) ++ss.next_ipc_transaction; return ss.next_ipc_transaction++; };
+    if (io.action == A::Create || io.action == A::Connect) {
+        std::shared_ptr<Object> obj;
+        auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
+        if (!ok(s)) return s;
+        if (obj && obj->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
+        if (io.action == A::Create) {
+            if (obj) return st::OBJECT_NAME_COLLISION;
+            create(true).limit = io.size;
+            return st::SUCCESS;
+        }
+        if (!obj) return st::OBJECT_NAME_NOT_FOUND;
+        auto it = ports.find(obj->server_obj);
+        if (it == ports.end() || it->second->closed) return disconnected;
+        auto& listener = *it->second;
+        io.id = id();
+        auto msg = std::make_unique<Packet>(ss);
+        s = msg->capture(c, io, 10);
+        if (!ok(s)) return s;
+        auto& ep = create(false);
+        ep.peer = obj->server_obj;
+        ep.handshake = io.id;
+        msg->from = io.port;
+        ep.limit = io.size = listener.limit;
+        s = ep.requests[io.id].signal.pending(fd);
+        if (s == st::PENDING) listener.enqueue(std::move(msg));
+        else ss.release(c.pid, io.port);
+        return s;
+    }
+    if (!ss.holds_ref(c.pid, io.port)) return st::INVALID_HANDLE;
+    auto it = ports.find(io.port);
+    if (it == ports.end()) return disconnected;
+    auto& ep = *it->second;
+    if (io.action == A::Disconnect) {
+        ss.disconnect_port(static_cast<Port&>(*ss.find_object(io.port)));
+        return st::SUCCESS;
+    }
+    if (io.action == A::Collect) {
+        auto t = ep.requests.find(io.id);
+        if (t == ep.requests.end()) return mismatch;
+        auto s = t->second.status;
+        if (s == st::PENDING) return t->second.signal.pending(fd);
+        if (ok(s)) s = t->second.reply->deliver(c, io);
+        ep.requests.erase(t);
+        return s;
+    }
+    if (ep.closed) return disconnected;
+    if (io.action == A::Receive || io.action == A::Listen) {
+        auto receive = [&](Session::Endpoint& source) {
+            auto s = source.queue.front()->deliver(c, io);
+            io.context = source.context;
+            if (ok(s)) source.queue.pop_front();
+            return s;
+        };
+        if (!ep.queue.empty()) return receive(ep);
+        if (ep.listener && io.action == A::Receive)
+            for (auto& [n, child] : ports)
+                if (child->parent == io.port && !child->queue.empty()) return receive(*child);
+        return ep.ready.pending(fd);
+    }
+    if (io.action == A::Accept) {
+        for (auto& [n, client] : ports) {
+            if (client->peer != io.port || client->handshake != io.id || !client->requests.count(io.id)) continue;
+            auto& t = client->requests.at(io.id);
+            if (!(io.flags & 1)) {
+                t.finish(0xc0000041);
+                return st::SUCCESS;
+            }
+            auto msg = std::make_unique<Packet>(ss);
+            auto s = msg->capture(c, io, 2);
+            if (!ok(s)) return s;
+            t.reply = std::move(msg);
+            auto& server = create(false);
+            server.peer = n;
+            server.limit = ep.limit;
+            server.parent = client->peer;
+            server.context = io.context;
+            client->peer = io.port;
+            if (io.flags & 2) t.finish(st::SUCCESS);
+            else server.handshake = io.id;
+            return st::SUCCESS;
+        }
+        return mismatch;
+    }
+    if (io.action == A::Cancel) {
+        if (!io.id) return st::SUCCESS;
+        if (!ep.requests.erase(io.id)) return mismatch;
+        if (ports.count(ep.peer)) std::erase_if(ports.at(ep.peer)->queue, [&](auto& m) { return m->msg.id == io.id; });
+        return st::SUCCESS;
+    }
+    auto dest = ports.find(ep.peer);
+    if (ep.listener && io.action == A::Reply)
+        dest = std::find_if(ports.begin(), ports.end(), [&](auto& p) {
+            return p.second->requests.count(io.id) && ports.count(p.second->peer) && ports.at(p.second->peer)->parent == io.port;
+        });
+    if (dest == ports.end() || dest->second->closed) return disconnected;
+    auto& peer = *dest->second;
+    if (io.action == A::Complete) {
+        if (!ep.handshake || !peer.requests.count(ep.handshake)) return mismatch;
+        peer.requests.at(ep.handshake).finish(st::SUCCESS);
+        ep.handshake = 0;
+        return st::SUCCESS;
+    }
+    if (io.data.size() > ep.limit) return 0xc000002f;
+    auto msg = std::make_unique<Packet>(ss);
+    if (io.action == A::Reply) {
+        auto t = peer.requests.find(io.id);
+        if (t == peer.requests.end() || t->second.status != st::PENDING) return mismatch;
+        auto s = msg->capture(c, io, 2);
+        if (!ok(s)) return s;
+        if (!t->second.async) {
+            t->second.reply = std::move(msg);
+            t->second.finish(st::SUCCESS);
+            return st::SUCCESS;
+        }
+        peer.requests.erase(t);
+    } else {
+        io.id = id();
+        auto s = msg->capture(c, io, io.action == A::Send ? 3 : 1);
+        if (!ok(s)) return s;
+        if (io.action == A::Request) {
+            auto& t = ep.requests[io.id];
+            t.async = io.flags & 1;
+            if (!t.async && t.signal.pending(fd) != st::PENDING) {
+                ep.requests.erase(io.id);
+                return st::INSUFFICIENT_RESOURCES;
+            }
+        }
+    }
+    peer.enqueue(std::move(msg));
+    if (ports.count(peer.parent)) ports.at(peer.parent)->ready.wake();
+    return fd >= 0 ? st::PENDING : st::SUCCESS;
+}
+} // namespace nt::server

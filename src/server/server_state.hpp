@@ -30,6 +30,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "ipc.hpp"
 
 #include "boot.hpp"
 #include "kernel.hpp"
@@ -380,6 +381,12 @@ struct ServerTimer : Object {
 };
 
 struct Session {
+    struct Endpoint;
+    std::map<u64, std::shared_ptr<Endpoint>> ipc_ports;
+    u32 next_ipc_transaction = 1;
+
+    void disconnect_port(Port& port);
+
     std::map<u64, std::shared_ptr<Object>> objects;
     std::map<u64, ServerTimer*> timers; // active only; objects owns timers
     struct TimerApc {

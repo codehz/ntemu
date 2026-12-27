@@ -72,6 +72,7 @@ void Server::unwatch_fd(int fd) {
 
 void Server::init_namespace() {
     for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
+                                  u"\\RPC Control",
                                   u"\\Sessions", u"\\Sessions\\1", u"\\Sessions\\1\\BaseNamedObjects",
                                   u"\\Sessions\\1\\AppContainerNamedObjects", u"\\Sessions\\1\\Windows"}) {
         std::shared_ptr<Object> existing;

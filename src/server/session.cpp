@@ -2,6 +2,7 @@
 
 namespace nt::server {
 
+
 Clock::time_point Session::expire_timers(Clock::time_point now) {
     auto next = Clock::time_point::max();
     for (auto it = timers.begin(); it != timers.end();) {
@@ -69,6 +70,7 @@ void Session::drop_if_unused(u64 objid) {
     auto it = objects.find(objid);
     if (it == objects.end()) return;
     if (it->second->permanent) return;
+    if (it->second->type == ObjType::Port) disconnect_port(static_cast<Port&>(*it->second));
     if (it->second->type == ObjType::Directory && kernel().ns().populated(it->second->name)) return;
     if (it->second->type == ObjType::Job) {
         auto& job = static_cast<ServerJob&>(*it->second);

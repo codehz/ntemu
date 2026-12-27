@@ -5,6 +5,20 @@ namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
     switch (op) {
+        case Op::IpcControl: {
+            if (in_fd >= 0) ::close(in_fd);
+            Ipc io;
+            if (!conn.pid || !io.decode(in)) return reply_status(conn, st::INVALID_PARAMETER);
+            int fd = -1;
+            NTSTATUS status = ipc(conn, io, fd);
+            BufOut out;
+            out.w32(status);
+            if (status == st::SUCCESS || status == st::PENDING || status == st::BUFFER_TOO_SMALL) {
+                io.name.clear();
+                io.encode(out);
+            }
+            return reply(conn, out, status == st::PENDING ? fd : -1);
+        }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
         case Op::NewProcess:

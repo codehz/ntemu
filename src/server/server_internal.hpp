@@ -7,6 +7,8 @@
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
 
+#include "ipc.hpp"
+
 namespace nt::server {
 
 struct Server {
@@ -15,6 +17,8 @@ struct Server {
     Session ss;
     Kernel& k = kernel();
     void handle_job(Conn& conn, BufIn& in);
+    NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);
+    std::shared_ptr<Object> lookup_held(Conn& conn, u64 id, ObjType kind, NTSTATUS& s);
     int epoll_fd = -1;
     int timer_fd = -1;
     int ntsync_fd = -1;
@@ -51,7 +55,6 @@ struct Server {
 
     void reply_status(Conn& conn, NTSTATUS s);
 
-    std::shared_ptr<Object> lookup_held(Conn& conn, u64 id, ObjType kind, NTSTATUS& s);
 
     static void put_section_reply(BufOut& o, NTSTATUS status, u64 id, const ServerSection& sec);
 

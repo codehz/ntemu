@@ -107,7 +107,12 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### CSR / ALPC
 
-- `NtConnectPort` `NtAlpcSendWaitReceivePort`
+- `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
+- `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
+- `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`
+- `NtAlpcCreatePortSection` `NtAlpcDeletePortSection` `NtAlpcCreateSectionView` `NtAlpcDeleteSectionView`
+
+同一 server 内支持双向请求、应答配对、等待超时及断开唤醒。ALPC 支持单句柄与共享视图属性；不支持传统 LPC 连接视图及完整安全上下文。CSR 初始化应答与通用端口传输分开处理。
 
 ### WNF
 
@@ -213,15 +218,10 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### ALPC 与端口
 
-`NtAcceptConnectPort` `NtCompleteConnectPort` `NtListenPort` `NtCreatePort` `NtCreateWaitablePort`
-`NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx` `NtReplyWaitReplyPort`
-`NtRequestPort` `NtRequestWaitReplyPort` `NtQueryInformationPort` `NtQueryPortInformationProcess`
+`NtCreateWaitablePort` `NtReplyWaitReplyPort` `NtQueryInformationPort` `NtQueryPortInformationProcess`
 `NtReadRequestData` `NtWriteRequestData`
 `NtRegisterProtocolAddressInformation` `NtRegisterThreadTerminatePort` `NtSecureConnectPort`
-`NtAlpcAcceptConnectPort` `NtAlpcCancelMessage` `NtAlpcConnectPort` `NtAlpcConnectPortEx`
-`NtAlpcCreatePort` `NtAlpcCreatePortSection` `NtAlpcCreateResourceReserve` `NtAlpcCreateSectionView`
-`NtAlpcCreateSecurityContext` `NtAlpcDeletePortSection` `NtAlpcDeleteResourceReserve`
-`NtAlpcDeleteSectionView` `NtAlpcDeleteSecurityContext` `NtAlpcDisconnectPort`
+`NtAlpcCreateResourceReserve` `NtAlpcDeleteResourceReserve` `NtAlpcCreateSecurityContext` `NtAlpcDeleteSecurityContext`
 `NtAlpcImpersonateClientContainerOfPort` `NtAlpcImpersonateClientOfPort` `NtAlpcOpenSenderProcess`
 `NtAlpcOpenSenderThread` `NtAlpcQueryInformation` `NtAlpcQueryInformationMessage`
 `NtAlpcRevokeSecurityContext` `NtAlpcSetInformation`

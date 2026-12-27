@@ -128,6 +128,25 @@ void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& re
     call(proto::Op::JobControl, request.b, response);
 }
 
+NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
+    wait_fd = -1;
+    if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;
+    proto::BufOut out;
+    io.encode(out);
+    if (out.b.size() > proto::kMaxMessage) return st::INVALID_PARAMETER;
+    std::vector<u8> response;
+    call(Op::IpcControl, out.b, response, -1, &wait_fd);
+    proto::BufIn in(response);
+    auto status = in.r32();
+    if (!in.ok || ((status == st::SUCCESS || status == st::PENDING || status == st::BUFFER_TOO_SMALL) &&
+                   !io.decode(in))) {
+        if (wait_fd >= 0) ::close(wait_fd);
+        wait_fd = -1;
+        return st::UNSUCCESSFUL;
+    }
+    return status;
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

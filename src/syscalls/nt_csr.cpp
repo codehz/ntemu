@@ -245,6 +245,9 @@ u64 csr_send(Call& c) {
 
 void csr_init() { shared(); }
 
+NTSTATUS ipc_connect(Call& c);
+NTSTATUS ipc_send_wait(Call& c);
+
 NTSYS(NtConnectPort) {
     // (PortHandle, PortName, SecurityQos, ClientView, ServerView, MaxMessageLength,
     //  ConnectionInformation, ConnectionInformationLength)
@@ -258,6 +261,10 @@ NTSYS(NtConnectPort) {
     if (ni.kind != static_cast<u32>(ObjType::Port)) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
+    }
+    if (!(ni.aux & 1)) {
+        client().release_object(ni.objid);
+        return ipc_connect(c);
     }
     auto port = std::make_shared<Port>();
     port->csr = (ni.aux & 1) != 0;
@@ -308,7 +315,7 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (port->csr) return csr_send(c);
-    return st::INVALID_HANDLE;
+    return ipc_send_wait(c);
 }
 
 }  // namespace nt
