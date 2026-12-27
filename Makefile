@@ -93,6 +93,9 @@ python-manager: all
 python-broken: all
 	@python3 tests/python_broken.py
 
+python-soak: all
+	@python3 tests/python_soak.py
+
 python-concurrency: python-threads python-subprocess python-spawn python-queue python-pool python-files python-wal \
                     python-shm python-workers python-manager python-broken
 
@@ -120,4 +123,4 @@ clean:
 
 .PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess \
         python-spawn python-queue python-pool python-files python-wal python-shm python-workers python-manager \
-        python-broken python-concurrency
+        python-broken python-concurrency python-soak
