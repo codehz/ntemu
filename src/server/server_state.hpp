@@ -274,6 +274,7 @@ struct ServerJob : Object {
 };
 
 struct ProcState {
+    std::string system_kind;
     int epoch_fd = -1;
     u64* handle_epoch = nullptr;
     std::vector<std::shared_ptr<ServerJob>> jobs;

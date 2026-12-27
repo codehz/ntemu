@@ -286,13 +286,14 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     return ci;
 }
 
-AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth) {
+AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::string& kind) {
     BufOut o;
     o.w64(pid);
     o.w64(auth);
     o.w64(static_cast<u64>(::getpid()));
     o.w64(static_cast<u64>(::syscall(SYS_gettid)));
     std::vector<u8> rsp;
+    if (!kind.empty()) o.wbytes(kind);
     call(Op::AttachProcess, o.b, rsp);
     BufIn in(rsp);
     AttachProcessInfo ai;

@@ -15,6 +15,8 @@ struct Server {
     RegistryWorker registry;  // Outlives Session and the last key's watch cancellation.
     u64 next_connection = 1;
     Session ss;
+    std::string system_root;
+    int spawn_host(u64 pid, u64 auth);
     Kernel& k = kernel();
     void handle_job(Conn& conn, BufIn& in);
     NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);

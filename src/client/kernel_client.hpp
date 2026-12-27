@@ -211,7 +211,7 @@ public:
                                      const std::u16string& cwd, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err);
-    AttachProcessInfo attach_process(u64 pid, u64 auth);
+    AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
     ProcessStateInfo process_state(u64 proc_obj);
     DescribeInfo describe_object(u64 objid);

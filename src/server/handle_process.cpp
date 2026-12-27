@@ -474,12 +474,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 host_pid = in.r64();
             u64 host_tid = in.r64();
             close_in_fd();
+            auto kind = in.at < in.n ? in.rbytes() : std::string{};
             if (!in.ok || conn.pid != 0 || auth == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
             auto pit = ss.procs.find(pid);
-            if (pit == ss.procs.end() || pit->second->auth != auth) {
+            if (pit == ss.procs.end() || pit->second->auth != auth || pit->second->system_kind != kind) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }

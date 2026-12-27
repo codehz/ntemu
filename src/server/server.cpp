@@ -144,6 +144,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
 
     g_verbose = 0;
     auto* srv = new Server();
+    srv->system_root = root;
     srv->epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
     srv->timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
     if (srv->epoll_fd < 0 || srv->timer_fd < 0) {
