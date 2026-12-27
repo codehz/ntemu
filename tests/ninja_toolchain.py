@@ -2,25 +2,32 @@
 from pathlib import Path
 import tempfile
 
-from llvm_compat import clang, kernel32, lld, run, windows
+from llvm_compat import llvm, run, windows
 
 ninja = Path('.work/ninja/ninja.exe')
+clang = llvm / 'bin/clang.exe'
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / 'build.ninja').write_text(f'''rule cc
-  command = "{windows(clang)}" --target=x86_64-w64-mingw32 -MMD -MF $out.d -c $in -o $out
+  command = "{windows(clang)}" -MMD -MF $out.d -c $in -o $out
   depfile = $out.d
   deps = gcc
 rule link
-  command = "{windows(lld)}" -flavor link /entry:mainCRTStartup /subsystem:console /nodefaultlib $in "{windows(kernel32)}" /out:$out
+  command = "{windows(clang)}" $in -o $out
 build main.obj: cc main.c
 build value.obj: cc value.c
 build app.exe: link main.obj value.obj
 ''')
-    (root / 'main.c').write_text('''__declspec(dllimport) void ExitProcess(unsigned);
+    (root / 'main.c').write_text('''#include <stdio.h>
+#include <stdlib.h>
 unsigned value(void);
-void mainCRTStartup(void) { ExitProcess(value()); }
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    unsigned result = value() + atoi(argv[1]);
+    printf("result=%u\\n", result);
+    return result;
+}
 ''')
     (root / 'value.c').write_text('#include "value.h"\nunsigned value(void) { return VALUE; }\n')
     header = root / 'value.h'
@@ -29,7 +36,9 @@ void mainCRTStartup(void) { ExitProcess(value()); }
         return run(ninja, '-C', windows(root), '-j2', '-v', 'app.exe', code=code)
 
     def check(value):
-        run(root / 'app.exe', code=value)
+        output = run(root / 'app.exe', '3', code=value + 3)
+        if output.splitlines() != [f'result={value + 3}'.encode()]:
+            raise SystemExit(f'Incorrect CRT output: {output!r}')
         if b'no work to do' not in build():
             raise SystemExit('Unexpected rebuild without source changes')
 
@@ -47,4 +56,4 @@ void mainCRTStartup(void) { ExitProcess(value()); }
     header.write_text('#define VALUE 23\n')
     build()
     check(23)
-    print('PASS Ninja -j2, Clang depfiles, selective rebuild, diagnostics and recovery')
+    print('PASS Ninja -j2, Clang UCRT linking, depfiles, selective rebuild, diagnostics and recovery')
