@@ -104,7 +104,7 @@ python-soak-shared-io: all
 	@NTEMU_SOAK_SCENARIOS=shared-io python3 tests/python_soak.py
 
 python-soak-consumers: all
-	@NTEMU_SOAK_SCENARIOS=consumers python3 tests/python_soak.py
+	@NTEMU_SOAK_SCENARIOS=consumers,batches python3 tests/python_soak.py
 
 python-concurrency: python-threads python-subprocess python-spawn python-queue python-pool python-files python-wal \
                     python-shm python-workers python-manager python-broken

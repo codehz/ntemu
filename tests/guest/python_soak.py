@@ -266,7 +266,44 @@ def consume_packets(control, depth):
     control.send(packets)
 
 
-def consumers(ctx, iteration, depth):
+def consume_batches(control, depth):
+    import ctypes as ct
+
+    class Entry(ct.Structure):
+        _fields_ = [('key', ct.c_size_t), ('address', ct.c_size_t),
+                    ('status', ct.c_size_t), ('size', ct.c_uint32)]
+
+    take = ct.WinDLL('kernel32', use_last_error=True).GetQueuedCompletionStatusEx
+    take.argtypes = (ct.c_void_p, ct.POINTER(Entry), ct.c_uint32,
+                     ct.POINTER(ct.c_uint32), ct.c_uint32, ct.c_int)
+    port = control.recv()
+    entries = (Entry * 17)()
+
+    def dequeue(limit, timeout):
+        count = ct.c_uint32(0)
+        if not take(port, entries, limit, ct.byref(count), timeout, False):
+            error = ct.get_last_error()
+            assert error == 258 and not count.value, (error, count.value)
+            return []
+        assert 0 < count.value <= limit
+        return [(e.status, e.size, e.key, e.address) for e in entries[:count.value]]
+
+    assert not dequeue(1, 0)
+    control.send('ready')
+    assert control.recv() == 'drain'
+    packets = []
+    while len(packets) < depth:
+        limit = min(len(entries), depth - len(packets))
+        batch = dequeue(limit, 5000)
+        # The full burst is queued before release; every consumer has a
+        # fixed quota. Verify contiguous FIFO slices, including a short tail.
+        assert len(batch) == limit
+        assert all(b[1] == a[1] + 1 for a, b in zip(batch, batch[1:]))
+        packets.extend(batch)
+    control.send(packets)
+
+
+def consumers(ctx, iteration, depth, batched):
     import _overlapped as ov
     import _winapi as win
 
@@ -275,7 +312,8 @@ def consumers(ctx, iteration, depth):
     try:
         for _ in range(4):
             control, remote = ctx.Pipe()
-            child = ctx.Process(target=consume_packets, args=(remote, depth))
+            target = consume_batches if batched else consume_packets
+            child = ctx.Process(target=target, args=(remote, depth))
             with remote:
                 child.start()
             workers.append((child, control))
@@ -283,20 +321,22 @@ def consumers(ctx, iteration, depth):
                                              0, False, win.DUPLICATE_SAME_ACCESS))
         for _, control in workers:
             assert control.poll(5) and control.recv() == 'ready'
-        # No packets have been posted. Kill one waiting consumer before
-        # releasing the burst so a successful dequeue cannot be lost to exit.
-        victim, _ = workers[iteration % len(workers)]
-        victim.terminate()
-        victim.join(5)
-        assert victim.exitcode == -15, victim.exitcode
+        active = workers.copy()
+        if not batched:
+            # Terminate an empty-queue waiter, not an owner of a delivered packet.
+            victim, _ = active.pop(iteration % len(workers))
+            victim.terminate()
+            victim.join(5)
+            assert victim.exitcode == -15, victim.exitcode
         expected = set()
-        for i in range((len(workers) - 1) * depth):
+        for i in range(len(active) * depth):
             key = (iteration + 1) << 32 | i
             ov.PostQueuedCompletionStatus(port, i, key, i + 1)
             expected.add((0, i, key, i + 1))
-        for child, control in workers:
-            if child is victim:
-                continue
+        if batched:
+            for _, control in active:
+                control.send('drain')
+        for child, control in active:
             assert control.poll(8), 'consumer stalled'
             for packet in control.recv():
                 assert packet in expected, ('duplicate or unexpected packet', packet)
@@ -336,8 +376,8 @@ if __name__ == '__main__':
                 io_exit(ctx, i, int(options[0]))
             elif scenario == 'shared-io':
                 shared_io(ctx, i, int(options[0]))
-            elif scenario == 'consumers':
-                consumers(ctx, i, int(options[0]))
+            elif scenario in ('consumers', 'batches'):
+                consumers(ctx, i, int(options[0]), scenario == 'batches')
             else:
                 workload(ctx, i)
             checkpoint(i, manager)
