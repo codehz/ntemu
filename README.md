@@ -100,7 +100,8 @@ make compat
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
   `OBJ_INHERIT` 句柄继承（file/section/event/mutex/semaphore/process/thread/port 等通过 server `DescribeObject` 传递
-  fd/元数据）。子进程控制台可继承父控制台、申请可见终端或隐藏控制台；环境块目前使用默认环境，尚未复制任意父进程环境块。
+  fd/元数据）。子进程控制台可继承父控制台、申请可见终端或隐藏控制台。顶层进程使用默认 Windows 环境；
+  子进程继承启动时的环境快照，显式指定的环境块替代继承值。
   多实例通过同一 server 共享命名对象、等待、section 与文件共享模式；server 空闲（最后一个客户端断开）后退出。
 - 跨进程内存：`NtReadVirtualMemory`/`NtReadVirtualMemoryEx`、`NtWriteVirtualMemory` 通过 Linux
   `process_vm_readv`/`process_vm_writev`（进程启动时 `PR_SET_PTRACER_ANY`）；远程 `NtAllocateVirtualMemory(Ex)` 由 server

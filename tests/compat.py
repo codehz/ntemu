@@ -12,6 +12,7 @@ cmd = r'C:\Windows\System32\cmd.exe'
 # label, command, expected exit, required output line, optional executable
 cases = [
     ('directory', r'dir /b C:\Windows', 0, b'System32', None),
+    ('environment', 'set NTEMU_CHILD=bar&& cmd /c set NTEMU_CHILD', 0, b'NTEMU_CHILD=bar', None),
     ('cwd', r'cd C:\Windows & cd', 0, br'C:\Windows', None),
     ('child-exit', 'cmd /c exit /b 7', 7, None, None),
     ('pipe', 'echo abc | findstr b', 0, b'abc', 'findstr.exe'),

@@ -44,6 +44,8 @@ __declspec(dllimport) __declspec(noreturn) void __stdcall ExitProcess(DWORD code
 __declspec(dllimport) void __stdcall Sleep(DWORD ms);
 __declspec(dllimport) BOOL __stdcall CloseHandle(HANDLE h);
 __declspec(dllimport) DWORD __stdcall GetModuleFileNameA(HANDLE module, char* buf, DWORD size);
+__declspec(dllimport) DWORD __stdcall GetEnvironmentVariableW(const unsigned short*, unsigned short*, DWORD);
+__declspec(dllimport) BOOL __stdcall SetEnvironmentVariableW(const unsigned short*, const unsigned short*);
 
 __declspec(dllimport) BOOL __stdcall CreateProcessA(LPCSTR app, LPSTR cmd, void* pa, void* ta, BOOL inherit,
                                                    DWORD flags, void* env, LPCSTR cwd, struct STARTUPINFOA* si,

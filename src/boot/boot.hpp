@@ -19,6 +19,10 @@ struct BootConfig {
 };
 extern BootConfig g_config;
 
+// Internal --child ABI: inherited memfd containing a double-NUL terminated UTF-16 block.
+constexpr int kChildEnvironmentFd = 3;
+constexpr size_t kMaxEnvironmentBytes = 32 * 1024 * 1024;
+
 struct BootSpec {
     std::u16string image;    // DOS path (C:\...) or NT path
     std::u16string cmdline;

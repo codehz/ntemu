@@ -13,8 +13,8 @@
 
 ## P0：批处理和多进程
 
-- **真实命令回归**：最小 rootfs 包含 `cmd.exe`，不保证有 `findstr.exe`、`where.exe` 等工具。分别报告缺文件、非预期退出、输出不符和超时。先验证目录、管道、子进程退出码；不要把可选工具缺失计作通过。
-- **环境继承**：子进程启动时仍重新生成默认环境。验收：`set FOO=bar&& cmd /c set FOO` 输出 `FOO=bar`，显式 Unicode 环境和空环境不混入默认值，子进程修改不影响父进程。
+- **真实命令回归**：`make compat` 需要 `cmd.exe`，额外的 `findstr.exe`、`where.exe` 和 `sort.exe` 缺失时单独记为 SKIP。检查输出、退出码与超时，不用本地化错误消息判断结果。
+- **环境继承**：`make compat` 检查嵌套 `cmd /c set`，`tests/guest/process.c` 检查 `CreateProcess` 的环境传递。
 - **注册表冷启动**：并发首次导入曾出现 `database is locked` 和无事务可提交。验收：多个进程共享同一临时 root 并发启动，能读取一致的数据；导入失败不得留下已完成标记。不要删除日常使用的 `registry.db` 做实验。
 
 ## P1：让原生 ntdll 线程池工作

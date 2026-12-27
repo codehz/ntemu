@@ -5,6 +5,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <linux/futex.h>
+#include <sys/mman.h>
 
 #include <poll.h>
 #include <algorithm>
@@ -697,8 +698,40 @@ static std::u16string read_pp_ustr(u64 pp, u32 off, bool normalized) {
     return std::u16string(gp<const char16_t>(buf), us->Length / 2);
 }
 
-static bool spawn_child_host(u64 pid, u64 auth) {
+// Environment is separately allocated, unlike the inline relative UNICODE_STRINGs.
+static NTSTATUS child_environment(u64 pp, u64& addr, size_t& bytes) {
+    addr = *gp<u64>(pp + 0x80);
+    if (!addr) {
+        u64 parent = *gp<u64>(process().peb + 0x20);
+        if (!AddressSpace::get().readable(parent, 0x88)) return st::ACCESS_VIOLATION;
+        addr = *gp<u64>(parent + 0x80);
+    }
+    if (addr & 1) return st::INVALID_PARAMETER;
+    bool zero = false;
+    for (bytes = 0; bytes < kMaxEnvironmentBytes;) {
+        u64 cur = addr + bytes;
+        size_t n = std::min<size_t>(4096 - (cur & 4095), kMaxEnvironmentBytes - bytes);
+        if (!AddressSpace::get().readable(cur, n)) return st::ACCESS_VIOLATION;
+        auto* p = gp<const char16_t>(cur);
+        for (size_t i = 0; i < n / 2; ++i) {
+            bytes += 2;
+            if (!p[i] && zero) return st::SUCCESS;
+            zero = !p[i];
+        }
+    }
+    return st::INVALID_PARAMETER;
+}
+
+static bool spawn_child_host(u64 pid, u64 auth, u64 env, size_t bytes) {
+    // Keep large blocks out of both the server's RPC packet and Linux argv/envp.
+    int fd = ::memfd_create("ntemu-env", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    if (::write(fd, gp<const void>(env), bytes) != static_cast<ssize_t>(bytes)) {
+        ::close(fd);
+        return false;
+    }
     pid_t p = ::fork();
+    if (p != 0) ::close(fd);
     if (p < 0) return false;
     if (p == 0) {
         ::setsid();
@@ -709,7 +742,10 @@ static bool spawn_child_host(u64 pid, u64 auth) {
         std::snprintf(as, sizeof(as), "%llu", static_cast<unsigned long long>(auth));
         std::snprintf(ls, sizeof(ls), "%d", g_verbose);
         std::string root = fs_root();
-        ::syscall(SYS_close_range, 3u, ~0u, 0);
+        if (fd == kChildEnvironmentFd) {
+            if (::fcntl(fd, F_SETFD, 0) < 0) ::_exit(127);
+        } else if (::dup2(fd, kChildEnvironmentFd) < 0) ::_exit(127);
+        ::syscall(SYS_close_range, kChildEnvironmentFd + 1, ~0u, 0);
         ::execl("/proc/self/exe", "ntemu", "--child", ps, as, root.c_str(), ls, static_cast<char*>(nullptr));
         ::_exit(127);
     }
@@ -799,7 +835,11 @@ NTSYS(NtCreateUserProcess) {
     u64 pp = c.arg(8);
     u64 ci_ptr = c.arg(9);
     if (!process_out || !thread_out) return st::ACCESS_VIOLATION;
-    if (!pp || !AddressSpace::get().readable(pp, 0x80)) return st::ACCESS_VIOLATION;
+    if (!pp || !AddressSpace::get().readable(pp, 0x88)) return st::ACCESS_VIOLATION;
+    u64 env;
+    size_t env_bytes;
+    NTSTATUS es = child_environment(pp, env, env_bytes);
+    if (!ok(es)) return es;
     u32 pp_flags = *gp<u32>(pp + 0x8);
     bool normalized = (pp_flags & 1) != 0;
     std::u16string image = read_pp_ustr(pp, 0x60, normalized);
@@ -941,7 +981,7 @@ NTSYS(NtCreateUserProcess) {
         client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
         return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
     }
-    if (!spawn_child_host(ci.pid, ci.auth)) {
+    if (!spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         ::close(pfd);
         ::close(tfd);

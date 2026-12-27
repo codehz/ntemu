@@ -174,15 +174,15 @@ static std::string system32_file(const char* name) {
     return rp.exists ? rp.host : std::string();
 }
 
-static void put_ustr(u64 at, u64& pool, const std::u16string& s) {
+static void put_ustr(u64 at, u64& pool, const std::u16string& s, u16 capacity = 0) {
     auto* us = gp<UnicodeString>(at);
     us->Length = static_cast<u16>(s.size() * 2);
-    us->MaximumLength = static_cast<u16>(s.size() * 2 + 2);
+    us->MaximumLength = std::max(capacity, static_cast<u16>(s.size() * 2 + 2));
     us->pad = 0;
     us->Buffer = pool;
     std::memcpy(gp<void>(pool), s.data(), s.size() * 2);
     *gp<char16_t>(pool + s.size() * 2) = 0;
-    pool += align_up(s.size() * 2 + 2, 8);
+    pool += align_up(std::max<size_t>(capacity, s.size() * 2 + 2), 8);
 }
 
 std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status) {
@@ -699,9 +699,16 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     }
     // Process parameters, normalized: every pointer is absolute.
     const std::u16string& cmdline = spec.cmdline;
-    std::vector<std::u16string> env = default_environment();
+    std::vector<std::u16string> env;
     size_t env_chars = 1;
-    for (auto& e : env) env_chars += e.size() + 1;
+    if (parent_pid) {
+        off_t bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
+        if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
+        env_chars = bytes / 2;
+    } else {
+        env = default_environment();
+        for (auto& e : env) env_chars += e.size() + 1;
+    }
     const std::u16string image_dos = host_to_dos(g_exe->host_path);
     u64 pp_extra = env_chars * 2 + (cmdline.size() + image_dos.size() * 3 + cwd.size() + 32) * 2 + 0x1000;
     u64 pp = alloc_guest(align_up(upp::Size + pp_extra, 0x1000));
@@ -714,9 +721,8 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     *gp<u64>(pp + upp::StandardInput) = hin;
     *gp<u64>(pp + upp::StandardOutput) = hout;
     *gp<u64>(pp + upp::StandardError) = herr;
-    put_ustr(pp + upp::CurrentDirectory, pool, cwd);
-    // RtlSetCurrentDirectory_U sizes its temporary path buffer from DosPath.MaximumLength.
-    gp<UnicodeString>(pp + upp::CurrentDirectory)->MaximumLength = 0x208;
+    // RtlSetCurrentDirectory_U writes up to DosPath.MaximumLength bytes.
+    put_ustr(pp + upp::CurrentDirectory, pool, cwd, 0x208);
     put_ustr(pp + upp::DllPath, pool, u"");
     put_ustr(pp + upp::ImagePathName, pool, image_dos);
     put_ustr(pp + upp::CommandLine, pool, cmdline);
@@ -731,14 +737,16 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     *gp<u32>(pp + upp::ShowWindowFlags) = 1;
     pool = align_up(pool, 16);
     u64 envp = pool;
-    for (auto& e : env) {
-        std::memcpy(gp<void>(pool), e.data(), e.size() * 2);
-        pool += e.size() * 2;
-        *gp<char16_t>(pool) = 0;
-        pool += 2;
+    if (parent_pid) {
+        size_t bytes = env_chars * 2;
+        if (::pread(kChildEnvironmentFd, gp<void>(pool), bytes, 0) != static_cast<ssize_t>(bytes)) _exit(70);
+        ::close(kChildEnvironmentFd);
+    } else {
+        auto* dst = gp<char16_t>(pool);
+        for (auto& e : env) dst = std::copy_n(e.c_str(), e.size() + 1, dst);
+        *dst = 0;
     }
-    *gp<char16_t>(pool) = 0;
-    pool += 2;
+    pool += env_chars * 2;
     *gp<u64>(pp + upp::Environment) = envp;
     *gp<u64>(pp + upp::EnvironmentSize) = env_chars * 2;
     *gp<u64>(pp + upp::CurrentDirectoryHandle) = hcwd;

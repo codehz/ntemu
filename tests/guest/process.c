@@ -12,6 +12,7 @@ void mainCRTStartup(void) {
     test_zero(&si, sizeof(si));
     test_zero(&pi, sizeof(pi));
     si.cb = sizeof(si);
+    if (!SetEnvironmentVariableW(L"NTEMU_CASE", L"p")) test_fail("process: set env failed\n", 6);
     if (!CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi))
         test_fail("process: create child failed\n", 1);
     DWORD wr = WaitForSingleObject(pi.hProcess, 5000);
@@ -20,6 +21,28 @@ void mainCRTStartup(void) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     if (wr != WAIT_OBJECT_0 || code != 0) test_fail("process: child wait failed\n", 2);
+    unsigned short value[8];
+    if (GetEnvironmentVariableW(L"NTEMU_CASE", value, 8) != 1 || value[0] != L'p')
+        test_fail("process: parent env changed\n", 7);
+
+    // Larger than a server RPC packet, with the sentinel after the padding.
+    static unsigned short block[31032];
+    block[0] = L'A';
+    block[1] = L'=';
+    for (unsigned i = 2; i < 31000; ++i) block[i] = L'x';
+    const unsigned short tail[] = L"NTEMU_CASE=界";
+    for (unsigned i = 0; i < sizeof(tail) / 2; ++i) block[31001 + i] = tail[i];
+    for (unsigned i = 0; i < 2; ++i) {
+        test_copy(cmd, path);
+        if (!CreateProcessA(path, cmd, 0, 0, 0, 0x400, block, 0, &si, &pi))
+            test_fail("process: explicit env create failed\n", 8);
+        wr = WaitForSingleObject(pi.hProcess, 5000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (wr != WAIT_OBJECT_0 || code != 11 + i) test_fail("process: explicit env mismatch\n", 9);
+        block[0] = block[1] = 0;
+    }
 
     test_sibling(path, sizeof(path), "sleep.exe");
     test_copy(cmd, path);
