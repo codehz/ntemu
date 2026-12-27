@@ -41,6 +41,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "C_437.NLS",
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll",
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
+    "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
     "zh-CN/KernelBase.dll.mui",
 )]

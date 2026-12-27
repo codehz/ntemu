@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <liburing.h>
+#include "afd.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -151,6 +152,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     bool cancel_requested = false;
     bool finished = false;
     u64 offset = 0;
+    std::unique_ptr<Datagram> datagram;
 };
 
 static std::shared_ptr<FileIoState> get_io_state(const std::shared_ptr<File>& f) {
@@ -237,6 +239,11 @@ class IoRing {
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
                 status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+            } else if (op->datagram) {
+                auto& d = *op->datagram;
+                if (d.address_length) *d.address_length = d.msg.msg_namelen;
+                if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
+                op->transferred = result;
             } else if (!result && op->len) {
                 status = op->file->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
             } else {
@@ -276,7 +283,9 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.file->dev == File::Dev::Pipe) {
+        if (op.datagram) {
+            io_uring_prep_recvmsg(entry, fd, &op.datagram->msg, 0);
+        } else if (op.file->dev == File::Dev::Pipe) {
             if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);
             else io_uring_prep_recv(entry, fd, buf, len, 0);
         } else if (op.writing) {
@@ -367,8 +376,9 @@ static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& er
 
 static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0,
-                               u64 offset = 0) {
+                               u64 offset = 0, std::unique_ptr<Datagram> datagram = {}) {
     auto op = std::make_shared<PendingOp>();
+    op->datagram = std::move(datagram);
     op->file = f;
     op->event_raw = event_raw;
     op->issuer = t_self->tid;
@@ -461,7 +471,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     if (!rp.device.empty()) {
         const std::u16string d = upcase(rp.device);
         std::shared_ptr<File> f;
-        if (d == u"NULL" || d == u"NUL") {
+        if (d == u"AFD" || d == u"AFD\\ENDPOINT" || d == u"AFD\\ASYNCSELECTHLP" || d == u"AFD\\GETPROCADDRESS") {
+            s = afd_open(f, ea_buf, ea_len);
+            if (!ok(s)) return s;
+        } else if (d == u"NULL" || d == u"NUL") {
             f = std::make_shared<File>();
             f->fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
             f->owns_fd = true;
@@ -1189,6 +1202,16 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (f->dev == File::Dev::Afd) {
+        u64 bytes = 0;
+        std::unique_ptr<Datagram> packet;
+        s = afd_ioctl(*f, c, bytes, packet);
+        if (s == st::PENDING)
+            return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, 0, 0, std::move(packet));
+        if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
+        else put_iosb(iosb, s, bytes);
+        return s;
+    }
     if (f->dev != File::Dev::Console) {
         LOG_TRACE("[ioctl] %x on non-console device", code);
         if (iosb) put_iosb(iosb, st::INVALID_DEVICE_REQUEST, 0);

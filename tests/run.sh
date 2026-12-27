@@ -45,6 +45,7 @@ run timer "timer ok"
 run overlapped "overlapped ok"
 run tp_io "pool io ok"
 run pipes "pipes ok"
+run winsock "winsock ok"
 rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 
 if [ "$fail" -eq 0 ]; then

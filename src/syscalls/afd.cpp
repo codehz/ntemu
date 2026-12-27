@@ -1,0 +1,160 @@
+// Native x64 AFD TLI endpoints. Layouts: System Informer phnt/include/ntafd.h.
+#include "afd.hpp"
+#include <netinet/in.h>
+#include <cerrno>
+#include "log.hpp"
+#include "vm.hpp"
+
+namespace nt {
+namespace {
+struct Endpoint : File {
+    std::vector<u8> context;
+    bool nonblocking = false;
+    Endpoint() { dev = Dev::Afd; }
+};
+struct OpenPacket {
+    u32 next;
+    u8 flags, name_length;
+    u16 value_length;
+    char name[16];
+    u32 endpoint_flags, group, family, type, protocol, transport_length;
+};
+struct Buffer { u32 length, pad; u64 data; };
+struct DatagramInfo { u64 buffers; u32 count, flags, tdi_flags, pad; u64 address, length; };
+struct SendInfo { u64 buffers; u32 count, flags; u8 tdi[72]; u32 length, pad; u64 address; };
+static_assert(sizeof(OpenPacket) == 48 && sizeof(Buffer) == 16);
+static_assert(sizeof(DatagramInfo) == 40 && sizeof(SendInfo) == 104);
+
+NTSTATUS socket_error() {
+    switch (errno) {
+        case EADDRINUSE: return 0xc000020a; // STATUS_ADDRESS_ALREADY_EXISTS
+        case EADDRNOTAVAIL: return st::INVALID_ADDRESS;
+        case EACCES: return st::ACCESS_DENIED;
+        case EAGAIN: return st::DEVICE_NOT_READY;
+        case EMSGSIZE: return st::BUFFER_OVERFLOW;
+        case ENOBUFS: return st::INSUFFICIENT_RESOURCES;
+        default: return st::UNSUCCESSFUL;
+    }
+}
+
+NTSTATUS datagram(Endpoint& ep, bool send, u64 in, u32 size, u64& info, std::unique_ptr<Datagram>& pending) {
+    if (size < (send ? sizeof(SendInfo) : sizeof(DatagramInfo))) return st::INVALID_PARAMETER;
+    auto& vm = AddressSpace::get();
+    auto& args = *gp<const DatagramInfo>(in);
+    if (!args.count || args.count > 1024) return st::INVALID_PARAMETER;
+    if (!vm.readable(args.buffers, args.count * sizeof(Buffer))) return st::ACCESS_VIOLATION;
+    auto packet = std::make_unique<Datagram>();
+    auto& msg = packet->msg;
+    packet->buffers.reserve(args.count);
+    for (u32 i = 0; i < args.count; ++i) {
+        auto b = gp<const Buffer>(args.buffers)[i];
+        if (b.length && !(send ? vm.readable(b.data, b.length) : vm.writable(b.data, b.length)))
+            return st::ACCESS_VIOLATION;
+        packet->buffers.push_back({gp<void>(b.data), b.length});
+    }
+    msg.msg_iov = packet->buffers.data();
+    msg.msg_iovlen = args.count;
+    if (send) {
+        auto& dest = *gp<const SendInfo>(in);
+        if (dest.length < 16 || !vm.readable(dest.address, 16)) return st::INVALID_PARAMETER;
+        auto* addr = gp<sockaddr_in>(dest.address);
+        if (addr->sin_family != AF_INET || addr->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+        msg.msg_name = addr;
+        msg.msg_namelen = 16;
+    } else if (args.address) {
+        if (!vm.writable(args.length, 4) || !vm.writable(args.address, 16)) return st::ACCESS_VIOLATION;
+        packet->address_length = gp<u32>(args.length);
+        if (*packet->address_length < 16) return st::BUFFER_TOO_SMALL;
+        msg.msg_name = gp<void>(args.address);
+        msg.msg_namelen = 16;
+    }
+    auto n = send ? ::sendmsg(ep.fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) : ::recvmsg(ep.fd, &msg, MSG_DONTWAIT);
+    if (n < 0) {
+        if (!send && errno == EAGAIN && (!ep.nonblocking || (args.flags & 2))) {
+            pending = std::move(packet);
+            return st::PENDING;
+        }
+        return socket_error();
+    }
+    if (packet->address_length) *packet->address_length = msg.msg_namelen;
+    info = n;
+    return msg.msg_flags & MSG_TRUNC ? st::BUFFER_OVERFLOW : st::SUCCESS;
+}
+}  // namespace
+
+NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
+    auto ep = std::make_shared<Endpoint>();
+    if (size) {
+        if (size < sizeof(OpenPacket) || !AddressSpace::get().readable(ea, size)) return st::INVALID_PARAMETER;
+        OpenPacket p;
+        std::memcpy(&p, gp<void>(ea), sizeof(p));
+        if (p.name_length != 15 || std::memcmp(p.name, "AfdOpenPacketXX", 16) || p.value_length < 24 ||
+            p.value_length > size - 24) return st::INVALID_PARAMETER;
+        LOG_TRACE("[afd] family %u type %u protocol %u transport %u", p.family, p.type, p.protocol, p.transport_length);
+        if (p.family != AF_INET || p.type != SOCK_DGRAM || (p.protocol && p.protocol != IPPROTO_UDP) ||
+            p.transport_length) return st::NOT_SUPPORTED;
+        ep->fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+        if (ep->fd < 0) return socket_error();
+        ep->owns_fd = true;
+    }
+    file = std::move(ep);
+    return st::SUCCESS;
+}
+
+NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<Datagram>& receive) {
+    auto& ep = static_cast<Endpoint&>(file);
+    u64 in = c.arg(6), out = c.arg(8);
+    u32 size = c.arg32(7), capacity = c.arg32(9), code = c.arg32(5);
+    LOG_TRACE("[afd] ioctl %x input %u output %u", code, size, capacity);
+    auto& vm = AddressSpace::get();
+    if ((size && !vm.readable(in, size)) || (capacity && !vm.writable(out, capacity))) return st::ACCESS_VIOLATION;
+    std::lock_guard lk(ep.mu);
+    switch (code) {
+        case 0x12047: // SET_CONTEXT
+            if (!size || size > 65536) return st::INVALID_PARAMETER;
+            ep.context.assign(gp<u8>(in), gp<u8>(in) + size);
+            return st::SUCCESS;
+        case 0x12043: // GET_CONTEXT
+            if (ep.context.empty()) return st::INVALID_PARAMETER;
+            if (capacity < ep.context.size()) return st::BUFFER_TOO_SMALL;
+            info = ep.context.size();
+            std::memcpy(gp<void>(out), ep.context.data(), info);
+            return st::SUCCESS;
+        case 0x12003: { // BIND
+            if (size < 20 || capacity < 16) return st::INVALID_PARAMETER;
+            sockaddr_in addr;
+            std::memcpy(&addr, gp<void>(in + 4), sizeof(addr));
+            if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+            if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return socket_error();
+            [[fallthrough]];
+        }
+        case 0x1202f: { // GET_ADDRESS
+            if (capacity < 16) return st::BUFFER_TOO_SMALL;
+            socklen_t len = 16;
+            if (::getsockname(ep.fd, gp<sockaddr>(out), &len)) return socket_error();
+            info = len;
+            return st::SUCCESS;
+        }
+        case 0x1203b: // SET_INFORMATION
+            if (size < 9 || *gp<u32>(in) != 2) return st::NOT_SUPPORTED;
+            ep.nonblocking = *gp<u8>(in + 8) != 0;
+            return st::SUCCESS;
+        case 0x1207b: { // GET_INFORMATION
+            if (size < 4 || capacity < 16) return st::INVALID_PARAMETER;
+            u32 type = *gp<u32>(in), value = 0;
+            if (type == 3 || type == 5) value = 65507;
+            else if (type == 6 || type == 7) {
+                socklen_t len = sizeof(value);
+                if (::getsockopt(ep.fd, SOL_SOCKET, type == 6 ? SO_RCVBUF : SO_SNDBUF, &value, &len)) return socket_error();
+            } else if (type != 10) return st::NOT_SUPPORTED;
+            *gp<u64>(out) = type;
+            *gp<u64>(out + 8) = value;
+            info = 16;
+            return st::SUCCESS;
+        }
+        case 0x1201b: case 0x12023:
+            return datagram(ep, code == 0x12023, in, size, info, receive);
+        default: return st::INVALID_DEVICE_REQUEST;
+    }
+}
+}  // namespace nt

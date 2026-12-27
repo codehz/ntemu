@@ -28,7 +28,7 @@
 
 - 先用 7-Zip CLI、SQLite CLI 验证文件属性、字节范围锁、原子替换与多线程；用 Python Embeddable 检验 DLL 搜索与 Unicode 环境。它们是候选目标，不是已通过清单。
 - 用带析构函数的 MSVC C++ 程序验证异常展开；进程与系统信息类按实际失败补齐。
-- 网络（AFD）、完整 ALPC、win32k 暂不作为首批 CLI 验收条件。跨进程句柄复制仍未支持。
+- AFD 目前限 IPv4 UDP 回环；TCP、IPv6、DNS、完整 ALPC 和 win32k 尚未支持。跨进程句柄复制仍未支持。
 
 ## 如何定位失败
 
