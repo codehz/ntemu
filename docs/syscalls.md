@@ -52,10 +52,10 @@
 - `NtQueryInformationProcess` `NtSetInformationProcess` `NtQueryInformationThread` `NtSetInformationThread`
 - `NtGetCurrentProcessorNumber` `NtGetCurrentProcessorNumberEx`
 - `NtOpenProcessToken` `NtOpenProcessTokenEx` `NtOpenThreadToken` `NtOpenThreadTokenEx`
-- `NtQueryInformationToken` `NtSetInformationToken` `NtAdjustPrivilegesToken` `NtDuplicateToken`
+- `NtQueryInformationToken` `NtAdjustPrivilegesToken` `NtDuplicateToken` `NtAdjustGroupsToken` `NtPrivilegeCheck` `NtAccessCheck`
 - `NtSetThreadExecutionState`
 
-支持本进程主令牌、模拟令牌复制和 `ThreadImpersonationToken` 设置与撤销；有效线程伪令牌优先查询模拟身份。`NtImpersonateThread` 不支持，文件和注册表尚不按模拟令牌授权。`NtRaiseException` 已接入 x64 用户态异常分发，
+支持本进程主令牌、模拟令牌复制和 `ThreadImpersonationToken` 设置与撤销；有效线程伪令牌优先查询模拟身份。`NtImpersonateThread` 不支持。`NtRaiseException` 已接入 x64 用户态异常分发，
 由 `tests/guest/seh.c` 和 `unhandled.c` 覆盖恢复与未捕获退出。
 主线程、新线程和工作线程分别保留栈空间并提交栈顶。逐页探栈移动保护页并更新 `TEB.StackLimit`，耗尽时分发 `STATUS_STACK_OVERFLOW`。普通保护页首次访问分发 `STATUS_GUARD_PAGE_VIOLATION`，随后恢复原保护。
 
@@ -99,7 +99,7 @@ server 按 canonical root 管理共享 RegistryTree，guest 修改写入稀疏�
 原始 Windows hive 不会被修改。`CurrentControlSet` 作为链接解析到 `Select\Current` 选定的控制集。
 键句柄可复制和继承。通知支持同步等待、异步 event/APC、子树过滤和一个从键。`NtSetInformationKey` 支持写入时间。
 WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自 `UsrClass.dat`，HKCR 合并由 Win32 层处理。
-安全描述符支持所有者、组、普通允许/拒绝 ACE 和容器继承；使用固定用户与组（含本机管理员），不支持模拟令牌、SACL 或条件 ACE。
+注册表与磁盘文件按打开时的有效令牌检查权限，不追溯修改已授予的句柄。支持固定用户 SID、可调整的组和特权、所有者、普通允许/拒绝 ACE、通用权限映射、`MAXIMUM_ALLOWED` 与对象/容器继承。磁盘文件通过 Linux 扩展属性保存描述符。未支持 SACL 与条件 ACE；模拟器不提供宿主隔离。
 注册表事务在提交时一次发布；其他写入会使并发事务冲突。事务内不支持通知和 hive 操作，不提供通用 KTM。
 动态挂载仅在会话内有效；保存需要空目标文件，恢复限 overlay 键，替换限动态挂载并要求备份路径不存在。
 
@@ -199,12 +199,12 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### 安全、令牌与审计
 
-`NtAccessCheck` `NtAccessCheckAndAuditAlarm` `NtAccessCheckByType` `NtAccessCheckByTypeAndAuditAlarm`
+`NtAccessCheckAndAuditAlarm` `NtAccessCheckByType` `NtAccessCheckByTypeAndAuditAlarm`
 `NtAccessCheckByTypeResultList` `NtAccessCheckByTypeResultListAndAuditAlarm`
-`NtAccessCheckByTypeResultListAndAuditAlarmByHandle` `NtAdjustGroupsToken`
+`NtAccessCheckByTypeResultListAndAuditAlarmByHandle`
 `NtAdjustTokenClaimsAndDeviceGroups` `NtCompareObjects` `NtCompareSigningLevels` `NtCompareTokens`
 `NtCreateLowBoxToken` `NtCreateToken` `NtCreateTokenEx` `NtFilterToken` `NtFilterTokenEx`
-`NtImpersonateAnonymousToken` `NtImpersonateClientOfPort` `NtPrivilegeCheck`
+`NtImpersonateAnonymousToken` `NtImpersonateClientOfPort`
 `NtPrivilegeObjectAuditAlarm` `NtPrivilegedServiceAuditAlarm` `NtQuerySecurityPolicy`
 `NtRevertContainerImpersonation` `NtCloseObjectAuditAlarm`
 `NtDeleteObjectAuditAlarm` `NtOpenObjectAuditAlarm`

@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include "key_security.hpp"
 #include <poll.h>
 #include <sys/eventfd.h>
 #include <liburing.h>
@@ -741,6 +742,7 @@ static std::u16string canonical_pipe_path(std::u16string p) {
 
 static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 iosb, u32 disposition, u32 options,
                           u32 share, u32 file_attributes, u64 ea_buf = 0, u32 ea_len = 0) {
+    if (attrs && !AddressSpace::get().readable(attrs, sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
     std::u16string path;
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
@@ -850,7 +852,15 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     }
     if (!rp.parent_exists) return st::OBJECT_PATH_NOT_FOUND;
 
-    auto fi = client().open_file(rp.host, path, access, disposition, options, share, file_attributes);
+    std::vector<u8> supplied;
+    if (attrs && disposition != FILE_OPEN) {
+        auto sd = gp<const ObjectAttributes>(attrs)->SecurityDescriptor;
+        if (sd) {
+            s = cm::capture_security(sd, supplied);
+            if (!ok(s)) return s;
+        }
+    }
+    auto fi = client().open_file(rp.host, path, access, disposition, options, share, file_attributes, supplied);
     if (!nt::ok(fi.status)) {
         LOG_TRACE("[file] open %s rejected 0x%x", narrow(path).c_str(), fi.status);
         return fi.status;
@@ -862,12 +872,12 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     f->dev = File::Dev::Disk;
     f->host_path = rp.host;
     f->nt_path = path;
-    f->access = access;
+    f->access = fi.granted;
     f->options = options;
     f->delete_on_close = fi.delete_pending;
     f->server_obj = fi.objid;
     init_file_wait(*f);
-    *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
+    *gp<u64>(handle_out) = handles().insert(f, fi.granted, handle_attributes(attrs));
     put_iosb(iosb, st::SUCCESS, fi.info);
     LOG_TRACE("[file] open %s -> handle %llx server %llu (%s)", narrow(path).c_str(),
               (unsigned long long)*gp<u64>(handle_out), (unsigned long long)fi.objid, fi.directory ? "dir" : "file");
@@ -881,6 +891,23 @@ NTSYS(NtCreateFile) {
 
 NTSYS(NtOpenFile) {
     return open_file(c, c.arg(0), c.arg32(1), c.arg(2), c.arg(3), FILE_OPEN, c.arg32(5), c.arg32(4), 0);
+}
+
+NTSYS(NtDeleteFile) {
+    if (!c.arg(0) || !AddressSpace::get().readable(c.arg(0), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
+    std::u16string path;
+    auto s = object_path(c.arg(0), path);
+    if (!ok(s)) return s;
+    ResolvedPath rp;
+    s = resolve_nt_path(path, rp);
+    if (!ok(s)) return s;
+    if (!rp.device.empty()) return st::INVALID_DEVICE_REQUEST;
+    if (!rp.parent_exists) return st::OBJECT_PATH_NOT_FOUND;
+    auto fi = client().open_file(rp.host, path, 0x10000, FILE_OPEN, 0x1000, 7, 0, {});
+    if (!ok(fi.status)) return fi.status;
+    ::close(fi.fd);
+    client().release_object(fi.objid);
+    return st::SUCCESS;
 }
 
 void File::close_io() {
@@ -911,7 +938,7 @@ NTSYS(NtClose) {
 
 static NTSTATUS notify_directory(Call& c, u32 cls) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    auto f = file_of(c.arg(0), s, nullptr, 1);
     if (!f) return s;
     if (!f->directory) return st::NOT_A_DIRECTORY;
     if (cls != 1 && cls != 2) return st::INVALID_INFO_CLASS;
@@ -1004,7 +1031,7 @@ static NTSTATUS check_range(const File& f, RangeOp op, u64 at, u32 len, u64 key,
 
 NTSYS(NtReadFile) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    auto f = file_of(c.arg(0), s, nullptr, 1);
     if (!f) return s;
     u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
@@ -1110,14 +1137,16 @@ NTSYS(NtReadFile) {
 
 NTSYS(NtWriteFile) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    u32 granted;
+    auto f = file_of(c.arg(0), s, &granted, 6);
     if (!f) return s;
     u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     bool async_handle = !file_is_sync(*f);
-    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len) {
+    bool append_only = f->dev == File::Dev::Disk && !(granted & 2);
+    if (!append_only && async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len) {
         s = check_range(*f, RangeOp::Write, *gp<u64>(off_ptr), len, c.arg(8), iosb);
         if (!ok(s)) return s;
         return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, true, 0, *gp<u64>(off_ptr));
@@ -1153,7 +1182,7 @@ NTSYS(NtWriteFile) {
     }
     {
         std::lock_guard lk(f->mu);
-        i64 off = off_ptr ? *gp<i64>(off_ptr) : -2;
+        i64 off = append_only ? -1 : off_ptr ? *gp<i64>(off_ptr) : -2;
         u64 at;
         if (off == -1) {
             struct stat sb;

@@ -140,7 +140,7 @@ NTSTATUS query_directory(Call& c, bool extended) {
         name_ptr = c.arg(9);
     }
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    auto f = file_of(c.arg(0), s, nullptr, 1);
     if (!f) return s;
     if (!f->directory || f->fd < 0) return st::NOT_A_DIRECTORY;
     if (len && (!buf || !AddressSpace::get().writable(buf, len))) return st::ACCESS_VIOLATION;

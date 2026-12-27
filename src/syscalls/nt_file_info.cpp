@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include "file_security.hpp"
 
 #include "file_internal.hpp"
 #include "fs.hpp"
@@ -77,7 +78,7 @@ static void file_stat_info(u64 buf, u32 cls, const struct stat& sb, const BasicI
     } else *gp<u32>(buf + 68) = access;
 }
 
-static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written) {
+static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written, u32 granted = 0) {
     struct stat sb {};
     bool have = f->fd >= 0 && fstat(f->fd, &sb) == 0;
     auto need = [&](u32 n) {
@@ -140,7 +141,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
         }
         case 8: {  // FileAccessInformation
             if (!need(4)) return st::INFO_LENGTH_MISMATCH;
-            *gp<u32>(buf) = f->access;
+            *gp<u32>(buf) = granted;
             return st::SUCCESS;
         }
         case 48:    // FileNormalizedNameInformation
@@ -182,7 +183,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             fill_file_info(f, 5, buf + 0x28, 0x18, w);
             fill_file_info(f, 6, buf + 0x40, 8, w);
             fill_file_info(f, 7, buf + 0x48, 4, w);
-            fill_file_info(f, 8, buf + 0x4C, 4, w);
+            fill_file_info(f, 8, buf + 0x4C, 4, w, granted);
             fill_file_info(f, 14, buf + 0x50, 8, w);
             fill_file_info(f, 16, buf + 0x58, 4, w);
             fill_file_info(f, 17, buf + 0x5C, 4, w);
@@ -224,7 +225,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
         case 77: { // FileStatBasicInformation
             if (!need(cls == 77 ? 104 : 72)) return st::INFO_LENGTH_MISMATCH;
             std::memset(gp<void>(buf), 0, written);
-            if (have) file_stat_info(buf, cls, sb, basic_of_fd(f->fd, sb), f->access);
+            if (have) file_stat_info(buf, cls, sb, basic_of_fd(f->fd, sb), granted);
             return st::SUCCESS;
         }
     }
@@ -234,21 +235,31 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
 
 NTSYS(NtQueryInformationFile) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    u32 granted;
+    auto f = file_of(c.arg(0), s, &granted);
     if (!f) return s;
     u32 written = 0;
-    s = fill_file_info(f.get(), c.arg32(4), c.arg(2), c.arg32(3), written);
+    u32 cls = c.arg32(4);
+    if (f->dev == File::Dev::Disk && !(granted & 0x80) &&
+        (cls == 4 || cls == 18 || cls == 34 || cls == 35 || cls == 68 || cls == 77)) return st::ACCESS_DENIED;
+    s = fill_file_info(f.get(), cls, c.arg(2), c.arg32(3), written, granted);
     if (nt::ok(s) || s == st::BUFFER_OVERFLOW || s == st::INFO_LENGTH_MISMATCH) put_iosb(c.arg(1), s, written);
     return s;
 }
 
 NTSYS(NtSetInformationFile) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    u32 granted;
+    auto f = file_of(c.arg(0), s, &granted);
     if (!f) return s;
     u64 buf = c.arg(2);
     u32 len = c.arg32(3);
     u32 cls = c.arg32(4);
+    if (f->dev == File::Dev::Disk) {
+        if (cls == 4 && !(granted & 0x100)) return st::ACCESS_DENIED;
+        if ((cls == 19 || cls == 20) && !(granted & 2)) return st::ACCESS_DENIED;
+        if ((cls == 10 || cls == 65 || cls == 13 || cls == 64) && !(granted & 0x10000)) return st::ACCESS_DENIED;
+    }
     switch (cls) {
         case 23: {  // FilePipeInformation
             if (f->dev != File::Dev::Pipe) return st::INVALID_DEVICE_REQUEST;
@@ -372,6 +383,8 @@ static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error
         error = st::OBJECT_NAME_NOT_FOUND;
         return error;
     }
+    error = disk::check_path(rp.host, 0x80, cm::effective_subject());
+    if (!ok(error)) return error;
     if (stat(rp.host.c_str(), &sb) != 0) {
         error = errno_status(errno);
         return error;

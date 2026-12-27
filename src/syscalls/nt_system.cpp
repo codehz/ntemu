@@ -20,7 +20,7 @@
 #include "vm.hpp"
 
 #include "cm_rpc.hpp"
-#include "key_security.hpp"
+#include "file_security.hpp"
 
 namespace nt {
 
@@ -709,11 +709,14 @@ NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
     return valid_security(out) ? st::SUCCESS : invalid_sd;
 }
 
-static NTSTATUS security_request(Call& c, cm::Request& req, bool set) {
+static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file) {
     HandleEntry entry;
     if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
-    if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
-    if (!entry.obj->server_obj) return st::INVALID_HANDLE;
+    if (entry.obj->type == ObjType::File) {
+        file = std::static_pointer_cast<File>(entry.obj);
+        if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
+    } else if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
+    if (!file && !entry.obj->server_obj) return st::INVALID_HANDLE;
     req.key = entry.obj->server_obj;
     req.op = set ? cm::Command::SetSecurity : cm::Command::QuerySecurity;
     req.options = c.arg32(1);
@@ -721,21 +724,30 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set) {
     u32 need = 0;
     if (!set) need = 0x20000; // READ_CONTROL
     if (set && (req.options & 3)) need |= 0x80000; // WRITE_OWNER
-    if (set && (req.options & 4)) need |= 0x40000; // WRITE_DAC
+    if (set && (req.options & 0xa0000004)) need |= 0x40000; // WRITE_DAC
     return (entry.access & need) == need ? st::SUCCESS : st::ACCESS_DENIED;
 }
 
 NTSYS(NtQuerySecurityObject) {
     cm::Request req;
-    auto s = security_request(c, req, false);
+    std::shared_ptr<File> file;
+    auto s = security_request(c, req, false, file);
     if (!ok(s)) return s;
     auto& vm = AddressSpace::get();
     if (!c.arg(4) || !vm.writable(c.arg(4), 4)) return st::ACCESS_VIOLATION;
-    cm::Reply reply;
-    s = cm::call(req, reply);
-    if (!ok(s)) return s;
-    if (reply.values.size() != 1) return st::UNSUCCESSFUL;
-    const auto& data = reply.values.front().data;
+    std::vector<u8> data;
+    if (file) {
+        std::vector<u8> sd;
+        s = disk::load(file->fd, sd);
+        if (ok(s)) s = cm::query_security(sd, req.options, data);
+        if (!ok(s)) return s;
+    } else {
+        cm::Reply reply;
+        s = cm::call(req, reply);
+        if (!ok(s)) return s;
+        if (reply.values.size() != 1) return st::UNSUCCESSFUL;
+        data = std::move(reply.values.front().data);
+    }
     *gp<u32>(c.arg(4)) = data.size();
     if (c.arg32(3) < data.size()) return st::BUFFER_TOO_SMALL;
     if (!c.arg(2) || !vm.writable(c.arg(2), data.size())) return st::ACCESS_VIOLATION;
@@ -745,10 +757,12 @@ NTSYS(NtQuerySecurityObject) {
 
 NTSYS(NtSetSecurityObject) {
     cm::Request req;
-    auto s = security_request(c, req, true);
+    std::shared_ptr<File> file;
+    auto s = security_request(c, req, true, file);
     if (!ok(s)) return s;
     s = cm::capture_security(c.arg(2), req.data);
     if (!ok(s)) return s;
+    if (file) return disk::update(file->fd, req.options, req.data);
     cm::Reply reply;
     return cm::call(req, reply);
 }

@@ -1,6 +1,7 @@
 #include <sys/syscall.h>
 
 #include "server_internal.hpp"
+#include "file_security.hpp"
 
 namespace nt::server {
 
@@ -59,6 +60,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             std::u16string nt_path = in.rstr();
             u32 access = in.r32(), disposition = in.r32(), options = in.r32(), share = in.r32();
             u32 file_attributes = in.r32();
+            cm::Subject subject{in.r32(), in.r32()};
             close_in_fd();
             if (!in.ok || conn.pid == 0 || host.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -81,12 +83,17 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 }
                 return st::SUCCESS;
             };
+            std::vector<u8> sd;
+            auto authorize = [&]() -> NTSTATUS {
+                if (sd.empty()) sd = cm::default_file_security();
+                u32 granted = 0;
+                auto status = cm::access_check(sd, access, granted, subject, cm::file_mapping);
+                if (!ok(status)) return status;
+                if ((options & kFileDeleteOnClose) && !requests_delete(granted)) return st::ACCESS_DENIED;
+                access = granted;
+                return st::SUCCESS;
+            };
             if (exists) {
-                NTSTATUS cs = check_group(FileId{static_cast<u64>(sb.st_dev), static_cast<u64>(sb.st_ino)});
-                if (!nt::ok(cs)) {
-                    reply_status(conn, cs);
-                    break;
-                }
                 if (disposition == kDispCreate) {
                     reply_status(conn, st::OBJECT_NAME_COLLISION);
                     break;
@@ -102,6 +109,17 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else {
                 if (disposition == kDispOpen || disposition == kDispOverwrite) {
                     reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                    break;
+                }
+                std::vector<u8> parent;
+                s = disk::parent_security(host, parent);
+                if (ok(s)) {
+                    std::vector<u8> supplied(in.p + in.at, in.p + in.n);
+                    s = cm::create_file_security(parent, supplied, sd, subject, options & kFileDir);
+                }
+                if (ok(s)) s = authorize();
+                if (!ok(s)) {
+                    reply_status(conn, s);
                     break;
                 }
                 if ((options & kFileDir) && ::mkdir(host.c_str(), 0755) != 0) {
@@ -145,8 +163,22 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             FileId key{static_cast<u64>(fsb.st_dev), static_cast<u64>(fsb.st_ino)};
-            NTSTATUS cs = check_group(key);
+            NTSTATUS cs = st::SUCCESS;
+            if (exists) {
+                cs = disk::load(fd, sd);
+                if (ok(cs)) cs = authorize();
+                // Overwrite and supersede require additional rights, not extra handle grants.
+                if (ok(cs) && replaces) {
+                    u32 ignored;
+                    cs = cm::access_check(sd, disposition == 0 ? 0x10000 : 2, ignored, subject, cm::file_mapping);
+                }
+            } else cs = disk::store(fd, sd);
+            if (ok(cs)) cs = check_group(key);
             if (!nt::ok(cs)) {
+                if (!exists) {
+                    if (dir) ::rmdir(host.c_str());
+                    else ::unlink(host.c_str());
+                }
                 ::close(fd);
                 reply_status(conn, cs);
                 break;
@@ -186,6 +218,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w32(st::SUCCESS);
             o.w64(id);
             o.w32(info);
+            o.w32(access);
             o.w8(dir ? 1 : 0);
             o.w8(grp.delete_pending ? 1 : 0);
             reply(conn, o, sendfd);
@@ -243,6 +276,10 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto f = std::static_pointer_cast<ServerFile>(obj);
+            if (!requests_delete(f->access)) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             auto git = ss.file_groups.find(f->key);
             if (git != ss.file_groups.end()) {
                 git->second.delete_pending = pending;
@@ -275,6 +312,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             std::string new_host = in.rbytes();
             std::u16string new_nt = in.rstr();
             bool replace = in.r8() != 0;
+            cm::Subject subject{in.r32(), in.r32()};
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -286,6 +324,14 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto sf = std::static_pointer_cast<ServerFile>(obj);
+            std::vector<u8> parent;
+            s = requests_delete(sf->access) ? disk::parent_security(new_host, parent) : st::ACCESS_DENIED;
+            u32 granted;
+            if (ok(s)) s = cm::access_check(parent, sf->directory ? 4 : 2, granted, subject, cm::file_mapping);
+            if (!ok(s)) {
+                reply_status(conn, s);
+                break;
+            }
             std::string old_host = sf->host_path;
             // An open descriptor can outlive its directory entry after replacement.
             struct stat sb {};
@@ -294,6 +340,11 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             if (replace && !::stat(new_host.c_str(), &sb)) {
+                s = disk::check_path(new_host, 0x10000, subject);
+                if (!ok(s)) {
+                    reply_status(conn, s);
+                    break;
+                }
                 FileId dest{sb.st_dev, sb.st_ino};
                 auto target = ss.file_groups.find(dest);
                 if (dest != sf->key && target != ss.file_groups.end()) {

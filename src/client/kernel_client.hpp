@@ -87,6 +87,7 @@ struct FileInfo {
     NTSTATUS status = 0;
     u64 objid = 0;
     u32 info = 0;
+    u32 granted = 0;
     bool directory = false;
     bool delete_pending = false;
     int fd = -1;
@@ -179,7 +180,7 @@ public:
     NTSTATUS extend_section(u64 objid, u64 size);
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
-                       u32 options, u32 share, u32 file_attributes);
+                       u32 options, u32 share, u32 file_attributes, const std::vector<u8>& security);
     PipeInfo create_pipe(const std::u16string& name, u32 options, bool message, bool read_message,
                          bool exclusive, u32 limit, i64 timeout);
     NTSTATUS wait_pipe(const std::u16string& name, int& fd, i64& timeout);

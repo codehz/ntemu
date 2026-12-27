@@ -47,7 +47,7 @@ build/tests/unwind.exe: tests/guest/unwind.cpp tests/guest/win.h
 	$(TEST_CLANG_WIN) -fexceptions -fcxx-exceptions -fno-rtti $< -o build/tests/unwind.obj
 	$(LLD_WIN) build/tests/unwind.obj /usr/lib/wine/x86_64-windows/libmsvcrt.a /out:$@
 
-build/tests/seh.exe build/tests/stack_guard.exe build/tests/iocp.exe build/tests/token.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a
+build/tests/seh.exe build/tests/stack_guard.exe build/tests/iocp.exe build/tests/token.exe build/tests/security.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a
 WINSOCK_EXES := build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe
 $(WINSOCK_EXES): tests/guest/winsock.h
 $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a

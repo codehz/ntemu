@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include "object.hpp"
+#include "key_security.hpp"
 
 namespace nt {
 
@@ -11,7 +12,8 @@ using proto::BufOut;
 using proto::Op;
 
 FileInfo KernelClient::open_file(const std::string& host_path, const std::u16string& nt_path, u32 access,
-                                 u32 disposition, u32 options, u32 share, u32 file_attributes) {
+                                 u32 disposition, u32 options, u32 share, u32 file_attributes,
+                                 const std::vector<u8>& security) {
     BufOut o;
     o.wbytes(host_path);
     o.wstr(nt_path);
@@ -20,6 +22,10 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     o.w32(options);
     o.w32(share);
     o.w32(file_attributes);
+    auto subject = cm::effective_subject();
+    o.w32(subject.groups);
+    o.w32(subject.privileges);
+    if (!security.empty()) o.raw(security.data(), security.size());
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::OpenFile, o.b, rsp, -1, &rfd);
@@ -34,6 +40,7 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     }
     fi.objid = in.r64();
     fi.info = in.r32();
+    fi.granted = in.r32();
     fi.directory = in.r8() != 0;
     fi.delete_pending = in.r8() != 0;
     return fi;
@@ -156,6 +163,9 @@ NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, 
     o.wbytes(new_host_path);
     o.wstr(new_nt_path);
     o.w8(replace);
+    auto subject = cm::effective_subject();
+    o.w32(subject.groups);
+    o.w32(subject.privileges);
     std::vector<u8> rsp;
     call(Op::RenameFile, o.b, rsp);
     BufIn in(rsp);
