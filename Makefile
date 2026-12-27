@@ -117,8 +117,13 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
 
 .PHONY: registry-host
-registry-host: build/tests/cm_names
-	@$<
+registry-host: build/tests/cm_names build/tests/cm_hive
+	@for t in $^; do $$t || exit 1; done
+
+build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/registry/registry_name.cpp \
+                     src/registry/hive_view.hpp src/registry/cm.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
 build/tests/cm_names: tests/registry/names.cpp src/registry/registry_name.cpp src/registry/cm.hpp src/common/nt.hpp
 	@mkdir -p $(@D)
