@@ -11,9 +11,10 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
+GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
 build/ntpac: tools/pac.cpp
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape
+	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape $(if $(GIO_FLAGS),-DHAVE_GIO $(GIO_FLAGS))
 
 build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll build/ntpac
 	@mkdir -p $(dir $@)
@@ -87,7 +88,7 @@ $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
 build/tests/winhttp.exe build/tests/wininet.exe: tests/guest/http.h
 build/tests/winhttp.exe build/tests/autoproxy.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
 build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
-build/tests/proxy_settings.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a \
+build/tests/proxy_settings.exe build/tests/host_proxy.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a \
     /usr/lib/wine/x86_64-windows/libwininet.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 
 build/tests/%.exe: tests/guest/%.c tests/guest/win.h
@@ -136,9 +137,10 @@ cmake-upstream: all
 	@python3 tests/cmake_upstream.py $(PROJECTS)
 
 .PHONY: windows-proxy
-windows-proxy: all build/tests/proxy_settings.exe build/tests/autoproxy.exe
+windows-proxy: all build/tests/proxy_settings.exe build/tests/autoproxy.exe build/tests/host_proxy.exe
 	@python3 tests/proxy_settings.py
 	@python3 tests/autoproxy.py
+	@python3 tests/host_proxy.py
 
 .PHONY: windows-http windows-https
 windows-http: all build/tests/winhttp.exe build/tests/wininet.exe

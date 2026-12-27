@@ -78,6 +78,7 @@ private:
     NTSTATUS child(u64 id, NameView name, u64& result) const;
     NTSTATUS resolve(u64 root, NameView path, u32 options, u64& id, unsigned depth = 0) const;
     NTSTATUS value(u64 id, NameView name, RegValue& result) const;
+    bool proxy_configured() const;
     NTSTATUS info(u64 id, RegKeyInfo& out, bool full = false);
     NTSTATUS index(u64 id, const Index*& result);
     NTSTATUS enum_value(u64 id, u32 i, RegValue& result);

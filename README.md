@@ -135,6 +135,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   两个 Windows HTTP 目标还验证同步和异步定长分段 POST、异步并发 GET、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。WinHTTP 另验证由调用方显式分帧的 HTTP/1.1 chunked 上传。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
   `python3 tests/windows_http.py --uploads-only [--https]` 验证两个客户端在接收端暂停读取时的 8 MiB 异步上传、数据完整性、挂起写入取消和发送超时。
   `make windows-proxy` 验证当前用户代理、绕过列表、DNS WPAD 发现及 `WinHttpGetProxyForUrl` 的显式 PAC URL。分发时将 `ntpac` 放在 `ntemu` 旁；脚本下载不使用代理，支持 HTTP/HTTPS。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。
+  启动时继承 `http_proxy`、`https_proxy`、`all_proxy`、`no_proxy`（小写优先，CGI 环境忽略 `HTTP_PROXY`）。例如 `http_proxy=http://127.0.0.1:7890 no_proxy=localhost,127.0.0.1 ./build/ntemu app.exe`。不传递代理 URL 中的用户名和密码。HTTP 代理按目标协议映射到进程内的 Internet Settings，不写入共享注册表；guest 显式设置优先。应用自行指定的代理、直连和 PAC 不变。
+  `WinHttpGetProxyForUrl` 自动模式按 URL 处理域名后缀、端口、IPv4/IPv6 及 CIDR；静态 Windows 绕过列表不能表达 CIDR。没有对应环境变量时可使用桌面 GIO 代理解析器（构建时经 `pkg-config` 自动检测 `gio-2.0`，可用 `make GIO_FLAGS=` 禁用）。仅支持 HTTP 代理和直连，`https_proxy` 指 HTTPS 目标使用的代理，不表示代理本身必须使用 TLS。
   `tests/http_policy.py` 验证 POST 重定向、禁止自动跳转、循环限制和显式 HTTP 代理；加 `--https` 验证 CONNECT 隧道、源站 SNI 和不可信证书拒绝。跨主机用例由客户端禁用自动跳转，检查 `Location` 后另建请求，不复制 `Authorization`。测试代理只连接本地测试服务。
   WinHTTP 自动重发 307/308 的 POST；WinINet 遇到 307 时要求确认（12168），测试客户端仅对同源相对路径显式重发一次 307/308 的 POST。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。

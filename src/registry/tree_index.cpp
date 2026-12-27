@@ -128,6 +128,36 @@ NTSTATUS Tree::info(u64 id, RegKeyInfo& out, bool full) {
     return st::SUCCESS;
 }
 
+bool Tree::proxy_configured() const {
+    // Native hives commonly contain ProxyEnable=0 and direct/autodetect
+    // profiles. Even an identical guest write is explicit policy. Consult
+    // the transaction-visible Delta before checking the imported bytes.
+    auto configured = [&](NameView path, std::initializer_list<NameView> names) {
+        u64 id;
+        auto s = resolve(0, path, 0, id);
+        if (s == st::OBJECT_NAME_NOT_FOUND || s == st::OBJECT_PATH_NOT_FOUND) return false;
+        const Delta* key;
+        if (!ok(s) || !ok(node(id, key))) return true;
+        for (auto name : names) {
+            for (const auto& v : key->values)
+                if (!names_.compare(v.name, name)) return true;
+            RegValue v;
+            s = value(id, name, v);
+            if (s == st::OBJECT_NAME_NOT_FOUND) continue;
+            if (!ok(s)) return true;
+            if (v.type == 3) {
+                if (v.data.size() >= 12 && (v.data[8] & 6)) return true; // PROXY or PAC
+            } else if (std::any_of(v.data.begin(), v.data.end(), [](u8 b) { return b != 0; })) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return configured(user_internet, {u"ProxyEnable", u"ProxyServer", u"ProxyOverride", u"AutoConfigURL"}) ||
+           configured(user_connections, {u"DefaultConnectionSettings"}) ||
+           configured(machine_connections, {u"WinHttpSettings"});
+}
+
 NTSTATUS Tree::read(const Request& req, Reply& out) {
     out = {};
     const Delta* key;
@@ -146,12 +176,27 @@ NTSTATUS Tree::read(const Request& req, Reply& out) {
         if (status != st::SUCCESS) return status;
         status = key_access(key->security, req.access, out.granted, req.subject);
         if (status != st::SUCCESS) return status;
+        if (req.options == kInternetView && proxy_configured()) out.values.emplace_back();
         return info(id, out.key, false);
     }
     case Command::QuerySecurity:
         return query_security(key->security, req.options, out.values.emplace_back().data);
-    case Command::QueryKey:
-        return info(req.key, out.key, true);
+    case Command::QueryKey: {
+        auto s = info(req.key, out.key, true);
+        if (!ok(s) || req.options != kInternetView) return s;
+        out.granted = proxy_configured();
+        if (out.granted) return st::SUCCESS;
+        // Snapshot only for enumeration and key statistics. Named reads
+        // need only the policy decision and the resolved key path.
+        if (req.index) {
+            out.values.resize(out.key.values);
+            for (u32 i = 0; i < out.key.values; ++i) {
+                s = enum_value(req.key, i, out.values[i]);
+                if (!ok(s)) return s;
+            }
+        }
+        return st::SUCCESS;
+    }
     case Command::EnumKey: {
         const Index* idx;
         auto status = index(req.key, idx);

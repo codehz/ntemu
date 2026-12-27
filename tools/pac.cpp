@@ -1,6 +1,9 @@
 // One request per process: scripts share no JS state, process handles or timers.
 #include <curl/curl.h>
 #include <duktape.h>
+#ifdef HAVE_GIO
+#include <gio/gio.h>
+#endif
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/resource.h>
@@ -18,6 +21,30 @@ size_t collect(char* data, size_t size, size_t count, void* opaque) {
     return size * count;
 }
 
+int desktop(const char* url) {
+#ifdef HAVE_GIO
+    // The parent handles environment proxies independently of desktop settings.
+    for (auto key : {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy", "socks_proxy",
+                     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "SOCKS_PROXY",
+                     "G_MESSAGES_DEBUG"}) g_unsetenv(key);
+    auto* resolver = g_proxy_resolver_get_default();
+    if (!resolver || !g_proxy_resolver_is_supported(resolver) ||
+        !strcmp(G_OBJECT_TYPE_NAME(resolver), "GDummyProxyResolver")) return 3;
+    g_auto(GStrv) proxies = g_proxy_resolver_lookup(resolver, url, nullptr, nullptr);
+    if (!proxies || !*proxies) return 1;
+    std::string result;
+    for (auto p = proxies; *p; ++p) {
+        if (result.size() == 4096) return 1;
+        if (!result.empty()) result += '\n';
+        if (!**p || strpbrk(*p, "\r\n") || strlen(*p) > 4096 - result.size()) return 1;
+        result += *p;
+    }
+    return write(STDOUT_FILENO, result.data(), result.size()) == static_cast<ssize_t>(result.size()) ? 0 : 1;
+#else
+    (void)url;
+    return 3;
+#endif
+}
 duk_ret_t resolve(duk_context* ctx) {
     addrinfo hints{}, *list = nullptr;
     hints.ai_family = AF_INET;
@@ -58,6 +85,11 @@ int main(int argc, char** argv) {
     alarm(10);
     rlimit memory{256u << 20, 256u << 20};
     if (setrlimit(RLIMIT_AS, &memory)) return 1;
+    if (!strcmp(argv[1], "--desktop")) {
+        rlimit cpu{2, 2};
+        if (setrlimit(RLIMIT_CPU, &cpu)) return 1;
+        return desktop(argv[2]);
+    }
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
     std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), curl_url_cleanup);
     char* host = nullptr;

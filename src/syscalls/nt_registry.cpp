@@ -1,4 +1,5 @@
 // Guest NT registry ABI. Only server object IDs cross the CM boundary.
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -6,6 +7,8 @@
 
 #include "cm_rpc.hpp"
 #include "key_security.hpp"
+#include "kernel_client.hpp"
+#include "proxy.hpp"
 #include "ntsync.hpp"
 #include "registry_info.hpp"
 #include "registry_roots.hpp"
@@ -133,6 +136,118 @@ NTSTATUS mutate(Call& c, Command op, u32 rights) {
     return cm::call(req, reply);
 }
 
+enum class InternetKey { None, Settings, Lan, WinHttp };
+
+InternetKey internet_key(const std::u16string& path) {
+    static const auto settings = upcase(cm::user_internet);
+    static const auto lan = upcase(cm::user_connections);
+    static const auto winhttp = upcase(std::u16string(cm::machine_connections));
+    if (path.size() != settings.size() && path.size() != lan.size() && path.size() != winhttp.size())
+        return InternetKey::None;
+    auto folded = upcase(path);
+    if (folded == settings) return InternetKey::Settings;
+    if (folded == lan) return InternetKey::Lan;
+    if (folded == winhttp) return InternetKey::WinHttp;
+    return InternetKey::None;
+}
+
+std::vector<u8> connection_profile(const ProxySettings& settings, bool machine) {
+    std::vector<u8> bytes;
+    bytes.reserve((machine ? 24 : 56) + settings.server.size() + settings.bypass.size());
+    auto dword = [&](u32 n) {
+        for (unsigned i = 0; i < 32; i += 8) bytes.push_back(static_cast<u8>(n >> i));
+    };
+    auto text = [&](const std::string& s) {
+        dword(s.size());
+        bytes.insert(bytes.end(), s.begin(), s.end());
+    };
+    dword(machine ? 0x28 : 0x46);
+    dword(1);
+    dword(1 | (settings.server.empty() ? 0 : 2) | (settings.automatic ? 8 : 0));
+    text(settings.server);
+    text(settings.bypass);
+    dword(0); // no PAC URL
+    if (!machine) bytes.resize(bytes.size() + 32);
+    return bytes;
+}
+
+NTSTATUS query_view(const cm::Request& req, const Key& key, cm::Reply& reply) {
+    auto kind = internet_key(key.name);
+    if (kind == InternetKey::None || req.op == Command::EnumKey) return roots::query(req, key, reply);
+    std::u16string requested;
+    if (req.op == Command::QueryValue) {
+        requested = upcase(req.name);
+        bool projected = kind == InternetKey::Settings
+            ? requested == u"PROXYENABLE" || requested == u"PROXYSERVER" || requested == u"PROXYOVERRIDE"
+            : requested == (kind == InternetKey::Lan ? u"DEFAULTCONNECTIONSETTINGS" : u"WINHTTPSETTINGS");
+        if (!projected) return roots::query(req, key, reply);
+    }
+    const auto& settings = proxy_settings();
+    if (settings.server.empty() && !settings.automatic) return roots::query(req, key, reply);
+
+    cm::Request probe;
+    probe.op = Command::QueryKey;
+    probe.key = req.key;
+    probe.options = cm::kInternetView;
+    probe.index = req.op != Command::QueryValue;
+    auto s = cm::call(probe, reply);
+    if (!ok(s)) return s;
+    if (reply.granted || internet_key(reply.key.path) != kind) return roots::query(req, key, reply);
+
+    auto& values = reply.values;
+    auto find = [&](const std::u16string& name) {
+        auto folded = upcase(name);
+        return std::find_if(values.begin(), values.end(), [&](const RegValue& v) {
+            return upcase(v.name) == folded;
+        });
+    };
+    auto put = [&](const char16_t* name, u32 type, std::vector<u8> data) {
+        auto it = find(name);
+        if (it == values.end()) values.push_back({0, name, type, std::move(data)});
+        else {
+            it->type = type;
+            it->data = std::move(data);
+        }
+    };
+    if (kind == InternetKey::Settings) {
+        auto string_value = [&](const char16_t* name, const std::string& text) {
+            auto wide = widen(text);
+            auto bytes = reinterpret_cast<const u8*>(wide.c_str());
+            put(name, 1, {bytes, bytes + (wide.size() + 1) * 2});
+        };
+        if (requested.empty() || requested == u"PROXYENABLE")
+            put(u"ProxyEnable", 4, {static_cast<u8>(!settings.server.empty()), 0, 0, 0});
+        if (requested.empty() || requested == u"PROXYSERVER") string_value(u"ProxyServer", settings.server);
+        if (requested.empty() || requested == u"PROXYOVERRIDE") string_value(u"ProxyOverride", settings.bypass);
+    } else {
+        bool machine = kind == InternetKey::WinHttp;
+        put(machine ? u"WinHttpSettings" : u"DefaultConnectionSettings", 3, connection_profile(settings, machine));
+    }
+    if (req.op == Command::QueryKey) {
+        auto& info = reply.key;
+        info.values = values.size();
+        info.max_value_name_len = info.max_value_data_len = 0;
+        for (const auto& v : values) {
+            info.max_value_name_len = std::max<u32>(info.max_value_name_len, v.name.size() * 2);
+            info.max_value_data_len = std::max<u32>(info.max_value_data_len, v.data.size());
+        }
+    } else if (req.op == Command::QueryMultiple) {
+        std::vector<RegValue> result;
+        for (const auto& name : req.names) {
+            auto it = find(name);
+            if (it == values.end()) return st::OBJECT_NAME_NOT_FOUND;
+            result.push_back(*it);
+        }
+        values = std::move(result);
+    } else if (req.op == Command::EnumValue) {
+        if (req.index >= values.size()) return st::NO_MORE_ENTRIES;
+        auto it = values.begin() + req.index;
+        if (it != values.begin()) values.front() = std::move(*it);
+        values.resize(1);
+    }
+    return st::SUCCESS;
+}
+
 NTSTATUS query(Call& c, Command op) {
     const bool value = op == Command::QueryValue || op == Command::EnumValue;
     const bool indexed = op == Command::EnumKey || op == Command::EnumValue;
@@ -153,7 +268,7 @@ NTSTATUS query(Call& c, Command op) {
         if (!ok(s)) return s;
     }
     cm::Reply reply;
-    s = roots::query(req, *key, reply);
+    s = query_view(req, *key, reply);
     if (!ok(s)) {
         if (indexed) *gp<u32>(result) = 0;
         return s;
@@ -175,6 +290,18 @@ NTSTATUS query(Call& c, Command op) {
     return s;
 }
 }  // namespace
+
+bool guest_proxy_configured() {
+    cm::Request req;
+    req.op = Command::Open;
+    req.name = u"\\Registry";
+    req.options = cm::kInternetView;
+    req.access = query_value;
+    cm::Reply reply;
+    if (!ok(cm::call(req, reply))) return true;
+    client().release_object(reply.object);
+    return !reply.values.empty();
+}
 
 NTSYS(NtOpenKey) { return open_key(c, Command::Open, 0); }
 NTSYS(NtOpenKeyEx) { return open_key(c, Command::Open, c.arg32(3)); }
@@ -237,7 +364,7 @@ NTSYS(NtQueryMultipleValueKey) {
         if (!ok(s)) return s;
     }
     cm::Reply reply;
-    s = roots::query(req, *key, reply);
+    s = query_view(req, *key, reply);
     if (!ok(s)) return s;
     if (reply.values.size() != count) return st::UNSUCCESSFUL;
     std::vector<cm::MultipleEntry> info;

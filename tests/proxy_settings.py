@@ -60,6 +60,8 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, endpoint(b'P') as proxy, e
     command = ['./build/ntemu', '--root', tmp, '--log', '3', 'build/tests/proxy_settings.exe']
     with open('build/proxy-settings.log', 'wb') as log:
         subprocess.run([*command, f's{port}:{target}'], stderr=log, env=env, timeout=20, check=True)
+        # A guest profile must win over the process-local Linux default.
+        env.update(http_proxy='http://127.0.0.1:1', no_proxy='*')
         result = subprocess.run([*command, f'{port}:{target}'], stdout=subprocess.PIPE,
                                 stderr=log, env=env, timeout=20)
     if result.returncode:

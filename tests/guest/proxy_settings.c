@@ -111,7 +111,7 @@ void mainCRTStartup(void) {
     if (!equal(config.proxy, proxy)) test_fail("IE proxy", 1);
     if (!equal(config.bypass, bypass)) test_fail("IE bypass", 1);
     if (!equal(config.url, pac)) test_fail("IE PAC URL", 1);
-    // Static routing only. PRECONFIG and automatic PAC evaluation require WinHttpAutoProxySvc.
+    // Apply the retrieved static profile explicitly, without downloading the PAC.
     for (BOOL http = 0; http <= 1; ++http) {
         HANDLE session = http ? WinHttpOpen(L"settings", 3, config.proxy, config.bypass, 0)
                               : InternetOpenW(L"settings", 3, config.proxy, config.bypass, 0);

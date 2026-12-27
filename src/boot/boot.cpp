@@ -22,6 +22,7 @@
 #include "ntsync.hpp"
 #include "log.hpp"
 #include "object.hpp"
+#include "proxy.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -359,6 +360,11 @@ static std::vector<std::u16string> default_environment() {
         "USERPROFILE=C:\\Users\\user",
         "windir=C:\\Windows",
     };
+    const auto& proxy = proxy_config();
+    if (!proxy.http.empty()) e.push_back("http_proxy=" + proxy.http);
+    if (!proxy.https.empty()) e.push_back("https_proxy=" + proxy.https);
+    if (!proxy.all.empty()) e.push_back("all_proxy=" + proxy.all);
+    if (!proxy.bypass.empty()) e.push_back("no_proxy=" + proxy.bypass);
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
     // OpenSSL-based guests need a DOS path. Leave explicit child environment

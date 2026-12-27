@@ -310,6 +310,20 @@ struct Manager::State {
 
     NTSTATUS boot() {
         register_resolver();
+        // RtlGetPersistedStateLocation falls back to the supplied location
+        // on NAME_NOT_FOUND but not PATH_NOT_FOUND. Provide empty parents,
+        // never a redirection or process-specific connection settings.
+        constexpr NameView redirection = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\StateSeparation\\RedirectionMap";
+        for (NameView path : {redirection, machine_connections, NameView(user_connections)}) {
+            Request profile;
+            profile.op = Command::Create;
+            Reply opened;
+            profile.name = path.substr(0, path.rfind(u'\\'));
+            if (ok(execute(profile, opened))) {
+                profile.name = path;
+                execute(profile, opened);
+            }
+        }
         Request req;
         req.name = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
         Reply out;
