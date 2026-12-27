@@ -389,6 +389,58 @@ NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial,
     return ni;
 }
 
+NameInfo KernelClient::create_completion(const std::u16string& name, bool open_if) {
+    BufOut o;
+    o.wstr(name);
+    o.w8(open_if);
+    std::vector<u8> rsp;
+    call(Op::CreateCompletion, o.b, rsp);
+    BufIn in(rsp);
+    NameInfo ni;
+    ni.status = in.r32();
+    if (ok(ni.status)) {
+        ni.objid = in.r64();
+        ni.kind = static_cast<u32>(ObjType::IoCompletion);
+    }
+    return ni;
+}
+
+NTSTATUS KernelClient::post_completion(u64 id, const CompletionPacket& packet) {
+    BufOut o;
+    o.w64(id);
+    o.raw(&packet, sizeof(packet));
+    std::vector<u8> rsp;
+    call(Op::PostCompletion, o.b, rsp);
+    return BufIn(rsp).r32();
+}
+
+NTSTATUS KernelClient::query_completion(u64 id, u32& depth) {
+    BufOut o;
+    o.w64(id);
+    std::vector<u8> rsp;
+    call(Op::QueryCompletion, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s)) depth = in.r32();
+    return s;
+}
+
+NTSTATUS KernelClient::remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count) {
+    BufOut o;
+    o.w64(id);
+    o.w32(capacity);
+    std::vector<u8> rsp;
+    call(Op::RemoveCompletion, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (s != st::SUCCESS) return s;
+    u32 n = in.r32();
+    if (!n || n > capacity || in.n - in.at != n * sizeof(*packets)) return st::UNSUCCESSFUL;
+    std::memcpy(packets, in.p + in.at, n * sizeof(*packets));
+    count = n;
+    return s;
+}
+
 
 NTSTATUS KernelClient::get_sync_fd(u64 objid, int& fd) {
     fd = -1;

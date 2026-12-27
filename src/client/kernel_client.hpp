@@ -146,6 +146,10 @@ public:
     NameInfo create_event(const std::u16string& name, bool manual, bool initial, bool open_if);
     NameInfo create_mutant(const std::u16string& name, bool initial, bool open_if);
     NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if);
+    NameInfo create_completion(const std::u16string& name, bool open_if);
+    NTSTATUS post_completion(u64 id, const CompletionPacket& packet);
+    NTSTATUS remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count);
+    NTSTATUS query_completion(u64 id, u32& depth);
     NTSTATUS get_sync_fd(u64 objid, int& fd);
     int ntsync_device();
 

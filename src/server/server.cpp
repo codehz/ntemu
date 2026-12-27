@@ -21,6 +21,7 @@
 #include <climits>
 #include <cstring>
 #include <cstdio>
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
@@ -46,6 +47,13 @@ using proto::BufOut;
 using proto::Op;
 
 struct Conn;
+
+// Only the server mutates this FIFO. The manual-reset event mirrors non-empty
+// state; clients can block on their duplicate without stalling the RPC loop.
+struct ServerCompletion : Object {
+    ServerCompletion() : Object(ObjType::IoCompletion) {}
+    std::deque<CompletionPacket> packets;
+};
 
 
 using FileId = std::pair<u64, u64>;
@@ -235,6 +243,8 @@ struct Session {
                 }
             }
         }
+        // Wake outstanding removals on the final close, even for an empty port.
+        if (it->second->type == ObjType::IoCompletion) ntsync::event_set(it->second->sync_fd, nullptr);
         obj_ids.erase(it->second.get());
         objects.erase(it);
         // The namespace holds a weak reference for ephemeral objects, so the name
@@ -2133,6 +2143,85 @@ struct Server {
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(id);
+                reply(conn, o);
+                break;
+            }
+            case Op::CreateCompletion: {
+                auto name = in.rstr();
+                bool open_if = in.r8();
+                close_in_fd();
+                if (!in.ok || !conn.pid) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto obj = name.empty() ? nullptr : k.ns().lookup(name);
+                NTSTATUS status = st::SUCCESS;
+                if (obj) {
+                    if (obj->type != ObjType::IoCompletion || !open_if) {
+                        reply_status(conn, obj->type != ObjType::IoCompletion ? st::OBJECT_TYPE_MISMATCH
+                                                                               : st::OBJECT_NAME_COLLISION);
+                        break;
+                    }
+                    status = st::OBJECT_NAME_EXISTS;
+                } else {
+                    obj = std::make_shared<ServerCompletion>();
+                    obj->sync_fd = make_wait_fd();
+                    if (obj->sync_fd < 0) {
+                        reply_status(conn, sync_status(obj->sync_fd));
+                        break;
+                    }
+                    if (!name.empty()) {
+                        std::shared_ptr<Object> old;
+                        k.ns().insert(name, obj, old);
+                    }
+                }
+                u64 id = ss.id_of(obj.get());
+                if (!id) id = ss.add_object(obj);
+                ss.acquire(conn.pid, id);
+                BufOut o;
+                o.w32(status);
+                o.w64(id);
+                reply(conn, o);
+                break;
+            }
+            case Op::PostCompletion:
+            case Op::QueryCompletion:
+            case Op::RemoveCompletion: {
+                close_in_fd();
+                u64 id = in.r64();
+                auto obj = ss.find_object(id);
+                if (!obj || !ss.holds_ref(conn.pid, id) || obj->type != ObjType::IoCompletion) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto& queue = static_cast<ServerCompletion&>(*obj).packets;
+                BufOut o;
+                o.w32(st::SUCCESS);
+                if (op == Op::PostCompletion) {
+                    CompletionPacket p{in.r64(), in.r64(), {in.r64(), in.r64()}};
+                    if (!in.ok) {
+                        reply_status(conn, st::INVALID_PARAMETER);
+                        break;
+                    }
+                    queue.push_back(p);
+                    if (queue.size() == 1) ntsync::event_set(obj->sync_fd, nullptr);
+                } else if (op == Op::QueryCompletion) {
+                    o.w32(queue.size());
+                } else {
+                    u32 limit = std::min(in.r32(), proto::kCompletionBatch);
+                    if (!limit || queue.empty()) {
+                        reply_status(conn, limit ? st::TIMEOUT : st::INVALID_PARAMETER);
+                        break;
+                    }
+                    u32 count = std::min<size_t>(limit, queue.size());
+                    o.b.reserve(8 + count * sizeof(CompletionPacket));
+                    o.w32(count);
+                    for (u32 i = 0; i < count; ++i) {
+                        o.raw(&queue.front(), sizeof(CompletionPacket));
+                        queue.pop_front();
+                    }
+                    if (queue.empty()) ntsync::event_reset(obj->sync_fd);
+                }
                 reply(conn, o);
                 break;
             }

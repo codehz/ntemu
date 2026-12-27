@@ -143,6 +143,12 @@ struct IoStatusBlock {
     u64 Information;
 };
 
+struct CompletionPacket {
+    u64 key, context;
+    IoStatusBlock iosb;
+};
+static_assert(sizeof(CompletionPacket) == 32);
+
 struct ClientId {
     u64 UniqueProcess;
     u64 UniqueThread;

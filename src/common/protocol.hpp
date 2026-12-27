@@ -12,6 +12,7 @@ namespace nt {
 namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
+constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
 enum class Op : u32 {
     NewProcess = 1,
@@ -56,6 +57,10 @@ enum class Op : u32 {
     AcquireObject = 49,
     CreatePipe = 50,
     OpenPipe = 51,
+    CreateCompletion = 52,
+    PostCompletion = 53,
+    RemoveCompletion = 54,
+    QueryCompletion = 55,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
