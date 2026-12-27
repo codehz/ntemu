@@ -286,6 +286,24 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     return ci;
 }
 
+NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, int& fd) {
+    BufOut out;
+    out.wstr(name);
+    out.w64(generation);
+    std::vector<u8> rsp;
+    call(Op::Bootstrap, out.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    auto s = in.r32();
+    if (s == st::PENDING) generation = in.r64();
+    return s;
+}
+
+NTSTATUS KernelClient::publish_host() {
+    std::vector<u8> rsp;
+    call(Op::PublishHost, {}, rsp);
+    return BufIn(rsp).r32();
+}
+
 AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::string& kind) {
     BufOut o;
     o.w64(pid);
@@ -293,7 +311,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     o.w64(static_cast<u64>(::getpid()));
     o.w64(static_cast<u64>(::syscall(SYS_gettid)));
     std::vector<u8> rsp;
-    if (!kind.empty()) o.wbytes(kind);
+    o.wbytes(kind);
     call(Op::AttachProcess, o.b, rsp);
     BufIn in(rsp);
     AttachProcessInfo ai;

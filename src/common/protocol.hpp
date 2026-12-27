@@ -87,6 +87,8 @@ enum class Op : u32 {
     CreateLink = 84,
     IpcControl = 85,
     HandleEpoch = 86,
+    Bootstrap = 87,
+    PublishHost = 88,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

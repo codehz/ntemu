@@ -285,6 +285,17 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
+    u64 generation = 0;
+    for (;;) {
+        int fd = -1;
+        auto s = client().bootstrap(name, generation, fd);
+        if (s != st::PENDING) {
+            if (!ok(s)) return s;
+            break;
+        }
+        s = wait_ready(fd, Clock::now() + std::chrono::seconds(11));
+        if (s != st::SUCCESS) return s;
+    }
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
     if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     if (c.arg(5)) return st::NOT_SUPPORTED;  // RequiredServerSid / security requirements

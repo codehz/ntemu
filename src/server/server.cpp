@@ -30,6 +30,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ListProcesses:
         case Op::ProcessStatus:
         case Op::CreateProcess:
+        case Op::Bootstrap:
+        case Op::PublishHost:
         case Op::AttachProcess:
         case Op::SetProcessReady:
         case Op::ProcessState:
@@ -142,7 +144,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
         return 1;
     }
 
-    g_verbose = 0;
+    g_verbose = std::getenv("NTEMU_LOG") ? std::atoi(std::getenv("NTEMU_LOG")) : 0;
+    ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;
     srv->epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
@@ -192,7 +195,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
         } else {
             idle_since = Clock::time_point{};
         }
-        arm_timer(next_wake);
+        arm_timer(std::min(next_wake, srv->monitor_host(now)));
 
         epoll_event events[64];
         int n = ::epoll_wait(srv->epoll_fd, events, 64, -1);

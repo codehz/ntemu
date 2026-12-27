@@ -1,4 +1,6 @@
 #include "server_internal.hpp"
+#include "host.hpp"
+#include <sys/wait.h>
 
 namespace nt::server {
 
@@ -12,6 +14,77 @@ static u64 make_token() {
 }
 
 }  // namespace
+
+void Server::wake_host() {
+    if (host.event < 0) return;
+    while (::eventfd_write(host.event, 1) < 0 && errno == EINTR) {}
+    close_fd(host.event);
+}
+
+NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) {
+    if (std::find(std::begin(service_ports), std::end(service_ports), name) == std::end(service_ports))
+        return st::SUCCESS;
+    if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
+    if (host.pid == c.pid) return st::OBJECT_NAME_NOT_FOUND;
+    if (host.pid) return host.listening ? st::SUCCESS : st::PENDING;
+    std::shared_ptr<Object> existing;
+    auto path = name;
+    auto s = k.ns().resolve(path, true, true, existing);
+    if (!ok(s) || existing) return s;
+    auto ps = make_proc_state();
+    auto p = ps->proc = std::make_shared<Process>();
+    auto t = std::make_shared<Thread>();
+    p->sync_fd = make_wait_fd();
+    t->sync_fd = make_wait_fd();
+    host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (host.event < 0 || p->sync_fd < 0 || t->sync_fd < 0) {
+        wake_host();
+        return st::INSUFFICIENT_RESOURCES;
+    }
+    auto pid = p->pid = t->pid = k.alloc_process_id();
+    auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
+    ps->system_kind = "services";
+    ps->auth = make_token();
+    p->image_path = u"services.exe";
+    ps->create_time = p->create_time = t->create_time = system_time_100ns();
+    ps->threads[tid] = t;
+    ss.acquire(pid, ps->proc_obj = ss.add_object(p));
+    ss.acquire(pid, ps->thread_objs[tid] = ss.add_object(t));
+    ss.procs[pid] = std::move(ps);
+    host.pid = pid;
+    ++host.generation;
+    host.deadline = Clock::now() + std::chrono::seconds(10);
+    host.child = spawn_host(pid, ss.procs.at(pid)->auth);
+    LOG_TRACE("[host] instance=%d kind=services generation=%llu pid=%llu endpoint=%s", ::getpid(),
+              (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
+    if (host.child > 0) return st::PENDING;
+    host.child = 0;
+    host.pid = 0;
+    wake_host();
+    cleanup_process(*ss.procs.at(pid));
+    return st::UNSUCCESSFUL;
+}
+
+Clock::time_point Server::monitor_host(Clock::time_point now) {
+    if (!host.child) return Clock::time_point::max();
+    if (::waitpid(host.child, nullptr, WNOHANG) == host.child) {
+        auto it = ss.procs.find(host.pid);
+        if (it != ss.procs.end()) {
+            auto& ps = *it->second;
+            ps.auth = 0;
+            if (!ps.host_pid) cleanup_process(ps);
+            else while (ss.procs.count(host.pid) && !ss.procs.at(host.pid)->conns.empty())
+                close_conn((*ss.procs.at(host.pid)->conns.begin())->fd);
+        }
+        wake_host();
+        host.pid = 0;
+        host.child = 0;
+        host.listening = false;
+        return Clock::time_point::max();
+    }
+    if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
+    return now + std::chrono::milliseconds(50);
+}
 
 void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
     NTSTATUS s;
@@ -468,13 +541,44 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply(conn, o, ready_fd);
             break;
         }
+        case Op::Bootstrap: {
+            close_in_fd();
+            auto name = in.rstr();
+            auto generation = in.r64();
+            s = in.ok && conn.pid ? bootstrap(conn, name, generation) : st::INVALID_PARAMETER;
+            if (s == st::PENDING) {
+                BufOut out;
+                out.w32(s);
+                out.w64(host.generation);
+                reply(conn, out, host.event);
+            } else reply_status(conn, s);
+            break;
+        }
+        case Op::PublishHost: {
+            close_in_fd();
+            s = st::ACCESS_DENIED;
+            if (conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.listening) {
+                s = st::SUCCESS;
+                for (std::u16string name : service_ports) {
+                    std::shared_ptr<Object> obj;
+                    if (!ok(k.ns().resolve(name, true, true, obj)) || !obj || !ss.ipc_ports.count(obj->server_obj) ||
+                        !ss.holds_ref(conn.pid, obj->server_obj)) s = st::INVALID_HANDLE;
+                }
+                if (ok(s)) {
+                    host.listening = true;
+                    wake_host();
+                }
+            }
+            reply_status(conn, s);
+            break;
+        }
         case Op::AttachProcess: {
             u64 pid = in.r64();
             u64 auth = in.r64();
             u64 host_pid = in.r64();
             u64 host_tid = in.r64();
             close_in_fd();
-            auto kind = in.at < in.n ? in.rbytes() : std::string{};
+            auto kind = in.rbytes();
             if (!in.ok || conn.pid != 0 || auth == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -487,6 +591,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ProcState& ps = *pit->second;
             if (ps.exited) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
+                break;
+            }
+            if (!kind.empty() && (pid != host.pid || host.child != static_cast<int>(host_pid) ||
+                                  Clock::now() >= host.deadline)) {
+                reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
             if (ps.host_pid != 0) {

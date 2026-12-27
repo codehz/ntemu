@@ -15,6 +15,15 @@ struct Server {
     RegistryWorker registry;  // Outlives Session and the last key's watch cancellation.
     u64 next_connection = 1;
     Session ss;
+    struct {
+        u64 pid = 0, generation = 0;
+        int child = 0, event = -1;
+        bool listening = false;
+        Clock::time_point deadline;
+    } host;
+    void wake_host();
+    NTSTATUS bootstrap(Conn&, const std::u16string&, u64);
+    Clock::time_point monitor_host(Clock::time_point now);
     std::string system_root;
     int spawn_host(u64 pid, u64 auth);
     Kernel& k = kernel();
