@@ -10,11 +10,11 @@ lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
     "$base.obj" /out:"$base.exe"
 
 account() {
-    python3 - "$1" "$ntemu" ${2-} ${3-} <<'PY'
+    python3 - "$1" "$ntemu" <<'PY'
 import os, sys, time
 from pathlib import Path
 
-phase, binary, *initial = sys.argv[1:]
+phase, binary = sys.argv[1:]
 root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
 
 # Count live same-root processes whose cmdline names this binary (including
@@ -52,32 +52,43 @@ def sample():
                  if len(f := row.split(None, 7)) == 8 and f[3] == '00010000'}
     return (len(commands), len(sockets & listeners)), commands
 
-if phase == 'start':
-    counts, _ = sample()
-    print(*counts)
+starting = phase == 'start'
+start = time.monotonic()
+previous = None
+dirty = False
+offenders = set()
+for step in range(51 if starting else 31):
+    time.sleep(max(0, start + step / 10 - time.monotonic()))
+    counts, commands = sample()
+    if starting and counts != (0, 0):
+        dirty = True
+        offenders.update(b' '.join(args) for args in commands)
+    if step >= 2 and previous == counts == (0, 0):
+        break
+    previous = counts
 else:
-    baseline = tuple(map(int, initial))
-    start = time.monotonic()
-    previous = None
-    for step in range(31):
-        time.sleep(max(0, start + step / 10 - time.monotonic()))
-        counts, commands = sample()
-        # A plateau above baseline can be the server's idle grace period.
-        if step >= 2 and previous == counts == baseline:
-            elapsed = round(1000 * (time.monotonic() - start))
-            print(f'procs:end={counts[0]}\nprocs:settled={elapsed}')
-            break
-        previous = counts
-    else:
+    if not starting:
         print(f'procs:end={counts[0]} procs:settled=timeout')
-        for args in commands:
-            print(os.fsdecode(b' '.join(args)), file=sys.stderr)
+        print(f'server:sockets={counts[1]}')
+        offenders.update(b' '.join(args) for args in commands)
+    for cmd in sorted(offenders):
+        print(os.fsdecode(cmd), file=sys.stderr)
+    sys.exit(f'{phase}: idle timeout (processes={counts[0]}, listeners={counts[1]})')
+
+if dirty:
+    for cmd in sorted(offenders):
+        print(os.fsdecode(cmd), file=sys.stderr)
+    sys.exit('start: tree was busy before sampling; leftovers drained, rerun baseline')
+if starting:
+    print('procs:start=0')
+else:
+    elapsed = round(1000 * (time.monotonic() - start))
+    print(f'procs:end={counts[0]}\nprocs:settled={elapsed}')
     print(f'server:sockets={counts[1]}')
 PY
 }
 
-initial=$(account start)
-printf 'procs:start=%s\n' "${initial% *}"
+account start
 
 unset NTEMU_SCM_ROLE
 rc=0
@@ -133,5 +144,5 @@ PY
 else
     echo winhttp:fixture-missing
 fi
-account end "${initial% *}" "${initial#* }"
+account end
 [ "$rc" -le 1 ] || exit "$rc"
