@@ -107,6 +107,28 @@ failed:
     number(error);
 }
 
+// Occupy one required listener and bootstrap via a different name: connecting
+// directly to the occupied port would bypass bootstrap and wait for acceptance.
+static void collision(void) {
+    HANDLE dll = LoadLibraryA("ntdll.dll"), port, client;
+    DWORD (__stdcall *create)(HANDLE*, void*, DWORD, DWORD, DWORD) = GetProcAddress(dll, "NtCreatePort");
+    DWORD (__stdcall *connect)(HANDLE*, void*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*) =
+        GetProcAddress(dll, "NtAlpcConnectPort");
+    WORD path[] = L"\\RPC CONTROL\\NTSVCS", other[] = L"\\RPC CONTROL\\EPMAPPER";
+    struct { WORD len, cap; WORD* buf; } name = {sizeof(path)-2, sizeof(path), path},
+        target = {sizeof(other)-2, sizeof(other), other};
+    struct { DWORD size; HANDLE root; void* name; DWORD flags; void *sd, *qos; } oa =
+        {sizeof(oa), 0, &name, 64, 0, 0};
+    if (!create || !connect || create(&port, &oa, 0, 256, 0)) test_fail("port creation failed\n", 1);
+    DWORD status = connect(&client, &target, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0);
+    CloseHandle(port);
+    text("EPMAPPER status=");
+    number(status);
+    text("\n");
+    test_out(line);
+    ExitProcess(status != 0xc0000001);
+}
+
 static void observe(const char* role) {
     text(role);
     text(" pid=");
@@ -139,6 +161,13 @@ static void observe(const char* role) {
         test_zero(&status, sizeof(status));
         text(" full=");
         valid = query(service, &status, sizeof(status));
+        if (valid && role[0] == 'h') {
+            test_out("holding service\n");
+            Sleep(1000);
+            text(" old=");
+            Status retry;
+            query(service, &retry, sizeof(retry));
+        }
         CloseServiceHandle(service);
     } else text(" short=- needed=- full=- needed=-");
     if (scm) CloseServiceHandle(scm);
@@ -155,7 +184,19 @@ static void observe(const char* role) {
     test_out(line);
 }
 
+__declspec(dllimport) char* __stdcall GetCommandLineA(void);
+
 void mainCRTStartup(void) {
+    char* arg = GetCommandLineA();
+    while (*arg) ++arg;
+    if (arg - GetCommandLineA() >= 3 && arg[-3] == ' ' && arg[-2] == '-') {
+        if (arg[-1] == 'C') collision();
+        if (arg[-1] == 'P') {
+            test_out("holding peer\n");
+            Sleep(1500);
+        } else observe(arg[-1] == 'H' ? "hold" : "single");
+        ExitProcess(0);
+    }
     WORD role[2];
     if (GetEnvironmentVariableW(L"NTEMU_SCM_ROLE", role, 2) == 1) {
         observe(role[0] == '1' ? "child1" : "child2");
