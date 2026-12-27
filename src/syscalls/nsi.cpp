@@ -257,7 +257,56 @@ template<size_t N> struct Route {
 };
 static_assert(sizeof(Route<4>) == 104 && sizeof(Route<16>) == 152);
 
-template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, const rtmsg* msg, int length) {
+// NSI table 0 takes a destination/source pair plus optional interface LUID.
+template<size_t N> struct BestKey {
+    u32 compartment;
+    u8 destination[N];
+    u32 zone;
+    u8 source[N];
+    u32 source_zone;
+    u64 luid;
+};
+static_assert(sizeof(BestKey<4>) == 32 && sizeof(BestKey<16>) == 56);
+
+template<size_t N> struct Selection {
+    BestKey<N> input;
+    Route<N> best;
+
+    void consider(Route<N>& row, const ifaddrs* links, const ifaddrs* link) {
+        auto& key = row.key;
+        if ((input.luid && input.luid != key.luid) ||
+            (input.zone && (input.zone & 0x0fffffff) != row.info.index) ||
+            (input.source_zone && (input.source_zone & 0x0fffffff) != row.info.index)) return;
+        unsigned bytes = key.bits / 8, tail = key.bits % 8;
+        if (std::memcmp(key.prefix, input.destination, bytes) ||
+            (tail && ((key.prefix[bytes] ^ input.destination[bytes]) >> (8 - tail)))) return;
+        if (best.info.index && (best.key.bits > key.bits ||
+            (best.key.bits == key.bits && best.config.metric <= row.config.metric))) return;
+        u8 zero[N]{};
+        bool specified = std::memcmp(input.source, zero, N);
+        int score = -1;
+        for (auto addr = links; addr; addr = addr->ifa_next) {
+            if (!on_link(addr, link, N == 4 ? AF_INET : AF_INET6)) continue;
+            auto ip = static_cast<const u8*>(ip_bytes(addr->ifa_addr));
+            if (specified && std::memcmp(input.source, ip, N)) continue;
+            int rank = !std::memcmp(row.source, ip, N) ? 256 : 0;
+            for (size_t i = 0; i < N; ++i) {
+                u8 diff = ip[i] ^ input.destination[i];
+                rank += std::countl_zero(diff);
+                if (diff) break;
+            }
+            if (rank <= score) continue;
+            score = rank;
+            best = row;
+            std::memcpy(best.source, ip, N);
+            if constexpr (N == 16)
+                best.scope = reinterpret_cast<const sockaddr_in6*>(addr->ifa_addr)->sin6_scope_id;
+        }
+    }
+};
+
+template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, const rtmsg* msg,
+                                   int length, Selection<N>* selection) {
     if (msg->rtm_dst_len > N * 8 || msg->rtm_src_len ||
         (msg->rtm_type != RTN_UNICAST && msg->rtm_type != RTN_LOCAL && msg->rtm_type != RTN_BROADCAST)) return;
     Route<N> row{};
@@ -295,6 +344,7 @@ template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, cons
         if (u32(packet->sll_ifindex) != row.info.index) continue;
         key.luid = key.next_luid = link_luid(row.info.index, link_type(link));
         std::memcpy(row.state.address, key.prefix, N);
+        if (selection) return selection->consider(row, links, link);
         rows.put(0, key);
         struct { ForwardConfig config; u32 reserved; } rw{config, 0};
         rows.put(1, rw);
@@ -308,7 +358,8 @@ template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, cons
 }
 
 // Include the local table (in particular host routes to loopback addresses).
-NTSTATUS dump_routes(Enumeration& rows, const ifaddrs* links, int family, int fd) {
+template<size_t N> NTSTATUS dump_routes(Enumeration& rows, const ifaddrs* links, int family,
+                                       int fd, Selection<N>* selection = nullptr) {
     struct {
         nlmsghdr header;
         rtmsg route;
@@ -337,11 +388,31 @@ NTSTATUS dump_routes(Enumeration& rows, const ifaddrs* links, int family, int fd
                 return st::UNSUCCESSFUL;
             auto msg = static_cast<rtmsg*>(NLMSG_DATA(h));
             if (msg->rtm_family != family) continue;
-            if (family == AF_INET) emit_route<4>(rows, links, msg, RTM_PAYLOAD(h));
-            else emit_route<16>(rows, links, msg, RTM_PAYLOAD(h));
+            emit_route<N>(rows, links, msg, RTM_PAYLOAD(h), selection);
             if (!ok(rows.status)) return rows.status;
         }
     }
+}
+
+template<size_t N> NTSTATUS best_route(Enumeration& rows, int family) {
+    Selection<N> selection{};
+    auto& cols = rows.query.columns;
+    if (cols[0].stride != sizeof(selection.input) || cols[1].stride ||
+        cols[2].stride != sizeof(selection.best) || cols[3].stride) return st::INVALID_PARAMETER;
+    if (!AddressSpace::get().readable(cols[0].data, cols[0].stride)) return st::ACCESS_VIOLATION;
+    std::memcpy(&selection.input, reinterpret_cast<void*>(cols[0].data), cols[0].stride);
+    ifaddrs* list;
+    if (getifaddrs(&list)) return st::UNSUCCESSFUL;
+    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return st::UNSUCCESSFUL;
+    auto status = dump_routes(rows, list, family, fd, &selection);
+    close(fd);
+    if (!ok(status)) return status;
+    if (!selection.best.info.index) return st::NOT_FOUND;
+    rows.query.count = 1;
+    rows.put(2, selection.best);
+    return rows.status;
 }
 
 NTSTATUS get_parameter(u64 input, u32 length) {
@@ -403,6 +474,8 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     bool interfaces = module == ndis && q.table <= 1;
     u64 key = 0;
     if (single) {
+        if (ip && !q.table)
+            return module == ipv4 ? best_route<4>(rows, AF_INET) : best_route<16>(rows, AF_INET6);
         if (!interfaces) return st::NOT_FOUND;
         if (q.columns[0].stride != sizeof(key)) return st::INVALID_PARAMETER;
         if (!as.readable(q.columns[0].data, sizeof(key))) return st::ACCESS_VIOLATION;
@@ -426,7 +499,8 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
         if (routes) {
             int netlink = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
             if (netlink < 0) return st::UNSUCCESSFUL;
-            rows.status = dump_routes(rows, list, family, netlink);
+            rows.status = family == AF_INET ? dump_routes<4>(rows, list, family, netlink)
+                                            : dump_routes<16>(rows, list, family, netlink);
             close(netlink);
             list = nullptr;
         }
