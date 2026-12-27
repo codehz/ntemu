@@ -63,7 +63,7 @@ static U acquire(void* principal, void* name, U use, void* id, void* auth, void*
     Identity* identity = LocalAlloc(0x40, sizeof(*identity));
     if (!identity) status = NOMEM;
     else if (!narrow(identity->user, sizeof(identity->user), user) || !identity->user[0] ||
-             !narrow(identity->password, sizeof(identity->password), password) || (domain && *domain)) {
+             !narrow(identity->password, sizeof(identity->password), password)) {
         wipe(identity, sizeof(*identity));
         release(identity);
         status = NO_CREDS;
