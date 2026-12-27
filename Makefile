@@ -85,10 +85,10 @@ build/tests/namespace.exe build/tests/lpc.exe build/tests/alpc.exe: LLD_WIN += /
 WINSOCK_EXES := build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe
 $(WINSOCK_EXES): tests/guest/winsock.h
 $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
-build/tests/winhttp.exe build/tests/wininet.exe: tests/guest/http.h
-build/tests/winhttp.exe build/tests/autoproxy.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
-build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
+build/tests/winhttp.exe build/tests/wininet.exe build/tests/websocket.exe: tests/guest/http.h
+build/tests/winhttp.exe build/tests/autoproxy.exe build/tests/websocket.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
 build/tests/process_shutdown.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a
+build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
 build/tests/proxy_settings.exe build/tests/host_proxy.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a \
     /usr/lib/wine/x86_64-windows/libwininet.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 
@@ -157,6 +157,10 @@ windows-https: all build/tests/winhttp.exe build/tests/wininet.exe
 windows-http2: all build/tests/alpn.exe build/tests/winhttp.exe build/tests/wininet.exe
 	@./build/ntemu --log 0 build/tests/alpn.exe
 	@python3 tests/windows_http2.py
+
+.PHONY: windows-websocket
+windows-websocket: all build/tests/websocket.exe
+	@python3 tests/windows_websocket.py
 
 python-net: all
 	@python3 tests/python_net.py
