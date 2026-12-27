@@ -177,8 +177,14 @@ NTSTATUS handle_csr_api(u64 m) {
             return st::SUCCESS;
         }
         case 0x0001001E: {  // basesrv SxsCreateActivationContext: output activation context pointer
+            // A successful null result makes CreateActCtxWWorker abort DLL
+            // loading with STATUS_INVALID_PARAMETER instead of using the
+            // loader's normal missing-manifest path.
+            auto context = *gp<u64>(process().peb + 0x2F8);
+            if (!context) return 0xc000008b; // STATUS_RESOURCE_NAME_NOT_FOUND
             u64 out = *gp<u64>(m + msg::Data + 0xB8);
-            if (out) *gp<u64>(out) = *gp<u64>(*gp<u64>(t_self->teb + 0x60) + 0x2F8);
+            if (!AddressSpace::get().writable(out, sizeof(context))) return st::ACCESS_VIOLATION;
+            *gp<u64>(out) = context;
             return st::SUCCESS;
         }
         default:
