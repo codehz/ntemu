@@ -12,12 +12,14 @@
 | 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
 | 注册表 | 原生 hive、持久化修改、跨进程通知、WOW64 视图、基本 DACL 和事务 | 权限检查使用固定身份；并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
 | 网络 | AFD 支持 IPv4/IPv6 回环、异步 Poll、AcceptEx/ConnectEx、取消和半关闭 | 不支持双栈套接字、外部网络或外部 DNS；通配地址绑定也限制在回环 |
+| 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
 ## 还需验证
 
 - **异常展开**：`stack_guard.c` 覆盖主线程与新线程逐页增长、栈溢出及普通保护页。`unwind.cpp` 检查 SSE 浮点异常和 MSVC ABI 的 C++ 析构顺序；尚未覆盖跨 DLL 抛出和嵌套重抛。
-- **命令行应用**：`make compat` 检查单条或组合命令，不覆盖复杂批处理。可用多层重定向、管道中途退出和子进程错误传播补充用例。Python 的 SQLite WAL 回归也不能替代 SQLite CLI 或 7-Zip CLI 的端到端验证。
+- **命令行应用**：`make compat` 覆盖 CMD 目录、环境、退出码、管道和排序；不覆盖复杂批处理。Ninja 需另备 Windows 可执行文件验证并行构建与增量重建，Node.js 需另备 Windows 可执行文件验证子进程、管道和退出码。宿主程序不能替代 guest 验收。
+- **跨阶段回归**：先运行 `make test`，再运行 `make -k compat python-concurrency registry-cold check`。`registry-cold` 验证独立根下的共享和重启，不替代默认根下 `registry` 的子键创建或 `registry_transaction` 的输出检查；排查时保留原始注册表日志。
 - **Python 生态**：当前使用 Windows Embeddable 包验证选定的标准库场景，不据此推断 pip、第三方扩展或完整标准库兼容。
 
 ## 按症状选择回归
