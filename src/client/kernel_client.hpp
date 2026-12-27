@@ -127,6 +127,9 @@ class KernelClient {
 public:
     static KernelClient& get();
 
+    void registry(const std::vector<u8>& body, std::vector<u8>& response, int send_fd, int& recv_fd) {
+        call(proto::Op::Registry, body, response, send_fd, &recv_fd);
+    }
     void start();
 
     ProcIds new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline);

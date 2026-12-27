@@ -302,6 +302,7 @@ void Server::close_conn(int fd) {
     std::unique_ptr<Conn> conn = std::move(it->second);
     ss.conns.erase(it);
     close_fd(conn->fd);
+    for (const auto& token : conn->peer_watches) registry.cancel(token);
     if (conn->thread && conn->thread->alert_fd >= 0) {
         std::erase_if(ss.timer_apcs, [&](const auto& item) {
             if (item.second.thread != conn->thread.get()) return false;

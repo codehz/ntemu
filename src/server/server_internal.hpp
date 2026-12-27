@@ -1,6 +1,7 @@
 #pragma once
 
 #include "server_state.hpp"
+#include "registry_worker.hpp"
 
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
@@ -9,6 +10,8 @@
 namespace nt::server {
 
 struct Server {
+    RegistryWorker registry;  // Outlives Session and the last key's watch cancellation.
+    u64 next_connection = 1;
     Session ss;
     Kernel& k = kernel();
     int epoll_fd = -1;

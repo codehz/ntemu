@@ -78,6 +78,7 @@ enum class Op : u32 {
     DuplicateHandle = 65,
     LookupHandle = 66,
     FileRange = 75,
+    Registry = 83,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

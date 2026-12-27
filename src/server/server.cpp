@@ -5,6 +5,8 @@ namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
     switch (op) {
+        case Op::Registry:
+            return registry.dispatch(*this, conn, in, in_fd);
         case Op::NewProcess:
         case Op::SetProcessImage:
         case Op::OpenProcess:
@@ -82,7 +84,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
 
 namespace nt {
 
-int run_server(const std::string& socket_path) {
+int run_server(const std::string& socket_path, const std::string& root) {
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
 
@@ -131,6 +133,14 @@ int run_server(const std::string& socket_path) {
         return 1;
     }
     srv->init_namespace();
+    if (!srv->registry.start(root)) {
+        delete srv;
+        ::close(lfd);
+        ::unlink(socket_path.c_str());
+        return 1;
+    }
+    srv->watch_fd(srv->registry.ready);
+    if (srv->registry.listener >= 0) srv->watch_fd(srv->registry.listener);
     srv->watch_fd(lfd);
     srv->watch_fd(srv->timer_fd);
 
@@ -171,11 +181,20 @@ int run_server(const std::string& socket_path) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            if (fd == srv->registry.ready) {
+                srv->registry.complete(*srv);
+                continue;
+            }
+            if (fd == srv->registry.listener) {
+                srv->registry.accept_peer(*srv);
+                continue;
+            }
             if (fd == lfd) {
                 int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
                 if (cfd >= 0) {
                     auto c = std::make_unique<Conn>();
                     c->fd = cfd;
+                    c->serial = srv->next_connection++;
                     srv->watch_fd(cfd);
                     srv->ss.conns[cfd] = std::move(c);
                 }
@@ -208,6 +227,11 @@ int run_server(const std::string& socket_path) {
                 }
                 had_client = true;
                 BufIn in(body);
+                if (conn.registry_peer && op != Op::Registry) {
+                    if (in_fd >= 0) ::close(in_fd);
+                    srv->close_conn(fd);
+                    continue;
+                }
                 srv->handle(conn, op, in, in_fd);
                 if (conn.dead) {
                     srv->close_conn(fd);

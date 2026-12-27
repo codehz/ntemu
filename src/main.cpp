@@ -42,8 +42,10 @@ static bool host_file(const std::string& p) {
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     if (argc >= 2 && std::string(argv[1]) == "--server") {
-        if (argc < 3) return 2;
-        return run_server(argv[2]);
+        const char* root = argc >= 4 ? argv[3] : std::getenv("NTEMU_ROOT");
+        char canonical[PATH_MAX];
+        if (argc < 3 || !realpath(root && *root ? root : "rootfs", canonical)) return 2;
+        return run_server(argv[2], canonical);
     }
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
         return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
