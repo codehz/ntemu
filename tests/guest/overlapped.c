@@ -248,11 +248,79 @@ static void test_cancel_pressure(void) {
     CloseHandle(port);
 }
 
+typedef struct {
+    HANDLE reader, ready, go;
+} CloseRace;
+
+static DWORD __stdcall race_close(void* arg) {
+    CloseRace* r = arg;
+    if (!SetEvent(r->ready) || WaitForSingleObject(r->go, 3000) != WAIT_OBJECT_0 || !CloseHandle(r->reader))
+        test_fail("race close\n", 60);
+    return 0;
+}
+
+static void test_close_race(void) {
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
+    if (!port) test_fail("race port\n", 61);
+    for (DWORD round = 1; round <= 16; ++round) {
+        HANDLE writer;
+        CloseRace r;
+        r.reader = make_pipe_pair("\\\\.\\pipe\\nt-ovl-close-race", &writer);
+        r.ready = CreateEventA(0, 1, 0, 0);
+        r.go = CreateEventA(0, 1, 0, 0);
+        if (!r.ready || !r.go || CreateIoCompletionPort(r.reader, port, round, 1) != port)
+            test_fail("race setup\n", 62);
+
+        // Alternate first submission with a batch already owned by the ring.
+        OVERLAPPED ops[8];
+        BYTE data[8], seen[8];
+        test_zero(ops, sizeof(ops));
+        test_zero(seen, sizeof(seen));
+        DWORD n, count = (round & 1) ? 8 : 0;
+        for (DWORD i = 0; i < count; ++i) expect_pending(ReadFile(r.reader, data+i, 1, &n, ops+i));
+        HANDLE thread = CreateThread(0, 0, race_close, &r, 0, 0);
+        if (!thread || WaitForSingleObject(r.ready, 3000) != WAIT_OBJECT_0 || !SetEvent(r.go))
+            test_fail("race start\n", 63);
+        if (count) {
+            if (!CancelIoEx(r.reader, (round & 2) ? ops : 0)) {
+                DWORD err = GetLastError();
+                if (err != 6 && err != 1168) test_fail("race cancel\n", 64); // invalid handle or not found
+            }
+        } else {
+            if (ReadFile(r.reader, data, 1, &n, ops)) test_fail("race data\n", 65);
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) count = 1;
+            else if (err != 6 && err != ERROR_OPERATION_ABORTED) test_fail("race submit\n", 66);
+        }
+        if (WaitForSingleObject(thread, 3000) != WAIT_OBJECT_0) test_fail("race drain\n", 67);
+
+        // With the writer still open, only cancellation can complete a read.
+        // Last close must already have posted exactly one packet per admission.
+        ULONG_PTR key;
+        void* ctx;
+        for (DWORD i = 0; i < count; ++i) {
+            if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != ERROR_OPERATION_ABORTED ||
+                n || key != round) test_fail("race packet\n", 68);
+            ULONG_PTR offset = (ULONG_PTR)ctx - (ULONG_PTR)ops;
+            if (offset >= count * sizeof(*ops) || offset % sizeof(*ops) || seen[offset / sizeof(*ops)]++ ||
+                ops[i].Internal != STATUS_CANCELLED || ops[i].InternalHigh) test_fail("race completion\n", 69);
+        }
+        if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+            test_fail("race extra packet\n", 70);
+        CloseHandle(thread);
+        CloseHandle(r.go);
+        CloseHandle(r.ready);
+        CloseHandle(writer);
+    }
+    CloseHandle(port);
+}
+
 void mainCRTStartup(void) {
     test_file_offsets();
     test_apc();
     test_iocp_cancel();
     test_cancel_pressure();
+    test_close_race();
     test_out("overlapped ok\n");
     ExitProcess(0);
 }
