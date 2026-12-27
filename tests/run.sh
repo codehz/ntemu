@@ -42,6 +42,8 @@ run iocp "iocp ok"
 run threadpool "threadpool ok"
 run apc "apc ok"
 run timer "timer ok"
+run overlapped "overlapped ok"
+run tp_io "pool io ok"
 run pipes "pipes ok"
 rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 

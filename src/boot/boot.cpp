@@ -17,6 +17,7 @@
 #include "fs.hpp"
 #include "console.hpp"
 #include "kernel_client.hpp"
+#include "ntsync.hpp"
 #include "log.hpp"
 #include "registry.hpp"
 #include "object.hpp"
@@ -397,6 +398,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 f->dev = File::Dev::Pipe;
                 f->pipe_name = di.u1;
                 f->pipe_server_end = di.v[0] == 0;
+                f->options = static_cast<u32>(di.v[2]);
                 f->nt_path = di.u1;
                 obj = f;
                 break;
@@ -467,6 +469,13 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
             default:
                 obj = std::make_shared<Object>(static_cast<ObjType>(di.type));
                 break;
+        }
+        if (obj->type == ObjType::File && !(static_cast<File&>(*obj).options & 0x30)) {
+            obj->sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);
+            if (obj->sync_fd < 0) {
+                client().release_object(ih.objid);
+                continue;
+            }
         }
         if (is_waitable_type(obj->type) || obj->type == ObjType::IoCompletion) {
             NTSTATUS fs = client().get_sync_fd(ih.objid, obj->sync_fd);
@@ -650,14 +659,14 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     auto std_file = [&](int fd, bool force_console, bool input) {
         if (force_console || (console_attached() && isatty(fd))) {
             auto f = console_make_file(input ? ConKind::Input : ConKind::Output, console_socket(), fd);
-            f->options = 0x40;
+            f->options = 0x20;
             return f;
         }
         auto f = std::make_shared<File>();
         f->fd = fd;
         f->owns_fd = false;
         f->dev = dev_of(fd);
-        f->options = 0x40;  // FILE_SYNCHRONOUS_IO_NONALERT
+        f->options = 0x20;  // FILE_SYNCHRONOUS_IO_NONALERT
         f->nt_path = u"\\Device\\HarddiskVolume3\\Windows\\System32\\hello";
         return f;
     };

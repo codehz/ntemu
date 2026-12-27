@@ -1,0 +1,224 @@
+// Overlapped file offsets, pending pipe cancellation, events, APC and IOCP.
+#include "win.h"
+
+typedef struct {
+    ULONG_PTR Internal;
+    ULONG_PTR InternalHigh;
+    DWORD Offset;
+    DWORD OffsetHigh;
+    HANDLE hEvent;
+} OVERLAPPED;
+
+typedef void (__stdcall *CompletionRoutine)(DWORD, DWORD, OVERLAPPED*);
+
+__declspec(dllimport) DWORD __stdcall GetLastError(void);
+__declspec(dllimport) BOOL __stdcall ReadFileEx(HANDLE, void*, DWORD, OVERLAPPED*, CompletionRoutine);
+__declspec(dllimport) BOOL __stdcall WriteFileEx(HANDLE, const void*, DWORD, OVERLAPPED*, CompletionRoutine);
+__declspec(dllimport) BOOL __stdcall CancelIoEx(HANDLE, OVERLAPPED*);
+__declspec(dllimport) BOOL __stdcall GetOverlappedResult(HANDLE, OVERLAPPED*, DWORD*, BOOL);
+__declspec(dllimport) HANDLE __stdcall CreateIoCompletionPort(HANDLE, HANDLE, ULONG_PTR, DWORD);
+__declspec(dllimport) BOOL __stdcall GetQueuedCompletionStatus(HANDLE, DWORD*, ULONG_PTR*, void**, DWORD);
+__declspec(dllimport) DWORD __stdcall SleepEx(DWORD, BOOL);
+
+#define ERROR_IO_PENDING 997u
+#define ERROR_OPERATION_ABORTED 995u
+#define FILE_FLAG_OVERLAPPED 0x40000000u
+#define STATUS_CANCELLED 0xc0000120u
+
+static char g_file[600];
+static char g_pipe[128];
+
+static volatile DWORD g_apc_err, g_apc_bytes, g_apc_calls;
+static OVERLAPPED* volatile g_apc_ovl;
+
+static void __stdcall on_io(DWORD err, DWORD bytes, OVERLAPPED* ovl) {
+    g_apc_err = err;
+    g_apc_bytes = bytes;
+    g_apc_ovl = ovl;
+    ++g_apc_calls;
+}
+
+static void zero_ovl(OVERLAPPED* o) {
+    test_zero(o, sizeof(*o));
+}
+
+static void expect_pending(BOOL ok) {
+    if (ok || GetLastError() != ERROR_IO_PENDING) test_fail("expected pending\n", 20);
+}
+
+static void wait_for_apcs(DWORD target) {
+    for (int i = 0; i < 50 && g_apc_calls < target; ++i) SleepEx(100, 1);
+    if (g_apc_calls != target) test_fail("apc wait\n", 23);
+}
+
+static HANDLE make_pipe_pair(const char* name, HANDLE* cli_out) {
+    test_copy(g_pipe, name);
+    HANDLE srv = CreateNamedPipeA(g_pipe, 3 | FILE_FLAG_OVERLAPPED, 0, 1, 4096, 4096, 0, 0);
+    if (srv == INVALID_HANDLE_VALUE) test_fail("create pipe\n", 21);
+    HANDLE cli = CreateFileA(g_pipe, 0xC0000000, 0, 0, 3, 0, 0);
+    if (cli == INVALID_HANDLE_VALUE) test_fail("open pipe\n", 22);
+    *cli_out = cli;
+    return srv;
+}
+
+static void test_file_offsets(void) {
+    test_sibling(g_file, sizeof(g_file), "nt-ovl-file.tmp");
+    DeleteFileA(g_file);
+    HANDLE h = CreateFileA(g_file, 0xC0000000, 7, 0, 2, FILE_FLAG_OVERLAPPED, 0);
+    if (h == INVALID_HANDLE_VALUE) test_fail("file create\n", 1);
+
+    OVERLAPPED o;
+    DWORD n = 0;
+    zero_ovl(&o);
+    o.Offset = 0;
+    if (!WriteFile(h, "0123456789", 10, &n, &o)) expect_pending(0);
+    if (!GetOverlappedResult(h, &o, &n, 1) || n != 10) test_fail("file write base\n", 2);
+
+    zero_ovl(&o);
+    o.Offset = 4;
+    if (!WriteFile(h, "abcd", 4, &n, &o)) expect_pending(0);
+    if (!GetOverlappedResult(h, &o, &n, 1) || n != 4) test_fail("file write offset\n", 3);
+
+    char buf[16];
+    zero_ovl(&o);
+    o.Offset = 2;
+    if (!ReadFile(h, buf, 5, &n, &o)) expect_pending(0);
+    if (!GetOverlappedResult(h, &o, &n, 1) || n != 5 || buf[0] != '2' || buf[1] != '3' || buf[2] != 'a' ||
+        buf[3] != 'b' || buf[4] != 'c') test_fail("file read offset\n", 4);
+
+    zero_ovl(&o);
+    o.Offset = 8;
+    if (!ReadFile(h, buf, 2, &n, &o)) expect_pending(0);
+    if (!GetOverlappedResult(h, &o, &n, 1) || n != 2 || buf[0] != '8' || buf[1] != '9')
+        test_fail("file read tail\n", 5);
+
+    CloseHandle(h);
+    DeleteFileA(g_file);
+}
+
+static void test_apc(void) {
+    test_sibling(g_file, sizeof(g_file), "nt-ovl-apc.tmp");
+    DeleteFileA(g_file);
+    HANDLE h = CreateFileA(g_file, 0xC0000000, 7, 0, 2, FILE_FLAG_OVERLAPPED, 0);
+    if (h == INVALID_HANDLE_VALUE) test_fail("apc file create\n", 10);
+
+    OVERLAPPED o;
+    zero_ovl(&o);
+    o.Offset = 0;
+    if (!WriteFileEx(h, "APC!", 4, &o, on_io)) test_fail("WriteFileEx\n", 11);
+    wait_for_apcs(1);
+    if (g_apc_err != 0 || g_apc_bytes != 4 || g_apc_ovl != &o) test_fail("WriteFileEx APC\n", 12);
+
+    char buf[8];
+    test_zero(buf, sizeof(buf));
+    zero_ovl(&o);
+    o.Offset = 0;
+    if (!ReadFileEx(h, buf, 4, &o, on_io)) test_fail("ReadFileEx\n", 13);
+    wait_for_apcs(2);
+    if (g_apc_err != 0 || g_apc_bytes != 4 || g_apc_ovl != &o || buf[0] != 'A' || buf[1] != 'P' ||
+        buf[2] != 'C' || buf[3] != '!') test_fail("ReadFileEx APC\n", 14);
+    CloseHandle(h);
+
+    HANDLE cli = 0;
+    HANDLE srv = make_pipe_pair("\\\\.\\pipe\\nt-ovl-apc-pipe", &cli);
+    test_zero(buf, sizeof(buf));
+    zero_ovl(&o);
+    o.Offset = 0;
+    if (!ReadFileEx(srv, buf, 8, &o, on_io)) test_fail("pipe ReadFileEx\n", 16);
+    if (SleepEx(1, 1) != 0 || g_apc_calls != 2) test_fail("pipe APC early\n", 17);
+    DWORD n = 0;
+    if (!WriteFile(cli, "ping", 4, &n, 0) || n != 4) test_fail("pipe write\n", 18);
+    wait_for_apcs(3);
+    if (g_apc_err != 0 || g_apc_bytes != 4 || g_apc_ovl != &o || buf[0] != 'p' || buf[1] != 'i' ||
+        buf[2] != 'n' || buf[3] != 'g') test_fail("pipe ReadFileEx APC\n", 19);
+    CloseHandle(cli);
+    CloseHandle(srv);
+    DeleteFileA(g_file);
+}
+
+static void test_iocp_cancel(void) {
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
+    if (!port) test_fail("iocp create\n", 30);
+    HANDLE cli = 0;
+    HANDLE srv = make_pipe_pair("\\\\.\\pipe\\nt-ovl-iocp-pipe", &cli);
+    if (CreateIoCompletionPort(srv, port, 0x1234, 0) != port) test_fail("iocp associate\n", 31);
+
+    char buf[16];
+    test_zero(buf, sizeof(buf));
+    OVERLAPPED o;
+    zero_ovl(&o);
+    o.Offset = 0;
+    DWORD n = 0;
+    expect_pending(ReadFile(srv, buf, 8, &n, &o));
+    if (WaitForSingleObject(srv, 0) != WAIT_TIMEOUT) test_fail("file wait pending\n", 33);
+    HANDLE alias;
+    HANDLE self = GetCurrentProcess();
+    if (!DuplicateHandle(self, srv, self, &alias, 0, 0, 2) || !CloseHandle(alias) ||
+        WaitForSingleObject(srv, 0) != WAIT_TIMEOUT) test_fail("duplicate close\n", 52);
+    if (!WriteFile(cli, "hello", 5, &n, 0) || n != 5) test_fail("iocp write\n", 34);
+    if (WaitForSingleObject(srv, 2000) != WAIT_OBJECT_0) test_fail("file wait complete\n", 35);
+    DWORD got = 0;
+    if (!GetOverlappedResult(srv, &o, &got, 0) || got != 5 || buf[0] != 'h' || buf[4] != 'o')
+        test_fail("iocp read result\n", 36);
+    DWORD bytes = 0;
+    ULONG_PTR key = 0;
+    void* ctx = 0;
+    if (!GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) || key != 0x1234 ||
+        ctx != (void*)&o || bytes != 5) test_fail("iocp packet\n", 37);
+
+    // A low-bit hEvent signals its event but must not queue a completion packet.
+    HANDLE ev = CreateEventA(0, 1, 0, 0);
+    if (!ev) test_fail("lowbit event\n", 38);
+    zero_ovl(&o);
+    o.hEvent = (HANDLE)((ULONG_PTR)ev | 1);
+    expect_pending(ReadFile(srv, buf, 8, &n, &o));
+    if (!CancelIoEx(srv, &o)) test_fail("CancelIoEx lowbit\n", 39);
+    if (WaitForSingleObject(ev, 2000) != WAIT_OBJECT_0) test_fail("lowbit signal\n", 40);
+    if (GetOverlappedResult(srv, &o, &got, 0) || GetLastError() != ERROR_OPERATION_ABORTED)
+        test_fail("lowbit cancel status\n", 41);
+    if (GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+        test_fail("lowbit suppressed iocp\n", 42);
+    CloseHandle(ev);
+
+    // CancelIoEx with a null overlapped cancels every pending request on the handle.
+    HANDLE ev2 = CreateEventA(0, 1, 0, 0);
+    if (!ev2) test_fail("cancel event\n", 43);
+    zero_ovl(&o);
+    o.hEvent = ev2;
+    expect_pending(ReadFile(srv, buf, 8, &n, &o));
+    if (!CancelIoEx(srv, 0)) test_fail("CancelIoEx all\n", 44);
+    if (WaitForSingleObject(ev2, 2000) != WAIT_OBJECT_0) test_fail("cancel all signal\n", 45);
+    if (GetOverlappedResult(srv, &o, &got, 0) || GetLastError() != ERROR_OPERATION_ABORTED)
+        test_fail("cancel all status\n", 46);
+    if (GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) || GetLastError() != ERROR_OPERATION_ABORTED ||
+        ctx != (void*)&o || key != 0x1234 || bytes != 0)
+        test_fail("cancel all iocp\n", 47);
+    CloseHandle(ev2);
+    // A full pipe must not block the submitting thread; its peer isn't reading.
+    static char large[4 * 1024 * 1024];
+    zero_ovl(&o);
+    expect_pending(WriteFile(srv, large, sizeof(large), &n, &o));
+    if (!CancelIoEx(srv, &o) || GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) ||
+        GetLastError() != ERROR_OPERATION_ABORTED || ctx != &o) test_fail("cancel blocked write\n", 53);
+
+    // Closing the handle cancels a pending read and signals its event.
+    HANDLE ev3 = CreateEventA(0, 1, 0, 0);
+    if (!ev3) test_fail("close event\n", 48);
+    zero_ovl(&o);
+    o.hEvent = ev3;
+    expect_pending(ReadFile(srv, buf, 8, &n, &o));
+    if (!CloseHandle(srv)) test_fail("close pending\n", 49);
+    if (WaitForSingleObject(ev3, 2000) != WAIT_OBJECT_0) test_fail("close cancel signal\n", 50);
+    if (o.Internal != STATUS_CANCELLED) test_fail("close cancel status\n", 51);
+    CloseHandle(ev3);
+    CloseHandle(cli);
+    CloseHandle(port);
+}
+
+void mainCRTStartup(void) {
+    test_file_offsets();
+    test_apc();
+    test_iocp_cancel();
+    test_out("overlapped ok\n");
+    ExitProcess(0);
+}

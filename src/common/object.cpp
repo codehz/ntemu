@@ -92,6 +92,7 @@ bool HandleTable::entry(u64 handle, HandleEntry& out) {
 
 NTSTATUS HandleTable::close(u64 handle) {
     std::shared_ptr<Object> dropped;
+    bool last_file = false;
     {
         std::lock_guard lk(mu_);
         handle &= ~3ull;
@@ -101,7 +102,10 @@ NTSTATUS HandleTable::close(u64 handle) {
         dropped = std::move(entries_[idx].obj);
         entries_[idx] = {};
         free_.push_back(static_cast<u32>(idx));
+        if (dropped->type == ObjType::File)
+            last_file = std::none_of(entries_.begin(), entries_.end(), [&](const auto& e) { return e.obj == dropped; });
     }
+    if (last_file) static_cast<File&>(*dropped).close_io();
     return st::SUCCESS;
 }
 

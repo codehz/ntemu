@@ -4,12 +4,12 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 182 implemented
+[syscall] ntdll.dll: 488 services, 183 implemented
 ```
 
 - `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
   仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
-- 该 ntdll 可识别服务：488 个；启动时绑定实现：182 个；其余由 `dispatch_syscall` 返回
+- 该 ntdll 可识别服务：488 个；启动时绑定实现：183 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -20,7 +20,8 @@
 - `NtClose` `NtCreateFile` `NtOpenFile` `NtReadFile` `NtWriteFile`
 - `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
-- `NtQueryInformationFile` `NtSetInformationFile`
+- `NtCancelIoFileEx`：按请求取消未完成 I/O。
+- `NtQueryInformationFile` `NtSetInformationFile`：含文件完成端口关联。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtDeviceIoControlFile` `NtFsControlFile`
 - `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
@@ -115,7 +116,7 @@
 
 - `NtCreateIoCompletion` `NtOpenIoCompletion` `NtQueryIoCompletion` `NtSetIoCompletion`
   `NtRemoveIoCompletion` `NtRemoveIoCompletionEx`：手动投递、深度查询、单包及批量提取、超时。
-  支持可警报批量移除；未实施工作线程并发配额或文件关联。
+  支持可警报批量移除及文件关联；未实施工作线程并发配额。
 - `NtCreateWaitCompletionPacket` `NtAssociateWaitCompletionPacket` `NtCancelWaitCompletionPacket`：
   支持事件、信号量和进程/线程结束通知，一次关联投递一次；不支持互斥体。
 - `NtCreateTimer2` `NtSetTimer2` `NtCancelTimer2`：匿名计时器、重设与取消，支持线程池等待超时。
@@ -134,7 +135,7 @@
 
 ### 文件、目录、设备与管道
 
-`NtCancelIoFileEx` `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
+`NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
 `NtCreateSymbolicLinkObject` `NtDeleteFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
 `NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryInformationByName` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`

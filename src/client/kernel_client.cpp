@@ -703,9 +703,10 @@ static PipeInfo parse_pipe(BufIn& in, int fd) {
     return pi;
 }
 
-PipeInfo KernelClient::create_pipe(const std::u16string& name) {
+PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options) {
     BufOut o;
     o.wstr(name);
+    o.w32(options);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::CreatePipe, o.b, rsp, -1, &rfd);
@@ -713,9 +714,10 @@ PipeInfo KernelClient::create_pipe(const std::u16string& name) {
     return parse_pipe(in, rfd);
 }
 
-PipeInfo KernelClient::open_pipe(const std::u16string& name) {
+PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
     BufOut o;
     o.wstr(name);
+    o.w32(options);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::OpenPipe, o.b, rsp, -1, &rfd);

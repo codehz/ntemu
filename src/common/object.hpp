@@ -107,6 +107,7 @@ struct Process : Object {
     std::map<u64, std::shared_ptr<Thread>> local_threads;  // client-side tid -> thread
 };
 
+struct FileIoState;
 struct File : Object {
     File() : Object(ObjType::File) {}
     ~File() override;
@@ -129,6 +130,10 @@ struct File : Object {
     i64 pos_value = 0;
     i64 pos() const { return pos_value; }
     void set_pos(i64 p) { pos_value = p; }
+    std::shared_ptr<Object> completion_port;
+    u64 completion_key = 0;
+    std::shared_ptr<FileIoState> io_state;
+    void close_io();
 };
 
 struct Event : Object {

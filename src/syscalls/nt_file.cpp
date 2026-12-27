@@ -2,12 +2,20 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <condition_variable>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "fs.hpp"
@@ -96,14 +104,284 @@ static NTSTATUS errno_status(int e) {
 
 static std::shared_ptr<File> file_of(u64 h, NTSTATUS& s) { return ref_as<File>(h, ObjType::File, s); }
 
+constexpr u32 kFileSyncOptions = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT | NONALERT
+
+static bool file_is_sync(const File& f) { return (f.options & kFileSyncOptions) != 0; }
+
+static void init_file_wait(File& f) {
+    if (!file_is_sync(f) && !f.directory && f.sync_fd < 0)
+        f.sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);
+}
+
+static bool event_signal(u64 event) {
+    if (!event) return false;
+    NTSTATUS es;
+    if (auto ev = ref_as<Event>(event & ~1ull, ObjType::Event, es)) {
+        if (ev->sync_fd >= 0) ntsync::event_set(ev->sync_fd);
+        return true;
+    }
+    return false;
+}
+
 static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
     put_iosb(iosb, s, info);
-    if (event) {
-        NTSTATUS es;
-        if (auto ev = ref_as<Event>(event, ObjType::Event, es)) {
-            if (ev->sync_fd >= 0) ntsync::event_set(ev->sync_fd);
+    event_signal(event);
+}
+
+struct PendingOp;
+struct FileIoState {
+    std::mutex mu;
+    std::list<std::shared_ptr<PendingOp>> pending;
+};
+
+struct PendingOp {
+    std::weak_ptr<File> file;
+    std::weak_ptr<FileIoState> state;
+    u64 event_raw = 0, apc_routine = 0, apc_context = 0, iosb = 0;
+    u64 iocp_port = 0, iocp_key = 0, pid = 0, auth = 0;
+    u64 buf = 0;
+    u32 len = 0;
+    u64 issuer = 0;
+    bool writing = false;
+    u32 transferred = 0;
+    std::shared_ptr<Event> event_obj;
+    std::shared_ptr<Thread> apc_thread;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool cancel_requested = false;
+    bool finished = false;
+    int cancel_fd = -1;
+    ~PendingOp() {
+        if (cancel_fd >= 0) ::close(cancel_fd);
+    }
+};
+
+static std::shared_ptr<FileIoState> get_io_state(const std::shared_ptr<File>& f) {
+    std::lock_guard lk(f->mu);
+    if (!f->io_state) f->io_state = std::make_shared<FileIoState>();
+    return f->io_state;
+}
+
+static void post_iocp_direct(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info) {
+    if (!server_obj) return;
+    client().post_completion(server_obj, CompletionPacket{key, context, {status, info}});
+}
+
+static void post_iocp_background(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info,
+                                 u64 pid, u64 auth) {
+    if (!server_obj) return;
+    auto& c = client();
+    NTSTATUS as = c.attach_factory(pid, auth);
+    if (ok(as)) c.post_completion(server_obj, CompletionPacket{key, context, {status, info}});
+    c.disconnect();
+}
+
+static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine, u64 apc_context,
+                        u64 iosb, NTSTATUS status, u64 info, bool async_handle) {
+    put_iosb(iosb, status, info);
+    if (event_raw) event_signal(event_raw);
+    if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+    if (apc_routine && ok(status)) {
+        if (auto th = thread_ref())
+            enqueue_apc(*th, UserApc{apc_routine, apc_context, iosb, 0});
+    }
+    if (async_handle && !apc_routine && apc_context && !(event_raw & 1)) {
+        std::lock_guard lk(f->mu);
+        if (f->completion_port)
+            post_iocp_direct(f->completion_port->server_obj, f->completion_key, apc_context, status, info);
+    }
+}
+
+static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status, u64 info) {
+    auto f = op->file.lock();
+    put_iosb(op->iosb, status, info);
+    if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
+    if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+    if (op->apc_routine && op->apc_thread)
+        enqueue_apc(*op->apc_thread, UserApc{op->apc_routine, op->apc_context, op->iosb, 0});
+    if (op->iocp_port && !op->apc_routine && op->apc_context && !(op->event_raw & 1))
+        post_iocp_background(op->iocp_port, op->iocp_key, op->apc_context, status, info, op->pid, op->auth);
+    {
+        std::lock_guard lk(op->mu);
+        op->finished = true;
+    }
+    op->cv.notify_all();
+    if (auto st = op->state.lock()) {
+        std::lock_guard lk(st->mu);
+        st->pending.remove(op);
+    }
+}
+
+static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0) {
+    std::shared_ptr<FileIoState> state;
+    {
+        std::lock_guard lk(f.mu);
+        state = f.io_state;
+    }
+    if (!state) return st::NOT_FOUND;
+    std::vector<std::shared_ptr<PendingOp>> hits;
+    {
+        std::lock_guard lk(state->mu);
+        for (auto& op : state->pending) {
+            if (issuer && op->issuer != issuer) continue;
+            if (request && op->iosb != request) continue;
+            std::lock_guard olk(op->mu);
+            if (op->finished) continue;
+            op->cancel_requested = true;
+            hits.push_back(op);
         }
     }
+    if (hits.empty()) return st::NOT_FOUND;
+    for (auto& op : hits) {
+        uint64_t one = 1;
+        (void)!::write(op->cancel_fd, &one, sizeof(one));
+    }
+    for (auto& op : hits) {
+        std::unique_lock lk(op->mu);
+        op->cv.wait(lk, [&] { return op->finished; });
+    }
+    return st::SUCCESS;
+}
+
+static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& err) {
+    again = false;
+    err = st::SUCCESS;
+    if (!len) return 0;
+    ssize_t n = ::recv(fd, gp<void>(buf), len, MSG_DONTWAIT);
+    if (n >= 0) return n;
+    if (errno == ENOTSOCK) {
+        pollfd p{fd, POLLIN, 0};
+        int r = ::poll(&p, 1, 0);
+        if (r == 0) {
+            again = true;
+            return -1;
+        }
+        if (r < 0) {
+            if (errno == EINTR) {
+                again = true;
+                return -1;
+            }
+            err = errno_status(errno);
+            return -1;
+        }
+        n = ::read(fd, gp<void>(buf), len);
+        if (n >= 0) return n;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        again = true;
+        return -1;
+    }
+    err = errno_status(errno);
+    return -1;
+}
+
+static void pending_worker(std::shared_ptr<PendingOp> op) {
+    auto f = op->file.lock();
+    if (!f) {
+        finish_pending(op, st::CANCELLED, 0);
+        return;
+    }
+    int fd = f->fd;
+    for (;;) {
+        bool cancelled = false;
+        {
+            std::lock_guard lk(op->mu);
+            cancelled = op->cancel_requested;
+        }
+        if (cancelled) {
+            finish_pending(op, st::CANCELLED, 0);
+            return;
+        }
+        short interest = op->writing ? POLLOUT : POLLIN;
+        pollfd p[2] = {{fd, interest, 0}, {op->cancel_fd, POLLIN, 0}};
+        int r = ::poll(p, 2, -1);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            finish_pending(op, errno_status(errno), 0);
+            return;
+        }
+        {
+            std::lock_guard lk(op->mu);
+            cancelled = op->cancel_requested;
+        }
+        if (cancelled || p[1].revents) {
+            finish_pending(op, st::CANCELLED, 0);
+            return;
+        }
+        if (!(p[0].revents & (interest | POLLHUP | POLLERR | POLLNVAL))) continue;
+        if (op->writing) {
+            auto n = ::send(fd, gp<void>(op->buf + op->transferred), op->len - op->transferred,
+                            MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR || errno == EAGAIN) continue;
+                finish_pending(op, errno_status(errno), op->transferred);
+                return;
+            }
+            op->transferred += n;
+            if (op->transferred < op->len) continue;
+            finish_pending(op, st::SUCCESS, op->transferred);
+            return;
+        }
+        bool again = false;
+        NTSTATUS err = st::SUCCESS;
+        ssize_t n = pipe_read_try(fd, op->buf, op->len, again, err);
+        if (n < 0) {
+            if (again) continue;
+            finish_pending(op, err, 0);
+            return;
+        }
+        if (n == 0) finish_pending(op, op->len ? st::PIPE_BROKEN : st::SUCCESS, 0);
+        else finish_pending(op, st::SUCCESS, static_cast<u64>(n));
+        return;
+    }
+}
+
+static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
+                               u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0) {
+    auto op = std::make_shared<PendingOp>();
+    op->file = f;
+    op->event_raw = event_raw;
+    op->issuer = t_self->tid;
+    op->writing = writing;
+    op->transferred = sent;
+    if (event_raw) {
+        NTSTATUS es;
+        op->event_obj = ref_as<Event>(event_raw & ~1ull, ObjType::Event, es);
+        if (!op->event_obj) return es;
+    }
+    op->apc_routine = apc_routine;
+    op->apc_context = apc_context;
+    op->iosb = iosb;
+    op->buf = buf;
+    op->len = len;
+    op->pid = process().pid;
+    op->auth = process().auth;
+    if (apc_routine) op->apc_thread = thread_ref();
+    {
+        std::lock_guard lk(f->mu);
+        if (f->completion_port) {
+            op->iocp_port = f->completion_port->server_obj;
+            op->iocp_key = f->completion_key;
+        }
+    }
+    op->cancel_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (op->cancel_fd < 0) return st::INSUFFICIENT_RESOURCES;
+    auto st = get_io_state(f);
+    op->state = st;
+    put_iosb(iosb, st::PENDING, 0);
+    if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
+    if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
+    std::lock_guard lk(st->mu);
+    st->pending.push_back(op);
+    try {
+        std::thread(pending_worker, op).detach();
+    } catch (const std::system_error&) {
+        st->pending.remove(op);
+        put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
+        if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+        return st::INSUFFICIENT_RESOURCES;
+    }
+    return st::PENDING;
 }
 
 // NtCreateNamedPipeFile with an empty name under \Device\NamedPipe creates anonymous pipe
@@ -141,6 +419,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         NTSTATUS cs = console_open(attrs, path, access, options, disposition, ea_buf, ea_len, cf, handled);
         if (handled) {
             if (!nt::ok(cs)) return cs;
+            init_file_wait(*cf);
             *gp<u64>(handle_out) = handles().insert(cf, access, handle_attributes(attrs));
             put_iosb(iosb, st::SUCCESS, FILE_OPENED);
             return st::SUCCESS;
@@ -166,7 +445,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             if (root && (options & FILE_NON_DIRECTORY_FILE) && !t_pending_anon_pipes.empty()) {
                 std::u16string anon = t_pending_anon_pipes.back();
                 t_pending_anon_pipes.pop_back();
-                auto pi = client().open_pipe(anon);
+                auto pi = client().open_pipe(anon, options);
                 if (!nt::ok(pi.status)) return pi.status;
                 auto pf = std::make_shared<File>();
                 pf->fd = pi.fd;
@@ -177,6 +456,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
                 pf->access = access;
                 pf->options = options;
                 pf->server_obj = pi.objid;
+                init_file_wait(*pf);
                 *gp<u64>(handle_out) = handles().insert(pf, access, handle_attributes(attrs));
                 put_iosb(iosb, st::SUCCESS, FILE_OPENED);
                 return st::SUCCESS;
@@ -187,11 +467,12 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
                 f->dev = File::Dev::Pipe;
                 f->nt_path = path;
                 f->options = options;
+                init_file_wait(*f);
                 *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
                 put_iosb(iosb, st::SUCCESS, FILE_OPENED);
                 return st::SUCCESS;
             }
-            auto pi = client().open_pipe(path);
+            auto pi = client().open_pipe(path, options);
             if (!nt::ok(pi.status)) return pi.status;
             auto pf = std::make_shared<File>();
             pf->fd = pi.fd;
@@ -202,6 +483,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             pf->access = access;
             pf->options = options;
             pf->server_obj = pi.objid;
+            init_file_wait(*pf);
             *gp<u64>(handle_out) = handles().insert(pf, access, handle_attributes(attrs));
             put_iosb(iosb, st::SUCCESS, FILE_OPENED);
             return st::SUCCESS;
@@ -211,6 +493,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         f->nt_path = path;
         f->options = options;
+        init_file_wait(*f);
         *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
         put_iosb(iosb, st::SUCCESS, FILE_OPENED);
         return st::SUCCESS;
@@ -233,6 +516,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     f->options = options;
     f->delete_on_close = fi.delete_pending;
     f->server_obj = fi.objid;
+    init_file_wait(*f);
     *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
     put_iosb(iosb, st::SUCCESS, fi.info);
     LOG_TRACE("[file] open %s -> handle %llx server %llu (%s)", narrow(path).c_str(),
@@ -249,22 +533,20 @@ NTSYS(NtOpenFile) {
     return open_file(c, c.arg(0), c.arg32(1), c.arg(2), c.arg(3), FILE_OPEN, c.arg32(5), c.arg32(4), 0);
 }
 
+void File::close_io() {
+    cancel_file_ops(*this, 0);
+    std::lock_guard lk(mu);
+    if (completion_port) client().release_object(completion_port->server_obj);
+    completion_port.reset();
+}
+
 NTSYS(NtClose) {
     u64 h = c.arg(0);
     HandleEntry e;
-    if (handles().entry(h, e) && e.obj && e.obj->server_obj) client().release_object(e.obj->server_obj);
-    return handles().close(h);
-}
-
-// Signals an event when one was supplied to an I/O request.
-static bool event_signal(u64 event) {
-    if (!event) return false;
-    NTSTATUS es;
-    if (auto ev = ref_as<Event>(event, ObjType::Event, es)) {
-        if (ev->sync_fd >= 0) ntsync::event_set(ev->sync_fd);
-        return true;
+    if (handles().entry(h, e) && e.obj) {
+        if (e.obj->server_obj) client().release_object(e.obj->server_obj);
     }
-    return false;
+    return handles().close(h);
 }
 
 // ---- read/write ----------------------------------------------------------------------------
@@ -273,33 +555,92 @@ NTSYS(NtReadFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
     if (!f) return s;
+    u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
-    ssize_t n;
+    bool async_handle = !file_is_sync(*f);
     if (f->dev == File::Dev::Console) {
         u64 done = 0;
         NTSTATUS cs = console_read(*f, buf, len, done);
-        put_iosb(c.arg(4), cs, done);
-        if (event_signal(c.arg(1))) {}
+        complete_plain(event_raw, iosb, cs, done);
         return cs;
     }
-    if (f->dev == File::Dev::Pipe || f->dev == File::Dev::Null) {
-        n = ::read(f->fd, gp<void>(buf), len);
-    } else {
+    if (f->dev == File::Dev::Pipe) {
+        if (!async_handle) {
+            ssize_t n;
+            do n = ::read(f->fd, gp<void>(buf), len); while (n < 0 && errno == EINTR);
+            if (n < 0) {
+                NTSTATUS e = errno_status(errno);
+                put_iosb(iosb, e, 0);
+                return e;
+            }
+            if (n == 0 && len) {
+                put_iosb(iosb, st::PIPE_BROKEN, 0);
+                event_signal(event_raw);
+                return st::PIPE_BROKEN;
+            }
+            complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), false);
+            return st::SUCCESS;
+        }
+        if (!len) {
+            complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, 0, true);
+            return st::SUCCESS;
+        }
+        bool again = false;
+        NTSTATUS err = st::SUCCESS;
+        ssize_t n = pipe_read_try(f->fd, buf, len, again, err);
+        if (n < 0 && !again) {
+            put_iosb(iosb, err, 0);
+            return err;
+        }
+        if (n < 0) return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len);
+        if (n == 0) {
+            put_iosb(iosb, st::PIPE_BROKEN, 0);
+            event_signal(event_raw);
+            return st::PIPE_BROKEN;
+        }
+        complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), true);
+        return st::SUCCESS;
+    }
+    if (f->dev == File::Dev::Null) {
+        if (async_handle) {
+            complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, 0, true);
+            return st::SUCCESS;
+        }
+        ssize_t n = ::read(f->fd, gp<void>(buf), len);
+        if (n < 0) {
+            NTSTATUS e = errno_status(errno);
+            put_iosb(iosb, e, 0);
+            return e;
+        }
+        complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), false);
+        return st::SUCCESS;
+    }
+    ssize_t n;
+    {
         std::lock_guard lk(f->mu);
         i64 off = off_ptr ? *gp<i64>(off_ptr) : -2;
+        if (off == -1) {
+            put_iosb(iosb, st::INVALID_PARAMETER, 0);
+            return st::INVALID_PARAMETER;
+        }
         u64 at = (off == -2) ? static_cast<u64>(f->pos()) : static_cast<u64>(off);
         n = pread(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
-        if (n > 0) f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
+        if (n > 0 && (off == -2 || !async_handle))
+            f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
     }
-    if (n < 0) return errno_status(errno);
+    if (n < 0) {
+        NTSTATUS e = errno_status(errno);
+        put_iosb(iosb, e, 0);
+        return e;
+    }
     if (n == 0 && len) {
-        NTSTATUS eof = f->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
-        complete_plain(c.arg(1), c.arg(4), eof, 0);
-        return eof;
+        put_iosb(iosb, st::END_OF_FILE, 0);
+        event_signal(event_raw);
+        return st::END_OF_FILE;
     }
-    complete_plain(c.arg(1), c.arg(4), st::SUCCESS, static_cast<u64>(n));
+    complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), async_handle);
     return st::SUCCESS;
 }
 
@@ -307,20 +648,36 @@ NTSYS(NtWriteFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
     if (!f) return s;
+    u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
+    bool async_handle = !file_is_sync(*f);
     ssize_t n;
     if (f->dev == File::Dev::Console) {
         u64 done = 0;
         NTSTATUS cs = console_write(*f, buf, len, done);
-        put_iosb(c.arg(4), cs, done);
-        if (event_signal(c.arg(1))) {}
+        complete_plain(event_raw, iosb, cs, done);
         return cs;
     }
+    if (async_handle && f->dev == File::Dev::Pipe && len) {
+        do n = ::send(f->fd, gp<void>(buf), len, MSG_DONTWAIT | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+        if (n < 0 && errno != EAGAIN) return errno_status(errno);
+        if (n < len) return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, true, n < 0 ? 0 : n);
+        complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, n, true);
+        return st::SUCCESS;
+    }
     if (f->dev == File::Dev::Pipe || f->dev == File::Dev::Null) {
-        n = ::write(f->fd, gp<void>(buf), len);
-    } else {
+        do n = ::write(f->fd, gp<void>(buf), len); while (n < 0 && errno == EINTR);
+        if (n < 0) {
+            NTSTATUS e = errno_status(errno);
+            put_iosb(iosb, e, 0);
+            return e;
+        }
+        complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), async_handle);
+        return st::SUCCESS;
+    }
+    {
         std::lock_guard lk(f->mu);
         i64 off = off_ptr ? *gp<i64>(off_ptr) : -2;
         u64 at;
@@ -332,10 +689,15 @@ NTSYS(NtWriteFile) {
             at = (off == -2) ? static_cast<u64>(f->pos()) : static_cast<u64>(off);
         }
         n = pwrite(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
-        if (n > 0) f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
+        if (n > 0 && (off == -2 || off == -1 || !async_handle))
+            f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
     }
-    if (n < 0) return errno_status(errno);
-    complete_plain(c.arg(1), c.arg(4), st::SUCCESS, static_cast<u64>(n));
+    if (n < 0) {
+        NTSTATUS e = errno_status(errno);
+        put_iosb(iosb, e, 0);
+        return e;
+    }
+    complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), async_handle);
     return st::SUCCESS;
 }
 
@@ -354,8 +716,21 @@ NTSYS(NtFlushBuffersFileEx) {
 }
 
 NTSYS(NtCancelIoFile) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    cancel_file_ops(*f, 0, t_self->tid);
     put_iosb(c.arg(1), st::SUCCESS, 0);
     return st::SUCCESS;
+}
+
+NTSYS(NtCancelIoFileEx) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    NTSTATUS r = cancel_file_ops(*f, c.arg(1));
+    if (c.arg(2)) put_iosb(c.arg(2), r, 0);
+    return r;
 }
 
 // ---- information --------------------------------------------------------------------------
@@ -530,6 +905,28 @@ NTSYS(NtSetInformationFile) {
         case 4: {  // FileBasicInformation
             if (len < 0x28) return st::INFO_LENGTH_MISMATCH;
             // Attributes are not really enforced; ignore.
+            break;
+        }
+        case 30:     // FileCompletionInformation
+        case 61: {   // FileReplaceCompletionInformation
+            if (len < 16) return st::INFO_LENGTH_MISMATCH;
+            if (!buf || !AddressSpace::get().readable(buf, 16)) return st::ACCESS_VIOLATION;
+            u64 port_handle = *gp<u64>(buf);
+            u64 key = *gp<u64>(buf + 8);
+            std::shared_ptr<Object> port;
+            std::lock_guard lk(f->mu);
+            if (file_is_sync(*f) || (cls == 30 && (!port_handle || f->completion_port))) return st::INVALID_PARAMETER;
+            if (port_handle) {
+                port = ref_as<Object>(port_handle, ObjType::IoCompletion, s);
+                if (!port) return s;
+                if (port->server_obj) {
+                    NTSTATUS as = client().acquire_object(port->server_obj);
+                    if (!nt::ok(as)) return as;
+                }
+            }
+            if (f->completion_port) client().release_object(f->completion_port->server_obj);
+            f->completion_port = port;
+            f->completion_key = key;
             break;
         }
         case 13:
@@ -820,7 +1217,8 @@ NTSYS(NtCreateNamedPipeFile) {
     } else {
         path.clear();
     }
-    auto pi = client().create_pipe(path);
+    u32 options = c.arg32(6);
+    auto pi = client().create_pipe(path, options);
     if (!nt::ok(pi.status)) return pi.status;
     auto f = std::make_shared<File>();
     f->fd = pi.fd;
@@ -830,8 +1228,9 @@ NTSYS(NtCreateNamedPipeFile) {
     f->pipe_server_end = true;
     f->nt_path = pi.name;
     f->access = access;
-    f->options = c.arg32(6);
+    f->options = options;
     f->server_obj = pi.objid;
+    init_file_wait(*f);
     if (root) t_pending_anon_pipes.push_back(pi.name);
     *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
     put_iosb(iosb, st::SUCCESS, 2);  // FILE_CREATED

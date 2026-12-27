@@ -262,6 +262,7 @@ struct ServerPipe : Object {
     ServerPipe(std::shared_ptr<PipePair> p, int s) : Object(ObjType::Pipe), pair(std::move(p)), side(s) {}
     std::shared_ptr<PipePair> pair;
     int side = 0;
+    u32 options = 0;
 };
 
 struct ServerTimer : Object {
@@ -1748,6 +1749,7 @@ struct Server {
                         auto p = std::static_pointer_cast<ServerPipe>(obj);
                         v[0] = static_cast<u64>(p->side);
                         v[1] = p->pair ? 1 : 0;
+                        v[2] = p->options;
                         u1 = p->pair ? p->pair->name : std::u16string();
                         if (p->pair && p->side >= 0 && p->side < 2 && p->pair->fd[p->side] >= 0) {
                             sendfd = ::fcntl(p->pair->fd[p->side], F_DUPFD_CLOEXEC, 0);
@@ -2665,6 +2667,7 @@ struct Server {
             }
             case Op::CreatePipe: {
                 std::u16string name = in.rstr();
+                u32 options = in.r32();
                 close_in_fd();
                 if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -2691,6 +2694,7 @@ struct Server {
                 pair->fd[1] = pairfd[1];
                 ss.pipes[key] = pair;
                 auto sp = std::make_shared<ServerPipe>(pair, 0);
+                sp->options = options;
                 u64 id = ss.add_object(sp);
                 ss.acquire(conn.pid, id);
                 int sendfd = ::fcntl(pair->fd[0], F_DUPFD_CLOEXEC, 0);
@@ -2709,6 +2713,7 @@ struct Server {
             }
             case Op::OpenPipe: {
                 std::u16string name = in.rstr();
+                u32 options = in.r32();
                 close_in_fd();
                 if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -2721,6 +2726,7 @@ struct Server {
                 }
                 auto pair = it->second;
                 auto sp = std::make_shared<ServerPipe>(pair, 1);
+                sp->options = options;
                 u64 id = ss.add_object(sp);
                 ss.acquire(conn.pid, id);
                 int sendfd = ::fcntl(pair->fd[1], F_DUPFD_CLOEXEC, 0);

@@ -88,7 +88,10 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     for (u32 i = 0; i < count; ++i) {
         auto o = wait_object(hs[i]);
         if (!o) return st::INVALID_HANDLE;
-        if (!is_waitable_type(o->type) || o->sync_fd < 0) return st::UNSUCCESSFUL;
+        // A file's local completion event backs OVERLAPPED.hEvent == NULL.
+        // Unlike server wait objects it cannot be used for a wait packet.
+        if ((!is_waitable_type(o->type) && o->type != ObjType::File) || o->sync_fd < 0)
+            return st::UNSUCCESSFUL;
         fds.push_back(o->sync_fd);
         objs.push_back(std::move(o));
     }
