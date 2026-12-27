@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "key_security.hpp"
 
 namespace nt::server {
 
@@ -163,7 +164,11 @@ void Server::send_section_reply(Conn& conn, NTSTATUS status, u64 id, const Serve
     if (sendfd >= 0) ::close(sendfd);
 }
 
-std::unique_ptr<ProcState> Server::make_proc_state() { return std::make_unique<ProcState>(); }
+std::unique_ptr<ProcState> Server::make_proc_state() {
+    auto ps = std::make_unique<ProcState>();
+    ps->identity.assign(std::begin(cm::kUserSid), std::end(cm::kUserSid));
+    return ps;
+}
 
 void Server::put_thread_tail(BufOut& o, const Thread& t, u64 id, bool last) {
     o.w64(id);

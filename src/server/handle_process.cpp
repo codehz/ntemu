@@ -48,6 +48,8 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
     ps->system_kind = "services";
+    // Server-reserved native services run as LocalSystem (S-1-5-18).
+    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
     ps->auth = make_token();
     p->image_path = u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();

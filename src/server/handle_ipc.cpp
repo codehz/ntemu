@@ -96,6 +96,7 @@ struct Transaction {
 } // namespace
 
 struct Session::Endpoint {
+    u64 owner = 0;
     bool listener = false, closed = false;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0;
@@ -149,6 +150,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             k.ns().insert(io.name, obj, old);
         }
         auto ep = std::make_shared<Session::Endpoint>();
+        ep->owner = c.pid;
         ep->listener = listener;
         ports.emplace(io.port, ep);
         return *ep;
@@ -168,6 +170,14 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        if (!io.sid.empty()) {
+            LOG_TRACE("[alpc] endpoint=%s owner=%llu required=%s", narrow(io.name).c_str(),
+                      (unsigned long long)listener.owner, io.sid_text().c_str());
+            auto owner = ss.procs.find(listener.owner);
+            if (owner == ss.procs.end() || owner->second->exited || owner->second->identity.empty())
+                return st::NOT_SUPPORTED;
+            if (owner->second->identity != io.sid) return st::ACCESS_DENIED;
+        }
         io.id = id();
         auto msg = std::make_unique<Packet>(ss);
         s = msg->capture(c, io, 10);

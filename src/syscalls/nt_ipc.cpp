@@ -160,7 +160,7 @@ struct Connection {
     u64 max_message = 0;
 };
 
-NTSTATUS connect_port(const Connection& args) {
+NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     auto& vm = AddressSpace::get();
     if (!vm.writable(args.out, sizeof(u64)) ||
         (args.max_message && !vm.writable(args.max_message, sizeof(u32))) ||
@@ -169,7 +169,6 @@ NTSTATUS connect_port(const Connection& args) {
     Deadline until;
     auto s = deadline_for(args.timeout, until);
     if (!ok(s)) return s;
-    Ipc io;
     io.action = IpcAction::Connect;
     if (args.extended) {
         s = namespace_path(args.name, io.name);
@@ -285,6 +284,20 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
+    Ipc io;
+    if (c.arg(5)) {
+        if (extended) return st::NOT_SUPPORTED; // SECURITY_DESCRIPTOR, not PSID
+        auto ptr = c.arg(5);
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(ptr, 8)) return st::ACCESS_VIOLATION;
+        auto p = gp<u8>(ptr);
+        io.sid.assign(p, p + 8);
+        if (io.sid[0] != 1 || io.sid[1] > 15) return 0xc0000078; // STATUS_INVALID_SID
+        size_t length = 8 + 4 * io.sid[1];
+        if (!vm.readable(ptr, length)) return st::ACCESS_VIOLATION;
+        io.sid.insert(io.sid.end(), p + 8, p + length);
+        LOG_TRACE("[alpc] endpoint=%s required=%s", narrow(name).c_str(), io.sid_text().c_str());
+    }
     u64 generation = 0;
     for (;;) {
         int fd = -1;
@@ -298,9 +311,8 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     }
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
     if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
-    if (c.arg(5)) return st::NOT_SUPPORTED;  // RequiredServerSid / security requirements
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
-                         c.arg(9), c.arg(10), true, extended});
+                         c.arg(9), c.arg(10), true, extended}, std::move(io));
 }
 
 struct Exchange {

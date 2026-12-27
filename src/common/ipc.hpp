@@ -14,6 +14,20 @@ struct Ipc {
     std::vector<u8> data;
     u64 completion = 0, key = 0;
 
+    std::vector<u8> sid;
+
+    std::string sid_text() const {
+        u64 authority = 0;
+        for (size_t i = 2; i < 8; ++i) authority = (authority << 8) | sid[i];
+        std::string text = "S-1-" + std::to_string(authority);
+        for (size_t i = 8; i < sid.size(); i += 4) {
+            u32 value;
+            std::memcpy(&value, sid.data() + i, 4);
+            text += "-" + std::to_string(value);
+        }
+        return text;
+    }
+
     void encode(proto::BufOut& out) const {
         out.w32(static_cast<u32>(action));
         out.w64(port);
@@ -26,9 +40,12 @@ struct Ipc {
         out.w32(capacity);
         out.w32(access);
         out.wstr(name);
+        out.w32(data.size());
         if (!data.empty()) out.raw(data.data(), data.size());
         out.w64(completion);
         out.w64(key);
+        out.w32(sid.size());
+        if (!sid.empty()) out.raw(sid.data(), sid.size());
     }
 
     bool decode(proto::BufIn& in) {
@@ -43,12 +60,17 @@ struct Ipc {
         capacity = in.r32();
         access = in.r32();
         name = in.rstr();
-        if (!in.ok || action > IpcAction::Associate || in.n - in.at < 16 || in.n - in.at - 16 > 56 * 1024) return false;
-        data.assign(in.p + in.at, in.p + in.n - 16);
-        in.at = in.n - 16;
+        auto bytes = in.r32();
+        if (!in.ok || action > IpcAction::Associate || bytes > 56 * 1024 || in.n - in.at < bytes + 20) return false;
+        data.assign(in.p + in.at, in.p + in.at + bytes);
+        in.at += bytes;
         completion = in.r64();
         key = in.r64();
-        return true;
+        auto len = in.r32();
+        if (!in.ok || len != in.n - in.at || len > 68) return false;
+        sid.assign(in.p + in.at, in.p + in.n);
+        in.at = in.n;
+        return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);
     }
 };
 }  // namespace nt
