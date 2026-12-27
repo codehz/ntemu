@@ -149,6 +149,23 @@ build/tests/cm_mutation: tests/registry/mutation.cpp src/registry/tree.cpp src/r
 registry-mutation-host: build/tests/cm_mutation
 	@$<
 
+build/tests/cm_store: tests/registry/store.cpp src/registry/store.cpp src/registry/journal.cpp src/registry/snapshot.cpp \
+                      src/registry/store.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+build/tests/cm_manager: tests/registry/manager.cpp src/registry/cm_manager.cpp src/registry/overlay_codec.cpp \
+                        src/registry/store.cpp src/registry/journal.cpp src/registry/snapshot.cpp \
+                        src/registry/mutation.cpp src/registry/tree.cpp src/registry/tree_index.cpp \
+                        src/registry/hive_view.cpp src/registry/registry_name.cpp src/common/ntsync.cpp \
+                        src/registry/cm_manager.hpp src/registry/overlay_codec.hpp src/registry/store.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+.PHONY: registry-persistence-host
+registry-persistence-host: build/tests/cm_store build/tests/cm_manager
+	@for t in $^; do $$t || exit 1; done
+
 registry-cold: all build/tests/registry_read.exe
 	@python3 tests/registry_cold.py
 
