@@ -19,6 +19,7 @@ if __name__ == '__main__':
     child.start()
     child.join(10)
     assert child.exitcode == 0, child.exitcode
+    child.close()
     assert owner.buf[4094:4098] == b'pong'
     print('PASS child mutation')
 
