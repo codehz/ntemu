@@ -361,6 +361,6 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
   （FileFsDeviceInformation class 4）区分 disk/pipe。
 - `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
   也会运行真实 `cmd.exe /c echo hello world`。
-- 已知未实现/可选失败：`NtQuerySecurityAttributesToken`、APC 排队等。未绑定服务在 `--log >= 1` 时首次触发会提示；
+- 已知未实现/可选失败：`NtQuerySecurityAttributesToken`、特殊 APC 等。未绑定服务在 `--log >= 1` 时首次触发会提示；
   判断影响时需检查调用者是否有回退路径，不能只统计日志次数。
   当前缺口清单见 [gaps.md](gaps.md)。

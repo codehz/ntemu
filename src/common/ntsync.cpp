@@ -118,14 +118,14 @@ int semaphore_read(int obj, uint32_t& count, uint32_t& max) {
 namespace {
 
 int wait_common(int dev, unsigned long request, const int* objs, uint32_t count, uint32_t owner,
-                uint64_t timeout_ns, uint32_t* index) {
+                uint64_t timeout_ns, uint32_t* index, int alert) {
     ntsync_wait_args a{};
     a.timeout = timeout_ns;
     a.objs = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(objs));
     a.count = count;
     a.owner = owner;
     a.flags = 0;
-    a.alert = 0;
+    a.alert = alert;
     a.pad = 0;
     int r = ioctl_status(::ioctl(dev, request, &a));
     if (index) *index = a.index;
@@ -134,12 +134,12 @@ int wait_common(int dev, unsigned long request, const int* objs, uint32_t count,
 
 }  // namespace
 
-int wait_any(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index) {
-    return wait_common(dev, NTSYNC_IOC_WAIT_ANY, objs, count, owner, timeout_ns, index);
+int wait_any(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index, int alert) {
+    return wait_common(dev, NTSYNC_IOC_WAIT_ANY, objs, count, owner, timeout_ns, index, alert);
 }
 
-int wait_all(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index) {
-    return wait_common(dev, NTSYNC_IOC_WAIT_ALL, objs, count, owner, timeout_ns, index);
+int wait_all(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index, int alert) {
+    return wait_common(dev, NTSYNC_IOC_WAIT_ALL, objs, count, owner, timeout_ns, index, alert);
 }
 
 }  // namespace nt::ntsync

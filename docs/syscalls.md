@@ -4,12 +4,12 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 173 implemented
+[syscall] ntdll.dll: 488 services, 176 implemented
 ```
 
 - `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
   仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
-- 该 ntdll 可识别服务：488 个；启动时绑定实现：173 个；其余由 `dispatch_syscall` 返回
+- 该 ntdll 可识别服务：488 个；启动时绑定实现：176 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -58,7 +58,8 @@
 - `NtCreateMutant` `NtOpenMutant` `NtReleaseMutant` `NtQueryMutant`
 - `NtCreateSemaphore` `NtOpenSemaphore` `NtReleaseSemaphore` `NtQuerySemaphore`
 - `NtWaitForSingleObject` `NtWaitForMultipleObjects` `NtSignalAndWaitForSingleObject`
-- `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`（后三者目前为空成功占位）
+- `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`：支持同进程警报和可警报等待。
+- `NtQueueApcThread` `NtQueueApcThreadEx` `NtQueueApcThreadEx2`：同进程普通用户 APC；不支持预留对象或特殊标志。
 
 ### 系统信息、时间、区域设置与对象目录
 
@@ -113,17 +114,16 @@
 
 - `NtCreateIoCompletion` `NtOpenIoCompletion` `NtQueryIoCompletion` `NtSetIoCompletion`
   `NtRemoveIoCompletion` `NtRemoveIoCompletionEx`：手动投递、深度查询、单包及批量提取、超时。
-  未实施工作线程并发配额、可警报等待或文件关联。
+  支持可警报批量移除；未实施工作线程并发配额或文件关联。
 - `NtCreateWaitCompletionPacket` `NtAssociateWaitCompletionPacket` `NtCancelWaitCompletionPacket`：
   支持事件、信号量和进程/线程结束通知，一次关联投递一次；不支持互斥体。
 - `NtCreateTimer2` `NtSetTimer2` `NtCancelTimer2`：匿名计时器、重设与取消，支持线程池等待超时。
 - `NtCreateWorkerFactory` `NtQueryInformationWorkerFactory` `NtSetInformationWorkerFactory`
   `NtReleaseWorkerFactoryWorker` `NtShutdownWorkerFactory` `NtWaitForWorkViaWorkerFactory`
-  `NtWorkerFactoryWorkerReady`：当前进程内的线程池工作和等待回调；不支持完整调度策略及 ALPC 延迟工作。
+  `NtWorkerFactoryWorkerReady`：当前进程内的线程池工作、等待和定时回调；不支持完整调度策略及 ALPC 延迟工作。
 
 ### 其余占位或部分实现
 
-- `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`：固定返回成功，不代表已实现可警报等待。
 - `NtCreateEventPair`：返回未实现。
 - `NtQuerySecurityAttributesToken`：返回 `STATUS_NOT_SUPPORTED`。
 
@@ -158,7 +158,6 @@
 `NtWaitForAlertByThreadId` `NtWaitForMultipleObjects32`
 `NtCreateTimer` `NtCreateIRTimer` `NtOpenTimer` `NtSetTimer`
 `NtSetTimerEx` `NtSetIRTimer` `NtCancelTimer` `NtQueryTimer`
-`NtQueueApcThread` `NtQueueApcThreadEx` `NtQueueApcThreadEx2`
 `NtCreateKeyedEvent` `NtOpenKeyedEvent` `NtReleaseKeyedEvent` `NtWaitForKeyedEvent`
 `NtOpenEventPair` `NtSetHighEventPair` `NtSetLowEventPair` `NtSetHighWaitLowEventPair`
 `NtSetLowWaitHighEventPair` `NtWaitHighEventPair` `NtWaitLowEventPair`

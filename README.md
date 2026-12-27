@@ -94,7 +94,8 @@ make compat
   核心控制台 API、宿主终端启动和子进程控制台创建/继承；尚未实现 win32k 窗口/消息 API。
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、
   同/跨进程 `NtOpenThread`/`NtTerminateThread`、线程句柄等待/退出码、`ThreadAmILastThread`、每线程独立 server 连接与
-  TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
+  TEB/栈、线程退出清理。支持同进程普通用户 APC 和可警报等待；不支持特殊 APC 或跨进程 APC。
+  `NtCreateThreadEx` 仅支持当前进程；优先级/亲和性实际调度未实现。
 - 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
 - 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。

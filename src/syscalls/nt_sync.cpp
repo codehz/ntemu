@@ -80,7 +80,7 @@ static u64 wait_timeout_ns(const u64* timeout_ptr) {
     return now + dur;
 }
 
-static NTSTATUS wait_handles(const u64* hs, u32 count, bool all, const u64* timeout_ptr) {
+static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool alertable, const u64* timeout_ptr) {
     std::vector<std::shared_ptr<Object>> objs;
     std::vector<int> fds;
     objs.reserve(count);
@@ -98,14 +98,17 @@ static NTSTATUS wait_handles(const u64* hs, u32 count, bool all, const u64* time
     if (!owner) return st::INVALID_PARAMETER;
     int dev = ntsync_device_fd();
     if (dev < 0) return st::NOT_SUPPORTED;
+    int alert = alertable ? prepare_alert_wait() : 0;
+    if (alert < 0) return err_status(alert);
     u64 timeout_ns = wait_timeout_ns(timeout_ptr);
     u32 index = 0;
     int r = 0;
     do {
         index = 0;
-        r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index)
-                : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index);
+        r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index, alert)
+                : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index, alert);
     } while (r == -EINTR);
+    if (!r && alert && index == count) return deliver_alert(c, st::USER_APC);
     if (r == 0) return all ? st::SUCCESS : static_cast<NTSTATUS>(index);
     if (r == -EOWNERDEAD)
         return all ? st::ABANDONED : static_cast<NTSTATUS>(st::ABANDONED + index);
@@ -114,8 +117,8 @@ static NTSTATUS wait_handles(const u64* hs, u32 count, bool all, const u64* time
     return st::UNSUCCESSFUL;
 }
 
-static NTSTATUS wait_single(u64 handle, const u64* timeout_ptr) {
-    return wait_handles(&handle, 1, false, timeout_ptr);
+static NTSTATUS wait_single(Call& c, u64 handle, bool alertable, const u64* timeout_ptr) {
+    return wait_handles(c, &handle, 1, false, alertable, timeout_ptr);
 }
 
 // ---- events --------------------------------------------------------------------------------
@@ -325,7 +328,8 @@ NTSTATUS completion_handle(Call& c, bool create) {
     return ni.status;
 }
 
-NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32& count, u64 timeout) {
+NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32& count, u64 timeout,
+                        Call* alertable = nullptr) {
     NTSTATUS s;
     auto port = ref_as<Object>(handle, ObjType::IoCompletion, s);
     if (!port) return s;
@@ -333,19 +337,22 @@ NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32
     // A competing consumer can drain the FIFO between notification and RPC.
     // Keep both the original object and the original deadline across retries.
     u64 deadline = wait_timeout_ns(gp<const u64>(timeout));
+    int alert = alertable ? prepare_alert_wait() : 0;
+    if (alert < 0) return err_status(alert);
     for (;;) {
         s = client().remove_completion(port->server_obj, packets, capacity, count);
         if (s == st::INVALID_HANDLE) return st::ABANDONED;
-        if (s != st::TIMEOUT || !deadline) return s;
+        if (s != st::TIMEOUT || (!deadline && !alert)) return s;
         int dev = ntsync_device_fd();
         if (dev < 0) return st::NOT_SUPPORTED;
         u32 index = 0;
         int r;
         do {
-            r = ntsync::wait_any(dev, &port->sync_fd, 1, t_self->tid, deadline, &index);
+            r = ntsync::wait_any(dev, &port->sync_fd, 1, t_self->tid, deadline, &index, alert);
         } while (r == -EINTR);
         if (r == -ETIMEDOUT) return st::TIMEOUT;
         if (r < 0) return err_status(r);
+        if (alert && index == 1) return deliver_alert(*alertable, st::USER_APC);
     }
 }
 }  // namespace
@@ -395,7 +402,8 @@ NTSYS(NtRemoveIoCompletionEx) {
     if (!vm.writable(c.arg(1), capacity * sizeof(CompletionPacket)) || !vm.writable(c.arg(3), 4))
         return st::ACCESS_VIOLATION;
     u32 count = 0;
-    NTSTATUS s = remove_packets(c.arg(0), gp<CompletionPacket>(c.arg(1)), capacity, count, c.arg(4));
+    NTSTATUS s = remove_packets(c.arg(0), gp<CompletionPacket>(c.arg(1)), capacity, count, c.arg(4),
+                                c.flag(5) ? &c : nullptr);
     *gp<u32>(c.arg(3)) = count;
     return s;
 }
@@ -545,7 +553,7 @@ NTSYS(NtQuerySemaphore) {
 
 NTSYS(NtWaitForSingleObject) {
     u64 timeout_ptr = c.arg(2);
-    return wait_single(c.arg(0), timeout_ptr ? gp<u64>(timeout_ptr) : nullptr);
+    return wait_single(c, c.arg(0), c.flag(1), gp<const u64>(timeout_ptr));
 }
 
 NTSYS(NtWaitForMultipleObjects) {
@@ -557,7 +565,7 @@ NTSYS(NtWaitForMultipleObjects) {
     if (count == 0 || count > 64) return st::INVALID_PARAMETER;
     u64 hs[64];
     std::memcpy(hs, gp<void>(handles_ptr), count * 8);
-    return wait_handles(hs, count, all, timeout_ptr ? gp<u64>(timeout_ptr) : nullptr);
+    return wait_handles(c, hs, count, all, c.flag(3), gp<const u64>(timeout_ptr));
 }
 
 // NtSignalAndWaitForSingleObject(SignalHandle, WaitHandle, Alertable, Timeout)
@@ -587,19 +595,23 @@ NTSYS(NtSignalAndWaitForSingleObject) {
     }
     if (!nt::ok(ss)) return ss;
     u64 timeout_ptr = c.arg(3);
-    return wait_single(c.arg(1), timeout_ptr ? gp<u64>(timeout_ptr) : nullptr);
+    return wait_single(c, c.arg(1), c.flag(2), gp<const u64>(timeout_ptr));
 }
 
 NTSYS(NtDelayExecution) {
-    bool alertable = c.flag(0);
-    (void)alertable;
-    u64 interval_ptr = c.arg(1);
-    if (!interval_ptr) return st::SUCCESS;
-    i64 interval = *gp<i64>(interval_ptr);
-    if (interval >= 0) return st::SUCCESS;
-    u64 ns = static_cast<u64>(-interval) * 100;
-    if (ns > 86400ull * 1000000000ull) ns = 86400ull * 1000000000ull;
-    std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+    if (!AddressSpace::get().readable(c.arg(1), sizeof(i64))) return st::ACCESS_VIOLATION;
+    u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));
+    if (c.flag(0)) {
+        int alert = prepare_alert_wait();
+        if (alert < 0) return err_status(alert);
+        int r;
+        do {
+            r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
+        } while (r == -EINTR);
+        if (!r) return deliver_alert(c, st::USER_APC);
+        return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
+    }
+    if (deadline) std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(deadline)));
     return st::SUCCESS;
 }
 

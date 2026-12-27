@@ -30,7 +30,8 @@ int semaphore_read(int obj, uint32_t& count, uint32_t& max);
 // timeout_ns is absolute CLOCK_MONOTONIC nanoseconds, or UINT64_MAX for infinite.
 // Returns 0 on success, -EOWNERDEAD if an acquired mutex was abandoned, or a
 // negative errno. index is filled on success and for -EOWNERDEAD.
-int wait_any(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index);
-int wait_all(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index);
+// A nonzero alert event can interrupt either wait, returning index == count.
+int wait_any(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index, int alert = 0);
+int wait_all(int dev, const int* objs, uint32_t count, uint32_t owner, uint64_t timeout_ns, uint32_t* index, int alert = 0);
 
 }  // namespace nt::ntsync
