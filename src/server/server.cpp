@@ -157,6 +157,38 @@ struct ServerWaitPacket : Object {
 using FileId = std::pair<u64, u64>;
 
 struct FileGroup {
+    struct Lock {
+        u64 id, pid, start, end;
+        u32 key;
+        bool exclusive;
+    };
+    std::vector<Lock> locks;
+
+    NTSTATUS range(u64 id, u64 pid, RangeOp op, u64 start, u64 length, u32 key) {
+        if (op > RangeOp::Write || length > UINT64_MAX - start) return st::INVALID_PARAMETER;
+        u64 end = start + length;
+        for (auto it = locks.begin(); it != locks.end(); ++it) {
+            bool owner = it->id == id && it->pid == pid && it->key == key;
+            if (op == RangeOp::Unlock) {
+                if (owner && it->start == start && it->end == end) {
+                    locks.erase(it);
+                    return st::SUCCESS;
+                }
+                continue;
+            }
+            if (start >= it->end || it->start >= end) continue;
+            if (op == RangeOp::Read || op == RangeOp::Write) {
+                if (it->exclusive ? !owner : op == RangeOp::Write) return st::FILE_LOCK_CONFLICT;
+            } else if (op == RangeOp::Exclusive || (it->exclusive && !owner)) {
+                return st::LOCK_NOT_GRANTED;
+            }
+        }
+        if (op == RangeOp::Unlock) return st::RANGE_NOT_LOCKED;
+        if (op == RangeOp::Exclusive || op == RangeOp::Shared)
+            locks.push_back({id, pid, start, end, key, op == RangeOp::Exclusive});
+        return st::SUCCESS;
+    }
+
     std::set<u64> ids;
     bool delete_pending = false;
     std::string host_path;
@@ -394,12 +426,23 @@ struct Session {
         // expires together with the object.
     }
 
+    void release_locks(u64 pid, u64 id) {
+        auto obj = find_object(id);
+        if (!obj || obj->type != ObjType::File) return;
+        auto group = file_groups.find(std::static_pointer_cast<ServerFile>(obj)->key);
+        if (group != file_groups.end())
+            std::erase_if(group->second.locks, [=](const auto& l) { return l.pid == pid && l.id == id; });
+    }
+
     void release(u64 pid, u64 objid) {
         auto pit = user_refs.find(pid);
         if (pit != user_refs.end()) {
             auto oit = pit->second.find(objid);
             if (oit != pit->second.end()) {
-                if (--oit->second == 0) pit->second.erase(oit);
+                if (--oit->second == 0) {
+                    release_locks(pid, objid);
+                    pit->second.erase(oit);
+                }
             }
         }
         auto tit = total_refs.find(objid);
@@ -414,6 +457,7 @@ struct Session {
         std::vector<std::pair<u64, u32>> held(pit->second.begin(), pit->second.end());
         user_refs.erase(pit);
         for (auto& [id, count] : held) {
+            release_locks(pid, id);
             auto tit = total_refs.find(id);
             if (tit == total_refs.end()) continue;
             if (tit->second > count) tit->second -= count;
@@ -432,15 +476,18 @@ static u64 make_token() {
 
 
 static bool requests_read(u32 access) {
-    return (access & (0x1u | 0x8u | 0x20u | 0x80000000u | 0x10000000u)) != 0;
+    return (access & (0x1u | 0x20u | 0x80000000u | 0x20000000u | 0x10000000u)) != 0;
 }
 static bool requests_write(u32 access) {
-    return (access & (0x2u | 0x4u | 0x10u | 0x40000000u | 0x10000000u)) != 0;
+    return (access & (0x2u | 0x4u | 0x40000000u | 0x10000000u)) != 0;
 }
 static bool requests_delete(u32 access) { return (access & (0x10000u | 0x10000000u)) != 0; }
 
 static bool share_conflict(u32 old_access, u32 old_share, u32 new_access, u32 new_share) {
     constexpr u32 kRead = 1, kWrite = 2, kDelete = 4;
+    // Attribute-only opens do not participate in share access accounting.
+    if (!requests_read(old_access) && !requests_write(old_access) && !requests_delete(old_access)) return false;
+    if (!requests_read(new_access) && !requests_write(new_access) && !requests_delete(new_access)) return false;
     if (requests_read(new_access) && !(old_share & kRead)) return true;
     if (requests_write(new_access) && !(old_share & kWrite)) return true;
     if (requests_delete(new_access) && !(old_share & kDelete)) return true;
@@ -1156,6 +1203,24 @@ struct Server {
                 o.w8(grp.delete_pending ? 1 : 0);
                 reply(conn, o, sendfd);
                 ::close(sendfd);
+                break;
+            }
+            case Op::FileRange: {
+                u64 id = in.r64();
+                auto op = static_cast<RangeOp>(in.r8());
+                u64 start = in.r64(), length = in.r64();
+                u32 key = in.r32();
+                close_in_fd();
+                auto obj = lookup_held(conn, id, ObjType::File, s);
+                if (!obj || !in.ok) {
+                    reply_status(conn, obj ? st::INVALID_PARAMETER : s);
+                    break;
+                }
+                auto f = std::static_pointer_cast<ServerFile>(obj);
+                auto group = ss.file_groups.find(f->key);
+                if (group == ss.file_groups.end() || f->directory) s = st::INVALID_PARAMETER;
+                else s = group->second.range(id, conn.pid, op, start, length, key);
+                reply_status(conn, s);
                 break;
             }
             case Op::SetFileDelete: {

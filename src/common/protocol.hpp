@@ -9,6 +9,8 @@
 
 namespace nt {
 
+enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write };
+
 namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
@@ -70,6 +72,7 @@ enum class Op : u32 {
     AttachFactory = 61,
     QueryTimer = 62,
     TakeTimerApc = 63,
+    FileRange = 75,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

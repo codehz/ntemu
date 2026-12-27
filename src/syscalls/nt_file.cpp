@@ -756,6 +756,47 @@ NTSYS(NtClose) {
 
 // ---- read/write ----------------------------------------------------------------------------
 
+NTSYS(NtLockFile) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    if (!f->server_obj || f->dev != File::Dev::Disk) return st::INVALID_PARAMETER;
+    auto& as = AddressSpace::get();
+    if (!as.readable(c.arg(5), 8) || !as.readable(c.arg(6), 8) || !as.writable(c.arg(4), 16))
+        return st::ACCESS_VIOLATION;
+    u64 start = *gp<u64>(c.arg(5)), length = *gp<u64>(c.arg(6));
+    auto op = c.flag(9) ? RangeOp::Exclusive : RangeOp::Shared;
+    for (;;) {
+        s = client().file_range(f->server_obj, op, start, length, c.arg32(7));
+        if (s != st::LOCK_NOT_GRANTED || c.flag(8) || !file_is_sync(*f)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (ok(s)) complete_io(f, c.arg(1), c.arg(2), c.arg(3), c.arg(4), s, 0, !file_is_sync(*f));
+    else put_iosb(c.arg(4), s, 0);
+    return s;
+}
+
+NTSYS(NtUnlockFile) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s);
+    if (!f) return s;
+    if (!f->server_obj || f->dev != File::Dev::Disk) return st::INVALID_PARAMETER;
+    auto& as = AddressSpace::get();
+    if (!as.readable(c.arg(2), 8) || !as.readable(c.arg(3), 8) || !as.writable(c.arg(1), 16))
+        return st::ACCESS_VIOLATION;
+    s = client().file_range(f->server_obj, RangeOp::Unlock, *gp<u64>(c.arg(2)), *gp<u64>(c.arg(3)), c.arg32(4));
+    put_iosb(c.arg(1), s, 0);
+    return s;
+}
+
+static NTSTATUS check_range(const File& f, RangeOp op, u64 at, u32 len, u64 key, u64 iosb) {
+    if (!f.server_obj || !len) return st::SUCCESS;
+    if (key && !AddressSpace::get().readable(key, 4)) return st::ACCESS_VIOLATION;
+    NTSTATUS s = client().file_range(f.server_obj, op, at, len, key ? *gp<u32>(key) : 0);
+    if (!ok(s)) put_iosb(iosb, s, 0);
+    return s;
+}
+
 NTSYS(NtReadFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
@@ -765,8 +806,11 @@ NTSYS(NtReadFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     bool async_handle = !file_is_sync(*f);
-    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len)
+    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len) {
+        s = check_range(*f, RangeOp::Read, *gp<u64>(off_ptr), len, c.arg(8), iosb);
+        if (!ok(s)) return s;
         return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, false, 0, *gp<u64>(off_ptr));
+    }
     if (f->dev == File::Dev::Console) {
         u64 done = 0;
         NTSTATUS cs = console_read(*f, buf, len, done);
@@ -833,6 +877,8 @@ NTSYS(NtReadFile) {
             return st::INVALID_PARAMETER;
         }
         u64 at = (off == -2) ? static_cast<u64>(f->pos()) : static_cast<u64>(off);
+        s = check_range(*f, RangeOp::Read, at, len, c.arg(8), iosb);
+        if (!ok(s)) return s;
         n = pread(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
         if (n > 0 && (off == -2 || !async_handle))
             f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
@@ -860,8 +906,11 @@ NTSYS(NtWriteFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     bool async_handle = !file_is_sync(*f);
-    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len)
+    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len) {
+        s = check_range(*f, RangeOp::Write, *gp<u64>(off_ptr), len, c.arg(8), iosb);
+        if (!ok(s)) return s;
         return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, true, 0, *gp<u64>(off_ptr));
+    }
     ssize_t n;
     if (f->dev == File::Dev::Console) {
         u64 done = 0;
@@ -897,6 +946,8 @@ NTSYS(NtWriteFile) {
         } else {
             at = (off == -2) ? static_cast<u64>(f->pos()) : static_cast<u64>(off);
         }
+        s = check_range(*f, RangeOp::Write, at, len, c.arg(8), iosb);
+        if (!ok(s)) return s;
         n = pwrite(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
         if (n > 0 && (off == -2 || off == -1 || !async_handle))
             f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));

@@ -734,6 +734,19 @@ NTSTATUS KernelClient::listen_pipe(u64 objid, int& fd) {
     return in.r32();
 }
 
+NTSTATUS KernelClient::file_range(u64 id, RangeOp op, u64 start, u64 length, u32 key) {
+    BufOut o;
+    o.w64(id);
+    o.w8(static_cast<u8>(op));
+    o.w64(start);
+    o.w64(length);
+    o.w32(key);
+    std::vector<u8> rsp;
+    call(Op::FileRange, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
 NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
     BufOut o;
     o.w64(objid);
