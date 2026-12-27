@@ -4,11 +4,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 
 #include "boot.hpp"
 #include "dns_rpc.hpp"
+#include "scm_rpc.hpp"
+#include "epm_rpc.hpp"
+#include "winhttp_rpc.hpp"
 #include "log.hpp"
 #include "fs.hpp"
 #include "ipc.hpp"
@@ -283,10 +287,31 @@ NTSTATUS lpc_connect(Call& c, bool secure) {
                          0, 0, 0, false, false, c.arg(5 + shift)});
 }
 
+struct LocalService {
+    std::u16string_view name;
+    u32 interface[5];
+    decltype(&dns_rpc) call;
+};
+constexpr LocalService services[] = {
+    {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, dns_rpc},
+    {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1}, nullptr},
+    {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2}, scm_rpc},
+    {u"\\RPC CONTROL\\EPMAPPER", {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3}, epm_rpc},
+    {u"\\RPC CONTROL\\NTEMU-WINHTTP", {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005}, winhttp_rpc},
+};
+
 struct LocalRpcPort final : Port {
-    explicit LocalRpcPort(bool dns) : dns(dns) {}
-    const bool dns;
+    explicit LocalRpcPort(const LocalService& service) : service(service) {}
+    const LocalService& service;
     std::atomic<bool> bound = false;
+    std::mutex lock;
+    struct Reply { std::vector<u8> data; u64 context; };
+    std::deque<Reply> replies;
+    std::shared_ptr<Object> completion;
+    u64 key = 0;
+    u32 sequence = 0;
+    std::unordered_map<u64, u32> contexts;
+    u64 next_context = 0;
 };
 
 NTSTATUS alpc_connect(Call& c, bool extended) {
@@ -294,10 +319,21 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
-    bool dns = name == u"\\RPC CONTROL\\DNSRESOLVER";
-    if (dns || name == u"\\RPC CONTROL\\LSASSPIRPC") {
+    LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
+    for (auto& service : services) {
+        if (name != service.name) continue;
         if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
-        *gp<u64>(c.arg(0)) = handles().insert(std::make_shared<LocalRpcPort>(dns), 0x1f0001, 0);
+        auto port = std::make_shared<LocalRpcPort>(service);
+        if (!(c.arg32(4) & kSyncRequest)) {
+            // Asynchronous clients receive LPC_CONNECTION_REPLY on their first IOCP notification.
+            Message accepted{};
+            accepted.total = sizeof(accepted);
+            accepted.type = 11;
+            std::vector<u8> data(sizeof(accepted));
+            std::memcpy(data.data(), &accepted, sizeof(accepted));
+            port->replies.push_back({std::move(data), 0});
+        }
+        *gp<u64>(c.arg(0)) = handles().insert(port, 0x1f0001, 0);
         return st::SUCCESS;
     }
     if (c.arg(5)) return st::NOT_SUPPORTED;  // RequiredServerSid / security requirements
@@ -331,14 +367,59 @@ NTSTATUS exchange(Exchange args) {
     }
     Ipc io;
     if (auto rpc = dynamic_cast<LocalRpcPort*>(port.get())) {
+        if (!args.alpc) return st::INVALID_PARAMETER;
+        if (!args.send) {
+            std::lock_guard guard(rpc->lock);
+            if (rpc->replies.empty()) return st::TIMEOUT;
+            auto& [data, context] = rpc->replies.front();
+            if (capacity < data.size()) return st::BUFFER_TOO_SMALL;
+            std::memcpy(&io.id, data.data() + offsetof(Message, id), sizeof(io.id));
+            s = ipc_deliver(0, args.receive_attrs, io, context);
+            if (!ok(s)) return s;
+            std::memcpy(gp<void>(args.receive), data.data(), data.size());
+            *gp<u64>(args.length) = data.size();
+            rpc->replies.pop_front();
+            LOG_TRACE("[lrpc] delivered reply");
+            return st::SUCCESS;
+        }
         Message header;
         s = capture_message(args.send, io, header);
         if (!ok(s)) return s;
-        if (!args.alpc || !args.receive || header.total < 48) return st::INVALID_PARAMETER;
+        if (header.total < 48) return st::INVALID_PARAMETER;
+        std::vector<u8> response;
+        u64 context = 0;
+        if (!args.receive) {
+            if (!args.asynchronous || (rpc->service.call != winhttp_rpc && rpc->service.call != epm_rpc))
+                return st::NOT_SUPPORTED;
+            if (!vm.writable(args.send, sizeof(Message))) return st::ACCESS_VIOLATION;
+            u64 security = 0;
+            s = ipc_context(args.send_attrs, context, security);
+            LOG_TRACE("[lrpc] message %u context %llx security %llx status %x", header.total, context, security, s);
+            if (security) {
+                std::lock_guard guard(rpc->lock);
+                if (!rpc->contexts.contains(security)) return st::INVALID_HANDLE;
+            }
+            if (!ok(s)) return s;
+            response.resize(kLimit);
+            args.receive = reinterpret_cast<u64>(response.data());
+        }
         auto reply = [&](u32 total) {
             header.type = 2; // LPC_REPLY
             header.total = total;
             header.length = total - sizeof(Message);
+            if (!response.empty()) {
+                std::lock_guard guard(rpc->lock);
+                if (!rpc->completion) return st::NOT_SUPPORTED;
+                LOG_TRACE("[lrpc] enqueue total %u key %llx", total, rpc->key);
+                header.id = ++rpc->sequence;
+                gp<Message>(args.send)->id = header.id;
+                response.resize(total);
+                std::memcpy(response.data(), &header, sizeof(header));
+                rpc->replies.push_back({std::move(response), context});
+                auto status = client().post_completion(rpc->completion->server_obj, {rpc->key, 0, {st::SUCCESS, 0}});
+                if (!ok(status)) rpc->replies.pop_back();
+                return status;
+            }
             std::memcpy(gp<void>(args.receive), &header, sizeof(header));
             *gp<u64>(args.length) = total;
             return st::SUCCESS;
@@ -350,9 +431,8 @@ NTSTATUS exchange(Exchange args) {
         };
         if (header.total == 112 && word(40) == 1) {
             // Bind only the matching service interface and negotiate NDR32.
-            constexpr u32 lsa[] = {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1};
-            constexpr u32 dns[] = {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2};
-            if (std::memcmp(io.data.data() + 52, rpc->dns ? dns : lsa, sizeof(lsa)) ||
+            LOG_TRACE("[lrpc] bind %x %x %x %x %x mask %x", word(52), word(56), word(60), word(64), word(68), word(72));
+            if (std::memcmp(io.data.data() + 52, rpc->service.interface, sizeof(rpc->service.interface)) ||
                 !(word(72) & 1)) return st::NOT_SUPPORTED;
             if (capacity < header.total) return st::BUFFER_TOO_SMALL;
             std::memcpy(gp<void>(args.receive), io.data.data(), header.total);
@@ -364,9 +444,10 @@ NTSTATUS exchange(Exchange args) {
         constexpr u32 prefix = 64;
         if (capacity < prefix) return st::BUFFER_TOO_SMALL;
         u32 bytes = 0;
-        if (rpc->dns) {
-            s = dns_rpc(word(60), std::span(io.data).subspan(104),
-                        {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
+        if (rpc->service.call) {
+            s = rpc->service.call(word(60), std::span(io.data).subspan(104),
+                                  {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
+            LOG_TRACE("[lrpc] op %u input %u output %u status %x", word(60), header.total - 104, bytes, s);
             if (!ok(s)) return s;
         } else if (word(60) == 0 && header.total == 112) {
             // SspiCli enumerates by binding index zero before scanning user
@@ -486,6 +567,64 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 }
 
 }  // namespace
+
+// Local endpoints run as the caller and do not impersonate. Retain the
+// requested level on the port for the lifetime of the ALPC context.
+NTSYS(NtAlpcCreateSecurityContext) {
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
+    if (!rpc || c.arg32(1)) return st::NOT_SUPPORTED;
+    auto& vm = AddressSpace::get();
+    struct Security { u32 flags, pad; u64 qos, handle; };
+    if (!vm.writable(c.arg(2), sizeof(Security))) return st::ACCESS_VIOLATION;
+    auto* attr = gp<Security>(c.arg(2));
+    auto qos = attr->qos;
+    if (!vm.readable(qos, 12)) return st::ACCESS_VIOLATION;
+    auto level = *gp<u32>(qos + 4);
+    if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
+    std::lock_guard guard(rpc->lock);
+    auto id = ++rpc->next_context;
+    rpc->contexts.emplace(id, level);
+    attr->handle = id;
+    return st::SUCCESS;
+}
+
+NTSYS(NtAlpcDeleteSecurityContext) {
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
+    if (!rpc || c.arg32(1)) return st::NOT_SUPPORTED;
+    std::lock_guard guard(rpc->lock);
+    return rpc->contexts.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
+}
+
+NTSYS(NtAlpcSetInformation) {
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
+    if (!rpc || c.arg32(1) != 2) return st::NOT_SUPPORTED; // AlpcAssociateCompletionPortInformation
+    struct Association { u64 key, port; };
+    if (c.arg32(3) != sizeof(Association)) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(Association))) return st::ACCESS_VIOLATION;
+    auto info = *gp<Association>(c.arg(2));
+    auto completion = ref_as<Object>(info.port, ObjType::IoCompletion, s);
+    if (!completion) return s;
+    std::lock_guard guard(rpc->lock);
+    rpc->completion = std::move(completion);
+    rpc->key = info.key;
+    if (!rpc->replies.empty())
+        return client().post_completion(rpc->completion->server_obj, {rpc->key, 0, {st::SUCCESS, 0}});
+    return st::SUCCESS;
+}
+
+NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
+    if (!message || (flags & (kReply | kSyncRequest))) return st::INVALID_PARAMETER;
+    return exchange({port, message, 0, IpcAction::Request, 0, 0, 0, 0, 0, true, true});
+}
 
 NTSTATUS ipc_connect(Call& c) { return lpc_connect(c, false); }
 

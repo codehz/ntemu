@@ -12,6 +12,7 @@
 #include "vm.hpp"
 
 namespace nt {
+NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags);
 namespace {
 struct FactoryInfo {
     i64 timeout, retry, idle;
@@ -189,6 +190,17 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         return st::ACCESS_VIOLATION;
     u32& count = *gp<u32>(c.arg(3));
     count = 0;
+    // TpCallbackSendAlpcMessageOnCompletion passes its copied message to
+    // the next worker wait. Submit it before sleeping on the completion port.
+    if (c.arg(4)) {
+        struct Deferred { u64 message, port; u32 send_flags, flags; };
+        if (!vm.readable(c.arg(4), sizeof(Deferred))) return st::ACCESS_VIOLATION;
+        auto work = *gp<Deferred>(c.arg(4));
+        if (work.flags & 1) {
+            s = ipc_deferred_send(work.port, work.message, work.send_flags);
+            if (!ok(s)) return s;
+        }
+    }
     int dev = ntsync_device_fd(), fds[] = {f->sync_fd, f->port->sync_fd};
     int stop = prepare_stop_wait();
     if (stop < 0) return st::INSUFFICIENT_RESOURCES;

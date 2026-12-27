@@ -27,14 +27,14 @@ struct Attributes {
     HandleAttr* handle = nullptr;
     u32 valid = 0;
 
-    NTSTATUS parse(u64 p, bool send) {
+    NTSTATUS parse(u64 p, bool send, bool local = false) {
         if (!p) return st::SUCCESS;
         auto& vm = AddressSpace::get();
         if (!vm.readable(p, sizeof(Header))) return st::ACCESS_VIOLATION;
         header = gp<Header>(p);
         auto [allocated, mask] = *header;
         if (send && (mask & ~allocated)) return st::INVALID_PARAMETER;
-        if (send && (mask & ~(kView | kContext | kHandle))) return st::NOT_SUPPORTED;
+        if (send && (mask & ~(local ? kSecurity | kContext : kView | kContext | kHandle))) return st::NOT_SUPPORTED;
         valid = send ? mask : 0;
         // AlpcGetMessageAttribute walks allocated slots, not just valid ones.
         u64 next = p + sizeof(Header);
@@ -249,7 +249,15 @@ NTSTATUS ipc_capture(u64 port_id, u64 attrs, Ipc& io) {
     return st::SUCCESS;
 }
 
-NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io) {
+NTSTATUS ipc_context(u64 attrs, u64& message, u64& security) {
+    Attributes a;
+    auto status = a.parse(attrs, true, true);
+    if (ok(status) && (a.valid & kSecurity)) security = *gp<u64>(attrs + sizeof(Header) + 16);
+    if (ok(status) && (a.valid & kContext)) message = a.context->message;
+    return status;
+}
+
+NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message) {
     Attributes a;
     auto status = a.parse(attrs, false);
     if (ok(status) && a.header) a.header->valid = 0;
@@ -276,7 +284,7 @@ NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io) {
     io.handle = 0;
     if (!ok(status)) return status;
     if (a.context) {
-        *a.context = {io.context, 0, 0, io.id, 0, 0};
+        *a.context = {io.context, message, 0, io.id, 0, 0};
         a.valid |= kContext;
     }
     if (a.header) a.header->valid = a.valid;
