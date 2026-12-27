@@ -54,6 +54,15 @@ make python-concurrency  # 线程、多进程、共享内存、文件和 SQLite 
 # 同一回归也可运行新版 Windows Embeddable 包
 NTEMU_PYTHON=.work/python314/python.exe make python-net
 NTEMU_PYTHON=.work/python315/python.exe make python-net
+
+# 8. Windows LLVM-MinGW 20250613 和 Ninja 1.13.1（需要上面的 --cli 文件集）
+# 如需隔离已有注册表状态，可从缓存 WIM 提取到新目录：
+# export NTEMU_ROOT=$(mktemp -d "$PWD/.work/llvm-root.XXXXXX")
+# export NTEMU_SERVER="$NTEMU_ROOT/server.sock"
+# python3 scripts/extract_rootfs.py --cli --dest "$NTEMU_ROOT"
+scripts/fetch_toolchain.sh  # curl 下载，sha256sum 校验，7z 解压；复用 .work/downloads 缓存
+make llvm-compat           # Windows Clang 编译 hello.c，LLD 链接，运行并检查输出
+make ninja-toolchain       # Windows Ninja -j2、头文件增量构建、编译失败与恢复
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，
