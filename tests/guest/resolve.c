@@ -33,10 +33,38 @@ static void check(int family, int wide) {
     if (wide) FreeAddrInfoW(list); else freeaddrinfo(list);
 }
 
+__declspec(dllimport) const char* __stdcall GetCommandLineA(void);
+
+static void external(void) {
+    Result hints = {0, 2, 1, 6}, *list = 0;
+    int rc = getaddrinfo("example.org", "443", &hints, &list);
+    if (rc) test_fail("example.org lookup failed\n", rc);
+    int found = 0;
+    for (Result* r = list; r; r = r->next) {
+        BYTE* a = r->address;
+        if (r->family != 2 || r->size != 16 || !a || a[0] != 2 || a[1] ||
+            a[2] != 1 || a[3] != 187) test_fail("external sockaddr\n", 4);
+        found |= a[4] && a[4] != 127 && a[4] < 224;
+    }
+    freeaddrinfo(list);
+    if (!found) test_fail("missing external IPv4 address\n", 5);
+    test_out("example.org ok\n");
+}
+
 void mainCRTStartup(void) {
     ULONG_PTR data[64];
     if (WSAStartup(0x202, data)) test_fail("startup\n", 1);
     check(2, 0);
+    const char* cmd = GetCommandLineA();
+    const char* end = cmd;
+    while (*end) ++end;
+    static const char option[] = " --external";
+    if (end - cmd >= (int)sizeof(option) - 1) {
+        const char* p = end - (sizeof(option) - 1);
+        unsigned i = 0;
+        while (option[i] && p[i] == option[i]) ++i;
+        if (!option[i]) external();
+    }
     check(23, 1);
     WSACleanup();
     test_out("resolve ok\n");
