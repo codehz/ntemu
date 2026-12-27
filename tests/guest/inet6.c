@@ -1,25 +1,13 @@
-#include "win.h"
+#include "winsock.h"
 
-typedef ULONG_PTR Socket;
 typedef struct { WORD family, port; DWORD flow; BYTE ip[16]; DWORD scope; } Address;
-typedef struct { DWORD size; char* data; } Buffer;
-typedef struct { ULONG_PTR status, bytes, offset; HANDLE event; } Overlapped;
-#define WS __declspec(dllimport)
-WS int WSAStartup(WORD, void*);
-WS int WSACleanup(void);
-WS int WSAGetLastError(void);
-WS Socket socket(int, int, int);
 WS int bind(Socket, Address*, int);
 WS int getsockname(Socket, Address*, int*);
 WS int getpeername(Socket, Address*, int*);
 WS int sendto(Socket, const char*, int, int, Address*, int);
 WS int WSARecvFrom(Socket, Buffer*, DWORD, DWORD*, DWORD*, Address*, int*, Overlapped*, void*);
-WS int closesocket(Socket);
-WS int listen(Socket, int);
 WS int connect(Socket, Address*, int);
 WS Socket accept(Socket, Address*, int*);
-WS int send(Socket, const char*, int, int);
-WS int recv(Socket, char*, int, int);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
 static int loopback(Address* a, int len) {
     for (int i = 0; i < 15; i++) if (a->ip[i]) return 0;

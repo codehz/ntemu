@@ -42,7 +42,9 @@ TEST_EXES := $(patsubst tests/guest/%.c,build/tests/%.exe,$(TEST_SRCS))
 TEST_CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c
 
 build/tests/seh.exe build/tests/iocp.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a
-build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
+WINSOCK_EXES := build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe
+$(WINSOCK_EXES): tests/guest/winsock.h
+$(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
 
 build/tests/%.exe: tests/guest/%.c tests/guest/win.h
 	@mkdir -p build/tests

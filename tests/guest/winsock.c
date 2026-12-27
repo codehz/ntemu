@@ -1,19 +1,10 @@
-#include "win.h"
+#include "winsock.h"
 
-typedef ULONG_PTR Socket;
 typedef struct { WORD family, port; DWORD address; BYTE pad[8]; } Addr;
-#define WS __declspec(dllimport)
-WS int WSAStartup(WORD, void*);
-WS int WSACleanup(void);
-WS int WSAGetLastError(void);
-WS Socket socket(int, int, int);
 WS int bind(Socket, const Addr*, int);
 WS int getsockname(Socket, Addr*, int*);
 WS int sendto(Socket, const char*, int, int, const Addr*, int);
 WS int recvfrom(Socket, char*, int, int, Addr*, int*);
-WS int closesocket(Socket);
-typedef struct { DWORD size; char* data; } Buffer;
-typedef struct { ULONG_PTR status, bytes, offset; HANDLE event; } Overlapped;
 WS int WSARecvFrom(Socket, Buffer*, DWORD, DWORD*, DWORD*, Addr*, int*, Overlapped*, void*);
 WS int WSASendTo(Socket, Buffer*, DWORD, DWORD*, DWORD, const Addr*, int, Overlapped*, void*);
 WS int ioctlsocket(Socket, long, DWORD*);
@@ -55,11 +46,8 @@ static void udp_async(Socket a, Socket b, Addr local) {
     CloseHandle(port);
 }
 
-WS int listen(Socket, int);
 WS int connect(Socket, const Addr*, int);
 WS Socket accept(Socket, Addr*, int*);
-WS int send(Socket, const char*, int, int);
-WS int recv(Socket, char*, int, int);
 WS int shutdown(Socket, int);
 
 static void async_poll(Socket a, Socket b, Addr local) {

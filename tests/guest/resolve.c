@@ -1,4 +1,4 @@
-#include "win.h"
+#include "winsock.h"
 
 typedef struct Result {
     int flags, family, type, protocol;
@@ -7,9 +7,6 @@ typedef struct Result {
     BYTE* address;
     struct Result* next;
 } Result;
-#define WS __declspec(dllimport)
-WS int WSAStartup(WORD, void*);
-WS int WSACleanup(void);
 WS int getaddrinfo(const char*, const char*, Result*, Result**);
 WS int GetAddrInfoW(const unsigned short*, const unsigned short*, Result*, Result**);
 WS void freeaddrinfo(Result*);
