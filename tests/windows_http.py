@@ -11,7 +11,7 @@ from pathlib import Path
 
 chunks = [b'nt', b'emu\x00binary\xff', b'\r\n']
 body = b'n\x00t\xffemu'
-expected = ['/redirect', '/ntemu?via=302', '/post', '/stream']
+expected = ['/redirect', '/ntemu?via=302', '/post', '/stream', '/cancel', '/timeout', '/recover']
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -19,13 +19,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         requests.append((self.path, self.client_address))
+        if self.path in ('/cancel', '/timeout'):
+            self.send_response(200)
+            self.send_header('Content-Length', '1048576')
+            self.end_headers()
+            self.wfile.write(b'x')
+            # Leave the response unfinished. Wait for the client to abandon it.
+            self.close_connection = True
+            self.connection.settimeout(6)
+            try:
+                self.rfile.read(1)
+            except (ConnectionError, TimeoutError):
+                pass
+            return
         if self.path == '/redirect':
             self.send_response(302)
             self.send_header('Location', '/ntemu?via=302')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
-        if self.path != '/ntemu?via=302':
+        if self.path not in ('/ntemu?via=302', '/recover'):
             self.send_error(404)
             return
         self.send_response(200)
@@ -84,9 +97,10 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                              prefix + str(server.server_port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode in ('plain', 'trusted'):
-                    ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2
+                    ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2 + b''.join(chunks)
                           and [path for path, peer in requests] == expected
-                          and len({peer for path, peer in requests}) == 1)
+                          and len({peer for path, peer in requests[:4]}) == 1
+                          and len({peer for path, peer in requests[-3:]}) == 3)
                 else:
                     # A transport error alone is not proof of certificate rejection.
                     reason = b'80090322' if mode == 'mismatch' else b'80090325'
@@ -98,7 +112,10 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                     ok = (result.returncode == 1 and result.stdout == b'send 0x' + code + b'\n'
                           and not requests and rejected)
                 if secure:
-                    ok = ok and names == [None if mode == 'mismatch' else 'localhost']
+                    if mode == 'trusted':
+                        ok = ok and names == ['localhost'] * len({peer for path, peer in requests})
+                    else:
+                        ok = ok and names == [None if mode == 'mismatch' else 'localhost']
                 if not ok:
                     raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
                                      f'SNI={names}, requests={requests}; see {log}')

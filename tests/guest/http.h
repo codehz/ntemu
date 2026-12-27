@@ -9,8 +9,8 @@ IMPORT char* GetCommandLineA(void);
 static char body[] = {'n', 0, 't', (char)0xff, 'e', 'm', 'u'};
 static const WORD headers[] = L"X-Upload: binary\r\n";
 #define HEADER_LEN (sizeof(headers) / sizeof(WORD) - 1)
-enum Operation { REDIRECT, POST, STREAM, END };
-static Wide paths[] = {L"/redirect", L"/post", L"/stream"};
+enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
+static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
 
 static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
@@ -46,8 +46,18 @@ static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD
     }
 }
 
-static void read_http(HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
+static void read_http(enum Operation op, HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
     if (status != 200) test_fail("unexpected status", 2);
+    if (op == CANCEL || op == TIMEOUT) {
+        char byte;
+        DWORD count;
+        if (!read_data(request, &byte, 1, &count)) fail_http("first byte");
+        if (count != 1 || byte != 'x') test_fail("missing prefix", 2);
+        if (op == CANCEL) return; // Close without consuming the remaining body.
+        if (read_data(request, &byte, 1, &count)) test_fail("expected timeout", 2);
+        if (GetLastError() != 12002) fail_http("timeout");
+        return;
+    }
     for (;;) {
         char data[5];
         DWORD count, written;

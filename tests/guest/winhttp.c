@@ -9,11 +9,14 @@ IMPORT BOOL WinHttpQueryHeaders(HANDLE, DWORD, Wide, void*, DWORD*, DWORD*);
 IMPORT BOOL WinHttpReadData(HANDLE, void*, DWORD, DWORD*);
 IMPORT BOOL WinHttpCloseHandle(HANDLE);
 IMPORT BOOL WinHttpWriteData(HANDLE, const void*, DWORD, DWORD*);
+IMPORT BOOL WinHttpSetTimeouts(HANDLE, int, int, int, int);
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
-    HANDLE request = WinHttpOpenRequest(connection, op == REDIRECT ? L"GET" : L"POST", paths[op], 0, 0, 0, flags);
+    BOOL post = op == POST || op == STREAM;
+    HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
     if (!request) fail_http("request");
-    BOOL sent = op == REDIRECT ? WinHttpSendRequest(request, 0, 0, 0, 0, 0, 0) :
+    if (op == TIMEOUT && !WinHttpSetTimeouts(request, 0, 3000, 3000, 300)) fail_http("timeouts");
+    BOOL sent = !post ? WinHttpSendRequest(request, 0, 0, 0, 0, 0, 0) :
         WinHttpSendRequest(request, headers, HEADER_LEN, op == POST ? body : 0,
                            op == POST ? sizeof(body) : 0, sizeof(body), 0);
     if (!sent) fail_http("send");
@@ -21,7 +24,7 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     if (!WinHttpReceiveResponse(request, 0)) fail_http("receive");
     DWORD status, size = sizeof(status);
     if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("status");
-    read_http(request, status, WinHttpReadData);
+    read_http(op, request, status, WinHttpReadData);
     if (!WinHttpCloseHandle(request)) fail_http("close request");
 }
 

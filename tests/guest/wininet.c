@@ -19,12 +19,17 @@ typedef struct InternetBuffers {
 IMPORT BOOL HttpSendRequestExW(HANDLE, InternetBuffers*, InternetBuffers*, DWORD, ULONG_PTR);
 IMPORT BOOL InternetWriteFile(HANDLE, const void*, DWORD, DWORD*);
 IMPORT BOOL HttpEndRequestW(HANDLE, InternetBuffers*, DWORD, ULONG_PTR);
+IMPORT BOOL InternetSetOptionW(HANDLE, DWORD, void*, DWORD);
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     // Keep alive, reload, and avoid persistent cache writes.
-    HANDLE request = HttpOpenRequestW(connection, op == REDIRECT ? L"GET" : L"POST", paths[op],
+    BOOL post = op == POST || op == STREAM;
+    HANDLE request = HttpOpenRequestW(connection, post ? L"POST" : L"GET", paths[op],
                                       0, 0, 0, 0x84400000 | flags, 0);
     if (!request) fail_http("request");
+    DWORD timeout = 300;
+    if (op == TIMEOUT && !InternetSetOptionW(request, 6, &timeout, sizeof(timeout))) // INTERNET_OPTION_RECEIVE_TIMEOUT
+        fail_http("timeouts");
     if (op == STREAM) {
         InternetBuffers input = {.size = sizeof(input), .headers = headers, .header_length = HEADER_LEN,
                                  .total = sizeof(body)};
@@ -36,7 +41,7 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     } else if (!HttpSendRequestW(request, 0, 0, 0, 0)) fail_http("send");
     DWORD status, size = sizeof(status);
     if (!HttpQueryInfoW(request, STATUS_NUMBER, &status, &size, 0)) fail_http("status");
-    read_http(request, status, InternetReadFile);
+    read_http(op, request, status, InternetReadFile);
     if (!InternetCloseHandle(request)) fail_http("close request");
 }
 
