@@ -151,6 +151,7 @@ void Session::release(u64 pid, u64 objid) {
             if (--oit->second == 0) {
                 release_locks(pid, objid);
                 pit->second.erase(oit);
+                if (pit->second.empty()) user_refs.erase(pit);
             }
         }
     }

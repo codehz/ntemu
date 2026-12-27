@@ -19,10 +19,12 @@ void Server::sample_retention(u64 pid, const Session::ExitIo& io) {
             surviving += static_cast<ServerCompletion&>(*obj).survived_exit;
     }
     auto [names, expired] = k.ns().temporary_names();
+    // PID 0 holds server-owned references (file bindings and queued IPC), not a guest process.
+    const size_t owners = ss.user_refs.size() - ss.user_refs.count(0);
     auto heap = ::mallinfo2();
     std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
                  static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
-                 names, expired, ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
+                 names, expired, ss.procs.size(), owners, ss.file_groups.size(),
                  ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets,
                  io.shared, io.preserved, surviving);
     std::fflush(stats);
