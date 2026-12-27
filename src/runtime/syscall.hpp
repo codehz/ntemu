@@ -83,9 +83,10 @@ int prepare_alert_wait(bool timer = false);
 
 void trap_init();
 void trap_thread_init(Thread* th);
-[[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry);
+void trap_thread_cleanup();
+void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry);
 [[noreturn]] void exit_process(u32 status);
-[[noreturn]] void exit_current_thread(u32 status);
+void exit_current_thread(u32 status);
 void dump_state(ucontext_t* uc, u64 addr);
 ThreadControl* map_thread_gate(int fd);
 void set_thread_suspend_gate(ThreadControl* page);

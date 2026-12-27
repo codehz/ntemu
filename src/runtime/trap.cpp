@@ -9,6 +9,7 @@
 #include <linux/futex.h>
 #include <linux/prctl.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -61,7 +62,13 @@ static thread_local constinit volatile u8 t_dispatch = SYSCALL_DISPATCH_FILTER_A
 // Always-allowed executable range containing the installed SIGSYS restorer, for rt_sigreturn.
 static unsigned long g_direct_start, g_direct_len;
 
-[[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
+static thread_local sigjmp_buf t_host_stack;
+static thread_local bool t_exit_requested = false;
+
+void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
+    // The Windows stack and SIGSYS altstack are separate from the pthread
+    // stack. Resume here on thread exit so neither stack is freed in use.
+    if (sigsetjmp(t_host_stack, 1)) return;
     t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
     nt_enter_guest(context_ptr, ntdll_base, stack_rsp, entry);
 }
@@ -302,17 +309,26 @@ void exit_current_thread(u32 status) {
         LOG_INFO("[process] exit status 0x%x", status);
         _exit(static_cast<int>(status));
     }
-    // SYS_exit bypasses C++ thread-local destructors. Remaining handles
-    // keep the thread object alive for waits and exit-status queries.
+    // Let the syscall handler unwind its C++ locals before switching stacks.
+    t_exit_requested = true;
+}
+
+void trap_thread_cleanup() {
+    stack_t disable{}, old{};
+    disable.ss_flags = SS_DISABLE;
+    if (sigaltstack(&disable, &old) == 0 && !(old.ss_flags & SS_DISABLE))
+        ::munmap(old.ss_sp, old.ss_size);
+    auto* th = t_self;
     set_thread_suspend_gate(nullptr);
     {
         std::lock_guard lk(process().threads_mu);
         process().local_threads.erase(th->tid);
     }
-    set_thread_ref(nullptr);
-    set_process_ref(nullptr);
-    ::syscall(SYS_exit, 0);
-    __builtin_unreachable();
+    auto& as = AddressSpace::get();
+    for (u64 base : {th->stack_alloc, th->teb}) {
+        u64 size = 0;
+        as.free(base, size, MEM_RELEASE);
+    }
 }
 
 // ---- signal handlers ---------------------------------------------------------------------
@@ -335,6 +351,7 @@ static void on_sigsys(int, siginfo_t* si, void* ucv) {
     u32 ssn = static_cast<u32>(si->si_syscall) & 0xFFFFu;
     Call c{uc};
     dispatch_syscall(ssn, c);
+    if (t_exit_requested) siglongjmp(t_host_stack, 1);
     t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
 }
 

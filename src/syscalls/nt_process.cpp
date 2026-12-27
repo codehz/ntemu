@@ -722,8 +722,8 @@ NTSYS(NtTerminateThread) {
     }
     u32 status = c.arg32(1);
     if (th.get() == t_self) {
-        th.reset();
         exit_current_thread(status);
+        return st::SUCCESS;
     }
     if (!th->server_obj) return st::INVALID_HANDLE;
     client().terminate_thread(th->server_obj, status);

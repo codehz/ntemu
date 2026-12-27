@@ -236,7 +236,10 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve) {
     if (reserve > 16u << 20) reserve = 16u << 20;
     u64 sb = 0, ss = reserve;
     s = as.allocate(sb, ss, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!nt::ok(s)) return s;
+    if (!nt::ok(s)) {
+        as.free(t, ts, MEM_RELEASE);
+        return s;
+    }
     th->teb = t;
     th->stack_alloc = sb;
     th->stack_base = sb + ss;
@@ -510,7 +513,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
 }
 
 // Secondary threads also need loader TLS setup and DLL_THREAD_ATTACH notifications.
-[[noreturn]] static void enter_loader(u64 stack_base, u64 start, u64 param) {
+static void enter_loader(u64 stack_base, u64 start, u64 param) {
     Context ctx{};
     ctx.ContextFlags = CONTEXT_ALL;
     ctx.MxCsr = 0x1F80;
@@ -866,6 +869,10 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         _exit(70);
     }
     enter_loader(th->stack_base, eb + g_exe->img.entry_rva, p);
+    // The initial thread can exit while secondary threads remain alive.
+    trap_thread_cleanup();
+    ::syscall(SYS_exit, 0);
+    __builtin_unreachable();
 }
 
 [[noreturn]] void boot(const BootSpec& spec) {
@@ -902,8 +909,6 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
 }
 
 void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th) {
-    // Guest exit uses SYS_exit rather than unwinding this host stack. Move
-    // the captures into TLS so the exit path can release both references.
     std::thread([owner = std::move(proc), worker = std::move(th)]() mutable {
         set_process_ref(std::move(owner));
         set_thread_ref(std::move(worker));
@@ -918,9 +923,7 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
             if (!ok(ai.status))
                 LOG_TRACE("[thread] attach tid %llu failed 0x%x", (unsigned long long)th->tid, ai.status);
             close_current_client_socket();
-            set_thread_suspend_gate(nullptr);
-            std::lock_guard lk(process().threads_mu);
-            process().local_threads.erase(th->tid);
+            trap_thread_cleanup();
             return;
         }
         wait_thread_gate(th->suspend_gate);
@@ -932,6 +935,8 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
                  (unsigned long long)th->tid, (unsigned long long)th->start,
                  (unsigned long long)th->param, (unsigned long long)th->teb, (unsigned long long)th->stack_base);
         enter_loader(th->stack_base, th->start, th->param);
+        ::syscall(SYS_arch_prctl, ARCH_SET_GS, 0);
+        trap_thread_cleanup();
     }).detach();
 }
 

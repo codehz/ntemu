@@ -35,7 +35,15 @@ namespace {
 std::string g_console_sock;
 int g_console_keep = -1;
 std::atomic<u32> g_sock_seq{0};
-thread_local int t_con_fd = -1;
+struct ConsoleConnection {
+    int fd = -1;
+    void reset() {
+        if (fd >= 0) ::close(fd);
+        fd = -1;
+    }
+    ~ConsoleConnection() { reset(); }
+};
+thread_local ConsoleConnection t_console;
 
 std::string make_addr(const std::string& path, sockaddr_un& a) {
     a = {};
@@ -76,7 +84,7 @@ bool attach_fd(int fd) {
 }
 
 int thread_console_fd() {
-    if (t_con_fd >= 0) return t_con_fd;
+    if (t_console.fd >= 0) return t_console.fd;
     if (g_console_sock.empty()) return -1;
     int fd = connect_console(g_console_sock);
     if (fd < 0) return -1;
@@ -84,15 +92,8 @@ int thread_console_fd() {
         ::close(fd);
         return -1;
     }
-    t_con_fd = fd;
+    t_console.fd = fd;
     return fd;
-}
-
-void reset_thread_console() {
-    if (t_con_fd >= 0) {
-        ::close(t_con_fd);
-        t_con_fd = -1;
-    }
 }
 
 // Sends one request over the thread's console connection and waits for its response.
@@ -101,12 +102,12 @@ bool console_call(u32 cop, const std::vector<u8>& req, std::vector<u8>& rsp) {
         int fd = thread_console_fd();
         if (fd < 0) return false;
         if (!conproto::send_frame(fd, cop, req)) {
-            reset_thread_console();
+            t_console.reset();
             continue;
         }
         u32 op = 0;
         if (!conproto::recv_frame(fd, op, rsp)) {
-            reset_thread_console();
+            t_console.reset();
             continue;
         }
         return true;
@@ -149,7 +150,7 @@ void console_attach(const std::string& sock) {
 }
 
 void console_detach() {
-    reset_thread_console();
+    t_console.reset();
     if (g_console_keep >= 0) {
         ::close(g_console_keep);
         g_console_keep = -1;
