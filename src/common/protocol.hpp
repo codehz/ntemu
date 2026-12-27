@@ -61,6 +61,9 @@ enum class Op : u32 {
     PostCompletion = 53,
     RemoveCompletion = 54,
     QueryCompletion = 55,
+    CreateWaitPacket = 56,
+    AssociateWaitPacket = 57,
+    CancelWaitPacket = 58,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

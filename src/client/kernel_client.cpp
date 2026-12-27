@@ -441,6 +441,38 @@ NTSTATUS KernelClient::remove_completion(u64 id, CompletionPacket* packets, u32 
     return s;
 }
 
+NTSTATUS KernelClient::create_wait_packet(u64& id) {
+    std::vector<u8> rsp;
+    call(Op::CreateWaitPacket, {}, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s)) id = in.r64();
+    return s;
+}
+
+NTSTATUS KernelClient::associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled) {
+    BufOut o;
+    o.w64(id);
+    o.w64(port);
+    o.w64(target);
+    o.raw(&packet, sizeof(packet));
+    std::vector<u8> rsp;
+    call(Op::AssociateWaitPacket, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s) && signaled) *signaled = in.r8();
+    return s;
+}
+
+NTSTATUS KernelClient::cancel_wait_packet(u64 id, bool remove) {
+    BufOut o;
+    o.w64(id);
+    o.w8(remove);
+    std::vector<u8> rsp;
+    call(Op::CancelWaitPacket, o.b, rsp);
+    return BufIn(rsp).r32();
+}
+
 
 NTSTATUS KernelClient::get_sync_fd(u64 objid, int& fd) {
     fd = -1;

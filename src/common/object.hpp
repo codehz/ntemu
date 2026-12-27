@@ -13,7 +13,7 @@ namespace nt {
 
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
-    Process, Thread, Token, IoCompletion, Port, Pipe, Other
+    Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory
 };
 
 const char* type_name(ObjType t);
@@ -116,6 +116,12 @@ struct File : Object {
     i64 pos() const { return pos_value; }
     void set_pos(i64 p) { pos_value = p; }
 };
+
+struct CompletionPort : Object {
+    CompletionPort() : Object(ObjType::IoCompletion) {}
+    std::atomic<std::weak_ptr<Object>> factory;
+};
+NTSTATUS ensure_port_worker(const std::shared_ptr<Object>& port);
 
 struct Event : Object {
     Event() : Object(ObjType::Event) {}

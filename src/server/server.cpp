@@ -26,6 +26,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef MFD_NOEXEC_SEAL
@@ -48,11 +49,108 @@ using proto::Op;
 
 struct Conn;
 
-// Only the server mutates this FIFO. The manual-reset event mirrors non-empty
-// state; clients can block on their duplicate without stalling the RPC loop.
+// A registration stays busy until its packet is removed, not merely until
+// the target signals. Manual posts have no registration.
+struct Registration {
+    std::atomic<bool> busy{false};
+};
+
 struct ServerCompletion : Object {
     ServerCompletion() : Object(ObjType::IoCompletion) {}
-    std::deque<CompletionPacket> packets;
+    struct Entry {
+        CompletionPacket packet;
+        std::shared_ptr<Registration> registration;
+    };
+    std::mutex mu;
+    std::deque<Entry> packets;
+
+    void post(const CompletionPacket& packet, const std::shared_ptr<Registration>& reg = {}) {
+        std::lock_guard lk(mu);
+        packets.push_back({packet, reg});
+        if (packets.size() == 1) ntsync::event_set(sync_fd);
+    }
+
+    ~ServerCompletion() override {
+        for (auto& e : packets) if (e.registration) e.registration->busy = false;
+    }
+};
+
+// Association and cancellation are serialized by the server. Only the blocking
+// ntsync wait runs off-loop. Join before reusing the cancel event or registration.
+struct ServerWaitPacket : Object {
+    ServerWaitPacket() : Object(ObjType::WaitCompletionPacket) {}
+    std::shared_ptr<Registration> reg = std::make_shared<Registration>();
+    std::weak_ptr<ServerCompletion> port;
+    std::thread waiter;
+    int stop_fd = -1;
+
+    void stop() {
+        if (!waiter.joinable()) return;
+        ntsync::event_set(stop_fd);
+        waiter.join();
+        ntsync::event_reset(stop_fd);
+    }
+    ~ServerWaitPacket() override {
+        stop();
+        if (stop_fd >= 0) ::close(stop_fd);
+    }
+
+    NTSTATUS cancel(bool remove) {
+        if (!reg->busy) return st::CANCELLED;
+        stop();
+        if (!reg->busy) return st::SUCCESS;  // cancellation won the wait
+        auto dest = port.lock();
+        if (!dest) return st::CANCELLED;
+        if (!remove) return st::PENDING;
+        std::lock_guard lk(dest->mu);
+        std::erase_if(dest->packets, [&](const auto& e) { return e.registration == reg; });
+        if (dest->packets.empty()) ntsync::event_reset(dest->sync_fd);
+        reg->busy = false;
+        return st::SUCCESS;
+    }
+
+    NTSTATUS associate(int dev, const std::shared_ptr<ServerCompletion>& dest, std::shared_ptr<Object> target,
+                       CompletionPacket packet, bool& signaled) {
+        if (reg->busy) return st::INVALID_PARAMETER;
+        stop();
+        if (target->type == ObjType::Mutant || !is_waitable_type(target->type) || target->sync_fd < 0)
+            return st::OBJECT_TYPE_MISMATCH;
+        u32 index = 0;
+        int r;
+        do {
+            r = ntsync::wait_any(dev, &target->sync_fd, 1, 1, 0, &index);
+        } while (r == -EINTR);
+        if (r && r != -ETIMEDOUT) return st::UNSUCCESSFUL;
+        port = dest;
+        reg->busy = true;
+        signaled = !r;
+        if (signaled) {
+            dest->post(packet, reg);
+            return st::SUCCESS;
+        }
+        if (stop_fd < 0) stop_fd = ntsync::create_event(dev, true, false);
+        if (stop_fd < 0) {
+            reg->busy = false;
+            return st::INSUFFICIENT_RESOURCES;
+        }
+        try {
+            waiter = std::thread([this, dev, target = std::move(target), packet] {
+                int fds[] = {stop_fd, target->sync_fd};
+                u32 index = 0;
+                int r;
+                do {
+                    r = ntsync::wait_any(dev, fds, 2, 1, UINT64_MAX, &index);
+                } while (r == -EINTR);
+                auto dest = port.lock();
+                if (!r && index == 1 && dest) dest->post(packet, reg);
+                else reg->busy = false;
+            });
+        } catch (const std::system_error&) {
+            reg->busy = false;
+            return st::INSUFFICIENT_RESOURCES;
+        }
+        return st::SUCCESS;
+    }
 };
 
 
@@ -2146,6 +2244,50 @@ struct Server {
                 reply(conn, o);
                 break;
             }
+            case Op::CreateWaitPacket: {
+                close_in_fd();
+                if (!conn.pid) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                u64 id = ss.add_object(std::make_shared<ServerWaitPacket>());
+                ss.acquire(conn.pid, id);
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(id);
+                reply(conn, o);
+                break;
+            }
+            case Op::CancelWaitPacket:
+            case Op::AssociateWaitPacket: {
+                close_in_fd();
+                auto obj = lookup_held(conn, in.r64(), ObjType::WaitCompletionPacket, s);
+                if (!obj) {
+                    reply_status(conn, s);
+                    break;
+                }
+                auto& wait = static_cast<ServerWaitPacket&>(*obj);
+                if (op == Op::CancelWaitPacket) {
+                    bool remove = in.r8();
+                    reply_status(conn, in.ok ? wait.cancel(remove) : st::INVALID_PARAMETER);
+                    break;
+                }
+                auto port = lookup_held(conn, in.r64(), ObjType::IoCompletion, s);
+                u64 target = in.r64();
+                CompletionPacket p{in.r64(), in.r64(), {in.r64(), in.r64()}};
+                auto obj_target = ss.find_object(target);
+                if (!in.ok || !port || !obj_target || !ss.holds_ref(conn.pid, target)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                bool signaled = false;
+                s = wait.associate(ntsync_device(), std::static_pointer_cast<ServerCompletion>(port), obj_target, p, signaled);
+                BufOut o;
+                o.w32(s);
+                o.w8(signaled);
+                reply(conn, o);
+                break;
+            }
             case Op::CreateCompletion: {
                 auto name = in.rstr();
                 bool open_if = in.r8();
@@ -2194,7 +2336,8 @@ struct Server {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }
-                auto& queue = static_cast<ServerCompletion&>(*obj).packets;
+                auto& port = static_cast<ServerCompletion&>(*obj);
+                auto& queue = port.packets;
                 BufOut o;
                 o.w32(st::SUCCESS);
                 if (op == Op::PostCompletion) {
@@ -2203,11 +2346,12 @@ struct Server {
                         reply_status(conn, st::INVALID_PARAMETER);
                         break;
                     }
-                    queue.push_back(p);
-                    if (queue.size() == 1) ntsync::event_set(obj->sync_fd, nullptr);
+                    port.post(p);
                 } else if (op == Op::QueryCompletion) {
+                    std::lock_guard lk(port.mu);
                     o.w32(queue.size());
                 } else {
+                    std::lock_guard lk(port.mu);
                     u32 limit = std::min(in.r32(), proto::kCompletionBatch);
                     if (!limit || queue.empty()) {
                         reply_status(conn, limit ? st::TIMEOUT : st::INVALID_PARAMETER);
@@ -2217,7 +2361,9 @@ struct Server {
                     o.b.reserve(8 + count * sizeof(CompletionPacket));
                     o.w32(count);
                     for (u32 i = 0; i < count; ++i) {
-                        o.raw(&queue.front(), sizeof(CompletionPacket));
+                        auto& entry = queue.front();
+                        o.raw(&entry.packet, sizeof(CompletionPacket));
+                        if (entry.registration) entry.registration->busy = false;
                         queue.pop_front();
                     }
                     if (queue.empty()) ntsync::event_reset(obj->sync_fd);

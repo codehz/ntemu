@@ -150,6 +150,9 @@ public:
     NTSTATUS post_completion(u64 id, const CompletionPacket& packet);
     NTSTATUS remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count);
     NTSTATUS query_completion(u64 id, u32& depth);
+    NTSTATUS create_wait_packet(u64& id);
+    NTSTATUS associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled);
+    NTSTATUS cancel_wait_packet(u64 id, bool remove);
     NTSTATUS get_sync_fd(u64 objid, int& fd);
     int ntsync_device();
 
