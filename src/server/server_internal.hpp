@@ -18,7 +18,7 @@ struct Server {
     struct {
         u64 pid = 0, generation = 0;
         int child = 0, event = -1;
-        bool listening = false;
+        bool listening = false, draining = false;
         Clock::time_point deadline;
     } host;
     void wake_host();

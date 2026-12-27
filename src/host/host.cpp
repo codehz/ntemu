@@ -56,6 +56,7 @@ int run_host(u64 pid, u64 auth) {
     for (size_t i = 0; i < count; ++i) {
         Ipc io;
         io.action = IpcAction::Create;
+        io.flags = OBJ_CASE_INSENSITIVE;
         io.name = service_ports[i];
         io.size = 56 * 1024;
         int fd;

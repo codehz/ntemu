@@ -24,6 +24,10 @@ void Server::wake_host() {
 NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) {
     if (std::find(std::begin(service_ports), std::end(service_ports), name) == std::end(service_ports))
         return st::SUCCESS;
+    if (host.draining) {
+        if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
+    }
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
     if (host.pid == c.pid) return st::OBJECT_NAME_NOT_FOUND;
     if (host.pid) return host.listening ? st::SUCCESS : st::PENDING;
@@ -80,6 +84,7 @@ Clock::time_point Server::monitor_host(Clock::time_point now) {
         host.pid = 0;
         host.child = 0;
         host.listening = false;
+        host.draining = false;
         return Clock::time_point::max();
     }
     if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
@@ -549,7 +554,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (s == st::PENDING) {
                 BufOut out;
                 out.w32(s);
-                out.w64(host.generation);
+                out.w64(host.draining ? 0 : host.generation);
                 reply(conn, out, host.event);
             } else reply_status(conn, s);
             break;
@@ -557,7 +562,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::PublishHost: {
             close_in_fd();
             s = st::ACCESS_DENIED;
-            if (conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.listening) {
+            if (!host.draining && conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.listening) {
                 s = st::SUCCESS;
                 for (std::u16string name : service_ports) {
                     std::shared_ptr<Object> obj;
