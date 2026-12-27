@@ -267,7 +267,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     srv->close_conn(fd);
                     continue;
                 }
-                had_client = true;
+                if (!conn.registry_peer) had_client = true;
                 BufIn in(body);
                 if (conn.registry_peer && op != Op::Registry) {
                     if (in_fd >= 0) ::close(in_fd);
@@ -293,7 +293,14 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 srv->cleanup_process(*it->second);
             }
         }
+        // The timer may be delivered before the registry listener in this
+        // epoll batch. Admit queued elections before deciding to drain. The
+        // peer receives its ack only after insertion in ss.conns.
         auto now2 = Clock::now();
+        if (srv->registry.listener >= 0 && !external_keepalive() &&
+            (had_client ? idle_since != Clock::time_point{} && now2 - idle_since >= std::chrono::milliseconds(300)
+                        : now2 - started >= std::chrono::seconds(5)))
+            srv->registry.accept_peer(*srv);
         if (!external_keepalive()) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
