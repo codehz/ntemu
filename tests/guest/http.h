@@ -13,6 +13,7 @@ enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
 static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
 static WORD target[128];
 static char policy;
+static char auth;
 static WORD proxy[16] = L"127.0.0.1:";
 static Wide named_proxy;
 static WORD destination[128];
@@ -71,6 +72,7 @@ static WORD http_port(Wide* host, DWORD* flags) {
     char* port = arg;
     while (*arg) if (*arg++ == ' ') port = arg;
     if (*port == 'n' || *port == 'l' || *port == 'c' || *port == 'b') policy = *port++;
+    if (*port == 'u' || *port == 'w') auth = *port++; // fixture credentials or rejected credentials
     if (*port == 'a') {
         async_mode = 1;
         ++port;

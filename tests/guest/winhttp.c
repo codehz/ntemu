@@ -147,6 +147,33 @@ static void run_async(HANDLE connection, DWORD flags) {
 IMPORT BOOL WinHttpSetOption(HANDLE, DWORD, void*, DWORD);
 IMPORT BOOL WinHttpAddRequestHeaders(HANDLE, Wide, DWORD, DWORD);
 
+IMPORT BOOL WinHttpQueryAuthSchemes(HANDLE, DWORD*, DWORD*, DWORD*);
+IMPORT BOOL WinHttpSetCredentials(HANDLE, DWORD, DWORD, Wide, Wide, void*);
+
+static void authenticate(HANDLE connection, DWORD flags) {
+    HANDLE request = WinHttpOpenRequest(connection, L"POST", target, 0, 0, 0, flags);
+    if (!request) fail_http("auth request");
+    BOOL tried = 0;
+    for (;;) {
+        if (!WinHttpSendRequest(request, 0, 0, body, sizeof(body), sizeof(body), 0)) fail_http("auth send");
+        if (!WinHttpReceiveResponse(request, 0)) fail_http("auth receive");
+        DWORD status, size = sizeof(status);
+        if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("auth status");
+        if (status != 401) {
+            read_http(POST, request, status, WinHttpReadData);
+            break;
+        }
+        if (tried) test_fail("rejected", 3);
+        DWORD schemes, first, scope;
+        if (!WinHttpQueryAuthSchemes(request, &schemes, &first, &scope)) fail_http("schemes");
+        if (scope || !(schemes & 1)) test_fail("unexpected challenge", 2);
+        if (!WinHttpSetCredentials(request, scope, 1, L"origin", auth == 'w' ? L"wrong" : L"fixture", 0))
+            fail_http("credentials");
+        tried = 1;
+    }
+    if (!WinHttpCloseHandle(request)) fail_http("auth close");
+}
+
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     BOOL post = op == POST || op == STREAM;
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
@@ -186,6 +213,7 @@ void mainCRTStartup(void) {
     if (failure == 'r' || failure == 't') read_failure(connection, flags);
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
+    else if (auth) authenticate(connection, flags);
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (policy == 'c') {

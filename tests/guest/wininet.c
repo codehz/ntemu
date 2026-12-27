@@ -149,6 +149,28 @@ static void run_async(HANDLE connection, DWORD flags) {
 
 IMPORT BOOL HttpAddRequestHeadersW(HANDLE, Wide, DWORD, DWORD);
 
+static void authenticate(HANDLE connection, DWORD flags) {
+    HANDLE request = HttpOpenRequestW(connection, L"POST", target, 0, 0, 0, flags | 0x84600200, 0);
+    if (!request) fail_http("auth request");
+    BOOL tried = 0;
+    for (;;) {
+        if (!HttpSendRequestW(request, 0, 0, body, sizeof(body))) fail_http("auth send");
+        DWORD status, size = sizeof(status);
+        if (!HttpQueryInfoW(request, STATUS_NUMBER, &status, &size, 0)) fail_http("auth status");
+        if (status != 401) {
+            read_http(POST, request, status, InternetReadFile);
+            break;
+        }
+        if (tried) test_fail("rejected", 3);
+        WORD user[] = L"origin", good[] = L"fixture", bad[] = L"wrong";
+        if (!InternetSetOptionW(request, 28, user, sizeof(user) - 2) ||
+            !InternetSetOptionW(request, 29, auth == 'w' ? bad : good, (auth == 'w' ? sizeof(bad) : sizeof(good)) - 2))
+            fail_http("credentials");
+        tried = 1;
+    }
+    if (!InternetCloseHandle(request)) fail_http("auth close");
+}
+
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     // Keep alive, reload, and avoid persistent cache writes.
     BOOL post = op == POST || op == STREAM;
@@ -191,6 +213,7 @@ void mainCRTStartup(void) {
     if (failure == 'r' || failure == 't') read_failure(connection, flags);
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
+    else if (auth) authenticate(connection, flags);
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (policy == 'b') {

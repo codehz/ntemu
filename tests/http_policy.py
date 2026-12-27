@@ -1,4 +1,5 @@
 """Native redirect and proxy policy checks using loopback endpoints only."""
+import base64
 from contextlib import contextmanager
 import http.client
 import http.server
@@ -97,10 +98,24 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def authorize(self):
+        value = self.headers.get('Authorization')
+        accepted = value == 'Basic ' + base64.b64encode(b'origin:fixture').decode()
+        self.server.auth.append('ok' if accepted else 'wrong' if value else 'missing')
+        if not accepted:
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm="origin"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        return accepted
+
     def handle_request(self):
         data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         self.server.requests.append((self.command, self.path, data))
-        if self.path == '/manual':
+        if self.path == '/basic':
+            if self.authorize():
+                self.respond(200, b'authorized:' + data)
+        elif self.path == '/manual':
             self.respond(302, b'stopped', '/result?via=manual')
         elif self.path == '/loop':
             if len(self.server.requests) > 20:
@@ -175,6 +190,16 @@ def proxy_http(client, origin, proxy):
     print(f'PASS {client} explicit HTTP proxy and redirected request')
 
 
+def authentication(client, origin):
+    for wrong in (False, True):
+        origin.auth = []
+        guest(client, origin, '/basic', b'rejected' if wrong else b'authorized:' + BODY,
+              prefix='w' if wrong else 'u', exit_code=3 if wrong else 0)
+        assert origin.auth == ['missing', 'wrong' if wrong else 'ok'], origin.auth
+        assert origin.requests == [('POST', '/basic', BODY)] * 2, origin.requests
+    print(f'PASS {client} Basic challenge, replay and rejection')
+
+
 def tunnels(tmp, proxy):
     cert = Path(tmp).resolve() / 'origin.pem'
     key = cert.with_suffix('.key')
@@ -217,3 +242,4 @@ with serving(Proxy) as proxy:
                 redirects(client, origin)
                 redirect_policy(client, origin)
                 proxy_http(client, origin, proxy)
+                authentication(client, origin)
