@@ -81,7 +81,20 @@ python-pool: all
 python-wal: all
 	@python3 tests/python_wal.py
 
-python-concurrency: python-threads python-subprocess python-spawn python-queue python-pool python-files python-wal
+python-shm: all
+	@python3 tests/python_shm.py
+
+python-workers: all
+	@python3 tests/python_workers.py
+
+python-manager: all
+	@python3 tests/python_manager.py
+
+python-broken: all
+	@python3 tests/python_broken.py
+
+python-concurrency: python-threads python-subprocess python-spawn python-queue python-pool python-files python-wal \
+                    python-shm python-workers python-manager python-broken
 
 build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	@mkdir -p build/tests
@@ -106,4 +119,5 @@ clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
 .PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess \
-        python-spawn python-queue python-pool python-files python-wal python-concurrency
+        python-spawn python-queue python-pool python-files python-wal python-shm python-workers python-manager \
+        python-broken python-concurrency
