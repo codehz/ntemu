@@ -2,7 +2,7 @@
 
 在 Linux/x86_64 上运行的 **用户态 Windows NT 内核模拟器**，思路与 [PocketNT](https://github.com/everettjf/PocketNT) 相同：
 不跑虚拟机、不做指令翻译/JIT，直接把未经修改的 x86_64 Windows PE 程序和微软自己的 DLL
-映射进普通 Linux 进程，用 `seccomp` + `SIGSYS` 截获 Windows 代码发出的 `syscall`，由本进程扮演
+映射进普通 Linux 进程，用 Syscall User Dispatch + `SIGSYS` 截获 Windows 代码发出的 `syscall`，由本进程扮演
 NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbase、ucrtbase 等真实代码照常在
 用户态执行。
 
@@ -12,8 +12,9 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 - 该 ISO 里真实的 `cmd.exe /c echo hello world`：额外加载 ucrtbase、kernel.appcore、msvcrt，
   输出 `hello world`，`cmd.exe /c exit /b 7` 返回 7。
 - 真实 `cmd.exe` 通过 ConDrv + 内置 console host 运行，支持虚拟控制台屏幕/输入和核心控制台 API；
-  标准输出重定向到文件和宿主管道可用。`dir`、`cd`、`vol` 等内建命令目前仍受文件系统信息类编号错位、
-  命名管道、伪令牌句柄等缺口限制，见 [docs/gaps.md](docs/gaps.md)。
+  支持标准输出重定向和基础管道读写。卷信息类、当前目录和伪令牌句柄已有修正，见 [兼容性路线](docs/gaps.md)。
+
+**只运行可信程序。** ntemu 不是沙箱，guest 执行原生代码，`Z:` 可访问宿主文件系统。
 
 ## 快速开始
 
@@ -89,9 +90,9 @@ make test
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、
   同/跨进程 `NtOpenThread`/`NtTerminateThread`、线程句柄等待/退出码、`ThreadAmILastThread`、每线程独立 server 连接与
   TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
-- 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，
-  `NtRaiseException` 返回 `STATUS_NOT_IMPLEMENTED`，宿主故障只打印诊断并退出。详见 [docs/gaps.md](docs/gaps.md)。
-- 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
+- 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
+  栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
+- 其他：尚无 win32k、完整 ALPC、网络和 Direct3D 支持。CSR 仅模拟部分同步应答。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
@@ -103,12 +104,10 @@ make test
   管理每个进程启动时预映射的 64 MiB arena，`NtFreeVirtualMemory` 释放分配元数据，`NtProtectVirtualMemory` 仅更新元数据，
   `NtQueryVirtualMemory` 基本类（0/8）使用 arena 元数据与 `/proc/<host_pid>/maps` 近似。限制：远程分配仅在 arena 内、
   释放后 host 映射保留、保护未实际生效、不支持远程映射 section 或其他 Query 信息类。
-- 尚未实现：子进程创建远程线程（`NtCreateThreadEx` 仅当前进程）、跨线程上下文切换、APC、线程优先级/亲和性实际调度、
-  异常/SEH 分发。
 - 文件：server 按规范化主机路径维护 open 组，检查 access/share 冲突（`STATUS_SHARING_VIOLATION`）、删除未决
   （`STATUS_DELETE_PENDING`），`FILE_DELETE_ON_CLOSE` / 删除处置在最后句柄关闭时 unlink，重命名同步更新组；
-  读写仍由客户端本地 fd 完成；`NtQueryVolumeInformationFile` 的信息类编号仍与 `FS_INFORMATION_CLASS`
-  不一致，尚未实现 byte-range locks、oplock、ACL/安全描述符和 named pipe（见 [docs/gaps.md](docs/gaps.md)）。
+  读写由客户端本地 fd 完成。支持基础命名管道、匿名管道及常用卷信息查询；尚无完整异步 I/O、
+  byte-range locks、oplock 和 ACL 语义。
 - server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
 
 

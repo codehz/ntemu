@@ -17,6 +17,7 @@
 ### 文件、设备与 Section
 
 - `NtClose` `NtCreateFile` `NtOpenFile` `NtReadFile` `NtWriteFile`
+- `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtQueryInformationFile` `NtSetInformationFile`
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
@@ -46,6 +47,9 @@
 - `NtOpenProcessToken` `NtOpenProcessTokenEx` `NtOpenThreadToken` `NtOpenThreadTokenEx`
 - `NtQueryInformationToken` `NtSetInformationToken` `NtAdjustPrivilegesToken` `NtDuplicateToken`
 - `NtImpersonateThread` `NtSetThreadExecutionState`
+
+支持进程及有效线程伪令牌的基本查询。`NtRaiseException` 已接入 x64 用户态异常分发，
+由 `tests/guest/seh.c` 和 `unhandled.c` 覆盖恢复与未捕获退出。
 
 ### 同步、等待与事件
 
@@ -106,7 +110,7 @@
 
 ### 其余占位或部分实现
 
-- `NtCreateNamedPipeFile`：返回 `STATUS_NOT_SUPPORTED`；`\Device\NamedPipe\` 目录尚未接入。
+- `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`：固定返回成功，不代表已实现可警报等待。
 - `NtCreateEventPair` `NtCreateIoCompletion` `NtCreateWaitCompletionPacket`：返回未实现/不支持。
 - `NtQuerySecurityAttributesToken`：返回 `STATUS_NOT_SUPPORTED`。
 

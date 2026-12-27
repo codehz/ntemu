@@ -205,10 +205,8 @@ c3                       ret
 - 绑定 SSN：遍历 `pe_exports`，只取 `Nt*` 名字，在 stub 前 32 字节内找到 `0f 05`，
   从 `4c 8b d1 b8 imm32` 或 `b8 imm32` 读立即数；也允许 `e9 rel32` 跳到共享 stub。
 - 本镜像 `ntdll.dll`：488 个 `Nt*` syscall stub（`[syscall] ntdll.dll: 488 services`）。
-- 捕捉方式：seccomp BPF 读取 `seccomp_data.instruction_pointer`；在安装过滤器前收集 `/proc/self/maps`
-  中带 `x` 的宿主机区间，这些 IP 的 syscall `SECCOMP_RET_ALLOW`，其余一律 `SECCOMP_RET_TRAP`（SIGSYS）。
-  注意跳过高于 47 位用户地址空间的区间（本机有 `ffffffffff600000-ffffffffff601000` 的 vsyscall 页），
-  否则按 4GiB 窗口切分会无符号溢出成死循环。
+- 捕捉方式：每个线程启用 Linux Syscall User Dispatch（`PR_SET_SYSCALL_USER_DISPATCH`），
+  guest 的 syscall 触发 `SIGSYS`。宿主调用放行范围和线程 selector 见 `src/runtime/trap.cpp`。
 - `SIGSYS` 中：`rax` = SSN（取低 16 位）；Windows x64 参数在 `r10, rdx, r8, r9`，第 5 个及以后在
   `[rsp+0x28]`、`[rsp+0x30]`…；返回值写回 `rax`。
 - 本镜像几个 SSN（可用来校验）：`NtAllocateVirtualMemory=0x18`，`NtContinue=0x43`，
@@ -363,6 +361,6 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
 - `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
   也会运行真实 `cmd.exe /c echo hello world`。
 - 已知未实现/可选失败：`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket`、
-  `NtQuerySecurityAttributesToken`、named pipe 创建、APC 排队等；加载器/CRT 对这些探测失败
-  一般都能回退。日志里 `not implemented` 只在 `--log >= 1` 时提示一次，`--log 0` 完全安静。
+  `NtQuerySecurityAttributesToken`、APC 排队等。未绑定服务在 `--log >= 1` 时首次触发会提示；
+  判断影响时需检查调用者是否有回退路径，不能只统计日志次数。
   当前缺口清单见 [gaps.md](gaps.md)。
