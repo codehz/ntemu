@@ -37,13 +37,16 @@ NTSTATUS socket_error() {
     }
 }
 
-NTSTATUS datagram(Endpoint& ep, bool send, u64 in, u32 size, u64& info, std::unique_ptr<Datagram>& pending) {
-    if (size < (send ? sizeof(SendInfo) : sizeof(DatagramInfo))) return st::INVALID_PARAMETER;
+NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& info,
+                  std::unique_ptr<SocketMessage>& pending) {
+    if (size < (stream ? 20 : send ? sizeof(SendInfo) : sizeof(DatagramInfo))) return st::INVALID_PARAMETER;
     auto& vm = AddressSpace::get();
     auto& args = *gp<const DatagramInfo>(in);
     if (!args.count || args.count > 1024) return st::INVALID_PARAMETER;
     if (!vm.readable(args.buffers, args.count * sizeof(Buffer))) return st::ACCESS_VIOLATION;
-    auto packet = std::make_unique<Datagram>();
+    auto packet = std::make_unique<SocketMessage>();
+    packet->sending = send;
+    if (!send && (args.tdi_flags & 0x80)) packet->flags |= MSG_PEEK;
     auto& msg = packet->msg;
     packet->buffers.reserve(args.count);
     for (u32 i = 0; i < args.count; ++i) {
@@ -54,23 +57,25 @@ NTSTATUS datagram(Endpoint& ep, bool send, u64 in, u32 size, u64& info, std::uni
     }
     msg.msg_iov = packet->buffers.data();
     msg.msg_iovlen = args.count;
-    if (send) {
+    if (send && !stream) {
         auto& dest = *gp<const SendInfo>(in);
         if (dest.length < 16 || !vm.readable(dest.address, 16)) return st::INVALID_PARAMETER;
-        auto* addr = gp<sockaddr_in>(dest.address);
-        if (addr->sin_family != AF_INET || addr->sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
-        msg.msg_name = addr;
+        auto& addr = packet->destination;
+        std::memcpy(&addr, gp<void>(dest.address), sizeof(addr));
+        if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+        msg.msg_name = &addr;
         msg.msg_namelen = 16;
-    } else if (args.address) {
+    } else if (!stream && args.address) {
         if (!vm.writable(args.length, 4) || !vm.writable(args.address, 16)) return st::ACCESS_VIOLATION;
         packet->address_length = gp<u32>(args.length);
         if (*packet->address_length < 16) return st::BUFFER_TOO_SMALL;
         msg.msg_name = gp<void>(args.address);
         msg.msg_namelen = 16;
     }
-    auto n = send ? ::sendmsg(ep.fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) : ::recvmsg(ep.fd, &msg, MSG_DONTWAIT);
+    auto n = send ? ::sendmsg(ep.fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT)
+                  : ::recvmsg(ep.fd, &msg, MSG_DONTWAIT | packet->flags);
     if (n < 0) {
-        if (!send && errno == EAGAIN && (!ep.nonblocking || (args.flags & 2))) {
+        if (errno == EAGAIN && (!ep.nonblocking || (args.flags & 2))) {
             pending = std::move(packet);
             return st::PENDING;
         }
@@ -101,7 +106,7 @@ NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
     return st::SUCCESS;
 }
 
-NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<Datagram>& receive) {
+NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage>& pending) {
     auto& ep = static_cast<Endpoint&>(file);
     u64 in = c.arg(6), out = c.arg(8);
     u32 size = c.arg32(7), capacity = c.arg32(9), code = c.arg32(5);
@@ -153,7 +158,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<Datagram>& re
             return st::SUCCESS;
         }
         case 0x1201b: case 0x12023:
-            return datagram(ep, code == 0x12023, in, size, info, receive);
+            return transfer(ep, code == 0x12023, false, in, size, info, pending);
         default: return st::INVALID_DEVICE_REQUEST;
     }
 }

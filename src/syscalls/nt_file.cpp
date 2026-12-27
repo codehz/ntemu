@@ -152,7 +152,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     bool cancel_requested = false;
     bool finished = false;
     u64 offset = 0;
-    std::unique_ptr<Datagram> datagram;
+    std::unique_ptr<SocketMessage> message;
 };
 
 static std::shared_ptr<FileIoState> get_io_state(const std::shared_ptr<File>& f) {
@@ -239,8 +239,8 @@ class IoRing {
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
                 status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
-            } else if (op->datagram) {
-                auto& d = *op->datagram;
+            } else if (op->message) {
+                auto& d = *op->message;
                 if (d.address_length) *d.address_length = d.msg.msg_namelen;
                 if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
                 op->transferred = result;
@@ -283,8 +283,10 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.datagram) {
-            io_uring_prep_recvmsg(entry, fd, &op.datagram->msg, 0);
+        if (op.message) {
+            auto& m = *op.message;
+            if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
+            else io_uring_prep_recvmsg(entry, fd, &m.msg, m.flags);
         } else if (op.file->dev == File::Dev::Pipe) {
             if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);
             else io_uring_prep_recv(entry, fd, buf, len, 0);
@@ -376,9 +378,9 @@ static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& er
 
 static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0,
-                               u64 offset = 0, std::unique_ptr<Datagram> datagram = {}) {
+                               u64 offset = 0, std::unique_ptr<SocketMessage> message = {}) {
     auto op = std::make_shared<PendingOp>();
-    op->datagram = std::move(datagram);
+    op->message = std::move(message);
     op->file = f;
     op->event_raw = event_raw;
     op->issuer = t_self->tid;
@@ -1204,7 +1206,7 @@ NTSYS(NtDeviceIoControlFile) {
     u32 outlen = c.arg32(9);
     if (f->dev == File::Dev::Afd) {
         u64 bytes = 0;
-        std::unique_ptr<Datagram> packet;
+        std::unique_ptr<SocketMessage> packet;
         s = afd_ioctl(*f, c, bytes, packet);
         if (s == st::PENDING)
             return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, 0, 0, std::move(packet));

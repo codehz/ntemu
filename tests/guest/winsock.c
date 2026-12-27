@@ -12,7 +12,43 @@ WS int getsockname(Socket, Addr*, int*);
 WS int sendto(Socket, const char*, int, int, const Addr*, int);
 WS int recvfrom(Socket, char*, int, int, Addr*, int*);
 WS int closesocket(Socket);
+typedef struct { DWORD size; char* data; } Buffer;
+typedef struct { ULONG_PTR status, bytes, offset; HANDLE event; } Overlapped;
+WS int WSARecvFrom(Socket, Buffer*, DWORD, DWORD*, DWORD*, Addr*, int*, Overlapped*, void*);
+WS int WSASendTo(Socket, Buffer*, DWORD, DWORD*, DWORD, const Addr*, int, Overlapped*, void*);
+WS int ioctlsocket(Socket, long, DWORD*);
+WS BOOL CancelIoEx(HANDLE, Overlapped*);
+WS HANDLE CreateIoCompletionPort(HANDLE, HANDLE, ULONG_PTR, DWORD);
+WS BOOL GetQueuedCompletionStatus(HANDLE, DWORD*, ULONG_PTR*, void**, DWORD);
+WS DWORD GetLastError(void);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
+
+static void udp_async(Socket a, Socket b, Addr local) {
+    DWORD mode = 1, flags = 0, n = 0;
+    char data[8];
+    Addr peer;
+    int size = sizeof(peer);
+    if (ioctlsocket(a, 0x8004667e, &mode) || recvfrom(a, data, 8, 0, &peer, &size) != -1 ||
+        WSAGetLastError() != 10035) fail("would block\n");
+    HANDLE port = CreateIoCompletionPort((HANDLE)a, 0, 0x321, 1);
+    HANDLE event = CreateEventA(0, 1, 0, 0);
+    Buffer rx[] = {{1, data}, {7, data + 1}}, tx[] = {{2, "ab"}, {1, "c"}};
+    Overlapped read = {0}, write = {0};
+    write.event = event;
+    if (!port || !event || WSARecvFrom(a, rx, 2, &n, &flags, &peer, &size, &read, 0) != -1 ||
+        WSAGetLastError() != 997) fail("udp pending\n");
+    if (WSASendTo(b, tx, 2, &n, 0, &local, 16, &write, 0) && WSAGetLastError() != 997) fail("udp send\n");
+    if (WaitForSingleObject(event, 2000) || write.status || write.bytes != 3) fail("udp send event\n");
+    ULONG_PTR key;
+    void* ctx;
+    if (!GetQueuedCompletionStatus(port, &n, &key, &ctx, 2000) || key != 0x321 || ctx != &read || n != 3 ||
+        data[0] != 'a' || data[2] != 'c' || size != 16 || peer.address != local.address) fail("udp packet\n");
+    if (WSARecvFrom(a, rx, 2, &n, &flags, &peer, &size, &read, 0) != -1 || WSAGetLastError() != 997 ||
+        !CancelIoEx((HANDLE)a, &read) || GetQueuedCompletionStatus(port, &n, &key, &ctx, 2000) ||
+        GetLastError() != 995 || ctx != &read || key != 0x321) fail("udp cancel\n");
+    CloseHandle(event);
+    CloseHandle(port);
+}
 
 void mainCRTStartup(void) {
     ULONG_PTR data[64];
@@ -28,6 +64,7 @@ void mainCRTStartup(void) {
     char buf[8];
     if (recvfrom(a, buf, 8, 0, &peer, &size) != 3 || peer.address != local.address || !peer.port ||
         buf[0] != 'u' || buf[1] != 'd' || buf[2] != 'p') fail("receive\n");
+    udp_async(a, b, local);
     if (closesocket(a) || closesocket(b) || WSACleanup()) fail("close\n");
     test_out("winsock ok\n");
     ExitProcess(0);
