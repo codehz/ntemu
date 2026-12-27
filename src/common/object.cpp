@@ -35,6 +35,7 @@ const char* type_name(ObjType t) {
 
 File::~File() {
     if (fd >= 0 && owns_fd) ::close(fd);
+    if (local_close_fd >= 0) ::close(local_close_fd);
 }
 
 u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes) {

@@ -78,6 +78,28 @@ static void async_poll(Socket a, Socket b, Addr local) {
     CloseHandle(ev);
 }
 
+WS BOOL DeviceIoControl(HANDLE, DWORD, void*, DWORD, void*, DWORD, DWORD*, Overlapped*);
+
+static void poll_local_close(void) {
+    HANDLE helper = CreateFileA("\\\\.\\GLOBALROOT\\Device\\Afd\\PollTest", 0x100000, 3, 0, 3, 0x40000000, 0);
+    HANDLE port = CreateIoCompletionPort(helper, 0, 42, 1);
+    Socket watched = socket(2, 2, 17);
+    if (helper == INVALID_HANDLE_VALUE || !port || watched == (Socket)-1) fail("poll helper\n");
+    struct { long long timeout; DWORD count, unique; Socket socket; DWORD mask, status; } p =
+        {0x7fffffffffffffffLL, 1, 0, watched, 0x21, 0};
+    Overlapped ov = {0};
+    DWORD bytes;
+    ULONG_PTR key;
+    void* ctx;
+    if (DeviceIoControl(helper, 0x12024, &p, sizeof(p), &p, sizeof(p), &bytes, &ov) || GetLastError() != 997)
+        fail("local close pending\n");
+    if (closesocket(watched) || !GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) ||
+        bytes != sizeof(p) || ctx != &ov || key != 42 || p.count != 1 || p.mask != 32 || p.status)
+        fail("local close packet\n");
+    CloseHandle(helper);
+    CloseHandle(port);
+}
+
 WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*);
 WS int setsockopt(Socket, int, int, const void*, int);
 WS int getpeername(Socket, Addr*, int*);
@@ -283,6 +305,7 @@ void mainCRTStartup(void) {
     udp_async(a, b, local);
     if (closesocket(a) || closesocket(b)) fail("close\n");
     tcp_loopback();
+    poll_local_close();
     if (WSACleanup()) fail("cleanup\n");
     test_out("winsock ok\n");
     ExitProcess(0);

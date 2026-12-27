@@ -138,6 +138,8 @@ struct File : Object {
     std::shared_ptr<Object> completion_port;
     u64 completion_key = 0;
     std::shared_ptr<FileIoState> io_state;
+    int local_close_fd = -1; // lazy eventfd shared by AFD polls observing last close
+    bool locally_closed = false;
     void close_io();
 };
 

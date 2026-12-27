@@ -4,6 +4,7 @@
 #include <chrono>
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
+#include <sys/eventfd.h>
 #include "boot.hpp"
 
 namespace nt {
@@ -12,7 +13,7 @@ struct PollHeader { i64 timeout; u32 count, unique; };
 struct PollEntry { u64 handle; u32 events; NTSTATUS status; };
 static_assert(sizeof(PollHeader) == 16 && sizeof(PollEntry) == 16);
 constexpr u32 receive = 1, expedited = 2, send_ready = 4, disconnect = 8, abort_event = 16,
-              connect_ready = 64, accept_ready = 128, connect_failed = 256;
+              local_close = 32, connect_ready = 64, accept_ready = 128, connect_failed = 256;
 }  // namespace
 
 // AFD_POLL is buffered. Snapshot all entries before compacting results into
@@ -46,6 +47,16 @@ NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info, std::uniqu
         if (epoll >= 0) {
             std::map<int, u32> masks;
             for (auto& fd : fds) masks[fd.fd] |= fd.events;
+            for (u32 i = 0; i < n; ++i) {
+                if (!(requests[i].events & local_close)) continue;
+                auto& file = *refs[i];
+                std::lock_guard lk(file.mu);
+                if (file.local_close_fd < 0) {
+                    file.local_close_fd = eventfd(file.locally_closed, EFD_NONBLOCK | EFD_CLOEXEC);
+                    if (file.local_close_fd < 0) return 0;
+                }
+                masks[file.local_close_fd] = EPOLLIN;
+            }
             for (auto [fd, mask] : masks) {
                 epoll_event ev{mask, {}};
                 if (epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &ev)) return 0;
@@ -59,6 +70,13 @@ NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info, std::uniqu
         auto* result = gp<PollEntry>(out + 16);
         for (u32 i = 0; i < n; ++i) {
             auto re = fds[i].revents;
+            if (requests[i].events & local_close) {
+                std::lock_guard lk(refs[i]->mu);
+                if (refs[i]->locally_closed) {
+                    result[header.count++] = {requests[i].handle, local_close, st::SUCCESS};
+                    continue;
+                }
+            }
             if (!re) continue;
             u32 events = 0;
             if (re & POLLIN) events |= receive | accept_ready;

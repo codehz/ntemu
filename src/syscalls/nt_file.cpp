@@ -7,6 +7,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <liburing.h>
 #include "afd.hpp"
 
@@ -620,8 +621,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     if (!rp.device.empty()) {
         const std::u16string d = upcase(rp.device);
         std::shared_ptr<File> f;
-        if (d == u"AFD" || d == u"AFD\\ENDPOINT" || d == u"AFD\\ASYNCSELECTHLP" ||
-            d == u"AFD\\ASYNCCONNECTHLP" || d == u"AFD\\GETPROCADDRESS") {
+        // Without an open packet, a single component is a caller-selected
+        // name for an AFD control handle, not a transport endpoint.
+        if (d == u"AFD" || d == u"AFD\\ENDPOINT" ||
+            (!ea_len && d.starts_with(u"AFD\\") && d.size() > 4 && d.find(u'\\', 4) == d.npos)) {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
         } else if (d == u"CNG") {
@@ -730,6 +733,13 @@ NTSYS(NtOpenFile) {
 }
 
 void File::close_io() {
+    if (dev == Dev::Afd) {
+        std::lock_guard lk(mu);
+        locally_closed = true;
+        if (local_close_fd >= 0) {
+            while (::eventfd_write(local_close_fd, 1) < 0 && errno == EINTR) {}
+        }
+    }
     cancel_file_ops(*this, 0, 0, true);
     std::lock_guard lk(mu);
     if (completion_port) client().release_object(completion_port->server_obj);

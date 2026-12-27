@@ -91,6 +91,8 @@ static bool normalize_to_dos(const std::u16string& in, std::u16string& dos, std:
     if (starts_with_i(s, u"\\??\\")) s = s.substr(4);
     else if (starts_with_i(s, u"\\\\?\\")) s = s.substr(4);
     else if (starts_with_i(s, u"\\\\.\\")) s = s.substr(4);
+    // GLOBALROOT is a DOS object-manager link to the NT namespace root.
+    if (starts_with_i(s, u"GLOBALROOT\\Device\\")) s.erase(0, 10);
     if (starts_with_i(s, u"\\SystemRoot")) {
         s = u"C:\\Windows" + s.substr(11);
     } else if (starts_with_i(s, u"\\Device\\HarddiskVolume")) {
