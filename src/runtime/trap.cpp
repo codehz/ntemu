@@ -25,7 +25,6 @@
 #include "kernel_client.hpp"
 
 extern "C" [[noreturn]] void nt_enter_guest(uint64_t context, uint64_t ntdll_base, uint64_t rsp, uint64_t entry);
-extern "C" [[noreturn]] void nt_enter_thread(uint64_t start, uint64_t param, uint64_t rsp, uint64_t entry);
 
 asm(R"(
 .text
@@ -51,23 +50,6 @@ nt_enter_guest:
 
 asm(R"(
 .text
-.global nt_enter_thread
-.type nt_enter_thread, @function
-nt_enter_thread:
-    mov %rcx, %rax        # entry (4th SysV argument)
-    mov %rdx, %rsp        # Windows stack, with a fake return address at [rsp]
-    mov %rdi, %rcx        # Windows RCX = start routine
-    mov %rsi, %rdx        # Windows RDX = parameter
-    xor %r8d, %r8d
-    xor %r9d, %r9d
-    xor %r10d, %r10d
-    xor %r11d, %r11d
-    xor %ebx, %ebx
-    xor %ebp, %ebp
-    xor %esi, %esi
-    xor %edi, %edi
-    jmp *%rax
-.size nt_enter_thread, .-nt_enter_thread
 )");
 
 
@@ -82,11 +64,6 @@ static unsigned long g_direct_start, g_direct_len;
 [[noreturn]] void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
     t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
     nt_enter_guest(context_ptr, ntdll_base, stack_rsp, entry);
-}
-
-[[noreturn]] void enter_thread_guest(u64 start, u64 param, u64 stack_rsp, u64 entry) {
-    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
-    nt_enter_thread(start, param, stack_rsp, entry);
 }
 
 thread_local Thread* t_self = nullptr;

@@ -496,6 +496,29 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     }
 }
 
+// Secondary threads also need loader TLS setup and DLL_THREAD_ATTACH notifications.
+[[noreturn]] static void enter_loader(u64 stack_base, u64 start, u64 param) {
+    Context ctx{};
+    ctx.ContextFlags = CONTEXT_ALL;
+    ctx.MxCsr = 0x1F80;
+    ctx.FltSave[0] = 0x7F;  // x87 control word 0x027F
+    ctx.FltSave[1] = 0x02;
+    ctx.SegCs = 0x33;
+    ctx.SegDs = ctx.SegEs = ctx.SegGs = ctx.SegSs = 0x2B;
+    ctx.SegFs = 0x53;
+    ctx.EFlags = 0x202;
+    ctx.Rip = g_ntdll.RtlUserThreadStart;
+    ctx.Rcx = start;
+    ctx.Rdx = param;
+    ctx.Rsp = align_down(stack_base - 0x100, 16) - 8;
+    u64 ctx_at = align_down(stack_base - 0x2000, 16);
+    std::memcpy(gp<void>(ctx_at), &ctx, sizeof(ctx));
+    // Ensure LdrInitializeThunk starts on a fresh stack below the CONTEXT with a return address slot.
+    u64 init_rsp = ctx_at - 8;
+    *gp<u64>(init_rsp) = 0;
+    enter_guest(ctx_at, g_ntdll.base, init_rsp, g_ntdll.LdrInitializeThunk);
+}
+
 [[noreturn]] static void boot_process(const ProcIds& ids, const BootSpec& spec, u64 auth, u64 parent_pid,
                                       u64 create_time, const std::vector<InheritedHandle>& inherited) {
     auto& as = AddressSpace::get();
@@ -818,26 +841,6 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         wait_thread_gate(th->suspend_gate);
     }
 
-    // CONTEXT that the loader will resume with NtContinue.
-    Context ctx{};
-    ctx.ContextFlags = CONTEXT_ALL;
-    ctx.MxCsr = 0x1F80;
-    ctx.FltSave[0] = 0x7F;  // x87 control word 0x027F
-    ctx.FltSave[1] = 0x02;
-    ctx.SegCs = 0x33;
-    ctx.SegDs = ctx.SegEs = ctx.SegGs = ctx.SegSs = 0x2B;
-    ctx.SegFs = 0x53;
-    ctx.EFlags = 0x202;
-    ctx.Rip = g_ntdll.RtlUserThreadStart;
-    ctx.Rcx = eb + g_exe->img.entry_rva;
-    ctx.Rdx = p;
-    ctx.Rsp = align_down(th->stack_base - 0x100, 16) - 8;
-    u64 ctx_at = align_down(th->stack_base - 0x2000, 16);
-    std::memcpy(gp<void>(ctx_at), &ctx, sizeof(ctx));
-    // Ensure LdrInitializeThunk starts on a fresh stack below the CONTEXT with a return address slot.
-    u64 init_rsp = ctx_at - 8;
-    *gp<u64>(init_rsp) = 0;
-
     LOG_INFO("[boot] %s at %llx, entry %llx, PEB %llx, TEB %llx, stack %llx-%llx, cmdline %s",
              narrow(image_dos).c_str(), (unsigned long long)eb,
              (unsigned long long)(eb + g_exe->img.entry_rva), (unsigned long long)p, (unsigned long long)th->teb,
@@ -849,7 +852,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         logf("fatal: ARCH_SET_GS failed: %s", strerror(errno));
         _exit(70);
     }
-    enter_guest(ctx_at, nb, init_rsp, g_ntdll.LdrInitializeThunk);
+    enter_loader(th->stack_base, eb + g_exe->img.entry_rva, p);
 }
 
 [[noreturn]] void boot(const BootSpec& spec) {
@@ -911,13 +914,10 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
             logf("fatal: ARCH_SET_GS failed for thread: %s", strerror(errno));
             _exit(70);
         }
-        u64 rsp = align_down(th->stack_base - 0x100, 16) - 8;
-        *gp<u64>(rsp) = 0;
         LOG_INFO("[thread] tid %llu start %llx param %llx teb %llx stack %llx",
                  (unsigned long long)th->tid, (unsigned long long)th->start,
                  (unsigned long long)th->param, (unsigned long long)th->teb, (unsigned long long)th->stack_base);
-        enter_thread_guest(th->start, th->param, rsp, g_ntdll.RtlUserThreadStart);
-        _exit(70);
+        enter_loader(th->stack_base, th->start, th->param);
     }).detach();
 }
 
