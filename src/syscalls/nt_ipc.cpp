@@ -281,7 +281,19 @@ NTSTATUS lpc_connect(Call& c, bool secure) {
                          0, 0, 0, false, false, c.arg(5 + shift)});
 }
 
+struct CatalogPort final : Port {
+    std::atomic<bool> bound = false;
+};
+
 NTSTATUS alpc_connect(Call& c, bool extended) {
+    std::u16string name;
+    if (extended) namespace_path(c.arg(1), name);
+    else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
+    if (upcase(name) == u"\\RPC CONTROL\\LSASSPIRPC") {
+        if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+        *gp<u64>(c.arg(0)) = handles().insert(std::make_shared<CatalogPort>(), 0x1f0001, 0);
+        return st::SUCCESS;
+    }
     if (c.arg(5)) return st::NOT_SUPPORTED;  // RequiredServerSid / security requirements
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
                          c.arg(9), c.arg(10), true, extended});
@@ -312,6 +324,44 @@ NTSTATUS exchange(Exchange args) {
         return st::ACCESS_VIOLATION;
     }
     Ipc io;
+    if (auto catalog = dynamic_cast<CatalogPort*>(port.get())) {
+        Message header;
+        s = capture_message(args.send, io, header);
+        if (!ok(s)) return s;
+        if (!args.alpc || !args.receive || header.total < 48) return st::INVALID_PARAMETER;
+        auto reply = [&](u32 total) {
+            header.type = 2; // LPC_REPLY
+            header.total = total;
+            header.length = total - sizeof(Message);
+            std::memcpy(gp<void>(args.receive), &header, sizeof(header));
+            *gp<u64>(args.length) = total;
+            return st::SUCCESS;
+        };
+        if (header.total == 112 && *gp<u32>(args.send + 40) == 1) {
+            // lsasspirpc v1, inline NDR32 only.
+            constexpr u32 iface[] = {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1};
+            if (std::memcmp(gp<void>(args.send + 52), iface, sizeof(iface)) ||
+                !(*gp<u32>(args.send + 72) & 1)) return st::NOT_SUPPORTED;
+            if (capacity < header.total) return st::BUFFER_TOO_SMALL;
+            std::memcpy(gp<void>(args.receive), io.data.data(), header.total);
+            *gp<u32>(args.receive + 72) = 1;
+            catalog->bound = true;
+            return reply(header.total);
+        }
+        // GetLsaState (opnum 0): no LSA-backed packages or authentication
+        // context. SspiCli then enumerates the user-mode SecurityProviders.
+        if (catalog->bound && header.total == 112 && *gp<u32>(args.send + 40) == 0 &&
+            *gp<u32>(args.send + 56) == 0) {
+            constexpr u32 total = 64 + 32; // inline LRPC reply + two ULONGs, NDR context and status
+            if (capacity < total) return st::BUFFER_TOO_SMALL;
+            u32 call = *gp<u32>(args.send + 52);
+            std::memset(gp<void>(args.receive + 40), 0, total - 40);
+            *gp<u32>(args.receive + 40) = 3; // LRPC_RESPONSE
+            *gp<u32>(args.receive + 52) = call;
+            return reply(total);
+        }
+        return st::NOT_SUPPORTED;
+    }
     int fd = -1;
     u32 id = 0;
     IpcAction receive = args.action == IpcAction::Listen ? IpcAction::Listen : IpcAction::Receive;

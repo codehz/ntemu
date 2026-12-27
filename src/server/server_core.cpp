@@ -74,7 +74,7 @@ void Server::unwatch_fd(int fd) {
 
 void Server::init_namespace() {
     for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
-                                  u"\\RPC Control",
+                                  u"\\RPC Control", u"\\SECURITY",
                                   u"\\Sessions", u"\\Sessions\\1", u"\\Sessions\\1\\BaseNamedObjects",
                                   u"\\Sessions\\1\\AppContainerNamedObjects", u"\\Sessions\\1\\Windows"}) {
         std::shared_ptr<Object> existing;
@@ -82,6 +82,18 @@ void Server::init_namespace() {
         d->permanent = true;
         ss.add_object(d);
         k.ns().insert(path, d, existing);
+    }
+    // The built-in LSA catalog has no authentication packages; SSPI can
+    // discover user-mode providers after the local catalog is available.
+    if (int dev = ntsync_device(); dev >= 0) {
+        auto event = std::make_shared<Event>();
+        event->sync_fd = ntsync::create_event(dev, true, true);
+        if (event->sync_fd >= 0) {
+            event->permanent = true;
+            ss.add_object(event);
+            std::shared_ptr<Object> existing;
+            k.ns().insert(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", event, existing);
+        }
     }
     auto add_link = [&](const char16_t* path, const char16_t* target) {
         std::shared_ptr<Object> existing;
