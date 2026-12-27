@@ -14,6 +14,7 @@
 
 namespace nt {
 namespace {
+constexpr u32 kWorkOnBehalf = 0x02000000;
 constexpr u32 kSecurity = 0x80000000, kView = 0x40000000, kContext = 0x20000000, kHandle = 0x10000000;
 struct Header { u32 allocated, valid; };
 struct DataView { u32 flags, pad; u64 section, base, size; };
@@ -34,8 +35,9 @@ struct Attributes {
         if (!vm.readable(p, sizeof(Header))) return st::ACCESS_VIOLATION;
         header = gp<Header>(p);
         auto [allocated, mask] = *header;
+        if (send) LOG_TRACE("[alpc] allocated=%08x mask=%08x", allocated, mask);
         if (send && (mask & ~allocated)) return st::INVALID_PARAMETER;
-        if (send && (mask & ~(local ? kSecurity | kContext : kSecurity | kView | kContext | kHandle))) return st::NOT_SUPPORTED;
+        if (send && (mask & ~(local ? kSecurity | kContext : kSecurity | kView | kContext | kHandle | kWorkOnBehalf))) return st::NOT_SUPPORTED;
         valid = send ? mask : 0;
         // AlpcGetMessageAttribute walks allocated slots, not just valid ones.
         u64 next = p + sizeof(Header);
@@ -52,6 +54,10 @@ struct Attributes {
             handle = gp<HandleAttr>(next);
             next += sizeof(HandleAttr);
         }
+        // Work-on-behalf is an accounting hint only, never the caller identity.
+        if (allocated & 0x08000000) next += 8; // token slot (reserved)
+        if (allocated & 0x04000000) next += 8; // direct event
+        if (allocated & kWorkOnBehalf) next += 8;
         if (!(send ? vm.readable(p, next - p) : vm.writable(p, next - p))) return st::ACCESS_VIOLATION;
         return st::SUCCESS;
     }
@@ -232,8 +238,8 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io) {
         std::lock_guard lock(port->security_lock);
         auto it = port->security_levels.find(id);
         if (it == port->security_levels.end()) return st::INVALID_HANDLE;
-        LOG_TRACE("[alpc] send security level=%u", it->second);
-        if (it->second >= 2) return st::NOT_SUPPORTED;
+        LOG_TRACE("[alpc] association=%llu endpoint=%s level=%u", (unsigned long long)port_id,
+                  narrow(port->name).c_str(), it->second);
         io.security_level = it->second;
     }
     if (a.valid & kHandle) {

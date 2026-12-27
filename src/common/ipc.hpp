@@ -73,7 +73,7 @@ struct Ipc {
         sid.assign(in.p + in.at, in.p + in.at + len);
         in.at += len;
         security_level = in.r32();
-        if (security_level != ~0u && security_level > 1) return false;
+        if (security_level != ~0u && security_level > 3) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);
     }
 };

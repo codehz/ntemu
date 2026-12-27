@@ -23,6 +23,10 @@ void finish(std::vector<u8>& message, u32 kind, u32 call) {
     put(message, call_id_offset, call);
 }
 }
+Registration registration(size_t index, std::u16string_view name) {
+    name.remove_prefix(name.rfind(u'\\') + 1);
+    return {interfaces[index], std::string(name.begin(), name.end())};
+}
 void fault(std::vector<u8>& message, u32 error) {
     auto req = parse_request(message);
     message.assign(64, 0);
@@ -31,7 +35,7 @@ void fault(std::vector<u8>& message, u32 error) {
 }
 void Association::dispatch(std::vector<u8>& message) {
     if (auto bind = parse_bind(message)) {
-        bound = accepts(*bind, interfaces[endpoint]);
+        bound = accepts(*bind, listeners[endpoint].interface);
         if (!bound) return fault(message, 1717);
         put(message, syntax_mask_offset, 1);
         return;
@@ -42,7 +46,7 @@ void Association::dispatch(std::vector<u8>& message) {
     auto payload = std::span(response).subspan(64);
     u32 written = 0;
     auto s = endpoint == 0 ? scm.invoke(req->opnum, req->input, payload, written) :
-             endpoint == 1 ? epm_rpc(req->opnum, req->input, payload, written) :
+             endpoint == 1 ? epm_rpc(listeners, req->opnum, req->input, payload, written) :
                              winhttp_rpc(req->opnum, req->input, payload, written);
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);
     response.resize(64 + written);

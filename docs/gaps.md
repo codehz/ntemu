@@ -39,7 +39,7 @@
 | HTTP | `make windows-http`、`make windows-https` 验证原版 WinHTTP、WinINet 重定向策略、显式代理、HTTPS CONNECT、401 Basic/Digest、407 Basic、连接复用、定长分段上传、分块读取、超时恢复、证书拒绝，以及异步并发 GET、挂起读取取消和错误回调；WinHTTP 另验证同步和异步 HTTP/1.1 分块上传 | 当前 WinINet 的 `HttpSendRequestExW` 仍附加 `Content-Length`，不支持未知长度分块上传；未验证集成登录和持久缓存；Digest 限显式 ASCII 凭据、`qop=auth` |
 | 系统代理 | `make windows-proxy` 验证当前用户设置、进程级 Linux 环境变量、WinHTTP 默认和自动代理、WinINet `PRECONFIG`、DNS WPAD URL 发现及显式 PAC | 不主动请求 DHCP 选项 252；桌面自动代理取决于宿主 GIO 后端。静态绕过列表不支持 CIDR；不转换 SOCKS 或 TLS 代理。PAC 仅支持部分辅助函数，不缓存脚本，不支持代理认证下载 |
 | SSPI | 支持本地安全包发现及 Schannel 兼容出站 TLS 流，使用宿主 CA 或 `SSL_CERT_FILE` 校验对端 | 不提供完整 LSASS、Windows 证书策略、服务端 TLS 或双向认证 |
-| 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
+| 本地端口 | 原生宿主共享 SCM；EPM 的 NetworkService 身份要求与 LocalSystem 宿主不匹配。 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
 ## 尚缺的应用级验证

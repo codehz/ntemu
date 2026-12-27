@@ -37,6 +37,7 @@ int run_host(u64 pid, u64 auth) {
     if (!ok(ap.status)) return 70;
     if (!ok(client().set_process_ready(ap.proc_obj, 0, 0, 0, 0, 0))) return 70;
     constexpr size_t count = std::size(service_ports);
+    Registration registrations[count];
     u64 ports[count];
     pollfd waits[count];
     for (size_t i = 0; i < count; ++i) {
@@ -48,6 +49,7 @@ int run_host(u64 pid, u64 auth) {
         int fd;
         if (!ok(client().ipc(io, fd))) return 70;
         ports[i] = io.port;
+        registrations[i] = lrpc::registration(i, service_ports[i]);
         waits[i].fd = -1;
     }
     if (!ok(client().publish_host())) return 70;
@@ -74,7 +76,7 @@ int run_host(u64 pid, u64 auth) {
                     io.handle = io.view = 0;
                     int fd;
                     if (ok(client().ipc(io, fd)) && io.flags)
-                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, pid));
+                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, pid, registrations));
                 } else if (s != st::PENDING) return 70;
             }
             pollset.push_back(w);

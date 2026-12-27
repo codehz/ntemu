@@ -107,6 +107,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### CSR / ALPC
 
+`NTSVCS`、`EPMAPPER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。EPM 按本代监听记录匹配接口和版本；要求 NetworkService 的客户端无法连接 LocalSystem 宿主。
+
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`

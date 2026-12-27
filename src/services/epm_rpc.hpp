@@ -1,7 +1,9 @@
 #pragma once
 #include "nt.hpp"
 #include <span>
+#include "lrpc.hpp"
 
 namespace nt {
-NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written);
+struct Registration { lrpc::Interface interface; std::string endpoint; };
+NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::span<const u8> input, std::span<u8> output, u32& written);
 }

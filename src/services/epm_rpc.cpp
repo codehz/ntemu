@@ -4,21 +4,17 @@
 
 namespace nt {
 namespace {
-constexpr char endpoint[] = "NTEMU-WINHTTP";
 // TowerConstruct packs floors without NDR alignment. The final RHS is the
 // NUL-terminated local port name, not the full object manager path.
 constexpr u8 tower_prefix[] = {
     4, 0,
-    // WinHttpAutoProxySvc 3473dd4d-2e88-4006-9cba-22570909dd10 v5.1
-    19, 0, 0x0d, 0x4d, 0xdd, 0x73, 0x34, 0x88, 0x2e, 0x06, 0x40,
-    0x9c, 0xba, 0x22, 0x57, 0x09, 0x09, 0xdd, 0x10, 5, 0, 2, 0, 1, 0,
+    19, 0, 0x0d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
     // NDR32 v2.0
     19, 0, 0x0d, 0x04, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11,
     0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 2, 0, 2, 0, 0, 0,
     1, 0, 0x0c, 2, 0, 0, 0, // ncalrpc
     1, 0, 0x10,             // local endpoint
 };
-constexpr u32 tower_size = sizeof(tower_prefix) + 2 + sizeof(endpoint);
 constexpr size_t aligned(size_t n) { return (n + 3) & ~size_t(3); }
 
 u32 word(const u8* data) {
@@ -34,7 +30,7 @@ struct MapReply {
 };
 } // namespace
 
-NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
     written = 0;
     if (method != 3 && method != 7 && method != 8) return st::NOT_SUPPORTED;
     // Both SID-aware variants use reference pointers for object and
@@ -73,7 +69,20 @@ NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     if (!capacity) return st::INVALID_PARAMETER;
     match = match && !std::memcmp(tail.data(), nil, sizeof(nil)) &&
             length >= sizeof(tower_prefix) + 2 &&
-            !std::memcmp(tower.data(), tower_prefix, sizeof(tower_prefix));
+            !std::memcmp(tower.data(), tower_prefix, 5) && word(tower.data() + 21) >> 16 == 2 &&
+            !std::memcmp(tower.data() + 27, tower_prefix + 27, sizeof(tower_prefix) - 27);
+    std::string_view endpoint;
+    if (match) {
+        u32 version = (word(tower.data() + 21) & 0xffff) | (word(tower.data() + 25) << 16);
+        for (const auto& reg : registrations) {
+            if (reg.interface.version == version && !std::memcmp(reg.interface.data, tower.data() + 5, 16)) {
+                endpoint = reg.endpoint;
+                break;
+            }
+        }
+        match = !endpoint.empty();
+    }
+    u32 tower_size = sizeof(tower_prefix) + 2 + endpoint.size() + 1;
     LOG_TRACE("[epm] match %d capacity %u", match, capacity);
     if (match) {
         auto rhs = tower.subspan(sizeof(tower_prefix));
@@ -91,13 +100,13 @@ NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     out += sizeof(reply);
     if (match) {
         // Single full pointer, followed by the deferred tower's two counts.
-        constexpr u32 header[] = {1, tower_size, tower_size};
+        const u32 header[] = {1, tower_size, tower_size};
         std::memcpy(out, header, sizeof(header));
         out += sizeof(header);
-        std::memcpy(out, tower_prefix, sizeof(tower_prefix));
-        out[sizeof(tower_prefix)] = sizeof(endpoint);
+        std::memcpy(out, tower.data(), sizeof(tower_prefix));
+        out[sizeof(tower_prefix)] = endpoint.size() + 1;
         out[sizeof(tower_prefix) + 1] = 0;
-        std::memcpy(out + sizeof(tower_prefix) + 2, endpoint, sizeof(endpoint));
+        std::memcpy(out + sizeof(tower_prefix) + 2, endpoint.data(), endpoint.size() + 1);
         std::memset(out + tower_size, 0, aligned(tower_size) - tower_size);
         out += aligned(tower_size);
     }

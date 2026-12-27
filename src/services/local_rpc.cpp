@@ -8,9 +8,6 @@
 
 #include "dns_rpc.hpp"
 #include "lrpc.hpp"
-#include "scm_rpc.hpp"
-#include "epm_rpc.hpp"
-#include "winhttp_rpc.hpp"
 #include "log.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
@@ -26,9 +23,6 @@ struct LocalService {
 constexpr LocalService services[] = {
     {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, dns_rpc},
     {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1}, nullptr},
-    {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2}, scm_rpc},
-    {u"\\RPC CONTROL\\EPMAPPER", {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3}, epm_rpc},
-    {u"\\RPC CONTROL\\NTEMU-WINHTTP", {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005}, winhttp_rpc},
 };
 
 struct LocalRpcPort final : Port {
@@ -90,7 +84,7 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
     std::vector<u8> response;
     u64 context = 0;
     if (!args.receive) {
-        if (!args.asynchronous || (rpc->service.call != winhttp_rpc && rpc->service.call != epm_rpc))
+        if (!args.asynchronous)
             return st::NOT_SUPPORTED;
         if (!vm.writable(args.send, sizeof(Message))) return st::ACCESS_VIOLATION;
         u64 security = 0;

@@ -205,6 +205,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     s = ipc_capture(0, args.send_attrs, io);
     if (!ok(s)) return s;
     int fd;
+    auto endpoint = io.name;
     s = client().ipc(io, fd);
     if (s != st::PENDING) return s;
     u64 port = io.port;
@@ -227,6 +228,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
         std::memcpy(gp<void>(args.message), io.data.data() + skip, io.data.size() - skip);
     if (args.max_message) *gp<u32>(args.max_message) = max_message;
     io.port = port;
+    io.name = std::move(endpoint);
     publish(args.out, io, attrs);
     return st::SUCCESS;
 }
@@ -286,6 +288,7 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     name = upcase(name);
     if (c.arg(3) && AddressSpace::get().readable(c.arg(3), 16))
         LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), *gp<u32>(c.arg(3) + 8));
+    if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     Ipc io;
     if (c.arg(5)) {
         if (extended) return st::NOT_SUPPORTED; // SECURITY_DESCRIPTOR, not PSID
@@ -312,7 +315,6 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         if (s != st::SUCCESS) return s;
     }
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
-    if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
                          c.arg(9), c.arg(10), true, extended}, std::move(io));
 }
@@ -438,6 +440,10 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     std::lock_guard lock(port->security_lock);
     return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
 }
+
+// The client may request impersonation; this kernel never performs it and never treats the request as identity.
+NTSYS(NtAlpcImpersonateClientOfPort) { return st::NOT_SUPPORTED; }
+NTSYS(NtAlpcImpersonateClientContainerOfPort) { return st::NOT_SUPPORTED; }
 
 NTSYS(NtAlpcQueryInformation) {
     LOG_TRACE("[alpc] query class=%u length=%u", c.arg32(1), c.arg32(3));
