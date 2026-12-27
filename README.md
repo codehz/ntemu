@@ -65,6 +65,7 @@ make llvm-compat           # Windows Clang 编译 hello.c，LLD 链接，运行�
 make ninja-toolchain       # Windows Ninja -j2、Clang 默认链接 UCRT、头文件增量构建、编译失败与恢复
 make cxx-toolchain         # clang++、libc++、跨 DLL 异常、线程与文件系统
 make cmake-toolchain       # Windows CMake 3.31.8 探测编译器、生成 Ninja 项目、构建并运行
+make cmake-projects        # 自动下载校验 zlib、fmt、pugixml、libuv 和 Catch2，安装后用 Windows CTest 验证消费项目
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，

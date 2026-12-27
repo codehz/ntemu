@@ -13,11 +13,11 @@ def windows(path):
     return 'Z:' + str(path.resolve()).replace('/', '\\')
 
 
-def run(exe, *args, code=0):
+def run(exe, *args, code=0, timeout=60):
     if not exe.is_file():
         raise SystemExit(f'Missing {exe}; install tools with scripts/fetch_toolchain.sh')
     result = subprocess.run(['./build/ntemu', '--log', '0', exe, *args],
-                            capture_output=True, timeout=60)
+                            capture_output=True, timeout=timeout)
     if result.returncode != code:
         raise SystemExit(f'{exe} exit {result.returncode}, expected {code}: '
                          f'{result.stdout!r} {result.stderr!r}')

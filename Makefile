@@ -101,6 +101,10 @@ cxx-toolchain: all
 cmake-toolchain: all
 	@python3 tests/cmake_toolchain.py
 
+.PHONY: cmake-projects
+cmake-projects: all
+	@python3 tests/cmake_projects.py
+
 python-net: all
 	@python3 tests/python_net.py
 
