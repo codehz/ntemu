@@ -63,13 +63,27 @@ static thread_local constinit volatile u8 t_dispatch = SYSCALL_DISPATCH_FILTER_A
 static unsigned long g_direct_start, g_direct_len;
 
 static thread_local sigjmp_buf t_host_stack;
-static thread_local bool t_exit_requested = false;
+static thread_local volatile sig_atomic_t t_exit_requested = 0;
+
+bool thread_terminating() {
+    return t_exit_requested || (t_self && t_self->suspend_gate &&
+        __atomic_load_n(&t_self->suspend_gate->terminate, __ATOMIC_ACQUIRE));
+}
+
+static void resume_guest_dispatch() {
+    // Arm first: a kill arriving after the check must see guest mode.
+    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
+    if (thread_terminating()) {
+        t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+        siglongjmp(t_host_stack, 1);
+    }
+}
 
 void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry) {
     // The Windows stack and SIGSYS altstack are separate from the pthread
     // stack. Resume here on thread exit so neither stack is freed in use.
     if (sigsetjmp(t_host_stack, 1)) return;
-    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
+    resume_guest_dispatch();
     nt_enter_guest(context_ptr, ntdll_base, stack_rsp, entry);
 }
 
@@ -300,10 +314,8 @@ void exit_process(u32 status) {
 void exit_current_thread(u32 status) {
     auto* th = t_self;
     if (!th) _exit(static_cast<int>(status));
-    th->close_alerts();
     bool last = true;
     if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
-    client().disconnect();
     if (last) {
         console_shutdown_process();
         LOG_INFO("[process] exit status 0x%x", status);
@@ -329,6 +341,8 @@ void trap_thread_cleanup() {
         u64 size = 0;
         as.free(base, size, MEM_RELEASE);
     }
+    th->close_alerts();
+    client().disconnect();
 }
 
 // ---- signal handlers ---------------------------------------------------------------------
@@ -351,8 +365,7 @@ static void on_sigsys(int, siginfo_t* si, void* ucv) {
     u32 ssn = static_cast<u32>(si->si_syscall) & 0xFFFFu;
     Call c{uc};
     dispatch_syscall(ssn, c);
-    if (t_exit_requested) siglongjmp(t_host_stack, 1);
-    t_dispatch = SYSCALL_DISPATCH_FILTER_BLOCK;
+    resume_guest_dispatch();
 }
 
 static const char* signal_name(int sig) {
@@ -435,7 +448,7 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
     auto* uc = static_cast<ucontext_t*>(ucv);
     if (prev == SYSCALL_DISPATCH_FILTER_BLOCK && si->si_code > 0 &&
         !host_pc(uc->uc_mcontext.gregs[REG_RIP]) && guest_fault(sig, si, uc)) {
-        t_dispatch = prev;
+        resume_guest_dispatch();
         return;
     }
     LOG_WARN("[crash] %s in %s code: addr=%llx", signal_name(sig),
@@ -446,9 +459,13 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
 }
 
 static void on_thread_kill(int, siginfo_t*, void*) {
-    t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
-    close_current_client_socket();
-    ::syscall(SYS_exit, 0);
+    // Never jump out of C++ code holding locks. SIGSYS will finish its
+    // dispatch and unwind locals before returning to the host stack.
+    t_exit_requested = 1;
+    if (t_dispatch == SYSCALL_DISPATCH_FILTER_BLOCK) {
+        t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
+        siglongjmp(t_host_stack, 1);
+    }
 }
 
 static void on_thread_suspend(int, siginfo_t*, void* ucv) {
@@ -470,7 +487,7 @@ static void on_thread_suspend(int, siginfo_t*, void* ucv) {
         __atomic_store_n(&page->parked, 0u, __ATOMIC_RELEASE);
         ::syscall(SYS_futex, &page->parked, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
     }
-    t_dispatch = prev;
+    if (prev == SYSCALL_DISPATCH_FILTER_BLOCK) resume_guest_dispatch();
 }
 
 

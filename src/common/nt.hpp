@@ -204,7 +204,7 @@ struct alignas(16) ThreadControl {
     u32 suspended;
     u32 parked;
     u32 apply;
-    u32 pad;
+    u32 terminate;
     Context context;
 };
 static_assert(sizeof(ThreadControl) <= 0x1000);

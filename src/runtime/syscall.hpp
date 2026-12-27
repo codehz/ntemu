@@ -80,6 +80,8 @@ NTSTATUS dispatch_exception(Call& c, const ExceptionRecord& record, const Contex
 NTSTATUS deliver_alert(Call& c, NTSTATUS resume_status);
 NTSTATUS enqueue_apc(Thread& th, const UserApc& apc);
 int prepare_alert_wait(bool timer = false);
+int prepare_stop_wait();
+bool thread_terminating();
 
 void trap_init();
 void trap_thread_init(Thread* th);

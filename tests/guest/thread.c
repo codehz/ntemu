@@ -1,6 +1,27 @@
 // Thread creation, suspended startup, and runtime suspend/resume gates.
 #include "win.h"
 
+__declspec(dllimport) BOOL __stdcall TerminateThread(HANDLE, DWORD);
+__declspec(dllimport) BOOL __stdcall GetExitCodeThread(HANDLE, DWORD*);
+
+static HANDLE ready, gate, mutex;
+
+static DWORD __stdcall victim(void* arg) {
+    if (WaitForSingleObject(mutex, 2000) != WAIT_OBJECT_0) return 9;
+    SetEvent(ready);
+    if ((ULONG_PTR)arg == 1) WaitForSingleObject(gate, INFINITE);
+    else if ((ULONG_PTR)arg == 2) Sleep(INFINITE);
+    else for (;;) {}
+    return 10;
+}
+
+static void terminate_and_wait(HANDLE thread, DWORD status) {
+    DWORD code = 0;
+    if (!TerminateThread(thread, status) || WaitForSingleObject(thread, 2000) != WAIT_OBJECT_0 ||
+        !GetExitCodeThread(thread, &code) || code != status) test_fail("thread: forced exit failed\n", 7);
+    CloseHandle(thread);
+}
+
 static volatile DWORD counter = 0;
 
 static DWORD __stdcall short_worker(void* param) {
@@ -45,7 +66,24 @@ void mainCRTStartup(void) {
     ResumeThread(t2);
     Sleep(100);
     if (counter <= after) test_fail("thread: resume spinner failed\n", 6);
-    CloseHandle(t2);
+    terminate_and_wait(t2, 41);
+    ready = CreateEventA(0, 0, 0, 0);
+    gate = CreateEventA(0, 1, 0, 0);
+    mutex = CreateMutexA(0, 0, 0);
+    for (DWORD i = 0; i < 24; ++i) {
+        HANDLE thread = CreateThread(0, 0, victim, (void*)(ULONG_PTR)(i % 3), 0, &tid);
+        if (!thread || WaitForSingleObject(ready, 2000)) test_fail("thread: victim not ready\n", 8);
+        if (i % 2) Sleep(1);
+        terminate_and_wait(thread, 42 + i);
+        if (WaitForSingleObject(mutex, 1000) != WAIT_ABANDONED || !ReleaseMutex(mutex))
+            test_fail("thread: forced exit did not abandon mutex\n", 9);
+    }
+    HANDLE parked = CreateThread(0, 0, victim, 0, CREATE_SUSPENDED, &tid);
+    terminate_and_wait(parked, 77);
+    if (WaitForSingleObject(ready, 0) != WAIT_TIMEOUT) test_fail("thread: parked victim ran\n", 10);
+    CloseHandle(mutex);
+    CloseHandle(gate);
+    CloseHandle(ready);
     test_out("thread ok\n");
     ExitProcess(0);
 }

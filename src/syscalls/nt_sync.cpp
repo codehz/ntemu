@@ -101,17 +101,19 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     if (!owner) return st::INVALID_PARAMETER;
     int dev = ntsync_device_fd();
     if (dev < 0) return st::NOT_SUPPORTED;
-    int alert = alertable ? prepare_alert_wait() : 0;
+    int alert = alertable ? prepare_alert_wait() : prepare_stop_wait();
     if (alert < 0) return err_status(alert);
     u64 timeout_ns = wait_timeout_ns(timeout_ptr);
     u32 index = 0;
     int r = 0;
     for (;;) {
+        if (thread_terminating()) return st::THREAD_IS_TERMINATING;
         index = 0;
         r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index, alert)
                 : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index, alert);
         if (r == -EINTR) continue;
         if (r || !alert || index != count) break;
+        if (!alertable || thread_terminating()) return st::THREAD_IS_TERMINATING;
         NTSTATUS s = deliver_alert(c, st::USER_APC);
         if (s != st::SUCCESS) return s;
         // A timer APC may have been cancelled after waking the waiter.
@@ -344,22 +346,24 @@ NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32
     // A competing consumer can drain the FIFO between notification and RPC.
     // Keep both the original object and the original deadline across retries.
     u64 deadline = wait_timeout_ns(gp<const u64>(timeout));
-    int alert = alertable ? prepare_alert_wait() : 0;
+    int alert = alertable ? prepare_alert_wait() : prepare_stop_wait();
     if (alert < 0) return err_status(alert);
     for (;;) {
         s = client().remove_completion(port->server_obj, packets, capacity, count);
         if (s == st::INVALID_HANDLE) return st::ABANDONED;
-        if (s != st::TIMEOUT || (!deadline && !alert)) return s;
+        if (s != st::TIMEOUT || (!deadline && !alertable)) return s;
         int dev = ntsync_device_fd();
         if (dev < 0) return st::NOT_SUPPORTED;
         u32 index = 0;
         int r;
         do {
+            if (thread_terminating()) return st::THREAD_IS_TERMINATING;
             r = ntsync::wait_any(dev, &port->sync_fd, 1, t_self->tid, deadline, &index, alert);
         } while (r == -EINTR);
         if (r == -ETIMEDOUT) return st::TIMEOUT;
         if (r < 0) return err_status(r);
         if (alert && index == 1) {
+            if (!alertable || thread_terminating()) return st::THREAD_IS_TERMINATING;
             s = deliver_alert(*alertable, st::USER_APC);
             if (s != st::SUCCESS) return s;
         }
@@ -687,7 +691,7 @@ NTSYS(NtWaitForAlertByThreadId) {
     if (c.arg(1) && !AddressSpace::get().readable(c.arg(1), 8)) return st::ACCESS_VIOLATION;
     auto& th = *t_self;
     std::unique_lock lk(th.alert_mu);
-    auto ready = [&] { return th.address_wake; };
+    auto ready = [&] { return th.address_wake || th.exited; };
     if (c.arg(1)) {
         auto ns = wait_timeout_ns(gp<const u64>(c.arg(1)), INT64_MAX);
         auto until = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(ns));
@@ -702,18 +706,16 @@ NTSYS(NtWaitForAlertByThreadId) {
 NTSYS(NtDelayExecution) {
     if (!AddressSpace::get().readable(c.arg(1), sizeof(i64))) return st::ACCESS_VIOLATION;
     u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));
-    if (c.flag(0)) {
-        int alert = prepare_alert_wait();
-        if (alert < 0) return err_status(alert);
-        for (;;) {
-            int r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
-            if (r == -EINTR) continue;
-            if (r) return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
-            NTSTATUS s = deliver_alert(c, st::USER_APC);
-            if (s != st::SUCCESS) return s;
-        }
+    int alert = c.flag(0) ? prepare_alert_wait() : prepare_stop_wait();
+    if (alert < 0) return err_status(alert);
+    while (deadline && !thread_terminating()) {
+        int r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
+        if (r == -EINTR) continue;
+        if (r) return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
+        if (!c.flag(0) || thread_terminating()) return st::THREAD_IS_TERMINATING;
+        NTSTATUS s = deliver_alert(c, st::USER_APC);
+        if (s != st::SUCCESS) return s;
     }
-    if (deadline) std::this_thread::sleep_until(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(deadline)));
     return st::SUCCESS;
 }
 

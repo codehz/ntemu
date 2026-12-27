@@ -20,17 +20,6 @@
 
 namespace nt {
 
-namespace {
-thread_local int g_client_fd = -1;
-}
-
-void close_current_client_socket() {
-    if (g_client_fd >= 0) {
-        ::close(g_client_fd);
-        g_client_fd = -1;
-    }
-}
-
 using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
@@ -94,7 +83,6 @@ void KernelClient::connect_server() {
     int fd = try_connect(path, err);
     if (fd >= 0) {
         sock_ = fd;
-        g_client_fd = fd;
         return;
     }
 
@@ -123,7 +111,6 @@ void KernelClient::connect_server() {
         fd = try_connect(path, err);
         if (fd >= 0) {
             sock_ = fd;
-            g_client_fd = fd;
             return;
         }
         ::usleep(2000);
@@ -959,7 +946,6 @@ void KernelClient::disconnect() {
         ::close(sock_);
         sock_ = -1;
     }
-    g_client_fd = -1;
 }
 
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,

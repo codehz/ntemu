@@ -17,6 +17,7 @@ Object::~Object() {
 
 Thread::~Thread() {
     if (alert_fd >= 0) ::close(alert_fd);
+    if (stop_fd >= 0) ::close(stop_fd);
     if (suspend_gate) ::munmap(suspend_gate, 0x1000);
 }
 
@@ -24,8 +25,11 @@ void Thread::close_alerts() {
     std::lock_guard lk(alert_mu);
     exited = true;
     apcs.clear();
-    if (alert_fd >= 0) ::close(alert_fd);
-    alert_fd = -1;
+    // A concurrent wait may still be using these descriptors. Wake it, and
+    // let the thread object's final reference close the descriptors.
+    if (alert_fd >= 0) ntsync::event_set(alert_fd);
+    if (stop_fd >= 0) ntsync::event_set(stop_fd);
+    address_cv.notify_all();
 }
 
 HandleTable& handles() { return process().handles; }

@@ -81,6 +81,8 @@ struct Thread : Object {
     u64 start = 0, param = 0;
     std::atomic<u32> exit_status{st::PENDING};
     bool exited = false;
+    bool terminating = false;
+    u32 termination_status = 0;
     u64 create_time = 0;
     std::atomic<u64> host_tid{0};
     std::atomic<bool> suspended{false};
@@ -92,6 +94,7 @@ struct Thread : Object {
     std::list<UserApc> apcs;
     bool alerted = false;
     int alert_fd = -1;
+    int stop_fd = -1;  // interrupts a non-alertable wait without delivering APCs
     // WaitOnAddress uses a separate, coalescing wake token, not a user APC.
     std::condition_variable address_cv;
     bool address_wake = false;

@@ -922,7 +922,6 @@ void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> t
         if (!ok(ai.status) || ai.exited) {
             if (!ok(ai.status))
                 LOG_TRACE("[thread] attach tid %llu failed 0x%x", (unsigned long long)th->tid, ai.status);
-            close_current_client_socket();
             trap_thread_cleanup();
             return;
         }

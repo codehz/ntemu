@@ -213,7 +213,6 @@ private:
 };
 
 KernelClient& client();
-void close_current_client_socket();
 int ntsync_device_fd();
 
 }  // namespace nt

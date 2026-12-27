@@ -493,12 +493,19 @@ NTSTATUS enqueue_apc(Thread& th, const UserApc& apc) {
     return notify(&th, &apc);
 }
 
+int prepare_stop_wait() {
+    auto& th = *t_self;
+    std::lock_guard lk(th.alert_mu);
+    if (th.stop_fd < 0) th.stop_fd = ntsync::create_event(ntsync_device_fd(), true, th.exited);
+    return th.stop_fd;
+}
+
 int prepare_alert_wait(bool timer) {
     if (timer) has_timer_apcs = true;
     auto& th = *t_self;
     std::lock_guard lk(th.alert_mu);
     if (th.alert_fd < 0)
-        th.alert_fd = ntsync::create_event(ntsync_device_fd(), true, th.alerted || !th.apcs.empty());
+        th.alert_fd = ntsync::create_event(ntsync_device_fd(), true, th.exited || th.alerted || !th.apcs.empty());
     return th.alert_fd;
 }
 
@@ -727,7 +734,9 @@ NTSYS(NtTerminateThread) {
     }
     if (!th->server_obj) return st::INVALID_HANDLE;
     client().terminate_thread(th->server_obj, status);
-    if (th->pid == process().pid) th->close_alerts();
+    if (th->pid == process().pid) {
+        if (auto local = local_thread_by_tid(th->tid)) local->close_alerts();
+    }
     return st::SUCCESS;
 }
 

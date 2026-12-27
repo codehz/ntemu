@@ -190,6 +190,8 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
     u32& count = *gp<u32>(c.arg(3));
     count = 0;
     int dev = ntsync_device_fd(), fds[] = {f->sync_fd, f->port->sync_fd};
+    int stop = prepare_stop_wait();
+    if (stop < 0) return st::INSUFFICIENT_RESOURCES;
     for (;;) {
         std::unique_lock lk(f->mu);
         if (f->info.shutdown) return st::PROCESS_IS_TERMINATING;
@@ -206,10 +208,11 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         u32 index = 0;
         int r;
         do {
-            r = ntsync::wait_any(dev, fds, 2, t_self->tid, UINT64_MAX, &index);
-        } while (r == -EINTR);
+            r = ntsync::wait_any(dev, fds, 2, t_self->tid, UINT64_MAX, &index, stop);
+        } while (r == -EINTR && !thread_terminating());
         lk.lock();
         --f->info.waiting;
+        if (thread_terminating() || index == 2) return st::THREAD_IS_TERMINATING;
         if (r < 0) return st::UNSUCCESSFUL;
         if (index == 0) continue;
         s = client().remove_completion(f->port->server_obj, gp<CompletionPacket>(c.arg(1)), limit, count);

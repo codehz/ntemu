@@ -773,6 +773,7 @@ struct Server {
 
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
         if (!th->exited) {
+            if (th->terminating) status = th->termination_status;
             th->exited = true;
             th->exit_status = status;
             // Abandon the thread's mutexes before waking waiters on the thread object;
@@ -978,7 +979,6 @@ struct Server {
                         auto pfit = ps.thread_pidfds.find(th->tid);
                         if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
                         proc_pidfd = ps.proc_pidfd;
-                        last = mark_thread_exited_locked(ps, th, status);
                         remote = conn.pid != ps.proc->pid;
                         host_pid = ps.host_pid;
                         for (Conn* c : ps.conns) {
@@ -986,6 +986,23 @@ struct Server {
                                 target_host_tid = c->host_tid;
                                 break;
                             }
+                        }
+                        last = last_thread_of(ps, *th);
+                        if (self || !target_host_tid || (last && remote)) {
+                            last = mark_thread_exited_locked(ps, th, status);
+                        } else if (!th->exited && !th->terminating) {
+                            // The target may hold host locks or be between an RPC
+                            // request and reply. Signal its waiters only on detach.
+                            th->terminating = true;
+                            th->termination_status = status;
+                            auto gate = ps.thread_gates.find(th->tid);
+                            if (gate != ps.thread_gates.end()) {
+                                __atomic_store_n(&gate->second.page->terminate, 1u, __ATOMIC_RELEASE);
+                                set_gate_state(ps, th->tid, false);
+                            }
+                        } else {
+                            target_pidfd = -1;
+                            target_host_tid = 0;
                         }
                     }
                 }
@@ -3082,25 +3099,8 @@ struct Server {
             auto pit = ss.procs.find(conn->pid);
             if (pit != ss.procs.end()) {
                 ProcState& ps = *pit->second;
-                if (conn->thread && !ps.exited) {
-                    if (!conn->thread->exited) {
-                        conn->thread->exited = true;
-                        conn->thread->exit_status = st::ACCESS_VIOLATION;
-                        signal_exit(*conn->thread);
-                        abandon_mutants(conn->tid);
-                    }
-                    bool live = false;
-                    for (auto& [tid, t] : ps.threads)
-                        if (!t->exited) {
-                            live = true;
-                            break;
-                        }
-                    if (!live && !ps.exited) {
-                        ps.exited = true;
-                        ps.proc->exit_status = st::ACCESS_VIOLATION;
-                        signal_ready(ps);
-                    }
-                }
+                if (conn->thread && !ps.exited)
+                    mark_thread_exited_locked(ps, conn->thread, st::ACCESS_VIOLATION);
                 close_thread_pidfd(ps, conn->tid);
                 if (conn->thread) {
                     auto gate = ps.thread_gates.extract(conn->tid);
