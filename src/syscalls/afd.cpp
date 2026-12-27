@@ -1,6 +1,7 @@
 // Native x64 AFD TLI endpoints. Layouts: System Informer phnt/include/ntafd.h.
 #include "afd.hpp"
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
@@ -139,6 +140,13 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         case 0x120bf: { // TRANSPORT_IOCTL: SO_REUSE_UNICASTPORT
             if (size < 32) return st::INVALID_PARAMETER;
             auto* args = gp<const u32>(in);
+            LOG_TRACE("[afd] transport type %u level %x option %x", args[0], args[1], args[2]);
+            if (args[0] == 1 && args[1] == IPPROTO_TCP && args[2] == TCP_NODELAY) {
+                auto ptr = *gp<u64>(in + 16);
+                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
+                int enabled = *gp<u8>(ptr) != 0;
+                return ::setsockopt(ep.fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) ? socket_error() : st::SUCCESS;
+            }
             if (args[0] != 1 || args[1] != 0xffff || args[2] != 0x3007) return st::NOT_SUPPORTED;
             u64 value = *gp<u64>(in + 16);
             if (!*gp<u64>(in + 24) || !vm.readable(value, 1)) return st::INVALID_PARAMETER;
@@ -156,11 +164,24 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             info = ep.context.size();
             std::memcpy(gp<void>(out), ep.context.data(), info);
             return st::SUCCESS;
+        case 0x120c7: // SUPER_CONNECT_INFO_TL
         case 0x12007: { // CONNECT_JOIN_INFO_TL
-            if (size < 40) return st::INVALID_PARAMETER;
+            u32 offset = code == 0x120c7 ? 2 : 24;
+            // Hybrid providers use a TRANSPORT_ADDRESS at +4: count,
+            // address length, then the address type and IPv4 payload.
+            if (code == 0x120c7 && size == 26 && *gp<u32>(in + 4) == 1 && *gp<u16>(in + 8) == 14)
+                offset = 10;
+            if (size < offset + sizeof(sockaddr_in)) return st::INVALID_PARAMETER;
+            if (code == 0x120c7 && capacity) return st::NOT_SUPPORTED;
             sockaddr_in addr;
-            std::memcpy(&addr, gp<void>(in + 24), sizeof(addr));
+            std::memcpy(&addr, gp<void>(in + offset), sizeof(addr));
             if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+            if (ep.stream) {
+                pending = std::make_unique<SocketMessage>();
+                pending->connecting = true;
+                pending->destination = addr;
+                return st::PENDING;
+            }
             return ::connect(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ? socket_error() : st::SUCCESS;
         }
         case 0x1200b: { // START_LISTEN
@@ -175,15 +196,16 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         case 0x1200c: // WAIT_FOR_LISTEN
         case 0x12090: { // WAIT_FOR_LISTEN_LIFO
             if (!ep.stream || capacity < 20) return st::INVALID_PARAMETER;
-            socklen_t len = 16;
-            lk.unlock();
-            int fd = ::accept4(ep.fd, gp<sockaddr>(out + 4), &len, SOCK_CLOEXEC);
-            if (fd < 0) return socket_error();
-            lk.lock();
-            ep.incoming.emplace(++ep.sequence, fd);
-            *gp<u32>(out) = ep.sequence;
-            info = 4 + len;
-            return st::SUCCESS;
+            pending = std::make_unique<SocketMessage>();
+            pending->accepted = [&ep, out, msg = pending.get()](int fd, u32& bytes) {
+                std::lock_guard lock(ep.mu);
+                ep.incoming.emplace(++ep.sequence, fd);
+                *gp<u32>(out) = ep.sequence;
+                std::memcpy(gp<void>(out + 4), &msg->destination, sizeof(msg->destination));
+                bytes = 20;
+                return st::SUCCESS;
+            };
+            return st::PENDING;
         }
         case 0x12010: { // ACCEPT: attach the selected connection to a fresh endpoint
             if (size < 16) return st::INVALID_PARAMETER;

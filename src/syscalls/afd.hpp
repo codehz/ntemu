@@ -13,6 +13,9 @@ struct SocketMessage {
     msghdr msg{};
     std::vector<iovec> buffers;
     u32* address_length = nullptr;
+    bool connecting = false;
+    socklen_t peer_length = sizeof(sockaddr_in);
+    std::function<NTSTATUS(int, u32&)> accepted;
     int poll_fd = -1, timer_fd = -1;
     std::function<u32()> collect;
     ~SocketMessage() {

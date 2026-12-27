@@ -239,6 +239,10 @@ class IoRing {
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
                 status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+                if (result == -ECONNREFUSED) status = 0xc0000236;
+                if (result == -ECONNRESET) status = 0xc000020d;
+            } else if (op->message && op->message->accepted) {
+                status = op->message->accepted(result, op->transferred);
             } else if (op->message && op->message->collect) {
                 op->transferred = op->message->collect();
             } else if (op->message) {
@@ -287,7 +291,9 @@ public:
         auto len = op.len - op.transferred;
         if (op.message) {
             auto& m = *op.message;
-            if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
+            if (m.connecting) io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
+            else if (m.accepted) io_uring_prep_accept(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), &m.peer_length, SOCK_CLOEXEC);
+            else if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
             else if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
             else io_uring_prep_recvmsg(entry, fd, &m.msg, m.flags);
         } else if (op.file->dev == File::Dev::Pipe) {

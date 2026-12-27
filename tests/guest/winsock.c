@@ -78,6 +78,23 @@ static void async_poll(Socket a, Socket b, Addr local) {
     CloseHandle(ev);
 }
 
+WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*);
+static void connect_ex(Socket server, Addr local) {
+    DWORD id[] = {0x25a207b9, 0x4660ddf3, 0xe576e98e, 0x3e06748c};
+    BOOL (__stdcall *start)(Socket, Addr*, int, void*, DWORD, DWORD*, Overlapped*) = 0;
+    Socket s = socket(2, 1, 6);
+    Addr src = {2, 0, 0x0100007f};
+    DWORD n;
+    if (bind(s, &src, 16) || WSAIoctl(s, 0xc8000006, id, 16, &start, sizeof(start), &n, 0, 0)) fail("ConnectEx lookup\n");
+    Overlapped ov = {0};
+    ov.event = CreateEventA(0, 1, 0, 0);
+    if (!start(s, &local, 16, 0, 0, &n, &ov) && WSAGetLastError() != 997) fail("ConnectEx submit\n");
+    if (WaitForSingleObject(ov.event, 2000) || ov.status) fail("ConnectEx result\n");
+    Socket peer = accept(server, 0, 0);
+    if (peer == (Socket)-1 || closesocket(peer) || closesocket(s)) fail("ConnectEx close\n");
+    CloseHandle(ov.event);
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
@@ -93,6 +110,7 @@ static void tcp_loopback(void) {
     if (send(client, "tcp", 3, 0) != 3 || shutdown(client, 1)) fail("send tcp\n");
     if (recv(peer, buf, 3, 0) != 3 || buf[0] != 't' || buf[2] != 'p' || recv(peer, buf, 1, 0)) fail("tcp eof\n");
     if (send(peer, "r", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'r') fail("reply\n");
+    connect_ex(server, local);
     if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
 }
 
