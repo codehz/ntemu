@@ -115,6 +115,18 @@ HiveView* Tree::hive(u64 id) const {
     return it == hives_.end() ? nullptr : it->second.get();
 }
 
+bool Tree::matches_identity(std::span<const u8> saved) const {
+    // WIM re-extraction preserves timestamps but can replace every inode. Skip
+    // only v1 device/inode pairs at offsets derived from the mounted hives.
+    if (saved.size() != identity.size()) return false;
+    size_t start = 0;
+    for (size_t offset : location_offsets_) {
+        if (std::memcmp(saved.data() + start, identity.data() + start, offset - start)) return false;
+        start = offset + 2 * sizeof(u64);
+    }
+    return !std::memcmp(saved.data() + start, identity.data() + start, saved.size() - start);
+}
+
 NTSTATUS Tree::init(const std::string& root) {
     names_ = Names{};
     auto nls = names_.load(root + "/Windows/System32/l_intl.nls");
@@ -125,6 +137,7 @@ NTSTATUS Tree::init(const std::string& root) {
     hives_.clear();
     cache_.clear();
     identity.clear();
+    location_offsets_.clear();
     next_ = 1ull << 62;
     session_ = 2ull << 62;
     system_ = alias_ = 0;
@@ -184,6 +197,7 @@ NTSTATUS Tree::init(const std::string& root) {
         append64(identity, static_cast<u64>(stbuf.st_size));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_sec));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_nsec));
+        location_offsets_.push_back(identity.size());
         append64(identity, static_cast<u64>(stbuf.st_dev));
         append64(identity, static_cast<u64>(stbuf.st_ino));
         std::ifstream in(path, std::ios::binary);

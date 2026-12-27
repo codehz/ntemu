@@ -79,9 +79,25 @@ with tempfile.TemporaryDirectory() as tmp:
             finish(peer, b"released")
 
     wait_for_shutdown("A", "B", "C")
+    # Re-extracting the same WIM replaces the file, preserving its timestamp.
+    hive = system / 'config/SYSTEM'
+    hive.unlink()
+    shutil.copy2(source / 'config/SYSTEM', hive)
     with guest("D") as restarted:
         finish(restarted, b"recovered")
     wait_for_shutdown("D")
+    # A changed baseline must still be rejected without rewriting the journal.
+    journal = root / '.ntemu/registry/registry.log'
+    before = journal.read_bytes()
+    os.utime(hive, ns=(0, 0))
+    try:
+        reader('changed')
+    except RuntimeError:
+        wait_for_shutdown('changed')
+    else:
+        raise RuntimeError('accepted a different hive baseline')
+    if journal.read_bytes() != before:
+        raise RuntimeError('modified journal after baseline mismatch')
 
     if (root / "registry.db").exists():
         raise RuntimeError("the CM test unexpectedly created a legacy registry database")

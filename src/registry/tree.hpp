@@ -55,8 +55,10 @@ public:
         cache_.clear();
     }
     std::vector<u8> identity;
+    bool matches_identity(std::span<const u8> saved) const;
 
 private:
+    std::vector<size_t> location_offsets_;
     friend class HiveIO;
     struct Index {
         std::vector<u64> children;

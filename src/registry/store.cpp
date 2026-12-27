@@ -19,7 +19,7 @@ void Store::release() {
     dir_ = fd_ = -1;
 }
 
-NTSTATUS Store::open(const std::string& path, Bytes identity, const Restore& restore) {
+NTSTATUS Store::open(const std::string& path, Bytes identity, const Restore& restore, const Match& match) {
     if (dir_ >= 0 || !restore) return st::INVALID_PARAMETER;
     std::error_code ec;
     std::filesystem::create_directories(path, ec);
@@ -37,7 +37,7 @@ NTSTATUS Store::open(const std::string& path, Bytes identity, const Restore& res
     failed_ = false;
     fd_ = openat(dir_, file, O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
     NTSTATUS status = st::REGISTRY_IO_FAILED;
-    if (fd_ >= 0) status = recover(restore);
+    if (fd_ >= 0) status = recover(restore, match);
     else if (errno == ENOENT) status = publish(0, {});
     if (status != st::SUCCESS) release();
     return status;

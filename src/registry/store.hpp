@@ -12,6 +12,7 @@ namespace nt::cm {
 class Store {
     using Bytes = std::span<const u8>;
     using Restore = std::function<NTSTATUS(Bytes, bool)>;
+    using Match = std::function<bool(Bytes)>;
 
 public:
     Store() = default;
@@ -19,7 +20,8 @@ public:
     Store& operator=(const Store&) = delete;
     ~Store();
 
-    NTSTATUS open(const std::string& state_directory, Bytes baseline_identity, const Restore& restore);
+    NTSTATUS open(const std::string& state_directory, Bytes baseline_identity, const Restore& restore,
+                  const Match& match = {});
     NTSTATUS append(Bytes batch);
     NTSTATUS flush();
     NTSTATUS checkpoint(Bytes snapshot);
@@ -33,7 +35,7 @@ private:
     bool failed_ = false;
 
     void release();
-    NTSTATUS recover(const Restore& restore);
+    NTSTATUS recover(const Restore& restore, const Match& match);
     NTSTATUS publish(u64 generation, Bytes snapshot);
     static bool record(int fd, u64 generation, u64 index, Bytes payload);
 };

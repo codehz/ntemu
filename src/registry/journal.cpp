@@ -70,7 +70,7 @@ NTSTATUS Store::append(Bytes batch) {
     return st::SUCCESS;
 }
 
-NTSTATUS Store::recover(const Restore& restore) {
+NTSTATUS Store::recover(const Restore& restore, const Match& match) {
     struct stat s{};
     if (fstat(fd_, &s)) return st::REGISTRY_IO_FAILED;
     if (s.st_size < static_cast<off_t>(sizeof(Header))) return st::REGISTRY_CORRUPT;
@@ -96,7 +96,8 @@ NTSTATUS Store::recover(const Restore& restore) {
         Bytes payload = rest.subspan(sizeof(h), h.length);
         if (crc(payload) != h.payload_crc) return st::REGISTRY_CORRUPT;
         if (!index) {
-            if (!std::ranges::equal(payload, identity_)) return st::REGISTRY_CORRUPT;
+            if (!std::ranges::equal(payload, identity_) && !(match && match(payload)))
+                return st::REGISTRY_CORRUPT;
             generation_ = h.generation;
             index = generation_ ? 1 : 2;
         } else {

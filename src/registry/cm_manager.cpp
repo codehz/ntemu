@@ -259,7 +259,7 @@ NTSTATUS Manager::init(const std::string& root) {
             if (!ok(result) || batch.next < tree.next()) return st::REGISTRY_CORRUPT;
             tree.apply(batch);
             return st::SUCCESS;
-        });
+        }, [&](std::span<const u8> saved) { return tree.matches_identity(saved); });
     if (!ok(status)) return status;
     status = state->boot();
     if (ok(status)) state_ = std::move(state);
