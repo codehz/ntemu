@@ -683,6 +683,22 @@ NTSYS(NtSignalAndWaitForSingleObject) {
     return wait_single(c, c.arg(1), c.flag(2), gp<const u64>(timeout_ptr));
 }
 
+NTSYS(NtWaitForAlertByThreadId) {
+    if (c.arg(1) && !AddressSpace::get().readable(c.arg(1), 8)) return st::ACCESS_VIOLATION;
+    auto& th = *t_self;
+    std::unique_lock lk(th.alert_mu);
+    auto ready = [&] { return th.address_wake; };
+    if (c.arg(1)) {
+        auto ns = wait_timeout_ns(gp<const u64>(c.arg(1)), INT64_MAX);
+        auto until = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(ns));
+        if (!th.address_cv.wait_until(lk, until, ready)) return st::TIMEOUT;
+    } else {
+        th.address_cv.wait(lk, ready);
+    }
+    th.address_wake = false;
+    return st::ALERTED;
+}
+
 NTSYS(NtDelayExecution) {
     if (!AddressSpace::get().readable(c.arg(1), sizeof(i64))) return st::ACCESS_VIOLATION;
     u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));

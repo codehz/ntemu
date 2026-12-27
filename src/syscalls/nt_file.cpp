@@ -130,6 +130,10 @@ static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
 }
 
 struct PendingOp;
+struct KsecDevice : File {
+    std::vector<std::shared_ptr<Event>> notifications;
+};
+
 struct FileIoState {
     std::mutex mu;
     std::list<std::shared_ptr<PendingOp>> pending;
@@ -218,6 +222,10 @@ class IoRing {
     io_uring ring{};
     std::mutex sq;
     bool ready = false;
+    // PendingOp pointers are aligned; odd CQE tags identify one-shot
+    // socket event subscriptions without a guest IO_STATUS_BLOCK.
+    u64 next_watch = 1;
+    std::map<u64, std::function<void(int)>> watches;
 
     int flush() {
         int n;
@@ -235,6 +243,14 @@ class IoRing {
             int result = cqe->res;
             io_uring_cqe_seen(&ring, cqe);
             if (!p) continue; // cancellation acknowledgment, not the original completion
+            u64 id = reinterpret_cast<u64>(p);
+            if (id & 1) {
+                std::unique_lock lk(sq);
+                auto watch = watches.extract(id);
+                lk.unlock();
+                if (watch && result >= 0) watch.mapped()(result);
+                continue;
+            }
             auto op = p->shared_from_this();
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
@@ -291,6 +307,7 @@ public:
         auto len = op.len - op.transferred;
         if (op.message) {
             auto& m = *op.message;
+            if (m.connect_target) fd = m.connect_target->fd;
             if (m.connecting) io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
             else if (m.accepted) io_uring_prep_accept(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), &m.peer_length, SOCK_CLOEXEC);
             else if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
@@ -306,6 +323,30 @@ public:
         }
         io_uring_sqe_set_data(entry, &op);
         return flush() == 1;
+    }
+
+    u64 watch(int fd, short mask, std::function<void(int)> notify) {
+        std::lock_guard lk(sq);
+        if (!ready) return 0;
+        auto* entry = io_uring_get_sqe(&ring);
+        if (!entry) return 0;
+        u64 id = next_watch;
+        next_watch += 2;
+        io_uring_prep_poll_add(entry, fd, mask);
+        io_uring_sqe_set_data64(entry, id);
+        if (flush() != 1) return 0;
+        watches.emplace(id, std::move(notify));
+        return id;
+    }
+
+    void unwatch(u64 id) {
+        std::lock_guard lk(sq);
+        if (!watches.erase(id)) return;
+        auto* entry = io_uring_get_sqe(&ring);
+        if (!entry) return;
+        io_uring_prep_poll_remove(entry, id);
+        io_uring_sqe_set_data(entry, nullptr);
+        flush();
     }
 
     void cancel(PendingOp& op) {
@@ -324,6 +365,14 @@ IoRing& io_ring() {
     return *ring;
 }
 }  // namespace
+
+u64 watch_socket(int fd, short mask, std::function<void(int)> notify) {
+    return io_ring().watch(fd, mask, std::move(notify));
+}
+
+void unwatch_socket(u64 id) {
+    if (id) io_ring().unwatch(id);
+}
 
 static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0) {
     std::shared_ptr<FileIoState> state;
@@ -482,9 +531,13 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     if (!rp.device.empty()) {
         const std::u16string d = upcase(rp.device);
         std::shared_ptr<File> f;
-        if (d == u"AFD" || d == u"AFD\\ENDPOINT" || d == u"AFD\\ASYNCSELECTHLP" || d == u"AFD\\GETPROCADDRESS") {
+        if (d == u"AFD" || d == u"AFD\\ENDPOINT" || d == u"AFD\\ASYNCSELECTHLP" ||
+            d == u"AFD\\ASYNCCONNECTHLP" || d == u"AFD\\GETPROCADDRESS") {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
+        } else if (d == u"KSECDD") {
+            f = std::make_shared<KsecDevice>();
+            f->dev = File::Dev::Ksec;
         } else if (d == u"NULL" || d == u"NUL") {
             f = std::make_shared<File>();
             f->fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -1213,6 +1266,27 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (f->dev == File::Dev::Ksec) {
+        if (code == 0x390400) {
+            if (inlen < 8 || !AddressSpace::get().readable(inbuf, inlen)) return st::INVALID_PARAMETER;
+            auto* request = gp<const u32>(inbuf);
+            if (request[0] != 0x1a2b3c4d) return st::INVALID_PARAMETER;
+            LOG_TRACE("[ksec] configuration request %x", request[1]);
+            // Configuration is immutable; hold registrations until device close.
+            if (request[1] == 0x10500 && inlen == 104) {
+                auto notify = ref_as<Event>(*gp<u64>(inbuf + 96), ObjType::Event, s);
+                if (!notify) return s;
+                {
+                    std::lock_guard lk(f->mu);
+                    static_cast<KsecDevice&>(*f).notifications.push_back(std::move(notify));
+                }
+                complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, 0, !file_is_sync(*f));
+                return st::SUCCESS;
+            }
+            return st::NOT_SUPPORTED;
+        }
+        return st::INVALID_DEVICE_REQUEST;
+    }
     if (f->dev == File::Dev::Afd) {
         u64 bytes = 0;
         std::unique_ptr<SocketMessage> packet;

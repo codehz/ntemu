@@ -1,6 +1,7 @@
 // Kernel objects and the per-process handle table.
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <list>
 #include <map>
 #include <memory>
@@ -85,6 +86,9 @@ struct Thread : Object {
     std::list<UserApc> apcs;
     bool alerted = false;
     int alert_fd = -1;
+    // WaitOnAddress uses a separate, coalescing wake token, not a user APC.
+    std::condition_variable address_cv;
+    bool address_wake = false;
     void close_alerts();
     ~Thread() override;
 };
@@ -111,7 +115,7 @@ struct FileIoState;
 struct File : Object {
     File() : Object(ObjType::File) {}
     ~File() override;
-    enum class Dev { Disk, Pipe, Null, Console, Other, Afd };
+    enum class Dev { Disk, Pipe, Null, Console, Other, Afd, Ksec };
     int fd = -1;
     bool owns_fd = false;
     bool directory = false;

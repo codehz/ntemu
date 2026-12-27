@@ -6,6 +6,8 @@
 #include "syscall.hpp"
 
 namespace nt {
+u64 watch_socket(int fd, short mask, std::function<void(int)> notify);
+void unwatch_socket(u64 id);
 struct SocketMessage {
     bool sending = false;
     int flags = 0;
@@ -14,6 +16,7 @@ struct SocketMessage {
     std::vector<iovec> buffers;
     u32* address_length = nullptr;
     bool connecting = false;
+    std::shared_ptr<File> connect_target;
     socklen_t peer_length = sizeof(sockaddr_in);
     std::function<NTSTATUS(int, u32&)> accepted;
     int poll_fd = -1, timer_fd = -1;

@@ -5,14 +5,25 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
+#include <poll.h>
+#include "ntsync.hpp"
 #include <cerrno>
 #include "log.hpp"
 #include "vm.hpp"
 
 namespace nt {
 namespace {
+struct Selection {
+    std::mutex mu;
+    std::shared_ptr<Event> event;
+    u32 mask = 0, occurred = 0;
+    u64 watch = 0;
+    ~Selection() { unwatch_socket(watch); }
+};
+
 struct Endpoint : File {
     std::vector<u8> context;
+    std::shared_ptr<Selection> selection;
     bool nonblocking = false;
     bool stream = false;
     u32 sequence = 0;
@@ -22,6 +33,34 @@ struct Endpoint : File {
     }
     Endpoint() { dev = Dev::Afd; }
 };
+
+bool arm_selection(Endpoint& ep) {
+    auto& selection = ep.selection;
+    if (!selection) return true;
+    std::lock_guard lock(selection->mu);
+    if (selection->watch) return true;
+    short interest = 0;
+    auto mask = selection->mask;
+    if (mask & (1 | 128)) interest |= POLLIN;
+    if (mask & 2) interest |= POLLPRI;
+    if (mask & (4 | 64)) interest |= POLLOUT;
+    if (mask & 8) interest |= POLLRDHUP;
+    selection->watch = watch_socket(ep.fd, interest, [weak = std::weak_ptr(selection)](int re) {
+        auto state = weak.lock();
+        if (!state) return;
+        std::lock_guard lk(state->mu);
+        state->watch = 0;
+        u32 events = 0;
+        if (re & POLLIN) events |= 1 | 128;
+        if (re & POLLPRI) events |= 2;
+        if (re & POLLOUT) events |= 4 | 64;
+        if (re & (POLLHUP | POLLRDHUP)) events |= 8;
+        if (re & POLLERR) events = 16 | 256;
+        state->occurred |= events & state->mask;
+        if (state->occurred) ntsync::event_set(state->event->sync_fd);
+    });
+    return selection->watch != 0;
+}
 struct OpenPacket {
     u32 next;
     u8 flags, name_length;
@@ -88,6 +127,11 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
     }
     auto n = send ? ::sendmsg(ep.fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT)
                   : ::recvmsg(ep.fd, &msg, MSG_DONTWAIT | packet->flags);
+    if (ep.selection && (!send || (n < 0 && errno == EAGAIN))) {
+        int error = errno;
+        arm_selection(ep);
+        errno = error;
+    }
     if (n < 0) {
         if (errno == EAGAIN && (!ep.nonblocking || (args.flags & 2))) {
             pending = std::move(packet);
@@ -137,10 +181,43 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             std::memset(gp<void>(out), 0, 16);
             info = 16;
             return st::SUCCESS;
+        case 0x12087: { // EVENT_SELECT
+            if (size < 12) return st::INVALID_PARAMETER;
+            auto mask = *gp<u32>(in + 8);
+            if (!mask) {
+                ep.selection.reset();
+                return st::SUCCESS;
+            }
+            NTSTATUS s;
+            auto event = ref_as<Event>(*gp<u64>(in), ObjType::Event, s);
+            if (!event) return s;
+            ep.selection = std::make_shared<Selection>();
+            ep.selection->event = std::move(event);
+            ep.selection->mask = mask;
+            return arm_selection(ep) ? st::SUCCESS : st::INSUFFICIENT_RESOURCES;
+        }
+        case 0x1208b: { // ENUM_NETWORK_EVENTS
+            if (capacity < 56) return st::BUFFER_TOO_SMALL;
+            std::memset(gp<void>(out), 0, 56);
+            if (ep.selection) {
+                std::lock_guard lock(ep.selection->mu);
+                *gp<u32>(out) = ep.selection->occurred;
+                ep.selection->occurred = 0;
+                if (size >= 8 && *gp<u64>(in)) ntsync::event_reset(ep.selection->event->sync_fd);
+            }
+            info = 56;
+            return st::SUCCESS;
+        }
         case 0x120bf: { // TRANSPORT_IOCTL: SO_REUSE_UNICASTPORT
             if (size < 32) return st::INVALID_PARAMETER;
             auto* args = gp<const u32>(in);
             LOG_TRACE("[afd] transport type %u level %x option %x", args[0], args[1], args[2]);
+            if (args[0] == 1 && args[1] == 0xffff && args[2] == 8) {
+                auto ptr = *gp<u64>(in + 16);
+                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
+                int enabled = *gp<u8>(ptr) != 0;
+                return ::setsockopt(ep.fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof(enabled)) ? socket_error() : st::SUCCESS;
+            }
             if (args[0] == 1 && args[1] == IPPROTO_TCP && args[2] == TCP_NODELAY) {
                 auto ptr = *gp<u64>(in + 16);
                 if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
@@ -172,10 +249,24 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (code == 0x120c7 && size == 26 && *gp<u32>(in + 4) == 1 && *gp<u16>(in + 8) == 14)
                 offset = 10;
             if (size < offset + sizeof(sockaddr_in)) return st::INVALID_PARAMETER;
+            if (code == 0x12007 && size >= 46 && *gp<u32>(in + 24) == 1 && *gp<u16>(in + 28) == 14)
+                offset = 30;
             if (code == 0x120c7 && capacity) return st::NOT_SUPPORTED;
             sockaddr_in addr;
             std::memcpy(&addr, gp<void>(in + offset), sizeof(addr));
             if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+            if (ep.fd < 0 && code == 0x12007) {
+                // mswsock attaches the completion port to AsyncConnectHlp,
+                // but the connection belongs to the specified endpoint.
+                NTSTATUS s;
+                auto target = ref_as<File>(*gp<u64>(in + 16), ObjType::File, s);
+                if (!target || target->dev != File::Dev::Afd || target->fd < 0) return st::INVALID_HANDLE;
+                pending = std::make_unique<SocketMessage>();
+                pending->connect_target = std::move(target);
+                pending->connecting = true;
+                pending->destination = addr;
+                return st::PENDING;
+            }
             if (ep.stream) {
                 pending = std::make_unique<SocketMessage>();
                 pending->connecting = true;

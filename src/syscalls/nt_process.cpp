@@ -473,6 +473,21 @@ NTSYS(NtQueueApcThreadEx) { return c.arg(1) ? st::NOT_SUPPORTED : queue_apc(c, 2
 NTSYS(NtQueueApcThreadEx2) { return c.arg(1) || c.arg32(2) ? st::NOT_SUPPORTED : queue_apc(c, 3); }
 NTSYS(NtAlertThread) { return notify_thread(c, nullptr); }
 
+NTSYS(NtAlertThreadByThreadId) {
+    auto th = local_thread_by_tid(c.arg(0));
+    if (!th) return st::INVALID_CID;
+    std::lock_guard lock(th->alert_mu);
+    if (th->exited) return st::THREAD_IS_TERMINATING;
+    th->address_wake = true;
+    th->address_cv.notify_one();
+    return st::SUCCESS;
+}
+
+NTSYS(NtAlertThreadByThreadIdEx) {
+    // The address supplied by ntdll is a wake hint, not a guest handle.
+    return sys_NtAlertThreadByThreadId(c);
+}
+
 NTSTATUS enqueue_apc(Thread& th, const UserApc& apc) {
     return notify(&th, &apc);
 }
