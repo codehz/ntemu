@@ -3,6 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 import gc
 import multiprocessing as mp
+from multiprocessing.shared_memory import SharedMemory
 import os
 import sys
 import threading
@@ -55,6 +56,44 @@ def clients(ctx, values):
             child.close()
 
 
+def abandon(name, ready, stop):
+    block = SharedMemory(name, create=True, size=8192)
+    block.buf[4094:4098] = b'live'
+    ready.release()
+    assert stop.acquire(timeout=10)
+    os._exit(73)
+
+
+def mappings(ctx, iteration):
+    name = f'soak_{os.getpid()}'
+    ready, stop = ctx.Semaphore(0), ctx.Semaphore(0)
+    child = ctx.Process(target=abandon, args=(name, ready, stop))
+    child.start()
+    try:
+        assert ready.acquire(timeout=8)
+        peer = SharedMemory(name)
+        try:
+            if iteration % 2:
+                child.terminate()
+            else:
+                stop.release()
+            child.join(8)
+            assert child.exitcode == (-15 if iteration % 2 else 73), child.exitcode
+            assert peer.buf[4094:4098] == b'live'
+        finally:
+            peer.close()
+        fresh = SharedMemory(name, create=True, size=8192)
+        try:
+            assert fresh.buf[4094:4098] == bytes(4)
+        finally:
+            fresh.close()
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(5)
+        child.close()
+
+
 def checkpoint(i, manager):
     gc.collect()
     assert mp.active_children() == ([manager._process] if manager else [])
@@ -71,6 +110,8 @@ if __name__ == '__main__':
         for i in range(int(count)):
             if manager:
                 clients(ctx, values)
+            elif scenario == 'shm':
+                mappings(ctx, i)
             else:
                 pools(ctx, i)
             checkpoint(i, manager)

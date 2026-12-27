@@ -66,6 +66,6 @@ exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
 rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))
 if rounds < 4:
     raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
-for scenario in ['pools', 'manager']:
+for scenario in ['pools', 'manager', 'shm']:
     with tempfile.TemporaryDirectory() as directory:
         run(scenario, rounds, directory + '/nt.sock')
