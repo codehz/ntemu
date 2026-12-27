@@ -152,9 +152,9 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
     if (!request) fail_http("request");
     if (op == TIMEOUT && !WinHttpSetTimeouts(request, 0, 3000, 3000, 300)) fail_http("timeouts");
-    if (policy == 'n' || policy == 'l') {
-        DWORD option = policy == 'n' ? 88 : 89; // REDIRECT_POLICY / MAX_HTTP_AUTOMATIC_REDIRECTS
-        DWORD value = policy == 'n' ? 0 : 2;
+    if (policy) {
+        DWORD option = policy == 'l' ? 89 : 88; // MAX_HTTP_AUTOMATIC_REDIRECTS / REDIRECT_POLICY
+        DWORD value = policy == 'l' ? 2 : 0;
         if (!WinHttpSetOption(request, option, &value, sizeof(value))) fail_http("redirect policy");
     }
     if (policy == 'c' && !WinHttpAddRequestHeaders(request, origin_headers, (DWORD)-1, 0x20000000))
@@ -167,7 +167,11 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     if (!WinHttpReceiveResponse(request, 0)) fail_http("receive");
     DWORD status, size = sizeof(status);
     if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("status");
-    read_http(op, request, status, WinHttpReadData);
+    if (policy == 'c') {
+        if (status != 302) test_fail("redirect status", 2);
+        size = sizeof(destination);
+        if (!WinHttpQueryHeaders(request, 33, 0, destination, &size, 0)) fail_http("location");
+    } else read_http(op, request, status, WinHttpReadData);
     if (!WinHttpCloseHandle(request)) fail_http("close request");
 }
 
@@ -184,6 +188,13 @@ void mainCRTStartup(void) {
     else if (async_mode) run_async(connection, flags);
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
+    if (policy == 'c') {
+        follow_location(port);
+        if (!WinHttpCloseHandle(connection)) fail_http("close origin");
+        connection = WinHttpConnect(session, L"127.0.0.1", port, 0);
+        if (!connection) fail_http("redirect connect");
+        run(connection, flags, REDIRECT);
+    }
     if (!WinHttpCloseHandle(connection) || !WinHttpCloseHandle(session))
         fail_http("close");
     ExitProcess(0);

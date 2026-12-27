@@ -15,6 +15,20 @@ static WORD target[128];
 static char policy;
 static WORD proxy[16] = L"127.0.0.1:";
 static Wide named_proxy;
+static WORD destination[128];
+
+// Follow only the loopback test authority. A new request, not a replay of
+// caller-supplied headers, is required when the authority changes.
+static void follow_location(WORD port) {
+    Wide p = destination;
+    for (Wide prefix = L"http://127.0.0.1:"; *prefix; ++prefix)
+        if (*p++ != *prefix) test_fail("unexpected redirect host", 2);
+    DWORD value = 0;
+    while (*p >= '0' && *p <= '9' && value <= 65535) value = value * 10 + *p++ - '0';
+    if (value != port || *p != '/') test_fail("unexpected redirect authority", 2);
+    paths[REDIRECT] = p;
+    policy = 'n'; // do not follow a second hop
+}
 static const WORD origin_headers[] = L"Authorization: Test origin-only\r\n";
 
 #define HTTP_ASYNC 0x10000000
@@ -56,7 +70,7 @@ static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
     char* port = arg;
     while (*arg) if (*arg++ == ' ') port = arg;
-    if (*port == 'n' || *port == 'l' || *port == 'c') policy = *port++;
+    if (*port == 'n' || *port == 'l' || *port == 'c' || *port == 'b') policy = *port++;
     if (*port == 'a') {
         async_mode = 1;
         ++port;
@@ -114,7 +128,7 @@ static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD
 }
 
 static void read_http(enum Operation op, HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
-    if (status != (policy == 'n' ? 302 : 200)) test_fail("unexpected status", 2);
+    if (status != (policy == 'n' && op == POST ? 302 : 200)) test_fail("unexpected status", 2);
     if (op == CANCEL || op == TIMEOUT) {
         char byte;
         DWORD count;

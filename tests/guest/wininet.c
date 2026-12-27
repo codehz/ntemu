@@ -152,7 +152,7 @@ IMPORT BOOL HttpAddRequestHeadersW(HANDLE, Wide, DWORD, DWORD);
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     // Keep alive, reload, and avoid persistent cache writes.
     BOOL post = op == POST || op == STREAM;
-    if (policy == 'n') flags |= 0x00200000; // INTERNET_FLAG_NO_AUTO_REDIRECT
+    if (policy && policy != 'l') flags |= 0x00200000; // INTERNET_FLAG_NO_AUTO_REDIRECT
     HANDLE request = HttpOpenRequestW(connection, post ? L"POST" : L"GET", paths[op],
                                       0, 0, 0, 0x84400000 | flags, 0);
     if (!request) fail_http("request");
@@ -172,7 +172,11 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     } else if (!HttpSendRequestW(request, 0, 0, 0, 0)) fail_http("send");
     DWORD status, size = sizeof(status);
     if (!HttpQueryInfoW(request, STATUS_NUMBER, &status, &size, 0)) fail_http("status");
-    read_http(op, request, status, InternetReadFile);
+    if (policy == 'c' || policy == 'b') {
+        if (policy == 'c' ? status != 302 : (status != 307 && status != 308)) test_fail("redirect status", 2);
+        size = sizeof(destination);
+        if (!HttpQueryInfoW(request, 33, destination, &size, 0)) fail_http("location");
+    } else read_http(op, request, status, InternetReadFile);
     if (!InternetCloseHandle(request)) fail_http("close request");
 }
 
@@ -189,6 +193,21 @@ void mainCRTStartup(void) {
     else if (async_mode) run_async(connection, flags);
     else if (*target) run(connection, flags, POST);
     else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
+    if (policy == 'b') {
+        // Explicit one-hop replay: only accept a root-relative URL on this connection.
+        if (destination[0] != '/' || destination[1] == '/' || destination[1] == '\\')
+            test_fail("unexpected replay target", 2);
+        paths[POST] = destination;
+        policy = 'f'; // final response must be 200, with automatic redirects still disabled
+        run(connection, flags, POST);
+    }
+    if (policy == 'c') {
+        follow_location(port);
+        if (!InternetCloseHandle(connection)) fail_http("close origin");
+        connection = InternetConnectW(session, L"127.0.0.1", port, 0, 0, 3, 0, 0);
+        if (!connection) fail_http("redirect connect");
+        run(connection, flags, REDIRECT);
+    }
     if (!InternetCloseHandle(connection) || !InternetCloseHandle(session))
         fail_http("close");
     ExitProcess(0);
