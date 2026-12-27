@@ -52,7 +52,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "winhttp.dll", "wininet.dll", "urlmon.dll", "webio.dll", "winnlsres.dll",
     "zh-CN/winnlsres.dll.mui",
     "iertutil.dll", "windows.storage.dll", "srvcli.dll", "netutils.dll",
-    "curl.exe", "Wldap32.dll", "crypt32.dll", "sspicli.dll", "cryptbase.dll", "msasn1.dll",
+    "curl.exe", "Wldap32.dll", "crypt32.dll", "sspicli.dll", "cryptbase.dll", "dpapi.dll", "msasn1.dll",
     "secur32.dll", "normaliz.dll", "wintrust.dll", "bcrypt.dll", "bcryptprimitives.dll",
     "cryptsp.dll", "rsaenh.dll", "ncrypt.dll", "ntasn1.dll",
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
