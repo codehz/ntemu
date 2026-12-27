@@ -135,8 +135,9 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
   `GetAdaptersAddresses` 默认查询和 `DnsQueryConfig` 读取宿主全局 DNS 服务器列表；IP Helper 可枚举 IPv4/IPv6 路由并按前缀和度量值选择路由。
   使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。
-  系统自带的 `curl.exe` 可通过原版 Windows SSPI 和 `nttls.dll` 建立 HTTPS 连接。分发时将 `nttls.dll` 放在 `ntemu` 旁。
-  该提供程序兼容 Schannel 出站流接口，使用宿主 OpenSSL 校验证书和主机名，不修改 Windows 证书存储。暂不支持入站 TLS 和客户端证书。
+  原版 Windows `curl.exe`、WinHTTP 和 WinINet 使用 SSPI 与 `nttls.dll` 建立 HTTPS 连接。分发时将 `nttls.dll` 放在 `ntemu` 旁。
+  `make windows-https` 验证本地 HTTPS、主机名不匹配和不受信任的证书。Schannel 兼容提供程序使用宿主 OpenSSL 校验对端；
+  Windows 证书链检查可读取当前进程的 PEM 根证书，既不写入注册表也不替换已有 Windows 根证书。暂不支持入站 TLS 和客户端证书。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及

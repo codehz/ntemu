@@ -16,6 +16,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
+        requests.append(self.path)
         if self.path != '/ntemu':
             self.send_error(404)
             return
@@ -31,6 +32,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 secure = '--https' in sys.argv
 with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
     names = []
+    requests = []
     if secure:
         cert = Path(tmp).resolve() / 'localhost.pem'
         key = cert.with_suffix('.key')
@@ -48,6 +50,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
         for client in ['winhttp', 'wininet']:
             for mode in (['trusted', 'mismatch', 'untrusted'] if secure else ['plain']):
                 names.clear()
+                requests.clear()
                 env = os.environ.copy()
                 prefix = ''
                 if secure:
@@ -62,15 +65,24 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                              prefix + str(server.server_port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode in ('plain', 'trusted'):
-                    ok = result.returncode == 0 and result.stdout == b''.join(chunks)
+                    ok = result.returncode == 0 and result.stdout == b''.join(chunks) and requests == ['/ntemu']
                 else:
-                    ok = result.returncode == 1 and result.stdout.startswith(b'send 0x')
+                    # A transport error alone is not proof of certificate rejection.
+                    reason = b'80090322' if mode == 'mismatch' else b'80090325'
+                    with log.open('rb') as trace:
+                        rejected = any(line.startswith(b'[tls] op 222004 ') and line.rstrip().endswith(reason)
+                                       for line in trace)
+                    # WinINet maps both SSPI failures to ERROR_INTERNET_SECURITY_CHANNEL_ERROR.
+                    code = reason if client == 'winhttp' else b'00002f7d'
+                    ok = (result.returncode == 1 and result.stdout == b'send 0x' + code + b'\n'
+                          and not requests and rejected)
                 if secure:
                     ok = ok and names == [None if mode == 'mismatch' else 'localhost']
                 if not ok:
                     raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
                                      f'SNI={names}; see {log}')
-                print(f'PASS {client} {mode}')
+                detail = f' ({result.stdout.decode().strip()})' if result.returncode else ''
+                print(f'PASS {client} {mode}{detail}')
     finally:
         server.shutdown()
         thread.join()
