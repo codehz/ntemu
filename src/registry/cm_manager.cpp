@@ -3,12 +3,40 @@
 #include "overlay_codec.hpp"
 #include "store.hpp"
 
+#include <arpa/inet.h>
+#include <cstdio>
+#include <fstream>
+#include <net/if.h>
+#include <sstream>
+
 #include <cerrno>
 #include <sys/socket.h>
 #include <fcntl.h>
 #include <unistd.h>
 
 namespace nt::cm {
+
+namespace {
+
+std::u16string host_nameservers() {
+    std::ifstream config("/etc/resolv.conf");
+    std::string line, directive, address;
+    std::u16string servers;
+    unsigned count = 0;
+    while (count < 3 && std::getline(config, line)) {
+        std::istringstream fields(line.substr(0, line.find_first_of("#;")));
+        if (!(fields >> directive >> address) || directive != "nameserver") continue;
+        in6_addr binary{};
+        if (address.find('\0') != std::string::npos ||
+            (inet_pton(AF_INET, address.c_str(), &binary) != 1 &&
+             inet_pton(AF_INET6, address.c_str(), &binary) != 1)) continue;
+        if (count++) servers += u' ';
+        servers.append(address.begin(), address.end());
+    }
+    return servers;
+}
+
+} // namespace
 
 struct Manager::State {
     Tree tree;
@@ -238,7 +266,35 @@ struct Manager::State {
         if (!ok(status)) return status;
         status = seed(out.key.id, u"Hostname", u"NTEMU");
         if (!ok(status)) return status;
-        return seed(out.key.id, u"Domain", u"");
+        status = seed(out.key.id, u"Domain", u"");
+        if (!ok(status)) return status;
+
+        // Match NSI's synthetic adapter GUIDs. Keep host settings ephemeral
+        // and leave any static NameServer or guest DHCP override intact.
+        auto servers = host_nameservers();
+        if (servers.empty()) return st::SUCCESS;
+        req.name += u"\\Interfaces";
+        status = execute(req, out);
+        if (status == st::OBJECT_NAME_NOT_FOUND) return st::SUCCESS;
+        if (!ok(status)) return status;
+        auto interfaces = std::unique_ptr<struct if_nameindex, decltype(&if_freenameindex)>(
+            if_nameindex(), if_freenameindex);
+        if (!interfaces) return st::SUCCESS;
+        const auto prefix = req.name + u"\\";
+        req.op = Command::Create;
+        req.options = kCreateVolatile;
+        for (auto* it = interfaces.get(); it->if_index; ++it) {
+            char guid[39];
+            std::snprintf(guid, sizeof(guid), "{%08X-4E54-454D-8000-000000000001}", it->if_index);
+            req.name = prefix;
+            req.name.append(guid, guid + sizeof(guid) - 1);
+            status = execute(req, out);
+            if (!ok(status)) return status;
+            if (!out.created) continue;
+            status = seed(out.key.id, u"DhcpNameServer", servers);
+            if (!ok(status)) return status;
+        }
+        return st::SUCCESS;
     }
 };
 
