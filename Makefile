@@ -3,7 +3,7 @@ CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-fram
 LDLIBS ?= -luring -lssl -lcrypto -lidn2
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry console syscalls
+INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net services syscalls
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
@@ -235,7 +235,7 @@ build/tests/cm_names: tests/registry/names.cpp src/registry/registry_name.cpp sr
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
-build/tests/cm_info: tests/registry/info.cpp src/syscalls/registry_info.cpp src/syscalls/registry_info.hpp \
+build/tests/cm_info: tests/registry/info.cpp src/registry/registry_info.cpp src/registry/registry_info.hpp \
                      src/registry/registry.hpp src/common/nt.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
