@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "local_rpc.hpp"
 
 namespace nt::server {
 namespace {
@@ -81,6 +82,7 @@ struct Packet {
         io.access = msg.access;
         io.view = stage(msg.view, 6);
         io.size = msg.size;
+        io.msg_context = msg.msg_context;
         io.id = msg.id;
         io.data = std::move(msg.data);
         return st::SUCCESS;
@@ -90,6 +92,7 @@ struct Transaction {
     Signal signal;
     NTSTATUS status = st::PENDING;
     bool async = false;
+    u64 message_context = 0;
     std::unique_ptr<Packet> reply;
     void finish(NTSTATUS s) { status = s; signal.wake(); }
 };
@@ -101,6 +104,7 @@ struct Session::Endpoint {
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0, sequence = 0;
     u64 completion = 0, key = 0;
+    std::unique_ptr<Packet> connection_notice;
     Signal ready;
     void post(Packet& packet) {
         if (!completion || !packet.notify) return;
@@ -121,6 +125,7 @@ struct Session::Endpoint {
         ready.wake();
         if (completion) ss.release(0, completion);
         completion = 0;
+        connection_notice.reset();
         std::erase_if(queue, [](auto& p) { return p->msg.data[4] != 2; });
         for (auto& [id, t] : requests) if (t.status == st::PENDING) t.finish(disconnected);
     }
@@ -185,6 +190,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto& ep = create(false);
         ep.peer = obj->server_obj;
         ep.handshake = io.id;
+        ep.requests[io.id].async = io.async_connect;
         msg->from = io.port;
         ep.limit = io.size = listener.limit;
         s = ep.requests[io.id].signal.pending(fd);
@@ -238,6 +244,12 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (ep.completion) ss.release(0, ep.completion);
         ep.completion = io.completion;
         ep.key = io.key;
+        // Only IOCP consumers receive a connection notification. Ordinary
+        // receive must not deliver the already collected handshake twice.
+        if (ep.connection_notice) {
+            ep.queue.push_front(std::move(ep.connection_notice));
+            ep.ready.wake();
+        }
         for (auto& packet : ep.queue) ep.post(*packet);
         return st::SUCCESS;
     }
@@ -266,6 +278,16 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto msg = std::make_unique<Packet>(ss);
             auto s = msg->capture(c, io, 2);
             if (!ok(s)) return s;
+            if (t.async) {
+                auto accepted = std::make_unique<Packet>(ss);
+                local_rpc::Message header{};
+                header.total = sizeof(header);
+                header.type = 11; // LPC_CONNECTION_REPLY
+                accepted->msg.data.resize(sizeof(header));
+                std::memcpy(accepted->msg.data.data(), &header, sizeof(header));
+                accepted->notify = true;
+                client->connection_notice = std::move(accepted);
+            }
             t.reply = std::move(msg);
             auto& server = create(false);
             server.peer = n;
@@ -313,6 +335,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             t->second.finish(st::SUCCESS);
             return st::SUCCESS;
         }
+        msg->msg.msg_context = t->second.message_context;
         msg->notify = true;
         peer.requests.erase(t);
     } else {
@@ -322,6 +345,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
             t.async = io.flags & 1;
+            t.message_context = io.msg_context;
             if (!t.async && t.signal.pending(fd) != st::PENDING) {
                 ep.requests.erase(io.id);
                 return st::INSUFFICIENT_RESOURCES;

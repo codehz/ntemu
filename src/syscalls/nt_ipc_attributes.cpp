@@ -242,6 +242,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io) {
                   narrow(port->name).c_str(), it->second);
         io.security_level = it->second;
     }
+    if (port && (a.valid & kContext)) io.msg_context = a.context->message;
     if (a.valid & kHandle) {
         auto handle = *a.handle;
         if (handle.flags & ~0x30000u) return st::NOT_SUPPORTED;

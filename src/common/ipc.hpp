@@ -17,6 +17,9 @@ struct Ipc {
     std::vector<u8> sid;
     u32 security_level = ~0u; // absent; never a credential
 
+    bool async_connect = false;
+    u64 msg_context = 0;
+
     std::string sid_text() const {
         u64 authority = 0;
         for (size_t i = 2; i < 8; ++i) authority = (authority << 8) | sid[i];
@@ -48,6 +51,8 @@ struct Ipc {
         out.w32(sid.size());
         if (!sid.empty()) out.raw(sid.data(), sid.size());
         out.w32(security_level);
+        out.w8(async_connect);
+        out.w64(msg_context);
     }
 
     bool decode(proto::BufIn& in) {
@@ -63,16 +68,20 @@ struct Ipc {
         access = in.r32();
         name = in.rstr();
         auto bytes = in.r32();
-        if (!in.ok || action > IpcAction::Query || bytes > 56 * 1024 || in.n - in.at < bytes + 24) return false;
+        if (!in.ok || action > IpcAction::Query || bytes > 56 * 1024 || in.n - in.at < bytes + 33) return false;
         data.assign(in.p + in.at, in.p + in.at + bytes);
         in.at += bytes;
         completion = in.r64();
         key = in.r64();
         auto len = in.r32();
-        if (!in.ok || len > 68 || len + 4 != in.n - in.at) return false;
+        if (!in.ok || len > 68 || len + 13 != in.n - in.at) return false;
         sid.assign(in.p + in.at, in.p + in.at + len);
         in.at += len;
         security_level = in.r32();
+        auto notify = in.r8();
+        if (notify > 1) return false;
+        async_connect = notify;
+        msg_context = in.r64();
         if (security_level != ~0u && security_level > 3) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);
     }

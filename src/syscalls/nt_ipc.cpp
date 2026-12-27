@@ -315,6 +315,7 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         if (s != st::SUCCESS) return s;
     }
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
+    io.async_connect = !(c.arg32(4) & kSyncRequest);
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
                          c.arg(9), c.arg(10), true, extended}, std::move(io));
 }
@@ -387,7 +388,7 @@ NTSTATUS exchange(Exchange args) {
         ipc_deliver(port->server_obj, 0, io);
         return st::ACCESS_VIOLATION;
     }
-    s = ipc_deliver(port->server_obj, args.receive_attrs, io);
+    s = ipc_deliver(port->server_obj, args.receive_attrs, io, io.msg_context);
     if (!ok(s)) return s;
     if (!args.alpc && (receive == IpcAction::Listen || (io.data.size() >= sizeof(Message) && io.data[4] == 10))) {
         std::lock_guard guard(listeners_mu);
