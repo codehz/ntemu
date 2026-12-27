@@ -1,4 +1,6 @@
 #include "association.hpp"
+#include "host.hpp"
+#include "kernel_client.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "local_rpc.hpp"
@@ -6,11 +8,6 @@
 
 namespace nt::lrpc {
 namespace {
-constexpr Interface interfaces[] = {
-    {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
-    {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3},
-    {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005},
-};
 void put(std::vector<u8>& message, size_t offset, u32 value) {
     std::memcpy(message.data() + offset, &value, sizeof(value));
 }
@@ -25,7 +22,7 @@ void finish(std::vector<u8>& message, u32 kind, u32 call) {
 }
 Registration registration(size_t index, std::u16string_view name) {
     name.remove_prefix(name.rfind(u'\\') + 1);
-    return {interfaces[index], std::string(name.begin(), name.end())};
+    return {endpoints[index].interface, std::string(name.begin(), name.end())};
 }
 void fault(std::vector<u8>& message, u32 error) {
     auto req = parse_request(message);
@@ -45,8 +42,14 @@ void Association::dispatch(std::vector<u8>& message) {
     std::vector<u8> response(56 * 1024);
     auto payload = std::span(response).subspan(64);
     u32 written = 0;
+    std::vector<Registration> live;
+    if (endpoint == 1) {
+        auto mask = client().live_endpoints();
+        for (size_t i = 0; i < listeners.size(); ++i)
+            if (mask & (1u << i)) live.push_back(listeners[i]);
+    }
     auto s = endpoint == 0 ? scm.invoke(req->opnum, req->input, payload, written) :
-             endpoint == 1 ? epm_rpc(listeners, req->opnum, req->input, payload, written) :
+             endpoint == 1 ? epm_rpc(live, req->opnum, req->input, payload, written) :
                              winhttp_rpc(req->opnum, req->input, payload, written);
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);
     response.resize(64 + written);

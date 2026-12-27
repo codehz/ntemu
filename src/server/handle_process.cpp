@@ -15,15 +15,16 @@ static u64 make_token() {
 
 }  // namespace
 
-void Server::wake_host() {
+void Server::wake_host(Reservation& host) {
     if (host.event < 0) return;
     while (::eventfd_write(host.event, 1) < 0 && errno == EINTR) {}
     close_fd(host.event);
 }
 
 NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) {
-    if (std::find(std::begin(service_ports), std::end(service_ports), name) == std::end(service_ports))
-        return st::SUCCESS;
+    auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return name == e.name; });
+    if (ep == std::end(endpoints)) return st::SUCCESS;
+    auto& host = hosts[ep->identity];
     if (host.draining) {
         if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
@@ -42,14 +43,15 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     t->sync_fd = make_wait_fd();
     host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (host.event < 0 || p->sync_fd < 0 || t->sync_fd < 0) {
-        wake_host();
+        wake_host(host);
         return st::INSUFFICIENT_RESOURCES;
     }
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
-    ps->system_kind = "services";
-    // Server-reserved native services run as LocalSystem (S-1-5-18).
-    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
+    ps->system_kind = kind(ep->identity);
+    // LocalSystem S-1-5-18 and NetworkService S-1-5-20 are distinct NT processes.
+    if (ep->identity != Identity::User)
+        ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(ep->identity == Identity::System ? 18 : 20), 0, 0, 0};
     ps->auth = make_token();
     p->image_path = u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
@@ -60,18 +62,18 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     host.pid = pid;
     ++host.generation;
     host.deadline = Clock::now() + std::chrono::seconds(10);
-    host.child = spawn_host(pid, ss.procs.at(pid)->auth);
-    LOG_TRACE("[host] instance=%d kind=services generation=%llu pid=%llu endpoint=%s", ::getpid(),
+    host.child = spawn_host(ep->identity, pid, ss.procs.at(pid)->auth);
+    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), kind(ep->identity),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
     host.child = 0;
     host.pid = 0;
-    wake_host();
+    wake_host(host);
     cleanup_process(*ss.procs.at(pid));
     return st::UNSUCCESSFUL;
 }
 
-Clock::time_point Server::monitor_host(Clock::time_point now) {
+Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now) {
     if (!host.child) return Clock::time_point::max();
     if (::waitpid(host.child, nullptr, WNOHANG) == host.child) {
         auto it = ss.procs.find(host.pid);
@@ -82,11 +84,12 @@ Clock::time_point Server::monitor_host(Clock::time_point now) {
             else while (ss.procs.count(host.pid) && !ss.procs.at(host.pid)->conns.empty())
                 close_conn((*ss.procs.at(host.pid)->conns.begin())->fd);
         }
-        wake_host();
+        wake_host(host);
         host.pid = 0;
         host.child = 0;
         host.listening = false;
         host.draining = false;
+        host.published = 0;
         return Clock::time_point::max();
     }
     if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
@@ -556,24 +559,49 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (s == st::PENDING) {
                 BufOut out;
                 out.w32(s);
+                auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return name == e.name; });
+                auto& host = hosts.at(ep->identity);
                 out.w64(host.draining ? 0 : host.generation);
                 reply(conn, out, host.event);
             } else reply_status(conn, s);
             break;
         }
+        case Op::LiveEndpoints: {
+            close_in_fd();
+            u32 mask = 0;
+            for (auto& [id, h] : hosts) {
+                auto it = ss.procs.find(h.pid);
+                if (h.listening && it != ss.procs.end() && !it->second->exited) mask |= h.published;
+            }
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.w32(mask);
+            reply(conn, out);
+            break;
+        }
         case Op::PublishHost: {
             close_in_fd();
             s = st::ACCESS_DENIED;
+            auto mask = in.r32();
+            auto owner = std::find_if(hosts.begin(), hosts.end(), [&](auto& h) { return h.second.pid == conn.pid; });
+            if (!in.ok || owner == hosts.end() || mask != endpoint_mask(owner->first)) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            auto& host = owner->second;
             if (!host.draining && conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.listening) {
                 s = st::SUCCESS;
-                for (std::u16string name : service_ports) {
+                for (auto& ep : endpoints) {
+                    if (ep.identity != owner->first) continue;
+                    std::u16string name = ep.name;
                     std::shared_ptr<Object> obj;
                     if (!ok(k.ns().resolve(name, true, true, obj)) || !obj || !ss.ipc_ports.count(obj->server_obj) ||
                         !ss.holds_ref(conn.pid, obj->server_obj)) s = st::INVALID_HANDLE;
                 }
                 if (ok(s)) {
+                    host.published = mask;
                     host.listening = true;
-                    wake_host();
+                    wake_host(host);
                 }
             }
             reply_status(conn, s);
@@ -600,8 +628,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }
-            if (!kind.empty() && (pid != host.pid || host.child != static_cast<int>(host_pid) ||
-                                  Clock::now() >= host.deadline)) {
+            auto host = reservation(pid);
+            if (!kind.empty() && (!host || host->draining || host->child != static_cast<int>(host_pid) ||
+                                  Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }

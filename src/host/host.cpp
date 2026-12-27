@@ -31,35 +31,37 @@ void respond(Ipc& io) {
 }
 } // namespace
 
-int run_host(u64 pid, u64 auth) {
+int run_host(Identity identity, u64 pid, u64 auth) {
     signal(SIGTERM, stop);
-    auto ap = client().attach_process(pid, auth, "services");
+    auto ap = client().attach_process(pid, auth, kind(identity));
     if (!ok(ap.status)) return 70;
     if (!ok(client().set_process_ready(ap.proc_obj, 0, 0, 0, 0, 0))) return 70;
-    constexpr size_t count = std::size(service_ports);
+    constexpr size_t count = std::size(endpoints);
     Registration registrations[count];
     u64 ports[count];
     pollfd waits[count];
     for (size_t i = 0; i < count; ++i) {
+        registrations[i] = lrpc::registration(i, endpoints[i].name);
+        waits[i] = {-1, POLLIN, 0};
+        if (endpoints[i].identity != identity) continue;
         Ipc io;
         io.action = IpcAction::Create;
         io.flags = OBJ_CASE_INSENSITIVE;
-        io.name = service_ports[i];
+        io.name = endpoints[i].name;
         io.size = 56 * 1024;
         int fd;
         if (!ok(client().ipc(io, fd))) return 70;
         ports[i] = io.port;
-        registrations[i] = lrpc::registration(i, service_ports[i]);
         waits[i].fd = -1;
     }
-    if (!ok(client().publish_host())) return 70;
+    if (!ok(client().publish_host(endpoint_mask(identity)))) return 70;
     std::map<u64, Connection> peers;
     size_t active = 0;
     while (!stopping) {
         std::vector<pollfd> pollset;
         for (size_t i = 0; i < count; ++i) {
             auto& w = waits[i];
-            if (w.fd < 0 || w.revents) {
+            if (endpoints[i].identity == identity && (w.fd < 0 || w.revents)) {
                 if (w.fd >= 0) ::close(w.fd);
                 w = {-1, POLLIN, 0};
                 Ipc io;
@@ -123,7 +125,7 @@ int run_host(u64 pid, u64 auth) {
             if (peer.fd >= 0) pollset.push_back({peer.fd, POLLIN, 0});
             ++it;
         }
-        for (auto& w : waits) busy |= w.fd < 0;
+        for (size_t i = 0; i < count; ++i) busy |= endpoints[i].identity == identity && waits[i].fd < 0;
         if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
             if (errno != EINTR) return 70;
             continue;

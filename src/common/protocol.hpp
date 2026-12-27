@@ -89,6 +89,7 @@ enum class Op : u32 {
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
+    LiveEndpoints = 89,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

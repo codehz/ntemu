@@ -298,9 +298,18 @@ NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, in
     return s;
 }
 
-NTSTATUS KernelClient::publish_host() {
+u32 KernelClient::live_endpoints() {
     std::vector<u8> rsp;
-    call(Op::PublishHost, {}, rsp);
+    call(Op::LiveEndpoints, {}, rsp);
+    BufIn in(rsp);
+    return in.r32() == st::SUCCESS ? in.r32() : 0;
+}
+
+NTSTATUS KernelClient::publish_host(u32 mask) {
+    BufOut out;
+    out.w32(mask);
+    std::vector<u8> rsp;
+    call(Op::PublishHost, out.b, rsp);
     return BufIn(rsp).r32();
 }
 

@@ -44,10 +44,13 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     if (argc >= 2 && std::string(argv[1]) == "--system-process") {
         char root[PATH_MAX];
-        if (argc != 7 || std::strcmp(argv[2], "services") || !realpath(argv[5], root)) return 70;
+        if (argc != 7 || !realpath(argv[5], root)) return 70;
         fs_init(root);
         g_verbose = std::atoi(argv[6]);
-        return run_host(std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
+        for (auto id : {Identity::System, Identity::NetworkService})
+            if (!std::strcmp(argv[2], kind(id)))
+                return run_host(id, std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
+        return 70;
     }
     if (argc >= 2 && std::string(argv[1]) == "--server") {
         const char* root = argc >= 4 ? argv[3] : std::getenv("NTEMU_ROOT");

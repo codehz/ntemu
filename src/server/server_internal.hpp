@@ -8,6 +8,7 @@
 #endif
 
 #include "ipc.hpp"
+#include "host.hpp"
 
 namespace nt::server {
 
@@ -15,17 +16,23 @@ struct Server {
     RegistryWorker registry;  // Outlives Session and the last key's watch cancellation.
     u64 next_connection = 1;
     Session ss;
-    struct {
+    struct Reservation {
+        u32 published = 0;
         u64 pid = 0, generation = 0;
         int child = 0, event = -1;
         bool listening = false, draining = false;
         Clock::time_point deadline;
-    } host;
-    void wake_host();
+    };
+    std::map<Identity, Reservation> hosts;
+    Reservation* reservation(u64 pid) {
+        for (auto& [id, h] : hosts) if (pid && pid == h.pid) return &h;
+        return nullptr;
+    }
+    void wake_host(Reservation&);
     NTSTATUS bootstrap(Conn&, const std::u16string&, u64);
-    Clock::time_point monitor_host(Clock::time_point now);
+    Clock::time_point monitor_host(Reservation&, Clock::time_point now);
     std::string system_root;
-    int spawn_host(u64 pid, u64 auth);
+    int spawn_host(Identity, u64 pid, u64 auth);
     Kernel& k = kernel();
     void handle_job(Conn& conn, BufIn& in);
     NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);

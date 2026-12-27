@@ -31,6 +31,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ProcessStatus:
         case Op::CreateProcess:
         case Op::Bootstrap:
+        case Op::LiveEndpoints:
         case Op::PublishHost:
         case Op::AttachProcess:
         case Op::SetProcessReady:
@@ -183,7 +184,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
     auto external_keepalive = [&] {
         for (auto& entry : srv->ss.conns) {
             auto& c = *entry.second;
-            if (c.registry_peer || !c.pid || c.pid != srv->host.pid) return true;
+            if (c.registry_peer || !srv->reservation(c.pid)) return true;
         }
         return false;
     };
@@ -192,8 +193,14 @@ int run_server(const std::string& socket_path, const std::string& root) {
     for (;;) {
         auto now = Clock::now();
         Clock::time_point next_wake = srv->ss.expire_timers(now);
+        bool running = false, draining = false;
+        for (auto& [id, host] : srv->hosts) {
+            next_wake = std::min(next_wake, srv->monitor_host(host, now));
+            running |= host.child != 0;
+            draining |= host.draining;
+        }
         if (!external_keepalive()) {
-            if (had_client && !srv->host.draining) {
+            if (had_client && !draining) {
                 if (idle_since == Clock::time_point{}) idle_since = now;
                 next_wake = std::min(next_wake, idle_since + std::chrono::milliseconds(300));
             } else {
@@ -202,10 +209,9 @@ int run_server(const std::string& socket_path, const std::string& root) {
         } else {
             idle_since = Clock::time_point{};
         }
-        auto host_wake = srv->monitor_host(now);
-        if (!srv->host.child && idle_since != Clock::time_point{})
+        if (!running && idle_since != Clock::time_point{})
             next_wake = std::min(next_wake, idle_since + std::chrono::milliseconds(300));
-        arm_timer(std::min(next_wake, host_wake));
+        arm_timer(next_wake);
 
         epoll_event events[64];
         int n = ::epoll_wait(srv->epoll_fd, events, 64, -1);
@@ -290,9 +296,9 @@ int run_server(const std::string& socket_path, const std::string& root) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= std::chrono::milliseconds(300)) {
-                    auto& host = srv->host;
-                    if (!host.child) break;
-                    if (!host.draining) {
+                    if (!running) break;
+                    for (auto& [id, host] : srv->hosts) {
+                        if (!host.child || host.draining) continue;
                         host.draining = true;
                         host.listening = false;
                         host.deadline = now2 + std::chrono::milliseconds(500);
