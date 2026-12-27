@@ -51,11 +51,15 @@ static void complete(Transfer* t, const char* stage) {
     if (!t->status || t->error) test_fail(stage, 2);
 }
 
-static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method, Wide path) {
     prepare(t);
-    t->request = HttpOpenRequestW(connection, L"GET", path, 0, 0, 0, 0x84400000 | flags, (ULONG_PTR)t);
+    t->request = HttpOpenRequestW(connection, method, path, 0, 0, 0, 0x84400000 | flags, (ULONG_PTR)t);
     if (!t->request) fail_http("request");
     if (InternetSetStatusCallbackW(t->request, callback) == (HttpCallback)-1) fail_http("callback");
+}
+
+static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+    open_async(t, connection, flags, L"GET", path);
     if (pending(HttpSendRequestW(t->request, 0, 0, 0, 0), "async send")) complete(t, "send callback");
 }
 
@@ -74,6 +78,26 @@ static void drain(Transfer* t, BOOL waiting) {
     finish(t);
 }
 
+static BOOL write_async(HANDLE context, const void* bytes, DWORD size, DWORD* written) {
+    Transfer* t = context;
+    if (pending(InternetWriteFile(t->request, bytes, size, written), "async write"))
+        complete(t, "write callback");
+    return 1;
+}
+
+static void post_async(HANDLE connection, DWORD flags) {
+    static Transfer post;
+    open_async(&post, connection, flags, L"POST", L"/stream");
+    InternetBuffers input = {.size = sizeof(input), .headers = headers, .header_length = HEADER_LEN,
+                             .total = sizeof(body)};
+    if (pending(HttpSendRequestExW(post.request, &input, 0, 0, (ULONG_PTR)&post), "begin upload"))
+        complete(&post, "begin callback");
+    upload(&post, write_async);
+    if (pending(HttpEndRequestW(post.request, 0, 0, (ULONG_PTR)&post), "end upload"))
+        complete(&post, "end callback");
+    drain(&post, begin_read(&post));
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -81,6 +105,7 @@ static void run_async(HANDLE connection, DWORD flags) {
     start(&release, connection, flags, L"/release");
     drain(&release, begin_read(&release));
     drain(&held, 1);
+    post_async(connection, flags);
 
     static Transfer cancel;
     start(&cancel, connection, flags, L"/pending");
