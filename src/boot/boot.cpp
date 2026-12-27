@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -359,6 +360,17 @@ static std::vector<std::u16string> default_environment() {
     };
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
+    // OpenSSL-based guests need a DOS path. Leave explicit child environment
+    // blocks and the Windows certificate store untouched.
+    if (const char* bundle = std::getenv("SSL_CERT_FILE")) {
+        if (*bundle == '/') out.push_back(u"SSL_CERT_FILE=" + host_to_dos(bundle));
+    } else {
+        for (auto path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}) {
+            if (access(path, R_OK) != 0) continue;
+            out.push_back(u"SSL_CERT_FILE=" + host_to_dos(path));
+            break;
+        }
+    }
     std::sort(out.begin(), out.end(), [](const std::u16string& a, const std::u16string& b) { return upcase(a) < upcase(b); });
     return out;
 }

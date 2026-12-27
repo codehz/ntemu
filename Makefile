@@ -117,6 +117,9 @@ cmake-upstream: all
 python-net: all
 	@python3 tests/python_net.py
 
+python-https: all
+	@python3 tests/python_https.py
+
 python-threads: all
 	@python3 tests/python_threads.py
 
@@ -257,6 +260,6 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess \
+.PHONY: all clean hello check tests test compat registry-cold python-net python-https python-threads python-subprocess \
         python-spawn python-queue python-pool python-files python-wal python-shm python-workers python-manager \
         python-broken python-concurrency python-soak python-soak-io python-soak-shared-io python-soak-consumers
