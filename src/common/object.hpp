@@ -22,6 +22,10 @@ const char* type_name(ObjType t);
 
 struct Thread;
 
+inline bool is_transferable_sync(ObjType t) {
+    return t == ObjType::Semaphore || t == ObjType::IoCompletion;
+}
+
 inline bool is_waitable_type(ObjType t) {
     return t == ObjType::Event || t == ObjType::Mutant || t == ObjType::Semaphore ||
            t == ObjType::Process || t == ObjType::Thread || t == ObjType::Timer;

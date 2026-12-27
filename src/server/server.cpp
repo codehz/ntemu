@@ -1684,7 +1684,7 @@ struct Server {
                 ps->inherited = inh;
                 for (const auto& h : inh) {
                     auto obj = ss.find_object(h.objid);
-                    if (obj && (obj->type == ObjType::Pipe || obj->type == ObjType::Semaphore))
+                    if (obj && (obj->type == ObjType::Pipe || is_transferable_sync(obj->type)))
                         ps->transfers[h.handle] = {h.objid, h.access, h.attributes, true};
                 }
                 ps->threads[tid] = t;
@@ -2281,7 +2281,7 @@ struct Server {
                 auto pit = ss.procs.find(conn.pid);
                 auto obj = ss.find_object(id);
                 if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
-                    (obj->type != ObjType::Pipe && obj->type != ObjType::Semaphore) ||
+                    (obj->type != ObjType::Pipe && !is_transferable_sync(obj->type)) ||
                     !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
@@ -2304,7 +2304,7 @@ struct Server {
                 close_in_fd();
                 auto source = ss.procs.find(src), target = ss.procs.find(dst);
                 if (!in.ok || source == ss.procs.end() || target == ss.procs.end() ||
-                    (src != conn.pid && dst != conn.pid)) {
+                    source->second->exited || target->second->exited || (src != conn.pid && dst != conn.pid)) {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }

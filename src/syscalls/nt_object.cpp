@@ -108,7 +108,7 @@ NTSYS(NtDuplicateObject) {
     // with DUPLICATE_CLOSE_SOURCE. Keep it server-owned until the first local use.
     if (target_process != kCurrentProcess && target_out && !(options & kCloseSource)) {
         auto obj = handles().get(source_handle);
-        if (obj && (obj->type == ObjType::Semaphore ||
+        if (obj && (is_transferable_sync(obj->type) ||
                     (obj->type == ObjType::File && static_cast<File&>(*obj).dev == File::Dev::Pipe))) {
             if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
             return client().duplicate_handle(process().pid, source_handle & ~3ull, process().pid,
