@@ -12,10 +12,47 @@ static const WORD headers[] = L"X-Upload: binary\r\n";
 enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
 static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
 
+#define HTTP_ASYNC 0x10000000
+typedef void (*HttpCallback)(HANDLE, ULONG_PTR, DWORD, void*, DWORD);
+typedef struct { ULONG_PTR result; DWORD error; } AsyncResult;
+typedef struct {
+    HANDLE request, ready, closed;
+    DWORD status, count, error;
+    char data[8];
+} Transfer;
+
+static BOOL async_mode;
+
+static void prepare(Transfer* t) {
+    t->ready = CreateEventA(0, 0, 0, 0);
+    t->closed = CreateEventA(0, 0, 0, 0);
+    if (!t->ready || !t->closed) test_fail("events", 2);
+}
+
+static void wait_for(HANDLE event, const char* stage) {
+    if (WaitForSingleObject(event, 4000) != WAIT_OBJECT_0) test_fail(stage, 2);
+}
+
+static void finish(Transfer* t) {
+    wait_for(t->closed, "closing callback");
+    CloseHandle(t->ready);
+    CloseHandle(t->closed);
+}
+
+static void emit(Transfer* t) {
+    DWORD written;
+    if (t->count > sizeof(t->data) || !WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), t->data, t->count, &written, 0)
+        || written != t->count) test_fail("async output", 2);
+}
+
 static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
     char* port = arg;
     while (*arg) if (*arg++ == ' ') port = arg;
+    if (*port == 'a') {
+        async_mode = 1;
+        ++port;
+    }
     *host = L"localhost";
     *flags = 0;
     if (*port == 's' || *port == 'i') {

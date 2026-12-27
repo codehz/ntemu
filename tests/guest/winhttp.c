@@ -10,6 +10,67 @@ IMPORT BOOL WinHttpReadData(HANDLE, void*, DWORD, DWORD*);
 IMPORT BOOL WinHttpCloseHandle(HANDLE);
 IMPORT BOOL WinHttpWriteData(HANDLE, const void*, DWORD, DWORD*);
 IMPORT BOOL WinHttpSetTimeouts(HANDLE, int, int, int, int);
+IMPORT HttpCallback WinHttpSetStatusCallback(HANDLE, HttpCallback, DWORD, ULONG_PTR);
+
+enum { CLOSING = 0x800, HEADERS = 0x20000, READ = 0x80000, ERROR = 0x200000, SENT = 0x400000 };
+
+static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info, DWORD size) {
+    Transfer* t = (Transfer*)context;
+    if (!t || t->request != request) test_fail("wrong context", 2);
+    if (status == CLOSING) {
+        SetEvent(t->closed);
+        return;
+    }
+    if (status == READ) {
+        if (size && info != t->data) test_fail("wrong buffer", 2);
+        t->count = size;
+    }
+    if (status == ERROR) t->error = ((AsyncResult*)info)->error;
+    t->status = status;
+    SetEvent(t->ready);
+}
+
+static void expect(Transfer* t, DWORD status, const char* stage) {
+    wait_for(t->ready, stage);
+    if (t->status != status) test_fail(stage, 2);
+}
+
+static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+    prepare(t);
+    t->request = WinHttpOpenRequest(connection, L"GET", path, 0, 0, 0, flags);
+    if (!t->request) fail_http("request");
+    if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | ERROR | CLOSING, 0)
+        == (HttpCallback)-1) fail_http("callback");
+    if (!WinHttpSendRequest(t->request, 0, 0, 0, 0, 0, (ULONG_PTR)t)) fail_http("async send");
+    expect(t, SENT, "send callback");
+    if (!WinHttpReceiveResponse(t->request, 0)) fail_http("async receive");
+    expect(t, HEADERS, "headers callback");
+}
+
+static void begin_read(Transfer* t) {
+    if (!WinHttpReadData(t->request, t->data, sizeof(t->data), 0)) fail_http("async read");
+}
+
+static void drain(Transfer* t) {
+    for (;;) {
+        expect(t, READ, "read callback");
+        if (!t->count) break;
+        emit(t);
+        begin_read(t);
+    }
+    if (!WinHttpCloseHandle(t->request)) fail_http("async close");
+    finish(t);
+}
+
+static void run_async(HANDLE connection, DWORD flags) {
+    static Transfer held, release;
+    start(&held, connection, flags, L"/hold");
+    begin_read(&held);
+    start(&release, connection, flags, L"/release");
+    begin_read(&release);
+    drain(&release);
+    drain(&held);
+}
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     BOOL post = op == POST || op == STREAM;
@@ -29,14 +90,15 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
 }
 
 void mainCRTStartup(void) {
-    HANDLE session = WinHttpOpen(L"ntemu", 1, 0, 0, 0); // direct
-    if (!session) fail_http("open");
     Wide host;
     DWORD flags;
     WORD port = http_port(&host, &flags);
+    HANDLE session = WinHttpOpen(L"ntemu", 1, 0, 0, async_mode ? HTTP_ASYNC : 0); // direct
+    if (!session) fail_http("open");
     HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");
-    for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
+    if (async_mode) run_async(connection, flags);
+    else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
     if (!WinHttpCloseHandle(connection) || !WinHttpCloseHandle(session))
         fail_http("close");
     ExitProcess(0);

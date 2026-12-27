@@ -19,6 +19,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         requests.append((self.path, self.client_address))
+        if self.path in ('/hold', '/release'):
+            held = self.path == '/hold'
+            payload = b'held\0response' if held else b'released'
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            # A blocking read or a serialized connection pool cannot complete this pair.
+            if held and not release.wait(5):
+                self.close_connection = True
+                return
+            self.wfile.write(payload)
+            if not held:
+                release.set()
+            return
         if self.path in ('/cancel', '/timeout'):
             self.send_response(200)
             self.send_header('Content-Length', '1048576')
@@ -80,7 +94,13 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
     thread.start()
     try:
         for client in ['winhttp', 'wininet']:
-            for mode in (['trusted', 'mismatch', 'untrusted'] if secure else ['plain']):
+            modes = ['trusted', 'mismatch', 'untrusted'] if secure else ['plain']
+            if client == 'winhttp':
+                modes.append('async')
+            if '--async-only' in sys.argv:
+                modes = [mode for mode in modes if mode == 'async']
+            for mode in modes:
+                release = threading.Event()
                 names.clear()
                 requests.clear()
                 env = os.environ.copy()
@@ -91,12 +111,19 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                         env.pop('SSL_CERT_FILE', None)
                     else:
                         env['SSL_CERT_FILE'] = str(cert)
-                log = Path(f'build/{client}-{mode}.log')
+                if mode == 'async':
+                    prefix = 'a' + prefix
+                suffix = 'async-tls' if secure and mode == 'async' else mode
+                log = Path(f'build/{client}-{suffix}.log')
                 with log.open('wb') as errors:
                     result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
                                              prefix + str(server.server_port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
-                if mode in ('plain', 'trusted'):
+                if mode == 'async':
+                    ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response'
+                          and [path for path, peer in requests] == ['/hold', '/release']
+                          and len({peer for path, peer in requests}) == 2)
+                elif mode in ('plain', 'trusted'):
                     ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2 + b''.join(chunks)
                           and [path for path, peer in requests] == expected
                           and len({peer for path, peer in requests[:4]}) == 1
@@ -112,7 +139,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                     ok = (result.returncode == 1 and result.stdout == b'send 0x' + code + b'\n'
                           and not requests and rejected)
                 if secure:
-                    if mode == 'trusted':
+                    if mode in ('trusted', 'async'):
                         ok = ok and names == ['localhost'] * len({peer for path, peer in requests})
                     else:
                         ok = ok and names == [None if mode == 'mismatch' else 'localhost']
@@ -120,7 +147,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                     raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
                                      f'SNI={names}, requests={requests}; see {log}')
                 detail = f' ({result.stdout.decode().strip()})' if result.returncode else ''
-                print(f'PASS {client} {mode}{detail}')
+                print(f'PASS {client} {suffix}{detail}')
     finally:
         server.shutdown()
         thread.join()
