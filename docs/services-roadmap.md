@@ -1,6 +1,6 @@
 # ntemu 用户态服务开发路线图
 
-**状态：设计提案，尚未实施。** 本文描述目标架构、迁移顺序和验收条件。现有能力以 [系统调用说明](syscalls.md) 和源码为准。文中的新增模块、入口及状态名均为建议，不是现有 API。
+**状态：P0–P4 已实施并通过验证。** 首个里程碑由原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP 服务。宿主按 LocalSystem、NetworkService、LocalService 身份分开运行，合并并发冷启动请求，空闲后排空退出；注册表所有者在对端仍连接时保持运行。代理配置按进程隔离，PAC 下载不阻塞 SCM 状态查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。P5（基于注册表的 SCM 管理、服务状态机和 PE 服务控制）与 P6（迁移 DNS、LSA、CSR，移除 `LocalRpcPort` 和其余特殊路径）尚未实施。
 
 ## 1. 目标与边界
 
