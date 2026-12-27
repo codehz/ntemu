@@ -35,6 +35,13 @@ AddressSpace& AddressSpace::get() {
     return as;
 }
 
+// PAGE_TARGETS_INVALID (allocate) / PAGE_TARGETS_NO_UPDATE (protect)
+// controls CFG metadata, not page access. We don't maintain a CFG bitmap.
+static u32 page_access(u32 prot) {
+    constexpr u32 targets = 0x40000000;
+    return (prot & 0xf0) ? prot & ~targets : prot;
+}
+
 bool valid_protection(u32 prot) {
     u32 base = prot & 0xFF;
     return base && !(base & (base - 1)) && !(prot & ~0x7FFu);
@@ -238,6 +245,7 @@ NTSTATUS AddressSpace::join_placeholders(u64 start, u64 size) {
 NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const VmPlacement& where) {
     if (!size) return invalid_param(4);
     if (!(type & (MEM_COMMIT | MEM_RESERVE | MEM_RESET))) return invalid_param(5);
+    prot = page_access(prot);
     if (!valid_protection(prot)) return st::INVALID_PAGE_PROTECTION;
     if (type & MEM_RESET) return st::SUCCESS;
     std::lock_guard lk(mu_);
@@ -346,6 +354,7 @@ NTSTATUS AddressSpace::free(u64& base, u64& size, u32 type) {
 }
 
 NTSTATUS AddressSpace::protect(u64& base, u64& size, u32 prot, u32& old_prot) {
+    prot = page_access(prot);
     if (!valid_protection(prot)) return st::INVALID_PAGE_PROTECTION;
     std::lock_guard lk(mu_);
     u64 start = align_down(base, kPage);

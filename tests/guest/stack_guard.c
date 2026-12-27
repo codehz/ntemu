@@ -9,6 +9,7 @@ struct Memory {
 __declspec(dllimport) ULONG_PTR VirtualQuery(const void*, struct Memory*, ULONG_PTR);
 __declspec(dllimport) void* VirtualAlloc(void*, ULONG_PTR, DWORD, DWORD);
 __declspec(dllimport) BOOL VirtualFree(void*, ULONG_PTR, DWORD);
+__declspec(dllimport) BOOL VirtualProtect(void*, ULONG_PTR, DWORD, DWORD*);
 ULONG_PTR __readgsqword(DWORD);
 #pragma intrinsic(__readgsqword)
 
@@ -51,6 +52,15 @@ void mainCRTStartup(void) {
     } __except (_exception_code() == 0x80000001) {
         touch((ULONG_PTR)page);
     }
+    VirtualFree(page, 0, 0x8000);
+    // V8 recommits writable code pages with PAGE_TARGETS_INVALID.
+    page = VirtualAlloc(0, 4096, 0x3000, 4);
+    struct Memory m;
+    DWORD old;
+    if (!page || VirtualAlloc(page, 4096, 0x1000, 0x40000020) != page ||
+        !VirtualQuery(page, &m, sizeof(m)) || m.protect != 0x20 ||
+        !VirtualProtect(page, 4096, 0x40000040, &old) || old != 0x20 ||
+        VirtualProtect(page, 4096, 0x40000004, &old)) test_fail("CFG protection\n", 9);
     VirtualFree(page, 0, 0x8000);
     HANDLE h = CreateThread(0, 65536, probe, (void*)1, 0, 0);
     if (!h || WaitForSingleObject(h, 5000) || !finished) test_fail("worker\n", 8);
