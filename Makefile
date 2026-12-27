@@ -66,6 +66,14 @@ python-threads: all
 python-subprocess: all
 	@python3 tests/python_subprocess.py
 
+python-files: all
+	@python3 tests/python_files.py
+
+python-spawn: all
+	@python3 tests/python_spawn.py
+
+python-concurrency: python-threads python-subprocess python-spawn python-files
+
 build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DREGISTRY_READ_ONLY $< -o build/tests/registry_read.obj
@@ -88,4 +96,4 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess
+.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess python-spawn python-files python-concurrency
