@@ -36,18 +36,18 @@ struct MapReply {
 
 NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
     written = 0;
-    if (method != 3 && method != 8) return st::NOT_SUPPORTED;
-    // The asynchronous variant uses reference pointers for object and
+    if (method != 3 && method != 7 && method != 8) return st::NOT_SUPPORTED;
+    // Both SID-aware variants use reference pointers for object and
     // tower, followed by an optional conformant server SID.
     if (input.size() < 4) return st::INVALID_PARAMETER;
-    const bool async = method == 8;
-    size_t object_size = async || word(input.data()) ? 16 : 0;
-    if (!async) input = input.subspan(4);
+    const bool with_sid = method != 3;
+    size_t object_size = with_sid || word(input.data()) ? 16 : 0;
+    if (!with_sid) input = input.subspan(4);
     if (input.size() < object_size + 12 + 24) return st::INVALID_PARAMETER;
     constexpr u8 nil[20]{};
     bool match = !std::memcmp(input.data(), nil, object_size);
     input = input.subspan(object_size);
-    if (!async) {
+    if (!with_sid) {
         if (!word(input.data())) return st::INVALID_PARAMETER;
         input = input.subspan(4);
     }
@@ -56,7 +56,7 @@ NTSTATUS epm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     if (word(input.data()) != length || input.size() < 8 + aligned(length) + 24) return st::INVALID_PARAMETER;
     auto tower = input.subspan(8, length);
     input = input.subspan(8 + aligned(length));
-    if (async) {
+    if (with_sid) {
         if (input.size() < 28) return st::INVALID_PARAMETER;
         bool sid = word(input.data());
         input = input.subspan(4);
