@@ -32,6 +32,7 @@ constexpr NTSTATUS TIMER_RESUME_IGNORED = 0x40000025;
 constexpr NTSTATUS IMAGE_NOT_AT_BASE = 0x40000003;
 constexpr NTSTATUS NO_YIELD_PERFORMED = 0x40000024;
 constexpr NTSTATUS GUARD_PAGE_VIOLATION = 0x80000001;
+constexpr NTSTATUS DATATYPE_MISALIGNMENT = 0x80000002;
 constexpr NTSTATUS BREAKPOINT = 0x80000003;
 constexpr NTSTATUS SINGLE_STEP = 0x80000004;
 constexpr NTSTATUS NO_MORE_FILES = 0x80000006;
@@ -107,6 +108,11 @@ constexpr NTSTATUS DLL_NOT_FOUND = 0xC0000135;
 constexpr NTSTATUS ENTRYPOINT_NOT_FOUND = 0xC0000139;
 constexpr NTSTATUS INVALID_ADDRESS = 0xC0000141;
 constexpr NTSTATUS PIPE_BROKEN = 0xC000014B;
+constexpr NTSTATUS REGISTRY_CORRUPT = 0xC000014C;
+constexpr NTSTATUS REGISTRY_IO_FAILED = 0xC000014D;
+constexpr NTSTATUS NOT_REGISTRY_FILE = 0xC000015C;
+constexpr NTSTATUS KEY_DELETED = 0xC000017C;
+constexpr NTSTATUS CHILD_MUST_BE_VOLATILE = 0xC0000181;
 constexpr NTSTATUS NOT_FOUND = 0xC0000225;
 constexpr NTSTATUS PORT_NOT_SET = 0xC0000353;
 }  // namespace st
@@ -120,6 +126,37 @@ constexpr u64 kCurrentThread = ~0ull - 1;
 constexpr u64 kCurrentProcessToken = ~0ull - 3;
 constexpr u64 kCurrentThreadToken = ~0ull - 4;
 constexpr u64 kCurrentThreadEffectiveToken = ~0ull - 5;
+
+// Variable-length NT registry information. Use offsetof, not sizeof, for the prefix.
+struct KeyBasicInformation {
+    u64 LastWriteTime;
+    u32 TitleIndex, NameLength;
+    char16_t Name[1];
+};
+struct KeyNodeInformation {
+    u64 LastWriteTime;
+    u32 TitleIndex, ClassOffset, ClassLength, NameLength;
+    char16_t Name[1];
+};
+struct KeyFullInformation {
+    u64 LastWriteTime;
+    u32 TitleIndex, ClassOffset, ClassLength, SubKeys, MaxNameLen, MaxClassLen;
+    u32 Values, MaxValueNameLen, MaxValueDataLen;
+    char16_t Class[1];
+};
+struct KeyValueFullInformation {
+    u32 TitleIndex, Type, DataOffset, DataLength, NameLength;
+    char16_t Name[1];
+};
+struct KeyValueEntry {
+    u64 ValueName;
+    u32 DataLength, DataOffset, Type;
+};
+static_assert(offsetof(KeyBasicInformation, Name) == 16);
+static_assert(offsetof(KeyNodeInformation, Name) == 24);
+static_assert(offsetof(KeyFullInformation, Class) == 44);
+static_assert(offsetof(KeyValueFullInformation, Name) == 20);
+static_assert(sizeof(KeyValueEntry) == 24 && offsetof(KeyValueEntry, Type) == 16);
 
 struct UnicodeString {
     u16 Length;

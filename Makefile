@@ -116,6 +116,14 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	$(TEST_CLANG_WIN) -DREGISTRY_READ_ONLY $< -o build/tests/registry_read.obj
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
 
+.PHONY: registry-host
+registry-host: build/tests/cm_names
+	@$<
+
+build/tests/cm_names: tests/registry/names.cpp src/registry/registry_name.cpp src/registry/cm.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
 registry-cold: all build/tests/registry_read.exe
 	@python3 tests/registry_cold.py
 
