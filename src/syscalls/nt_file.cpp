@@ -1351,30 +1351,57 @@ NTSYS(NtDeviceIoControlFile) {
                 complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, 0, !file_is_sync(*f));
                 return st::SUCCESS;
             }
-            // BCryptResolveProviders: user-mode RNG interface, default provider.
+            // BCryptResolveProviders: user-mode primitives exposed by bcryptprimitives.dll.
             // Pointer fields on this wire are offsets, with -1 denoting NULL.
             if (request[1] == 0x20000 && inlen >= 48 && request[10] == 1 &&
-                *gp<u64>(inbuf + 8) == UINT64_MAX && *gp<u64>(inbuf + 32) == UINT64_MAX) {
-                // Resolve either the RNG interface or an explicit RNG function.
+                *gp<u64>(inbuf + 8) == UINT64_MAX) {
+                auto matches = [&](u64 offset, std::u16string_view text) {
+                    auto length = (text.size() + 1) * 2;
+                    if (offset < 48 || offset > inlen || length > inlen - offset || offset % 2) return false;
+                    auto* name = gp<const char16_t>(inbuf + offset);
+                    for (auto c : text) {
+                        auto ch = *name++;
+                        if (ch >= u'a' && ch <= u'z') ch -= 32;
+                        if (ch != c) return false;
+                    }
+                    return !*name;
+                };
+                auto provider = *gp<u64>(inbuf + 32);
+                if (provider != UINT64_MAX && !matches(provider, u"MICROSOFT PRIMITIVE PROVIDER"))
+                    return st::NOT_SUPPORTED;
                 auto function = *gp<u64>(inbuf + 24);
-                if (function == UINT64_MAX) {
-                    if (request[4] != 6) return st::NOT_SUPPORTED;
-                } else if ((request[4] && request[4] != 6) || function < 48 || function > inlen - 8 ||
-                           std::memcmp(gp<void>(inbuf + function), u"RNG", 8)) {
+                struct Algorithm { u32 interface; std::u16string_view name; };
+                static constexpr Algorithm algorithms[] = {
+                    {6, u"RNG"}, {2, u"SHA1"}, {2, u"SHA256"}, {2, u"SHA384"}, {2, u"SHA512"},
+                    {2, u"MD5"}, {3, u"RSA"}, {5, u"RSA_SIGN"}, {5, u"ECDSA"},
+                    {5, u"ECDSA_P256"}, {5, u"ECDSA_P384"}, {5, u"ECDSA_P521"}, {1, u"AES"},
+                };
+                const Algorithm* selected = nullptr;
+                for (auto& alg : algorithms) {
+                    if (request[4] && request[4] != alg.interface) continue;
+                    if (function == UINT64_MAX ? request[4] == 6 : matches(function, alg.name)) {
+                        selected = &alg;
+                        break;
+                    }
+                }
+                if (!selected) {
+                    LOG_TRACE("[ksec] unsupported interface %u, function offset %llu", request[4],
+                              (unsigned long long)function);
                     return st::NOT_SUPPORTED;
                 }
                 struct ProviderRefs {
                     u64 count, array, entry;
                     u64 interface, function, provider, properties, property_array, user, kernel;
                     u64 image, flags;
-                    char16_t algorithm[4], name[32], dll[24];
+                    char16_t algorithm[16], name[32], dll[24];
                 };
-                static constexpr ProviderRefs refs{
+                ProviderRefs refs{
                     1, offsetof(ProviderRefs, entry), offsetof(ProviderRefs, interface),
-                    6, offsetof(ProviderRefs, algorithm), offsetof(ProviderRefs, name), 0, UINT64_MAX,
+                    selected->interface, offsetof(ProviderRefs, algorithm), offsetof(ProviderRefs, name), 0, UINT64_MAX,
                     offsetof(ProviderRefs, image), UINT64_MAX, offsetof(ProviderRefs, dll), 0,
-                    u"RNG", u"Microsoft Primitive Provider", u"bcryptprimitives.dll"};
-                static_assert(offsetof(ProviderRefs, image) == 80 && sizeof(ProviderRefs) == 216);
+                    {}, u"Microsoft Primitive Provider", u"bcryptprimitives.dll"};
+                static_assert(offsetof(ProviderRefs, image) == 80 && sizeof(ProviderRefs) == 240);
+                std::copy(selected->name.begin(), selected->name.end(), refs.algorithm);
                 if (outlen < 8) return st::BUFFER_TOO_SMALL;
                 if (!AddressSpace::get().writable(outbuf, outlen)) return st::ACCESS_VIOLATION;
                 if (outlen < sizeof(refs)) {

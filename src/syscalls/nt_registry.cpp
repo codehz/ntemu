@@ -8,6 +8,7 @@
 #include "key_security.hpp"
 #include "ntsync.hpp"
 #include "registry_info.hpp"
+#include "registry_roots.hpp"
 #include "registry_transaction.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -18,12 +19,13 @@ using cm::Command;
 constexpr u32 query_value = 1, set_value = 2, create_subkey = 4, enumerate = 8, notify = 16;
 constexpr u32 delete_access = 0x10000;
 
-NTSTATUS key_ref(u64 handle, u32 rights, cm::Request& req) {
+NTSTATUS key_ref(u64 handle, u32 rights, cm::Request& req, std::shared_ptr<Key>* key = nullptr) {
     HandleEntry entry;
     if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
     if (entry.obj->type != ObjType::Key) return st::OBJECT_TYPE_MISMATCH;
-    if (!entry.obj->server_obj) return st::INVALID_HANDLE;
+    if (!entry.obj->server_obj && !key) return st::ACCESS_DENIED;
     if ((entry.access & rights) != rights) return st::ACCESS_DENIED;
+    if (key) *key = std::static_pointer_cast<Key>(entry.obj);
     req.key = entry.obj->server_obj;
     return st::SUCCESS;
 }
@@ -67,8 +69,9 @@ NTSTATUS open_key(Call& c, Command op, u32 options, int transaction_arg = 0) {
         s = cm::transaction_ref(c.arg(transaction_arg), req.transaction);
         if (!ok(s)) return s;
     }
+    std::shared_ptr<Key> parent;
     if (oa.RootDirectory) {
-        s = key_ref(oa.RootDirectory, create && !req.name.empty() ? create_subkey : 0, req);
+        s = key_ref(oa.RootDirectory, create && !req.name.empty() ? create_subkey : 0, req, &parent);
         if (!ok(s)) return s;
     } else if (req.name.empty()) {
         return st::OBJECT_NAME_INVALID;
@@ -82,10 +85,13 @@ NTSTATUS open_key(Call& c, Command op, u32 options, int transaction_arg = 0) {
         }
     }
     cm::Reply reply;
-    s = cm::call(req, reply);
+    std::shared_ptr<Key> key;
+    s = roots::open(req, parent.get(), reply, key);
+    // NtOpenKey relative to an existing key reports a missing subkey even
+    // when several components are absent. Crypt32 probes optional physical
+    // stores this way and treats ERROR_PATH_NOT_FOUND as a fatal error.
+    if (!create && parent && s == st::OBJECT_PATH_NOT_FOUND) return st::OBJECT_NAME_NOT_FOUND;
     if (!ok(s)) return s;
-    if (!reply.object) return st::UNSUCCESSFUL;
-    auto key = std::make_shared<Key>();
     key->server_obj = reply.object;
     key->name = std::move(reply.key.path);
     *gp<u64>(out) = handles().insert(key, reply.granted, oa.Attributes);
@@ -123,7 +129,8 @@ NTSTATUS query(Call& c, Command op) {
     const u64 buf = c.arg(arg + 1), result = c.arg(arg + 3);
     cm::Request req;
     req.op = op;
-    NTSTATUS s = key_ref(c.arg(0), op == Command::EnumKey ? enumerate : query_value, req);
+    std::shared_ptr<Key> key;
+    NTSTATUS s = key_ref(c.arg(0), op == Command::EnumKey ? enumerate : query_value, req, &key);
     if (!ok(s)) return s;
     if (cls > (value ? 4u : indexed ? 2u : 8u)) return st::INVALID_INFO_CLASS;
     if (!writable(result, sizeof(u32)) || !writable(buf, len)) return st::ACCESS_VIOLATION;
@@ -134,7 +141,7 @@ NTSTATUS query(Call& c, Command op) {
         if (!ok(s)) return s;
     }
     cm::Reply reply;
-    s = cm::call(req, reply);
+    s = roots::query(req, *key, reply);
     if (!ok(s)) {
         if (indexed) *gp<u32>(result) = 0;
         return s;
@@ -198,7 +205,8 @@ NTSYS(NtQueryMultipleValueKey) {
     static_assert(sizeof(Entry) == 24);
     cm::Request req;
     req.op = Command::QueryMultiple;
-    NTSTATUS s = key_ref(c.arg(0), query_value, req);
+    std::shared_ptr<Key> key;
+    NTSTATUS s = key_ref(c.arg(0), query_value, req, &key);
     if (!ok(s)) return s;
     const u32 count = c.arg32(2);
     const u64 entries = c.arg(1), buf = c.arg(3), length = c.arg(4), required = c.arg(5);
@@ -217,7 +225,7 @@ NTSYS(NtQueryMultipleValueKey) {
         if (!ok(s)) return s;
     }
     cm::Reply reply;
-    s = cm::call(req, reply);
+    s = roots::query(req, *key, reply);
     if (!ok(s)) return s;
     if (reply.values.size() != count) return st::UNSUCCESSFUL;
     std::vector<cm::MultipleEntry> info;
