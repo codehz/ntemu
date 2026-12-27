@@ -145,6 +145,7 @@ public:
     void release_object(u64 objid);
     NTSTATUS acquire_object(u64 objid);
     NTSTATUS publish_handle(u64 handle, u64 id, u32 access, u32 attributes, bool update = false);
+    NTSTATUS file_completion(u64 file, u32 cls, u64& port, u64& key);
     NTSTATUS object_counts(u64 id, u32& handles, u32& pointers);
     std::vector<u64> list_transfers();
     NTSTATUS duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,

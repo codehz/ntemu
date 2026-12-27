@@ -118,6 +118,7 @@ void Session::drop_if_unused(u64 objid) {
     if (!it->second->name.empty()) kernel().ns().remove(it->second->name, it->second.get());
     obj_ids.erase(it->second.get());
     objects.erase(it);
+    if (auto binding = file_completions.extract(objid)) release(0, binding.mapped().port);
 }
 
 void Session::release_locks(u64 pid, u64 id) {

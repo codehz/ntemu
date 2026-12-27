@@ -34,6 +34,25 @@ void KernelClient::release_object(u64 objid) {
     call(Op::ReleaseObject, o.b, rsp);
 }
 
+NTSTATUS KernelClient::file_completion(u64 file, u32 cls, u64& port, u64& key) {
+    BufOut out;
+    out.w64(file);
+    out.w32(cls);
+    if (cls) {
+        out.w64(port);
+        out.w64(key);
+    }
+    std::vector<u8> rsp;
+    call(Op::FileCompletion, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (!cls && ok(status)) {
+        port = in.r64();
+        key = in.r64();
+    }
+    return status;
+}
+
 NTSTATUS KernelClient::object_counts(u64 id, u32& handles, u32& pointers) {
     BufOut o;
     o.w64(id);

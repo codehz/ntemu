@@ -79,6 +79,7 @@ enum class Op : u32 {
     LookupHandle = 66,
     ObjectCounts = 67,
     ListTransfers = 68,
+    FileCompletion = 69,
     FileRange = 75,
     Registry = 83,
 };

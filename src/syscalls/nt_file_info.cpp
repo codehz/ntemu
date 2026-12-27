@@ -271,12 +271,20 @@ NTSYS(NtSetInformationFile) {
             u64 port_handle = *gp<u64>(buf);
             u64 key = *gp<u64>(buf + 8);
             std::shared_ptr<Object> port;
-            std::lock_guard lk(f->mu);
-            if (f->locally_closed) return st::INVALID_HANDLE;
-            if (file_is_sync(*f) || (cls == 30 && (!port_handle || f->completion_port))) return st::INVALID_PARAMETER;
             if (port_handle) {
                 port = ref_as<Object>(port_handle, ObjType::IoCompletion, s);
                 if (!port) return s;
+            }
+            std::lock_guard lk(f->mu);
+            if (f->locally_closed) return st::INVALID_HANDLE;
+            if (file_is_sync(*f) || (cls == 30 && (!port_handle || f->completion_port))) return st::INVALID_PARAMETER;
+            if (transferable(*f)) {
+                u64 id = port ? port->server_obj : 0;
+                s = client().file_completion(f->server_obj, cls, id, key);
+                if (!ok(s)) return s;
+                break;
+            }
+            if (port) {
                 if (port->server_obj) {
                     NTSTATUS as = client().acquire_object(port->server_obj);
                     if (!nt::ok(as)) return as;

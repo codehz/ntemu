@@ -194,6 +194,53 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply_status(conn, st::SUCCESS);
             break;
         }
+        case Op::FileCompletion: {
+            close_in_fd();
+            u64 id = in.r64();
+            u32 cls = in.r32();
+            auto file = ss.find_object(id);
+            if (!file || !ss.holds_ref(conn.pid, id) ||
+                (file->type != ObjType::File && file->type != ObjType::Pipe)) {
+                reply_status(conn, st::INVALID_HANDLE);
+                break;
+            }
+            auto it = ss.file_completions.find(id);
+            if (!cls && in.ok) {
+                // Snapshot and pin together: replacement must not retarget an outstanding request.
+                BufOut out;
+                out.w32(st::SUCCESS);
+                if (it != ss.file_completions.end()) {
+                    ss.acquire(conn.pid, it->second.port);
+                    out.w64(it->second.port);
+                    out.w64(it->second.key);
+                } else {
+                    out.w64(0);
+                    out.w64(0);
+                }
+                reply(conn, out);
+                break;
+            }
+            u64 port = in.r64(), key = in.r64();
+            if (!in.ok || (cls != 30 && cls != 61) || (cls == 30 && (!port || it != ss.file_completions.end()))) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            if (port) {
+                auto obj = ss.find_object(port);
+                if (!obj || obj->type != ObjType::IoCompletion || !ss.holds_ref(conn.pid, port)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                ss.acquire(0, port); // Owned by the open file, not the associating process.
+            }
+            if (it != ss.file_completions.end()) {
+                ss.release(0, it->second.port);
+                ss.file_completions.erase(it);
+            }
+            if (port) ss.file_completions[id] = {port, key};
+            reply_status(conn, st::SUCCESS);
+            break;
+        }
         case Op::ObjectCounts: {
             u64 id = in.r64();
             close_in_fd();

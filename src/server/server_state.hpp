@@ -345,6 +345,8 @@ struct Session {
     Clock::time_point expire_timers(Clock::time_point now);
     std::map<Object*, u64> obj_ids;
     std::map<u64, u32> total_refs;
+    struct FileCompletion { u64 port, key; };
+    std::map<u64, FileCompletion> file_completions;
     std::map<u64, std::map<u64, u32>> user_refs;  // pid -> objid -> count
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;

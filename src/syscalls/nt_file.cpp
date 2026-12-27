@@ -113,17 +113,34 @@ static void post_iocp_direct(u64 server_obj, u64 key, u64 context, NTSTATUS stat
     client().post_completion(server_obj, CompletionPacket{key, context, {status, info}});
 }
 
+// Called with File::mu held. The caller releases the request reference after posting.
+static NTSTATUS pin_completion(File& file, u64& port, u64& key) {
+    if (transferable(file)) return client().file_completion(file.server_obj, 0, port, key);
+    if (!file.completion_port) return st::SUCCESS;
+    port = file.completion_port->server_obj;
+    key = file.completion_key;
+    return client().acquire_object(port);
+}
+
 static void post_iocp_background(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info,
                                  u64 pid, u64 auth) {
     if (!server_obj) return;
     auto& c = client();
     NTSTATUS as = c.attach_factory(pid, auth);
-    if (ok(as)) c.post_completion(server_obj, CompletionPacket{key, context, {status, info}});
+    if (ok(as)) {
+        c.post_completion(server_obj, CompletionPacket{key, context, {status, info}});
+        c.release_object(server_obj);
+    }
     c.disconnect();
 }
 
 static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine, u64 apc_context,
                         u64 iosb, NTSTATUS status, u64 info, bool async_handle) {
+    u64 port = 0, key = 0;
+    if (async_handle && !apc_routine && apc_context && !(event_raw & 1)) {
+        std::lock_guard lk(f->mu);
+        if (!ok(pin_completion(*f, port, key))) port = 0;
+    }
     put_iosb(iosb, status, info);
     if (event_raw) event_signal(event_raw);
     if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
@@ -131,10 +148,9 @@ static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_r
         if (auto th = thread_ref())
             enqueue_apc(*th, UserApc{apc_routine, apc_context, iosb, 0});
     }
-    if (async_handle && !apc_routine && apc_context && !(event_raw & 1)) {
-        std::lock_guard lk(f->mu);
-        if (f->completion_port)
-            post_iocp_direct(f->completion_port->server_obj, f->completion_key, apc_context, status, info);
+    if (port) {
+        post_iocp_direct(port, key, apc_context, status, info);
+        client().release_object(port);
     }
 }
 
@@ -151,7 +167,7 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
     if (op->apc_routine && op->apc_thread)
         enqueue_apc(*op->apc_thread, UserApc{op->apc_routine, op->apc_context, op->iosb, 0});
-    if (op->iocp_port && !op->apc_routine && op->apc_context && !(op->event_raw & 1))
+    if (op->iocp_port)
         post_iocp_background(op->iocp_port, op->iocp_key, op->apc_context, status, info, op->pid, op->auth);
     if (auto st = op->state.lock()) {
         std::lock_guard lk(st->mu);
@@ -632,9 +648,9 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
         put_iosb(iosb, st::CANCELLED, 0);
         return st::CANCELLED;
     }
-    if (f->completion_port) {
-        op->iocp_port = f->completion_port->server_obj;
-        op->iocp_key = f->completion_key;
+    if (!apc_routine && apc_context && !(event_raw & 1)) {
+        auto status = pin_completion(*f, op->iocp_port, op->iocp_key);
+        if (!ok(status)) return status;
     }
     if (!f->io_state) f->io_state = std::make_shared<FileIoState>();
     auto& st = f->io_state;
@@ -652,6 +668,7 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     if (!io_ring().submit(*op)) {
         st->pending.remove(op);
         t_self->issued_io.pop_back();
+        if (op->iocp_port) client().release_object(op->iocp_port);
         put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
         if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
         return st::INSUFFICIENT_RESOURCES;
