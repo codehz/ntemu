@@ -1,0 +1,160 @@
+#include "kernel_client.hpp"
+
+#include <unistd.h>
+
+#include "object.hpp"
+
+namespace nt {
+
+using proto::BufIn;
+using proto::BufOut;
+using proto::Op;
+
+FileInfo KernelClient::open_file(const std::string& host_path, const std::u16string& nt_path, u32 access,
+                                 u32 disposition, u32 options, u32 share, u32 file_attributes) {
+    BufOut o;
+    o.wbytes(host_path);
+    o.wstr(nt_path);
+    o.w32(access);
+    o.w32(disposition);
+    o.w32(options);
+    o.w32(share);
+    o.w32(file_attributes);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::OpenFile, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    FileInfo fi;
+    fi.status = in.r32();
+    fi.fd = rfd;
+    if (!ok(fi.status)) {
+        if (rfd >= 0) ::close(rfd);
+        fi.fd = -1;
+        return fi;
+    }
+    fi.objid = in.r64();
+    fi.info = in.r32();
+    fi.directory = in.r8() != 0;
+    fi.delete_pending = in.r8() != 0;
+    return fi;
+}
+
+static PipeInfo parse_pipe(BufIn& in, int fd) {
+    PipeInfo pi;
+    pi.status = in.r32();
+    pi.fd = fd;
+    if (!ok(pi.status)) {
+        if (fd >= 0) ::close(fd);
+        pi.fd = -1;
+        return pi;
+    }
+    pi.objid = in.r64();
+    pi.name = in.rstr();
+    pi.message = in.r8();
+    return pi;
+}
+
+PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool message, bool read_message,
+                                   bool exclusive, u32 limit, i64 timeout) {
+    BufOut o;
+    o.wstr(name);
+    o.w32(options);
+    o.w8(message);
+    o.w8(read_message);
+    o.w8(exclusive);
+    o.w32(limit);
+    o.w64(timeout);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::CreatePipe, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    return parse_pipe(in, rfd);
+}
+
+NTSTATUS KernelClient::wait_pipe(const std::u16string& name, int& fd, i64& timeout) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    call(Op::WaitPipe, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    NTSTATUS status = in.r32();
+    if (status == st::PENDING) timeout = in.r64();
+    return status;
+}
+
+PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
+    BufOut o;
+    o.wstr(name);
+    o.w32(options);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::OpenPipe, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    return parse_pipe(in, rfd);
+}
+
+NTSTATUS KernelClient::set_pipe_mode(u64 id, bool read_message) {
+    BufOut o;
+    o.w64(id);
+    o.w8(read_message);
+    std::vector<u8> rsp;
+    call(Op::SetPipeMode, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::listen_pipe(u64 objid, int& fd) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ListenPipe, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::file_range(u64 id, RangeOp op, u64 start, u64 length, u32 key) {
+    BufOut o;
+    o.w64(id);
+    o.w8(static_cast<u8>(op));
+    o.w64(start);
+    o.w64(length);
+    o.w32(key);
+    std::vector<u8> rsp;
+    call(Op::FileRange, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
+    BufOut o;
+    o.w64(objid);
+    o.w8(pending ? 1 : 0);
+    std::vector<u8> rsp;
+    call(Op::SetFileDelete, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+NTSTATUS KernelClient::query_file(u64 objid, bool& delete_pending) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::QueryFile, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    delete_pending = in.r8() != 0;
+    return s;
+}
+
+NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path) {
+    BufOut o;
+    o.w64(objid);
+    o.wbytes(new_host_path);
+    o.wstr(new_nt_path);
+    std::vector<u8> rsp;
+    call(Op::RenameFile, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
+}
+
+}  // namespace nt
