@@ -148,7 +148,8 @@ NTSTATUS query_directory(Call& c, bool extended) {
     if (name_off == static_cast<u32>(-1)) return st::INVALID_INFO_CLASS;
 
     std::lock_guard lk(f->mu);
-    if (!f->dir_pattern_set) {
+    const bool first = !f->dir_pattern_set;
+    if (first) {
         f->dir_pattern = name_ptr ? read_ustr(name_ptr) : std::u16string();
         f->dir_pattern_set = true;
     }
@@ -221,8 +222,9 @@ NTSTATUS query_directory(Call& c, bool extended) {
     }
     ::lseek(f->fd, resume, SEEK_SET);
     if (!count) {
-        complete_plain(event, iosb, st::NO_MORE_FILES, 0);
-        return st::NO_MORE_FILES;
+        s = first ? st::NO_SUCH_FILE : st::NO_MORE_FILES;
+        complete_plain(event, iosb, s, 0);
+        return s;
     }
     complete_plain(event, iosb, st::SUCCESS, used);
     return st::SUCCESS;
