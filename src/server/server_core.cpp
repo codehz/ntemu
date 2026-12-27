@@ -71,7 +71,7 @@ void Server::unwatch_fd(int fd) {
 }
 
 void Server::init_namespace() {
-    for (const char16_t* path : {u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
+    for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
                                   u"\\Sessions", u"\\Sessions\\1", u"\\Sessions\\1\\BaseNamedObjects",
                                   u"\\Sessions\\1\\AppContainerNamedObjects", u"\\Sessions\\1\\Windows"}) {
         std::shared_ptr<Object> existing;
@@ -80,11 +80,18 @@ void Server::init_namespace() {
         ss.add_object(d);
         k.ns().insert(path, d, existing);
     }
-    std::shared_ptr<Object> existing;
-    auto link = std::make_shared<SymbolicLink>(u"C:\\Windows\\System32");
-    link->permanent = true;
-    ss.add_object(link);
-    k.ns().insert(u"\\KnownDlls\\KnownDllPath", link, existing);
+    auto add_link = [&](const char16_t* path, const char16_t* target) {
+        std::shared_ptr<Object> existing;
+        auto link = std::make_shared<SymbolicLink>(target);
+        link->permanent = true;
+        ss.add_object(link);
+        k.ns().insert(path, link, existing);
+    };
+    add_link(u"\\KnownDlls\\KnownDllPath", u"C:\\Windows\\System32");
+    add_link(u"\\Sessions\\1\\BaseNamedObjects\\Global", u"\\BaseNamedObjects");
+    add_link(u"\\Sessions\\1\\BaseNamedObjects\\Local", u"\\Sessions\\1\\BaseNamedObjects");
+    add_link(u"\\BaseNamedObjects\\Global", u"\\BaseNamedObjects");
+    add_link(u"\\BaseNamedObjects\\Local", u"\\Sessions\\1\\BaseNamedObjects");
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {
@@ -124,6 +131,7 @@ void Server::put_section_reply(BufOut& o, NTSTATUS status, u64 id, const ServerS
     o.w64(sec.size);
     o.wstr(sec.nt_path);
     o.wstr(sec.host_path);
+    o.wstr(sec.name);
 }
 
 void Server::send_section_reply(Conn& conn, NTSTATUS status, u64 id, const ServerSection& sec, bool with_fd) {

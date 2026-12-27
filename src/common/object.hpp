@@ -28,6 +28,7 @@ inline bool is_registry_object(ObjType t) {
 }
 
 inline bool transferable_type(ObjType t) {
+    if (t == ObjType::Directory || t == ObjType::SymbolicLink) return true;
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
            t == ObjType::Semaphore || t == ObjType::Timer || t == ObjType::IoCompletion ||
            t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section || t == ObjType::Job;
@@ -264,9 +265,10 @@ std::shared_ptr<T> ref_as(u64 h, ObjType want, NTSTATUS& s) {
 // Named kernel objects (\KnownDlls, etc.). Owned by the server's Kernel.
 class Namespace {
 public:
-    std::shared_ptr<Object> lookup(const std::u16string& path);
+    NTSTATUS resolve(std::u16string& path, bool insensitive, bool follow_final, std::shared_ptr<Object>& found);
     bool insert(const std::u16string& path, std::shared_ptr<Object> obj, std::shared_ptr<Object>& existing);
-    void remove(const std::u16string& path, Object* obj);
+    bool populated(const std::u16string& path);
+    u64 remove(const std::u16string& path, Object* obj);
     std::vector<std::pair<std::u16string, std::shared_ptr<Object>>> list(const std::u16string& dir);
     std::pair<size_t, size_t> temporary_names() {
         std::lock_guard lk(mu_);
@@ -277,6 +279,9 @@ public:
 
 private:
     std::mutex mu_;
+    std::shared_ptr<Object> exact(const std::u16string& path);
+    std::map<std::u16string, std::vector<std::u16string>> folded_;
+    std::map<std::u16string, size_t> children_;
     std::map<std::u16string, std::shared_ptr<Object>> permanent_;
     std::map<std::u16string, std::weak_ptr<Object>> names_;
 };

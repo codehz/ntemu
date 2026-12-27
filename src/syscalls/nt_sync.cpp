@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "boot.hpp"
@@ -130,53 +131,49 @@ static NTSTATUS wait_single(Call& c, u64 handle, bool alertable, const u64* time
     return wait_handles(c, &handle, 1, false, alertable, timeout_ptr);
 }
 
-// ---- events --------------------------------------------------------------------------------
-
-NTSYS(NtCreateEvent) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
-    u32 type = c.arg32(3);  // 0 notification (manual), 1 synchronization
-    bool initial = c.flag(4);
-    if (!handle_out) return st::ACCESS_VIOLATION;
+template <class T, class Request>
+static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Request request) {
+    if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
     std::u16string path;
-    NTSTATUS ps = object_path(attrs, path);
-    if (!nt::ok(ps)) return ps;
-    auto ni = client().create_event(path, type == 0, initial, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
-    if (!nt::ok(ni.status)) return ni.status;
-    auto ev = std::make_shared<Event>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, ev->sync_fd);
-    if (!nt::ok(fs)) {
-        client().release_object(ni.objid);
-        return fs;
-    }
-    ev->server_obj = ni.objid;
-    u64 h = handles().insert(ev, access, handle_attributes(attrs));
-    *gp<u64>(handle_out) = h;
-    LOG_TRACE("[sync] event %llx server %llx manual=%d initial=%d", (unsigned long long)h,
-              (unsigned long long)ni.objid, type == 0, initial);
-    return ni.status;
-}
-
-NTSYS(NtOpenEvent) {
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!nt::ok(s)) return s;
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) return ni.status;
-    if (ni.kind != static_cast<u32>(ObjType::Event)) {
+    auto s = namespace_path(attrs, path);
+    if (!ok(s)) return s;
+    u32 flags = handle_attributes(attrs);
+    auto ni = request(path, flags);
+    if (!ok(ni.status)) return ni.status;
+    if (ni.kind != static_cast<u32>(type)) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
     }
-    auto ev = std::make_shared<Event>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, ev->sync_fd);
-    if (!nt::ok(fs)) {
+    int fd;
+    s = client().get_sync_fd(ni.objid, fd);
+    if (!ok(s)) {
         client().release_object(ni.objid);
-        return fs;
+        return s;
     }
-    ev->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(ev, c.arg32(1), handle_attributes(c.arg(2)));
-    return st::SUCCESS;
+    std::shared_ptr<Object> obj;
+    if constexpr (std::is_same_v<T, Object>) obj = std::make_shared<Object>(type);
+    else obj = std::make_shared<T>();
+    obj->sync_fd = fd;
+    obj->server_obj = ni.objid;
+    obj->name = std::move(ni.canonical);
+    *gp<u64>(c.arg(0)) = handles().insert(obj, access, flags);
+    return ni.status;
+}
+
+static NameInfo open_sync(const std::u16string& path, u32 flags) {
+    return client().lookup_name(path, flags);
+}
+
+// ---- events --------------------------------------------------------------------------------
+
+NTSYS(NtCreateEvent) {
+    return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, [&](const auto& path, u32 flags) {
+        return client().create_event(path, c.arg32(3) == 0, c.flag(4), flags);
+    });
+}
+
+NTSYS(NtOpenEvent) {
+    return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, open_sync);
 }
 
 NTSYS(NtSetEvent) {
@@ -240,45 +237,13 @@ NTSYS(NtQueryEvent) {
 // ---- mutants -------------------------------------------------------------------------------
 
 NTSYS(NtCreateMutant) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
-    bool initial = c.flag(3);
-    std::u16string path;
-    NTSTATUS ps = object_path(attrs, path);
-    if (!nt::ok(ps)) return ps;
-    auto ni = client().create_mutant(path, initial, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
-    if (!nt::ok(ni.status)) return ni.status;
-    auto m = std::make_shared<Mutant>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, m->sync_fd);
-    if (!nt::ok(fs)) {
-        client().release_object(ni.objid);
-        return fs;
-    }
-    m->server_obj = ni.objid;
-    *gp<u64>(handle_out) = handles().insert(m, access, handle_attributes(attrs));
-    return ni.status;
+    return sync_handle<Mutant>(c, c.arg(2), c.arg32(1), ObjType::Mutant, [&](const auto& path, u32 flags) {
+        return client().create_mutant(path, c.flag(3), flags);
+    });
 }
 
 NTSYS(NtOpenMutant) {
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!nt::ok(s)) return s;
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) return ni.status;
-    if (ni.kind != static_cast<u32>(ObjType::Mutant)) {
-        client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
-    auto m = std::make_shared<Mutant>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, m->sync_fd);
-    if (!nt::ok(fs)) {
-        client().release_object(ni.objid);
-        return fs;
-    }
-    m->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(m, c.arg32(1), handle_attributes(c.arg(2)));
-    return st::SUCCESS;
+    return sync_handle<Mutant>(c, c.arg(2), c.arg32(1), ObjType::Mutant, open_sync);
 }
 
 NTSYS(NtReleaseMutant) {
@@ -318,23 +283,9 @@ NTSYS(NtQueryMutant) {
 
 namespace {
 NTSTATUS completion_handle(Call& c, bool create) {
-    if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!ok(s)) return s;
-    u32 attrs = handle_attributes(c.arg(2));
-    auto ni = create ? client().create_completion(path, attrs & OBJ_OPENIF) : client().lookup_name(path);
-    if (!ok(ni.status)) return ni.status;
-    auto port = std::make_shared<Object>(ObjType::IoCompletion);
-    s = ni.kind == static_cast<u32>(port->type) ? client().get_sync_fd(ni.objid, port->sync_fd)
-                                               : st::OBJECT_TYPE_MISMATCH;
-    if (!ok(s)) {
-        client().release_object(ni.objid);
-        return s;
-    }
-    port->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(port, c.arg32(1), attrs);
-    return ni.status;
+    return sync_handle<Object>(c, c.arg(2), c.arg32(1), ObjType::IoCompletion, [&](const auto& path, u32 flags) {
+        return create ? client().create_completion(path, flags) : open_sync(path, flags);
+    });
 }
 
 NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32& count, u64 timeout,
@@ -465,23 +416,9 @@ NTSYS(NtCancelWaitCompletionPacket) {
 
 namespace {
 NTSTATUS timer_handle(Call& c, bool create, bool manual, u64 attrs, u32 access) {
-    if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
-    std::u16string path;
-    auto s = object_path(attrs, path);
-    if (!ok(s)) return s;
-    u32 flags = handle_attributes(attrs);
-    auto ni = create ? client().create_timer(path, manual, flags & OBJ_OPENIF) : client().lookup_name(path);
-    if (!ok(ni.status)) return ni.status;
-    auto timer = std::make_shared<Object>(ObjType::Timer);
-    timer->server_obj = ni.objid;
-    s = ni.kind == static_cast<u32>(ObjType::Timer) ? client().get_sync_fd(ni.objid, timer->sync_fd)
-                                                   : st::OBJECT_TYPE_MISMATCH;
-    if (!ok(s)) {
-        client().release_object(ni.objid);
-        return s;
-    }
-    *gp<u64>(c.arg(0)) = handles().insert(timer, access, flags);
-    return ni.status;
+    return sync_handle<Object>(c, attrs, access, ObjType::Timer, [&](const auto& path, u32 flags) {
+        return create ? client().create_timer(path, manual, flags) : open_sync(path, flags);
+    });
 }
 
 NTSTATUS arm_timer(u64 handle, const TimerSettings& settings) {
@@ -577,47 +514,16 @@ NTSYS(NtCancelTimer2) {
 // ---- semaphores ----------------------------------------------------------------------------
 
 NTSYS(NtCreateSemaphore) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
     i32 initial = static_cast<i32>(c.arg32(3));
     i32 maximum = static_cast<i32>(c.arg32(4));
     if (initial > maximum) return st::INVALID_PARAMETER;
-    std::u16string path;
-    NTSTATUS ps = object_path(attrs, path);
-    if (!nt::ok(ps)) return ps;
-    auto ni = client().create_semaphore(path, initial, maximum, (handle_attributes(attrs) & OBJ_OPENIF) != 0);
-    if (!nt::ok(ni.status)) return ni.status;
-    auto sem = std::make_shared<Semaphore>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, sem->sync_fd);
-    if (!nt::ok(fs)) {
-        client().release_object(ni.objid);
-        return fs;
-    }
-    sem->server_obj = ni.objid;
-    *gp<u64>(handle_out) = handles().insert(sem, access, handle_attributes(attrs));
-    return ni.status;
+    return sync_handle<Semaphore>(c, c.arg(2), c.arg32(1), ObjType::Semaphore, [&](const auto& path, u32 flags) {
+        return client().create_semaphore(path, initial, maximum, flags);
+    });
 }
 
 NTSYS(NtOpenSemaphore) {
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!nt::ok(s)) return s;
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) return ni.status;
-    if (ni.kind != static_cast<u32>(ObjType::Semaphore)) {
-        client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
-    auto sem = std::make_shared<Semaphore>();
-    NTSTATUS fs = client().get_sync_fd(ni.objid, sem->sync_fd);
-    if (!nt::ok(fs)) {
-        client().release_object(ni.objid);
-        return fs;
-    }
-    sem->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(sem, c.arg32(1), handle_attributes(c.arg(2)));
-    return st::SUCCESS;
+    return sync_handle<Semaphore>(c, c.arg(2), c.arg32(1), ObjType::Semaphore, open_sync);
 }
 
 NTSYS(NtReleaseSemaphore) {

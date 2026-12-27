@@ -62,6 +62,7 @@ struct DescribeInfo {
     std::string s1;
     std::u16string u1, u2;
     int fd = -1;
+    std::u16string canonical;
 };
 
 struct RemoteAllocInfo {
@@ -107,6 +108,7 @@ struct NameInfo {
     u32 kind = 0;
     u32 aux = 0;  // backend-specific flags (Port: csr)
     std::u16string target;
+    std::u16string canonical;
 };
 
 struct SectionInfo {
@@ -117,6 +119,7 @@ struct SectionInfo {
     u64 size = 0;
     std::u16string nt_path, host_path;
     int fd = -1;
+    std::u16string canonical;
 };
 
 struct DirEntry {
@@ -143,7 +146,7 @@ public:
     void terminate_process(u64 proc_objid, NTSTATUS status);
     std::vector<ProcessInfo> list_processes();
 
-    NameInfo lookup_name(const std::u16string& name);
+    NameInfo lookup_name(const std::u16string& name, u32 flags = 0x40, bool follow_final = true);
     void release_object(u64 objid);
     NTSTATUS acquire_object(u64 objid);
     NTSTATUS publish_handle(u64 handle, u64 id, u32 access, u32 attributes, bool update = false);
@@ -153,20 +156,21 @@ public:
     NTSTATUS duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
                             u32 access, u32 options, u64& result);
     NTSTATUS lookup_handle(u64 handle, InheritedHandle& info);
-    NameInfo create_directory(const std::u16string& name, bool open_if);
+    NameInfo create_directory(const std::u16string& name, u32 flags);
+    NameInfo create_link(const std::u16string& name, u32 flags, const std::u16string& target);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
 
-    NameInfo create_event(const std::u16string& name, bool manual, bool initial, bool open_if);
-    NameInfo create_mutant(const std::u16string& name, bool initial, bool open_if);
-    NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if);
-    NameInfo create_completion(const std::u16string& name, bool open_if);
+    NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags);
+    NameInfo create_mutant(const std::u16string& name, bool initial, u32 flags);
+    NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, u32 flags);
+    NameInfo create_completion(const std::u16string& name, u32 flags);
     NTSTATUS post_completion(u64 id, const CompletionPacket& packet);
     NTSTATUS remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count);
     NTSTATUS query_completion(u64 id, u32& depth);
     NTSTATUS create_wait_packet(u64& id);
     NTSTATUS associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled);
     NTSTATUS cancel_wait_packet(u64 id, bool remove);
-    NameInfo create_timer(const std::u16string& name, bool manual, bool open_if);
+    NameInfo create_timer(const std::u16string& name, bool manual, u32 flags);
     NTSTATUS update_timer(u64 id, bool arm, u64 deadline = 0, u64 period = 0, u8* previous = nullptr,
                           u64 routine = 0, u64 context = 0, int alert = -1);
     NTSTATUS query_timer(u64 id, i64& remaining, u8& signaled);
@@ -174,9 +178,9 @@ public:
     NTSTATUS get_sync_fd(u64 objid, int& fd);
     int ntsync_device();
 
-    SectionInfo create_section(const std::u16string& name, bool image, bool open_if, bool acquire, u32 attrs, u32 prot,
+    SectionInfo create_section(const std::u16string& name, bool image, u32 flags, bool acquire, u32 attrs, u32 prot,
                                u64 size, const std::u16string& nt_path, const std::u16string& host_path, int fd);
-    SectionInfo open_section(const std::u16string& name);
+    SectionInfo open_section(const std::u16string& name, u32 flags);
     NTSTATUS extend_section(u64 objid, u64 size);
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
@@ -198,7 +202,7 @@ public:
     NTSTATUS set_thread_suspended(u64 objid, bool suspended, bool* prev);
     void disconnect();
     NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc, int* gate_fd = nullptr);
-    NameInfo create_port(const std::u16string& name, bool csr, bool open_if, bool acquire);
+    NameInfo create_port(const std::u16string& name, bool csr, u32 flags, bool acquire);
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                      const std::u16string& cwd, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
@@ -213,6 +217,7 @@ public:
     NTSTATUS remote_query(u64 proc_obj, u64 addr, MemInfo& out);
 
 private:
+    NameInfo name_request(proto::Op op, const proto::BufOut& request);
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
     void connect_server();
 

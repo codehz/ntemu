@@ -60,6 +60,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::JobControl:
         case Op::AcquireObject:
         case Op::CreateDirectory:
+        case Op::CreateLink:
         case Op::ListDirectory:
         case Op::CreatePort:
             return handle_object(conn, op, in, in_fd);

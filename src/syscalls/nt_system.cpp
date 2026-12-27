@@ -422,39 +422,42 @@ NTSYS(NtGetNlsSectionPtr) {
 NTSYS(NtGetMUIRegistryInfo) { return st::OBJECT_NAME_NOT_FOUND; }
 
 // ---- object directory ----------------------------------------------------------------------
-NTSYS(NtOpenDirectoryObject) {
+static NTSTATUS directory_or_link(Call& c, ObjType type, bool create) {
+    if (!c.arg(0)) return st::ACCESS_VIOLATION;
     std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
+    NTSTATUS s = namespace_path(c.arg(2), path);
     if (!nt::ok(s)) return s;
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) {
-        LOG_INFO("[object] directory %s not found", narrow(path).c_str());
-        return st::OBJECT_NAME_NOT_FOUND;
+    u32 flags = handle_attributes(c.arg(2));
+    NameInfo ni;
+    if (!create) {
+        if (path.empty()) return st::OBJECT_NAME_INVALID;
+        ni = client().lookup_name(path, flags, type != ObjType::SymbolicLink);
+    } else if (type == ObjType::Directory) {
+        ni = client().create_directory(path, flags);
+    } else {
+        if (!c.arg(3)) return st::ACCESS_VIOLATION;
+        const auto target = *gp<const UnicodeString>(c.arg(3));
+        if (!target.Length || (target.Length & 1) || target.Length > target.MaximumLength)
+            return st::INVALID_PARAMETER;
+        if (!target.Buffer) return st::ACCESS_VIOLATION;
+        ni = client().create_link(path, flags, read_ustr(c.arg(3)));
     }
-    if (ni.kind != static_cast<u32>(ObjType::Directory)) {
+    if (!nt::ok(ni.status)) return ni.status;
+    if (ni.kind != static_cast<u32>(type)) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
     }
-    auto d = std::make_shared<Object>(ObjType::Directory);
-    d->name = path;
-    d->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(d, c.arg32(1), 0);
-    return st::SUCCESS;
+    std::shared_ptr<Object> obj;
+    if (type == ObjType::SymbolicLink) obj = std::make_shared<SymbolicLink>(std::move(ni.target));
+    else obj = std::make_shared<Object>(type);
+    obj->name = std::move(ni.canonical);
+    obj->server_obj = ni.objid;
+    *gp<u64>(c.arg(0)) = handles().insert(obj, c.arg32(1), flags & OBJ_INHERIT);
+    return ni.status;
 }
 
-NTSYS(NtCreateDirectoryObject) {
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!nt::ok(s)) return s;
-    bool open_if = (handle_attributes(c.arg(2)) & OBJ_OPENIF) != 0;
-    auto ni = client().create_directory(path, open_if);
-    if (!nt::ok(ni.status)) return ni.status;
-    auto d = std::make_shared<Object>(ObjType::Directory);
-    d->name = path;
-    d->server_obj = ni.objid;
-    *gp<u64>(c.arg(0)) = handles().insert(d, c.arg32(1), 0);
-    return st::SUCCESS;
-}
+NTSYS(NtOpenDirectoryObject) { return directory_or_link(c, ObjType::Directory, false); }
+NTSYS(NtCreateDirectoryObject) { return directory_or_link(c, ObjType::Directory, true); }
 NTSYS(NtCreateDirectoryObjectEx) { return sys_NtCreateDirectoryObject(c); }
 
 // NtOpenDirectoryObject exposes directories; enumeration of their entries is done on demand.
@@ -466,9 +469,10 @@ NTSYS(NtQueryDirectoryObject) {
     u32 len = c.arg32(2);
     bool single = c.flag(3);
     bool restart = c.flag(4);
-    u64 ctx_ptr = c.arg(5);
-    u64* ret_len = out_ptr<u64>(c.arg(6));
-    u32 index = (restart || !ctx_ptr) ? 0 : static_cast<u32>(*gp<u64>(ctx_ptr) & 0xFFFFFFFFu);
+    auto* context = out_ptr<u32>(c.arg(5));
+    auto* ret_len = out_ptr<u32>(c.arg(6));
+    if (!context || (!buf && len)) return st::ACCESS_VIOLATION;
+    u32 index = restart ? 0 : *context;
     if (!d->server_obj) return st::INVALID_HANDLE;
     NTSTATUS ls = st::SUCCESS;
     auto entries = client().list_directory(d->server_obj, ls);
@@ -477,66 +481,52 @@ NTSYS(NtQueryDirectoryObject) {
         if (ret_len) *ret_len = 0;
         return st::NO_MORE_ENTRIES;
     }
-    u64 at = buf;
-    u32 produced = 0;
-    for (; index < entries.size() && at + 0x20 <= buf + len; ++index) {
-        const auto& e = entries[index];
-        const char* tname = type_name(static_cast<ObjType>(e.kind));
-        u32 name_bytes = static_cast<u32>(e.name.size() * 2), tbytes = static_cast<u32>(std::strlen(tname) * 2);
-        u32 need = (0x20 + name_bytes + 2 + tbytes + 2 + 7) & ~7u;
-        if (at + need > buf + len) {
-            if (produced == 0) return st::BUFFER_TOO_SMALL;
+    // The descriptor array ends with a null pair, followed by all string storage.
+    struct Entry { UnicodeString name, type; };
+    u32 used = sizeof(Entry);
+    u32 end = index;
+    for (; end < entries.size(); ++end) {
+        const auto& e = entries[end];
+        const char* type = type_name(static_cast<ObjType>(e.kind));
+        size_t need = sizeof(Entry) + (e.name.size() + std::strlen(type) + 2) * sizeof(char16_t);
+        if (used + need > len) {
+            if (single) {
+                if (ret_len) *ret_len = static_cast<u32>(used + need);
+                return st::BUFFER_TOO_SMALL;
+            }
             break;
         }
-        std::memset(gp<void>(at), 0, need);
-        auto* us = gp<UnicodeString>(at);
-        us->Length = static_cast<u16>(name_bytes);
-        us->MaximumLength = static_cast<u16>(name_bytes + 2);
-        us->Buffer = at + 0x20;
-        std::memcpy(gp<void>(at + 0x20), e.name.data(), name_bytes);
-        auto* ts = gp<UnicodeString>(at + 0x10);
-        u64 tbuf = at + 0x20 + align_up(name_bytes + 2, 2);
-        ts->Length = static_cast<u16>(tbytes);
-        ts->MaximumLength = static_cast<u16>(tbytes + 2);
-        ts->Buffer = tbuf;
-        std::memcpy(gp<void>(tbuf), tname, tbytes);
-        at += need;
-        ++produced;
+        used += static_cast<u32>(need);
         if (single) {
-            ++index;
+            ++end;
             break;
         }
     }
-    if (ctx_ptr) *gp<u64>(ctx_ptr) = index;
-    if (ret_len) *ret_len = at - buf;
-    if (index >= entries.size()) return st::SUCCESS;
-    return st::MORE_ENTRIES;
+    if (ret_len) *ret_len = used;
+    if (len < sizeof(Entry)) return st::MORE_ENTRIES;
+    auto* array = gp<Entry>(buf);
+    u64 at = buf + (end - index + 1) * sizeof(Entry);
+    auto put_string = [&](const auto& text) {
+        u16 bytes = static_cast<u16>(text.size() * sizeof(char16_t));
+        UnicodeString us{bytes, static_cast<u16>(bytes + 2), 0, at};
+        auto* dst = gp<char16_t>(at);
+        std::copy(text.begin(), text.end(), dst);
+        dst[text.size()] = 0;
+        at += bytes + 2;
+        return us;
+    };
+    for (u32 i = index; i < end; ++i) {
+        const auto& e = entries[i];
+        std::string_view type = type_name(static_cast<ObjType>(e.kind));
+        array[i - index] = {put_string(e.name), put_string(type)};
+    }
+    array[end - index] = {};
+    *context = end;
+    return single || end == entries.size() ? st::SUCCESS : st::MORE_ENTRIES;
 }
 
-NTSYS(NtOpenSymbolicLinkObject) {
-    std::u16string path;
-    NTSTATUS s = object_path(c.arg(2), path);
-    if (!nt::ok(s)) return s;
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) return st::OBJECT_NAME_NOT_FOUND;
-    if (ni.kind != static_cast<u32>(ObjType::SymbolicLink) && ni.kind != static_cast<u32>(ObjType::Directory)) {
-        client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
-    std::shared_ptr<Object> o;
-    if (ni.kind == static_cast<u32>(ObjType::SymbolicLink)) {
-        auto link = std::make_shared<SymbolicLink>(ni.target);
-        link->server_obj = ni.objid;
-        o = link;
-    } else {
-        auto d = std::make_shared<Object>(ObjType::Directory);
-        d->name = path;
-        d->server_obj = ni.objid;
-        o = d;
-    }
-    *gp<u64>(c.arg(0)) = handles().insert(o, c.arg32(1), handle_attributes(c.arg(2)));
-    return st::SUCCESS;
-}
+NTSYS(NtOpenSymbolicLinkObject) { return directory_or_link(c, ObjType::SymbolicLink, false); }
+NTSYS(NtCreateSymbolicLinkObject) { return directory_or_link(c, ObjType::SymbolicLink, true); }
 
 NTSYS(NtQuerySymbolicLinkObject) {
     NTSTATUS s;
@@ -548,13 +538,10 @@ NTSYS(NtQuerySymbolicLinkObject) {
     const std::u16string& target = o->target;
     u32 need = static_cast<u32>(target.size() * 2 + 2);
     if (c.arg(2)) *gp<u32>(c.arg(2)) = need;
-    if (!us->Buffer || us->MaximumLength < need) {
-        us->Length = static_cast<u16>(target.size() * 2);
-        return st::BUFFER_TOO_SMALL;
-    }
-    std::memcpy(gp<void>(us->Buffer), target.data(), target.size() * 2);
-    *gp<char16_t>(us->Buffer + target.size() * 2) = 0;
-    us->Length = static_cast<u16>(target.size() * 2);
+    if (us->MaximumLength < need) return st::BUFFER_TOO_SMALL;
+    if (!us->Buffer) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(us->Buffer), target.c_str(), need);
+    us->Length = static_cast<u16>(need - 2);
     return st::SUCCESS;
 }
 

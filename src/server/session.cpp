@@ -69,6 +69,7 @@ void Session::drop_if_unused(u64 objid) {
     auto it = objects.find(objid);
     if (it == objects.end()) return;
     if (it->second->permanent) return;
+    if (it->second->type == ObjType::Directory && kernel().ns().populated(it->second->name)) return;
     if (it->second->type == ObjType::Job) {
         auto& job = static_cast<ServerJob&>(*it->second);
         if (job.flags & 0x2000) terminate_job(job, st::SUCCESS);
@@ -126,10 +127,11 @@ void Session::drop_if_unused(u64 objid) {
     if (it->second->type == ObjType::IoCompletion) ntsync::event_set(it->second->sync_fd, nullptr);
     // A weak_ptr still retains its control block (and make_shared
     // allocation). Unique per-process names may never be looked up again.
-    if (!it->second->name.empty()) kernel().ns().remove(it->second->name, it->second.get());
+    u64 parent = it->second->name.empty() ? 0 : kernel().ns().remove(it->second->name, it->second.get());
     obj_ids.erase(it->second.get());
     objects.erase(it);
     if (auto binding = file_completions.extract(objid)) release(0, binding.mapped().port);
+    if (parent) drop_if_unused(parent);
 }
 
 void Session::release_locks(u64 pid, u64 id) {

@@ -18,15 +18,19 @@ void Server::handle_job(Conn& conn, BufIn& in) {
     auto action = static_cast<JobAction>(in.r32());
     u64 id = in.r64(), arg = in.r64(), value = in.r64();
     auto name = in.rstr();
+    bool naming = action == JobAction::Create || action == JobAction::Open;
+    u32 flags = naming ? in.r32() : 0;
     if (!in.ok || !conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
     NTSTATUS s = st::SUCCESS;
     BufOut out;
-    if (action == JobAction::Create || action == JobAction::Open) {
-        auto obj = name.empty() ? nullptr : k.ns().lookup(name);
+    if (naming) {
+        std::shared_ptr<Object> obj;
+        s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, obj);
+        if (!ok(s)) return reply_status(conn, s);
         if (obj) {
             if (obj->type != ObjType::Job) return reply_status(conn, st::OBJECT_TYPE_MISMATCH);
             if (action == JobAction::Create) {
-                if (!(arg & OBJ_OPENIF)) return reply_status(conn, st::OBJECT_NAME_COLLISION);
+                if (!(flags & OBJ_OPENIF)) return reply_status(conn, st::OBJECT_NAME_COLLISION);
                 s = st::OBJECT_NAME_EXISTS;
             }
         } else {
@@ -39,6 +43,7 @@ void Server::handle_job(Conn& conn, BufIn& in) {
         ss.acquire(conn.pid, obj->server_obj);
         out.w32(s);
         out.w64(obj->server_obj);
+        out.wstr(name);
         return reply(conn, out);
     }
     std::shared_ptr<ServerJob> job;

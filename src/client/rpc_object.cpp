@@ -10,11 +10,14 @@ using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
 
-NameInfo KernelClient::lookup_name(const std::u16string& name) {
-    BufOut o;
-    o.wstr(name);
+NameInfo KernelClient::name_request(Op op, const BufOut& request) {
+    if (request.b.size() + 8 > proto::kMaxMessage) {
+        NameInfo error;
+        error.status = st::NAME_TOO_LONG;
+        return error;
+    }
     std::vector<u8> rsp;
-    call(Op::LookupName, o.b, rsp);
+    call(op, request.b, rsp);
     BufIn in(rsp);
     NameInfo ni;
     ni.status = in.r32();
@@ -23,7 +26,16 @@ NameInfo KernelClient::lookup_name(const std::u16string& name) {
     ni.kind = in.r32();
     ni.target = in.rstr();
     ni.aux = in.r32();
+    ni.canonical = in.rstr();
     return ni;
+}
+
+NameInfo KernelClient::lookup_name(const std::u16string& name, u32 flags, bool follow_final) {
+    BufOut o;
+    o.wstr(name);
+    o.w32(flags);
+    o.w8(follow_final);
+    return name_request(Op::LookupName, o);
 }
 
 void KernelClient::release_object(u64 objid) {
@@ -136,55 +148,55 @@ NTSTATUS KernelClient::acquire_object(u64 objid) {
     return in.r32();
 }
 
-NameInfo KernelClient::create_directory(const std::u16string& name, bool open_if) {
+NameInfo KernelClient::create_directory(const std::u16string& name, u32 flags) {
     BufOut o;
     o.wstr(name);
-    o.w8(open_if ? 1 : 0);
-    std::vector<u8> rsp;
-    call(Op::CreateDirectory, o.b, rsp);
-    BufIn in(rsp);
-    NameInfo ni;
-    ni.status = in.r32();
-    if (!ok(ni.status)) return ni;
-    ni.objid = in.r64();
-    ni.kind = static_cast<u32>(ObjType::Directory);
-    return ni;
+    o.w32(flags);
+    return name_request(Op::CreateDirectory, o);
+}
+
+NameInfo KernelClient::create_link(const std::u16string& name, u32 flags, const std::u16string& target) {
+    BufOut o;
+    o.wstr(name);
+    o.w32(flags);
+    o.wstr(target);
+    return name_request(Op::CreateLink, o);
 }
 
 std::vector<DirEntry> KernelClient::list_directory(u64 objid, NTSTATUS& status) {
-    BufOut o;
-    o.w64(objid);
-    std::vector<u8> rsp;
-    call(Op::ListDirectory, o.b, rsp);
-    BufIn in(rsp);
     std::vector<DirEntry> out;
-    status = in.r32();
-    if (!ok(status)) return out;
-    u32 n = in.r32();
-    for (u32 i = 0; i < n && in.ok; ++i) {
-        DirEntry e;
-        e.name = in.rstr();
-        e.kind = in.r32();
-        out.push_back(std::move(e));
-    }
+    bool more;
+    do {
+        BufOut o;
+        o.w64(objid);
+        o.w32(static_cast<u32>(out.size()));
+        std::vector<u8> rsp;
+        call(Op::ListDirectory, o.b, rsp);
+        BufIn in(rsp);
+        status = in.r32();
+        if (!ok(status)) return {};
+        more = in.r32() != 0;
+        while (in.ok && in.at < in.n) {
+            DirEntry e;
+            e.name = in.rstr();
+            e.kind = in.r32();
+            out.push_back(std::move(e));
+        }
+        if (!in.ok) {
+            status = st::INVALID_PARAMETER;
+            return {};
+        }
+    } while (more);
     return out;
 }
 
-NameInfo KernelClient::create_port(const std::u16string& name, bool csr, bool open_if, bool acquire) {
+NameInfo KernelClient::create_port(const std::u16string& name, bool csr, u32 flags, bool acquire) {
     BufOut o;
     o.wstr(name);
-    o.w8(csr ? 1 : 0);
-    o.w8(open_if ? 1 : 0);
-    o.w8(acquire ? 1 : 0);
-    std::vector<u8> rsp;
-    call(Op::CreatePort, o.b, rsp);
-    BufIn in(rsp);
-    NameInfo ni;
-    ni.status = in.r32();
-    if (!ok(ni.status)) return ni;
-    ni.objid = in.r64();
-    ni.kind = static_cast<u32>(ObjType::Port);
-    return ni;
+    o.w32(flags);
+    o.w8(csr);
+    o.w8(acquire);
+    return name_request(Op::CreatePort, o);
 }
 
 DescribeInfo KernelClient::describe_object(u64 objid) {
@@ -206,6 +218,7 @@ DescribeInfo KernelClient::describe_object(u64 objid) {
     di.s1 = in.rbytes();
     di.u1 = in.rstr();
     di.u2 = in.rstr();
+    di.canonical = in.rstr();
     di.fd = fd;
     return di;
 }

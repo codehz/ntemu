@@ -229,7 +229,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::CreateSection: {
             std::u16string name = in.rstr();
             bool image = in.r8() != 0;
-            bool open_if = in.r8() != 0;
+            u32 flags = in.r32();
             bool acquire = in.r8() != 0;
             u32 attrs = in.r32();
             u32 prot = in.r32();
@@ -244,14 +244,20 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
+                std::shared_ptr<Object> ex;
+                s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, ex);
+                if (!ok(s)) {
+                    if (fd >= 0) ::close(fd);
+                    reply_status(conn, s);
+                    break;
+                }
                 if (ex) {
                     if (ex->type != ObjType::Section) {
                         if (fd >= 0) ::close(fd);
                         reply_status(conn, st::OBJECT_TYPE_MISMATCH);
                         break;
                     }
-                    if (!open_if) {
+                    if (!(flags & OBJ_OPENIF)) {
                         if (fd >= 0) ::close(fd);
                         reply_status(conn, st::OBJECT_NAME_COLLISION);
                         break;
@@ -287,14 +293,24 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::OpenSection: {
             std::u16string name = in.rstr();
+            u32 flags = in.r32();
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            auto ex = k.ns().lookup(name);
+            std::shared_ptr<Object> ex;
+            s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, ex);
+            if (!ok(s)) {
+                reply_status(conn, s);
+                break;
+            }
             if (!ex) {
-                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                // Lazy KnownDll creation needs the resolved directory even through links.
+                BufOut out;
+                out.w32(st::OBJECT_NAME_NOT_FOUND);
+                out.wstr(name);
+                reply(conn, out);
                 break;
             }
             if (ex->type != ObjType::Section) {

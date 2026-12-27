@@ -11,12 +11,12 @@ using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
 
-NameInfo KernelClient::create_event(const std::u16string& name, bool manual, bool initial, bool open_if) {
+NameInfo KernelClient::create_event(const std::u16string& name, bool manual, bool initial, u32 flags) {
     BufOut o;
     o.wstr(name);
     o.w8(manual ? 1 : 0);
     o.w8(initial ? 1 : 0);
-    o.w8(open_if ? 1 : 0);
+    o.w32(flags);
     std::vector<u8> rsp;
     call(Op::CreateEvent, o.b, rsp);
     BufIn in(rsp);
@@ -24,14 +24,15 @@ NameInfo KernelClient::create_event(const std::u16string& name, bool manual, boo
     ni.status = in.r32();
     if (!ok(ni.status)) return ni;
     ni.objid = in.r64();
+    ni.canonical = in.rstr();
     ni.kind = static_cast<u32>(ObjType::Event);
     return ni;
 }
-NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, bool open_if) {
+NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, u32 flags) {
     BufOut o;
     o.wstr(name);
     o.w8(initial ? 1 : 0);
-    o.w8(open_if ? 1 : 0);
+    o.w32(flags);
     std::vector<u8> rsp;
     call(Op::CreateMutant, o.b, rsp);
     BufIn in(rsp);
@@ -39,16 +40,17 @@ NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, b
     ni.status = in.r32();
     if (!ok(ni.status)) return ni;
     ni.objid = in.r64();
+    ni.canonical = in.rstr();
     ni.kind = static_cast<u32>(ObjType::Mutant);
     return ni;
 }
 
-NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial, i32 maximum, bool open_if) {
+NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial, i32 maximum, u32 flags) {
     BufOut o;
     o.wstr(name);
     o.wi32(initial);
     o.wi32(maximum);
-    o.w8(open_if ? 1 : 0);
+    o.w32(flags);
     std::vector<u8> rsp;
     call(Op::CreateSemaphore, o.b, rsp);
     BufIn in(rsp);
@@ -56,14 +58,15 @@ NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial,
     ni.status = in.r32();
     if (!ok(ni.status)) return ni;
     ni.objid = in.r64();
+    ni.canonical = in.rstr();
     ni.kind = static_cast<u32>(ObjType::Semaphore);
     return ni;
 }
 
-NameInfo KernelClient::create_completion(const std::u16string& name, bool open_if) {
+NameInfo KernelClient::create_completion(const std::u16string& name, u32 flags) {
     BufOut o;
     o.wstr(name);
-    o.w8(open_if);
+    o.w32(flags);
     std::vector<u8> rsp;
     call(Op::CreateCompletion, o.b, rsp);
     BufIn in(rsp);
@@ -71,6 +74,7 @@ NameInfo KernelClient::create_completion(const std::u16string& name, bool open_i
     ni.status = in.r32();
     if (ok(ni.status)) {
         ni.objid = in.r64();
+        ni.canonical = in.rstr();
         ni.kind = static_cast<u32>(ObjType::IoCompletion);
     }
     return ni;
@@ -144,10 +148,10 @@ NTSTATUS KernelClient::cancel_wait_packet(u64 id, bool remove) {
     return BufIn(rsp).r32();
 }
 
-NameInfo KernelClient::create_timer(const std::u16string& name, bool manual, bool open_if) {
+NameInfo KernelClient::create_timer(const std::u16string& name, bool manual, u32 flags) {
     BufOut o;
     o.wstr(name);
-    o.w8(open_if);
+    o.w32(flags);
     o.w8(manual);
     std::vector<u8> rsp;
     call(Op::CreateTimer, o.b, rsp);
@@ -156,6 +160,7 @@ NameInfo KernelClient::create_timer(const std::u16string& name, bool manual, boo
     ni.status = in.r32();
     if (ok(ni.status)) {
         ni.objid = in.r64();
+        ni.canonical = in.rstr();
         ni.kind = static_cast<u32>(ObjType::Timer);
     }
     return ni;

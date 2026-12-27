@@ -126,7 +126,7 @@ CsrShared& shared() {
     auto* ansi_to_oem = ss.host + ss.user_data + 0x664;
     for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
 
-    auto si = client().create_section(u"\\Sessions\\1\\Windows\\SharedSection", false, true, false, sec->attrs,
+    auto si = client().create_section(u"\\Sessions\\1\\Windows\\SharedSection", false, OBJ_OPENIF | OBJ_CASE_INSENSITIVE, false, sec->attrs,
                                       sec->prot, sec->size, u"\\Sessions\\1\\Windows\\SharedSection", u"", sec->fd);
     if (!nt::ok(si.status)) {
         logf("fatal: cannot register CSR shared section (0x%x)", si.status);
@@ -136,7 +136,7 @@ CsrShared& shared() {
     sec->server_obj = si.objid;
     ss.port = std::make_shared<Port>();
     ss.port->csr = true;
-    auto pi = client().create_port(u"\\Sessions\\1\\Windows\\ApiPort", true, true, false);
+    auto pi = client().create_port(u"\\Sessions\\1\\Windows\\ApiPort", true, OBJ_OPENIF | OBJ_CASE_INSENSITIVE, false);
     if (!nt::ok(pi.status)) {
         logf("fatal: cannot register CSR ApiPort (0x%x)", pi.status);
         _exit(70);

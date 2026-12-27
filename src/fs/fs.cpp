@@ -284,6 +284,34 @@ std::u16string device_path(const std::u16string& nt) {
 
 u32 handle_attributes(u64 attrs) { return attrs ? gp<ObjectAttributes>(attrs)->Attributes : 0; }
 
+NTSTATUS namespace_path(u64 attrs, std::u16string& path) {
+    path.clear();
+    if (!attrs) return st::SUCCESS;
+    const auto& oa = *gp<const ObjectAttributes>(attrs);
+    if (oa.Length != sizeof(ObjectAttributes)) return st::INVALID_PARAMETER;
+    std::u16string_view name;
+    if (oa.ObjectName) {
+        const auto us = *gp<const UnicodeString>(oa.ObjectName);
+        if ((us.Length & 1) || us.Length > us.MaximumLength) return st::OBJECT_NAME_INVALID;
+        if (us.Length && !us.Buffer) return st::ACCESS_VIOLATION;
+        if (us.Length) name = {gp<const char16_t>(us.Buffer), us.Length / sizeof(char16_t)};
+    }
+    if (oa.RootDirectory) {
+        auto root = handles().get(oa.RootDirectory);
+        if (!root) return st::INVALID_HANDLE;
+        if (root->type != ObjType::Directory) return st::OBJECT_TYPE_MISMATCH;
+        if (name.starts_with(u'\\')) return st::OBJECT_PATH_SYNTAX_BAD;
+        if (root->name.empty()) return st::OBJECT_PATH_NOT_FOUND;
+        path = root->name;
+        if (!name.empty() && path.back() != u'\\') path += u'\\';
+    } else if (!name.empty() && !name.starts_with(u'\\')) {
+        return st::OBJECT_PATH_SYNTAX_BAD;
+    }
+    if (path.size() + name.size() > 0x7fff) return st::NAME_TOO_LONG;
+    path.append(name);
+    return st::SUCCESS;
+}
+
 NTSTATUS object_path_with_root(u64 attrs, const std::u16string& root_prefix, std::u16string& out) {
     out.clear();
     if (!attrs) return st::SUCCESS;

@@ -8,13 +8,14 @@
 namespace nt {
 namespace {
 NTSTATUS invoke(JobAction action, u64 id, u64 arg, u64 value, const std::u16string& name,
-                std::vector<u8>& response) {
+                std::vector<u8>& response, u32 flags = 0) {
     proto::BufOut out;
     out.w32(static_cast<u32>(action));
     out.w64(id);
     out.w64(arg);
     out.w64(value);
     out.wstr(name);
+    if (action == JobAction::Create || action == JobAction::Open) out.w32(flags);
     client().job_control(out, response);
     return proto::BufIn(response).r32();
 }
@@ -22,16 +23,17 @@ NTSTATUS invoke(JobAction action, u64 id, u64 arg, u64 value, const std::u16stri
 NTSTATUS open_job(Call& c, JobAction action) {
     if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
     std::u16string name;
-    auto s = object_path(c.arg(2), name);
+    auto s = namespace_path(c.arg(2), name);
     if (!ok(s)) return s;
     auto attrs = handle_attributes(c.arg(2));
     std::vector<u8> rsp;
-    s = invoke(action, 0, attrs, 0, name, rsp);
+    s = invoke(action, 0, 0, 0, name, rsp, attrs);
     if (!ok(s)) return s;
     proto::BufIn in(rsp);
     in.r32();
     auto job = std::make_shared<Object>(ObjType::Job);
     job->server_obj = in.r64();
+    job->name = in.rstr();
     *gp<u64>(c.arg(0)) = handles().insert(job, c.arg32(1), attrs);
     return s;
 }

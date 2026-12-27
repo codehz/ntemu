@@ -24,6 +24,8 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_path, ResolvedPath& out);
 std::u16string dos_to_nt(const std::u16string& dos);
 std::u16string host_to_dos(const std::string& host);
 std::u16string device_path(const std::u16string& nt);
+NTSTATUS namespace_path(u64 attrs, std::u16string& path);
+
 // Resolves OBJECT_ATTRIBUTES' ObjectName (with RootDirectory) to a full NT path.
 NTSTATUS object_path(u64 attrs, std::u16string& out);
 NTSTATUS object_path_with_root(u64 attrs, const std::u16string& root_prefix, std::u16string& out);

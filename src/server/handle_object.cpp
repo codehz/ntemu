@@ -109,7 +109,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.wbytes(s1);
             o.wstr(u1);
             o.wstr(u2);
-            reply(conn, o, sendfd);
+            o.wstr(obj->name);
+            if (o.b.size() + 8 > proto::kMaxMessage) reply_status(conn, st::NAME_TOO_LONG);
+            else reply(conn, o, sendfd);
             if (close_fd && sendfd >= 0) ::close(sendfd);
             break;
         }
@@ -158,28 +160,78 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             ::close(sendfd);
             break;
         }
-        case Op::LookupName: {
-            std::u16string name = in.rstr();
+        case Op::LookupName:
+        case Op::CreateDirectory:
+        case Op::CreateLink:
+        case Op::CreatePort: {
             close_in_fd();
-            auto obj = k.ns().lookup(name);
-            if (!in.ok || !obj) {
+            auto name = in.rstr();
+            u32 flags = in.r32();
+            bool lookup = op == Op::LookupName;
+            bool follow = lookup ? in.r8() != 0 : op != Op::CreateLink;
+            bool csr = op == Op::CreatePort && in.r8();
+            bool acquire = op != Op::CreatePort || in.r8();
+            std::u16string target;
+            if (op == Op::CreateLink) target = in.rstr();
+            if (!in.ok || !conn.pid || (op == Op::CreateLink && target.empty())) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            std::shared_ptr<Object> obj;
+            s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, follow, obj);
+            if (!ok(s)) {
+                reply_status(conn, s);
+                break;
+            }
+            if (lookup && !obj) {
                 reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
                 break;
             }
-            if (conn.pid == 0) {
-                reply_status(conn, st::INVALID_HANDLE);
+            bool create = !obj;
+            if (!lookup) {
+                ObjType kind = op == Op::CreateDirectory ? ObjType::Directory :
+                               op == Op::CreateLink ? ObjType::SymbolicLink : ObjType::Port;
+                if (obj) {
+                    if (obj->type != kind || !(flags & OBJ_OPENIF)) {
+                        reply_status(conn, obj->type != kind ? st::OBJECT_TYPE_MISMATCH : st::OBJECT_NAME_COLLISION);
+                        break;
+                    }
+                    s = st::OBJECT_NAME_EXISTS;
+                } else if (kind == ObjType::Directory) {
+                    obj = std::make_shared<Object>(kind);
+                } else if (kind == ObjType::SymbolicLink) {
+                    obj = std::make_shared<SymbolicLink>(std::move(target));
+                } else {
+                    auto port = std::make_shared<Port>();
+                    port->csr = csr;
+                    port->permanent = csr;
+                    obj = std::move(port);
+                }
+            }
+            const auto* link = obj->type == ObjType::SymbolicLink ? static_cast<SymbolicLink*>(obj.get()) : nullptr;
+            // Check the full reply before publishing a name or taking a reference.
+            if (36 + 2 * (name.size() + (link ? link->target.size() : 0)) > proto::kMaxMessage) {
+                reply_status(conn, st::NAME_TOO_LONG);
                 break;
+            }
+            if (create && !name.empty()) {
+                std::shared_ptr<Object> old;
+                if (!k.ns().insert(name, obj, old)) {
+                    reply_status(conn, st::OBJECT_NAME_COLLISION);
+                    break;
+                }
             }
             u64 id = ss.id_of(obj.get());
             if (!id) id = ss.add_object(obj);
-            ss.acquire(conn.pid, id);
+            ss.acquire_if(conn.pid, id, acquire);
             BufOut o;
-            o.w32(st::SUCCESS);
+            o.w32(s);
             o.w64(id);
             o.w32(static_cast<u32>(obj->type));
-            if (obj->type == ObjType::SymbolicLink) o.wstr(static_cast<SymbolicLink*>(obj.get())->target);
-            else o.wstr(std::u16string());
+            if (link) o.wstr(link->target);
+            else o.w32(0);
             o.w32(obj->type == ObjType::Port && static_cast<Port*>(obj.get())->csr ? 1u : 0u);
+            o.wstr(name);
             reply(conn, o);
             break;
         }
@@ -385,52 +437,14 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply_status(conn, st::SUCCESS);
             break;
         }
-        case Op::CreateDirectory: {
-            std::u16string name = in.rstr();
-            bool open_if = in.r8() != 0;
+        case Op::ListDirectory: {
+            u64 id = in.r64();
+            u32 cursor = in.r32();
             close_in_fd();
-            if (!in.ok || conn.pid == 0) {
+            if (!in.ok) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
-                if (ex) {
-                    if (ex->type != ObjType::Directory) {
-                        reply_status(conn, st::OBJECT_TYPE_MISMATCH);
-                        break;
-                    }
-                    if (!open_if) {
-                        reply_status(conn, st::OBJECT_NAME_COLLISION);
-                        break;
-                    }
-                    u64 id = ss.id_of(ex.get());
-                    if (!id) id = ss.add_object(ex);
-                    ss.acquire(conn.pid, id);
-                    BufOut o;
-                    o.w32(st::SUCCESS);
-                    o.w64(id);
-                    reply(conn, o);
-                    break;
-                }
-            }
-            auto d = std::make_shared<Object>(ObjType::Directory);
-            d->permanent = true;
-            u64 id = ss.add_object(d);
-            if (!name.empty()) {
-                std::shared_ptr<Object> old;
-                k.ns().insert(name, d, old);
-            }
-            ss.acquire(conn.pid, id);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(id);
-            reply(conn, o);
-            break;
-        }
-        case Op::ListDirectory: {
-            u64 id = in.r64();
-            close_in_fd();
             auto obj = lookup_held(conn, id, ObjType::Directory, s);
             if (!obj) {
                 reply_status(conn, s);
@@ -438,60 +452,25 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             std::vector<std::pair<std::u16string, std::shared_ptr<Object>>> entries;
             if (!obj->name.empty()) entries = k.ns().list(obj->name);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w32(static_cast<u32>(entries.size()));
-            for (auto& [name, e] : entries) {
-                o.wstr(name);
-                o.w32(static_cast<u32>(e->type));
+            size_t end = cursor;
+            size_t bytes = 16;  // header, status, continuation flag
+            while (end < entries.size()) {
+                size_t next = 8 + 2 * entries[end].first.size();
+                if (bytes + next > proto::kMaxMessage) break;
+                bytes += next;
+                ++end;
             }
-            reply(conn, o);
-            break;
-        }
-        case Op::CreatePort: {
-            std::u16string name = in.rstr();
-            bool csr = in.r8() != 0;
-            bool open_if = in.r8() != 0;
-            bool acquire = in.r8() != 0;
-            close_in_fd();
-            if (!in.ok || conn.pid == 0) {
-                reply_status(conn, st::INVALID_PARAMETER);
+            if (cursor == end && end < entries.size()) {
+                reply_status(conn, st::NAME_TOO_LONG);
                 break;
             }
-            if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
-                if (ex) {
-                    if (ex->type != ObjType::Port) {
-                        reply_status(conn, st::OBJECT_TYPE_MISMATCH);
-                        break;
-                    }
-                    if (!open_if) {
-                        reply_status(conn, st::OBJECT_NAME_COLLISION);
-                        break;
-                    }
-                    u64 id = ss.id_of(ex.get());
-                    if (!id) id = ss.add_object(ex);
-                    ss.acquire_if(conn.pid, id, acquire);
-                    BufOut o;
-                    o.w32(st::OBJECT_NAME_EXISTS);
-                    o.w64(id);
-                    reply(conn, o);
-                    break;
-                }
-            }
-            auto port = std::make_shared<Port>();
-            port->csr = csr;
-            auto up = upcase(name);
-            if (csr || (!name.empty() && up.rfind(u"\\SESSIONS\\1\\WINDOWS\\", 0) == 0)) port->permanent = true;
-            u64 id = ss.add_object(port);
-            if (!name.empty()) {
-                std::shared_ptr<Object> old;
-                k.ns().insert(name, port, old);
-            }
-            ss.acquire_if(conn.pid, id, acquire);
             BufOut o;
             o.w32(st::SUCCESS);
-            o.w64(id);
+            o.w32(end < entries.size());
+            for (size_t i = cursor; i < end; ++i) {
+                o.wstr(entries[i].first);
+                o.w32(static_cast<u32>(entries[i].second->type));
+            }
             reply(conn, o);
             break;
         }

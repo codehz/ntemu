@@ -78,7 +78,9 @@
 - `NtQueryDefaultUILanguage` `NtQueryInstallUILanguage` `NtSetDefaultUILanguage`
 - `NtInitializeNlsFiles` `NtGetNlsSectionPtr` `NtGetMUIRegistryInfo`
 - `NtOpenDirectoryObject` `NtCreateDirectoryObject` `NtCreateDirectoryObjectEx` `NtQueryDirectoryObject`
-- `NtOpenSymbolicLinkObject` `NtQuerySymbolicLinkObject`
+- `NtCreateSymbolicLinkObject` `NtOpenSymbolicLinkObject` `NtQuerySymbolicLinkObject`
+
+对象名称按目录逐级解析，默认区分大小写，支持 `OBJ_CASE_INSENSITIVE`、目录句柄相对名称、链接重解析和循环检测。`Local` 指向当前模拟会话 1 的 `BaseNamedObjects`，`Global` 指向根下的 `BaseNamedObjects`。非永久目录在最后一个句柄关闭且子项释放后回收。
 - `NtDeletePrivateNamespace` `NtDisplayString` `NtFlushProcessWriteBuffers`
 - `NtQueryLicenseValue` `NtQuerySystemEnvironmentValueEx` `NtSetSystemEnvironmentValueEx`
 - `NtApphelpCacheControl` `NtManageHotPatch` `NtIsUILanguageComitted`
@@ -150,7 +152,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 ### 文件、目录、设备与管道
 
 `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
-`NtCreateSymbolicLinkObject` `NtDeleteFile` `NtNotifyChangeDirectoryFile`
+`NtDeleteFile` `NtNotifyChangeDirectoryFile`
 `NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`
 `NtSetVolumeInformationFile` `NtReadFileScatter` `NtWriteFileGather` `NtSetInformationSymbolicLink`

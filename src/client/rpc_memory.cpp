@@ -15,6 +15,7 @@ static SectionInfo parse_section(BufIn& in, int fd) {
     si.status = in.r32();
     si.fd = fd;
     if (!ok(si.status)) {
+        if (si.status == st::OBJECT_NAME_NOT_FOUND) si.canonical = in.rstr();
         if (fd >= 0) ::close(fd);
         si.fd = -1;
         return si;
@@ -26,16 +27,17 @@ static SectionInfo parse_section(BufIn& in, int fd) {
     si.size = in.r64();
     si.nt_path = in.rstr();
     si.host_path = in.rstr();
+    si.canonical = in.rstr();
     return si;
 }
 
-SectionInfo KernelClient::create_section(const std::u16string& name, bool image, bool open_if, bool acquire, u32 attrs,
+SectionInfo KernelClient::create_section(const std::u16string& name, bool image, u32 flags, bool acquire, u32 attrs,
                                          u32 prot, u64 size, const std::u16string& nt_path,
                                          const std::u16string& host_path, int fd) {
     BufOut o;
     o.wstr(name);
     o.w8(image ? 1 : 0);
-    o.w8(open_if ? 1 : 0);
+    o.w32(flags);
     o.w8(acquire ? 1 : 0);
     o.w32(attrs);
     o.w32(prot);
@@ -49,9 +51,10 @@ SectionInfo KernelClient::create_section(const std::u16string& name, bool image,
     return parse_section(in, rfd);
 }
 
-SectionInfo KernelClient::open_section(const std::u16string& name) {
+SectionInfo KernelClient::open_section(const std::u16string& name, u32 flags) {
     BufOut o;
     o.wstr(name);
+    o.w32(flags);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::OpenSection, o.b, rsp, -1, &rfd);

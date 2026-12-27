@@ -10,35 +10,46 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             in_fd = -1;
         }
     };
+    auto publish = [&](const std::u16string& name, const std::shared_ptr<Object>& obj, NTSTATUS status) {
+        if (status == st::SUCCESS && !name.empty()) {
+            std::shared_ptr<Object> old;
+            if (!k.ns().insert(name, obj, old)) {
+                reply_status(conn, st::OBJECT_NAME_COLLISION);
+                return;
+            }
+        }
+        u64 id = ss.id_of(obj.get());
+        if (!id) id = ss.add_object(obj);
+        ss.acquire(conn.pid, id);
+        BufOut o;
+        o.w32(status);
+        o.w64(id);
+        o.wstr(name);
+        reply(conn, o);
+    };
+    // Only a missing final component or an unnamed request needs a new sync fd.
+    auto needs_create = [&](std::u16string& name, u32 flags, ObjType type) {
+        std::shared_ptr<Object> existing;
+        auto status = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, existing);
+        if (!ok(status)) reply_status(conn, status);
+        else if (!existing) return true;
+        else if (existing->type != type) reply_status(conn, st::OBJECT_TYPE_MISMATCH);
+        else if (!(flags & OBJ_OPENIF)) reply_status(conn, st::OBJECT_NAME_COLLISION);
+        else publish(name, existing, st::OBJECT_NAME_EXISTS);
+        return false;
+    };
     switch (op) {
         case Op::CreateEvent: {
             std::u16string name = in.rstr();
             bool manual = in.r8() != 0;
             bool initial = in.r8() != 0;
-            bool open_if = in.r8() != 0;
+            u32 flags = in.r32();
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
-                if (ex) {
-                    if (ex->type != ObjType::Event) {
-                        reply_status(conn, st::OBJECT_TYPE_MISMATCH);
-                        break;
-                    }
-                    (void)open_if;
-                    u64 id = ss.id_of(ex.get());
-                    if (!id) id = ss.add_object(ex);
-                    ss.acquire(conn.pid, id);
-                    BufOut o;
-                    o.w32(st::OBJECT_NAME_EXISTS);
-                    o.w64(id);
-                    reply(conn, o);
-                    break;
-                }
-            }
+            if (!needs_create(name, flags, ObjType::Event)) break;
             int dev = ntsync_device();
             if (dev < 0) {
                 reply_status(conn, st::NOT_SUPPORTED);
@@ -51,45 +62,19 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto ev = std::make_shared<Event>();
             ev->sync_fd = fd;
-            u64 id = ss.add_object(ev);
-            if (!name.empty()) {
-                std::shared_ptr<Object> old;
-                k.ns().insert(name, ev, old);
-            }
-            ss.acquire(conn.pid, id);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(id);
-            reply(conn, o);
+            publish(name, ev, st::SUCCESS);
             break;
         }
         case Op::CreateMutant: {
             std::u16string name = in.rstr();
             bool initial = in.r8() != 0;
-            bool open_if = in.r8() != 0;
+            u32 flags = in.r32();
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
-                if (ex) {
-                    if (ex->type != ObjType::Mutant) {
-                        reply_status(conn, st::OBJECT_TYPE_MISMATCH);
-                        break;
-                    }
-                    (void)open_if;
-                    u64 id = ss.id_of(ex.get());
-                    if (!id) id = ss.add_object(ex);
-                    ss.acquire(conn.pid, id);
-                    BufOut o;
-                    o.w32(st::OBJECT_NAME_EXISTS);
-                    o.w64(id);
-                    reply(conn, o);
-                    break;
-                }
-            }
+            if (!needs_create(name, flags, ObjType::Mutant)) break;
             int dev = ntsync_device();
             if (dev < 0) {
                 reply_status(conn, st::NOT_SUPPORTED);
@@ -107,46 +92,20 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto m = std::make_shared<Mutant>();
             m->sync_fd = fd;
-            u64 id = ss.add_object(m);
-            if (!name.empty()) {
-                std::shared_ptr<Object> old;
-                k.ns().insert(name, m, old);
-            }
-            ss.acquire(conn.pid, id);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(id);
-            reply(conn, o);
+            publish(name, m, st::SUCCESS);
             break;
         }
         case Op::CreateSemaphore: {
             std::u16string name = in.rstr();
             i32 initial = in.ri32();
             i32 maximum = in.ri32();
-            bool open_if = in.r8() != 0;
+            u32 flags = in.r32();
             close_in_fd();
             if (!in.ok || conn.pid == 0 || initial < 0 || initial > maximum) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            if (!name.empty()) {
-                auto ex = k.ns().lookup(name);
-                if (ex) {
-                    if (ex->type != ObjType::Semaphore) {
-                        reply_status(conn, st::OBJECT_TYPE_MISMATCH);
-                        break;
-                    }
-                    (void)open_if;
-                    u64 id = ss.id_of(ex.get());
-                    if (!id) id = ss.add_object(ex);
-                    ss.acquire(conn.pid, id);
-                    BufOut o;
-                    o.w32(st::OBJECT_NAME_EXISTS);
-                    o.w64(id);
-                    reply(conn, o);
-                    break;
-                }
-            }
+            if (!needs_create(name, flags, ObjType::Semaphore)) break;
             int dev = ntsync_device();
             if (dev < 0) {
                 reply_status(conn, st::NOT_SUPPORTED);
@@ -159,16 +118,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto sem = std::make_shared<Semaphore>();
             sem->sync_fd = fd;
-            u64 id = ss.add_object(sem);
-            if (!name.empty()) {
-                std::shared_ptr<Object> old;
-                k.ns().insert(name, sem, old);
-            }
-            ss.acquire(conn.pid, id);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(id);
-            reply(conn, o);
+            publish(name, sem, st::SUCCESS);
             break;
         }
         case Op::TakeTimerApc: {
@@ -297,7 +247,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::CreateTimer:
         case Op::CreateCompletion: {
             auto name = in.rstr();
-            bool open_if = in.r8();
+            u32 flags = in.r32();
             bool is_timer = op == Op::CreateTimer;
             bool manual = is_timer && in.r8();
             auto type = is_timer ? ObjType::Timer : ObjType::IoCompletion;
@@ -306,38 +256,20 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            auto obj = name.empty() ? nullptr : k.ns().lookup(name);
-            NTSTATUS status = st::SUCCESS;
-            if (obj) {
-                if (obj->type != type || !open_if) {
-                    reply_status(conn, obj->type != type ? st::OBJECT_TYPE_MISMATCH : st::OBJECT_NAME_COLLISION);
-                    break;
-                }
-                status = st::OBJECT_NAME_EXISTS;
+            if (!needs_create(name, flags, type)) break;
+            std::shared_ptr<Object> obj;
+            if (is_timer) {
+                obj = std::make_shared<ServerTimer>();
+                obj->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
             } else {
-                if (is_timer) {
-                    obj = std::make_shared<ServerTimer>();
-                    obj->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
-                } else {
-                    obj = std::make_shared<ServerCompletion>();
-                    obj->sync_fd = make_wait_fd();
-                }
-                if (obj->sync_fd < 0) {
-                    reply_status(conn, sync_status(obj->sync_fd));
-                    break;
-                }
-                if (!name.empty()) {
-                    std::shared_ptr<Object> old;
-                    k.ns().insert(name, obj, old);
-                }
+                obj = std::make_shared<ServerCompletion>();
+                obj->sync_fd = make_wait_fd();
             }
-            u64 id = ss.id_of(obj.get());
-            if (!id) id = ss.add_object(obj);
-            ss.acquire(conn.pid, id);
-            BufOut o;
-            o.w32(status);
-            o.w64(id);
-            reply(conn, o);
+            if (obj->sync_fd < 0) {
+                reply_status(conn, sync_status(obj->sync_fd));
+                break;
+            }
+            publish(name, obj, st::SUCCESS);
             break;
         }
         case Op::PostCompletion:

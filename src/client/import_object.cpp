@@ -112,6 +112,7 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info) {
             obj = std::make_shared<Object>(static_cast<ObjType>(di.type));
             break;
     }
+    obj->name = std::move(di.canonical);
 
     if (obj->type == ObjType::File && !(static_cast<File&>(*obj).options & 0x30)) {
         obj->sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);

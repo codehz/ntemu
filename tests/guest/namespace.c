@@ -1,0 +1,72 @@
+#include "win.h"
+
+typedef struct { WORD len, cap; WORD* buf; } Unicode;
+typedef struct { DWORD size; HANDLE root; Unicode* name; DWORD flags; void *sd, *qos; } Attr;
+#define NT __declspec(dllimport) DWORD
+NT NtCreateDirectoryObject(HANDLE*, DWORD, Attr*);
+NT NtOpenDirectoryObject(HANDLE*, DWORD, Attr*);
+NT NtCreateSymbolicLinkObject(HANDLE*, DWORD, Attr*, Unicode*);
+NT NtOpenSymbolicLinkObject(HANDLE*, DWORD, Attr*);
+NT NtQueryDirectoryObject(HANDLE, void*, DWORD, BYTE, BYTE, DWORD*, DWORD*);
+NT NtCreateEvent(HANDLE*, DWORD, Attr*, DWORD, BYTE);
+NT NtOpenEvent(HANDLE*, DWORD, Attr*);
+#define CHECK(x) do { if (!(x)) test_fail("namespace failed\n", __LINE__); } while (0)
+#define BASE L"\\Sessions\\1\\BaseNamedObjects\\ntemu-ns"
+#define STR(s) {sizeof(s)-2, sizeof(s), s}
+#define OA(root, s) {sizeof(Attr), root, &(Unicode)STR(s), 0, 0, 0}
+
+void mainCRTStartup(void) {
+    Attr full = OA(0, BASE L"\\Item");
+    HANDLE h;
+    WORD env[4];
+    if (GetEnvironmentVariableW(L"NTEMU_NS_CHILD", env, 4)) {
+        CHECK(!NtOpenEvent(&h, 2, &full) && SetEvent(h));
+        ExitProcess(0);
+    }
+    HANDLE root, ev, alias, a, b;
+    Attr dir = OA(0, BASE);
+    CHECK(!NtCreateDirectoryObject(&root, 15, &dir));
+    Attr item = OA(root, L"Item"), lower = OA(root, L"item");
+    CHECK(!NtCreateEvent(&ev, 0x1f0003, &item, 0, 0));
+    CHECK(NtOpenEvent(&h, 2, &lower) == 0xc0000034);
+    lower.flags = 64;
+    CHECK(!NtOpenEvent(&h, 2, &lower) && CloseHandle(h));
+    CHECK(NtOpenDirectoryObject(&h, 1, &item) == 0xc0000024);
+    Attr link = OA(root, L"alias");
+    CHECK(!NtCreateSymbolicLinkObject(&alias, 1, &link, full.name));
+    CHECK(!NtOpenSymbolicLinkObject(&h, 1, &link) && CloseHandle(h));
+    CHECK(!NtOpenEvent(&h, 2, &link) && CloseHandle(h));
+    Attr first = OA(root, L"a"), second = OA(root, L"b");
+    Unicode ta = STR(BASE L"\\a"), tb = STR(BASE L"\\b");
+    CHECK(!NtCreateSymbolicLinkObject(&a, 1, &first, &tb));
+    CHECK(!NtCreateSymbolicLinkObject(&b, 1, &second, &ta));
+    CHECK(NtOpenEvent(&h, 2, &first) == 0xc0000280);
+    Unicode entries[40];
+    DWORD ctx = 0, size;
+    CHECK(!NtQueryDirectoryObject(root, entries, sizeof(entries), 0, 1, &ctx, &size));
+    CHECK(ctx == 4 && entries[6].len && !entries[8].buf);
+    Attr local = OA(0, L"\\Sessions\\1\\BaseNamedObjects\\Local\\ntemu-ns\\Item");
+    CHECK(!NtOpenEvent(&h, 2, &local) && CloseHandle(h));
+    Attr global = OA(0, L"\\Sessions\\1\\BaseNamedObjects\\Global\\ntemu-ns");
+    CHECK(NtOpenDirectoryObject(&h, 1, &global) == 0xc0000034);
+    CHECK(!NtCreateEvent(&h, 2, &global, 0, 0));
+    Attr other = OA(0, L"\\BaseNamedObjects\\ntemu-ns");
+    HANDLE g;
+    CHECK(!NtOpenEvent(&g, 2, &other) && CloseHandle(g) && CloseHandle(h));
+    CHECK(CloseHandle(a) && CloseHandle(b) && CloseHandle(alias) && CloseHandle(root));
+    char cmd[600];
+    test_sibling(cmd, sizeof(cmd), "namespace.exe");
+    struct STARTUPINFOA si;
+    struct PROCESS_INFORMATION pi;
+    test_zero(&si, sizeof(si));
+    si.cb = sizeof(si);
+    CHECK(SetEnvironmentVariableW(L"NTEMU_NS_CHILD", L"1"));
+    CHECK(CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, &si, &pi));
+    CHECK(!WaitForSingleObject(pi.hProcess, 5000) && !WaitForSingleObject(ev, 0));
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CHECK(CloseHandle(ev));
+    CHECK(NtOpenDirectoryObject(&h, 1, &dir) == 0xc0000034);
+    test_out("namespace ok\n");
+    ExitProcess(0);
+}
