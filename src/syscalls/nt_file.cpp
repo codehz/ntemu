@@ -156,6 +156,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     std::mutex mu;
     std::condition_variable cv;
     bool cancel_requested = false;
+    bool completing = false;
     bool finished = false;
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
@@ -199,6 +200,12 @@ static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_r
 
 static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status, u64 info) {
     auto& f = op->file;
+    // Once the final CQE wins, a reused OVERLAPPED must not match this
+    // request again. Close still waits for notification before releasing IOCP.
+    {
+        std::lock_guard lk(op->mu);
+        op->completing = true;
+    }
     put_iosb(op->iosb, status, info);
     if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
     if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
@@ -308,7 +315,7 @@ class IoRing {
             }
             // Release the AcceptEx reservation before signaling completion.
             if (op->message && op->message->attach) op->message.reset();
-            finish_pending(op, status, status == st::CANCELLED ? 0 : op->transferred);
+            finish_pending(op, status, op->transferred);
         }
     }
 
@@ -417,7 +424,8 @@ static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closi
         state = f.io_state;
     }
     if (!state) return st::NOT_FOUND;
-    std::vector<std::shared_ptr<PendingOp>> hits;
+    std::vector<std::shared_ptr<PendingOp>> drain;
+    bool matched = false;
     {
         std::lock_guard lk(state->mu);
         if (closing) state->closing = true;
@@ -426,17 +434,23 @@ static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closi
             if (request && op->iosb != request) continue;
             std::lock_guard olk(op->mu);
             if (op->finished) continue;
-            op->cancel_requested = true;
-            hits.push_back(op);
+            if (closing) drain.push_back(op);
+            if (op->completing) continue;
+            matched = true;
+            if (!op->cancel_requested) {
+                op->cancel_requested = true;
+                io_ring().cancel(*op);
+            }
         }
     }
-    if (hits.empty()) return st::NOT_FOUND;
-    for (auto& op : hits) io_ring().cancel(*op);
-    for (auto& op : hits) {
+    // NtCancelIoFile[Ex] only requests cancellation. The original operation
+    // retains all buffers and may still complete successfully. Last-close is
+    // a lifetime barrier, including for previously requested cancellations.
+    for (auto& op : drain) {
         std::unique_lock lk(op->mu);
         op->cv.wait(lk, [&] { return op->finished; });
     }
-    return st::SUCCESS;
+    return matched ? st::SUCCESS : st::NOT_FOUND;
 }
 
 static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& err) {
@@ -867,6 +881,7 @@ NTSYS(NtCancelIoFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
     if (!f) return s;
+    if (!AddressSpace::get().writable(c.arg(1), sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
     cancel_file_ops(*f, 0, t_self->tid);
     put_iosb(c.arg(1), st::SUCCESS, 0);
     return st::SUCCESS;
@@ -876,8 +891,9 @@ NTSYS(NtCancelIoFileEx) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
     if (!f) return s;
+    if (!AddressSpace::get().writable(c.arg(2), sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
     NTSTATUS r = cancel_file_ops(*f, c.arg(1));
-    if (c.arg(2)) put_iosb(c.arg(2), r, 0);
+    put_iosb(c.arg(2), r, 0);
     return r;
 }
 
