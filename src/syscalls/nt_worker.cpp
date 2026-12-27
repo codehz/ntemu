@@ -29,6 +29,7 @@ struct Factory : Object {
     FactoryInfo info{};
     std::shared_ptr<Object> port;
     u32 flags = 0;
+    u32 soft_maximum = 0;
     std::thread listener;
 
     ~Factory() override {
@@ -126,6 +127,7 @@ NTSYS(NtSetInformationWorkerFactory) {
             f->info.maximum = value;
             break;
         case 13: f->flags = value; break;
+        case 14: f->soft_maximum = value; break;
         default: return st::INVALID_INFO_CLASS;
     }
     return st::SUCCESS;
@@ -151,9 +153,17 @@ NTSYS(NtReleaseWorkerFactoryWorker) {
     auto f = ref_as<Factory>(c.arg(0), ObjType::WorkerFactory, s);
     if (!f) return s;
     std::lock_guard lk(f->mu);
-    if (!f->info.waiting && !f->info.pending && f->info.total < f->info.maximum)
-        return f->grow(f->info.total + 1);
-    if (f->info.shutdown) return st::PROCESS_IS_TERMINATING;
+    auto& info = f->info;
+    if (info.shutdown) return st::PROCESS_IS_TERMINATING;
+    // Releases already promised to waiters reduce available capacity.
+    // Explicit thread minimums are not limited by the soft maximum.
+    u32 limit = f->soft_maximum ? std::min(info.maximum, f->soft_maximum) : info.maximum;
+    if (info.waiting + info.pending <= info.releases && info.total < limit) {
+        s = f->grow(info.total + 1);
+        if (!ok(s)) return s;
+    }
+    // New workers also enter NtWaitForWorkViaWorkerFactory before dispatch.
+    // Starting one must not consume the release that caused its creation.
     ++f->info.releases;
     ntsync::event_set(f->sync_fd);
     return st::SUCCESS;
