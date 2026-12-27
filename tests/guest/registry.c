@@ -159,7 +159,13 @@ void mainCRTStartup(void) {
     HANDLE parent = 0;
     if (NtOpenKey(&parent, 0x2001F, &uoa) != 0) test_fail("registry: HKCU Software open failed\n", 15);
 
-    static WCHAR childname[] = L"ntemu_reg_test";
+    // A previous interrupted run can leave either name in the persistent overlay.
+    __declspec(dllimport) void __stdcall GetSystemTimeAsFileTime(unsigned long long*);
+    unsigned long long stamp;
+    GetSystemTimeAsFileTime(&stamp);
+    static WCHAR childname[] = L"ntemu_reg_test_0000000000000000";
+    for (unsigned i = 0; i < 16; ++i, stamp >>= 4)
+        childname[sizeof(childname) / sizeof(WCHAR) - 2 - i] = L"0123456789abcdef"[stamp & 15];
     USTR cn = wstr(childname);
     OA coa = {sizeof(OA), 0, parent, &cn, 0x40, 0, 0, 0};
     HANDLE child = 0;
@@ -197,8 +203,8 @@ void mainCRTStartup(void) {
     if (again) CloseHandle(again);
 
     // Rename the key, verify child protection, then delete values and key.
-    static WCHAR newname[] = L"ntemu_reg_test2";
-    USTR nn = wstr(newname);
+    childname[0] = L'r';
+    USTR nn = wstr(childname);
     if (NtRenameKey(child, &nn) != 0) test_fail("registry: rename failed\n", 23);
     static WCHAR subname[] = L"sub";
     USTR subu = wstr(subname);

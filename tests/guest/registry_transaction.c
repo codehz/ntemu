@@ -72,5 +72,6 @@ void mainCRTStartup(void) {
         }
         CHECK(CloseHandle(tx), "close transaction");
     }
+    test_out("registry_transaction ok\n");
     ExitProcess(0);
 }
