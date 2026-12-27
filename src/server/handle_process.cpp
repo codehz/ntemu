@@ -1,0 +1,591 @@
+#include "server_internal.hpp"
+
+namespace nt::server {
+
+namespace {
+
+static u64 make_token() {
+    u64 v = 0;
+    if (::getrandom(&v, sizeof(v), 0) != static_cast<ssize_t>(sizeof(v))) v = 0;
+    if (!v) v = system_time_100ns() ^ (static_cast<u64>(::getpid()) << 32) ^ 0x9E3779B97F4A7C15ull;
+    return v ? v : 1;
+}
+
+}  // namespace
+
+void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
+    NTSTATUS s;
+    auto close_in_fd = [&] {
+        if (in_fd >= 0) {
+            ::close(in_fd);
+            in_fd = -1;
+        }
+    };
+    switch (op) {
+        case Op::NewProcess: {
+            u64 host_pid = in.r64();
+            u64 host_tid = in.r64();
+            std::u16string image = in.rstr();
+            std::u16string cmdline = in.rstr();
+            if (!in.ok || conn.pid != 0) {
+                close_in_fd();
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            auto p = std::make_shared<Process>();
+            p->pid = k.alloc_process_id();
+            p->parent_pid = 0;
+            p->host_pid = host_pid;
+            p->image_path = image;
+            p->command_line = cmdline;
+            p->create_time = system_time_100ns();
+            auto t = std::make_shared<Thread>();
+            t->pid = p->pid;
+            t->tid = k.alloc_thread_id();
+            t->create_time = p->create_time;
+            int pfd = make_wait_fd();
+            int tfd = make_wait_fd();
+            if (pfd < 0 || tfd < 0) {
+                if (pfd >= 0) ::close(pfd);
+                if (tfd >= 0) ::close(tfd);
+                reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                break;
+            }
+            p->sync_fd = pfd;
+            t->sync_fd = tfd;
+            u64 pid = p->pid, tid = t->tid;
+            u64 proc_obj = ss.add_object(p);
+            u64 thread_obj = ss.add_object(t);
+            auto ps = make_proc_state();
+            ps->proc = p;
+            ps->proc_obj = proc_obj;
+            ps->parent_pid = 0;
+            ps->create_time = p->create_time;
+            ps->host_pid = host_pid;
+            u64 auth = make_token();
+            ps->auth = auth;
+            ps->initial_tid = tid;
+            ps->threads[tid] = t;
+            ps->thread_objs[tid] = thread_obj;
+            ps->conns.insert(&conn);
+            ss.procs[pid] = std::move(ps);
+            conn.pid = pid;
+            conn.tid = tid;
+            conn.host_pid = host_pid;
+            conn.host_tid = host_tid;
+            conn.thread = t;
+            ensure_process_pidfd(*ss.procs[pid]);
+            ensure_thread_pidfd(*ss.procs[pid], tid, host_tid);
+            create_gate(*ss.procs[pid], tid, false);
+            ss.acquire(pid, proc_obj);
+            ss.acquire(pid, thread_obj);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w64(pid);
+            o.w64(tid);
+            o.w64(proc_obj);
+            o.w64(thread_obj);
+            o.w64(auth);
+            reply(conn, o);
+            break;
+        }
+        case Op::SetProcessImage: {
+            u64 pid = in.r64();
+            std::u16string image = in.rstr();
+            std::u16string cmdline = in.rstr();
+            close_in_fd();
+            auto it = ss.procs.find(pid);
+            if (!in.ok || it == ss.procs.end() || conn.pid == 0) {
+                reply_status(conn, st::NOT_FOUND);
+                break;
+            }
+            it->second->proc->image_path = image;
+            it->second->proc->command_line = cmdline;
+            reply_status(conn, st::SUCCESS);
+            break;
+        }
+        case Op::OpenProcess: {
+            u64 pid = in.r64();
+            close_in_fd();
+            auto it = ss.procs.find(pid);
+            if (!in.ok || it == ss.procs.end() || conn.pid == 0) {
+                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                break;
+            }
+            ProcState& ps = *it->second;
+            ss.acquire(conn.pid, ps.proc_obj);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w64(ps.proc_obj);
+            o.w64(pid);
+            o.w64(ps.parent_pid);
+            o.w64(ps.create_time);
+            o.wstr(ps.proc->image_path);
+            o.w64(ps.proc->host_pid);
+            o.wstr(ps.proc->command_line);
+            reply(conn, o);
+            break;
+        }
+        case Op::OpenThread: {
+            u64 pid = in.r64();
+            u64 tid = in.r64();
+            close_in_fd();
+            if (!in.ok || conn.pid == 0) {
+                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                break;
+            }
+            ProcState* psp = nullptr;
+            if (pid) {
+                auto it = ss.procs.find(pid);
+                if (it != ss.procs.end()) psp = it->second.get();
+            } else {
+                for (auto& [p, candidate] : ss.procs) {
+                    if (candidate->threads.find(tid) != candidate->threads.end()) {
+                        psp = candidate.get();
+                        break;
+                    }
+                }
+            }
+            if (!psp) {
+                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                break;
+            }
+            ProcState& ps = *psp;
+            auto tit = ps.threads.find(tid);
+            if (tit == ps.threads.end()) {
+                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                break;
+            }
+            u64 objid = ps.thread_objs[tid];
+            ss.acquire(conn.pid, objid);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            bool last = last_thread_of(ps, *tit->second);
+            put_thread_tail(o, *tit->second, objid, last);
+            reply(conn, o);
+            break;
+        }
+        case Op::TerminateThread: {
+            u64 objid = in.r64();
+            u32 status = in.r32();
+            close_in_fd();
+            auto obj = lookup_held(conn, objid, ObjType::Thread, s);
+            if (!obj) {
+                reply_status(conn, s);
+                break;
+            }
+            auto th = std::static_pointer_cast<Thread>(obj);
+            bool self = conn.pid == th->pid && conn.tid == th->tid;
+            bool last = false;
+            bool remote = false;
+            u64 target_host_tid = 0, host_pid = 0;
+            int target_pidfd = -1, proc_pidfd = -1;
+            {
+                auto pit = ss.procs.find(th->pid);
+                if (pit != ss.procs.end()) {
+                    ProcState& ps = *pit->second;
+                    auto pfit = ps.thread_pidfds.find(th->tid);
+                    if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
+                    proc_pidfd = ps.proc_pidfd;
+                    remote = conn.pid != ps.proc->pid;
+                    host_pid = ps.host_pid;
+                    for (Conn* c : ps.conns) {
+                        if (c->tid == th->tid) {
+                            target_host_tid = c->host_tid;
+                            break;
+                        }
+                    }
+                    last = last_thread_of(ps, *th);
+                    if (self || !target_host_tid || (last && remote)) {
+                        last = mark_thread_exited_locked(ps, th, status);
+                    } else if (!th->exited && !th->terminating) {
+                        // The target may hold host locks or be between an RPC
+                        // request and reply. Signal its waiters only on detach.
+                        th->terminating = true;
+                        th->termination_status = status;
+                        auto gate = ps.thread_gates.find(th->tid);
+                        if (gate != ps.thread_gates.end()) {
+                            __atomic_store_n(&gate->second.page->terminate, 1u, __ATOMIC_RELEASE);
+                            set_gate_state(ps, th->tid, false);
+                        }
+                    } else {
+                        target_pidfd = -1;
+                        target_host_tid = 0;
+                    }
+                }
+            }
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w8(last ? 1 : 0);
+            reply(conn, o);
+            if (!self && host_pid) {
+                if (last && remote) {
+                    if (proc_pidfd >= 0)
+                        ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
+                    else
+                        ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+                } else if (target_pidfd >= 0) {
+                    ::syscall(SYS_pidfd_send_signal, target_pidfd, SIGUSR1, nullptr, 0);
+                } else if (target_host_tid) {
+                    ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(target_host_tid),
+                              SIGUSR1);
+                }
+            }
+            break;
+        }
+        case Op::TerminateProcess: {
+            u64 objid = in.r64();
+            u32 status = in.r32();
+            close_in_fd();
+            auto obj = lookup_held(conn, objid, ObjType::Process, s);
+            if (!obj) {
+                reply_status(conn, s);
+                break;
+            }
+            auto proc = std::static_pointer_cast<Process>(obj);
+            auto pit = ss.procs.find(proc->pid);
+            if (pit == ss.procs.end()) {
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
+            ProcState& ps = *pit->second;
+            bool remote = conn.pid != ps.proc->pid;
+            u64 host_pid = ps.host_pid;
+            bool was_exited = ps.exited;
+            int proc_pidfd = ps.proc_pidfd;
+            {
+                for (auto& [tid, t] : ps.threads) {
+                    if (!t->exited) {
+                        t->exited = true;
+                        t->exit_status = status;
+                        signal_exit(*t);
+                    }
+                    abandon_mutants(tid);
+                }
+                if (!ps.exited) {
+                    ps.exited = true;
+                    ps.proc->exit_status = status;
+                    signal_ready(ps);
+                }
+            }
+            reply_status(conn, st::SUCCESS);
+            if (remote && host_pid && !was_exited) {
+                if (proc_pidfd >= 0)
+                    ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
+                else
+                    ::kill(static_cast<pid_t>(host_pid), SIGKILL);
+            }
+            // A failed launch has no client connection to drive teardown.
+            if (ps.conns.empty() && !was_exited) cleanup_process(ps);
+            break;
+        }
+        case Op::ListProcesses: {
+            close_in_fd();
+            if (!in.ok) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            BufOut o;
+            std::vector<ProcState*> live;
+            for (auto& [pid, ps] : ss.procs)
+                if (!ps->exited) live.push_back(ps.get());
+            o.w32(st::SUCCESS);
+            o.w32(static_cast<u32>(live.size()));
+            for (ProcState* ps : live) {
+                o.w64(ps->proc->pid);
+                o.w64(ps->parent_pid);
+                o.w64(ps->create_time);
+                o.wstr(ps->proc->image_path);
+                std::vector<u64> tids;
+                for (auto& [tid, t] : ps->threads)
+                    if (!t->exited) tids.push_back(tid);
+                o.w32(static_cast<u32>(tids.size()));
+                for (u64 tid : tids) o.w64(tid);
+            }
+            reply(conn, o);
+            break;
+        }
+        case Op::ProcessStatus: {
+            u64 objid = in.r64();
+            close_in_fd();
+            auto obj = lookup_held(conn, objid, ObjType::Process, s);
+            if (!obj) {
+                reply_status(conn, s);
+                break;
+            }
+            auto proc = std::static_pointer_cast<Process>(obj);
+            auto pit = ss.procs.find(proc->pid);
+            u64 host_pid = proc->host_pid;
+            bool ready = false, exited = proc->exit_status.load() != st::PENDING;
+            if (pit != ss.procs.end()) {
+                host_pid = pit->second->host_pid;
+                ready = pit->second->ready;
+                exited = pit->second->exited;
+            }
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w32(proc->exit_status.load());
+            o.w64(host_pid);
+            o.w8(ready ? 1 : 0);
+            o.w8(exited ? 1 : 0);
+            reply(conn, o);
+            break;
+        }
+        case Op::CreateProcess: {
+            std::u16string image = in.rstr();
+            std::u16string cmdline = in.rstr();
+            std::u16string cwd = in.rstr();
+            u32 flags = in.r32();
+            u32 n = in.r32();
+            std::vector<InheritedHandle> inh;
+            for (u32 i = 0; i < n && in.ok; ++i) {
+                InheritedHandle h;
+                h.handle = in.r64();
+                h.objid = in.r64();
+                h.access = in.r32();
+                h.attributes = in.r32();
+                h.kind = in.r8();
+                h.con_kind = in.r8();
+                h.console_sock = in.rbytes();
+                inh.push_back(h);
+            }
+            std::string console_sock = in.rbytes();
+            u64 std_in = in.r64(), std_out = in.r64(), std_err = in.r64();
+            close_in_fd();
+            if (!in.ok || conn.pid == 0 || image.empty()) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            bool refs_ok = true;
+            for (auto& h : inh) {
+                if (h.kind == 0) {
+                    if (!h.objid || !ss.holds_ref(conn.pid, h.objid) || !ss.find_object(h.objid)) {
+                        refs_ok = false;
+                        break;
+                    }
+                } else if (h.kind == 1) {
+                    if (h.con_kind == 0 || h.console_sock.empty()) {
+                        refs_ok = false;
+                        break;
+                    }
+                } else if (h.kind != 2) {
+                    refs_ok = false;
+                    break;
+                }
+            }
+            if (!refs_ok) {
+                reply_status(conn, st::INVALID_HANDLE);
+                break;
+            }
+            auto p = std::make_shared<Process>();
+            p->pid = k.alloc_process_id();
+            p->parent_pid = conn.pid;
+            p->image_path = image;
+            p->command_line = cmdline;
+            p->create_time = system_time_100ns();
+            auto t = std::make_shared<Thread>();
+            t->pid = p->pid;
+            t->tid = k.alloc_thread_id();
+            t->create_time = p->create_time;
+            t->suspended.store((flags & 0x200u) != 0);
+            int pfd = make_wait_fd();
+            int tfd = make_wait_fd();
+            if (pfd < 0 || tfd < 0) {
+                if (pfd >= 0) ::close(pfd);
+                if (tfd >= 0) ::close(tfd);
+                reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                break;
+            }
+            p->sync_fd = pfd;
+            t->sync_fd = tfd;
+            u64 pid = p->pid, tid = t->tid;
+            u64 proc_obj = ss.add_object(p);
+            u64 thread_obj = ss.add_object(t);
+            int ready_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+            if (ready_fd < 0) {
+                reply_status(conn, st::NO_MEMORY);
+                break;
+            }
+            auto ps = make_proc_state();
+            ps->proc = p;
+            ps->proc_obj = proc_obj;
+            ps->parent_pid = conn.pid;
+            ps->create_time = p->create_time;
+            ps->host_pid = 0;
+            ps->auth = make_token();
+            ps->initial_tid = tid;
+            ps->boot_cwd = cwd;
+            ps->boot_console = console_sock;
+            ps->boot_std[0] = std_in;
+            ps->boot_std[1] = std_out;
+            ps->boot_std[2] = std_err;
+            ps->ready_fd = ready_fd;
+            ps->inherited = inh;
+            for (const auto& h : inh) {
+                auto obj = ss.find_object(h.objid);
+                if (obj && (obj->type == ObjType::Pipe || is_transferable_sync(obj->type)))
+                    ps->transfers[h.handle] = {h.objid, h.access, h.attributes, true};
+            }
+            ps->threads[tid] = t;
+            ps->thread_objs[tid] = thread_obj;
+            ss.procs[pid] = std::move(ps);
+            create_gate(*ss.procs[pid], tid, (flags & 0x200u) != 0);
+            u64 auth = ss.procs[pid]->auth;
+            ss.acquire(pid, proc_obj);
+            ss.acquire(pid, thread_obj);
+            ss.acquire(conn.pid, proc_obj);
+            ss.acquire(conn.pid, thread_obj);
+            for (auto& h : inh)
+                if (h.kind == 0) ss.acquire(pid, h.objid);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w64(pid);
+            o.w64(tid);
+            o.w64(proc_obj);
+            o.w64(thread_obj);
+            o.w64(auth);
+            o.w64(p->create_time);
+            reply(conn, o, ready_fd);
+            break;
+        }
+        case Op::AttachProcess: {
+            u64 pid = in.r64();
+            u64 auth = in.r64();
+            u64 host_pid = in.r64();
+            u64 host_tid = in.r64();
+            close_in_fd();
+            if (!in.ok || conn.pid != 0 || auth == 0) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            auto pit = ss.procs.find(pid);
+            if (pit == ss.procs.end() || pit->second->auth != auth) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            ProcState& ps = *pit->second;
+            if (ps.exited) {
+                reply_status(conn, st::PROCESS_IS_TERMINATING);
+                break;
+            }
+            if (ps.host_pid != 0) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            auto tit = ps.threads.find(ps.initial_tid);
+            if (tit == ps.threads.end()) {
+                reply_status(conn, st::NOT_FOUND);
+                break;
+            }
+            auto thread_obj = ps.thread_objs[ps.initial_tid];
+            conn.pid = pid;
+            conn.tid = ps.initial_tid;
+            conn.host_pid = host_pid;
+            conn.host_tid = host_tid;
+            conn.thread = tit->second;
+            ps.host_pid = host_pid;
+            ps.proc->host_pid = host_pid;
+            ps.conns.insert(&conn);
+            tit->second->host_tid.store(host_tid);
+            ensure_process_pidfd(ps);
+            ensure_thread_pidfd(ps, ps.initial_tid, host_tid);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w64(pid);
+            o.w64(ps.initial_tid);
+            o.w64(ps.proc_obj);
+            o.w64(thread_obj);
+            o.w64(ps.auth);
+            o.w64(ps.parent_pid);
+            o.w64(ps.create_time);
+            o.wstr(ps.proc->image_path);
+            o.wstr(ps.proc->command_line);
+            o.wstr(ps.boot_cwd);
+            o.w8(tit->second->suspended.load() ? 1 : 0);
+            o.w32(static_cast<u32>(ps.inherited.size()));
+            for (auto& h : ps.inherited) {
+                o.w64(h.handle);
+                o.w64(h.objid);
+                o.w32(h.access);
+                o.w32(h.attributes);
+                o.w8(h.kind);
+                o.w8(h.con_kind);
+                o.wbytes(h.console_sock);
+            }
+            o.wbytes(ps.boot_console);
+            for (int k = 0; k < 3; ++k) o.w64(ps.boot_std[k]);
+            reply(conn, o);
+            break;
+        }
+        case Op::SetProcessReady: {
+            u64 proc_objid = in.r64();
+            u64 peb = in.r64();
+            u64 image_base = in.r64();
+            u64 pp = in.r64();
+            u64 arena_base = in.r64();
+            u64 arena_size = in.r64();
+            close_in_fd();
+            auto obj = lookup_held(conn, proc_objid, ObjType::Process, s);
+            if (!obj) {
+                reply_status(conn, s);
+                break;
+            }
+            auto proc = std::static_pointer_cast<Process>(obj);
+            auto pit = ss.procs.find(proc->pid);
+            if (pit == ss.procs.end()) {
+                reply_status(conn, st::NOT_FOUND);
+                break;
+            }
+            proc->peb = peb;
+            proc->image_base = image_base;
+            pit->second->boot_pp = pp;
+            pit->second->arena_base = arena_base;
+            pit->second->arena_size = arena_size;
+            pit->second->ready = true;
+            signal_ready(*pit->second);
+            reply_status(conn, st::SUCCESS);
+            break;
+        }
+        case Op::ProcessState: {
+            u64 proc_objid = in.r64();
+            close_in_fd();
+            auto obj = lookup_held(conn, proc_objid, ObjType::Process, s);
+            if (!obj) {
+                reply_status(conn, s);
+                break;
+            }
+            auto proc = std::static_pointer_cast<Process>(obj);
+            auto pit = ss.procs.find(proc->pid);
+            bool ready = false, exited = proc->exit_status.load() != st::PENDING;
+            u64 pp = 0, host_pid = proc->host_pid, arena_base = 0, arena_size = 0;
+            if (pit != ss.procs.end()) {
+                ready = pit->second->ready;
+                exited = pit->second->exited;
+                pp = pit->second->boot_pp;
+                host_pid = pit->second->host_pid;
+                arena_base = pit->second->arena_base;
+                arena_size = pit->second->arena_size;
+            }
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w32(proc->exit_status.load());
+            o.w64(host_pid);
+            o.w64(proc->peb);
+            o.w64(proc->image_base);
+            o.w64(pp);
+            o.w8(ready ? 1 : 0);
+            o.w8(exited ? 1 : 0);
+            o.w64(arena_base);
+            o.w64(arena_size);
+            reply(conn, o);
+            break;
+        }
+        default: {
+            close_in_fd();
+            reply_status(conn, st::NOT_IMPLEMENTED);
+            break;
+        }
+    }
+}
+
+}  // namespace nt::server
