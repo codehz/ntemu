@@ -3,7 +3,10 @@ set -eu
 make -j4 build/ntemu
 mkdir -p build/tests
 base=build/tests/scm_lifecycle
-clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c tests/guest/scm_observe.c -o "$base.obj"
+# Bootstrap the collision via another LocalSystem endpoint, not the separately
+# hosted EPMAPPER. Only change the collision probe in this private build.
+sed 's/EPMAPPER/NTEMU-WINHTTP/g' tests/guest/scm_observe.c > "$base.c"
+clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -Itests/guest -c "$base.c" -o "$base.obj"
 lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
     /usr/lib/wine/x86_64-windows/libkernel32.a /usr/lib/wine/x86_64-windows/librpcrt4.a \
     "$base.obj" /out:"$base.exe"
@@ -41,8 +44,9 @@ def processes():
             sock = env.get(b'NTEMU_SERVER', b'')
             if args[1:2] == [b'--server']:
                 kind, sock, path = 'server', args[2], args[3]
-            elif args[1:3] == [b'--system-process', b'services']:
-                kind, path = 'host', args[5]
+            elif args[1:2] == [b'--system-process']:
+                identity = os.fsdecode(args[2]).removeprefix('services:')
+                kind, path = (identity, args[3].decode()), args[5]
             elif b'--root' in args:
                 path = args[args.index(b'--root') + 1]
             if args[0] and (p / 'cwd' / os.fsdecode(path)).resolve() == root:
@@ -50,6 +54,26 @@ def processes():
         except (OSError, IndexError):
             continue
     return result
+
+
+def hosts():
+    result = {}
+    for pid, (key, sock) in processes().items():
+        if sock == a and isinstance(key, tuple):
+            check(key not in result, f'duplicate host {key}')
+            result[key] = pid
+    return result
+
+
+def demanded(keys, scm_pid):
+    # Every normal observation queries both SCM and EPM. The legacy services
+    # kind combines them; identity-qualified kinds must cover both roles.
+    scm = [key for key in keys if key[1] == scm_pid]
+    check(len(scm) == 1, f'hosts={keys} service_pid={scm_pid}')
+    roles = {'SCM'} if scm[0][0] == 'services' else {'SCM', 'EPM'}
+    check(len(keys) == len({identity for identity, _ in keys}) == len(roles),
+          f'demanded={roles} hosts={keys}')
+    return scm[0]
 
 
 def ids(kind, sock=a):
@@ -131,40 +155,71 @@ def concurrent():
     jobs = [launch() for _ in range(3)]
     seen = set()
     def done():
-        seen.update(ids('host'))
+        seen.update(hosts())
         return all(p.poll() is not None for p, _ in jobs)
     until(done, 'cold start')
     pids = [observe(job) for job in jobs]
-    check(len(seen) == len(set(pids)) == 1, f'hosts={seen} service_pid={pids}')
-    return f'hosts=1 clients=3 service_pid={pids[0]}'
+    current = set(hosts())
+    seen.update(current)
+    check(len(set(pids)) == 1 and current == seen, f'hosts={seen} service_pid={pids}')
+    demanded(seen, pids[0])
+    return f'hosts={sorted(seen)} clients=3 service_pid={pids[0]}'
 
 
 def trigger():
     first = observe()
-    host = one('host')
+    before = hosts()
+    demanded(set(before), first)
     second = observe()
-    check(first == second and host == one('host'), f'restarted {first}->{second}')
+    check(first == second and before == hosts(), f'restarted {first}->{second}')
     return 'service_pid=' + first
 
 
 def startup():
     error = finish(launch('C'))
     server = one('server')
-    check(not ids('host'), 'failed listener still running')
+    check(not hosts(), 'failed listener still running')
     new = observe()
     check(server == one('server'), 'server restarted')
     return f'NTSVCS occupied; {error}; recovered service_pid={new}'
 
 
 def runtime():
+    first = observe()
+    scm = demanded(set(hosts()), first)
     job = holding()
     server = one('server')
-    kill('host')
+    kill(scm)
     output = finish(job)
     new = observe()
     old = re.search(r'old=err:([1-9]\d*).*service_pid=([1-9]\d*)', output)
-    check(old and old[2] != new and server == one('server'), f'{output}; next={new}')
+    check(old and old[2] == first != new and server == one('server'), f'{output}; next={new}')
     return f'old=err:{old[1]} service_pid={old[2]}->{new}'
+
+
+class Skip(Exception):
+    pass
+
+
+def split():
+    first = observe()
+    before = hosts()
+    scm = demanded(set(before), first)
+    if len(before) == 1:
+        raise Skip('SCM and EPM share one host')
+    epm, = set(before) - {scm}
+    # -H retries the retained SCM handle, then performs a fresh EPM lookup.
+    job = holding()
+    kill(epm)
+    output = finish(job)
+    check(' old=ok ' in output and f' service_pid={first} ' in output and
+          ' epm:ncacn_np:' in output, output)
+    after = hosts()
+    demanded(set(after), first)
+    replacement, = set(after) - {scm}
+    check(after[scm] == before[scm] and replacement[0] == epm[0] and replacement != epm,
+          f'hosts={before}->{after}')
+    return f'service_pid={first} EPM={epm[1]}->{replacement[1]}'
 
 
 def idle():
@@ -174,11 +229,12 @@ def idle():
 
 
 def death():
-    finish(launch())
-    host = one('host')
+    first = observe()
+    running = hosts()
+    demanded(set(running), first)
     server = kill('server')
     detail = settle()
-    return f'server={server} host={host} gone; {detail}'
+    return f'server={server} hosts={sorted(running)} gone; {detail}'
 
 
 def peer():
@@ -194,13 +250,15 @@ def peer():
 
 
 initial = counts()
-for case in (concurrent, trigger, startup, runtime, idle, death, peer, settle):
+for case in (concurrent, trigger, startup, runtime, split, idle, death, peer, settle):
     name = 'no-leftovers' if case == settle else case.__name__
     try:
         check(initial == (0, 0), f'root already active: {initial}')
         if case not in (concurrent, settle):
             settle()
         print(f'case {name}: pass {case()}')
+    except Skip as e:
+        print(f'case {name}: skip {e}')
     except Exception as e:
         failed = True
         print(f'case {name}: fail', ' '.join(str(e).split()))
