@@ -259,6 +259,56 @@ static void stress_accept(Socket server, Addr local) {
     CloseHandle(port);
 }
 
+static void tcp_short_send(Socket sender, Socket receiver) {
+    enum { total = 1024 * 1024 };
+    static char payload[total], buf[32768];
+    DWORD mode = 1, seed = 1;
+    int capacity = 65536;
+    if (setsockopt(sender, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)) ||
+        setsockopt(receiver, SOL_SOCKET, SO_RCVBUF, &capacity, sizeof(capacity)) ||
+        ioctlsocket(sender, FIONBIO, &mode) || ioctlsocket(receiver, FIONBIO, &mode))
+        fail("short send setup\n");
+    for (int i = 0; i < total; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        payload[i] = (char)(seed >> 24);
+    }
+
+    // Withhold reads until the sender stalls. Drain exactly the accepted
+    // prefix before waiting for writability and retrying the unsent suffix.
+    int sent = 0, received = 0, partial = 0, blocked = 0;
+    for (int step = 0; step < 1024; ++step) {
+        if (sent < total) {
+            int n = send(sender, payload + sent, total - sent, 0);
+            if (n == -1) {
+                if (WSAGetLastError() != WSAEWOULDBLOCK) fail("short send error\n");
+                if (!partial) fail("missing short send\n");
+                blocked = 1;
+            } else {
+                if (n <= 0 || n > total - sent) fail("short send count\n");
+                if (n < total - sent) partial = 1;
+                sent += n;
+                if (sent < total) continue;
+                if (!blocked) fail("missing send backpressure\n");
+                if (shutdown(sender, 1)) fail("short send shutdown\n");
+            }
+        }
+        while (received < sent || sent == total) {
+            Set rd = {1, {receiver}};
+            Timeout timeout = {2, 0};
+            if (select(0, &rd, 0, 0, &timeout) != 1) fail("short send read wait\n");
+            int n = recv(receiver, buf, sizeof(buf), 0);
+            if (!n && received == total) return;
+            if (n <= 0 || n > sent - received) fail("short send stream length\n");
+            for (int i = 0; i < n; ++i)
+                if (buf[i] != payload[received++]) fail("short send data\n");
+        }
+        Set wr = {1, {sender}};
+        Timeout timeout = {2, 0};
+        if (select(0, 0, &wr, 0, &timeout) != 1) fail("short send resume\n");
+    }
+    fail("short send step limit\n");
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
@@ -275,6 +325,7 @@ static void tcp_loopback(void) {
     if (send(client, "tcp", 3, 0) != 3 || shutdown(client, 1)) fail("send tcp\n");
     if (recv(peer, buf, 3, 0) != 3 || buf[0] != 't' || buf[2] != 'p' || recv(peer, buf, 1, 0)) fail("tcp eof\n");
     if (send(peer, "r", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'r') fail("reply\n");
+    tcp_short_send(peer, client);
     connect_ex(server, local, 0);
     connect_ex(server, local, 5);
     accept_extensions(server, local);

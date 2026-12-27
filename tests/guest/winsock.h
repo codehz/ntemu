@@ -7,6 +7,11 @@ typedef struct { DWORD size; char* data; } Buffer;
 typedef struct { ULONG_PTR status, bytes, offset; HANDLE event; } Overlapped;
 
 #define WS __declspec(dllimport)
+#define FIONBIO ((long)0x8004667e)
+#define WSAEWOULDBLOCK 10035
+#define SOL_SOCKET 0xffff
+#define SO_SNDBUF 0x1001
+#define SO_RCVBUF 0x1002
 WS int WSAStartup(WORD, void*);
 WS int WSACleanup(void);
 WS int WSAGetLastError(void);
