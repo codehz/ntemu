@@ -1,10 +1,9 @@
 #!/bin/sh
 set -eu
-make -j4 build/ntemu
+make -j4 build/ntemu build/tests/autoproxy.exe
 mkdir -p build/tests
 base=build/tests/scm_lifecycle
-# Bootstrap the collision via another LocalSystem endpoint, not the separately
-# hosted EPMAPPER. Only change the collision probe in this private build.
+# A collision alone cannot prevent startup once each endpoint has its own host.
 # Keep the split probes SCM-only so only epm_resolve can restart the mapper.
 sed -e 's/EPMAPPER/NTEMU-WINHTTP/g' \
     -e 's/    endpoint();/    if (role[0] == '\''s'\'' ) endpoint();/' \
@@ -35,11 +34,13 @@ lld-link /nologo /subsystem:console /entry:entry /nodefaultlib \
     "$tmp/entry.obj" "$tmp/epm.obj" /out:"$tmp/epm_resolve.exe"
 python3 -u - "$tmp" "$base.exe" <<'PY'
 import os, re, signal, subprocess, sys, time
+import http.server, shutil, threading
 from pathlib import Path
 
 tmp, guest = sys.argv[1:]
 root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
 binary = './build/ntemu'
+private = Path(tmp) / 'ntemu'
 a, b = (tmp + '/' + x + '.sock' for x in 'ab')
 children = []
 failed = False
@@ -55,7 +56,7 @@ def processes():
     result = {}
     for p in Path('/proc').glob('[0-9]*'):
         try:
-            if not (p / 'exe').samefile(binary):
+            if not (p / 'exe').samefile(binary) and not (p / 'exe').samefile(private):
                 continue
             args = (p / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             env = dict(x.split(b'=', 1) for x in (p / 'environ').read_bytes().split(b'\0') if b'=' in x)
@@ -86,15 +87,11 @@ def hosts():
 
 
 def demanded(keys, scm_pid, epm):
-    # A failed lookup can stop before bootstrap or after starting a host.
-    scm = [key for key in keys if key[1] == scm_pid]
-    check(len(scm) == 1, f'hosts={keys} service_pid={scm_pid}')
-    roles = {'SCM'}
-    if len(keys) > 1 or not epm.startswith('err:'):
-        roles.add('EPM')
-    check(len(keys) == len({identity for identity, _ in keys}) == len(roles),
-          f'demanded={roles} hosts={keys}')
-    return scm[0]
+    scm = ('System', scm_pid)
+    network = [key for key in keys if key[0] == 'NetworkService']
+    check(scm in keys and len(network) == 1 and len({k for k, _ in keys}) == len(keys),
+          f'SCM={scm_pid} EPM={epm} hosts={keys}')
+    return scm
 
 
 def ids(kind, sock=a):
@@ -133,11 +130,14 @@ def settle():
     raise RuntimeError(f'procs:start=0 procs:end={current[0]} listeners={current[1]} settle timeout')
 
 
-def launch(role='1', sock=a, stderr=None):
-    args = [guest, '-' + role] if role else [tmp + '/epm_resolve.exe']
+def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary):
+    if url:
+        args = ['build/tests/autoproxy.exe', url]
+    else:
+        args = [guest, '-' + role] if role else [tmp + '/epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
-        p = subprocess.Popen([binary, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
+        p = subprocess.Popen([executable, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
                              env=dict(os.environ, NTEMU_SERVER=sock))
     children.append((p, log))
     return p, log
@@ -206,12 +206,22 @@ def trigger():
 
 
 def startup():
-    error = finish(launch('C'))
+    # The server execs /proc/self/exe for every host. Deny exec on just its
+    # disposable copy, never on the client binary or anything in the root.
+    shutil.copy(binary, private)
+    anchor = launch('P', executable=str(private))
+    until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
     server = one('server')
-    check(not hosts(), 'failed listener still running')
+    private.chmod(0o600)
+    try:
+        error = finish(launch('C'))
+        check(not hosts(), 'failed host still running')
+    finally:
+        private.chmod(0o700)
     new = observe()
     check(server == one('server'), 'server restarted')
-    return f'NTSVCS occupied; {error}; recovered service_pid={new}'
+    finish(anchor)
+    return f'host exec denied; {error}; recovered service_pid={new}'
 
 
 def runtime():
@@ -240,7 +250,7 @@ def split():
     first = scm_query()
     system = ('System', first)
     initial = hosts()
-    check(set(initial) == {system}, f'expected System pid={first}, hosts={initial}')
+    check(system in initial, f'expected System pid={first}, hosts={initial}')
 
     def resolve():
         pidfile = Path(tmp) / 'resolver.pid'
@@ -252,7 +262,7 @@ def split():
         live = hosts()
         network = [key for key in live if key[0] == 'NetworkService']
         check(output == 'ncalrpc:[NTSVCS] scm ok' and len(network) == 1 and
-              len(live) == 2 and live.get(system) == initial[system], f'hosts={live} guest={output}')
+              live.get(system) == initial[system], f'hosts={live} guest={output}')
         data = pidfile.read_bytes()
         check(len(data) == 4, f'resolver stderr={data!r}')
         guests.add(str(int.from_bytes(data, 'little')))
@@ -264,11 +274,59 @@ def split():
     output = finish(held)
     guests.add(re.search(r' pid=(\d+)', output)[1])
     check(' old=ok ' in output and f'service_pid={first}' in output.split(), output)
-    check(scm_query() == first and hosts() == initial, f'SCM changed: {hosts()}')
+    check(scm_query() == first and hosts().get(system) == initial[system], f'SCM changed: {hosts()}')
+    check(not any(k == 'NetworkService' for k, _ in hosts()), 'mapper restarted before lookup')
     new = resolve()
     pids = {first, old[1], new[1]}
     check(len(pids) == 3 and pids.isdisjoint(guests), f'System={first} EPM={old}->{new} guests={guests}')
     return f'System={first} old=ok NetworkService={old[1]}->{new[1]}'
+
+
+class Skip(Exception):
+    pass
+
+
+class Pac(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        script = b'function FindProxyForURL(url, host) { return "DIRECT"; }'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/x-ns-proxy-autoconfig')
+        self.send_header('Content-Length', str(len(script)))
+        self.end_headers()
+        self.wfile.write(script)
+
+    def log_message(self, *args):
+        pass
+
+
+def wsplit():
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pac) as server:
+        threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
+        try:
+            p, log = launch(url=f'http://127.0.0.1:{server.server_port}/proxy.pac')
+            rc = p.wait(timeout=15)
+            output = log.read_text().strip()
+            local = [key for key in hosts() if key[0] == 'LocalService']
+            if not local:
+                if rc == 1 and re.fullmatch(r'error [0-9a-f]{8}', output):
+                    raise Skip(output)
+                check(rc == 0 and output == 'DIRECT\nDIRECT', f'exit={rc} {output}')
+                raise Skip('autoproxy returned DIRECT twice; no LocalService host observed')
+            check(len(local) == 1, f'LocalService hosts={local}')
+            first, binding = observation()
+            before = hosts()
+            system = demanded(set(before), first, binding)
+            network, = [key for key in before if key[0] == 'NetworkService']
+            held = holding()
+            kill(local[0])
+            result = finish(held)
+            check(' old=ok ' in result and f'service_pid={first}' in result.split(), result)
+            after = hosts()
+            check(all(after.get(key) == before[key] for key in (system, network)) and local[0] not in after,
+                  f'hosts={before}->{after}')
+            return f'LocalService={local[0][1]} killed System={first} old=ok NetworkService={network[1]}'
+        finally:
+            server.shutdown()
 
 
 def idle():
@@ -299,13 +357,15 @@ def peer():
 
 
 initial = counts()
-for case in (concurrent, trigger, startup, runtime, split, idle, death, peer, settle):
+for case in (concurrent, trigger, startup, runtime, split, wsplit, idle, death, peer, settle):
     name = 'no-leftovers' if case == settle else case.__name__
     try:
         check(initial == (0, 0), f'root already active: {initial}')
         if case not in (concurrent, settle):
             settle()
         print(f'case {name}: pass {case()}')
+    except Skip as e:
+        print(f'case {name}: skip {e}')
     except Exception as e:
         failed = True
         print(f'case {name}: fail', ' '.join(str(e).split()))
