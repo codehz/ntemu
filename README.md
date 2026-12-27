@@ -11,7 +11,9 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 - 自带的 CRT-free `hello.exe`：加载 kernel32/kernelbase，输出 `hello world`，返回码 0。
 - 该 ISO 里真实的 `cmd.exe /c echo hello world`：额外加载 ucrtbase、kernel.appcore、msvcrt，
   输出 `hello world`，`cmd.exe /c exit /b 7` 返回 7。
-- `--cwd`、stdout 重定向到文件、管道等基本路径。
+- 真实 `cmd.exe` 通过 ConDrv + 内置 console host 运行，支持虚拟控制台屏幕/输入和核心控制台 API；
+  标准输出重定向到文件和宿主管道可用。`dir`、`cd`、`vol` 等内建命令目前仍受文件系统信息类编号错位、
+  命名管道、伪令牌句柄等缺口限制，见 [docs/gaps.md](docs/gaps.md)。
 
 ## 快速开始
 
@@ -66,29 +68,35 @@ make test
 - `src/server/server.cpp`：kernel server 进程（`--server` 内部模式，客户端自动拉起）：poll 事件循环、对象引用计数、
   跨进程等待队列、文件 share/delete-pending 组、section 元数据与 fd 传递（`SCM_RIGHTS`）、进程/线程退出与清理。
 - `src/client/kernel_client.cpp`、`src/common/protocol.cpp`：客户端连接（自动启动 server、每线程独立连接）、Unix `SOCK_SEQPACKET` 请求/响应协议。
-- `src/syscalls/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、注册表桩）。
+- `src/syscalls/nt_*.cpp`：NT 系统调用实现（内存、section/文件、同步、进程/线程/token、系统信息、csr、
+  WNF、SQLite 注册表）。
 - `src/syscalls/nt_csr.cpp`：csrss SharedSection 与 ApiPort 替身。
+- `src/console/`：`\Device\ConDrv` 设备、虚拟控制台屏幕/输入和 console host 进程。
+- `src/registry/`：SQLite 注册表存储与原生 regf hive 导入。
 - `src/common/nt.hpp`、`src/common/object.*`：NT 类型/状态码/结构布局、对象类型与句柄表。
 - `src/common/log.*`、`src/common/util.cpp`：日志与 UTF-16/字符串辅助。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
-- `tests/guest/`、`tests/run.sh`：进程/线程/同步/文件/上下文回归测试程序与运行脚本（`make test`）。
+- `tests/guest/`、`tests/run.sh`：进程/线程/同步/文件/目录/上下文/注册表/WNF/对象回归测试程序与运行脚本（`make test`）。
 
 ## 当前边界
 
-- 注册表：`NtOpenKey` 等一律返回 `STATUS_OBJECT_NAME_NOT_FOUND`，加载器/CRT 走默认值；因此 `ver`
-  等依赖注册表版本信息的命令暂无输出。
-- 控制台：未实现 `\Device\ConDrv` + conhost 协议（kernelbase 的 ConsoleInitialize 路径），
-  进程按 detached 方式运行，stdin/stdout/stderr 直接接宿主 fd，因此是纯文本管道语义，没有控制台 API。
+- 注册表：`NtOpenKey` 等由 SQLite（`<root>/registry.db`）支撑，启动时导入
+  `Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}` 与 `Users/Default/NTUSER.DAT`，
+  支持查询、枚举、创建、改名、写入和删除。`NtNotifyChangeKey` 仍返回 `STATUS_NOT_SUPPORTED`，
+  hive 加载/保存、事务和 `NtQueryMultipleValueKey` 等未完整实现。
+- 控制台：已实现 `\Device\ConDrv` + console host（`src/console/`），包括虚拟控制台屏幕、输入、
+  核心控制台 API、宿主终端启动和子进程控制台创建/继承；尚未实现 win32k 窗口/消息 API。
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、
   同/跨进程 `NtOpenThread`/`NtTerminateThread`、线程句柄等待/退出码、`ThreadAmILastThread`、每线程独立 server 连接与
   TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
-- 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，宿主故障只打印诊断。
+- 异常：Windows 用户态 SEH（`KiUserExceptionDispatcher`/`RtlDispatchException`）尚未接管，
+  `NtRaiseException` 返回 `STATUS_NOT_IMPLEMENTED`，宿主故障只打印诊断并退出。详见 [docs/gaps.md](docs/gaps.md)。
 - 其他：win32k（user32/gdi32）、ALPC（除 csr 同步应答）、named pipe、网络、Direct3D 等未实现。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
   `OBJ_INHERIT` 句柄继承（file/section/event/mutex/semaphore/process/thread/port 等通过 server `DescribeObject` 传递
-  fd/元数据）。子进程标准输入输出继承宿主 0/1/2，环境使用默认环境；尚未复制任意父进程环境块/窗口配置/标准句柄重定向。
+  fd/元数据）。子进程控制台可继承父控制台、申请可见终端或隐藏控制台；环境块目前使用默认环境，尚未复制任意父进程环境块。
   多实例通过同一 server 共享命名对象、等待、section 与文件共享模式；server 空闲（最后一个客户端断开）后退出。
 - 跨进程内存：`NtReadVirtualMemory`/`NtReadVirtualMemoryEx`、`NtWriteVirtualMemory` 通过 Linux
   `process_vm_readv`/`process_vm_writev`（进程启动时 `PR_SET_PTRACER_ANY`）；远程 `NtAllocateVirtualMemory(Ex)` 由 server
@@ -99,7 +107,8 @@ make test
   异常/SEH 分发。
 - 文件：server 按规范化主机路径维护 open 组，检查 access/share 冲突（`STATUS_SHARING_VIOLATION`）、删除未决
   （`STATUS_DELETE_PENDING`），`FILE_DELETE_ON_CLOSE` / 删除处置在最后句柄关闭时 unlink，重命名同步更新组；
-  读写仍由客户端本地 fd 完成。尚未实现 byte-range locks、oplock、ACL/安全描述符。
+  读写仍由客户端本地 fd 完成；`NtQueryVolumeInformationFile` 的信息类编号仍与 `FS_INFORMATION_CLASS`
+  不一致，尚未实现 byte-range locks、oplock、ACL/安全描述符和 named pipe（见 [docs/gaps.md](docs/gaps.md)）。
 - server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
 
 
@@ -110,4 +119,5 @@ make test
 
 ## 参考文档
 
-实现时查到的结构布局、加载器行为、来源链接和踩坑记录整理在 [docs/reference.md](docs/reference.md)。
+实现时查到的结构布局、加载器行为、来源链接和踩坑记录整理在 [docs/reference.md](docs/reference.md)；
+系统调用覆盖情况见 [docs/syscalls.md](docs/syscalls.md)，当前优先缺口见 [docs/gaps.md](docs/gaps.md)。

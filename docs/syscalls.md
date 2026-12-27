@@ -4,11 +4,11 @@
 导出的 `Nt*` 服务（Windows 11 x64，Build 26300）。启动日志示例：
 
 ```text
-[syscall] ntdll.dll: 488 services, 151 implemented
+[syscall] ntdll.dll: 488 services, 156 implemented
 ```
 
-- 源码注册 handler：155 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
-- 该 ntdll 可识别服务：488 个；已绑定实现：153 个；其余由 `dispatch_syscall` 返回
+- 源码注册 handler：158 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- 该 ntdll 可识别服务：488 个；启动时绑定实现：156 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -20,7 +20,7 @@
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtQueryInformationFile` `NtSetInformationFile`
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
-- `NtQueryDirectoryFile` `NtQueryDirectoryFileEx`
+- `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtDeviceIoControlFile` `NtFsControlFile`
 - `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
 - `NtUnmapViewOfSection` `NtUnmapViewOfSectionEx` `NtQuerySection` `NtExtendSection` `NtAreMappedFilesTheSame`
 
@@ -53,7 +53,7 @@
 - `NtCreateMutant` `NtOpenMutant` `NtReleaseMutant` `NtQueryMutant`
 - `NtCreateSemaphore` `NtOpenSemaphore` `NtReleaseSemaphore` `NtQuerySemaphore`
 - `NtWaitForSingleObject` `NtWaitForMultipleObjects` `NtSignalAndWaitForSingleObject`
-- `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`
+- `NtDelayExecution` `NtYieldExecution` `NtAlertThread` `NtAlertResumeThread` `NtTestAlert`（后三者目前为空成功占位）
 
 ### 系统信息、时间、区域设置与对象目录
 
@@ -106,7 +106,9 @@
 
 ### 其余占位或部分实现
 
+- `NtCreateNamedPipeFile`：返回 `STATUS_NOT_SUPPORTED`；`\Device\NamedPipe\` 目录尚未接入。
 - `NtCreateEventPair` `NtCreateIoCompletion` `NtCreateWaitCompletionPacket`：返回未实现/不支持。
+- `NtQuerySecurityAttributesToken`：返回 `STATUS_NOT_SUPPORTED`。
 
 ## 未实现
 
@@ -115,8 +117,7 @@
 ### 文件、目录、设备与管道
 
 `NtCancelIoFileEx` `NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
-`NtCreateNamedPipeFile` `NtCreateSymbolicLinkObject` `NtDeleteFile` `NtDeviceIoControlFile`
-`NtFsControlFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
+`NtCreateSymbolicLinkObject` `NtDeleteFile` `NtLockFile` `NtUnlockFile` `NtNotifyChangeDirectoryFile`
 `NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryInformationByName` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`
 `NtSetVolumeInformationFile` `NtReadFileScatter` `NtWriteFileGather` `NtSetInformationSymbolicLink`
@@ -128,8 +129,8 @@
 `NtAddAtom` `NtAddAtomEx` `NtDeleteAtom` `NtFindAtom` `NtQueryInformationAtom`
 `NtCompactKeys` `NtCompressKey` `NtFreezeRegistry` `NtThawRegistry` `NtInitializeRegistry`
 `NtLoadKey` `NtLoadKey2` `NtLoadKey3` `NtLoadKeyEx` `NtUnloadKey` `NtUnloadKey2` `NtUnloadKeyEx`
-`NtLockRegistryKey` `NtNotifyChangeMultipleKeys` `NtQueryMultipleValueKey` `NtQueryOpenSubKeys`
-`NtQueryOpenSubKeysEx` `NtRenameKey` `NtReplaceKey` `NtRestoreKey` `NtSaveKey` `NtSaveKeyEx`
+`NtLockRegistryKey` `NtNotifyChangeMultipleKeys` `NtQueryOpenSubKeys`
+`NtQueryOpenSubKeysEx` `NtReplaceKey` `NtRestoreKey` `NtSaveKey` `NtSaveKeyEx`
 `NtSaveMergedKeys` `NtSetInformationKey` `NtCreatePrivateNamespace` `NtOpenPrivateNamespace`
 `NtCreateRegistryTransaction` `NtOpenRegistryTransaction` `NtCommitRegistryTransaction`
 `NtRollbackRegistryTransaction`

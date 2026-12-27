@@ -161,8 +161,8 @@ Windows 代码的 `gs:[0x60]`（PEB）和宿主 TLS 可以共存；注意信号�
 | `0x448` | Windows 11 的参数结构大小（ntemu 使用，后面跟字符串池） |
 
 关键实践：`ConsoleHandle = ~0ull`（detached）会让 KernelBase 的 `BaseDllInitialize` 跳过控制台初始化，
-从而不要求 `\Device\ConDrv`。若设为 0，KernelBase 会调用 `ConsoleInitialize`（见下文）并最终使
-DllMain 返回失败（`STATUS_DLL_INIT_FAILED`）。
+从而不要求 `\Device\ConDrv`。当前实现已内置 ConDrv + console host（见 `src/console/`），
+顶层进程和子进程会按控制台策略创建或继承 console；detached 仍是显式可用的模式。
 
 ### AMD64 CONTEXT
 
@@ -243,7 +243,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 1. ntdll 读 PEB/ProcessParameters；`NtQueryPerformanceCounter`、一堆 `NtProtectVirtualMemory`
    （只读页临时改为 RW 再改回）、`NtQueryVirtualMemory(MemoryImageInformation=6)`。
 2. 试探性 syscall：`NtManageHotPatch`、`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket` 等，
-   失败可忽略。注册表探测（本实现全部返回 `OBJECT_NAME_NOT_FOUND` 也能继续）：
+   失败可忽略。注册表探测（现在由 SQLite 注册表从真实 hive 导入提供）：
    - `\Registry\Machine\System\CurrentControlSet\Control\Nls\CodePage`
    - `\Registry\MACHINE\System\CurrentControlSet\Control\Session Manager`
    - `\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`
@@ -278,9 +278,9 @@ KernelBase 的 `BaseDllInitialize` 在 `ConsoleHandle` 为 0 / -2 / -3 时调用
 4. 对 Reference 句柄发 `NtDeviceIoControlFile(IOCTL_LAUNCH_SERVER=0x500037)` 启动 conhost
 
 失败会返回错误，最终 DllMain 返回 FALSE，进程以 `0xC0000142` (`STATUS_DLL_INIT_FAILED`) 结束。
-目前 ntemu 走 detached 模式（`ConsoleHandle = ~0ull`）跳过这条路径，std 句柄直接是宿主 fd。
-若后续要支持真实控制台，需要实现 `\Device\ConDrv` 的 server/reference/connect/input/output
-及 conhost 协议（参考 PocketNT 的 `nt/condrv.cpp` 与 `console.cpp`）。
+目前 ntemu 内置 `\Device\ConDrv`（server/reference/connect/input/output）与 console host，
+支持虚拟控制台屏幕、输入、核心控制台 API 以及宿主终端/隐藏控制台两种模式；detached 模式仍可通过
+`ConsoleHandle = ~0ull` 或控制台分配失败回退到宿主 fd。
 
 ### 对象路径 RootDirectory 语义
 
@@ -362,6 +362,7 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
   （FileFsDeviceInformation class 4）区分 disk/pipe。
 - `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
   也会运行真实 `cmd.exe /c echo hello world`。
-- 已知未实现/可选失败：注册表查询、`\Device\ConDrv`、`NtCreateIoCompletion`、
-  `NtCreateWaitCompletionPacket`、`NtQuerySecurityAttributesToken` 等；加载器/CRT 对这些探测失败
+- 已知未实现/可选失败：`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket`、
+  `NtQuerySecurityAttributesToken`、named pipe 创建、APC 排队、SEH 分发等；加载器/CRT 对这些探测失败
   一般都能回退。日志里 `not implemented` 只在 `--log >= 1` 时提示一次，`--log 0` 完全安静。
+  当前缺口清单见 [gaps.md](gaps.md)。
