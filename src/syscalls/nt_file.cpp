@@ -25,6 +25,7 @@
 
 #include "fs.hpp"
 #include "console.hpp"
+#include "boot.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "ntsync.hpp"
@@ -740,13 +741,11 @@ static std::u16string canonical_pipe_path(std::u16string p) {
     for (char16_t& c : p)
         if (c == u'/') c = u'\\';
     const std::u16string up = upcase(p);
-    for (const char16_t* prefix : {u"\\??\\PIPE\\", u"\\\\.\\PIPE\\", u"\\??\\PIPE", u"\\\\.\\PIPE"}) {
-        size_t n = std::u16string(prefix).size();
-        if (up.rfind(prefix, 0) == 0) {
-            std::u16string rest = p.substr(n);
-            if (rest.empty()) return u"\\Device\\NamedPipe";
-            if (rest[0] != u'\\') rest = u"\\" + rest;
-            return u"\\Device\\NamedPipe" + rest;
+    for (std::u16string_view prefix : {u"\\??\\PIPE", u"\\\\.\\PIPE", u"\\DOSDEVICES\\PIPE"}) {
+        size_t n = prefix.size();
+        if (up.starts_with(prefix) && (up.size() == n || up[n] == u'\\')) {
+            p.replace(0, n, u"\\Device\\NamedPipe");
+            return p;
         }
     }
     return p;
@@ -1769,6 +1768,47 @@ NTSYS(NtFsControlFile) {
     if (f->dev == File::Dev::Pipe) {
         u32 code = c.arg32(5);
         NTSTATUS r = st::INVALID_DEVICE_REQUEST;
+        if (code == 0x00110018 && f->directory) {  // FSCTL_PIPE_WAIT
+            u64 buf = c.arg(6);
+            u32 len = c.arg32(7);
+            if (len < 14) return st::INVALID_PARAMETER;
+            if (!AddressSpace::get().readable(buf, len)) return st::ACCESS_VIOLATION;
+            u32 bytes = *gp<u32>(buf + 8);
+            if (!bytes || bytes % 2 || bytes > len - 14) return st::INVALID_PARAMETER;
+            std::u16string name = u"\\Device\\NamedPipe\\";
+            name.append(gp<char16_t>(buf + 14), bytes / 2);
+            i64 fallback = 0;
+            u64 deadline = 0;
+            for (;;) {
+                int fd = -1;
+                r = client().wait_pipe(name, fd, fallback);
+                if (r != st::PENDING) break;
+                if (!deadline) {
+                    i64 ticks = *gp<u8>(buf + 12) ? *gp<i64>(buf) : fallback;
+                    u64 now = system_time_100ns();
+                    deadline = ticks <= 0 ? now - u64(ticks) : u64(ticks);
+                }
+                pollfd pfd{fd, POLLIN, 0};
+                for (;;) {
+                    u64 now = system_time_100ns();
+                    if (now >= deadline) {
+                        r = st::IO_TIMEOUT;
+                        break;
+                    }
+                    int ms = std::min<u64>((deadline - now + 9999) / 10000, INT32_MAX);
+                    int n = ::poll(&pfd, 1, ms);
+                    if (n > 0) break;
+                    if (n < 0 && errno != EINTR) {
+                        r = errno_status(errno);
+                        break;
+                    }
+                }
+                ::close(fd);
+                if (r != st::PENDING) break;
+            }
+            complete_plain(event, iosb, r, 0);
+            return r;
+        }
         if (code == 0x0011400c) {  // FSCTL_PIPE_PEEK
             u64 buf = c.arg(8);
             u32 len = c.arg32(9), copied = 0;
@@ -1829,7 +1869,11 @@ NTSYS(NtCreateNamedPipeFile) {
     u32 options = c.arg32(6);
     bool message = c.arg32(7) & 1, read_message = c.arg32(8) & 1;
     if (read_message && !message) return st::INVALID_PARAMETER;
-    auto pi = client().create_pipe(path, options, message, read_message);
+    if (!c.arg32(10)) return st::INVALID_PARAMETER;
+    if (c.arg(13) && !AddressSpace::get().readable(c.arg(13), 8)) return st::ACCESS_VIOLATION;
+    i64 timeout = c.arg(13) ? *gp<i64>(c.arg(13)) : 0;
+    auto pi = client().create_pipe(path, options, message, read_message, c.arg32(5) == FILE_CREATE,
+                                   c.arg32(10), timeout ? timeout : -500000);
     if (!nt::ok(pi.status)) return pi.status;
     auto f = std::make_shared<File>();
     f->fd = pi.fd;

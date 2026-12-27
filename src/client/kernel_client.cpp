@@ -746,17 +746,32 @@ static PipeInfo parse_pipe(BufIn& in, int fd) {
     return pi;
 }
 
-PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool message, bool read_message) {
+PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool message, bool read_message,
+                                   bool exclusive, u32 limit, i64 timeout) {
     BufOut o;
     o.wstr(name);
     o.w32(options);
     o.w8(message);
     o.w8(read_message);
+    o.w8(exclusive);
+    o.w32(limit);
+    o.w64(timeout);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::CreatePipe, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
     return parse_pipe(in, rfd);
+}
+
+NTSTATUS KernelClient::wait_pipe(const std::u16string& name, int& fd, i64& timeout) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    call(Op::WaitPipe, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    NTSTATUS status = in.r32();
+    if (status == st::PENDING) timeout = in.r64();
+    return status;
 }
 
 PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {

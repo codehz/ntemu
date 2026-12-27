@@ -173,7 +173,9 @@ public:
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
                        u32 options, u32 share, u32 file_attributes);
-    PipeInfo create_pipe(const std::u16string& name, u32 options, bool message, bool read_message);
+    PipeInfo create_pipe(const std::u16string& name, u32 options, bool message, bool read_message,
+                         bool exclusive, u32 limit, i64 timeout);
+    NTSTATUS wait_pipe(const std::u16string& name, int& fd, i64& timeout);
     NTSTATUS set_pipe_mode(u64 id, bool read_message);
     PipeInfo open_pipe(const std::u16string& name, u32 options);
     NTSTATUS listen_pipe(u64 objid, int& fd);

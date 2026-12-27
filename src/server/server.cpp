@@ -301,6 +301,23 @@ struct PipePair {
     }
 };
 
+struct PipeFamily {
+    std::vector<std::shared_ptr<PipePair>> instances;
+    u32 limit;
+    i64 timeout;
+    int available = -1;
+
+    // One notification per generation. Waiters poll duplicates without
+    // consuming the counter, so a single create wakes every current waiter.
+    void notify() {
+        if (available < 0) return;
+        while (::eventfd_write(available, 1) < 0 && errno == EINTR) {}
+        ::close(available);
+        available = -1;
+    }
+    ~PipeFamily() { notify(); }
+};
+
 struct ServerPipe : Object {
     ServerPipe(std::shared_ptr<PipePair> p, int s) : Object(ObjType::Pipe), pair(std::move(p)), side(s) {}
     std::shared_ptr<PipePair> pair;
@@ -353,7 +370,7 @@ struct Session {
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
     std::map<FileId, FileGroup> file_groups;
-    std::map<std::u16string, std::shared_ptr<PipePair>> pipes;
+    std::map<std::u16string, PipeFamily> pipes;
     u64 next_obj = 1;
 
     u64 add_object(const std::shared_ptr<Object>& obj) {
@@ -434,7 +451,10 @@ struct Session {
                 // The unclaimed client fd belongs to the listening instance.
                 if (p->side == 0) {
                     auto pit = pipes.find(upcase(p->pair->name));
-                    if (pit != pipes.end() && pit->second == p->pair) pipes.erase(pit);
+                    if (pit != pipes.end()) {
+                        std::erase(pit->second.instances, p->pair);
+                        if (pit->second.instances.empty()) pipes.erase(pit);
+                    }
                 }
             }
         }
@@ -2881,6 +2901,9 @@ struct Server {
                 std::u16string name = in.rstr();
                 u32 options = in.r32();
                 bool message = in.r8(), read_message = in.r8();
+                bool exclusive = in.r8();
+                u32 limit = in.r32();
+                i64 timeout = in.r64();
                 close_in_fd();
                 if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -2892,9 +2915,16 @@ struct Server {
                     name += widen(std::to_string(conn.pid) + "-" + std::to_string(++seq));
                 }
                 auto key = upcase(name);
-                if (auto it = ss.pipes.find(key); it != ss.pipes.end() && it->second->fd[0] >= 0) {
-                    reply_status(conn, st::OBJECT_NAME_COLLISION);
-                    break;
+                if (auto it = ss.pipes.find(key); it != ss.pipes.end()) {
+                    const auto& family = it->second;
+                    if (exclusive || family.instances.front()->message != message) {
+                        reply_status(conn, st::ACCESS_DENIED);
+                        break;
+                    }
+                    if (family.instances.size() >= family.limit) {
+                        reply_status(conn, st::PIPE_BUSY);
+                        break;
+                    }
                 }
                 int pairfd[2];
                 int type = message ? SOCK_SEQPACKET : SOCK_STREAM;
@@ -2907,7 +2937,12 @@ struct Server {
                 pair->message = message;
                 pair->fd[0] = pairfd[0];
                 pair->fd[1] = pairfd[1];
-                ss.pipes[key] = pair;
+                auto& family = ss.pipes[key];
+                if (family.instances.empty()) {
+                    family.limit = limit;
+                    family.timeout = timeout;
+                }
+                family.instances.push_back(pair);
                 auto sp = std::make_shared<ServerPipe>(pair, 0);
                 sp->options = options;
                 sp->read_message = read_message;
@@ -2919,6 +2954,7 @@ struct Server {
                     reply_status(conn, st::NO_MEMORY);
                     break;
                 }
+                family.notify();
                 BufOut o;
                 o.w32(st::SUCCESS);
                 o.w64(id);
@@ -2928,24 +2964,46 @@ struct Server {
                 ::close(sendfd);
                 break;
             }
+            case Op::WaitPipe:
             case Op::OpenPipe: {
                 std::u16string name = in.rstr();
-                u32 options = in.r32();
+                u32 options = op == Op::OpenPipe ? in.r32() : 0;
                 close_in_fd();
                 if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
                     break;
                 }
                 auto it = ss.pipes.find(upcase(name));
-                if (it == ss.pipes.end() || it->second->fd[1] < 0) {
+                if (it == ss.pipes.end()) {
                     reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
                     break;
                 }
-                auto pair = it->second;
-                if (pair->connected) {
+                auto& family = it->second;
+                auto& instances = family.instances;
+                auto free = std::find_if(instances.begin(), instances.end(), [](const auto& p) {
+                    return !p->connected && p->fd[1] >= 0;
+                });
+                if (op == Op::WaitPipe) {
+                    if (free != instances.end()) {
+                        reply_status(conn, st::SUCCESS);
+                        break;
+                    }
+                    if (family.available < 0) family.available = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+                    if (family.available < 0) {
+                        reply_status(conn, st::NO_MEMORY);
+                        break;
+                    }
+                    BufOut o;
+                    o.w32(st::PENDING);
+                    o.w64(family.timeout);
+                    reply(conn, o, family.available);
+                    break;
+                }
+                if (free == instances.end()) {
                     reply_status(conn, st::PIPE_BUSY);
                     break;
                 }
+                auto pair = *free;
                 auto sp = std::make_shared<ServerPipe>(pair, 1);
                 sp->options = options;
                 u64 id = ss.add_object(sp);
