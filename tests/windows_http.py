@@ -118,8 +118,10 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                              prefix + str(server.server_port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode == 'async':
-                    ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response'
-                          and [path for path, peer in requests] == ['/hold', '/release', '/pending']
+                    posting = client == 'winhttp'
+                    paths = ['/hold', '/release'] + (['/stream'] if posting else []) + ['/pending']
+                    ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response' + (body if posting else b'')
+                          and [path for path, peer in requests] == paths
                           and requests[0][1] != requests[1][1]
                           and len({peer for path, peer in requests}) == 2)
                 elif mode in ('plain', 'trusted'):

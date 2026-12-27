@@ -12,7 +12,8 @@ IMPORT BOOL WinHttpWriteData(HANDLE, const void*, DWORD, DWORD*);
 IMPORT BOOL WinHttpSetTimeouts(HANDLE, int, int, int, int);
 IMPORT HttpCallback WinHttpSetStatusCallback(HANDLE, HttpCallback, DWORD, ULONG_PTR);
 
-enum { CLOSING = 0x800, HEADERS = 0x20000, READ = 0x80000, ERROR = 0x200000, SENT = 0x400000 };
+enum { CLOSING = 0x800, HEADERS = 0x20000, READ = 0x80000, WRITTEN = 0x100000,
+       ERROR = 0x200000, SENT = 0x400000 };
 
 static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info, DWORD size) {
     Transfer* t = (Transfer*)context;
@@ -25,6 +26,10 @@ static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info
         if (size && info != t->data) test_fail("wrong buffer", 2);
         t->count = size;
     }
+    if (status == WRITTEN) {
+        if (!info || size != sizeof(DWORD)) test_fail("write result", 2);
+        t->count = *(DWORD*)info;
+    }
     if (status == ERROR) t->error = ((AsyncResult*)info)->error;
     t->status = status;
     SetEvent(t->ready);
@@ -35,12 +40,16 @@ static void expect(Transfer* t, DWORD status, const char* stage) {
     if (t->status != status) test_fail(stage, 2);
 }
 
-static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method, Wide path) {
     prepare(t);
-    t->request = WinHttpOpenRequest(connection, L"GET", path, 0, 0, 0, flags);
+    t->request = WinHttpOpenRequest(connection, method, path, 0, 0, 0, flags);
     if (!t->request) fail_http("request");
-    if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | ERROR | CLOSING, 0)
+    if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | WRITTEN | ERROR | CLOSING, 0)
         == (HttpCallback)-1) fail_http("callback");
+}
+
+static void start(Transfer* t, HANDLE connection, DWORD flags, Wide path) {
+    open_async(t, connection, flags, L"GET", path);
     if (!WinHttpSendRequest(t->request, 0, 0, 0, 0, 0, (ULONG_PTR)t)) fail_http("async send");
     expect(t, SENT, "send callback");
     if (!WinHttpReceiveResponse(t->request, 0)) fail_http("async receive");
@@ -62,6 +71,27 @@ static void drain(Transfer* t) {
     finish(t);
 }
 
+static BOOL write_async(HANDLE context, const void* bytes, DWORD size, DWORD* written) {
+    Transfer* t = context;
+    if (!WinHttpWriteData(t->request, bytes, size, 0)) return 0;
+    expect(t, WRITTEN, "write callback");
+    *written = t->count;
+    return 1;
+}
+
+static void post_async(HANDLE connection, DWORD flags) {
+    static Transfer post;
+    open_async(&post, connection, flags, L"POST", L"/stream");
+    if (!WinHttpSendRequest(post.request, headers, HEADER_LEN, 0, 0, sizeof(body), (ULONG_PTR)&post))
+        fail_http("begin upload");
+    expect(&post, SENT, "upload callback");
+    upload(&post, write_async);
+    if (!WinHttpReceiveResponse(post.request, 0)) fail_http("upload response");
+    expect(&post, HEADERS, "upload headers");
+    begin_read(&post);
+    drain(&post);
+}
+
 static void run_async(HANDLE connection, DWORD flags) {
     static Transfer held, release;
     start(&held, connection, flags, L"/hold");
@@ -70,6 +100,7 @@ static void run_async(HANDLE connection, DWORD flags) {
     begin_read(&release);
     drain(&release);
     drain(&held);
+    post_async(connection, flags);
 
     static Transfer cancel;
     start(&cancel, connection, flags, L"/pending");
