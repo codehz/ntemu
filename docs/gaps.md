@@ -16,7 +16,7 @@
 
 ## 还需验证
 
-- **异常展开**：`seh.c` 和 `unhandled.c` 检查访问违例恢复和未捕获退出。栈增长、栈溢出、浮点异常映射和带析构函数的 MSVC C++ 展开需单独验证。
+- **异常展开**：`stack_guard.c` 覆盖主线程与新线程逐页增长、栈溢出及普通保护页。`unwind.cpp` 检查 SSE 浮点异常和 MSVC ABI 的 C++ 析构顺序；尚未覆盖跨 DLL 抛出和嵌套重抛。
 - **命令行应用**：`make compat` 检查单条或组合命令，不覆盖复杂批处理。可用多层重定向、管道中途退出和子进程错误传播补充用例。Python 的 SQLite WAL 回归也不能替代 SQLite CLI 或 7-Zip CLI 的端到端验证。
 - **Python 生态**：当前使用 Windows Embeddable 包验证选定的标准库场景，不据此推断 pip、第三方扩展或完整标准库兼容。
 

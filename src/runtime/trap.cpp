@@ -432,8 +432,27 @@ static bool guest_fault(int sig, siginfo_t* si, ucontext_t* uc) {
         }
         case SIGILL: record.ExceptionCode = st::ILLEGAL_INSTRUCTION; break;
         case SIGFPE:
-            if (si->si_code != FPE_INTDIV) return false;
-            record.ExceptionCode = st::INTEGER_DIVIDE_BY_ZERO;
+            switch (si->si_code) {
+                case FPE_INTDIV: record.ExceptionCode = st::INTEGER_DIVIDE_BY_ZERO; break;
+                case FPE_FLTDIV: record.ExceptionCode = st::FLOAT_DIVIDE_BY_ZERO; break;
+                case FPE_FLTOVF: record.ExceptionCode = st::FLOAT_OVERFLOW; break;
+                case FPE_FLTRES: record.ExceptionCode = st::FLOAT_INEXACT_RESULT; break;
+                case FPE_FLTINV:
+                case FPE_FLTUND: {
+                    // Linux folds denormal operands into underflow and x87 stack faults into invalid.
+                    auto* fp = uc->uc_mcontext.fpregs;
+                    bool x87 = uc->uc_mcontext.gregs[REG_TRAPNO] == 16;
+                    if (si->si_code == FPE_FLTINV) {
+                        record.ExceptionCode = x87 && fp && (fp->swd & 0x40) ? st::FLOAT_STACK_CHECK
+                                                                              : st::FLOAT_INVALID_OPERATION;
+                    } else {
+                        u32 active = fp ? (x87 ? fp->swd & ~fp->cwd : fp->mxcsr & ~(fp->mxcsr >> 7)) : 0;
+                        record.ExceptionCode = (active & 2) ? st::FLOAT_DENORMAL_OPERAND : st::FLOAT_UNDERFLOW;
+                    }
+                    break;
+                }
+                default: return false;
+            }
             break;
         case SIGTRAP:
             if (uc->uc_mcontext.gregs[REG_TRAPNO] == 3) {
