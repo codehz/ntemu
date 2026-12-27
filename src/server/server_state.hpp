@@ -269,6 +269,7 @@ struct Conn {
     u64 serial = 0;
     bool registry_peer = false;
     std::set<std::u16string> peer_watches;
+    std::multiset<u64> peer_transactions;
     int fd = -1;
     u64 pid = 0, tid = 0, host_pid = 0;
     u64 host_tid = 0;

@@ -84,14 +84,19 @@
 - `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
 - `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
 - `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtRenameKey` `NtQueryMultipleValueKey` `NtFlushKey`
-- `NtNotifyChangeKey`（当前支持异步 event 通知；同步等待、APC 与多键通知尚未实现）
+- `NtNotifyChangeKey` `NtNotifyChangeMultipleKeys` `NtSetInformationKey` `NtSetSecurityObject`
+- `NtCreateRegistryTransaction` `NtOpenRegistryTransaction` `NtCommitRegistryTransaction` `NtRollbackRegistryTransaction`
+- `NtLoadKey` `NtLoadKey2` `NtLoadKeyEx` `NtUnloadKey` `NtUnloadKey2` `NtSaveKey` `NtSaveKeyEx` `NtRestoreKey` `NtReplaceKey`
 
 原始 `SYSTEM`、`SOFTWARE`、`SAM`、`SECURITY`、`DEFAULT` 和用户 hive 以只读 mmap 方式按需查询。
 server 按 canonical root 管理共享 RegistryTree，guest 修改写入稀疏内存 overlay，并使用
 `<root>/.ntemu/registry/registry.log` 保存校验过的二进制变更记录和 snapshot。`NtFlushKey` 等待日志同步，
 原始 Windows hive 不会被修改。`CurrentControlSet` 作为链接解析到 `Select\Current` 选定的控制集。
-当前支持键和值查询、枚举、创建、重命名、写入、删除及常用 Key/Value 信息类。注册表事务、同步/APC 通知、
-完整安全描述符检查、WOW64 视图和动态 hive 保存/恢复尚未实现。
+键句柄可复制和继承。通知支持同步等待、异步 event/APC、子树过滤和一个从键。`NtSetInformationKey` 支持写入时间。
+WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自 `UsrClass.dat`，HKCR 合并由 Win32 层处理。
+安全描述符支持所有者、组、普通允许/拒绝 ACE 和容器继承；使用固定用户与组（含本机管理员），不支持模拟令牌、SACL 或条件 ACE。
+注册表事务在提交时一次发布；其他写入会使并发事务冲突。事务内不支持通知和 hive 操作，不提供通用 KTM。
+动态挂载仅在会话内有效；保存需要空目标文件，恢复限 overlay 键，替换限动态挂载并要求备份路径不存在。
 
 ### CSR / ALPC
 
@@ -149,12 +154,8 @@ server 按 canonical root 管理共享 RegistryTree，guest 修改写入稀疏�
 
 `NtAddAtom` `NtAddAtomEx` `NtDeleteAtom` `NtFindAtom` `NtQueryInformationAtom`
 `NtCompactKeys` `NtCompressKey` `NtFreezeRegistry` `NtThawRegistry` `NtInitializeRegistry`
-`NtLoadKey` `NtLoadKey2` `NtLoadKey3` `NtLoadKeyEx` `NtUnloadKey` `NtUnloadKey2` `NtUnloadKeyEx`
-`NtLockRegistryKey` `NtNotifyChangeMultipleKeys` `NtQueryOpenSubKeys`
-`NtQueryOpenSubKeysEx` `NtReplaceKey` `NtRestoreKey` `NtSaveKey` `NtSaveKeyEx`
-`NtSaveMergedKeys` `NtSetInformationKey` `NtCreatePrivateNamespace` `NtOpenPrivateNamespace`
-`NtCreateRegistryTransaction` `NtOpenRegistryTransaction` `NtCommitRegistryTransaction`
-`NtRollbackRegistryTransaction`
+`NtLoadKey3` `NtUnloadKeyEx` `NtLockRegistryKey` `NtQueryOpenSubKeys` `NtQueryOpenSubKeysEx`
+`NtSaveMergedKeys` `NtCreatePrivateNamespace` `NtOpenPrivateNamespace`
 
 ### 同步、等待、定时器与 APC
 
@@ -199,7 +200,7 @@ server 按 canonical root 管理共享 RegistryTree，guest 修改写入稀疏�
 `NtCreateLowBoxToken` `NtCreateToken` `NtCreateTokenEx` `NtFilterToken` `NtFilterTokenEx`
 `NtImpersonateAnonymousToken` `NtImpersonateClientOfPort` `NtPrivilegeCheck`
 `NtPrivilegeObjectAuditAlarm` `NtPrivilegedServiceAuditAlarm` `NtQuerySecurityPolicy`
-`NtSetSecurityObject` `NtRevertContainerImpersonation` `NtCloseObjectAuditAlarm`
+`NtRevertContainerImpersonation` `NtCloseObjectAuditAlarm`
 `NtDeleteObjectAuditAlarm` `NtOpenObjectAuditAlarm`
 
 ### ALPC 与端口

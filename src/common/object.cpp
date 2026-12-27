@@ -37,7 +37,8 @@ HandleTable& handles() { return process().handles; }
 const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Section", "Event", "Mutant",
                                   "Semaphore", "Timer", "Key", "Process", "Thread", "Token",
-                                  "IoCompletion", "Port", "Pipe", "Other", "WaitCompletionPacket", "TpWorkerFactory"};
+                                  "IoCompletion", "Port", "Pipe", "Other", "WaitCompletionPacket", "TpWorkerFactory",
+                                  "RegistryTransaction"};
     return names[static_cast<int>(t)];
 }
 
@@ -47,7 +48,7 @@ File::~File() {
 }
 
 bool transferable(const Object& obj) {
-    return obj.server_obj && (obj.type == ObjType::Key || is_transferable_sync(obj.type) ||
+    return obj.server_obj && (is_registry_object(obj.type) || is_transferable_sync(obj.type) ||
         (obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe));
 }
 
@@ -116,8 +117,10 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     auto di = client().describe_object(info.objid);
     if (!ok(di.status)) return nullptr;
     auto type = static_cast<ObjType>(di.type);
-    if (type == ObjType::Key) {
-        auto key = std::make_shared<Key>();
+    if (is_registry_object(type)) {
+        std::shared_ptr<Object> key;
+        if (type == ObjType::Key) key = std::make_shared<Key>();
+        else key = std::make_shared<Object>(type);
         key->server_obj = info.objid;
         return &remote_.emplace(handle, HandleEntry{std::move(key), info.access, info.attributes}).first->second;
     }

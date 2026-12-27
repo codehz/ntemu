@@ -1,4 +1,5 @@
 #include "cm_manager.hpp"
+#include "hive_io.hpp"
 #include "overlay_codec.hpp"
 #include "store.hpp"
 
@@ -12,6 +13,16 @@ namespace nt::cm {
 struct Manager::State {
     Tree tree;
     Store store;
+    struct Change { u64 key; u32 mask; u64 deleted; };
+    struct Transaction {
+        std::u16string name;
+        u64 revision, session, refs = 1;
+        Batch pending;
+        std::vector<Change> events;
+        bool active = true;
+    };
+    std::map<u64, Transaction> transactions;
+    u64 next_tx = 1, revision = 0;
     struct Watch {
         u64 key;
         u32 mask;
@@ -55,8 +66,82 @@ struct Manager::State {
         }
     }
 
+    NTSTATUS publish(Batch& batch, bool durable) {
+        if (batch.changes.empty()) return st::SUCCESS;
+        if (durable) {
+            for (const auto& [id, delta] : batch.changes) {
+                if (delta.transient || (id >> 62) == 2) continue;
+                if (store.needs_checkpoint()) {
+                    auto status = store.checkpoint(encode_overlay(tree.state(), tree.next()));
+                    if (!ok(status)) return status;
+                }
+                auto status = store.append(encode_overlay(batch.changes, batch.next));
+                if (!ok(status)) return status;
+                break;
+            }
+        }
+        tree.apply(batch);
+        ++revision;
+        return st::SUCCESS;
+    }
+
     NTSTATUS execute(const Request& req, Reply& out, int event = -1) {
         out = {};
+        if (req.op == Command::Begin || req.op == Command::OpenTransaction) {
+            if (!req.name.empty()) {
+                for (auto& [id, tx] : transactions) {
+                    if (!tx.active || tx.name != req.name) continue;
+                    if (req.op == Command::Begin) return st::OBJECT_NAME_COLLISION;
+                    ++tx.refs;
+                    out.object = id;
+                    return st::SUCCESS;
+                }
+            }
+            if (req.op == Command::OpenTransaction) return st::OBJECT_NAME_NOT_FOUND;
+            out.object = next_tx++;
+            auto& tx = transactions[out.object];
+            tx.name = req.name;
+            tx.revision = revision;
+            tx.pending.next = tree.next();
+            tx.session = tree.session();
+            return st::SUCCESS;
+        }
+        if (!req.transaction) return operate(req, out, event, nullptr);
+        auto it = transactions.find(req.transaction);
+        if (it == transactions.end()) return st::INVALID_HANDLE;
+        auto& tx = it->second;
+        if (req.op == Command::ReleaseTransaction) {
+            if (!--tx.refs) transactions.erase(it);
+            return st::SUCCESS;
+        }
+        if (!tx.active) return st::TRANSACTION_NOT_ACTIVE;
+        if (req.op == Command::Rollback) {
+            tx.active = false;
+            tx.pending = {};
+            tx.events.clear();
+            return st::SUCCESS;
+        }
+        // Coarse optimistic serialization: no private key ID can be mistaken
+        // for one allocated by a competing writer after this view was opened.
+        if (tx.revision != revision) return st::TRANSACTIONAL_CONFLICT;
+        if (req.op == Command::Commit) {
+            auto status = publish(tx.pending, true);
+            if (!ok(status)) return status;
+            tx.active = false;
+            for (auto change : tx.events) notify(change.key, change.mask, change.deleted);
+            tx.events.clear();
+            return st::SUCCESS;
+        }
+        if (req.op == Command::Watch || req.op == Command::Unwatch ||
+            (req.op >= Command::LoadHive && req.op <= Command::ReplaceHive)) return st::NOT_SUPPORTED;
+        tree.swap_overlay(tx.pending.changes, tx.pending.next, tx.session);
+        auto status = operate(req, out, event, &tx);
+        tree.swap_overlay(tx.pending.changes, tx.pending.next, tx.session);
+        return status;
+    }
+
+    NTSTATUS operate(const Request& req, Reply& out, int event, Transaction* tx) {
+        bool hive = false;
         switch (req.op) {
         case Command::Watch: return watch(req, event);
         case Command::Unwatch:
@@ -71,6 +156,13 @@ struct Manager::State {
             }
             return st::SUCCESS;
         case Command::Flush: return store.flush();
+        case Command::LoadHive:
+        case Command::UnloadHive:
+        case Command::SaveHive:
+        case Command::RestoreHive:
+        case Command::ReplaceHive: hive = true; break;
+        case Command::SetSecurity:
+        case Command::SetInformation:
         case Command::SetValue:
         case Command::DeleteValue:
         case Command::Delete:
@@ -80,34 +172,34 @@ struct Manager::State {
         }
 
         Batch batch;
-        auto status = tree.prepare(req, batch, out);
+        auto status = hive ? HiveIO::prepare(tree, req, batch, out) : tree.prepare(req, batch, out);
         if (!ok(status)) return status;
         if (!batch.changes.empty()) {
-            // Compact before committing so a checkpoint error never reports a
-            // failed mutation that has already become visible.
-            if (store.needs_checkpoint()) {
-                status = store.checkpoint(encode_overlay(tree.state(), tree.next()));
+            Change change{batch.notify, batch.mask, req.op == Command::Delete ? req.key : 0};
+            if (tx) {
+                tx->events.push_back(change);
+                tree.apply(batch);
+            } else {
+                std::vector<u64> removed;
+                if (hive && !watches.empty()) {
+                    for (const auto& [id, d] : batch.changes) if (d.deleted) removed.push_back(id);
+                }
+                status = publish(batch, !hive || req.op == Command::RestoreHive);
                 if (!ok(status)) return status;
+                for (auto id : removed) notify(0, 0, id);
+                notify(change.key, change.mask, change.deleted);
             }
-            for (const auto& [id, delta] : batch.changes) {
-                if (delta.transient || (id >> 62) == 2) continue;
-                status = store.append(encode_overlay(batch.changes, batch.next));
-                if (!ok(status)) return status;
-                break;
-            }
-            auto target = batch.notify;
-            auto mask = batch.mask;
-            tree.apply(batch);
-            notify(target, mask, req.op == Command::Delete ? req.key : 0);
         }
         if (req.op == Command::Create || req.op == Command::Rename) {
             Request query;
             query.op = Command::QueryKey;
             query.key = req.op == Command::Create ? out.key.id : req.key;
             bool created = out.created;
+            auto granted = out.granted;
             out.key = {};
             status = tree.read(query, out);
             out.created = created;
+            out.granted = granted;
         }
         return status;
     }

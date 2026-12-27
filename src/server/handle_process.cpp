@@ -423,7 +423,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->inherited = inh;
             for (const auto& h : inh) {
                 auto obj = ss.find_object(h.objid);
-                if (obj && (obj->type == ObjType::Pipe || obj->type == ObjType::Key || is_transferable_sync(obj->type)))
+                if (obj && (obj->type == ObjType::Pipe || is_registry_object(obj->type) || is_transferable_sync(obj->type)))
                     ps->transfers[h.handle] = {h.objid, h.access, h.attributes, true};
             }
             ps->threads[tid] = t;

@@ -201,7 +201,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto pit = ss.procs.find(conn.pid);
             auto obj = ss.find_object(id);
             if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
-                (obj->type != ObjType::Pipe && obj->type != ObjType::Key && !is_transferable_sync(obj->type)) ||
+                (obj->type != ObjType::Pipe && !is_registry_object(obj->type) && !is_transferable_sync(obj->type)) ||
                 !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
@@ -236,7 +236,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             if (!(options & 2) && (access & ~it->second.access) &&
-                ss.find_object(it->second.objid)->type == ObjType::Key) {
+                is_registry_object(ss.find_object(it->second.objid)->type)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }

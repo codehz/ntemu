@@ -69,6 +69,7 @@ bool encode(Packet& packet, const Request& r) {
     auto& out = packet.body;
     out.w32(static_cast<u32>(r.op));
     out.w64(r.key);
+    out.w64(r.transaction);
     out.w32(r.access);
     out.w32(r.options);
     out.w32(r.index);
@@ -86,6 +87,7 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
     if (!mapping.unpack(in, fd)) return false;
     r.op = static_cast<Command>(in.r32());
     r.key = in.r64();
+    r.transaction = in.r64();
     r.access = in.r32();
     r.options = in.r32();
     r.index = in.r32();
@@ -94,7 +96,7 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
     r.class_name = in.rstr();
     get_data(in, r.data);
     u32 count = in.r32();
-    if (!in.ok || count > (in.n - in.at) / 4 || r.op > Command::Unwatch ||
+    if (!in.ok || count > (in.n - in.at) / 4 || r.op > Command::ReleaseTransaction ||
         (r.op == Command::Watch) != (fd >= 0)) return false;
     for (u32 i = 0; i < count && in.ok; ++i) r.names.push_back(in.rstr());
     return in.ok && in.at == in.n;
@@ -105,6 +107,7 @@ bool encode(Packet& packet, NTSTATUS status, const Reply& r) {
     out.w32(status);
     if (!ok(status)) return true;
     out.w64(r.object);
+    out.w32(r.granted);
     out.w8(r.created);
     const auto& k = r.key;
     out.w64(k.id);
@@ -141,6 +144,7 @@ NTSTATUS decode(const std::vector<u8>& bytes, int fd, Reply& r) {
     NTSTATUS status = in.r32();
     if (!ok(status)) return status;
     r.object = in.r64();
+    r.granted = in.r32();
     r.created = in.r8();
     auto& k = r.key;
     k.id = in.r64();

@@ -1,10 +1,12 @@
-"""Concurrent read-only registry clients share one root-scoped CM owner."""
+"""Exercise live registry sharing and cold recovery across independent servers."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
+import select
 
 source = Path(os.environ.get("NTEMU_ROOT", "rootfs")).resolve() / "Windows/System32"
 with tempfile.TemporaryDirectory() as tmp:
@@ -33,6 +35,53 @@ with tempfile.TemporaryDirectory() as tmp:
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(reader, range(4)))
+
+    def wait_for_shutdown(*names):
+        deadline = time.monotonic() + 10
+        while any((root / f"{name}.sock").exists() for name in names):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"servers did not shut down: {names}")
+            time.sleep(0.05)
+
+    def guest(role):
+        return subprocess.Popen(
+            ["./build/ntemu", "--root", tmp, "--log", "0", "build/tests/registry_cold.exe", role],
+            env=dict(os.environ, NTEMU_SERVER=str(root / f"{role}.sock")),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+
+    def expect(proc, marker):
+        if not select.select([proc.stdout], [], [], 20)[0]:
+            proc.kill()
+            raise RuntimeError(f"timeout waiting for {marker!r}")
+        line = proc.stdout.readline().strip()
+        if line != marker:
+            raise RuntimeError(f"expected {marker!r}, got {line!r}")
+
+    def finish(proc, marker):
+        expect(proc, marker)
+        if proc.wait(timeout=20):
+            raise RuntimeError(f"guest failed after {marker!r}")
+
+    wait_for_shutdown(*range(4))
+    with guest("A") as owner:
+        expect(owner, b"seeded")
+        socket = root / "A.sock"
+        identity = socket.stat().st_ino
+        with guest("B") as peer:
+            finish(owner, b"updated")
+            # Only the peer is active beyond the server's 300 ms idle timeout.
+            time.sleep(0.7)
+            if peer.poll() is not None or socket.stat().st_ino != identity:
+                raise RuntimeError("live peer did not retain the original owner")
+            with guest("C") as observer:
+                finish(observer, b"shared")
+            finish(peer, b"released")
+
+    wait_for_shutdown("A", "B", "C")
+    with guest("D") as restarted:
+        finish(restarted, b"recovered")
+    wait_for_shutdown("D")
 
     if (root / "registry.db").exists():
         raise RuntimeError("the CM test unexpectedly created a legacy registry database")

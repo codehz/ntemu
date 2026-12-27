@@ -1,4 +1,5 @@
 #include "tree.hpp"
+#include "key_security.hpp"
 
 #include <algorithm>
 #include <set>
@@ -99,6 +100,7 @@ NTSTATUS Tree::info(u64 id, RegKeyInfo& out, bool full) {
     out.name_bytes = key->name.size() * 2;
     out.class_name = key->cls;
     out.last_write = key->time;
+    out.hive_root = key->mounted;
     if (auto* view = hive(id)) out.hive_root = view->root() == static_cast<u32>(id);
 
     std::vector<NameView> parts;
@@ -136,10 +138,18 @@ NTSTATUS Tree::read(const Request& req, Reply& out) {
     switch (req.op) {
     case Command::Open: {
         u64 id;
-        auto status = resolve(req.key, req.name, req.options, id);
+        auto path = view_path(req);
+        if (path.status != st::SUCCESS) return path.status;
+        auto status = resolve(path.root, path.name, req.options, id);
+        if (status != st::SUCCESS) return status;
+        status = node(id, key);
+        if (status != st::SUCCESS) return status;
+        status = key_access(key->security, req.access, out.granted);
         if (status != st::SUCCESS) return status;
         return info(id, out.key, false);
     }
+    case Command::QuerySecurity:
+        return query_security(key->security, req.options, out.values.emplace_back().data);
     case Command::QueryKey:
         return info(req.key, out.key, true);
     case Command::EnumKey: {

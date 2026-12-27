@@ -53,6 +53,29 @@ int main() {
         hostname.key = run(manager, Command::Open, 0, active).key.id;
         CHECK(manager.execute(hostname, out) == st::SUCCESS);
         auto parent = run(manager, Command::Open, 0, software).key.id;
+        // Two private creates can allocate the same ID. A stale commit must
+        // neither overwrite the winner nor alias its key through a stale view.
+        auto first = run(manager, Command::Begin, 0).object;
+        auto second = run(manager, Command::Begin, 0).object;
+        Request tx;
+        tx.op = Command::Create;
+        tx.transaction = first;
+        tx.key = parent;
+        tx.name = u"Winner";
+        CHECK(manager.execute(tx, out) == st::SUCCESS && out.created);
+        tx.transaction = second;
+        tx.name = u"Loser";
+        CHECK(manager.execute(tx, out) == st::SUCCESS && out.created);
+        tx = {};
+        tx.transaction = first;
+        tx.op = Command::Commit;
+        CHECK(manager.execute(tx, out) == st::SUCCESS);
+        CHECK(manager.execute(tx, out) == st::TRANSACTION_NOT_ACTIVE);
+        tx.transaction = second;
+        CHECK(manager.execute(tx, out) == st::TRANSACTIONAL_CONFLICT);
+        tx.op = Command::Rollback;
+        CHECK(manager.execute(tx, out) == st::SUCCESS);
+        run(manager, Command::Open, parent, u"Loser", 0, st::OBJECT_NAME_NOT_FOUND);
         auto created = run(manager, Command::Create, parent, u"NtemuPersistenceTest");
         CHECK(created.created);
         durable = created.key.id;
@@ -73,6 +96,8 @@ int main() {
         Manager manager;
         CHECK(manager.init(path) == st::SUCCESS);
         auto parent = run(manager, Command::Open, 0, software).key.id;
+        run(manager, Command::Open, parent, u"Winner");
+        run(manager, Command::Open, parent, u"Loser", 0, st::OBJECT_NAME_NOT_FOUND);
         run(manager, Command::Open, parent, u"NtemuPersistenceTest", 0, st::OBJECT_NAME_NOT_FOUND);
         auto reopened = run(manager, Command::Create, parent, u"ntemurenamedtest");
         CHECK(!reopened.created && reopened.key.id == durable && !reopened.key.subkeys);

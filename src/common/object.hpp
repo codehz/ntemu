@@ -15,12 +15,17 @@ namespace nt {
 
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
-    Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory
+    Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory,
+    RegistryTransaction
 };
 
 const char* type_name(ObjType t);
 
 struct Thread;
+
+inline bool is_registry_object(ObjType t) {
+    return t == ObjType::Key || t == ObjType::RegistryTransaction;
+}
 
 inline bool is_transferable_sync(ObjType t) {
     return t == ObjType::Semaphore || t == ObjType::IoCompletion;

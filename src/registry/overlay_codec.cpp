@@ -5,7 +5,7 @@
 namespace nt::cm {
 namespace {
 
-constexpr u32 version = 1;
+constexpr u32 version = 2;
 bool session(u64 id) { return (id >> 62) == 2; }
 
 // Fixed-width little-endian fields on the x86-64 host. Lengths count elements.
@@ -46,7 +46,8 @@ struct Reader {
         u32 flags;
         u64 count;
         if (!number(d.parent) || session(d.parent) || !number(d.time) || !number(flags) || flags > 3 ||
-            !sequence(d.name) || !sequence(d.cls) || !sequence(d.target) || !number(count)) return false;
+            !sequence(d.name) || !sequence(d.cls) || !sequence(d.target) ||
+            !sequence(d.security) || !number(count)) return false;
         d.deleted = flags & 1;
         d.link = flags & 2;
         for (u64 i = 0; i < count; ++i) {
@@ -83,6 +84,7 @@ std::vector<u8> encode_overlay(const Overlay& nodes, u64 next) {
         w.sequence(d.name);
         w.sequence(d.cls);
         w.sequence(d.target);
+        w.sequence(d.security);
         w.number<u64>(d.children.size());
         for (const auto& [name, target] : d.children) {
             w.sequence(name);

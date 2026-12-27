@@ -14,6 +14,8 @@ struct Delta {
     u64 parent = 0, time = 0;
     std::u16string name, cls;
     bool deleted = false, transient = false, link = false;
+    bool mounted = false;
+    std::vector<u8> security;
     std::u16string target;
     std::map<std::u16string, u64> children;
     std::vector<RegValue> values;
@@ -29,6 +31,12 @@ struct Batch {
 
 class Tree {
 public:
+    struct ViewPath {
+        NTSTATUS status;
+        u64 root;
+        std::u16string name;
+    };
+    ViewPath view_path(const Request& req) const;
     NTSTATUS init(const std::string& root);
     NTSTATUS read(const Request& req, Reply& out);
     NTSTATUS prepare(const Request& req, Batch& batch, Reply& out);
@@ -36,9 +44,20 @@ public:
     bool below(u64 id, u64 ancestor) const;
     const Overlay& state() const { return nodes_; }
     u64 next() const { return next_; }
+    u64 session() const { return session_; }
+    // During a transaction nodes_ holds only private afterimages. Untouched
+    // keys fall through to the committed overlay, then the native hive.
+    void swap_overlay(Overlay& nodes, u64& next, u64& session) {
+        committed_ = committed_ ? nullptr : &nodes;
+        nodes_.swap(nodes);
+        std::swap(next_, next);
+        std::swap(session_, session);
+        cache_.clear();
+    }
     std::vector<u8> identity;
 
 private:
+    friend class HiveIO;
     struct Index {
         std::vector<u64> children;
         std::vector<std::pair<bool, u32>> values;
@@ -47,6 +66,7 @@ private:
     Names names_;
     std::unordered_map<u32, std::unique_ptr<HiveView>> hives_;
     Overlay nodes_;
+    const Overlay* committed_ = nullptr;
     std::unordered_map<u64, Index> cache_;
     u64 next_ = 1ull << 62, session_ = 2ull << 62;
     u64 system_ = 0, alias_ = 0;

@@ -117,7 +117,7 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
 
 .PHONY: registry-host
-registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree build/tests/cm_info
+registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree build/tests/cm_info build/tests/cm_hive_io
 	@for t in $^; do $$t || exit 1; done
 
 build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/registry/registry_name.cpp \
@@ -137,6 +137,16 @@ build/tests/cm_info: tests/registry/info.cpp src/syscalls/registry_info.cpp src/
 .PHONY: registry-info-host
 registry-info-host: build/tests/cm_info
 	@$<
+
+build/tests/cm_tree build/tests/cm_mutation build/tests/cm_manager build/tests/cm_hive_io: \
+    src/registry/key_security.cpp src/registry/key_security.hpp
+build/tests/cm_manager build/tests/cm_hive_io: src/registry/hive_io.cpp src/registry/hive_io.hpp src/common/util.cpp
+
+build/tests/cm_hive_io: tests/registry/hive_io.cpp src/registry/tree.cpp src/registry/tree_index.cpp \
+                        src/registry/mutation.cpp src/registry/hive_view.cpp src/registry/registry_name.cpp \
+                        src/registry/tree.hpp src/registry/cm_rpc.hpp src/registry/cm.hpp src/registry/registry.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
 build/tests/cm_tree: tests/registry/tree.cpp src/registry/tree.cpp src/registry/tree_index.cpp \
                      src/registry/hive_view.cpp src/registry/registry_name.cpp \
@@ -172,10 +182,10 @@ build/tests/cm_manager: tests/registry/manager.cpp src/registry/cm_manager.cpp s
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
 .PHONY: registry-persistence-host
-registry-persistence-host: build/tests/cm_store build/tests/cm_manager
+registry-persistence-host: build/tests/cm_store build/tests/cm_manager build/tests/cm_hive_io
 	@for t in $^; do $$t || exit 1; done
 
-registry-cold: all build/tests/registry_read.exe
+registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
 check: all hello

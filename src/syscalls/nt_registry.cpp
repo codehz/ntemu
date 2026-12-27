@@ -5,8 +5,10 @@
 #include <vector>
 
 #include "cm_rpc.hpp"
+#include "key_security.hpp"
 #include "ntsync.hpp"
 #include "registry_info.hpp"
+#include "registry_transaction.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -15,14 +17,6 @@ namespace {
 using cm::Command;
 constexpr u32 query_value = 1, set_value = 2, create_subkey = 4, enumerate = 8, notify = 16;
 constexpr u32 delete_access = 0x10000;
-
-u32 granted_access(u32 access) {
-    u32 rights = access & 0x0ffffcff;  // strip generic and WOW64 view flags
-    if (access & 0x12000000) rights |= 0xf003f;  // GENERIC_ALL or MAXIMUM_ALLOWED
-    if (access & 0xa0000000) rights |= 0x20019;  // GENERIC_READ or GENERIC_EXECUTE
-    if (access & 0x40000000) rights |= 0x20006;
-    return rights & ~0x02000000u;
-}
 
 NTSTATUS key_ref(u64 handle, u32 rights, cm::Request& req) {
     HandleEntry entry;
@@ -51,9 +45,9 @@ NTSTATUS string_arg(u64 addr, std::u16string& out) {
     return st::SUCCESS;
 }
 
-NTSTATUS open_key(Call& c, Command op, u32 options) {
+NTSTATUS open_key(Call& c, Command op, u32 options, int transaction_arg = 0) {
     const bool create = op == Command::Create;
-    const u64 out = c.arg(0), attrs = c.arg(2), disp = create ? c.arg(6) : 0;
+    const u64 out = c.arg(0), attrs = c.arg(2), disp = create ? c.arg(transaction_arg ? 7 : 6) : 0;
     if (!writable(out, sizeof(u64)) || (disp && !writable(disp, sizeof(u32)))) return st::ACCESS_VIOLATION;
     if (!attrs) return st::OBJECT_NAME_INVALID;
     if (!AddressSpace::get().readable(attrs, sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
@@ -69,6 +63,10 @@ NTSTATUS open_key(Call& c, Command op, u32 options) {
         return st::INVALID_PARAMETER;
     NTSTATUS s = string_arg(oa.ObjectName, req.name);
     if (!ok(s)) return s;
+    if (transaction_arg) {
+        s = cm::transaction_ref(c.arg(transaction_arg), req.transaction);
+        if (!ok(s)) return s;
+    }
     if (oa.RootDirectory) {
         s = key_ref(oa.RootDirectory, create && !req.name.empty() ? create_subkey : 0, req);
         if (!ok(s)) return s;
@@ -78,6 +76,10 @@ NTSTATUS open_key(Call& c, Command op, u32 options) {
     if (create) {
         s = string_arg(c.arg(4), req.class_name);
         if (!ok(s)) return s;
+        if (oa.SecurityDescriptor) {
+            s = cm::capture_security(oa.SecurityDescriptor, req.data);
+            if (!ok(s)) return s;
+        }
     }
     cm::Reply reply;
     s = cm::call(req, reply);
@@ -86,7 +88,7 @@ NTSTATUS open_key(Call& c, Command op, u32 options) {
     auto key = std::make_shared<Key>();
     key->server_obj = reply.object;
     key->name = std::move(reply.key.path);
-    *gp<u64>(out) = handles().insert(key, granted_access(req.access), oa.Attributes);
+    *gp<u64>(out) = handles().insert(key, reply.granted, oa.Attributes);
     if (disp) *gp<u32>(disp) = reply.created ? 1 : 2;
     return st::SUCCESS;
 }
@@ -158,9 +160,24 @@ NTSTATUS query(Call& c, Command op) {
 NTSYS(NtOpenKey) { return open_key(c, Command::Open, 0); }
 NTSYS(NtOpenKeyEx) { return open_key(c, Command::Open, c.arg32(3)); }
 NTSYS(NtCreateKey) { return open_key(c, Command::Create, c.arg32(5)); }
-NTSYS(NtOpenKeyTransacted) { return st::NOT_SUPPORTED; }
-NTSYS(NtOpenKeyTransactedEx) { return st::NOT_SUPPORTED; }
-NTSYS(NtCreateKeyTransacted) { return st::NOT_SUPPORTED; }
+NTSYS(NtOpenKeyTransacted) { return open_key(c, Command::Open, 0, 3); }
+NTSYS(NtOpenKeyTransactedEx) { return open_key(c, Command::Open, c.arg32(3), 4); }
+NTSYS(NtCreateKeyTransacted) { return open_key(c, Command::Create, c.arg32(5), 6); }
+
+NTSYS(NtSetInformationKey) {
+    if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;  // KeyWriteTimeInformation
+    if (c.arg32(3) != sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
+    cm::Request req;
+    req.op = Command::SetInformation;
+    NTSTATUS s = key_ref(c.arg(0), set_value, req);
+    if (!ok(s)) return s;
+    const u64 data = c.arg(2);
+    if (!data || !AddressSpace::get().readable(data, sizeof(u64))) return st::ACCESS_VIOLATION;
+    req.data.assign(gp<const u8>(data), gp<const u8>(data) + sizeof(u64));
+    cm::Reply reply;
+    return cm::call(req, reply);
+}
+
 NTSYS(NtDeleteKey) { return mutate(c, Command::Delete, delete_access); }
 NTSYS(NtRenameKey) { return mutate(c, Command::Rename, delete_access); }
 NTSYS(NtDeleteValueKey) { return mutate(c, Command::DeleteValue, set_value); }

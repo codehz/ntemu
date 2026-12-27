@@ -1,0 +1,252 @@
+#include "key_security.hpp"
+#include <algorithm>
+#include <cstring>
+
+namespace nt::cm {
+namespace {
+using Bytes = std::vector<u8>;
+using View = std::span<const u8>;
+constexpr u32 all = 0xf003f, maximum = 0x02000000;
+constexpr u16 present = 4, protected_acl = 0x1000, inherited = 0x400;
+constexpr u8 container = 2, no_propagate = 4, inherit_only = 8;
+struct SD {
+    u16 control = 0;
+    View owner, group, sacl, dacl;
+};
+
+template<class T> T get(View v, size_t i) {
+    T value;
+    std::memcpy(&value, v.data() + i, sizeof(value));
+    return value;
+}
+template<class T> void put(Bytes& v, size_t i, T value) {
+    std::memcpy(v.data() + i, &value, sizeof(value));
+}
+
+size_t sid_size(View v) {
+    if (v.size() < 8 || v[0] != 1 || v[1] > 15) return 0;
+    size_t n = 8 + 4 * v[1];
+    return n <= v.size() ? n : 0;
+}
+
+// Validate once before walking any ACE. DACL types without an implemented
+// access check cannot safely be ignored (in particular conditional denies).
+bool acl_valid(View v, bool dacl) {
+    if (v.size() < 8 || (v[0] != 2 && v[0] != 4) || v.size() % 4) return false;
+    unsigned count = get<u16>(v, 4);
+    v = v.subspan(8);
+    while (count--) {
+        if (v.size() < 4) return false;
+        size_t n = get<u16>(v, 2);
+        if (n < 4 || n % 4 || n > v.size()) return false;
+        if (dacl && (v[0] > 1 || n < 16 || sid_size(v.subspan(8, n-8)) != n-8)) return false;
+        v = v.subspan(n);
+    }
+    return true;
+}
+
+bool parse(View v, SD& sd) {
+    if (v.size() < 20 || v[0] != 1) return false;
+    sd.control = get<u16>(v, 2);
+    if (!(sd.control & 0x8000)) return false;
+    View* fields[] = {&sd.owner, &sd.group, &sd.sacl, &sd.dacl};
+    for (unsigned i = 0; i < 4; ++i) {
+        size_t off = get<u32>(v, 4 + 4*i);
+        if (!off) continue;
+        if (off < 20 || off % 4 || off > v.size()-8) return false;
+        View tail = v.subspan(off);
+        size_t n = i < 2 ? sid_size(tail) : get<u16>(tail, 2);
+        if (!n || n > tail.size()) return false;
+        *fields[i] = tail.first(n);
+        if (i >= 2 && (!(sd.control & (i == 2 ? 16 : present)) || !acl_valid(*fields[i], i == 3))) return false;
+    }
+    return true;
+}
+
+Bytes pack(const SD& sd) {
+    Bytes out(20);
+    out.reserve(20 + sd.owner.size() + sd.group.size() + sd.sacl.size() + sd.dacl.size());
+    out[0] = 1;
+    put<u16>(out, 2, sd.control | 0x8000);
+    unsigned pos = 4;
+    for (View field : {sd.owner, sd.group, sd.sacl, sd.dacl}) {
+        if (!field.empty()) {
+            put<u32>(out, pos, out.size());
+            out.insert(out.end(), field.begin(), field.end());
+        }
+        pos += 4;
+    }
+    return out;
+}
+
+bool load(View v, SD& sd) {
+    if (!v.empty()) return parse(v, sd);
+    // Unmaterialized keys use the primary token owner and default DACL.
+    static const Bytes acl = [] {
+        Bytes a{2,0,44,0,1,0,0,0, 0,0,36,0,0x3f,0,15,0};
+        a.insert(a.end(), std::begin(kUserSid), std::end(kUserSid));
+        return a;
+    }();
+    sd = {present, kUserSid, kUserSid, {}, acl};
+    return true;
+}
+
+bool same(View a, View b) { return std::ranges::equal(a, b); }
+bool member(View sid) {
+    static constexpr u8 world[] = {1,1,0,0,0,0,0,1,0,0,0,0};
+    static constexpr u8 authenticated[] = {1,1,0,0,0,0,0,5,11,0,0,0};
+    static constexpr u8 users[] = {1,2,0,0,0,0,0,5,32,0,0,0,33,2,0,0};
+    // The emulator's machine-wide registry writer is a local administrator.
+    static constexpr u8 admins[] = {1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
+    return same(sid, kUserSid) || same(sid, world) || same(sid, authenticated) ||
+           same(sid, users) || same(sid, admins);
+}
+
+u32 map_access(u32 mask) {
+    u32 rights = mask & 0x0ffffcff;
+    if (mask & 0x10000000) rights |= all;
+    if (mask & 0xa0000000) rights |= 0x20019;
+    if (mask & 0x40000000) rights |= 0x20006;
+    return rights;
+}
+
+template<class F> void each_ace(View acl, F visit) {
+    if (acl.empty()) return;
+    unsigned count = get<u16>(acl, 4);
+    acl = acl.subspan(8);
+    while (count--) {
+        auto ace = acl.first(get<u16>(acl, 2));
+        visit(ace);
+        acl = acl.subspan(ace.size());
+    }
+}
+
+NTSTATUS principals(const SD& sd, u32 info) {
+    if ((info & 1) && !same(sd.owner, kUserSid)) return 0xc000005a; // INVALID_OWNER
+    if ((info & 2) && sd.group.empty()) return 0xc000005b; // INVALID_PRIMARY_GROUP
+    return st::SUCCESS;
+}
+}  // namespace
+
+bool valid_security(const Bytes& v) {
+    SD sd;
+    return parse(v, sd);
+}
+
+NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted) {
+    SD sd;
+    if (!load(v, sd)) return invalid_sd;
+    if (desired & 0x01000000) return st::PRIVILEGE_NOT_HELD;
+    u32 allowed = sd.dacl.empty() ? all : 0;
+    bool owner = same(sd.owner, kUserSid), owner_rights = false;
+    u32 denied = 0;
+    each_ace(sd.dacl, [&](View ace) {
+        if (ace[1] & inherit_only) return;
+        static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
+        View sid = ace.subspan(8);
+        if (owner && same(sid, owner_sid)) owner_rights = true;
+        else if (!member(sid)) return;
+        u32 mask = map_access(get<u32>(ace, 4)) & all;
+        if (ace[0]) denied |= mask & ~allowed;
+        else allowed |= mask & ~denied;
+    });
+    if (owner && !owner_rights) allowed |= 0x60000;
+    u32 requested = map_access(desired) & ~maximum;
+    if ((requested & ~allowed) || ((desired & maximum) && !allowed)) return st::ACCESS_DENIED;
+    granted = desired & maximum ? allowed : requested;
+    return st::SUCCESS;
+}
+
+NTSTATUS query_security(const Bytes& v, u32 info, Bytes& out) {
+    if (info & 8) return st::PRIVILEGE_NOT_HELD;
+    if (!info || (info & ~7u)) return st::INVALID_PARAMETER;
+    SD sd;
+    if (!load(v, sd)) return invalid_sd;
+    SD result;
+    if (info & 1) { result.owner = sd.owner; result.control |= sd.control & 1; }
+    if (info & 2) { result.group = sd.group; result.control |= sd.control & 2; }
+    if (info & 4) { result.dacl = sd.dacl; result.control |= sd.control & 0x150c; }
+    out = pack(result);
+    return st::SUCCESS;
+}
+
+NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied) {
+    if (info & 0x50000008) return st::PRIVILEGE_NOT_HELD;
+    u32 protection = info & 0xa0000000;
+    if (!(info & 7) || info & ~0xa0000007u || (protection && !(info & 4)) || protection == 0xa0000000)
+        return st::INVALID_PARAMETER;
+    SD sd, input;
+    if (!load(v, sd) || !parse(supplied, input)) return invalid_sd;
+    auto s = principals(input, info);
+    if (!ok(s)) return s;
+    if (info & 1) { sd.owner = input.owner; sd.control &= ~1; }
+    if (info & 2) { sd.group = input.group; sd.control &= ~2; }
+    if (info & 4) {
+        if (!(input.control & present)) return invalid_sd;
+        sd.dacl = input.dacl;
+        sd.control = (sd.control & ~0x50c) | (input.control & 0x50c);
+        if (protection == 0x80000000) sd.control |= protected_acl;
+        if (protection == 0x20000000) sd.control &= ~protected_acl;
+    }
+    v = pack(sd);
+    return st::SUCCESS;
+}
+
+NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out) {
+    u32 grant;
+    auto status = key_access(parent, 4, grant);
+    if (!ok(status)) return status;
+    SD p, sd;
+    if (!load(parent, p) || (!supplied.empty() && !parse(supplied, sd))) return invalid_sd;
+    if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
+    if (sd.owner.empty()) sd.owner = kUserSid;
+    if (sd.group.empty()) sd.group = kUserSid;
+    status = principals(sd, 3);
+    if (!ok(status)) return status;
+    bool explicit_acl = sd.control & present;
+    Bytes acl;
+    if (!(sd.control & protected_acl) && (!explicit_acl || !sd.dacl.empty())) {
+        unsigned count = 0;
+        auto append = [&](View ace, u8 flags, View sid) {
+            if (acl.empty()) acl = {2,0,0,0,0,0,0,0};
+            size_t pos = acl.size();
+            acl.insert(acl.end(), ace.begin(), ace.begin()+8);
+            acl.insert(acl.end(), sid.begin(), sid.end());
+            acl[pos+1] = flags;
+            put<u16>(acl, pos+2, 8 + sid.size());
+            ++count;
+        };
+        each_ace(sd.dacl, [&](View ace) { append(ace, ace[1], ace.subspan(8)); });
+        unsigned explicit_count = count;
+        each_ace(p.dacl, [&](View ace) {
+            if (!(ace[1] & container)) return;
+            u8 flags = (ace[1] & ~inherit_only) | 0x10;
+            if (flags & no_propagate) flags &= ~7;
+            View sid = ace.subspan(8);
+            static constexpr u8 creator[] = {1,1,0,0,0,0,0,3,0,0,0,0};
+            static constexpr u8 group[] = {1,1,0,0,0,0,0,3,1,0,0,0};
+            if (same(sid, creator) || same(sid, group)) {
+                append(ace, flags & ~3, same(sid, creator) ? sd.owner : sd.group);
+                if (!(flags & container)) return;
+                flags |= inherit_only;
+            }
+            append(ace, flags, sid);
+        });
+        if (count != explicit_count) {
+            if (acl.size() > 0xffff) return invalid_sd;
+            put<u16>(acl, 2, acl.size());
+            put<u16>(acl, 4, count);
+            sd.dacl = acl;
+            sd.control |= present | inherited;
+        }
+    }
+    if (!(sd.control & present)) {
+        SD defaults;
+        load({}, defaults);
+        sd.dacl = defaults.dacl;
+        sd.control |= present;
+    }
+    out = pack(sd);
+    return st::SUCCESS;
+}
+}  // namespace nt::cm

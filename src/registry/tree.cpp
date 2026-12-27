@@ -1,6 +1,8 @@
 #include "tree.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -15,8 +17,67 @@ constexpr u64 kUser = kNamespace | 3;
 constexpr u64 kDefault = kNamespace | 4;
 constexpr u64 kSid = kNamespace | 5;
 constexpr u64 kUserSoftware = kNamespace | 6;
+constexpr u64 kClasses = kNamespace | 7;
+constexpr u64 kClassesLink = kNamespace | 8;
+constexpr u64 kClassesWow = kNamespace | 9;
+
+NTSTATUS load_security(HiveView& view, u32 cell, Delta& d) {
+    std::span<const u8> sd;
+    auto status = view.security(cell, sd);
+    if (status == st::OBJECT_NAME_NOT_FOUND) return st::SUCCESS;
+    if (status == st::SUCCESS) d.security.assign(sd.begin(), sd.end());
+    return status;
+}
 constexpr u32 kSymbolicLink = 0x10;
 constexpr u32 kRegLink = 6;
+constexpr NameView machineSoftware = u"\\REGISTRY\\MACHINE\\SOFTWARE";
+constexpr NameView wow = u"\\WOW6432NODE";
+
+bool under(NameView path, NameView prefix) {
+    return path.starts_with(prefix) && (path.size() == prefix.size() || path[prefix.size()] == u'\\');
+}
+
+// Windows 7+ shared-registry-keys table, relative to HKLM\Software.
+bool shared_software(NameView path) {
+    constexpr NameView shared[] = {
+        u"\\CLIENTS", u"\\POLICIES", u"\\REGISTEREDAPPLICATIONS",
+        u"\\MICROSOFT\\COM3", u"\\MICROSOFT\\CRYPTOGRAPHY\\CALAIS\\CURRENT",
+        u"\\MICROSOFT\\CRYPTOGRAPHY\\CALAIS\\READERS", u"\\MICROSOFT\\CRYPTOGRAPHY\\SERVICES",
+        u"\\MICROSOFT\\CTF\\SYSTEMSHARED", u"\\MICROSOFT\\CTF\\TIP", u"\\MICROSOFT\\DFS",
+        u"\\MICROSOFT\\DRIVER SIGNING", u"\\MICROSOFT\\ENTERPRISECERTIFICATES",
+        u"\\MICROSOFT\\EVENTSYSTEM", u"\\MICROSOFT\\MSMQ", u"\\MICROSOFT\\NON-DRIVER SIGNING",
+        u"\\MICROSOFT\\NOTEPAD\\DEFAULTFONTS", u"\\MICROSOFT\\OLE", u"\\MICROSOFT\\RAS",
+        u"\\MICROSOFT\\RPC", u"\\MICROSOFT\\SHARED TOOLS\\MSINFO", u"\\MICROSOFT\\SYSTEMCERTIFICATES",
+        u"\\MICROSOFT\\TERMSERVLICENSING", u"\\MICROSOFT\\TRANSACTIONSERVER",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\APP PATHS",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\CONTROL PANEL\\CURSORS\\SCHEMES",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\EXPLORER\\AUTOPLAYHANDLERS",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\EXPLORER\\DRIVEICONS",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\EXPLORER\\KINDMAP",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\GROUP POLICY",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\POLICIES",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\PREVIEWHANDLERS",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\SETUP",
+        u"\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\TELEPHONY\\LOCATIONS",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\CONSOLE",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\FONTDPI",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\FONTLINK",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\FONTMAPPER",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\FONTS",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\FONTSUBSTITUTES",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\GRE_INITIALIZE",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\IMAGE FILE EXECUTION OPTIONS",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\LANGUAGE PACK",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\NETWORKCARDS",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\PERFLIB",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\PORTS",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\PRINT",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\PROFILELIST",
+        u"\\MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\TIME ZONES",
+    };
+    for (auto key : shared) if (under(path, key)) return true;
+    return false;
+}
 
 void append32(std::vector<u8>& v, u32 x) {
     for (unsigned i = 0; i < 4; ++i) v.push_back(static_cast<u8>(x >> (8 * i)));
@@ -66,6 +127,7 @@ NTSTATUS Tree::init(const std::string& root) {
     identity.clear();
     next_ = 1ull << 62;
     session_ = 2ull << 62;
+    system_ = alias_ = 0;
 
     auto add_synthetic = [&](u64 id, u64 parent, NameView name) -> Delta& {
         Delta d;
@@ -84,7 +146,8 @@ NTSTATUS Tree::init(const std::string& root) {
     auto mount = [&](HiveId hive_id, const char* filename, u64 parent, NameView name) -> NTSTATUS {
         std::string path = root + filename;
         struct stat stbuf {};
-        if (::stat(path.c_str(), &stbuf) != 0) return st::SUCCESS;
+        if (::stat(path.c_str(), &stbuf) != 0)
+            return errno == ENOENT || errno == ENOTDIR ? st::SUCCESS : st::ACCESS_DENIED;
         auto view = std::make_unique<HiveView>(names_);
         auto status = view->mount(path);
         if (!ok(status)) return status;
@@ -99,6 +162,8 @@ NTSTATUS Tree::init(const std::string& root) {
         d.name = name;
         d.cls = descriptor.class_name;
         d.time = descriptor.meta.last_write;
+        status = load_security(*view, cell, d);
+        if (!ok(status)) return status;
         if (descriptor.flags & kSymbolicLink) {
             HiveValue link_value;
             if (view->find_value(cell, u"SymbolicLinkValue", link_value) == st::SUCCESS &&
@@ -177,6 +242,48 @@ NTSTATUS Tree::init(const std::string& root) {
         add_synthetic(kUserSoftware, kSid, u"Software");
         baseline_.at(kUser).children[fold(kCurrentUserSid)] = kSid;
     }
+    const auto classesName = std::u16string(kCurrentUserSid) + u"_Classes";
+    status = mount(HiveId::UserClasses, "/Users/Default/AppData/Local/Microsoft/Windows/UsrClass.dat",
+                   kUser, classesName);
+    if (!ok(status)) return status;
+    u64 sid = baseline_.at(kUser).children.at(fold(kCurrentUserSid));
+    u64 software;
+    status = child(sid, u"Software", software);
+    if (status == st::OBJECT_NAME_NOT_FOUND) {
+        software = kUserSoftware;
+        add_synthetic(software, sid, u"Software");
+        baseline_.at(sid).children[fold(u"Software")] = software;
+    } else if (!ok(status)) return status;
+    // find_child returns an NK offset, not a materialized baseline descriptor.
+    const Delta* softwareKey;
+    status = node(software, softwareKey);
+    if (!ok(status)) return status;
+    if (!hives_.contains(static_cast<u32>(HiveId::UserClasses))) {
+        // Profiles without a separate classes hive can have real registrations
+        // in NTUSER.DAT. Keep them visible through both NT spellings.
+        u64 existing;
+        status = child(software, u"Classes", existing);
+        if (status == st::SUCCESS) {
+            const Delta* cls;
+            status = node(existing, cls);
+            if (!ok(status)) return status;
+            if (!cls->link) {
+                auto& alias = add_synthetic(kClassesLink, kUser, classesName);
+                alias.link = true;
+                alias.target = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"\\Software\\Classes";
+                baseline_.at(kUser).children[fold(classesName)] = kClassesLink;
+                return st::SUCCESS;
+            }
+        } else if (status != st::OBJECT_NAME_NOT_FOUND) return status;
+        auto& classes = add_synthetic(kClasses, kUser, classesName);
+        baseline_.at(kUser).children[fold(classesName)] = kClasses;
+        add_synthetic(kClassesWow, kClasses, u"Wow6432Node");
+        classes.children[fold(u"Wow6432Node")] = kClassesWow;
+    }
+    auto& alias = add_synthetic(kClassesLink, software, u"Classes");
+    alias.link = true;
+    alias.target = u"\\REGISTRY\\USER\\" + classesName;
+    baseline_.at(software).children[fold(alias.name)] = kClassesLink;
     return st::SUCCESS;
 }
 
@@ -188,6 +295,14 @@ NTSTATUS Tree::node(u64 id, const Delta*& out) const {
         if (current->second.deleted) return st::KEY_DELETED;
         out = &current->second;
         return st::SUCCESS;
+    }
+    if (committed_) {
+        auto it = committed_->find(id);
+        if (it != committed_->end()) {
+            if (it->second.deleted) return st::KEY_DELETED;
+            out = &it->second;
+            return st::SUCCESS;
+        }
     }
     auto cached = baseline_.find(id);
     if (cached != baseline_.end()) {
@@ -205,6 +320,8 @@ NTSTATUS Tree::node(u64 id, const Delta*& out) const {
     d.name = std::move(key.name);
     d.cls = std::move(key.class_name);
     d.time = key.meta.last_write;
+    status = load_security(*view, static_cast<u32>(id), d);
+    if (!ok(status)) return status;
     d.parent = key.parent == 0xffffffffu ? 0 : KeyId::base({static_cast<HiveId>(slot), key.parent}).value;
     d.link = (key.flags & kSymbolicLink) != 0;
     if (d.link) {
@@ -243,12 +360,80 @@ NTSTATUS Tree::child(u64 id, NameView name, u64& result) const {
     return status;
 }
 
+Tree::ViewPath Tree::view_path(const Request& req) const {
+    const auto view = req.access & 0x300;
+    if (view == 0x300) return {st::INVALID_PARAMETER, 0, {}};
+    if (req.name.find(u'\0') != NameView::npos) return {st::OBJECT_NAME_INVALID, 0, {}};
+    if (req.name.find(u"\\\\") != NameView::npos) return {st::OBJECT_NAME_INVALID, 0, {}};
+    if (!req.key && !req.name.starts_with(u'\\')) return {st::OBJECT_PATH_SYNTAX_BAD, 0, {}};
+    if (req.key && req.name.starts_with(u'\\')) return {st::OBJECT_PATH_SYNTAX_BAD, 0, {}};
+    if (!view || req.name.empty()) return {st::SUCCESS, req.key, req.name};
+
+    // The parent may already be redirected. Undo only inherited Wow6432Node
+    // components before consulting exceptions for the full logical path.
+    std::vector<NameView> parents;
+    for (auto id = req.key; id;) {
+        const Delta* d;
+        auto status = node(id, d);
+        if (status != st::SUCCESS) return {status, 0, {}};
+        parents.push_back(d->name);
+        id = d->parent;
+    }
+    std::u16string path;
+    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+        path += u'\\';
+        path += *it;
+    }
+    const size_t inherited = path.size();
+    if (req.key) path += u'\\';
+    path += req.name;
+    auto upper = fold(path);
+    static const auto userSoftware = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"\\SOFTWARE";
+    const bool machine = under(upper, machineSoftware);
+    size_t pos = machine ? machineSoftware.size() : userSoftware.size();
+    static const auto userClasses = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"_CLASSES";
+    bool classes = under(upper, userClasses);
+    if (classes) pos = userClasses.size();
+    else if (!machine && !under(upper, userSoftware)) return {st::SUCCESS, req.key, req.name};
+    NameView suffix = NameView(upper).substr(pos);
+    size_t removed = 0;
+    if (machine && pos < inherited && under(suffix, wow)) {
+        suffix.remove_prefix(wow.size());
+        removed = wow.size();
+    }
+    constexpr NameView cls = u"\\CLASSES";
+    if (!classes && under(suffix, cls)) {
+        classes = true;
+        pos += cls.size();
+        suffix.remove_prefix(cls.size());
+    }
+    bool redirect = false;
+    if (classes) {
+        if (pos + removed < inherited && under(suffix, wow)) {
+            path.erase(pos + removed, wow.size());
+            suffix.remove_prefix(wow.size());
+        }
+        constexpr NameView redirected[] = {u"\\CLSID", u"\\DIRECTSHOW", u"\\INTERFACE",
+                                           u"\\MEDIA TYPE", u"\\MEDIAFOUNDATION"};
+        for (auto key : redirected) if (under(suffix, key)) redirect = true;
+    } else if (machine) redirect = !under(suffix, wow) && !shared_software(suffix);
+    if (removed) path.erase(machineSoftware.size(), removed);
+    if (view == 0x200 && redirect) path.insert(pos, u"\\Wow6432Node");
+    return {st::SUCCESS, 0, std::move(path)};
+}
+
 NTSTATUS Tree::resolve(u64 root, NameView path, u32 options, u64& id, unsigned depth) const {
     if (depth > 32) return st::OBJECT_PATH_NOT_FOUND;
-    bool absolute = !path.empty() && (path.front() == u'\\' || path.front() == u'/');
-    u64 current = absolute || !root ? kRegistry : root;
+    u64 current = root;
+    if (!root) {
+        if (!path.starts_with(u'\\')) return st::OBJECT_PATH_SYNTAX_BAD;
+        auto end = path.find(u'\\', 1);
+        if (names_.compare(path.substr(1, end - 1), u"Registry") != 0)
+            return end == NameView::npos ? st::OBJECT_NAME_NOT_FOUND : st::OBJECT_PATH_NOT_FOUND;
+        current = kRegistry;
+        path = end == NameView::npos ? NameView{} : path.substr(end + 1);
+    } else if (path.starts_with(u'\\')) return st::OBJECT_PATH_SYNTAX_BAD;
     if (path.empty()) {
-        if (!current) return st::OBJECT_NAME_INVALID;
         const Delta* empty;
         auto status = node(current, empty);
         if (ok(status)) id = current;
@@ -257,18 +442,11 @@ NTSTATUS Tree::resolve(u64 root, NameView path, u32 options, u64& id, unsigned d
     std::vector<NameView> parts;
     size_t at = 0;
     while (at < path.size()) {
-        while (at < path.size() && (path[at] == u'\\' || path[at] == u'/')) ++at;
-        size_t end = at;
-        while (end < path.size() && path[end] != u'\\' && path[end] != u'/') ++end;
-        if (at < end) parts.push_back(path.substr(at, end - at));
-        at = end;
-    }
-    if (current == kRegistry && !parts.empty() && names_.compare(parts.front(), u"Registry") == 0)
-        parts.erase(parts.begin());
-    if (parts.empty()) {
-        if (current == kRegistry) { id = kRegistry; return st::SUCCESS; }
-        if (!absolute && root) { id = root; return st::SUCCESS; }
-        return st::OBJECT_NAME_INVALID;
+        size_t end = path.find(u'\\', at);
+        if (end == NameView::npos) end = path.size();
+        if (end == at || end - at > 255) return st::OBJECT_NAME_INVALID;
+        parts.push_back(path.substr(at, end - at));
+        at = end + 1;
     }
     for (size_t i = 0; i < parts.size(); ++i) {
         auto status = child(current, parts[i], current);

@@ -9,12 +9,24 @@
 #include <unistd.h>
 
 namespace nt::server {
+// One manager reference per successful Begin/OpenTransaction. Key objects and
+// queued requests share it even after the last guest transaction handle closes.
+struct ServerTransaction final : Object {
+    RegistryWorker& worker;
+    u64 id;
+
+    ServerTransaction(RegistryWorker& w, u64 id) : Object(ObjType::RegistryTransaction), worker(w), id(id) {}
+    ~ServerTransaction() override { worker.release_transaction(id); }
+};
+
 namespace {
 using cm::Command;
 
 struct ServerKey final : Key {
     RegistryWorker& worker;
     u64 key_id;
+    std::shared_ptr<ServerTransaction> transaction;
+    u32 view = 0;
     std::u16string token;
 
     ServerKey(RegistryWorker& w, const RegKeyInfo& info) : worker(w), key_id(info.id) {
@@ -33,6 +45,10 @@ bool same_user(int fd) {
 
 bool opens_key(Command op) {
     return op == Command::Open || op == Command::Create;
+}
+
+bool opens_transaction(Command op) {
+    return op == Command::Begin || op == Command::OpenTransaction;
 }
 }  // namespace
 
@@ -114,6 +130,9 @@ RegistryWorker::~RegistryWorker() {
     }
     work.notify_one();
     if (thread.joinable()) thread.join();
+    // Drop job pins while the worker is still valid. The manager has already
+    // shut down, or the owner will release all references on disconnect.
+    done.clear();
     // The manager's destructor has completed its final flush under flock.
     if (owner >= 0) ::close(owner);
     if (ready >= 0) ::close(ready);
@@ -135,6 +154,14 @@ void RegistryWorker::cancel(const std::u16string& token) {
     submit(std::move(job));
 }
 
+void RegistryWorker::release_transaction(u64 id) {
+    if (stopping) return;
+    Job job;
+    job.request.op = Command::ReleaseTransaction;
+    job.request.transaction = id;
+    submit(std::move(job));
+}
+
 void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
     Job job;
     auto& r = job.request;
@@ -143,16 +170,40 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         srv.reply_status(conn, status);
     };
     if (!cm::wire::decode(in, fd, r)) return fail(st::INVALID_PARAMETER);
+    const bool finish = r.op == Command::Commit || r.op == Command::Rollback;
+    if (opens_transaction(r.op) && (r.transaction || r.key)) return fail(st::INVALID_PARAMETER);
+    if ((finish || r.op == Command::ReleaseTransaction) && (!r.transaction || r.key))
+        return fail(st::INVALID_HANDLE);
     if (conn.registry_peer) {
+        // Only a forwarding server speaks manager IDs, and only for the
+        // references returned on this connection (including repeated opens).
+        if (r.transaction) {
+            auto it = conn.peer_transactions.find(r.transaction);
+            if (it == conn.peer_transactions.end()) return fail(st::INVALID_HANDLE);
+            if (r.op == Command::ReleaseTransaction) conn.peer_transactions.erase(it);
+        }
         if (r.op == Command::Watch) conn.peer_watches.insert(r.name);
         if (r.op == Command::Unwatch && !r.type) conn.peer_watches.erase(r.name);
     } else {
         if (!conn.pid) return fail(st::INVALID_HANDLE);
+        if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
+        if (r.transaction) {
+            NTSTATUS status;
+            auto obj = srv.lookup_held(conn, r.transaction, ObjType::RegistryTransaction, status);
+            if (!obj) return fail(status);
+            job.transaction = std::static_pointer_cast<ServerTransaction>(obj);
+        }
         if (r.key) {
             NTSTATUS status;
             auto obj = srv.lookup_held(conn, r.key, ObjType::Key, status);
             if (!obj) return fail(status);
             auto& key = static_cast<ServerKey&>(*obj);
+            if (key.transaction) {
+                if (job.transaction && job.transaction->id != key.transaction->id)
+                    return fail(st::INVALID_PARAMETER);
+                job.transaction = key.transaction;
+            }
+            if (opens_key(r.op) && !(r.access & 0x300)) r.access |= key.view;
             if (r.op == Command::Watch || r.op == Command::Unwatch) {
                 if (key.token.empty()) {
                     auto token = std::to_string(::getpid()) + ":" + std::to_string(r.key);
@@ -162,9 +213,11 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
                 r.access = conn.pid;
             }
             r.key = key.key_id;
-        } else if (!opens_key(r.op) && r.op != Command::Flush) {
+        } else if (!opens_key(r.op) && !opens_transaction(r.op) && !finish &&
+                   r.op != Command::Flush && r.op != Command::LoadHive && r.op != Command::UnloadHive) {
             return fail(st::INVALID_HANDLE);
         }
+        if (job.transaction) r.transaction = job.transaction->id;
     }
     job.client = conn.fd;
     job.serial = conn.serial;
@@ -223,19 +276,31 @@ void RegistryWorker::complete(Server& srv) {
     }
     for (auto& job : completed) {
         auto it = srv.ss.conns.find(job.client);
-        if (it == srv.ss.conns.end() || it->second->serial != job.serial) continue;
+        const bool opened_tx = ok(job.status) && opens_transaction(job.request.op);
+        if (it == srv.ss.conns.end() || it->second->serial != job.serial) {
+            if (opened_tx) release_transaction(job.result.object);
+            continue;
+        }
         auto& conn = *it->second;
         auto& result = job.result;
-        if (ok(job.status) && opens_key(job.request.op) && !conn.registry_peer) {
+        if (opened_tx && !conn.registry_peer) {
+            auto tx = std::make_shared<ServerTransaction>(*this, result.object);
+            result.object = srv.ss.add_object(tx);
+            srv.ss.acquire(conn.pid, result.object);
+        } else if (ok(job.status) && opens_key(job.request.op) && !conn.registry_peer) {
             auto key = std::make_shared<ServerKey>(*this, result.key);
+            key->transaction = std::move(job.transaction);
+            key->view = job.request.access & 0x300;
             result.object = srv.ss.add_object(key);
             srv.ss.acquire(conn.pid, result.object);
         }
         cm::wire::Packet packet;
         if (!cm::wire::encode(packet, job.status, result)) {
-            if (result.object) srv.ss.release(conn.pid, result.object);
+            if (opened_tx && conn.registry_peer) release_transaction(result.object);
+            else if (result.object && !conn.registry_peer) srv.ss.release(conn.pid, result.object);
             srv.reply_status(conn, st::NO_MEMORY);
         } else {
+            if (opened_tx && conn.registry_peer) conn.peer_transactions.insert(result.object);
             srv.reply(conn, packet.body, packet.storage);
         }
     }

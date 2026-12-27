@@ -54,6 +54,16 @@ static void values(Tree& tree, u64 id, NameView name, NameView expected) {
     CHECK(tree.read(req, out) == st::NO_MORE_ENTRIES && out.values.empty());
 }
 
+static u64 open_view(Tree& tree, u64 parent, NameView path, u32 access, NTSTATUS expected = st::SUCCESS) {
+    Request req;
+    req.key = parent;
+    req.name = path;
+    req.access = access;
+    Reply out;
+    CHECK(tree.read(req, out) == expected);
+    return out.key.id;
+}
+
 int main() {
     const char* root = std::getenv("NTEMU_ROOT");
     Tree tree;
@@ -73,6 +83,44 @@ int main() {
     values(tree, page.id, u"acp", u"936");
 
     Request req;
+    auto redirected32 = open_view(tree, 0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion", 0x200);
+    auto redirected64 = open_view(tree, 0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion", 0x100);
+    CHECK(redirected32 != redirected64);
+    CHECK(open_view(tree, 0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion", 0x300,
+                    st::INVALID_PARAMETER) == 0);
+    auto software32 = open_view(tree, 0, u"\\Registry\\Machine\\Software", 0x200);
+    auto relative32 = open_view(tree, software32, u"Microsoft\\Windows NT\\CurrentVersion", 0x200);
+    CHECK(relative32 == redirected32);
+    auto shared = open_view(tree, 0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0x200);
+    auto shared64 = open_view(tree, 0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0x100);
+    CHECK(shared == shared64);
+    CHECK(open_view(tree, redirected32, u"Fonts", 0x200) == shared64);
+    CHECK(open_view(tree, software32, u"Microsoft\\Windows NT\\CurrentVersion", 0x100) == version.id);
+    CHECK(open_view(tree, software.id, u"Wow6432Node", 0x100) == software32);
+    CHECK(open_view(tree, software.id, u"Wow6432Node", 0x200) == software32);
+    const auto classes = open_view(tree, software32, u"Classes", 0x200);
+    CHECK(classes == open_key(tree, software.id, u"Classes").id);
+    CHECK(open_view(tree, classes, u"CLSID", 0x200) == open_key(tree, classes, u"Wow6432Node\\CLSID").id);
+    CHECK(open_view(tree, classes, u"CLSID", 0x100) != open_view(tree, classes, u"CLSID", 0x200));
+    const auto profile = std::u16string(u"\\Registry\\User\\") + kCurrentUserSid;
+    auto user = open_key(tree, 0, profile + u"_Classes");
+    CHECK(user.id != classes);
+    CHECK(open_view(tree, 0, profile + u"\\Software\\Classes", 0x200) == user.id);
+    Request relative;
+    relative.key = user.id;
+    relative.name = u"Interface\\Example";
+    relative.access = 0x200;
+    CHECK(tree.view_path(relative).name == user.path + u"\\Wow6432Node\\Interface\\Example");
+    relative.name = u"InterfaceExtra";
+    CHECK(tree.view_path(relative).name == user.path + u"\\InterfaceExtra");
+    auto registry = open_key(tree, 0, u"\\Registry");
+    CHECK(open_key(tree, registry.id, u"Machine\\Software").id == software.id);
+    open_view(tree, 0, u"Machine\\Software", 0, st::OBJECT_PATH_SYNTAX_BAD);
+    open_view(tree, 0, u"\\Machine\\Software", 0, st::OBJECT_PATH_NOT_FOUND);
+    open_view(tree, registry.id, u"\\Registry", 0, st::OBJECT_PATH_SYNTAX_BAD);
+    open_view(tree, registry.id, u"Machine\\\\Software", 0, st::OBJECT_NAME_INVALID);
+    CHECK(open_view(tree, 0, u"\\Registry\\Machine\\Software\\Missing\\Child", 0x200,
+                    st::OBJECT_PATH_NOT_FOUND) == 0);
     req.op = Command::QueryMultiple;
     req.key = page.id;
     req.names = {u"oemcp", u"acp", u"OEMCP"};

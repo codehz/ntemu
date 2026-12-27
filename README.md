@@ -96,7 +96,8 @@ NTEMU_PYTHON=.work/python315/python.exe make python-net
 ## 当前边界
 
 - 注册表支持只读 mmap Windows regf hive，server 按 root 管理共享键对象及稀疏修改。Guest 写入进入版本化二进制 journal，
-  定期折叠为 snapshot，原始 Windows hive 不会被修改。支持键值查询、枚举、创建、改名、写入和删除。事务与同步/APC 通知尚未实现。
+  定期折叠为 snapshot，原始 Windows hive 不会被修改。支持跨进程键句柄与通知、WOW64 视图、基本 DACL 检查、
+  注册表事务和动态 hive 的装载与导出。兼容性边界见 `docs/syscalls.md`。
 - 控制台：已实现 `\Device\ConDrv` + console host（`src/console/`），包括虚拟控制台屏幕、输入、
   核心控制台 API、宿主终端启动和子进程控制台创建/继承；尚未实现 win32k 窗口/消息 API。
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、

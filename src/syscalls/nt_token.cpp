@@ -15,6 +15,7 @@
 #include <chrono>
 #include <set>
 
+#include "key_security.hpp"
 #include "boot.hpp"
 #include "fs.hpp"
 #include "console.hpp"
@@ -29,15 +30,7 @@
 
 namespace nt {
 
-static const u8 kUserSid[] = {
-    1, 5,                          // revision, subauthority count
-    0, 0, 0, 0, 0, 5,              // SECURITY_NT_AUTHORITY
-    21, 0, 0, 0,                   // SECURITY_NT_NON_UNIQUE
-    0x73, 0xA5, 0x90, 0x52,        // 1385281523
-    0xD7, 0x4E, 0x9C, 0xB3,        // 3014575127
-    0x84, 0x2B, 0xE1, 0x8D,        // 2380912836
-    0xE8, 0x03, 0x00, 0x00,        // 1000
-};
+using cm::kUserSid;
 static const u8 kSystemSid[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
 static const u8 kIntegritySid[] = {1, 2, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0x20, 0};  // S-1-16-8192 (Medium)
 

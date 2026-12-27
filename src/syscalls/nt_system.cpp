@@ -19,6 +19,9 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 
+#include "cm_rpc.hpp"
+#include "key_security.hpp"
+
 namespace nt {
 
 template <typename T>
@@ -670,7 +673,85 @@ NTSYS(NtManageHotPatch) { return st::SUCCESS; }
 NTSYS(NtApphelpCacheControl) { return st::SUCCESS; }
 NTSYS(NtQuerySecurityAttributesToken) { return st::NOT_SUPPORTED; }
 NTSYS(NtIsUILanguageComitted) { return st::SUCCESS; }
-NTSYS(NtQuerySecurityObject) { return st::ACCESS_DENIED; }
+NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
+    auto& vm = AddressSpace::get();
+    if (!addr || !vm.readable(addr, 20)) return st::ACCESS_VIOLATION;
+    u8 header[40];
+    std::memcpy(header, gp<void>(addr), 20);
+    if (header[0] != 1) return invalid_sd;
+    bool relative = header[3] & 0x80;
+    if (!relative) {
+        if (!vm.readable(addr, 40)) return st::ACCESS_VIOLATION;
+        std::memcpy(header + 8, gp<void>(addr + 8), 32);
+    }
+    out.assign(20, 0);
+    std::memcpy(out.data(), header, 4);
+    out[3] |= 0x80;
+    for (unsigned i = 0; i < 4; ++i) {
+        if ((i == 2 && !(header[2] & 16)) || (i == 3 && !(header[2] & 4))) continue;
+        u64 p = 0;
+        unsigned width = relative ? 4 : 8;
+        std::memcpy(&p, header + width*(1+i), width);
+        if (!p) continue;
+        if (relative) {
+            if (p < 20 || p % 4 || p + addr < addr) return invalid_sd;
+            p += addr;
+        }
+        if (!vm.readable(p, 8)) return st::ACCESS_VIOLATION;
+        u8* part = gp<u8>(p);
+        unsigned n = i < 2 ? 8 + 4*part[1] : part[2] + 256*part[3];
+        if (n < 8 || n % 4) return invalid_sd;
+        if (!vm.readable(p, n)) return st::ACCESS_VIOLATION;
+        u32 offset = out.size();
+        std::memcpy(out.data() + 4*(1+i), &offset, 4);
+        out.insert(out.end(), part, part + n);
+    }
+    return valid_security(out) ? st::SUCCESS : invalid_sd;
+}
+
+static NTSTATUS security_request(Call& c, cm::Request& req, bool set) {
+    HandleEntry entry;
+    if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
+    if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
+    if (!entry.obj->server_obj) return st::INVALID_HANDLE;
+    req.key = entry.obj->server_obj;
+    req.op = set ? cm::Command::SetSecurity : cm::Command::QuerySecurity;
+    req.options = c.arg32(1);
+    if (req.options & 0x50000008) return st::PRIVILEGE_NOT_HELD;
+    u32 need = 0;
+    if (!set) need = 0x20000; // READ_CONTROL
+    if (set && (req.options & 3)) need |= 0x80000; // WRITE_OWNER
+    if (set && (req.options & 4)) need |= 0x40000; // WRITE_DAC
+    return (entry.access & need) == need ? st::SUCCESS : st::ACCESS_DENIED;
+}
+
+NTSYS(NtQuerySecurityObject) {
+    cm::Request req;
+    auto s = security_request(c, req, false);
+    if (!ok(s)) return s;
+    auto& vm = AddressSpace::get();
+    if (!c.arg(4) || !vm.writable(c.arg(4), 4)) return st::ACCESS_VIOLATION;
+    cm::Reply reply;
+    s = cm::call(req, reply);
+    if (!ok(s)) return s;
+    if (reply.values.size() != 1) return st::UNSUCCESSFUL;
+    const auto& data = reply.values.front().data;
+    *gp<u32>(c.arg(4)) = data.size();
+    if (c.arg32(3) < data.size()) return st::BUFFER_TOO_SMALL;
+    if (!c.arg(2) || !vm.writable(c.arg(2), data.size())) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(c.arg(2)), data.data(), data.size());
+    return st::SUCCESS;
+}
+
+NTSYS(NtSetSecurityObject) {
+    cm::Request req;
+    auto s = security_request(c, req, true);
+    if (!ok(s)) return s;
+    s = cm::capture_security(c.arg(2), req.data);
+    if (!ok(s)) return s;
+    cm::Reply reply;
+    return cm::call(req, reply);
+}
 NTSYS(NtCreateEventPair) { return st::NOT_IMPLEMENTED; }
 
 }  // namespace nt

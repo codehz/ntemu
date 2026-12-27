@@ -1,6 +1,7 @@
 #pragma once
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -10,6 +11,8 @@ namespace nt::server {
 struct Conn;
 struct Server;
 
+struct ServerTransaction;
+
 struct RegistryWorker {
     int listener = -1, ready = -1;
     ~RegistryWorker();
@@ -18,6 +21,7 @@ struct RegistryWorker {
     void dispatch(Server&, Conn&, proto::BufIn&, int);
     void complete(Server&);
     void cancel(const std::u16string& token);
+    void release_transaction(u64 id);
 
 private:
     struct Job {
@@ -26,6 +30,7 @@ private:
         NTSTATUS status = st::UNSUCCESSFUL;
         int event = -1, client = -1;
         u64 serial = 0;
+        std::shared_ptr<ServerTransaction> transaction;
     };
     int lock_fd = -1, owner = -1;
     std::string socket_path;

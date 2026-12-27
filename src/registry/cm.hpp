@@ -11,7 +11,7 @@ namespace nt::cm {
 using NameView = std::u16string_view;
 
 // Stable mount slots, independent of which hive is first touched.
-enum class HiveId : u32 { System = 1, Software, Default, User, Sam, Security };
+enum class HiveId : u32 { System = 1, Software, Default, User, Sam, Security, UserClasses };
 struct BaseKeyRef {
     HiveId hive;
     u32 cell_offset;
