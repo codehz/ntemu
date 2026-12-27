@@ -78,7 +78,8 @@ def mappings(ctx, iteration):
             else:
                 stop.release()
             child.join(8)
-            assert child.exitcode == (-15 if iteration % 2 else 73), child.exitcode
+            expected = -15 if iteration % 2 else 73
+            assert child.exitcode == expected, (expected, child.exitcode)
             assert peer.buf[4094:4098] == b'live'
         finally:
             peer.close()

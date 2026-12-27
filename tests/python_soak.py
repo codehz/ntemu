@@ -24,6 +24,22 @@ def server_pid(path):
         return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
 
 
+def check_growth(scenario, role, samples, report):
+    # Ignore startup. Compare low-water marks so a finishing RPC or a
+    # handler still shutting down at one checkpoint isn't counted as a leak.
+    width = min(4, (len(samples) - 1) // 2)
+    first = map(min, zip(*samples[1:1 + width]))
+    last = map(min, zip(*samples[-width:]))
+    growth = [end - start for start, end in zip(first, last)]
+    # Allow some cached pthread stacks and allocator high-water variation.
+    limits = (3, 1, 24 * 1024, 8 * 1024)
+    metrics = ('FDs', 'threads', 'VM_KiB', 'RSS_KiB')
+    print(scenario, role, 'idle deltas:', *(f'{m}={n:+d}' for m, n in zip(metrics, growth)))
+    for metric, delta, limit in zip(metrics, growth, limits):
+        if delta > limit:
+            raise SystemExit(f'{scenario} {role}: {metric} grew by {delta} (limit {limit}); see {report}')
+
+
 def run(scenario, rounds, path):
     log = Path(f'build/soak-{scenario}.log')
     report = log.with_suffix('.tsv')
@@ -50,8 +66,11 @@ def run(scenario, rounds, path):
                         if not match:
                             raise SystemExit(f'Missing Manager host PID; see {log}')
                         roles['manager'] = int(match[1])
+                    samples = {role: [] for role in roles}
                 for role, pid in roles.items():
-                    print(i, role, *sample(pid), sep='\t', file=out, flush=True)
+                    values = sample(pid)
+                    samples[role].append(values)
+                    print(i, role, *values, sep='\t', file=out, flush=True)
                 proc.stdin.write(b'next\n')
                 proc.stdin.flush()
             if proc.wait(timeout=10):
@@ -59,6 +78,8 @@ def run(scenario, rounds, path):
         finally:
             if proc.poll() is None:
                 proc.kill()
+    for role, history in samples.items():
+        check_growth(scenario, role, history, report)
     print(f'PASS {scenario}: {rounds} rounds; {report}')
 
 
