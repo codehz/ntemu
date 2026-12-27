@@ -48,6 +48,9 @@ curl -fL https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zi
 echo '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3  .work/python312.zip' | sha256sum -c -
 unzip .work/python312.zip -d .work/python312
 make python-net  # 也可用 NTEMU_PYTHON 指定已解压的 python.exe
+# 同一回归也可运行新版 Windows Embeddable 包
+NTEMU_PYTHON=.work/python314/python.exe make python-net
+NTEMU_PYTHON=.work/python315/python.exe make python-net
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，

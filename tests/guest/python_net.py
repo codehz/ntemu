@@ -57,6 +57,35 @@ print('PASS selectors', flush=True)
 import asyncio
 
 
+async def streams():
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.readexactly(4))
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(echo, '127.0.0.1', 0) as server:
+        host, port = server.sockets[0].getsockname()
+
+        async def client(index):
+            reader, writer = await asyncio.open_connection(host, port)
+            try:
+                data = index.to_bytes(4, 'little')
+                writer.write(data)
+                await writer.drain()
+                assert await reader.readexactly(4) == data
+                assert await reader.read() == b''
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with asyncio.TaskGroup() as group:
+            for i in range(8):
+                group.create_task(client(i))
+
+
 async def proactor():
     loop = asyncio.get_running_loop()
     assert isinstance(loop, asyncio.ProactorEventLoop)
@@ -82,6 +111,7 @@ async def proactor():
             assert data == b'y'
             await loop.sock_sendall(peer, b'z')
             assert await loop.sock_recv(client, 1) == b'z'
+    await asyncio.wait_for(streams(), timeout=5)
 
 
 asyncio.run(proactor())

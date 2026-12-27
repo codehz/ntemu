@@ -26,7 +26,7 @@
 
 ## 后续按应用阻塞程度排序
 
-- `make python-net` 使用 Windows Python 3.12.10 Embeddable 验证 socket、selectors 和 asyncio 默认 Proactor 的回环收发及取消。未覆盖 pip、第三方扩展或完整标准库。7-Zip CLI、SQLite CLI 仍是文件兼容性验证候选。
+- `make python-net` 使用 Windows Python Embeddable 验证 socket、selectors、asyncio 默认 Proactor 的回环收发、任务取消和并发 Streams。未覆盖 pip、第三方扩展或完整标准库。7-Zip CLI、SQLite CLI 仍是文件兼容性验证候选。
 - 用带析构函数的 MSVC C++ 程序验证异常展开；进程与系统信息类按实际失败补齐。
 - AFD 限 IPv4/IPv6 回环；`winsock.c` 覆盖异步 Poll、AcceptEx/ConnectEx 初始数据与上下文更新、并发取消与重用、连接被拒绝、复位和半关闭。`inet6.c` 覆盖 IPv6 TCP 和重叠 UDP，`resolve.c` 验证 localhost。尚缺双栈套接字、外部 DNS、完整 ALPC 和 win32k。跨进程句柄复制仍未支持。
 
