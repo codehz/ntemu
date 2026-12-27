@@ -94,7 +94,7 @@ static void post_async(HANDLE connection, DWORD flags) {
                              .total = sizeof(body)};
     if (pending(HttpSendRequestExW(post.request, &input, 0, 0, (ULONG_PTR)&post), "begin upload"))
         complete(&post, "begin callback");
-    upload(&post, write_async);
+    upload(&post, write_async, 0);
     if (pending(HttpEndRequestW(post.request, 0, 0, (ULONG_PTR)&post), "end upload"))
         complete(&post, "end callback");
     drain(&post, begin_read(&post));
@@ -189,7 +189,7 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
         InternetBuffers input = {.size = sizeof(input), .headers = headers, .header_length = HEADER_LEN,
                                  .total = sizeof(body)};
         if (!HttpSendRequestExW(request, &input, 0, 0, 0)) fail_http("begin");
-        upload(request, InternetWriteFile);
+        upload(request, InternetWriteFile, 0);
         if (!HttpEndRequestW(request, 0, 0, 0)) fail_http("end");
     } else if (op == POST) {
         if (policy == 'c' && !HttpAddRequestHeadersW(request, origin_headers, (DWORD)-1, 0x20000000))
@@ -219,7 +219,10 @@ void mainCRTStartup(void) {
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);
     else if (*target) run(connection, flags, POST);
-    else for (enum Operation op = REDIRECT; op < END; ++op) run(connection, flags, op);
+    else for (enum Operation op = REDIRECT; op < END; ++op) {
+        // HttpSendRequestExW adds Content-Length even with Transfer-Encoding: chunked.
+        if (op != CHUNKED) run(connection, flags, op);
+    }
     if (policy == 'b') {
         // Explicit one-hop replay: only accept a root-relative URL on this connection.
         if (destination[0] != '/' || destination[1] == '/' || destination[1] == '\\')

@@ -84,13 +84,14 @@ static BOOL write_async(HANDLE context, const void* bytes, DWORD size, DWORD* wr
     return 1;
 }
 
-static void post_async(HANDLE connection, DWORD flags) {
-    static Transfer post;
-    open_async(&post, connection, flags, L"POST", L"/stream");
-    if (!WinHttpSendRequest(post.request, headers, HEADER_LEN, 0, 0, sizeof(body), (ULONG_PTR)&post))
+static void post_async(HANDLE connection, DWORD flags, enum Operation op) {
+    Transfer post = {0};
+    open_async(&post, connection, flags, L"POST", paths[op]);
+    if (!WinHttpSendRequest(post.request, op == CHUNKED ? chunk_headers : headers, (DWORD)-1,
+                            0, 0, op == CHUNKED ? 0 : sizeof(body), (ULONG_PTR)&post))
         fail_http("begin upload");
     expect(&post, SENT, "upload callback");
-    upload(&post, write_async);
+    upload(&post, write_async, op == CHUNKED);
     if (!WinHttpReceiveResponse(post.request, 0)) fail_http("upload response");
     expect(&post, HEADERS, "upload headers");
     begin_read(&post);
@@ -133,7 +134,8 @@ static void run_async(HANDLE connection, DWORD flags) {
     begin_read(&release);
     drain(&release);
     drain(&held);
-    post_async(connection, flags);
+    post_async(connection, flags, STREAM);
+    post_async(connection, flags, CHUNKED);
 
     static Transfer cancel;
     start(&cancel, connection, flags, L"/pending");
@@ -178,7 +180,7 @@ static void authenticate(HANDLE connection, DWORD flags) {
 }
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
-    BOOL post = op == POST || op == STREAM;
+    BOOL post = op == POST || op == STREAM || op == CHUNKED;
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
     if (!request) fail_http("request");
     if (op == TIMEOUT && !WinHttpSetTimeouts(request, 0, 3000, 3000, 300)) fail_http("timeouts");
@@ -190,10 +192,10 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     if (policy == 'c' && !WinHttpAddRequestHeaders(request, origin_headers, (DWORD)-1, 0x20000000))
         fail_http("origin header");
     BOOL sent = !post ? WinHttpSendRequest(request, 0, 0, 0, 0, 0, 0) :
-        WinHttpSendRequest(request, headers, HEADER_LEN, op == POST ? body : 0,
-                           op == POST ? sizeof(body) : 0, sizeof(body), 0);
+        WinHttpSendRequest(request, op == CHUNKED ? chunk_headers : headers, (DWORD)-1, op == POST ? body : 0,
+                           op == POST ? sizeof(body) : 0, op == CHUNKED ? 0 : sizeof(body), 0);
     if (!sent) fail_http("send");
-    if (op == STREAM) upload(request, WinHttpWriteData);
+    if (op == STREAM || op == CHUNKED) upload(request, WinHttpWriteData, op == CHUNKED);
     if (!WinHttpReceiveResponse(request, 0)) fail_http("receive");
     DWORD status, size = sizeof(status);
     if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("status");

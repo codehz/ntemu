@@ -13,7 +13,6 @@ from pathlib import Path
 
 chunks = [b'nt', b'emu\x00binary\xff', b'\r\n']
 body = b'n\x00t\xffemu'
-expected = ['/redirect', '/ntemu?via=302', '/post', '/stream', '/cancel', '/timeout', '/recover']
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -77,9 +76,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         requests.append((self.path, self.client_address))
-        if (self.path not in ('/post', '/stream') or self.headers.get('X-Upload') != 'binary'
-                or self.headers.get_all('Content-Length') != [str(len(body))]
-                or self.rfile.read(len(body)) != body):
+        if self.path == '/chunked':
+            # Require exactly three binary chunks and the empty trailer section.
+            wire = b'3\r\n' + body[:3] + b'\r\n3\r\n' + body[3:6] + b'\r\n1\r\n' + body[6:] + b'\r\n0\r\n\r\n'
+            valid = (self.request_version == 'HTTP/1.1' and self.headers.get_all('Transfer-Encoding') == ['chunked']
+                     and 'Content-Length' not in self.headers and self.rfile.read(len(wire)) == wire)
+        else:
+            valid = (self.path in ('/post', '/stream') and 'Transfer-Encoding' not in self.headers
+                     and self.headers.get_all('Content-Length') == [str(len(body))]
+                     and self.rfile.read(len(body)) == body)
+        if not valid or self.headers.get('X-Upload') != 'binary':
+            self.log_error('invalid upload headers: %s', self.headers)
             self.send_error(400)
             return
         self.send_response(200)
@@ -111,6 +118,8 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
     thread.start()
     try:
         for client in ['winhttp', 'wininet']:
+            streams = ['/stream', '/chunked'] if client == 'winhttp' else ['/stream']
+            expected = ['/redirect', '/ntemu?via=302', '/post', *streams, '/cancel', '/timeout', '/recover']
             modes = ['trusted', 'mismatch', 'untrusted'] if secure else ['plain']
             failures = ['mismatch', 'untrusted'] if secure else ['dns', 'refused']
             cases = [] if '--async-only' in sys.argv else [(m, False) for m in modes]
@@ -142,8 +151,8 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                                              prefix + str(port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode == 'async':
-                    paths = ['/hold', '/release', '/stream', '/pending']
-                    ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response' + body
+                    paths = ['/hold', '/release', *streams, '/pending']
+                    ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response' + body * len(streams)
                           and [path for path, peer in requests] == paths
                           and requests[0][1] != requests[1][1]
                           and len({peer for path, peer in requests}) == 2)
@@ -159,9 +168,10 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                     ok = (result.returncode == 1 and not requests
                           and result.stdout == f'callback 0x{code:08x}\n'.encode())
                 elif mode in ('plain', 'trusted'):
-                    ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2 + b''.join(chunks)
+                    output = b''.join(chunks) + body * (1 + len(streams)) + b''.join(chunks)
+                    ok = (result.returncode == 0 and result.stdout == output
                           and [path for path, peer in requests] == expected
-                          and len({peer for path, peer in requests[:4]}) == 1
+                          and len({peer for path, peer in requests[:-3]}) == 1
                           and len({peer for path, peer in requests[-3:]}) == 3)
                 else:
                     # A transport error alone is not proof of certificate rejection.

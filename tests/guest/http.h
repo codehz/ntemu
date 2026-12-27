@@ -9,8 +9,9 @@ IMPORT char* GetCommandLineA(void);
 static char body[] = {'n', 0, 't', (char)0xff, 'e', 'm', 'u'};
 static const WORD headers[] = L"X-Upload: binary\r\n";
 #define HEADER_LEN (sizeof(headers) / sizeof(WORD) - 1)
-enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
-static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
+static const WORD chunk_headers[] = L"X-Upload: binary\r\nTransfer-Encoding: chunked\r\n";
+enum Operation { REDIRECT, POST, STREAM, CHUNKED, CANCEL, TIMEOUT, RECOVER, END };
+static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/chunked", L"/cancel", L"/timeout", L"/recover"};
 static WORD target[128];
 static char policy;
 static char auth;
@@ -119,14 +120,32 @@ static void fail_http(const char* stage) {
     report_error(stage, GetLastError());
 }
 
-static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD, DWORD*)) {
-    for (DWORD pos = 0; pos < sizeof(body);) {
-        DWORD size = sizeof(body) - pos, written;
-        if (size > 3) size = 3;
-        if (!write_data(request, body + pos, size, &written)) fail_http("write");
+typedef BOOL (*Writer)(HANDLE, const void*, DWORD, DWORD*);
+
+static void write_all(HANDLE request, Writer write_data, const char* bytes, DWORD size) {
+    while (size) {
+        DWORD written;
+        if (!write_data(request, bytes, size, &written)) fail_http("write");
         if (!written || written > size) test_fail("invalid write count", 2);
-        pos += written;
+        bytes += written;
+        size -= written;
     }
+}
+
+// HTTP/1.1 framing belongs to the caller. Each write may complete partially.
+static void upload(HANDLE request, Writer write_data, BOOL chunked) {
+    for (DWORD pos = 0; pos < sizeof(body);) {
+        DWORD size = sizeof(body) - pos;
+        if (size > 3) size = 3;
+        if (chunked) {
+            char line[] = {(char)('0' + size), '\r', '\n'};
+            write_all(request, write_data, line, sizeof(line));
+        }
+        write_all(request, write_data, body + pos, size);
+        if (chunked) write_all(request, write_data, "\r\n", 2);
+        pos += size;
+    }
+    if (chunked) write_all(request, write_data, "0\r\n\r\n", 5);
 }
 
 static void read_http(enum Operation op, HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
