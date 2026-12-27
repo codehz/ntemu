@@ -1,4 +1,4 @@
-"""Exercise the Windows inbox HTTP clients against a local chunked response."""
+"""Exercise native Windows HTTP/1.1 clients against a local persistent server."""
 import http.server
 import os
 import ssl
@@ -10,23 +10,42 @@ from pathlib import Path
 
 
 chunks = [b'nt', b'emu\x00binary\xff', b'\r\n']
+body = b'n\x00t\xffemu'
+expected = ['/redirect', '/ntemu?via=302', '/post', '/stream']
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def do_GET(self):
-        requests.append(self.path)
-        if self.path != '/ntemu':
+        requests.append((self.path, self.client_address))
+        if self.path == '/redirect':
+            self.send_response(302)
+            self.send_header('Location', '/ntemu?via=302')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if self.path != '/ntemu?via=302':
             self.send_error(404)
             return
         self.send_response(200)
         self.send_header('Transfer-Encoding', 'chunked')
-        self.send_header('Connection', 'close')
         self.end_headers()
         for chunk in chunks:
             self.wfile.write(b'%x\r\n%s\r\n' % (len(chunk), chunk))
         self.wfile.write(b'0\r\n\r\n')
+
+    def do_POST(self):
+        requests.append((self.path, self.client_address))
+        if (self.path not in ('/post', '/stream') or self.headers.get('X-Upload') != 'binary'
+                or self.headers.get_all('Content-Length') != [str(len(body))]
+                or self.rfile.read(len(body)) != body):
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 secure = '--https' in sys.argv
@@ -65,7 +84,9 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                              prefix + str(server.server_port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode in ('plain', 'trusted'):
-                    ok = result.returncode == 0 and result.stdout == b''.join(chunks) and requests == ['/ntemu']
+                    ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2
+                          and [path for path, peer in requests] == expected
+                          and len({peer for path, peer in requests}) == 1)
                 else:
                     # A transport error alone is not proof of certificate rejection.
                     reason = b'80090322' if mode == 'mismatch' else b'80090325'
@@ -80,7 +101,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                     ok = ok and names == [None if mode == 'mismatch' else 'localhost']
                 if not ok:
                     raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
-                                     f'SNI={names}; see {log}')
+                                     f'SNI={names}, requests={requests}; see {log}')
                 detail = f' ({result.stdout.decode().strip()})' if result.returncode else ''
                 print(f'PASS {client} {mode}{detail}')
     finally:

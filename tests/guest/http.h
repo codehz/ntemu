@@ -6,6 +6,12 @@ typedef const WORD* Wide;
 IMPORT DWORD GetLastError(void);
 IMPORT char* GetCommandLineA(void);
 
+static char body[] = {'n', 0, 't', (char)0xff, 'e', 'm', 'u'};
+static const WORD headers[] = L"X-Upload: binary\r\n";
+#define HEADER_LEN (sizeof(headers) / sizeof(WORD) - 1)
+enum Operation { REDIRECT, POST, STREAM, END };
+static Wide paths[] = {L"/redirect", L"/post", L"/stream"};
+
 static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
     char* port = arg;
@@ -28,6 +34,16 @@ static void fail_http(const char* stage) {
     for (int i = 0; i < 8; ++i) hex[10-i] = "0123456789abcdef"[(error >> (4*i)) & 15];
     test_out(stage);
     test_fail(hex, 1);
+}
+
+static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD, DWORD*)) {
+    for (DWORD pos = 0; pos < sizeof(body);) {
+        DWORD size = sizeof(body) - pos, written;
+        if (size > 3) size = 3;
+        if (!write_data(request, body + pos, size, &written)) fail_http("write");
+        if (!written || written > size) test_fail("invalid write count", 2);
+        pos += written;
+    }
 }
 
 static void read_http(HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
