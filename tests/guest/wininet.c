@@ -152,21 +152,25 @@ IMPORT BOOL HttpAddRequestHeadersW(HANDLE, Wide, DWORD, DWORD);
 static void authenticate(HANDLE connection, DWORD flags) {
     HANDLE request = HttpOpenRequestW(connection, L"POST", target, 0, 0, 0, flags | 0x84600200, 0);
     if (!request) fail_http("auth request");
-    BOOL tried = 0;
+    DWORD tried = 0;
     for (;;) {
         if (!HttpSendRequestW(request, 0, 0, body, sizeof(body))) fail_http("auth send");
         DWORD status, size = sizeof(status);
         if (!HttpQueryInfoW(request, STATUS_NUMBER, &status, &size, 0)) fail_http("auth status");
-        if (status != 401) {
+        if (status != 401 && status != 407) {
             read_http(POST, request, status, InternetReadFile);
             break;
         }
-        if (tried) test_fail("rejected", 3);
-        WORD user[] = L"origin", good[] = L"fixture", bad[] = L"wrong";
-        if (!InternetSetOptionW(request, 28, user, sizeof(user) - 2) ||
-            !InternetSetOptionW(request, 29, auth == 'w' ? bad : good, (auth == 'w' ? sizeof(bad) : sizeof(good)) - 2))
+        BOOL proxy_auth = status == 407;
+        if (proxy_auth && !named_proxy) test_fail("unexpected proxy", 2);
+        if (tried & (1u << proxy_auth)) test_fail("rejected", 3);
+        WORD user[] = L"origin", bridge[] = L"bridge", good[] = L"fixture", transit[] = L"transit", bad[] = L"wrong";
+        DWORD option = proxy_auth ? 43 : 28; // INTERNET_OPTION_[PROXY_]USERNAME, PASSWORD
+        if (!InternetSetOptionW(request, option, proxy_auth ? bridge : user, sizeof(user) - 2) ||
+            !InternetSetOptionW(request, option + 1, auth == 'w' ? bad : proxy_auth ? transit : good,
+                                (auth == 'w' ? sizeof(bad) : sizeof(good)) - 2))
             fail_http("credentials");
-        tried = 1;
+        tried |= 1u << proxy_auth;
     }
     if (!InternetCloseHandle(request)) fail_http("auth close");
 }

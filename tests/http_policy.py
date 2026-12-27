@@ -40,6 +40,19 @@ def serving(handler, tls=None):
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
+    def authorize(self):
+        if not getattr(self.server, 'protected', False):
+            return True
+        value = self.headers.get('Proxy-Authorization')
+        accepted = value == 'Basic ' + base64.b64encode(b'bridge:transit').decode()
+        self.server.auth.append('ok' if accepted else 'wrong' if value else 'missing')
+        if not accepted:
+            self.send_response(407)
+            self.send_header('Proxy-Authenticate', 'Basic realm="proxy"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        return accepted
+
     def forward(self):
         origin = self.server.origin
         host = f'origin.test:{origin.server_port}'
@@ -52,10 +65,17 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         upstream = http.client.HTTPConnection(*origin.server_address, timeout=5)
         try:
             data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-            upstream.request(self.command, self.path[len(prefix):], data, {'Host': host})
+            if not self.authorize():
+                return
+            headers = {'Host': host}
+            if 'Authorization' in self.headers:
+                headers['Authorization'] = self.headers['Authorization']
+            upstream.request(self.command, self.path[len(prefix):], data, headers)
             response = upstream.getresponse()
             payload = response.read()
             self.send_response(response.status)
+            if challenge := response.getheader('WWW-Authenticate'):
+                self.send_header('WWW-Authenticate', challenge)
             if location := response.getheader('Location'):
                 self.send_header('Location', location)
             self.send_header('Content-Length', str(len(payload)))
@@ -225,6 +245,25 @@ def authentication(client, origin, path):
     print(f'PASS {client} {path} challenge, replay and rejection')
 
 
+def proxy_authentication(client, origin, proxy, env=None):
+    proxy.origin = origin
+    proxy.protected = True
+    prefix = f'p{proxy.server_port}:' + ('s' if env else '')
+    for wrong in (False, True):
+        proxy.auth = []
+        origin.auth = []
+        guest(client, origin, '/basic', b'rejected' if wrong else b'authorized:' + BODY,
+              prefix=('w' if wrong else 'u') + prefix, env=env, exit_code=3 if wrong else 0)
+        if wrong:
+            assert proxy.auth == ['missing', 'wrong'] and not origin.requests, proxy.auth
+        else:
+            assert proxy.auth == ['missing', 'ok', 'ok'], proxy.auth
+            assert origin.auth == ['missing', 'ok'], origin.auth
+            assert origin.requests == [('POST', '/basic', BODY)] * 2
+    proxy.protected = False
+    print(f'PASS {client} proxy challenge, separate origin credentials and rejection')
+
+
 def tunnels(tmp, proxy):
     cert = Path(tmp).resolve() / 'origin.pem'
     key = cert.with_suffix('.key')
@@ -269,3 +308,4 @@ with serving(Proxy) as proxy:
                 proxy_http(client, origin, proxy)
                 authentication(client, origin, '/basic')
                 authentication(client, origin, '/digest')
+                proxy_authentication(client, origin, proxy)

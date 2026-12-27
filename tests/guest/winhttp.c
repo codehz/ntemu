@@ -153,24 +153,26 @@ IMPORT BOOL WinHttpSetCredentials(HANDLE, DWORD, DWORD, Wide, Wide, void*);
 static void authenticate(HANDLE connection, DWORD flags) {
     HANDLE request = WinHttpOpenRequest(connection, L"POST", target, 0, 0, 0, flags);
     if (!request) fail_http("auth request");
-    BOOL tried = 0;
+    DWORD tried = 0;
     for (;;) {
         if (!WinHttpSendRequest(request, 0, 0, body, sizeof(body), sizeof(body), 0)) fail_http("auth send");
         if (!WinHttpReceiveResponse(request, 0)) fail_http("auth receive");
         DWORD status, size = sizeof(status);
         if (!WinHttpQueryHeaders(request, STATUS_NUMBER, 0, &status, &size, 0)) fail_http("auth status");
-        if (status != 401) {
+        if (status != 401 && status != 407) {
             read_http(POST, request, status, WinHttpReadData);
             break;
         }
-        if (tried) test_fail("rejected", 3);
+        BOOL proxy_auth = status == 407;
+        if (tried & (1u << proxy_auth)) test_fail("rejected", 3);
         DWORD schemes, first, scope;
         if (!WinHttpQueryAuthSchemes(request, &schemes, &first, &scope)) fail_http("schemes");
         DWORD scheme = schemes & 8 ? 8 : schemes & 1; // Digest before Basic
-        if (scope || !scheme) test_fail("unexpected challenge", 2);
-        if (!WinHttpSetCredentials(request, scope, scheme, L"origin", auth == 'w' ? L"wrong" : L"fixture", 0))
+        if (scope != (DWORD)proxy_auth || !scheme || (proxy_auth && !named_proxy)) test_fail("unexpected challenge", 2);
+        Wide password = auth == 'w' ? L"wrong" : proxy_auth ? L"transit" : L"fixture";
+        if (!WinHttpSetCredentials(request, scope, scheme, proxy_auth ? L"bridge" : L"origin", password, 0))
             fail_http("credentials");
-        tried = 1;
+        tried |= 1u << proxy_auth;
     }
     if (!WinHttpCloseHandle(request)) fail_http("auth close");
 }
