@@ -35,7 +35,7 @@
 | IOCP 与原生线程池 | 单包和批量取包、跨进程消费、工作/等待/定时器/I/O 回调 | 未实施 IOCP 工作线程并发配额；等待完成包不支持互斥体，工作线程工厂不支持 ALPC 延迟工作 |
 | 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
 | 注册表 | 原生 hive 只读，同一 root 下不同 server 共享修改层；支持持久化、跨进程通知、WOW64 视图和事务 | 并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
-| 网络 | AFD 支持 IPv4/IPv6 回环、异步 Poll、AcceptEx/ConnectEx、取消和半关闭 | 不支持双栈套接字、外部网络或外部 DNS；通配地址绑定也限制在回环 |
+| 网络 | 宿主 IPv4/IPv6 TCP、UDP、双栈监听、异步 Poll、AcceptEx/ConnectEx、取消、半关闭及 IP Helper 单播地址表 | 尚无完整 DHCP RPC、`GetAdaptersAddresses`、路由表和接口变更通知 |
 | 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
