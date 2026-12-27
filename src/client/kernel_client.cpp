@@ -124,6 +124,10 @@ void KernelClient::start() {
     connect_server();
 }
 
+void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& response) {
+    call(proto::Op::JobControl, request.b, response);
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

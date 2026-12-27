@@ -14,6 +14,7 @@ struct Server {
     u64 next_connection = 1;
     Session ss;
     Kernel& k = kernel();
+    void handle_job(Conn& conn, BufIn& in);
     int epoll_fd = -1;
     int timer_fd = -1;
     int ntsync_fd = -1;

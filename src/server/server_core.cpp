@@ -219,6 +219,7 @@ void Server::create_gate(ProcState& ps, u64 tid, bool suspended) {
         return;
     }
     auto* page = static_cast<ThreadControl*>(p);
+    __atomic_store_n(&page->in_job, ps.jobs.empty() ? 0u : 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&page->suspended, suspended ? 1u : 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&page->parked, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&page->apply, 0u, __ATOMIC_RELEASE);
@@ -282,6 +283,12 @@ void Server::cleanup_process(ProcState& ps) {
         ps.proc->exit_status = st::ACCESS_VIOLATION;
         signal_ready(ps);
     }
+    for (auto& job : ps.jobs) {
+        job->members.erase(pid);
+        job->notify(7, pid);
+        if (job->members.empty()) job->notify(4, 0);
+    }
+    ps.jobs.clear();
     close_all_pidfds(ps);
     close_fd(ps.ready_fd);
     ps.transfers.clear();

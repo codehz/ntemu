@@ -42,6 +42,9 @@
 
 ### 进程、线程与令牌
 
+- `NtCreateJobObject` `NtOpenJobObject` `NtAssignProcessToJobObject` `NtIsProcessInJob` `NtTerminateJobObject`
+- `NtQueryInformationJobObject` `NtSetInformationJobObject`：活动进程限制、嵌套继承、脱离、最后句柄关闭终止、进程列表与完成端口通知。未支持 CPU 和内存配额。
+
 - `NtCreateUserProcess` `NtCreateThreadEx` `NtOpenProcess` `NtOpenThread`
 - `NtTerminateProcess` `NtTerminateThread` `NtSuspendThread` `NtResumeThread`
 - `NtGetContextThread` `NtSetContextThread` `NtContinue` `NtContinueEx` `NtRaiseException`
@@ -174,8 +177,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 `NtCreateProcess` `NtCreateProcessEx` `NtCreateThread` `NtSuspendProcess` `NtResumeProcess`
 `NtGetNextProcess` `NtGetNextThread` `NtCreateProcessStateChange` `NtCreateThreadStateChange`
 `NtChangeProcessState` `NtChangeThreadState` `NtRaiseHardError` `NtSetDefaultHardErrorPort`
-`NtCreateJobObject` `NtCreateJobSet` `NtOpenJobObject` `NtAssignProcessToJobObject`
-`NtIsProcessInJob` `NtQueryInformationJobObject` `NtSetInformationJobObject` `NtTerminateJobObject`
+`NtCreateJobSet`
 `NtCreateDebugObject` `NtDebugActiveProcess` `NtDebugContinue`
 `NtQueryDebugFilterState` `NtSetDebugFilterState` `NtSetInformationDebugObject` `NtRemoveProcessDebug`
 `NtWaitForDebugEvent` `NtCreateProfile` `NtCreateProfileEx` `NtStartProfile` `NtStopProfile`

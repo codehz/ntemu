@@ -16,7 +16,7 @@ namespace nt {
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
     Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory,
-    RegistryTransaction
+    RegistryTransaction, Job
 };
 
 const char* type_name(ObjType t);
@@ -30,7 +30,7 @@ inline bool is_registry_object(ObjType t) {
 inline bool transferable_type(ObjType t) {
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
            t == ObjType::Semaphore || t == ObjType::Timer || t == ObjType::IoCompletion ||
-           t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section;
+           t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section || t == ObjType::Job;
 }
 
 inline bool is_waitable_type(ObjType t) {

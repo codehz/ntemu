@@ -11,6 +11,7 @@ namespace nt {
 
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
+enum class JobAction : u32 { Create, Open, Assign, Contains, Limits, Query, Terminate, Associate };
 namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
@@ -80,6 +81,7 @@ enum class Op : u32 {
     ObjectCounts = 67,
     ListTransfers = 68,
     FileCompletion = 69,
+    JobControl = 70,
     FileRange = 75,
     Registry = 83,
 };

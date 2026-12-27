@@ -721,6 +721,9 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         wait_thread_gate(th->suspend_gate);
     }
 
+    // KernelBase reads PEB.CrossProcessFlags directly for IsProcessInJob(self, NULL).
+    if (th->suspend_gate && __atomic_load_n(&th->suspend_gate->in_job, __ATOMIC_ACQUIRE))
+        __atomic_fetch_or(gp<u32>(p + 0x50), 1u, __ATOMIC_RELEASE);
     LOG_INFO("[boot] %s at %llx, entry %llx, PEB %llx, TEB %llx, stack %llx-%llx, cmdline %s",
              narrow(image_dos).c_str(), (unsigned long long)eb,
              (unsigned long long)(eb + g_exe->img.entry_rva), (unsigned long long)p, (unsigned long long)th->teb,

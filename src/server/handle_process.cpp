@@ -377,6 +377,24 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
+            auto parent = ss.procs.find(conn.pid);
+            if (parent == ss.procs.end() || parent->second->exited) {
+                reply_status(conn, st::PROCESS_IS_TERMINATING);
+                break;
+            }
+            auto jobs = parent->second->jobs;
+            while (!jobs.empty() && ((jobs.back()->flags & 0x1000) ||
+                   ((flags & 1) && (jobs.back()->flags & 0x800)))) jobs.pop_back();
+            if ((flags & 1) && !jobs.empty() && jobs.size() == parent->second->jobs.size()) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            auto full = std::find_if(jobs.begin(), jobs.end(), [](const auto& job) { return job->full(); });
+            if (full != jobs.end()) {
+                (*full)->notify(3, 0);
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             auto p = std::make_shared<Process>();
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
@@ -428,6 +446,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             ps->threads[tid] = t;
             ps->thread_objs[tid] = thread_obj;
+            ps->jobs = std::move(jobs);
+            for (auto& job : ps->jobs) job->join(pid);
             ss.procs[pid] = std::move(ps);
             create_gate(*ss.procs[pid], tid, (flags & 0x200u) != 0);
             u64 auth = ss.procs[pid]->auth;

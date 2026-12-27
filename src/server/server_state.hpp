@@ -253,7 +253,26 @@ struct ThreadGate {
     ThreadControl* page = nullptr;
 };
 
+struct ServerJob : Object {
+    ServerJob() : Object(ObjType::Job) {}
+    std::shared_ptr<ServerJob> parent;
+    std::set<u64> members;
+    u32 flags = 0, limit = 0, total = 0;
+    std::shared_ptr<ServerCompletion> port;
+    u64 key = 0;
+    bool full() const { return (flags & 8) && members.size() >= limit; }
+    void notify(u32 message, u64 pid) {
+        if (port) port->post({key, pid, {st::SUCCESS, message}});
+    }
+    void join(u64 pid) {
+        members.insert(pid);
+        ++total;
+        notify(6, pid);
+    }
+};
+
 struct ProcState {
+    std::vector<std::shared_ptr<ServerJob>> jobs;
     ~ProcState() {
         if (ready_fd >= 0) ::close(ready_fd);
         if (proc_pidfd >= 0) ::close(proc_pidfd);
@@ -386,6 +405,7 @@ struct Session {
     u64 id_of(Object* obj) const;
 
     std::shared_ptr<Object> find_object(u64 id) const;
+    void terminate_job(ServerJob& job, u32 status);
 
     bool holds_ref(u64 pid, u64 objid) const;
 

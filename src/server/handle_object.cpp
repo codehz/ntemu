@@ -194,6 +194,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply_status(conn, st::SUCCESS);
             break;
         }
+        case Op::JobControl:
+            close_in_fd();
+            handle_job(conn, in);
+            break;
         case Op::FileCompletion: {
             close_in_fd();
             u64 id = in.r64();

@@ -126,6 +126,7 @@ struct DirEntry {
 class KernelClient {
 public:
     static KernelClient& get();
+    void job_control(const proto::BufOut& request, std::vector<u8>& response);
 
     void registry(const std::vector<u8>& body, std::vector<u8>& response, int send_fd, int& recv_fd) {
         call(proto::Op::Registry, body, response, send_fd, &recv_fd);

@@ -57,6 +57,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ObjectCounts:
         case Op::ListTransfers:
         case Op::FileCompletion:
+        case Op::JobControl:
         case Op::AcquireObject:
         case Op::CreateDirectory:
         case Op::ListDirectory:

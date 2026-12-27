@@ -69,6 +69,10 @@ void Session::drop_if_unused(u64 objid) {
     auto it = objects.find(objid);
     if (it == objects.end()) return;
     if (it->second->permanent) return;
+    if (it->second->type == ObjType::Job) {
+        auto& job = static_cast<ServerJob&>(*it->second);
+        if (job.flags & 0x2000) terminate_job(job, st::SUCCESS);
+    }
     // A live process and each attached thread own one implicit reference.
     // After exit, retain their IDs only for as long as real handles exist.
     if (it->second->type == ObjType::Process) {

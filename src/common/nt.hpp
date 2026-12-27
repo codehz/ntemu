@@ -250,6 +250,7 @@ static_assert(offsetof(Context, Rip) == 0xF8);
 
 struct alignas(16) ThreadControl {
     u32 suspended;
+    u32 in_job;
     u32 parked;
     u32 apply;
     u32 terminate;
