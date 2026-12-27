@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <chrono>
+#include <set>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -1005,9 +1006,28 @@ NTSYS(NtCreateUserProcess) {
     u32 create_flags = process_flags | ((thread_flags & 1u) ? 0x200u : 0u);
     std::vector<InheritedHandle> inherited;
     if (process_flags & (0x4u | 0x100u)) {
+        // STARTUPINFOEX supplies PS_ATTRIBUTE_HANDLE_LIST when close_fds is
+        // requested with redirected streams. Don't leak unrelated pipe writers.
+        std::set<u64> allowed;
+        u64 list = c.arg(10);
+        if (list) {
+            auto& as = AddressSpace::get();
+            if (!as.readable(list, 8)) return st::ACCESS_VIOLATION;
+            u64 total = *gp<u64>(list);
+            if (total < 8 || (total - 8) % 32 || total > 65536) return st::INVALID_PARAMETER;
+            if (!as.readable(list, total)) return st::ACCESS_VIOLATION;
+            for (u64 at = list + 8; at < list + total; at += 32) {
+                if (*gp<u64>(at) != 0x2000b) continue;
+                u64 size = *gp<u64>(at + 8), ptr = *gp<u64>(at + 16);
+                if (!size || size % 8 || !allowed.empty()) return st::INVALID_PARAMETER;
+                if (!as.readable(ptr, size)) return st::ACCESS_VIOLATION;
+                for (u64 i = 0; i < size; i += 8) allowed.insert(*gp<u64>(ptr + i));
+            }
+        }
         auto all = handles().snapshot();
         for (auto& [h, e] : all) {
             if (!(e.attributes & 0x2u) || !e.obj) continue;
+            if (!allowed.empty() && !allowed.contains(h)) continue;
             InheritedHandle ih;
             ih.handle = h;
             ih.access = e.access;
@@ -1016,10 +1036,13 @@ NTSYS(NtCreateUserProcess) {
                 ih.objid = e.obj->server_obj;
             } else if (e.obj->type == ObjType::File) {
                 auto f = std::static_pointer_cast<File>(e.obj);
-                if (f->dev != File::Dev::Console) continue;
-                ih.kind = 1;
-                ih.con_kind = f->con;
-                ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
+                if (f->dev == File::Dev::Null) {
+                    ih.kind = 2;
+                } else if (f->dev == File::Dev::Console) {
+                    ih.kind = 1;
+                    ih.con_kind = f->con;
+                    ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
+                } else continue;
             } else {
                 continue;
             }

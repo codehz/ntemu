@@ -60,6 +60,12 @@ compat: all
 python-net: all
 	@python3 tests/python_net.py
 
+python-threads: all
+	@python3 tests/python_threads.py
+
+python-subprocess: all
+	@python3 tests/python_subprocess.py
+
 build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DREGISTRY_READ_ONLY $< -o build/tests/registry_read.obj
@@ -82,4 +88,4 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test compat registry-cold python-net
+.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess

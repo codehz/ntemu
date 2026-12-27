@@ -359,6 +359,17 @@ void csr_init();
 
 static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
     for (const auto& ih : inherited) {
+        if (ih.kind == 2) {
+            auto f = std::make_shared<File>();
+            f->fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+            if (f->fd < 0) continue;
+            f->owns_fd = true;
+            f->dev = File::Dev::Null;
+            f->access = ih.access;
+            f->options = 0x20;  // synchronous, non-alertable
+            handles().insert_at(ih.handle, f, ih.access, ih.attributes);
+            continue;
+        }
         if (ih.kind == 1) {
             auto f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_sock);
             if (!handles().insert_at(ih.handle, f, ih.access, ih.attributes)) {
