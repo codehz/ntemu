@@ -12,6 +12,7 @@ typedef struct {
 typedef void (__stdcall *CompletionRoutine)(DWORD, DWORD, OVERLAPPED*);
 
 __declspec(dllimport) DWORD __stdcall GetLastError(void);
+__declspec(dllimport) BOOL __stdcall TerminateThread(HANDLE, DWORD);
 __declspec(dllimport) BOOL __stdcall ReadFileEx(HANDLE, void*, DWORD, OVERLAPPED*, CompletionRoutine);
 __declspec(dllimport) BOOL __stdcall WriteFileEx(HANDLE, const void*, DWORD, OVERLAPPED*, CompletionRoutine);
 __declspec(dllimport) BOOL __stdcall CancelIoEx(HANDLE, OVERLAPPED*);
@@ -315,12 +316,84 @@ static void test_close_race(void) {
     CloseHandle(port);
 }
 
+typedef struct {
+    HANDLE reader, ready, park;
+    ULONG_PTR base;
+} KillReads;
+
+static DWORD __stdcall issue_and_park(void* arg) {
+    KillReads* r = arg;
+    OVERLAPPED ops[16];
+    BYTE data[16];
+    DWORD n;
+    test_zero(ops, sizeof(ops));
+    r->base = (ULONG_PTR)ops;
+    for (DWORD i = 0; i < 16; ++i) expect_pending(ReadFile(r->reader, data+i, 1, &n, ops+i));
+    SetEvent(r->ready);
+    WaitForSingleObject(r->park, 10000);
+    test_fail("issuer resumed\n", 71);
+    return 1;
+}
+
+static void test_kill_reads(void) {
+    HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
+    for (DWORD round = 1; round <= 24; ++round) {
+        HANDLE writer;
+        KillReads r;
+        r.reader = make_pipe_pair("\\\\.\\pipe\\nt-ovl-kill", &writer);
+        r.ready = CreateEventA(0, 1, 0, 0);
+        r.park = CreateEventA(0, 1, 0, 0);
+        if (!port || !r.ready || !r.park || CreateIoCompletionPort(r.reader, port, round, 1) != port)
+            test_fail("kill setup\n", 72);
+        HANDLE victim = CreateThread(0, 0, issue_and_park, &r, 0, 0);
+        if (!victim || WaitForSingleObject(r.ready, 3000) != WAIT_OBJECT_0) test_fail("issuer ready\n", 73);
+        DWORD n;
+        BYTE data;
+        OVERLAPPED live;
+        zero_ovl(&live);
+        BOOL closing = round % 3 == 0;
+        if (!closing) expect_pending(ReadFile(r.reader, &data, 1, &n, &live));
+        // Leave some requests for exit even when explicit cancellation wins.
+        if (round % 3 == 2 && !CancelIoEx(r.reader, (OVERLAPPED*)r.base)) test_fail("kill cancel\n", 74);
+        if (!TerminateThread(victim, 42)) test_fail("kill thread\n", 75);
+        if (closing && !CloseHandle(r.reader)) test_fail("kill close\n", 76);
+        if (WaitForSingleObject(victim, 3000) != WAIT_OBJECT_0) test_fail("kill wait\n", 77);
+
+        // The victim's stack may already be gone. Compare opaque identities only.
+        ULONG_PTR key;
+        void* ctx;
+        BYTE seen[16];
+        test_zero(seen, sizeof(seen));
+        for (DWORD i = 0; i < 16; ++i) {
+            if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 3000) || GetLastError() != ERROR_OPERATION_ABORTED ||
+                n || key != round) test_fail("kill packet\n", 78);
+            ULONG_PTR off = (ULONG_PTR)ctx - r.base;
+            if (off % sizeof(live) || off / sizeof(live) >= 16 || seen[off / sizeof(live)]++)
+                test_fail("kill duplicate\n", 79);
+        }
+        if (!closing) {
+            if (!WriteFile(writer, "x", 1, &n, 0) || n != 1 ||
+                !GetQueuedCompletionStatus(port, &n, &key, &ctx, 3000) || key != round ||
+                ctx != &live || n != 1 || data != 'x') test_fail("live issuer\n", 80);
+            CloseHandle(r.reader);
+        }
+        if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+            test_fail("kill extra packet\n", 81);
+        CloseHandle(writer);
+        CloseHandle(victim);
+        CloseHandle(r.ready);
+        CloseHandle(r.park);
+    }
+    CloseHandle(port);
+}
+
 void mainCRTStartup(void) {
     test_file_offsets();
     test_apc();
     test_iocp_cancel();
     test_cancel_pressure();
     test_close_race();
+    test_kill_reads();
     test_out("overlapped ok\n");
     ExitProcess(0);
 }
