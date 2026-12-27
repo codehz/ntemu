@@ -18,6 +18,21 @@ struct SocketMessage {
     void* source = nullptr;
     msghdr msg{};
     std::vector<iovec> buffers;
+    // Advance only the private descriptor snapshot, never the guest WSABUFs.
+    bool advance_send(size_t bytes) {
+        while (msg.msg_iovlen) {
+            auto& part = *msg.msg_iov;
+            if (bytes < part.iov_len) {
+                part.iov_base = static_cast<u8*>(part.iov_base) + bytes;
+                part.iov_len -= bytes;
+                return true;
+            }
+            bytes -= part.iov_len;
+            ++msg.msg_iov;
+            --msg.msg_iovlen;
+        }
+        return false;
+    }
     u32* address_length = nullptr;
     bool connecting = false;
     std::shared_ptr<File> connect_target;

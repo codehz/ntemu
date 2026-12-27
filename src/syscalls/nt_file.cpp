@@ -464,6 +464,12 @@ class IoRing {
                     status = resubmit(*op);
                     if (status == st::PENDING) continue;
                 }
+            } else if (op->message && op->message->sending && !op->message->msg.msg_name) {
+                op->transferred += result;
+                if (op->message->advance_send(result)) {
+                    status = result ? resubmit(*op) : socket_error(EPIPE);
+                    if (status == st::PENDING) continue;
+                }
             } else if (op->message && op->message->collect) {
                 op->transferred = op->message->collect();
             } else if (op->message) {
@@ -1469,7 +1475,7 @@ NTSYS(NtDeviceIoControlFile) {
         std::unique_ptr<SocketMessage> packet;
         s = afd_ioctl(*f, c, bytes, packet);
         if (s == st::PENDING)
-            return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, 0, 0, std::move(packet));
+            return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, bytes, 0, std::move(packet));
         if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
         else put_iosb(iosb, s, bytes);
         return s;

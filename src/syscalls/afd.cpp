@@ -265,6 +265,12 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
         *packet->address_length = msg.msg_namelen;
     }
     info = n;
+    // Only a synchronous nonblocking send reports a short prefix immediately.
+    // Overlapped stream sends own the remaining buffers until completion.
+    if (send && stream && (!ep.nonblocking || (args.flags & 2)) && packet->advance_send(n)) {
+        pending = std::move(packet);
+        return st::PENDING;
+    }
     return msg.msg_flags & MSG_TRUNC ? st::BUFFER_OVERFLOW : st::SUCCESS;
 }
 
