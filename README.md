@@ -37,6 +37,9 @@ make check
 
 # 5. 完整回归套件（进程/线程/同步/文件/上下文）
 make test
+
+# 6. 真实 Windows CLI 回归（需要 cmd.exe；缺少的可选工具记为 SKIP）
+make compat
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，

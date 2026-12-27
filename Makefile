@@ -52,6 +52,10 @@ tests: $(TEST_EXES)
 
 test: all $(TEST_EXES)
 	@sh tests/run.sh ./build/ntemu build/tests
+
+compat: all
+	@python3 tests/compat.py
+
 check: all hello
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
 	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \
@@ -66,4 +70,4 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test
+.PHONY: all clean hello check tests test compat
