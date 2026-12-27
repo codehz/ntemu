@@ -7,7 +7,8 @@
 [syscall] ntdll.dll: 488 services, 156 implemented
 ```
 
-- 源码注册 handler：158 个（其中 `NtQueryValueKeyEx` 不在该 ntdll 导出表中）。
+- `win32u.dll` 在映射时单独绑定，不计入下述 ntdll 数字。`NtGdiInit2` 和 `NtUserGetThreadState`
+  仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
 - 该 ntdll 可识别服务：488 个；启动时绑定实现：156 个；其余由 `dispatch_syscall` 返回
   `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。

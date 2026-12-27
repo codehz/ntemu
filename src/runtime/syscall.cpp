@@ -63,10 +63,12 @@ SyscallRegistration::SyscallRegistration(const char* name, Handler h) { registry
 
 void bind_syscalls(u64 base, const char* image_name) {
     int bound = 0, total = 0;
+    const bool user_services = std::strcmp(image_name, "win32u.dll") == 0;
     pe_exports(base, [&](const char* name, u64 va) {
         if (name[0] != 'N' || name[1] != 't') return;
         u32 ssn = 0;
         if (!stub_ssn(va, ssn)) return;
+        if ((ssn >> 12) != static_cast<u32>(user_services)) return;
         ++total;
         Slot& s = g_table[ssn];
         auto it = registry().find(name);

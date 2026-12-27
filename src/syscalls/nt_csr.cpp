@@ -50,6 +50,8 @@ struct CsrShared {
     u64 guest = 0;       // the server's address of the section
     u64 used = 0;
     u64 static_server_data = 0;  // guest address of the PVOID[] indexed by server dll
+    u64 user_view = 0;  // client mapping of the window server data
+    u64 user_data = 0;
 
     u64 alloc(u64 n, u64 align = 8) {
         used = align_up(used, align);
@@ -118,6 +120,11 @@ CsrShared& shared() {
     // kernelbase relocates the block's string pointers by Self minus where the block says it is.
     *reinterpret_cast<u64*>(b + 0x9E8) = ss.guest + base;
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
+    ss.user_data = ss.alloc(0x8000, kPage);
+    // CharToOemA translates in place through SERVERINFO. The guest uses CP936
+    // for both ANSI and OEM, so even DBCS lead and trail bytes are unchanged.
+    auto* ansi_to_oem = ss.host + ss.user_data + 0x664;
+    for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
 
     auto si = client().create_section(u"\\Sessions\\1\\Windows\\SharedSection", false, true, false, sec->attrs,
                                       sec->prot, sec->size, u"\\Sessions\\1\\Windows\\SharedSection", u"", sec->fd);
@@ -138,13 +145,37 @@ CsrShared& shared() {
     return ss;
 }
 
+// Win11 x64 USERCONNECT: version fields followed by SHAREDINFO at +8.
+// USER32 reads SERVERINFO even in a console process with no desktop objects.
+NTSTATUS connect_user(u64 info, u32 size) {
+    if (size != 0x248) return st::INFO_LENGTH_MISMATCH;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(info, size)) return st::ACCESS_VIOLATION;
+    auto& ss = shared();
+    if (!ss.user_view) {
+        NTSTATUS s = vm.map_view(ss.user_view, kSharedSize, MEM_MAPPED, PAGE_READONLY,
+                                 ss.section->fd, 0, true, ss.section);
+        if (!ok(s)) return s;
+    }
+    std::memset(gp<void>(info + 8), 0, size - 8);
+    *gp<u64>(info + 8) = ss.user_view + ss.user_data;
+    return st::SUCCESS;
+}
+
 NTSTATUS handle_csr_api(u64 m) {
     u32 api = *gp<u32>(m + msg::ApiNumber);
     u32 dll = api >> 16, number = api & 0xFFFF;
     LOG_TRACE("[csr] api %u:%u", dll, number);
     switch (api) {
-        case 0x00000000:  // ClientConnect: {ServerDllIndex, ConnectionInfo, ConnectionInfoSize}
+        case 0x00000000: {  // ClientConnect: {ServerDllIndex, ConnectionInfo, ConnectionInfoSize}
+            u64 data = m + msg::Data;
+            u32 index = *gp<u32>(data);
+            u64 info = *gp<u64>(data + 8);
+            u32 size = *gp<u32>(data + 16);
+            LOG_TRACE("[csr] connect server %u info %llx size %x", index, (unsigned long long)info, size);
+            if (index == 3) return connect_user(info, size);
             return st::SUCCESS;
+        }
         case 0x0001001E: {  // basesrv SxsCreateActivationContext: output activation context pointer
             u64 out = *gp<u64>(m + msg::Data + 0xB8);
             if (out) *gp<u64>(out) = *gp<u64>(*gp<u64>(t_self->teb + 0x60) + 0x2F8);
@@ -154,6 +185,45 @@ NTSTATUS handle_csr_api(u64 m) {
             LOG_INFO("[csr] api %u:%u not handled", dll, number);
             return st::SUCCESS;
     }
+}
+
+// The USER thread attachment is lazy. A console thread has no windows or input queue.
+NTSYS(NtUserGetThreadState) {
+    if (c.arg32(0) != 0x0e) return 0;
+    auto& info = *gp<u64>(t_self->teb + 0x78);  // TEB.Win32ThreadInfo
+    if (!info) info = t_self->teb + 0x800;  // opaque identity backed by TEB.Win32ClientInfo
+    return info;
+}
+
+NTSYS(NtGdiInit2) {
+    // gdi32full requires DC_BRUSH and DC_PEN even for non-graphical processes.
+    auto& table = *gp<u64>(process().peb + 0xf8);  // PEB.GdiSharedHandleTable
+    if (!table) {
+        // GDI_SHARED_MEMORY includes session metadata after the handle entries.
+        // Win11 gdi32full reads the batch configuration at offset 0x180094.
+        constexpr u64 entries = 0x10000 * 0x18;
+        u64 addr = 0, bytes = entries + kPage;
+        auto& vm = AddressSpace::get();
+        if (!ok(vm.allocate(addr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return 0;
+        auto stock = [addr](u32 id, u16 type) {
+            // Stock bit and full object type form the handle's upper word.
+            u16 unique = 0x80 | type;
+            u64 entry = addr + id * 0x18;
+            *gp<u16>(entry + 0xc) = unique;
+            *gp<u8>(entry + 0xe) = type & 0x1f;
+            *gp<u64>(addr + entries + 0xb0 + id * 8) = (u64(unique) << 16) | id;
+        };
+        stock(18, 0x10);  // DC_BRUSH
+        stock(19, 0x30);  // DC_PEN
+        u32 old;
+        if (!ok(vm.protect(addr, bytes, PAGE_READONLY, old))) {
+            bytes = 0;
+            vm.free(addr, bytes, MEM_RELEASE);
+            return 0;
+        }
+        table = addr;
+    }
+    return table;
 }
 
 u64 csr_send(Call& c) {

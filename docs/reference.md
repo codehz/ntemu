@@ -317,7 +317,8 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
   `+0x28 ServerProcessId=0x1F0`；返回 Port 句柄。
 - `NtAlpcSendWaitReceivePort`：`PORT_MESSAGE`（x64）中
   `TotalLength=+0x02`、`Type=+0x04`、`ApiNumber=+0x30`、`ReturnValue=+0x34`、`Data=+0x40`；
-  当前处理的 CSR API：`0x00000000` ClientConnect（返回成功）、`0x0001001E`
+  当前处理的 CSR API：`0x00000000` ClientConnect（为 USER32 返回可读的服务器共享数据，
+  支持控制台程序加载 USER32，不提供窗口或桌面服务）、`0x0001001E`
   SxsCreateActivationContext（输出写 `PEB->ActivationContextData`）、其它返回成功并记日志。
   回包时把 `Type` 设为 `kLpcReply=2`，`ReturnValue` 写结果。
 

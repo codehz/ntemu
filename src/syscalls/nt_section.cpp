@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -238,6 +239,12 @@ static NTSTATUS map_view(Call& c, u64 sh, u64 ph, u64 base_ptr, u64 zero_bits, u
         if (base_ptr) *gp<u64>(base_ptr) = base;
         if (size_ptr) *gp<u64>(size_ptr) = sec->img.size_of_image;
         note_module(base, sec->img.size_of_image, sec->nt_path);
+        constexpr std::u16string_view win32u = u"\\WIN32U.DLL";
+        if (sec->nt_path.size() >= win32u.size() &&
+            upcase(sec->nt_path.substr(sec->nt_path.size() - win32u.size())) == win32u) {
+            static std::once_flag bound;
+            std::call_once(bound, [base] { bind_syscalls(base, "win32u.dll"); });
+        }
         LOG_INFO("[image] %s at %llx", narrow(sec->nt_path).c_str(), (unsigned long long)base);
         return st::SUCCESS;
     }
