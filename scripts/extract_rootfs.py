@@ -32,9 +32,19 @@ CORE = [
     "Windows/System32/C_1252.NLS",
     "Windows/System32/l_intl.nls",
     "Windows/System32/locale.nls",
+    "Windows/Globalization/Sorting/SortDefault.nls",
     "Windows/System32/cmd.exe",
     "Windows/System32/conhost.exe",
 ]
+CLI = [f"Windows/System32/{name}" for name in (
+    "findstr.exe", "where.exe", "sort.exe",
+    "C_437.NLS",
+    "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll",
+    "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
+    "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
+    "zh-CN/KernelBase.dll.mui",
+)]
+
 # Directories the default environment points at.
 DIRS = [
     "Users/user/Desktop", "Users/user/Documents", "Users/user/Downloads",
@@ -56,6 +66,7 @@ def main():
     ap.add_argument("--index", type=int, default=3, help="WIM image index (3 = Windows 11 Pro)")
     ap.add_argument("--dest", default=os.path.join(root, "rootfs"))
     ap.add_argument("--add", action="append", default=[], help="extra file path or glob")
+    ap.add_argument("--cli", action="store_true", help="include make compat tools and dependencies (zh-CN)")
     args = ap.parse_args()
 
     wim = args.wim
@@ -77,7 +88,7 @@ def main():
     lower = {p.lower(): p for p in all_paths}
 
     wanted, missing = [], []
-    for extra in list(CORE) + list(args.add):
+    for extra in CORE + (CLI if args.cli else []) + args.add:
         e = extra.lstrip("/")
         if "*" in e or "?" in e:
             hits = [p for p in all_paths if fnmatch.fnmatch(p.lower(), e.lower()) and not p.endswith("/")]

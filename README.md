@@ -22,6 +22,8 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 # 1. 从 Windows ISO 提取最小 rootfs（会调用 7z / wimlib-imagex）
 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 # 或手动指定：--wim .work/sources/install.wim --index 3
+# 已有 WIM 时补齐 make compat 的命令、依赖和中文资源
+python3 scripts/extract_rootfs.py --cli
 
 # 2. 编译模拟器和测试程序
 make -j$(nproc)
@@ -95,7 +97,8 @@ make compat
   TEB/栈、线程退出清理。`NtCreateThreadEx` 仅支持当前进程；跨线程上下文切换、APC、优先级/亲和性实际调度未实现。
 - 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
-- 其他：尚无 win32k、完整 ALPC、网络和 Direct3D 支持。CSR 仅模拟部分同步应答。
+- 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。
+  CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
