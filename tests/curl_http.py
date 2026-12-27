@@ -1,5 +1,6 @@
-"""Run the Windows inbox curl against a temporary loopback-only HTTP server."""
+"""Run the Windows inbox curl against a temporary local HTTP server."""
 import http.server
+import sys
 import subprocess
 import threading
 from pathlib import Path
@@ -18,10 +19,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 body = b'ntemu HTTP loopback\n'
 log = Path('build/curl-http.log')
-with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, log.open('wb') as errors:
+host = sys.argv[1] if len(sys.argv) > 1 else '127.0.0.1'
+with http.server.ThreadingHTTPServer((host, 0), Handler) as server, log.open('wb') as errors:
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
-    url = f'http://127.0.0.1:{server.server_port}/ntemu'
+    url = f'http://{host}:{server.server_port}/ntemu'
     try:
         result = subprocess.run(['./build/ntemu', '--log', '3', r'C:\Windows\System32\curl.exe',
                                  '-q', '--noproxy', '*', '-fsS', '--max-time', '4', url],

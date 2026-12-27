@@ -10,8 +10,12 @@ import socket
 
 
 def sockets():
-    for family, host in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
-        results = socket.getaddrinfo('localhost', 0, family, socket.SOCK_STREAM)
+    endpoints = [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')]
+    if len(sys.argv) > 1:
+        endpoints.append((socket.AF_INET, sys.argv[1]))
+    for family, host in endpoints:
+        name = 'localhost' if host in ('127.0.0.1', '::1') else host
+        results = socket.getaddrinfo(name, 0, family, socket.SOCK_STREAM)
         assert any(entry[4][0] == host for entry in results)
         with socket.socket(family) as server:
             for level, option, value in ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
@@ -37,6 +41,8 @@ def sockets():
 
 
 sockets()
+if len(sys.argv) > 1:
+    print('PASS non-loopback TCP/UDP', flush=True)
 print('PASS socket', flush=True)
 
 import selectors
