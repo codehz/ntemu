@@ -20,7 +20,7 @@
 - `NtClose` `NtCreateFile` `NtOpenFile` `NtReadFile` `NtWriteFile`
 - `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
-- `NtCancelIoFileEx`：按请求取消未完成 I/O。
+- `NtCancelIoFileEx`：提交取消后返回，原请求独立完成；调用方须等到通知后再重用缓冲区。达到挂起请求上限时，新请求返回 `STATUS_INSUFFICIENT_RESOURCES`，已提交请求仍可取消。
 - `NtQueryInformationFile` `NtSetInformationFile`：含文件完成端口关联。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryInformationByName`：FileStatInformation / FileStatBasicInformation；`NtSetInformationObject`：继承与保护关闭标志。

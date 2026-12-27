@@ -215,10 +215,44 @@ static void test_iocp_cancel(void) {
     CloseHandle(port);
 }
 
+static void test_cancel_pressure(void) {
+    // More than one SQ worth of reads. Reach admission backpressure with
+    // no data available, cancel the entire batch, then reuse the same port.
+    static OVERLAPPED requests[1100];
+    static BYTE data[1100], seen[1100];
+    HANDLE writer;
+    HANDLE reader = make_pipe_pair("\\\\.\\pipe\\nt-ovl-pressure", &writer);
+    HANDLE port = CreateIoCompletionPort(reader, 0, 42, 1);
+    if (!port) test_fail("pressure port\n", 54);
+    DWORD n, accepted = 0;
+    for (; accepted < 1100; ++accepted) {
+        if (ReadFile(reader, &data[accepted], 1, &n, &requests[accepted])) test_fail("unexpected data\n", 55);
+        if (GetLastError() != ERROR_IO_PENDING) break;
+    }
+    if (accepted <= 256 || accepted == 1100 || requests[accepted].Internal != 0xc000009a ||
+        !CancelIoEx(reader, 0)) test_fail("pressure cancel\n", 56);
+    ULONG_PTR key;
+    void* ctx;
+    for (DWORD i = 0; i < accepted; ++i) {
+        if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 3000) || GetLastError() != ERROR_OPERATION_ABORTED ||
+            n || key != 42) test_fail("pressure completion\n", 57);
+        ULONG_PTR offset = (ULONG_PTR)ctx - (ULONG_PTR)requests;
+        if (offset >= accepted * sizeof(OVERLAPPED) || offset % sizeof(OVERLAPPED) ||
+            seen[offset / sizeof(OVERLAPPED)]++) test_fail("duplicate cancel\n", 58);
+    }
+    expect_pending(ReadFile(reader, data, 1, &n, requests));
+    if (!WriteFile(writer, "r", 1, &n, 0) || !GetQueuedCompletionStatus(port, &n, &key, &ctx, 2000) ||
+        n != 1 || ctx != requests || data[0] != 'r') test_fail("pressure recovery\n", 59);
+    CloseHandle(reader);
+    CloseHandle(writer);
+    CloseHandle(port);
+}
+
 void mainCRTStartup(void) {
     test_file_offsets();
     test_apc();
     test_iocp_cancel();
+    test_cancel_pressure();
     test_out("overlapped ok\n");
     ExitProcess(0);
 }

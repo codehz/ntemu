@@ -157,6 +157,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     std::condition_variable cv;
     bool cancel_requested = false;
     bool completing = false;
+    bool in_ring = false; // protected by IoRing::sq
     bool finished = false;
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
@@ -231,15 +232,42 @@ class IoRing {
     io_uring ring{};
     std::mutex sq;
     bool ready = false;
+    // Count submitted SQEs until their CQEs have been consumed, including
+    // cancel acknowledgments. Reserve half the CQ for one cancel per request.
+    unsigned outstanding = 0;
     // PendingOp pointers are aligned; odd CQE tags identify one-shot
     // socket event subscriptions without a guest IO_STATUS_BLOCK.
     u64 next_watch = 1;
     std::map<u64, std::function<void(int)>> watches;
 
-    int flush() {
-        int n;
-        do n = io_uring_submit(&ring); while (n == -EINTR);
-        return n;
+    void flush() {
+        // No SQPOLL: one producer at a time publishes exactly one SQE.
+        // After publication the kernel may still consume it on a later enter;
+        // never report a synchronous failure and free its guest buffers.
+        while (io_uring_sq_ready(&ring)) {
+            int n = io_uring_submit(&ring);
+            if (n == -EINTR) continue;
+            if (n == -EAGAIN || n == -EBUSY || !n) {
+                std::this_thread::yield();
+                continue;
+            }
+            if (n < 0) {
+                LOG_WARN("[io] io_uring_submit failed: %s", strerror(-n));
+                std::terminate();
+            }
+        }
+    }
+
+    io_uring_sqe* reserve(bool control = false) {
+        if (!control && outstanding >= ring.cq.ring_entries / 2) return nullptr;
+        auto* entry = io_uring_get_sqe(&ring);
+        if (!entry) {
+            flush();
+            entry = io_uring_get_sqe(&ring);
+        }
+        if (!entry) std::terminate(); // impossible with a drained, serialized SQ
+        ++outstanding;
+        return entry;
     }
 
     void consume() {
@@ -251,15 +279,18 @@ class IoRing {
             auto* p = static_cast<PendingOp*>(io_uring_cqe_get_data(cqe));
             int result = cqe->res;
             io_uring_cqe_seen(&ring, cqe);
+            std::unique_lock lk(sq);
+            --outstanding;
             if (!p) continue; // cancellation acknowledgment, not the original completion
             u64 id = reinterpret_cast<u64>(p);
             if (id & 1) {
-                std::unique_lock lk(sq);
                 auto watch = watches.extract(id);
                 lk.unlock();
                 if (watch && result >= 0) watch.mapped()(result);
                 continue;
             }
+            p->in_ring = false;
+            lk.unlock();
             auto op = p->shared_from_this();
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
@@ -321,7 +352,10 @@ class IoRing {
 
 public:
     IoRing() {
-        int r = io_uring_queue_init(256, &ring, 0);
+        io_uring_params params{};
+        params.flags = IORING_SETUP_CQSIZE;
+        params.cq_entries = 2048;
+        int r = io_uring_queue_init_params(256, &ring, &params);
         if (r < 0) {
             LOG_INFO("[io] io_uring initialization failed: %s", strerror(-r));
             return;
@@ -338,7 +372,7 @@ public:
     bool submit(PendingOp& op) {
         std::lock_guard lk(sq);
         if (!ready) return false;
-        auto* entry = io_uring_get_sqe(&ring);
+        auto* entry = reserve();
         if (!entry) return false;
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
@@ -362,19 +396,21 @@ public:
             io_uring_prep_read(entry, fd, buf, len, op.offset);
         }
         io_uring_sqe_set_data(entry, &op);
-        return flush() == 1;
+        op.in_ring = true;
+        flush();
+        return true;
     }
 
     u64 watch(int fd, short mask, std::function<void(int)> notify) {
         std::lock_guard lk(sq);
         if (!ready) return 0;
-        auto* entry = io_uring_get_sqe(&ring);
+        auto* entry = reserve();
         if (!entry) return 0;
         u64 id = next_watch;
         next_watch += 2;
         io_uring_prep_poll_add(entry, fd, mask);
         io_uring_sqe_set_data64(entry, id);
-        if (flush() != 1) return 0;
+        flush();
         watches.emplace(id, std::move(notify));
         return id;
     }
@@ -382,8 +418,7 @@ public:
     void unwatch(u64 id) {
         std::lock_guard lk(sq);
         if (!watches.erase(id)) return;
-        auto* entry = io_uring_get_sqe(&ring);
-        if (!entry) return;
+        auto* entry = reserve(true);
         io_uring_prep_poll_remove(entry, id);
         io_uring_sqe_set_data(entry, nullptr);
         flush();
@@ -391,8 +426,10 @@ public:
 
     void cancel(PendingOp& op) {
         std::lock_guard lk(sq);
-        auto* entry = io_uring_get_sqe(&ring);
-        if (!entry) return;
+        // Between stages cancel_requested prevents resubmission. Never send
+        // a cancel for an already consumed tag that can be reused later.
+        if (!op.in_ring) return;
+        auto* entry = reserve(true);
         io_uring_prep_cancel(entry, &op, 0);
         io_uring_sqe_set_data(entry, nullptr);
         flush();
