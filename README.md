@@ -100,7 +100,8 @@ make compat
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
 - 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
-- 网络：`--cli` 提供 Winsock 服务提供程序；`winsock.c` 使用 IPv4 UDP 回环，尚不支持 TCP、IPv6 和 DNS。
+- 网络：`--cli` 提供 Winsock 服务提供程序；支持 IPv4 UDP/TCP 回环、UDP 重叠收发及 `select`/`WSAPoll`。
+  不支持外部网络、IPv6 和 DNS。通配地址绑定限定到 `127.0.0.1`。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及

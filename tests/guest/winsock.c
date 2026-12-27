@@ -55,6 +55,31 @@ static void udp_async(Socket a, Socket b, Addr local) {
     CloseHandle(port);
 }
 
+WS int listen(Socket, int);
+WS int connect(Socket, const Addr*, int);
+WS Socket accept(Socket, Addr*, int*);
+WS int send(Socket, const char*, int, int);
+WS int recv(Socket, char*, int, int);
+WS int shutdown(Socket, int);
+
+static void tcp_loopback(void) {
+    Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
+    Addr local = {2, 0, 0x0100007f}, remote;
+    int len = 16;
+    if (bind(server, &local, len) || listen(server, 4) || getsockname(server, &local, &len)) fail("listen\n");
+    if (connect(client, &local, len)) fail("connect\n");
+    Set rd = {1, {server}};
+    Timeout timeout = {1, 0};
+    if (select(0, &rd, 0, 0, &timeout) != 1) fail("listen select\n");
+    Socket peer = accept(server, &remote, &len);
+    if (peer == (Socket)-1 || remote.address != local.address || !remote.port) fail("accept\n");
+    char buf[8];
+    if (send(client, "tcp", 3, 0) != 3 || shutdown(client, 1)) fail("send tcp\n");
+    if (recv(peer, buf, 3, 0) != 3 || buf[0] != 't' || buf[2] != 'p' || recv(peer, buf, 1, 0)) fail("tcp eof\n");
+    if (send(peer, "r", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'r') fail("reply\n");
+    if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
+}
+
 void mainCRTStartup(void) {
     ULONG_PTR data[64];
     int rc = WSAStartup(0x202, data);
@@ -79,7 +104,9 @@ void mainCRTStartup(void) {
     if (recvfrom(a, buf, 8, 0, &peer, &size) != 3 || peer.address != local.address || !peer.port ||
         buf[0] != 'u' || buf[1] != 'd' || buf[2] != 'p') fail("receive\n");
     udp_async(a, b, local);
-    if (closesocket(a) || closesocket(b) || WSACleanup()) fail("close\n");
+    if (closesocket(a) || closesocket(b)) fail("close\n");
+    tcp_loopback();
+    if (WSACleanup()) fail("cleanup\n");
     test_out("winsock ok\n");
     ExitProcess(0);
 }

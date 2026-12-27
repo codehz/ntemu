@@ -1,6 +1,9 @@
 // Native x64 AFD TLI endpoints. Layouts: System Informer phnt/include/ntafd.h.
 #include "afd.hpp"
 #include <netinet/in.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
 #include <cerrno>
 #include "log.hpp"
 #include "vm.hpp"
@@ -10,6 +13,12 @@ namespace {
 struct Endpoint : File {
     std::vector<u8> context;
     bool nonblocking = false;
+    bool stream = false;
+    u32 sequence = 0;
+    std::map<u32, int> incoming;
+    ~Endpoint() override {
+        for (auto [seq, accepted] : incoming) ::close(accepted);
+    }
     Endpoint() { dev = Dev::Afd; }
 };
 struct OpenPacket {
@@ -28,6 +37,10 @@ static_assert(sizeof(DatagramInfo) == 40 && sizeof(SendInfo) == 104);
 NTSTATUS socket_error() {
     switch (errno) {
         case EADDRINUSE: return 0xc000020a; // STATUS_ADDRESS_ALREADY_EXISTS
+        case ECONNREFUSED: return 0xc0000236;
+        case ECONNRESET: return 0xc000020d;
+        case ENOTCONN: return 0xc0000237;
+        case EPIPE: return 0xc000014b;
         case EADDRNOTAVAIL: return st::INVALID_ADDRESS;
         case EACCES: return st::ACCESS_DENIED;
         case EAGAIN: return st::DEVICE_NOT_READY;
@@ -96,9 +109,11 @@ NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
         if (p.name_length != 15 || std::memcmp(p.name, "AfdOpenPacketXX", 16) || p.value_length < 24 ||
             p.value_length > size - 24) return st::INVALID_PARAMETER;
         LOG_TRACE("[afd] family %u type %u protocol %u transport %u", p.family, p.type, p.protocol, p.transport_length);
-        if (p.family != AF_INET || p.type != SOCK_DGRAM || (p.protocol && p.protocol != IPPROTO_UDP) ||
-            p.transport_length) return st::NOT_SUPPORTED;
-        ep->fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+        ep->stream = p.type == SOCK_STREAM;
+        u32 protocol = ep->stream ? IPPROTO_TCP : IPPROTO_UDP;
+        if (p.family != AF_INET || (!ep->stream && p.type != SOCK_DGRAM) ||
+            (p.protocol && p.protocol != protocol) || p.transport_length) return st::NOT_SUPPORTED;
+        ep->fd = ::socket(AF_INET, p.type | SOCK_CLOEXEC, protocol);
         if (ep->fd < 0) return socket_error();
         ep->owns_fd = true;
     }
@@ -114,8 +129,23 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
     auto& vm = AddressSpace::get();
     if ((size && !vm.readable(in, size)) || (capacity && !vm.writable(out, capacity))) return st::ACCESS_VIOLATION;
     if (code == 0x12024) return afd_poll(in, size, out, capacity, info);
-    std::lock_guard lk(ep.mu);
+    std::unique_lock lk(ep.mu);
     switch (code) {
+        case 0x12037: // QUERY_HANDLES: TLI endpoints have no separate TDI file objects.
+            if (size < 4 || capacity < 16) return st::INVALID_PARAMETER;
+            std::memset(gp<void>(out), 0, 16);
+            info = 16;
+            return st::SUCCESS;
+        case 0x120bf: { // TRANSPORT_IOCTL: SO_REUSE_UNICASTPORT
+            if (size < 32) return st::INVALID_PARAMETER;
+            auto* args = gp<const u32>(in);
+            if (args[0] != 1 || args[1] != 0xffff || args[2] != 0x3007) return st::NOT_SUPPORTED;
+            u64 value = *gp<u64>(in + 16);
+            if (!*gp<u64>(in + 24) || !vm.readable(value, 1)) return st::INVALID_PARAMETER;
+            int enabled = *gp<u8>(value) != 0;
+            return ::setsockopt(ep.fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &enabled, sizeof(enabled))
+                       ? socket_error() : st::SUCCESS;
+        }
         case 0x12047: // SET_CONTEXT
             if (!size || size > 65536) return st::INVALID_PARAMETER;
             ep.context.assign(gp<u8>(in), gp<u8>(in) + size);
@@ -126,18 +156,82 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             info = ep.context.size();
             std::memcpy(gp<void>(out), ep.context.data(), info);
             return st::SUCCESS;
+        case 0x12007: { // CONNECT_JOIN_INFO_TL
+            if (size < 40) return st::INVALID_PARAMETER;
+            sockaddr_in addr;
+            std::memcpy(&addr, gp<void>(in + 24), sizeof(addr));
+            if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
+            return ::connect(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ? socket_error() : st::SUCCESS;
+        }
+        case 0x1200b: { // START_LISTEN
+            if (size < 8 || !ep.stream) return st::INVALID_PARAMETER;
+            sockaddr_in local{};
+            socklen_t len = sizeof(local);
+            if (::getsockname(ep.fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
+            if (local.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::INVALID_ADDRESS;
+            auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
+            return ::listen(ep.fd, backlog) ? socket_error() : st::SUCCESS;
+        }
+        case 0x1200c: // WAIT_FOR_LISTEN
+        case 0x12090: { // WAIT_FOR_LISTEN_LIFO
+            if (!ep.stream || capacity < 20) return st::INVALID_PARAMETER;
+            socklen_t len = 16;
+            lk.unlock();
+            int fd = ::accept4(ep.fd, gp<sockaddr>(out + 4), &len, SOCK_CLOEXEC);
+            if (fd < 0) return socket_error();
+            lk.lock();
+            ep.incoming.emplace(++ep.sequence, fd);
+            *gp<u32>(out) = ep.sequence;
+            info = 4 + len;
+            return st::SUCCESS;
+        }
+        case 0x12010: { // ACCEPT: attach the selected connection to a fresh endpoint
+            if (size < 16) return st::INVALID_PARAMETER;
+            auto it = ep.incoming.find(*gp<u32>(in + 4));
+            if (it == ep.incoming.end()) return st::INVALID_PARAMETER;
+            NTSTATUS s;
+            auto target = ref_as<File>(*gp<u64>(in + 8), ObjType::File, s);
+            if (!target || target->dev != File::Dev::Afd || target.get() == &ep) return st::INVALID_HANDLE;
+            auto& peer = static_cast<Endpoint&>(*target);
+            std::unique_lock peer_lock(peer.mu, std::try_to_lock);
+            if (!peer_lock || !peer.stream) return st::INVALID_PARAMETER;
+            if (::dup3(it->second, peer.fd, O_CLOEXEC) < 0) return socket_error();
+            ::close(it->second);
+            ep.incoming.erase(it);
+            return st::SUCCESS;
+        }
+        case 0x1202b: { // PARTIAL_DISCONNECT
+            if (size < 4) return st::INVALID_PARAMETER;
+            auto mode = *gp<u32>(in);
+            int how = (mode & 7) == 1 ? SHUT_WR : (mode & 7) == 2 ? SHUT_RD : SHUT_RDWR;
+            return ::shutdown(ep.fd, how) ? socket_error() : st::SUCCESS;
+        }
+        case 0x12033: { // QUERY_RECEIVE_INFO
+            if (capacity < 8) return st::BUFFER_TOO_SMALL;
+            int bytes = 0;
+            if (::ioctl(ep.fd, FIONREAD, &bytes)) return socket_error();
+            *gp<u64>(out) = bytes;
+            info = 8;
+            return st::SUCCESS;
+        }
         case 0x12003: { // BIND
             if (size < 20 || capacity < 16) return st::INVALID_PARAMETER;
             sockaddr_in addr;
             std::memcpy(&addr, gp<void>(in + 4), sizeof(addr));
+            // Winsock implicitly binds wildcard before connect. Keep even
+            // wildcard listeners confined to the loopback interface.
+            if (!addr.sin_addr.s_addr) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
             if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return socket_error();
             [[fallthrough]];
         }
+        case 0x1203f: // GET_REMOTE_ADDRESS
         case 0x1202f: { // GET_ADDRESS
             if (capacity < 16) return st::BUFFER_TOO_SMALL;
             socklen_t len = 16;
-            if (::getsockname(ep.fd, gp<sockaddr>(out), &len)) return socket_error();
+            int rc = code == 0x1203f ? ::getpeername(ep.fd, gp<sockaddr>(out), &len)
+                                     : ::getsockname(ep.fd, gp<sockaddr>(out), &len);
+            if (rc) return socket_error();
             info = len;
             return st::SUCCESS;
         }
@@ -158,6 +252,8 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             info = 16;
             return st::SUCCESS;
         }
+        case 0x12017: case 0x1201f:
+            return transfer(ep, code == 0x1201f, true, in, size, info, pending);
         case 0x1201b: case 0x12023:
             return transfer(ep, code == 0x12023, false, in, size, info, pending);
         default: return st::INVALID_DEVICE_REQUEST;
