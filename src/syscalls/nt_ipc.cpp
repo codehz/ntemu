@@ -368,12 +368,42 @@ NTSTATUS exchange(Exchange args) {
             s = dns_rpc(word(60), std::span(io.data).subspan(104),
                         {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
             if (!ok(s)) return s;
-        } else {
-            // GetLsaState: two ULONGs, a null NDR context and status.
-            if (header.total != 112 || word(60) != 0) return st::NOT_SUPPORTED;
+        } else if (word(60) == 0 && header.total == 112) {
+            // SspiCli enumerates by binding index zero before scanning user
+            // providers. Publish the local catalog, not an authentication SSP.
             bytes = 32;
             if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
-            std::memset(gp<void>(args.receive + prefix), 0, bytes);
+            auto* result = gp<u32>(args.receive + prefix);
+            std::memset(result, 0, bytes);
+            result[1] = 1; // binding count
+            result[3] = 1; // non-null NDR context UUID
+        } else {
+            LOG_TRACE("[lsa] method %u size %u", word(60), header.total);
+            if (word(60) != 3 || header.total != 348 || word(124) != 0xd8 || word(128) != 0xd8 ||
+                word(172) != 4 || word(196) || word(200))
+                return st::NOT_SUPPORTED;
+            // LsaCall: context, input length and conformant LPC message.
+            constexpr u32 length = 0xd8;
+            bytes = 12 + length + 32 + 4;
+            if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
+            constexpr char16_t description[] = u"ntemu\0Local SSPI catalog";
+            u64 base = 0, size = sizeof(description);
+            s = vm.allocate(base, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (!ok(s)) return s;
+            // LsaFreeReturnBuffer releases this single allocation by name.
+            std::memcpy(gp<void>(base), description, sizeof(description));
+            auto* result = gp<u32>(args.receive + prefix);
+            std::memset(result, 0, bytes);
+            result[0] = result[2] = length;
+            result[1] = 0x20000;
+            auto* packet = result + 3;
+            packet[0] = 0xd800b0;
+            packet[10] = 4; // GetBinding
+            struct String { u16 length, capacity; u32 reserved; u64 data; };
+            String strings[] = {{10, 12, 0, base}, {sizeof(description) - 14, sizeof(description) - 12, 0, base + 12}};
+            std::memcpy(packet + 18, strings, sizeof(strings));
+            packet[32] = 1; // built-in SSPI dispatch
+            packet[33] = 0x0001ffff; // version 1, no RPC authentication service
         }
         std::memset(gp<void>(args.receive + 40), 0, prefix - 40);
         *gp<u32>(args.receive + 40) = 3; // LRPC_RESPONSE

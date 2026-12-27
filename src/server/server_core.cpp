@@ -83,18 +83,23 @@ void Server::init_namespace() {
         ss.add_object(d);
         k.ns().insert(path, d, existing);
     }
-    // The built-in LSA catalog has no authentication packages; SSPI can
-    // discover user-mode providers after the local catalog is available.
-    if (int dev = ntsync_device(); dev >= 0) {
+    // Built-in services are ready at bootstrap. SCM clients should attempt
+    // the service connection immediately (unavailable services still fail).
+    auto ready_event = [&](const char16_t* path) {
+        int dev = ntsync_device();
+        if (dev < 0) return;
         auto event = std::make_shared<Event>();
         event->sync_fd = ntsync::create_event(dev, true, true);
         if (event->sync_fd >= 0) {
             event->permanent = true;
             ss.add_object(event);
             std::shared_ptr<Object> existing;
-            k.ns().insert(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", event, existing);
+            k.ns().insert(path, event, existing);
         }
-    }
+    };
+    ready_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED");
+    ready_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX");
+    ready_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done");
     auto add_link = [&](const char16_t* path, const char16_t* target) {
         std::shared_ptr<Object> existing;
         auto link = std::make_shared<SymbolicLink>(target);
