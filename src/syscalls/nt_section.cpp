@@ -13,6 +13,7 @@
 
 #include "boot.hpp"
 #include "fs.hpp"
+#include "file_internal.hpp"
 #include "image.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
@@ -28,8 +29,6 @@ namespace nt {
 static std::shared_ptr<SectionImage> section_of(u64 h, NTSTATUS& s) {
     return ref_as<SectionImage>(h, ObjType::Section, s);
 }
-
-static std::shared_ptr<File> file_of_h(u64 h, NTSTATUS& s) { return ref_as<File>(h, ObjType::File, s); }
 
 static std::shared_ptr<SectionImage> make_image_section(const std::string& host_path, const std::u16string& nt_path,
                                                         NTSTATUS& s) {
@@ -111,11 +110,11 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
     std::shared_ptr<SectionImage> sec;
     if (alloc_attrs & SEC_IMAGE) {
         NTSTATUS s;
-        auto f = file_of_h(file_handle, s);
+        auto f = file_of(file_handle, s, nullptr, 0x21);
         if (!f) return s;
         sec = std::make_shared<SectionImage>();
         sec->image = true;
-        sec->fd = ::open(f->host_path.c_str(), O_RDONLY | O_CLOEXEC);
+        sec->fd = ::fcntl(f->fd, F_DUPFD_CLOEXEC, 0);
         if (sec->fd < 0) return st::ACCESS_DENIED;
         sec->owns_fd = true;
         sec->host_path = f->host_path;
@@ -137,14 +136,19 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         u64 size = size_ptr ? *gp<u64>(size_ptr) : 0;
         if (file_handle) {
             NTSTATUS s;
-            auto f = file_of_h(file_handle, s);
+            u32 granted;
+            auto f = file_of(file_handle, s, &granted, 1);
             if (!f) return s;
             struct stat sb;
             fstat(f->fd, &sb);
             if (!size) size = static_cast<u64>(sb.st_size);
             if (!size) return 0xC0000156;  // STATUS_MAPPED_FILE_SIZE_ZERO
-            sec->fd = ::open(f->host_path.c_str(), O_RDWR | O_CLOEXEC);
-            if (sec->fd < 0) sec->fd = ::open(f->host_path.c_str(), O_RDONLY | O_CLOEXEC);
+            bool writable = prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+            if ((writable || size > static_cast<u64>(sb.st_size)) && !(granted & 2)) return st::ACCESS_DENIED;
+            if ((prot & 0xf0) && !(granted & 0x20)) return st::ACCESS_DENIED;
+            // A reduced duplicate may still hold an O_RDWR fd. Limit the section itself.
+            sec->fd = ::open(("/proc/self/fd/" + std::to_string(f->fd)).c_str(),
+                             (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC);
             if (sec->fd < 0) return st::ACCESS_DENIED;
             sec->owns_fd = true;
             sec->host_path = f->host_path;
