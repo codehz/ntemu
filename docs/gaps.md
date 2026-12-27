@@ -9,7 +9,7 @@
 | 入口 | 实测结果 |
 | --- | --- |
 | `make test` | 45/45 通过，包括 x87、跨 DLL 展开、嵌套重抛及默认 root 下的注册表读写和事务 |
-| `make check`、`make compat` | 冒烟检查通过；CMD 7/7 通过，未跳过 `pipe`、`path` 或 `sort` |
+| `make check`、`make compat` | 冒烟检查通过；CMD 8/8 通过，包括批处理和多行排序，无跳过 |
 | `registry-host`、`registry-mutation-host`、`registry-persistence-host`、`registry-cold` | 三组宿主测试及跨 server 共享、重启恢复均通过 |
 | `python-concurrency`、`python-net`、`python3 tests/curl_http.py` | 11 个并发子目标通过，回环网络通过，Windows curl 请求 `/ntemu` 返回 HTTP 200 |
 | `python-soak` | 8 个场景各通过 12 轮，包括进程池、Manager、共享内存、进程反复创建退出及下列 IOCP 场景 |
@@ -19,7 +19,7 @@
 
 **IOCP 退出统计。** `owners` 只统计仍持有引用的 guest 进程，不包括服务端内部引用。`io-exit`、`shared-io`、`consumers`、`batches` 的 `build/soak-<场景>.server.tsv` 末行均为 `procs=0`、`owners=0`、`surviving_ports=0`。重跑[压力测试](../tests/python_soak.py)会覆盖同名报告。
 
-**CMD 补充实测（未纳入 `make compat`）。** `sort` 从重定向输入读取 `zulu`、`alpha`、`bravo`，按 `alpha`、`bravo`、`zulu` 输出并返回 0。两层 `call :标签` 将 `nested-ok` 重定向到文件，退出码 7 逐层传回，但 stderr 报找不到 `ext-ms-win-cmd-util-l1-1-0.dll:CmdBatNotificationStub` 和指定模块。
+**旧 rootfs 升级。** 若运行 `.cmd` 时 stderr 报找不到 `ext-ms-win-cmd-util-l1-1-0.dll:CmdBatNotificationStub`，请从同一 Windows 镜像补齐 `Windows/System32/cmdext.dll`。新版提取脚本默认包含该文件；已有缓存 WIM 时可运行 `python3 scripts/extract_rootfs.py --cli`。
 
 ## 已知限制
 
@@ -40,7 +40,7 @@
 
 以下是仓库回归尚不能回答的问题，不代表应用已知无法运行。验收应使用 Windows x64 程序，不能用宿主程序替代。
 
-- **CMD**：`make compat` 只运行短命令，单行 `echo abc | sort` 不验证排序顺序。多行排序、批处理嵌套调用及其 stderr 仍缺自动回归。
+- **CMD**：已覆盖两层 `call :标签`、输出重定向和退出码传播，尚未覆盖延迟环境变量展开及复杂 `for /f` 脚本。
 - **Ninja**：用 Windows `ninja.exe` 并行构建多个目标，检查无改动时不重建、修改输入后只重建受影响的目标，以及子命令失败时的退出码。
 - **Node.js**：用 Windows `node.exe` 启动子进程，检查 stdout/stderr 管道、流结束和非零退出码传播。
 - **Python**：Windows Embeddable 包的选定标准库用例不覆盖 pip 安装、第三方原生扩展加载或完整标准库。
@@ -58,7 +58,7 @@
 | 入口 | 检查内容 |
 | --- | --- |
 | `make check` | 检查 `hello.exe` 输出 `hello world`、`hello_exit.exe` 退出码为 42。即使指定了其他 root，也仅在默认路径 `rootfs/Windows/System32/cmd.exe` 存在时检查 CMD 回显 |
-| `make compat` | 必须有 `cmd.exe`，检查 `dir /b`、`cd`、环境继承和子进程退出码。缺少 `findstr.exe`、`where.exe` 或 `sort.exe` 时分别跳过 `pipe`、`path` 或 `sort`；目标成功仍需查看 `SKIP` 才能确认覆盖范围 |
+| `make compat` | 需要 `cmd.exe` 和 `cmdext.dll`。检查目录、环境继承、子进程退出码及批处理嵌套调用（文件内容正确、stdout/stderr 为空、退出码 7）。缺少 `findstr.exe`、`where.exe` 或 `sort.exe` 时分别跳过 `pipe`、`path` 或多行 `sort` |
 | `make test` | 除上述用例外，还检查进程、同步、命名空间、LPC/ALPC、IOCP、线程池、管道、Winsock 和 localhost 解析 |
 | `make registry-host` / `make registry-mutation-host` / `make registry-persistence-host` | 分别检查名称、hive、树和信息布局，键修改，以及日志、快照与恢复 |
 | `make registry-cold` | 在临时 root 用四个独立 socket 并发读取 SYSTEM（要求 ACP 936）。随后跨 server 读写，检查其他客户端仍活跃时原 owner 不退出；全部退出后重启，持久值应保留、易失键应消失 |

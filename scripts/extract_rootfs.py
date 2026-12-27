@@ -34,6 +34,7 @@ CORE = [
     "Windows/System32/locale.nls",
     "Windows/Globalization/Sorting/SortDefault.nls",
     "Windows/System32/cmd.exe",
+    "Windows/System32/cmdext.dll",  # CmdBatNotificationStub for batch scripts
     "Windows/System32/conhost.exe",
 ]
 CLI = [f"Windows/System32/{name}" for name in (
