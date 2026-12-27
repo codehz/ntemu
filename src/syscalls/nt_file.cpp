@@ -38,6 +38,9 @@
 
 namespace nt {
 
+std::shared_ptr<File> tls_open();
+NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen, u64& bytes);
+
 constexpr u32 FILE_SUPERSEDE = 0, FILE_OPEN = 1, FILE_CREATE = 2, FILE_OPEN_IF = 3, FILE_OVERWRITE = 4,
               FILE_OVERWRITE_IF = 5;
 constexpr u32 FILE_SUPERSEDED = 0, FILE_OPENED = 1, FILE_CREATED = 2, FILE_OVERWRITTEN = 3;
@@ -809,6 +812,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             (!ea_len && d.starts_with(u"AFD\\") && d.size() > 4 && d.find(u'\\', 4) == d.npos)) {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
+        } else if (d == u"NTEMUTLS") {
+            f = tls_open();
         } else if (d == u"NSI") {
             f = std::make_shared<File>();
             f->dev = File::Dev::Nsi;
@@ -1293,6 +1298,14 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (f->dev == File::Dev::Tls) {
+        if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
+        u64 bytes = 0;
+        s = tls_ioctl(*f, code, inbuf, inlen, outbuf, outlen, bytes);
+        if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
+        else put_iosb(iosb, s, 0);
+        return s;
+    }
     if (f->dev == File::Dev::Nsi) {
         s = nsi_ioctl(code, inbuf, inlen);
         if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, 0, !file_is_sync(*f));
