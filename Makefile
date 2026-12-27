@@ -72,7 +72,16 @@ python-files: all
 python-spawn: all
 	@python3 tests/python_spawn.py
 
-python-concurrency: python-threads python-subprocess python-spawn python-files
+python-queue: all
+	@python3 tests/python_queue.py
+
+python-pool: all
+	@python3 tests/python_pool.py
+
+python-wal: all
+	@python3 tests/python_wal.py
+
+python-concurrency: python-threads python-subprocess python-spawn python-queue python-pool python-files python-wal
 
 build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	@mkdir -p build/tests
@@ -96,4 +105,5 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess python-spawn python-files python-concurrency
+.PHONY: all clean hello check tests test compat registry-cold python-net python-threads python-subprocess \
+        python-spawn python-queue python-pool python-files python-wal python-concurrency
