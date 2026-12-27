@@ -1,5 +1,11 @@
 #include "nsi.hpp"
 #include "vm.hpp"
+#include "fs.hpp"
+#include <arpa/inet.h>
+#include <fstream>
+#include <sstream>
+#include <span>
+#include <strings.h>
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -188,6 +194,37 @@ struct Enumeration {
     }
 };
 
+// Guest hosts aliases take precedence over the host NSS configuration.
+u32 hosts_lookup(std::string name, std::span<sockaddr_in6> addresses) {
+    ResolvedPath path;
+    if (!ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\drivers\\etc\\hosts", path)) || !path.exists) return 0;
+    if (name.ends_with('.')) name.pop_back();
+    std::ifstream file(path.host);
+    std::string line, ip, alias;
+    u32 count = 0;
+    while (count < addresses.size() && std::getline(file, line)) {
+        if (line.find('\0') != line.npos) continue;
+        if (auto comment = line.find('#'); comment != line.npos) line.resize(comment);
+        std::istringstream fields(std::move(line));
+        if (!(fields >> ip)) continue;
+        while (fields >> alias) {
+            if (alias.ends_with('.')) alias.pop_back();
+            if (strcasecmp(alias.c_str(), name.c_str())) continue;
+            sockaddr_in v4{};
+            v4.sin_family = AF_INET;
+            auto& addr = addresses[count];
+            if (inet_pton(AF_INET, ip.c_str(), &v4.sin_addr) == 1)
+                std::memcpy(&addr, &v4, sizeof(v4));
+            else if (inet_pton(AF_INET6, ip.c_str(), &addr.sin6_addr) == 1)
+                addr.sin6_family = 23;
+            else break;
+            ++count;
+            break;
+        }
+    }
+    return count;
+}
+
 // Private METHOD_NEITHER request shared with tools/netns.c. Resolve on the
 // calling thread, never in the shared kernel server or io_uring consumer.
 NTSTATUS resolve_name(u64 input, u32 length) {
@@ -203,6 +240,11 @@ NTSTATUS resolve_name(u64 input, u32 length) {
     std::memcpy(lookup.name, reinterpret_cast<void*>(input), sizeof(lookup.name));
     if (lookup.name[255] || !lookup.name[0]) return st::INVALID_PARAMETER;
     auto name = narrow(lookup.name);
+    lookup.count = hosts_lookup(name, lookup.addresses);
+    if (lookup.count) {
+        std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
+        return st::SUCCESS;
+    }
     addrinfo hints{}, *list = nullptr;
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(name.c_str(), nullptr, &hints, &list)) return st::NOT_FOUND;
