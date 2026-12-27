@@ -194,8 +194,9 @@ NTSYS(NtQuerySecurityAttributesToken) {
     auto& vm = AddressSpace::get();
     auto count = c.arg32(2);
     if (count && !vm.readable(c.arg(1), u64(count) * sizeof(UnicodeString))) return st::ACCESS_VIOLATION;
-    // Local tokens have no package identity or claim attributes. Both full
-    // and filtered queries return a versioned empty attribute list.
+    // Local tokens have no package identity or claim attributes. Named
+    // queries distinguish missing claims from a successful full enumeration.
+    if (count) return st::NOT_FOUND;
     struct Attributes { u16 version, reserved; u32 count; u64 entries; } result{1, 0, 0, 0};
     if (!vm.writable(c.arg(5), 4)) return st::ACCESS_VIOLATION;
     *gp<u32>(c.arg(5)) = sizeof(result);

@@ -33,6 +33,9 @@ void mainCRTStartup(void) {
     if (!attributes || attributes(primary, 0, 0, 0, 0, &need) != 0xc0000023 || need != sizeof(claims) ||
         attributes(primary, 0, 0, claims, need, &need) || claims[0] != 1 || claims[1])
         test_fail("unpackaged token claims\n", 10);
+    ULONG_PTR filter[] = {0x00080006, (ULONG_PTR)L"app"};
+    if (attributes(primary, filter, 1, claims, sizeof(claims), &need) != 0xc0000225)
+        test_fail("missing token claim\n", 11);
     if (NtSetInformationThread(self, 5, &primary, 8) != 0xc00000a8) test_fail("bad type\n", 4);
     if (NtDuplicateToken(primary, 0, attrs, 0, 2, &copy) || NtSetInformationThread(self, 5, &copy, 8))
         test_fail("assign\n", 5);
