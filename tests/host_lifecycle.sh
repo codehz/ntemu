@@ -65,12 +65,13 @@ def hosts():
     return result
 
 
-def demanded(keys, scm_pid):
-    # Every normal observation queries both SCM and EPM. The legacy services
-    # kind combines them; identity-qualified kinds must cover both roles.
+def demanded(keys, scm_pid, epm):
+    # A failed lookup can stop before bootstrap or after starting a host.
     scm = [key for key in keys if key[1] == scm_pid]
     check(len(scm) == 1, f'hosts={keys} service_pid={scm_pid}')
-    roles = {'SCM'} if scm[0][0] == 'services' else {'SCM', 'EPM'}
+    roles = {'SCM'}
+    if len(keys) > 1 or not epm.startswith('err:'):
+        roles.add('EPM')
     check(len(keys) == len({identity for identity, _ in keys}) == len(roles),
           f'demanded={roles} hosts={keys}')
     return scm[0]
@@ -143,11 +144,17 @@ def finish(job):
     return output
 
 
-def observe(job=None):
+def observation(job=None):
     output = finish(job or launch())
     match = re.search(r'scm=ok service=ok .*full=ok .*service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
-    return match[1]
+    epm = re.search(r' epm:(err:\d+|ncacn_np:\S+)', output)
+    check(epm, output)
+    return match[1], epm[1]
+
+
+def observe():
+    return observation()[0]
 
 
 def concurrent():
@@ -158,18 +165,20 @@ def concurrent():
         seen.update(hosts())
         return all(p.poll() is not None for p, _ in jobs)
     until(done, 'cold start')
-    pids = [observe(job) for job in jobs]
+    results = [observation(job) for job in jobs]
+    pids = [pid for pid, _ in results]
     current = set(hosts())
     seen.update(current)
     check(len(set(pids)) == 1 and current == seen, f'hosts={seen} service_pid={pids}')
-    demanded(seen, pids[0])
+    for pid, epm in results:
+        demanded(seen, pid, epm)
     return f'hosts={sorted(seen)} clients=3 service_pid={pids[0]}'
 
 
 def trigger():
-    first = observe()
+    first, epm = observation()
     before = hosts()
-    demanded(set(before), first)
+    demanded(set(before), first, epm)
     second = observe()
     check(first == second and before == hosts(), f'restarted {first}->{second}')
     return 'service_pid=' + first
@@ -185,8 +194,8 @@ def startup():
 
 
 def runtime():
-    first = observe()
-    scm = demanded(set(hosts()), first)
+    first, epm = observation()
+    scm = demanded(set(hosts()), first, epm)
     job = holding()
     server = one('server')
     kill(scm)
@@ -202,11 +211,11 @@ class Skip(Exception):
 
 
 def split():
-    first = observe()
+    first, binding = observation()
     before = hosts()
-    scm = demanded(set(before), first)
+    scm = demanded(set(before), first, binding)
     if len(before) == 1:
-        raise Skip('SCM and EPM share one host')
+        raise Skip(f'epm:{binding}; no non-SCM host observed after lookup')
     epm, = set(before) - {scm}
     # -H retries the retained SCM handle, then performs a fresh EPM lookup.
     job = holding()
@@ -215,7 +224,7 @@ def split():
     check(' old=ok ' in output and f' service_pid={first} ' in output and
           ' epm:ncacn_np:' in output, output)
     after = hosts()
-    demanded(set(after), first)
+    demanded(set(after), first, binding)
     replacement, = set(after) - {scm}
     check(after[scm] == before[scm] and replacement[0] == epm[0] and replacement != epm,
           f'hosts={before}->{after}')
@@ -229,9 +238,9 @@ def idle():
 
 
 def death():
-    first = observe()
+    first, epm = observation()
     running = hosts()
-    demanded(set(running), first)
+    demanded(set(running), first, epm)
     server = kill('server')
     detail = settle()
     return f'server={server} hosts={sorted(running)} gone; {detail}'
