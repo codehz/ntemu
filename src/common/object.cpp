@@ -12,6 +12,18 @@ Object::~Object() {
     if (sync_fd >= 0) ::close(sync_fd);
 }
 
+Thread::~Thread() {
+    if (alert_fd >= 0) ::close(alert_fd);
+}
+
+void Thread::close_alerts() {
+    std::lock_guard lk(alert_mu);
+    exited = true;
+    apcs.clear();
+    if (alert_fd >= 0) ::close(alert_fd);
+    alert_fd = -1;
+}
+
 HandleTable& handles() { return process().handles; }
 
 const char* type_name(ObjType t) {

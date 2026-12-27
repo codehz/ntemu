@@ -608,8 +608,5 @@ NTSYS(NtYieldExecution) {
     return st::NO_YIELD_PERFORMED;
 }
 
-NTSYS(NtAlertThread) { return st::SUCCESS; }
-NTSYS(NtAlertResumeThread) { return st::SUCCESS; }
-NTSYS(NtTestAlert) { return st::SUCCESS; }
 
 }  // namespace nt

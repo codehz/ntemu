@@ -1,6 +1,7 @@
 // Kernel objects and the per-process handle table.
 #pragma once
 #include <atomic>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -59,6 +60,10 @@ private:
     std::vector<u32> free_;
 };
 
+struct UserApc {
+    u64 routine, context, arg1, arg2;
+};
+
 struct Thread : Object {
     Thread() : Object(ObjType::Thread) {}
     u64 pid = 0;  // owning process
@@ -73,6 +78,15 @@ struct Thread : Object {
     std::atomic<u64> host_tid{0};
     std::atomic<bool> suspended{false};
     ThreadControl* suspend_gate = nullptr;
+
+    // Local guest threads only. The manual event is allocated on first
+    // alertable wait and tracks both pending APCs and explicit alerts.
+    std::mutex alert_mu;
+    std::list<UserApc> apcs;
+    bool alerted = false;
+    int alert_fd = -1;
+    void close_alerts();
+    ~Thread() override;
 };
 
 struct Process : Object {

@@ -22,6 +22,7 @@
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
+#include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -430,12 +431,106 @@ NTSYS(NtOpenProcess) {
     return st::SUCCESS;
 }
 
+namespace {
+NTSTATUS notify_thread(Call& c, const UserApc* apc) {
+    NTSTATUS s;
+    auto th = thread_of(c, c.arg(0), s);
+    if (!th) return s;
+    if (th->pid != process().pid) return st::NOT_SUPPORTED;
+    std::lock_guard lk(th->alert_mu);
+    if (th->exited) return st::THREAD_IS_TERMINATING;
+    if (th->alert_fd >= 0 && !th->alerted && th->apcs.empty() && ntsync::event_set(th->alert_fd) < 0)
+        return st::UNSUCCESSFUL;
+    if (apc) th->apcs.push_back(*apc);
+    else th->alerted = true;
+    return st::SUCCESS;
+}
+
+NTSTATUS queue_apc(Call& c, int first) {
+    UserApc apc{c.arg(first), c.arg(first + 1), c.arg(first + 2), c.arg(first + 3)};
+    if (!apc.routine) return st::INVALID_PARAMETER;
+    return notify_thread(c, &apc);
+}
+
+struct ApcFrame {
+    Context ctx;
+    u8 context_ex[0x20];
+    u32 type, flags;
+    u64 reserved[2];
+    u64 rip, cs, eflags, rsp, ss;
+};
+static_assert(offsetof(ApcFrame, type) == 0x4f0);
+}  // namespace
+
+NTSYS(NtQueueApcThread) { return queue_apc(c, 1); }
+NTSYS(NtQueueApcThreadEx) { return c.arg(1) ? st::NOT_SUPPORTED : queue_apc(c, 2); }
+NTSYS(NtQueueApcThreadEx2) { return c.arg(1) || c.arg32(2) ? st::NOT_SUPPORTED : queue_apc(c, 3); }
+NTSYS(NtAlertThread) { return notify_thread(c, nullptr); }
+
+int prepare_alert_wait() {
+    auto& th = *t_self;
+    std::lock_guard lk(th.alert_mu);
+    if (th.alert_fd < 0)
+        th.alert_fd = ntsync::create_event(ntsync_device_fd(), true, th.alerted || !th.apcs.empty());
+    return th.alert_fd;
+}
+
+// KiUserApcDispatcher reads the home slots at RSP and calls NtContinueEx
+// with TestAlert set. Each subsequent APC reuses the original resume stack.
+NTSTATUS deliver_alert(Call& c, NTSTATUS resume_status) {
+    auto& th = *t_self;
+    std::lock_guard lk(th.alert_mu);
+    if (th.alerted) {
+        th.alerted = false;
+        if (th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
+        return st::ALERTED;
+    }
+    if (th.apcs.empty()) return st::SUCCESS;
+    if (!g_ntdll.KiUserApcDispatcher) return st::NOT_SUPPORTED;
+    u64 top = align_down(c.rsp(), 16);
+    if (top < sizeof(ApcFrame)) return st::STACK_OVERFLOW;
+    u64 sp = top - sizeof(ApcFrame);
+    if (!AddressSpace::get().writable(sp, sizeof(ApcFrame))) return st::STACK_OVERFLOW;
+    auto& frame = *gp<ApcFrame>(sp);
+    auto& ctx = frame.ctx;
+    context_from_uc(c.uc, ctx);
+    if (!c.replaced) ctx.Rax = resume_status;
+    const auto& a = th.apcs.front();
+    ctx.P1Home = a.context;
+    ctx.P2Home = a.arg1;
+    ctx.P3Home = a.arg2;
+    ctx.P4Home = a.routine;
+    std::memset(frame.context_ex, 0, sizeof(frame.context_ex));
+    frame.type = 2; // KCONTINUE_APC
+    frame.flags = 1; // KCONTINUE_FLAG_TEST_ALERT
+    frame.reserved[0] = frame.reserved[1] = 0;
+    frame.rip = ctx.Rip;
+    frame.cs = ctx.SegCs;
+    frame.eflags = ctx.EFlags;
+    frame.rsp = ctx.Rsp;
+    frame.ss = ctx.SegSs;
+    th.apcs.pop_front();
+    if (th.apcs.empty() && th.alert_fd >= 0) ntsync::event_reset(th.alert_fd);
+    c.reg(REG_RSP) = sp;
+    c.reg(REG_RIP) = g_ntdll.KiUserApcDispatcher;
+    c.reg(REG_EFL) &= ~0x500ull;
+    c.replaced = true;
+    return st::USER_APC;
+}
+
+NTSYS(NtTestAlert) {
+    NTSTATUS s = deliver_alert(c, st::SUCCESS);
+    return s == st::USER_APC ? st::SUCCESS : s;
+}
+
 // ---- contexts and exceptions -----------------------------------------------------------------
 
 NTSYS(NtContinue) {
+    bool test = c.flag(1);
     Context ctx;
     std::memcpy(&ctx, gp<void>(c.arg(0)), sizeof(ctx));
     apply_context(c, ctx);
+    if (test) deliver_alert(c, st::SUCCESS);
     return st::SUCCESS;
 }
 
@@ -443,9 +538,13 @@ NTSYS(NtContinueEx) {
     Context ctx;
     std::memcpy(&ctx, gp<void>(c.arg(0)), sizeof(ctx));
     u64 arg = c.arg(1);
-    // A small value is a BOOLEAN TestAlert; otherwise a KCONTINUE_ARGUMENT {Flags}.
-    (void)arg;
+    bool test = arg != 0;
+    if (arg > 0xff) {
+        if (!AddressSpace::get().readable(arg, 8)) return st::ACCESS_VIOLATION;
+        test = (*gp<u32>(arg + 4) & 1) != 0;
+    }
     apply_context(c, ctx);
+    if (test) deliver_alert(c, st::SUCCESS);
     return st::SUCCESS;
 }
 
@@ -590,6 +689,7 @@ NTSYS(NtTerminateThread) {
     if (th.get() == t_self) exit_current_thread(status);
     if (!th->server_obj) return st::INVALID_HANDLE;
     client().terminate_thread(th->server_obj, status);
+    if (th->pid == process().pid) th->close_alerts();
     return st::SUCCESS;
 }
 
@@ -680,6 +780,11 @@ NTSYS(NtResumeThread) {
     th->suspended.store(false);
     if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
     return st::SUCCESS;
+}
+
+NTSYS(NtAlertResumeThread) {
+    auto s = notify_thread(c, nullptr);
+    return ok(s) ? sys_NtResumeThread(c) : s;
 }
 
 NTSYS(NtSuspendThread) {

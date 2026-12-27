@@ -316,6 +316,7 @@ void exit_process(u32 status) {
 void exit_current_thread(u32 status) {
     auto th = thread_ref();
     if (!th) _exit(static_cast<int>(status));
+    th->close_alerts();
     bool last = true;
     if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
     client().disconnect();
