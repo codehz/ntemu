@@ -156,13 +156,17 @@ static void post_iocp_background(u64 server_obj, u64 key, u64 context, NTSTATUS 
 static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine, u64 apc_context,
                         u64 iosb, NTSTATUS status, u64 info, bool async_handle) {
     u64 port = 0, key = 0;
-    if (async_handle && !apc_routine && apc_context && !(event_raw & 1)) {
+    // A successful inline request can be handled by the issuer instead of the
+    // port. Requests returned as STATUS_PENDING still post in finish_pending.
+    u32 modes = f->notification_modes.load();
+    bool skip_port = ok(status) && (modes & File::skip_port_on_success);
+    if (async_handle && !skip_port && !apc_routine && apc_context && !(event_raw & 1)) {
         std::lock_guard lk(f->mu);
         if (!ok(pin_completion(*f, port, key))) port = 0;
     }
     put_iosb(iosb, status, info);
     if (event_raw) event_signal(event_raw);
-    if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+    if (f->sync_fd >= 0 && !(modes & File::skip_handle_event)) ntsync::event_set(f->sync_fd);
     if (apc_routine && ok(status)) {
         if (auto th = thread_ref())
             enqueue_apc(*th, UserApc{apc_routine, apc_context, iosb, 0});
@@ -189,7 +193,8 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     }
     put_iosb(op->iosb, status, info);
     if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
-    if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+    if (f->sync_fd >= 0 && !(f->notification_modes.load() & File::skip_handle_event))
+        ntsync::event_set(f->sync_fd);
     if (op->apc_routine && op->apc_thread)
         enqueue_apc(*op->apc_thread, UserApc{op->apc_routine, op->apc_context, op->iosb, 0});
     if (op->iocp_port)

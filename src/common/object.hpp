@@ -190,6 +190,8 @@ struct File : Object {
     bool set_pos(i64 p);
     std::shared_ptr<Object> completion_port;
     u64 completion_key = 0;
+    static constexpr u32 skip_port_on_success = 1, skip_handle_event = 2;
+    std::atomic<u32> notification_modes{0};
     std::shared_ptr<FileIoState> io_state;
     int local_close_fd = -1; // lazy eventfd shared by AFD polls observing last close
     bool locally_closed = false;

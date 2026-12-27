@@ -95,6 +95,10 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written,
     std::u16string name_no_drive = nt.size() > 2 && nt[1] == u':' ? nt.substr(2) : nt;
     if (!name_no_drive.empty() && name_no_drive[0] != u'\\') name_no_drive = u"\\" + name_no_drive;
     switch (cls) {
+        case 41:  // FileIoCompletionNotificationInformation
+            if (!need(4)) return st::INFO_LENGTH_MISMATCH;
+            *gp<u32>(buf) = f->notification_modes.load();
+            return st::SUCCESS;
         case 23: {  // FilePipeInformation
             if (f->dev != File::Dev::Pipe) return st::INVALID_DEVICE_REQUEST;
             if (!need(8)) return st::INFO_LENGTH_MISMATCH;
@@ -261,6 +265,15 @@ NTSYS(NtSetInformationFile) {
         if ((cls == 10 || cls == 65 || cls == 13 || cls == 64) && !(granted & 0x10000)) return st::ACCESS_DENIED;
     }
     switch (cls) {
+        case 41: {  // FileIoCompletionNotificationInformation
+            if (len < 4) return st::INFO_LENGTH_MISMATCH;
+            if (!AddressSpace::get().readable(buf, 4)) return st::ACCESS_VIOLATION;
+            u32 modes = *gp<u32>(buf);
+            if (modes & ~(File::skip_port_on_success | File::skip_handle_event)) return st::INVALID_PARAMETER;
+            if ((modes & File::skip_port_on_success) && file_is_sync(*f)) return st::INVALID_PARAMETER;
+            f->notification_modes.fetch_or(modes);
+            break;
+        }
         case 23: {  // FilePipeInformation
             if (f->dev != File::Dev::Pipe) return st::INVALID_DEVICE_REQUEST;
             if (len < 8) return st::INFO_LENGTH_MISMATCH;
