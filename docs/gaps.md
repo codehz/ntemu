@@ -35,7 +35,7 @@
 | IOCP 与原生线程池 | 单包和批量取包、跨进程消费、工作/等待/定时器/I/O 回调 | 未实施 IOCP 工作线程并发配额；等待完成包不支持互斥体，工作线程工厂不支持 ALPC 延迟工作 |
 | 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
 | 注册表 | 原生 hive 只读，同一 root 下不同 server 共享修改层；支持持久化、跨进程通知、WOW64 视图和事务 | 并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
-| 网络 | 宿主 IPv4/IPv6 TCP、UDP、双栈监听、异步 Poll、AcceptEx/ConnectEx、取消、半关闭及 IP Helper 单播地址表 | 尚无完整 DHCP RPC、`GetAdaptersAddresses`、路由表和接口变更通知 |
+| 网络 | 宿主 IPv4/IPv6 TCP、UDP、双栈监听、异步 Poll、AcceptEx/ConnectEx、取消和半关闭；IP Helper 支持单播地址表、接口索引与 LUID 互转、`GetIfTable2` 和 `GetIfEntry2` | `GetAdaptersAddresses` 仍受 DHCP RPC 限制；尚无完整路由表、接口变更通知和 Schannel 支持 |
 | 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
@@ -69,5 +69,6 @@
 | `make python-concurrency` | 线程、子进程、spawn、队列、进程池、文件、SQLite WAL、共享内存、Manager 和 worker 异常退出 |
 | `make python-soak` | 多轮采样同一 guest 和私有 server 的资源。可用 `make python-soak-io`、`make python-soak-shared-io`、`make python-soak-consumers` 分别定位进程退出清理、共享 IOCP、并发与批量取包 |
 | `make python-net` / `python3 tests/curl_http.py` | Windows Python 的 socket、selectors、asyncio Proactor 回环收发与取消；Windows curl 请求本地 HTTP 服务 |
+| `make python-https` | Windows Python 以默认 TLS 校验请求本地 HTTPS 服务，并拒绝主机名不匹配和不受信任的证书；不覆盖 Schannel |
 
 定位失败时，先用 `--log 0` 记录 stdout、退出码和超时，再用 `--log 2` 检查返回状态与调用模块，必要时用 `--log 3` 查看对象、文件和内存操作。先排除缺少 EXE、DLL、语言资源或宿主设备的情况。加载器和 CRT 会探测可选服务，单条 `not implemented` 日志不足以认定根因。

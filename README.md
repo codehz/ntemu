@@ -50,6 +50,7 @@ curl -fL https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zi
 echo '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3  .work/python312.zip' | sha256sum -c -
 unzip .work/python312.zip -d .work/python312
 make python-net  # 也可用 NTEMU_PYTHON 指定已解压的 python.exe
+make python-https  # 另需宿主 openssl；离线验证 HTTPS、证书信任与主机名检查
 make python-concurrency  # 线程、多进程、共享内存、文件和 SQLite WAL
 # 同一回归也可运行新版 Windows Embeddable 包
 NTEMU_PYTHON=.work/python314/python.exe make python-net
@@ -131,6 +132,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
+  使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。
+  这不会修改 Windows 证书存储。系统自带的 `curl.exe` 使用 Schannel，尚不能建立 HTTPS 连接。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
