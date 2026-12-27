@@ -1,4 +1,5 @@
 """Sample the same Windows process and private server between workload rounds."""
+from collections import deque
 import os
 from pathlib import Path
 import re
@@ -24,12 +25,38 @@ def server_pid(path):
         return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
 
 
+def minima(rows):
+    return tuple(map(min, zip(*rows)))
+
+
+class History:
+    def __init__(self, rounds):
+        self.width = min(4, (rounds - 1) // 2)
+        self.first = []
+        self.last = deque(maxlen=self.width)
+        # Eight equal-time buckets after warmup, with at least four samples
+        # each. Keep just their minima; the TSV retains every observation.
+        self.warmup = max(4, rounds // 8)
+        self.span = rounds - self.warmup
+        self.windows = []
+
+    def record(self, i, values):
+        if i == 0:
+            return
+        if i <= self.width:
+            self.first.append(values)
+        self.last.append(values)
+        if self.span >= 32 and i >= self.warmup:
+            index = (i - self.warmup) * 8 // self.span
+            if index == len(self.windows):
+                self.windows.append(values)
+            else:
+                self.windows[index] = minima((self.windows[index], values))
+
+
 def check_growth(scenario, role, samples, report):
-    # Ignore startup. Compare low-water marks so a finishing RPC or a
-    # handler still shutting down at one checkpoint isn't counted as a leak.
-    width = min(4, (len(samples) - 1) // 2)
-    first = map(min, zip(*samples[1:1 + width]))
-    last = map(min, zip(*samples[-width:]))
+    first = minima(samples.first)
+    last = minima(samples.last)
     growth = [end - start for start, end in zip(first, last)]
     # Allow some cached pthread stacks and allocator high-water variation.
     limits = (3, 1, 24 * 1024, 8 * 1024)
@@ -38,6 +65,15 @@ def check_growth(scenario, role, samples, report):
     for metric, delta, limit in zip(metrics, growth, limits):
         if delta > limit:
             raise SystemExit(f'{scenario} {role}: {metric} grew by {delta} (limit {limit}); see {report}')
+
+    # Require progress in both halves, not a single cache expansion.
+    # Allow occasional dips but reject repeated rises below the hard caps.
+    for metric, series, floor in zip(metrics, zip(*samples.windows), (2, 1, 4096, 1024)):
+        steps = [b - a for a, b in zip(series, series[1:])]
+        if (series[-1] - series[0] >= floor and series[0] < series[3] < series[-1]
+                and sum(step > 0 for step in steps) >= 3
+                and sum(step < 0 for step in steps) <= 1):
+            raise SystemExit(f'{scenario} {role}: rising {metric} idle minima {series}; see {report}')
 
 
 def run(scenario, rounds, path):
@@ -66,10 +102,10 @@ def run(scenario, rounds, path):
                         if not match:
                             raise SystemExit(f'Missing Manager host PID; see {log}')
                         roles['manager'] = int(match[1])
-                    samples = {role: [] for role in roles}
+                    samples = {role: History(rounds) for role in roles}
                 for role, pid in roles.items():
                     values = sample(pid)
-                    samples[role].append(values)
+                    samples[role].record(i, values)
                     print(i, role, *values, sep='\t', file=out, flush=True)
                 proc.stdin.write(b'next\n')
                 proc.stdin.flush()
@@ -83,10 +119,18 @@ def run(scenario, rounds, path):
     print(f'PASS {scenario}: {rounds} rounds; {report}')
 
 
-exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
-rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))
-if rounds < 4:
-    raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
-for scenario in ['pools', 'manager', 'shm']:
-    with tempfile.TemporaryDirectory() as directory:
-        run(scenario, rounds, directory + '/nt.sock')
+if __name__ == '__main__':
+    exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
+    try:
+        rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))
+    except ValueError:
+        raise SystemExit('NTEMU_SOAK_ROUNDS must be an integer')
+    if rounds < 4:
+        raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
+    available = ('pools', 'manager', 'shm', 'churn')
+    selected = os.getenv('NTEMU_SOAK_SCENARIOS', ','.join(available)).replace(',', ' ').split()
+    if not selected or not set(selected).issubset(available):
+        raise SystemExit(f'NTEMU_SOAK_SCENARIOS must select from {", ".join(available)}')
+    for scenario in dict.fromkeys(selected):
+        with tempfile.TemporaryDirectory() as directory:
+            run(scenario, rounds, directory + '/nt.sock')

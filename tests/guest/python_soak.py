@@ -95,6 +95,14 @@ def mappings(ctx, iteration):
         child.close()
 
 
+def churn(ctx, iteration):
+    # Reuse the same mapping name across both exit paths, with a full
+    # generation of pool and executor workers between them.
+    mappings(ctx, iteration)
+    pools(ctx, iteration)
+    mappings(ctx, iteration + 1)
+
+
 def checkpoint(i, manager):
     gc.collect()
     assert mp.active_children() == ([manager._process] if manager else [])
@@ -108,13 +116,13 @@ if __name__ == '__main__':
     scenario, count = sys.argv[1:]
     with ctx.Manager() if scenario == 'manager' else nullcontext() as manager:
         values = manager.dict() if manager else None
+        if not manager:
+            workload = {'pools': pools, 'shm': mappings, 'churn': churn}[scenario]
         for i in range(int(count)):
             if manager:
                 clients(ctx, values)
-            elif scenario == 'shm':
-                mappings(ctx, i)
             else:
-                pools(ctx, i)
+                workload(ctx, i)
             checkpoint(i, manager)
     if manager:
         assert manager._process.exitcode == 0
