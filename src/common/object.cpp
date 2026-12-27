@@ -151,6 +151,17 @@ bool HandleTable::entry(u64 handle, HandleEntry& out) {
     return true;
 }
 
+NTSTATUS HandleTable::completion_entry(u64 handle, HandleEntry& out) {
+    if (!handle || handle > 0xFFFFFFFFull) return st::INVALID_HANDLE;
+    std::lock_guard lk(mu_);
+    auto e = lookup_locked(handle & ~3ull);
+    if (!e) return st::INVALID_HANDLE;
+    if (e->obj->type != ObjType::IoCompletion) return st::OBJECT_TYPE_MISMATCH;
+    if (!e->wait) e->wait = std::make_shared<CompletionWait>();
+    out = *e;
+    return st::SUCCESS;
+}
+
 NTSTATUS HandleTable::set_flags(u64 handle, bool inherit, bool protect) {
     std::lock_guard lk(mu_);
     auto e = lookup_locked(handle & ~3ull);
@@ -170,6 +181,11 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
         auto e = lookup_locked(handle);
         if (!e) return st::INVALID_HANDLE;
         if (e->attributes & 1) return 0xc0000235; // STATUS_HANDLE_NOT_CLOSABLE
+        if (e->wait) {
+            std::lock_guard guard(e->wait->mu);
+            e->wait->closed = true;
+            if (e->wait->sync_fd >= 0) ntsync::event_set(e->wait->sync_fd);
+        }
         server_obj = e->obj->server_obj;
         if (transferable(*e->obj)) client().publish_handle(handle, 0, 0);
         dropped = std::move(e->obj);

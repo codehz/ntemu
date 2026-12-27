@@ -339,9 +339,10 @@ NTSTATUS completion_handle(Call& c, bool create) {
 
 NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32& count, u64 timeout,
                         Call* alertable = nullptr) {
-    NTSTATUS s;
-    auto port = ref_as<Object>(handle, ObjType::IoCompletion, s);
-    if (!port) return s;
+    HandleEntry entry;
+    NTSTATUS s = handles().completion_entry(handle, entry);
+    if (!ok(s)) return s;
+    auto& wait = *entry.wait;
     if (timeout && !AddressSpace::get().readable(timeout, sizeof(i64))) return st::ACCESS_VIOLATION;
     // A competing consumer can drain the FIFO between notification and RPC.
     // Keep both the original object and the original deadline across retries.
@@ -349,20 +350,31 @@ NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32
     int alert = alertable ? prepare_alert_wait() : prepare_stop_wait();
     if (alert < 0) return err_status(alert);
     for (;;) {
-        s = client().remove_completion(port->server_obj, packets, capacity, count);
+        // Serialize only the nonblocking RPC against closing this handle.
+        // A stale waiter must never consume a duplicate's next packet.
+        std::unique_lock guard(wait.mu);
+        if (wait.closed) return st::ABANDONED;
+        s = client().remove_completion(entry.obj->server_obj, packets, capacity, count);
         if (s == st::INVALID_HANDLE) return st::ABANDONED;
         if (s != st::TIMEOUT || (!deadline && !alertable)) return s;
         int dev = ntsync_device_fd();
         if (dev < 0) return st::NOT_SUPPORTED;
+        if (wait.sync_fd < 0) {
+            wait.sync_fd = ntsync::create_event(dev, true, false);
+            if (wait.sync_fd < 0) return err_status(wait.sync_fd);
+        }
+        int fds[] = {wait.sync_fd, entry.obj->sync_fd};
+        guard.unlock();
         u32 index = 0;
         int r;
         do {
             if (thread_terminating()) return st::THREAD_IS_TERMINATING;
-            r = ntsync::wait_any(dev, &port->sync_fd, 1, t_self->tid, deadline, &index, alert);
+            r = ntsync::wait_any(dev, fds, 2, t_self->tid, deadline, &index, alert);
         } while (r == -EINTR);
         if (r == -ETIMEDOUT) return st::TIMEOUT;
         if (r < 0) return err_status(r);
-        if (alert && index == 1) {
+        if (index == 0) return st::ABANDONED;
+        if (index == 2) {
             if (!alertable || thread_terminating()) return st::THREAD_IS_TERMINATING;
             s = deliver_alert(*alertable, st::USER_APC);
             if (s != st::SUCCESS) return s;

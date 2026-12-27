@@ -43,10 +43,18 @@ struct Object {
     bool permanent = false;      // server-side: never destroyed while the session lives
 };
 
+// Duplicates share a queue, but not the lifetime of a handle slot.
+struct CompletionWait : Object {
+    CompletionWait() : Object(ObjType::Event) {}
+    std::mutex mu;
+    bool closed = false;
+};
+
 struct HandleEntry {
     std::shared_ptr<Object> obj;
     u32 access = 0;
     u32 attributes = 0;
+    std::shared_ptr<CompletionWait> wait{};
 };
 
 // Remote insertions cannot allocate slots in another client's dense table.
@@ -58,6 +66,7 @@ public:
     bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
     std::shared_ptr<Object> get(u64 handle);
     bool entry(u64 handle, HandleEntry& out);
+    NTSTATUS completion_entry(u64 handle, HandleEntry& out);
     NTSTATUS set_flags(u64 handle, bool inherit, bool protect);
     NTSTATUS close(u64 handle, u64& server_obj);
     std::vector<std::pair<u64, HandleEntry>> snapshot();
