@@ -47,9 +47,17 @@ File::~File() {
     if (local_close_fd >= 0) ::close(local_close_fd);
 }
 
+// SCM_RIGHTS preserves the open file description, including its current offset.
+i64 File::pos() const {
+    return dev == Dev::Disk && !directory ? ::lseek(fd, 0, SEEK_CUR) : 0;
+}
+
+bool File::set_pos(i64 p) {
+    return dev == Dev::Disk && !directory && ::lseek(fd, p, SEEK_SET) >= 0;
+}
+
 bool transferable(const Object& obj) {
-    return obj.server_obj && (is_registry_object(obj.type) || is_transferable_sync(obj.type) ||
-        (obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe));
+    return obj.server_obj && transferable_type(obj.type);
 }
 
 u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes) {
@@ -114,39 +122,9 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     // The transfer acquired the target reference; materialize it on first use.
     InheritedHandle info;
     if (!ok(client().lookup_handle(handle, info))) return nullptr;
-    auto di = client().describe_object(info.objid);
-    if (!ok(di.status)) return nullptr;
-    auto type = static_cast<ObjType>(di.type);
-    if (is_registry_object(type)) {
-        std::shared_ptr<Object> key;
-        if (type == ObjType::Key) key = std::make_shared<Key>();
-        else key = std::make_shared<Object>(type);
-        key->server_obj = info.objid;
-        return &remote_.emplace(handle, HandleEntry{std::move(key), info.access, info.attributes}).first->second;
-    }
-    if (is_transferable_sync(type)) {
-        std::shared_ptr<Object> obj;
-        if (type == ObjType::Semaphore) obj = std::make_shared<Semaphore>();
-        else obj = std::make_shared<Object>(type);
-        obj->server_obj = info.objid;
-        if (!ok(client().get_sync_fd(info.objid, obj->sync_fd))) return nullptr;
-        return &remote_.emplace(handle, HandleEntry{std::move(obj), info.access, info.attributes}).first->second;
-    }
-    if (di.fd < 0) return nullptr;
-    auto f = std::make_shared<File>();
-    f->server_obj = info.objid;
-    f->fd = di.fd;
-    f->owns_fd = true;
-    f->dev = File::Dev::Pipe;
-    f->pipe_name = di.u1;
-    f->nt_path = di.u1;
-    f->pipe_server_end = di.v[0] == 0;
-    f->pipe_message = di.v[3];
-    f->pipe_read_message = di.v[4];
-    f->options = static_cast<u32>(di.v[2]);
-    f->access = info.access;
-    if (!(f->options & 0x30)) f->sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);
-    return &remote_.emplace(handle, HandleEntry{std::move(f), info.access, info.attributes}).first->second;
+    auto obj = import_object(info);
+    if (!obj) return nullptr;
+    return &remote_.emplace(handle, HandleEntry{std::move(obj), info.access, info.attributes}).first->second;
 }
 
 bool HandleTable::entry(u64 handle, HandleEntry& out) {

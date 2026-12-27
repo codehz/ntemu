@@ -201,7 +201,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto pit = ss.procs.find(conn.pid);
             auto obj = ss.find_object(id);
             if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
-                (obj->type != ObjType::Pipe && !is_registry_object(obj->type) && !is_transferable_sync(obj->type)) ||
+                !transferable_type(obj->type) ||
                 !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;

@@ -997,8 +997,9 @@ NTSYS(NtReadFile) {
         u64 at = (off == -2) ? static_cast<u64>(f->pos()) : static_cast<u64>(off);
         s = check_range(*f, RangeOp::Read, at, len, c.arg(8), iosb);
         if (!ok(s)) return s;
-        n = pread(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
-        if (n > 0 && (off == -2 || !async_handle))
+        n = off == -2 ? ::read(f->fd, gp<void>(buf), len)
+                      : pread(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
+        if (n > 0 && off != -2 && !async_handle)
             f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
     }
     if (n < 0) {
@@ -1071,8 +1072,9 @@ NTSYS(NtWriteFile) {
         }
         s = check_range(*f, RangeOp::Write, at, len, c.arg(8), iosb);
         if (!ok(s)) return s;
-        n = pwrite(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
-        if (n > 0 && (off == -2 || off == -1 || !async_handle))
+        n = off == -2 ? ::write(f->fd, gp<void>(buf), len)
+                      : pwrite(f->fd, gp<void>(buf), len, static_cast<off_t>(at));
+        if (n > 0 && off != -2 && (off == -1 || !async_handle))
             f->set_pos(static_cast<i64>(at + static_cast<u64>(n)));
     }
     if (n < 0) {

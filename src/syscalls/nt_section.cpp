@@ -162,7 +162,8 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
     NTSTATUS result = st::SUCCESS;
-    if (!path.empty()) {
+    // Anonymous sections need the same backing object for inheritance and duplication.
+    {
         bool open_if = (handle_attributes(attrs) & OBJ_OPENIF) != 0;
         auto si = client().create_section(path, sec->image, open_if, true, sec->attrs, sec->prot, sec->size,
                                           sec->nt_path, widen(sec->host_path), sec->fd);

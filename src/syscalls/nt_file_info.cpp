@@ -297,7 +297,7 @@ NTSYS(NtSetInformationFile) {
         case 14: {  // FilePositionInformation
             if (len < 8) return st::INFO_LENGTH_MISMATCH;
             std::lock_guard lk(f->mu);
-            f->set_pos(*gp<i64>(buf));
+            if (!f->set_pos(*gp<i64>(buf))) return st::INVALID_PARAMETER;
             break;
         }
         case 19: break;  // FileAllocationInformation

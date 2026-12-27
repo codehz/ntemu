@@ -27,8 +27,10 @@ inline bool is_registry_object(ObjType t) {
     return t == ObjType::Key || t == ObjType::RegistryTransaction;
 }
 
-inline bool is_transferable_sync(ObjType t) {
-    return t == ObjType::Semaphore || t == ObjType::IoCompletion;
+inline bool transferable_type(ObjType t) {
+    return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
+           t == ObjType::Semaphore || t == ObjType::Timer || t == ObjType::IoCompletion ||
+           t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section;
 }
 
 inline bool is_waitable_type(ObjType t) {
@@ -165,9 +167,8 @@ struct File : Object {
     std::u16string dir_pattern;  // captured on the first NtQueryDirectoryFile(Ex) call
     bool dir_pattern_set = false;
     std::mutex mu;
-    i64 pos_value = 0;
-    i64 pos() const { return pos_value; }
-    void set_pos(i64 p) { pos_value = p; }
+    i64 pos() const;
+    bool set_pos(i64 p);
     std::shared_ptr<Object> completion_port;
     u64 completion_key = 0;
     std::shared_ptr<FileIoState> io_state;
@@ -194,6 +195,8 @@ struct SymbolicLink : Object {
 };
 
 bool transferable(const Object& obj);
+struct InheritedHandle;
+std::shared_ptr<Object> import_object(const InheritedHandle& info);
 
 struct Key : Object {
     Key() : Object(ObjType::Key) {}
