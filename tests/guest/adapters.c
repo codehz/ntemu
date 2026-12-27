@@ -15,6 +15,18 @@ typedef DWORD (__stdcall *GetUnicast)(WORD, Table**);
 typedef void (__stdcall *FreeTable)(void*);
 typedef DWORD (__stdcall *ToIndex)(const ULONG_PTR*, DWORD*);
 typedef DWORD (__stdcall *ToLuid)(DWORD, ULONG_PTR*);
+typedef struct {
+    ULONG_PTR luid;
+    DWORD index, guid[4];
+    WORD alias[257], description[257];
+    DWORD mac_length;
+    BYTE mac[32], permanent[32];
+    DWORD mtu, type;
+    BYTE rest[1352 - 1132];
+} IfRow;
+typedef struct { DWORD count; IfRow rows[1]; } IfTable;
+typedef DWORD (__stdcall *GetInterfaces)(IfTable**);
+typedef DWORD (__stdcall *GetEntry)(IfRow*);
 
 void mainCRTStartup(void) {
     HANDLE dll = LoadLibraryA("iphlpapi.dll");
@@ -43,6 +55,32 @@ void mainCRTStartup(void) {
         if (p[0] == 2 && p[4] == 127 && !p[5] && !p[6] && p[7] == 1 && row->prefix == 8)
             loopback = 1;
     }
+    GetInterfaces interfaces = (GetInterfaces)GetProcAddress(dll, "GetIfTable2");
+    GetEntry entry = (GetEntry)GetProcAddress(dll, "GetIfEntry2");
+    IfTable* links = 0;
+    if (!interfaces || !entry) test_fail("missing interface APIs", 9);
+    err = interfaces(&links);
+    if (err) test_fail("interface table", err);
+    if (!links || !links->count) test_fail("empty interface table", 9);
+    int found = 0;
+    for (DWORD i = 0; i < links->count; ++i) {
+        IfRow* link = links->rows + i;
+        if (!link->index || !link->luid || !link->alias[0] || !link->description[0] ||
+            link->type != link->luid >> 48 || link->mac_length > 32)
+            test_fail("interface fields", 10);
+        if (link->type == 24 && link->mtu) found = 1;
+        for (int by_index = 0; by_index < 2; ++by_index) {
+            IfRow one;
+            test_zero(&one, sizeof(one));
+            if (by_index) one.index = link->index;
+            else one.luid = link->luid;
+            if (entry(&one) || one.index != link->index || one.luid != link->luid ||
+                one.type != link->type || one.mtu != link->mtu || one.guid[0] != link->guid[0])
+                test_fail("interface entry", 11);
+        }
+    }
+    release(links);
+    if (!found) test_fail("loopback interface", 12);
     release(table);
     if (!loopback) test_fail("missing loopback", 5);
     test_out("adapters ok\n");

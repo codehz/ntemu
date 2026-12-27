@@ -39,6 +39,29 @@ struct InterfaceStatic {
     u32 guid[4];
     u32 reserved[4];
 };
+struct LinkConfig {
+    u32 network_guid[4], admin;
+    CountedName alias;
+    u16 mac_length;
+    u8 mac[32];
+    u16 padding;
+    CountedName name;
+    u32 reserved;
+};
+struct LinkState {
+    u32 status, flags, media, reserved, mtu;
+    u64 counters[23];
+    u32 compartment, tail;
+};
+struct LinkStatic {
+    u32 index;
+    CountedName description;
+    u32 type, access, direction, connection, guid[4];
+    u16 connector, mac_length;
+    u8 mac[32];
+    u32 flags, media, medium;
+};
+static_assert(sizeof(LinkConfig) == 0x444 && sizeof(LinkState) == 0xd8 && sizeof(LinkStatic) == 0x258);
 struct InterfaceDynamic {
     u32 compartment, network_guid[4];
     CountedName alias;
@@ -116,6 +139,31 @@ struct Enumeration {
         ifreq req{};
         std::strncpy(req.ifr_name, link->ifa_name, IFNAMSIZ - 1);
         if (!ioctl(fd, SIOCGIFMTU, &req)) state.mtu = req.ifr_mtu;
+        if (query.table == 0) {
+            LinkConfig config{};
+            std::copy_n(info.guid, 4, config.network_guid);
+            config.admin = link->ifa_flags & IFF_UP ? 1 : 2;
+            config.alias = config.name = info.description;
+            config.mac_length = state.mac_length;
+            std::copy_n(state.mac, state.mac_length, config.mac);
+            LinkState dynamic{};
+            dynamic.compartment = state.compartment;
+            dynamic.status = dynamic.media = state.status;
+            dynamic.flags = state.status == 2 ? 2 : 0;
+            dynamic.mtu = state.mtu;
+            LinkStatic fixed{};
+            fixed.index = info.index;
+            fixed.description = info.description;
+            fixed.type = type;
+            fixed.access = info.access;
+            fixed.connection = info.connection;
+            fixed.media = type == 24 ? 17 : 0;
+            std::copy_n(info.guid, 4, fixed.guid);
+            put(1, config);
+            put(2, dynamic);
+            put(3, fixed);
+            return;
+        }
         put(2, state);
         put(3, info);
     }
@@ -168,6 +216,7 @@ NTSTATUS resolve_name(u64 input, u32 length) {
     std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
     return st::SUCCESS;
 }
+
 u32 link_type(const ifaddrs* link) {
     return link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
 }
@@ -218,19 +267,29 @@ NTSTATUS get_parameter(u64 input, u32 length) {
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     if (code == 0x122003) return resolve_name(input, length);
     if (code == 0x120007) return get_parameter(input, length);
-    if (code != 0x12001b) return st::INVALID_DEVICE_REQUEST;
-    if (length != sizeof(Query)) return st::INVALID_PARAMETER;
+    // GetAllParameters omits the enumeration count and supplies the key as input.
+    bool single = code == 0x12000f;
+    if (!single && code != 0x12001b) return st::INVALID_DEVICE_REQUEST;
+    if (length != (single ? offsetof(Query, count) : sizeof(Query))) return st::INVALID_PARAMETER;
     auto& as = AddressSpace::get();
-    if (!as.readable(input, length) || !as.writable(input + offsetof(Query, count), 8))
+    if (!as.readable(input, length) || (!single && !as.writable(input + offsetof(Query, count), 8)))
         return st::ACCESS_VIOLATION;
     Enumeration rows{};
     auto& q = rows.query;
-    std::memcpy(&q, reinterpret_cast<void*>(input), sizeof(q));
+    std::memcpy(&q, reinterpret_cast<void*>(input), length);
     if (!as.readable(q.module, 24)) return st::ACCESS_VIOLATION;
     u32 module;
     std::memcpy(&module, reinterpret_cast<void*>(q.module + 8), 4);
     bool ip = module == ipv4 || module == ipv6;
-    bool interfaces = module == ndis && q.table == 1;
+    bool interfaces = module == ndis && q.table <= 1;
+    u64 key = 0;
+    if (single) {
+        if (!interfaces) return st::NOT_FOUND;
+        if (q.columns[0].stride != sizeof(key)) return st::INVALID_PARAMETER;
+        if (!as.readable(q.columns[0].data, sizeof(key))) return st::ACCESS_VIOLATION;
+        std::memcpy(&key, reinterpret_cast<void*>(q.columns[0].data), sizeof(key));
+        q.count = 1;
+    }
     bool addresses = ip && q.table == 10;
     bool ip_interfaces = ip && q.table == 7;
     // getifaddrs has no anycast or multicast membership rows.
@@ -251,11 +310,13 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
             u32 type = link_type(link);
             u64 luid = link_luid(packet->sll_ifindex, type);
             if (interfaces) {
+                if (single && key != luid) continue;
                 if (rows.total < q.count) {
-                    rows.put(0, luid);
+                    if (!single) rows.put(0, luid);
                     rows.interface(link, packet, type, fd);
                 }
                 ++rows.total;
+                if (single) break;
                 continue;
             }
             for (auto addr = list; addr; addr = addr->ifa_next) {
@@ -276,6 +337,7 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
         if (fd >= 0) close(fd);
     }
     if (!ok(rows.status)) return rows.status;
+    if (single) return rows.total ? st::SUCCESS : st::NOT_FOUND;
     u64 count = count_only ? rows.total : std::min(rows.total, q.count);
     std::memcpy(reinterpret_cast<void*>(input + offsetof(Query, count)), &count, sizeof(count));
     return count < rows.total ? st::BUFFER_OVERFLOW : st::SUCCESS;
