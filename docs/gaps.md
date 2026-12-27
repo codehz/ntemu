@@ -15,7 +15,7 @@
 
 - **真实命令回归**：`make compat` 需要 `cmd.exe`，额外的 `findstr.exe`、`where.exe` 和 `sort.exe` 缺失时单独记为 SKIP。检查输出、退出码与超时，不用本地化错误消息判断结果。
 - **环境继承**：`make compat` 检查嵌套 `cmd /c set`，`tests/guest/process.c` 检查 `CreateProcess` 的环境传递。
-- **注册表冷启动**：并发首次导入曾出现 `database is locked` 和无事务可提交。验收：多个进程共享同一临时 root 并发启动，能读取一致的数据；导入失败不得留下已完成标记。不要删除日常使用的 `registry.db` 做实验。
+- **注册表冷启动**：用 `make registry-cold` 在独立临时目录并发启动四个读者，检查 SYSTEM 导入、`CurrentControlSet` 查询和重复数据。与现有 `registry.c` 一样，测试要求中文镜像的 ACP 为 936，不会删除日常使用的 `registry.db`。
 
 ## P1：让原生 ntdll 线程池工作
 

@@ -83,6 +83,9 @@ void mainCRTStartup(void) {
         test_fail("registry: ACP query failed\n", 4);
     if (!bytes_eq(buf + 12, (const unsigned char*)(WCHAR*)L"936", 6))
         test_fail("registry: ACP value mismatch\n", 5);
+#ifdef REGISTRY_READ_ONLY
+    ExitProcess(0);
+#endif
 
     // Default value name (empty) and missing value status.
     static WCHAR missing[] = L"NoSuchValue";

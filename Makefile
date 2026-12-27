@@ -56,6 +56,14 @@ test: all $(TEST_EXES)
 compat: all
 	@python3 tests/compat.py
 
+build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
+	@mkdir -p build/tests
+	$(TEST_CLANG_WIN) -DREGISTRY_READ_ONLY $< -o build/tests/registry_read.obj
+	$(LLD_WIN) build/tests/registry_read.obj /out:$@
+
+registry-cold: all build/tests/registry_read.exe
+	@python3 tests/registry_cold.py
+
 check: all hello
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
 	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \
@@ -70,4 +78,4 @@ check: all hello
 clean:
 	rm -rf build tools/hello.exe tools/hello_exit.exe
 
-.PHONY: all clean hello check tests test compat
+.PHONY: all clean hello check tests test compat registry-cold

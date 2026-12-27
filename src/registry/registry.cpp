@@ -6,10 +6,12 @@
 #include <time.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "log.hpp"
@@ -40,6 +42,34 @@ std::mutex g_mu;
 sqlite3* g_db = nullptr;
 std::string g_db_path;
 bool g_inited = false;
+std::string str_of(sqlite3_stmt* st, int col);
+
+bool ensure_wal(sqlite3* db) {
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    for (;;) {
+        Stmt mode;
+        if (!mode.prepare(db, "PRAGMA journal_mode=WAL")) {
+            LOG_WARN("[registry] journal_mode WAL prepare failed: %s", sqlite3_errmsg(db));
+            return false;
+        }
+        int rc = sqlite3_step(mode.p);
+        if (rc == SQLITE_ROW) {
+            std::string current = str_of(mode.p, 0);
+            if (current == "wal") return true;
+            LOG_WARN("[registry] journal_mode WAL returned %s", current.c_str());
+            return false;
+        }
+        if (rc != SQLITE_BUSY && rc != SQLITE_LOCKED) {
+            LOG_WARN("[registry] journal_mode WAL failed: %s", sqlite3_errmsg(db));
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            LOG_WARN("[registry] journal_mode WAL timed out: %s", sqlite3_errmsg(db));
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
 
 bool execute(sqlite3* db, const char* sql) {
     char* err = nullptr;
@@ -52,6 +82,67 @@ bool execute(sqlite3* db, const char* sql) {
     }
     return true;
 }
+
+struct Txn {
+    sqlite3* db = nullptr;
+    bool active = false;
+
+    explicit Txn(sqlite3* d) : db(d) {}
+    Txn(const Txn&) = delete;
+    Txn& operator=(const Txn&) = delete;
+    ~Txn() { rollback(); }
+
+    bool begin(bool wait_for_peer = false) {
+        if (active) return false;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        for (;;) {
+            char* err = nullptr;
+            int rc = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, &err);
+            if (rc == SQLITE_OK) {
+                active = true;
+                return true;
+            }
+            bool transient = rc == SQLITE_BUSY || rc == SQLITE_LOCKED;
+            if (!transient || !wait_for_peer || std::chrono::steady_clock::now() >= deadline) {
+                if (err) {
+                    LOG_WARN("[registry] begin: %s", err);
+                    sqlite3_free(err);
+                }
+                return false;
+            }
+            if (err) sqlite3_free(err);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    bool commit() {
+        if (!active) return false;
+        char* err = nullptr;
+        int rc = sqlite3_exec(db, "COMMIT", nullptr, nullptr, &err);
+        if (rc != SQLITE_OK) {
+            if (err) {
+                LOG_WARN("[registry] commit: %s", err);
+                sqlite3_free(err);
+            }
+            return false;
+        }
+        active = false;
+        return true;
+    }
+
+    void rollback() {
+        if (!active) return;
+        char* err = nullptr;
+        int rc = sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, &err);
+        if (rc != SQLITE_OK && err) {
+            LOG_WARN("[registry] rollback: %s", err);
+            sqlite3_free(err);
+        } else if (err) {
+            sqlite3_free(err);
+        }
+        active = false;
+    }
+};
 
 std::string norm_name(const std::u16string& s) {
     std::string out;
@@ -103,43 +194,68 @@ std::string str_of(sqlite3_stmt* st, int col) {
     return p ? std::string(reinterpret_cast<const char*>(p)) : std::string();
 }
 
-void schema_init(sqlite3* db) {
-    execute(db,
-            "PRAGMA journal_mode=WAL;"
-            "PRAGMA synchronous=NORMAL;"
-            "PRAGMA busy_timeout=10000;"
-            "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
-            "CREATE TABLE IF NOT EXISTS keys("
-            "  id INTEGER PRIMARY KEY,"
-            "  parent INTEGER NOT NULL,"
-            "  name TEXT NOT NULL,"
-            "  name_norm TEXT NOT NULL,"
-            "  class TEXT NOT NULL DEFAULT '',"
-            "  last_write INTEGER NOT NULL DEFAULT 0,"
-            "  seq INTEGER NOT NULL DEFAULT 0,"
-            "  max_name_len INTEGER NOT NULL DEFAULT 0,"
-            "  max_class_len INTEGER NOT NULL DEFAULT 0,"
-            "  max_value_name_len INTEGER NOT NULL DEFAULT 0,"
-            "  max_value_data_len INTEGER NOT NULL DEFAULT 0"
-            ");"
-            "CREATE INDEX IF NOT EXISTS keys_parent ON keys(parent, name_norm);"
-            "CREATE INDEX IF NOT EXISTS keys_parent_seq ON keys(parent, seq);"
-            "CREATE TABLE IF NOT EXISTS reg_values("
-            "  id INTEGER PRIMARY KEY,"
-            "  key_id INTEGER NOT NULL,"
-            "  seq INTEGER NOT NULL DEFAULT 0,"
-            "  name TEXT NOT NULL,"
-            "  name_norm TEXT NOT NULL,"
-            "  type INTEGER NOT NULL,"
-            "  data BLOB NOT NULL"
-            ");"
-            "CREATE INDEX IF NOT EXISTS values_key ON reg_values(key_id, name_norm);"
-            "CREATE INDEX IF NOT EXISTS values_seq ON reg_values(key_id, seq);"
-            "CREATE TABLE IF NOT EXISTS hives("
-            "  name TEXT PRIMARY KEY,"
-            "  source TEXT NOT NULL,"
-            "  imported INTEGER NOT NULL DEFAULT 0"
-            ");");
+bool schema_present(sqlite3* db) {
+    Stmt st;
+    if (!st.prepare(db,
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','index') AND name IN "
+                    "('meta','keys','reg_values','hives','keys_parent','keys_parent_seq',"
+                    "'values_key','values_seq')"))
+        return false;
+    return sqlite3_step(st.p) == SQLITE_ROW && sqlite3_column_int(st.p, 0) >= 8;
+}
+
+bool schema_init(sqlite3* db) {
+    sqlite3_busy_timeout(db, 10000);
+    if (!execute(db, "PRAGMA synchronous=NORMAL")) return false;
+    bool wal = false;
+    {
+        Stmt mode;
+        if (mode.prepare(db, "PRAGMA journal_mode")) {
+            if (sqlite3_step(mode.p) == SQLITE_ROW) wal = str_of(mode.p, 0) == "wal";
+        }
+    }
+    if (!wal && !ensure_wal(db)) return false;
+    if (schema_present(db)) return true;
+    static const char* kSchemaSql =
+        "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);"
+        "CREATE TABLE IF NOT EXISTS keys("
+        "  id INTEGER PRIMARY KEY,"
+        "  parent INTEGER NOT NULL,"
+        "  name TEXT NOT NULL,"
+        "  name_norm TEXT NOT NULL,"
+        "  class TEXT NOT NULL DEFAULT '',"
+        "  last_write INTEGER NOT NULL DEFAULT 0,"
+        "  seq INTEGER NOT NULL DEFAULT 0,"
+        "  max_name_len INTEGER NOT NULL DEFAULT 0,"
+        "  max_class_len INTEGER NOT NULL DEFAULT 0,"
+        "  max_value_name_len INTEGER NOT NULL DEFAULT 0,"
+        "  max_value_data_len INTEGER NOT NULL DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS keys_parent ON keys(parent, name_norm);"
+        "CREATE INDEX IF NOT EXISTS keys_parent_seq ON keys(parent, seq);"
+        "CREATE TABLE IF NOT EXISTS reg_values("
+        "  id INTEGER PRIMARY KEY,"
+        "  key_id INTEGER NOT NULL,"
+        "  seq INTEGER NOT NULL DEFAULT 0,"
+        "  name TEXT NOT NULL,"
+        "  name_norm TEXT NOT NULL,"
+        "  type INTEGER NOT NULL,"
+        "  data BLOB NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS values_key ON reg_values(key_id, name_norm);"
+        "CREATE INDEX IF NOT EXISTS values_seq ON reg_values(key_id, seq);"
+        "CREATE TABLE IF NOT EXISTS hives("
+        "  name TEXT PRIMARY KEY,"
+        "  source TEXT NOT NULL,"
+        "  imported INTEGER NOT NULL DEFAULT 0"
+        ");";
+    Txn txn(db);
+    if (!txn.begin(true)) return false;
+    if (!execute(db, kSchemaSql)) {
+        txn.rollback();
+        return false;
+    }
+    return txn.commit();
 }
 
 // ---- regf hive parser ----------------------------------------------------------------------
@@ -403,11 +519,17 @@ u64 import_key(const Hive& h, ImportCtx& ctx, u32 off, i64 parent_id, i64 seq) {
         }
     }
     Stmt upd;
-    if (upd.prepare(ctx.db, "UPDATE keys SET max_value_name_len=?, max_value_data_len=? WHERE id=?")) {
+    if (!upd.prepare(ctx.db, "UPDATE keys SET max_value_name_len=?, max_value_data_len=? WHERE id=?")) {
+        LOG_WARN("[registry] key metadata prepare failed: %s", sqlite3_errmsg(ctx.db));
+        ctx.failed = true;
+    } else {
         sqlite3_bind_int(upd.p, 1, static_cast<int>(max_vn));
         sqlite3_bind_int(upd.p, 2, static_cast<int>(max_vd));
         sqlite3_bind_int64(upd.p, 3, key_id);
-        sqlite3_step(upd.p);
+        if (sqlite3_step(upd.p) != SQLITE_DONE) {
+            LOG_WARN("[registry] key metadata update failed: %s", sqlite3_errmsg(ctx.db));
+            ctx.failed = true;
+        }
     }
     auto kids = h.subkey_offsets(nk.subkey_list);
     for (size_t i = 0; i < kids.size(); ++i)
@@ -661,7 +783,10 @@ NTSTATUS import_hive(sqlite3* db, const std::string& host, const std::u16string&
     sqlite3_bind_int(upd.p, 3, static_cast<int>(root.name_len));
     sqlite3_bind_int(upd.p, 4, static_cast<int>(root.class_len));
     sqlite3_bind_int64(upd.p, 5, parent);
-    sqlite3_step(upd.p);
+    if (sqlite3_step(upd.p) != SQLITE_DONE) {
+        LOG_WARN("[registry] root update failed: %s", sqlite3_errmsg(db));
+        return st::UNSUCCESSFUL;
+    }
 
     ImportCtx ctx;
     ctx.db = db;
@@ -680,16 +805,18 @@ NTSTATUS import_hive(sqlite3* db, const std::string& host, const std::u16string&
     return ctx.failed ? st::UNSUCCESSFUL : st::SUCCESS;
 }
 
-void ensure_path_rows_locked(const std::u16string& mount_path, i64& out_id) {
+bool ensure_path_rows_locked(const std::u16string& mount_path, i64& out_id) {
     i64 parent = 0;
     SplitPath sp = split_path(mount_path);
     for (auto& part : sp.parts) {
         i64 child = 0;
         if (!find_child(g_db, parent, part, child))
             child = static_cast<i64>(insert_key_row(g_db, parent, part, std::u16string()));
+        if (!child) return false;
         parent = child;
     }
     out_id = parent;
+    return parent != 0;
 }
 
 NTSTATUS create_under_locked(u64 parent_id, const std::u16string& relative, const std::u16string& class_name,
@@ -698,6 +825,8 @@ NTSTATUS create_under_locked(u64 parent_id, const std::u16string& relative, cons
     if (sp.parts.empty()) return st::OBJECT_NAME_INVALID;
     i64 parent = static_cast<i64>(parent_id);
     u64 existing_final = 0;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     size_t idx = 0;
     for (; idx < sp.parts.size(); ++idx) {
         i64 child = 0;
@@ -707,20 +836,20 @@ NTSTATUS create_under_locked(u64 parent_id, const std::u16string& relative, cons
     }
     if (idx == sp.parts.size()) {
         created = false;
+        txn.rollback();
         NTSTATUS gs = get_key_locked(existing_final, info);
         return nt::ok(gs) ? st::OBJECT_NAME_EXISTS : gs;
     }
-    execute(g_db, "BEGIN IMMEDIATE");
     u64 last_id = 0;
     for (size_t k = idx; k < sp.parts.size(); ++k) {
         last_id = insert_key_row(g_db, parent, sp.parts[k], k + 1 == sp.parts.size() ? class_name : std::u16string());
         if (!last_id) {
-            execute(g_db, "ROLLBACK");
+            txn.rollback();
             return st::UNSUCCESSFUL;
         }
         parent = static_cast<i64>(last_id);
     }
-    execute(g_db, "COMMIT");
+    if (!txn.commit()) return st::UNSUCCESSFUL;
     created = true;
     return get_key_locked(last_id, info);
 }
@@ -730,28 +859,32 @@ NTSTATUS create_absolute_locked(const std::u16string& path, const std::u16string
     SplitPath sp = split_path(path);
     if (sp.parts.empty()) return st::OBJECT_NAME_INVALID;
     i64 parent = 0;
+    i64 existing_final = 0;
     size_t idx = 0;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     for (; idx < sp.parts.size(); ++idx) {
         i64 child = 0;
         if (!find_child(g_db, parent, sp.parts[idx], child)) break;
         parent = child;
+        existing_final = child;
     }
     if (idx == sp.parts.size()) {
         created = false;
-        NTSTATUS gs = get_key_locked(static_cast<u64>(parent), info);
+        txn.rollback();
+        NTSTATUS gs = get_key_locked(static_cast<u64>(existing_final), info);
         return nt::ok(gs) ? st::OBJECT_NAME_EXISTS : gs;
     }
-    execute(g_db, "BEGIN IMMEDIATE");
     u64 last_id = 0;
     for (size_t k = idx; k < sp.parts.size(); ++k) {
         last_id = insert_key_row(g_db, parent, sp.parts[k], k + 1 == sp.parts.size() ? class_name : std::u16string());
         if (!last_id) {
-            execute(g_db, "ROLLBACK");
+            txn.rollback();
             return st::UNSUCCESSFUL;
         }
         parent = static_cast<i64>(last_id);
     }
-    execute(g_db, "COMMIT");
+    if (!txn.commit()) return st::UNSUCCESSFUL;
     created = true;
     return get_key_locked(last_id, info);
 }
@@ -814,8 +947,12 @@ void registry_init(const std::string& root) {
         g_db = nullptr;
         return;
     }
-    schema_init(g_db);
-    g_inited = true;
+    if (!schema_init(g_db)) {
+        LOG_WARN("[registry] schema init failed for %s", g_db_path.c_str());
+        sqlite3_close(g_db);
+        g_db = nullptr;
+        return;
+    }
 
     bool need_bootstrap = true;
     {
@@ -825,17 +962,51 @@ void registry_init(const std::string& root) {
         }
     }
     if (need_bootstrap) {
-        execute(g_db, "BEGIN IMMEDIATE");
-        i64 reg = 0;
-        ensure_path_rows_locked(u"\\REGISTRY", reg);
-        ensure_path_rows_locked(u"\\REGISTRY\\MACHINE", reg);
-        ensure_path_rows_locked(u"\\REGISTRY\\USER", reg);
-        Stmt ins;
-        if (ins.prepare(g_db, "INSERT OR REPLACE INTO meta(key,value) VALUES('schema',?)")) {
-            sqlite3_bind_text(ins.p, 1, kSchemaVersion, -1, SQLITE_STATIC);
-            sqlite3_step(ins.p);
+        Txn txn(g_db);
+        if (!txn.begin(true)) {
+            LOG_WARN("[registry] bootstrap begin failed for %s", g_db_path.c_str());
+            sqlite3_close(g_db);
+            g_db = nullptr;
+            return;
         }
-        execute(g_db, "COMMIT");
+        bool already_bootstrapped = false;
+        {
+            Stmt chk;
+            if (chk.prepare(g_db, "SELECT value FROM meta WHERE key='schema'")) {
+                if (sqlite3_step(chk.p) == SQLITE_ROW && str_of(chk.p, 0) == kSchemaVersion)
+                    already_bootstrapped = true;
+            }
+        }
+        if (already_bootstrapped) {
+            txn.rollback();
+        } else {
+            i64 reg = 0;
+            bool paths_ok = ensure_path_rows_locked(u"\\REGISTRY", reg);
+            paths_ok = paths_ok && ensure_path_rows_locked(u"\\REGISTRY\\MACHINE", reg);
+            paths_ok = paths_ok && ensure_path_rows_locked(u"\\REGISTRY\\USER", reg);
+            if (!paths_ok) {
+                LOG_WARN("[registry] bootstrap path creation failed for %s", g_db_path.c_str());
+                txn.rollback();
+                sqlite3_close(g_db);
+                g_db = nullptr;
+                return;
+            }
+            bool meta_ok = false;
+            {
+                Stmt ins;
+                if (ins.prepare(g_db, "INSERT OR REPLACE INTO meta(key,value) VALUES('schema',?)")) {
+                    sqlite3_bind_text(ins.p, 1, kSchemaVersion, -1, SQLITE_STATIC);
+                    meta_ok = sqlite3_step(ins.p) == SQLITE_DONE;
+                }
+            }
+            if (!meta_ok || !txn.commit()) {
+                LOG_WARN("[registry] bootstrap failed for %s", g_db_path.c_str());
+                txn.rollback();
+                sqlite3_close(g_db);
+                g_db = nullptr;
+                return;
+            }
+        }
     }
 
     struct Mount {
@@ -854,6 +1025,11 @@ void registry_init(const std::string& root) {
     struct stat sb {};
     for (auto& m : mounts) {
         if (stat(m.host.c_str(), &sb) != 0) continue;
+        Txn txn(g_db);
+        if (!txn.begin(true)) {
+            LOG_WARN("[registry] hive %s begin failed", m.name);
+            continue;
+        }
         bool imported = false;
         {
             Stmt chk;
@@ -862,23 +1038,32 @@ void registry_init(const std::string& root) {
                 if (sqlite3_step(chk.p) == SQLITE_ROW) imported = sqlite3_column_int(chk.p, 0) != 0;
             }
         }
-        if (imported) continue;
-        execute(g_db, "BEGIN IMMEDIATE");
+        if (imported) {
+            txn.rollback();
+            continue;
+        }
         i64 root_parent = 0;
-        ensure_path_rows_locked(m.path, root_parent);
-        NTSTATUS is = import_hive(g_db, m.host, m.path, root_parent);
-        if (nt::ok(is)) {
+        bool path_ok = ensure_path_rows_locked(m.path, root_parent);
+        NTSTATUS is = path_ok ? import_hive(g_db, m.host, m.path, root_parent) : st::UNSUCCESSFUL;
+        if (!nt::ok(is)) {
+            txn.rollback();
+            continue;
+        }
+        bool mark_ok = false;
+        {
             Stmt ins;
             if (ins.prepare(g_db, "INSERT OR REPLACE INTO hives(name,source,imported) VALUES(?,?,1)")) {
                 sqlite3_bind_text(ins.p, 1, m.name, -1, SQLITE_STATIC);
                 sqlite3_bind_text(ins.p, 2, m.host.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(ins.p);
+                mark_ok = sqlite3_step(ins.p) == SQLITE_DONE;
             }
-            execute(g_db, "COMMIT");
-        } else {
-            execute(g_db, "ROLLBACK");
+        }
+        if (!mark_ok || !txn.commit()) {
+            LOG_WARN("[registry] hive %s commit failed", m.name);
+            txn.rollback();
         }
     }
+    g_inited = true;
 }
 
 void registry_shutdown() {
@@ -924,6 +1109,8 @@ NTSTATUS registry_create_child(u64 parent_id, const std::u16string& path, const 
 NTSTATUS registry_delete_key(u64 key_id) {
     std::lock_guard lk(g_mu);
     if (!g_db) return st::OBJECT_NAME_NOT_FOUND;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     {
         Stmt exists;
         if (!exists.prepare(g_db, "SELECT 1 FROM keys WHERE id=?")) return st::UNSUCCESSFUL;
@@ -934,24 +1121,24 @@ NTSTATUS registry_delete_key(u64 key_id) {
         Stmt q;
         if (!q.prepare(g_db, "SELECT COUNT(*) FROM keys WHERE parent=?")) return st::UNSUCCESSFUL;
         sqlite3_bind_int64(q.p, 1, static_cast<i64>(key_id));
-        if (sqlite3_step(q.p) == SQLITE_ROW && sqlite3_column_int(q.p, 0) > 0) return 0xC0000180u;
-    }
-    execute(g_db, "BEGIN IMMEDIATE");
-    {
-        Stmt d;
-        if (d.prepare(g_db, "DELETE FROM reg_values WHERE key_id=?")) {
-            sqlite3_bind_int64(d.p, 1, static_cast<i64>(key_id));
-            sqlite3_step(d.p);
+        if (sqlite3_step(q.p) == SQLITE_ROW && sqlite3_column_int(q.p, 0) > 0) {
+            txn.rollback();
+            return 0xC0000180u;
         }
     }
     {
         Stmt d;
-        if (d.prepare(g_db, "DELETE FROM keys WHERE id=?")) {
-            sqlite3_bind_int64(d.p, 1, static_cast<i64>(key_id));
-            sqlite3_step(d.p);
-        }
+        if (!d.prepare(g_db, "DELETE FROM reg_values WHERE key_id=?")) return st::UNSUCCESSFUL;
+        sqlite3_bind_int64(d.p, 1, static_cast<i64>(key_id));
+        if (sqlite3_step(d.p) != SQLITE_DONE) return st::UNSUCCESSFUL;
     }
-    execute(g_db, "COMMIT");
+    {
+        Stmt d;
+        if (!d.prepare(g_db, "DELETE FROM keys WHERE id=?")) return st::UNSUCCESSFUL;
+        sqlite3_bind_int64(d.p, 1, static_cast<i64>(key_id));
+        if (sqlite3_step(d.p) != SQLITE_DONE) return st::UNSUCCESSFUL;
+    }
+    if (!txn.commit()) return st::UNSUCCESSFUL;
     return st::SUCCESS;
 }
 
@@ -965,18 +1152,24 @@ NTSTATUS registry_delete_key_path(const std::u16string& path) {
 NTSTATUS registry_delete_value(u64 key_id, const std::u16string& value_name) {
     std::lock_guard lk(g_mu);
     if (!g_db) return st::OBJECT_NAME_NOT_FOUND;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     Stmt d;
     if (!d.prepare(g_db, "DELETE FROM reg_values WHERE key_id=? AND name_norm=?")) return st::UNSUCCESSFUL;
     std::string nn = norm_name(value_name);
     sqlite3_bind_int64(d.p, 1, static_cast<i64>(key_id));
     sqlite3_bind_text(d.p, 2, nn.c_str(), static_cast<int>(nn.size()), SQLITE_TRANSIENT);
     if (sqlite3_step(d.p) != SQLITE_DONE) return st::UNSUCCESSFUL;
-    return sqlite3_changes(g_db) > 0 ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
+    int changed = sqlite3_changes(g_db);
+    if (!txn.commit()) return st::UNSUCCESSFUL;
+    return changed > 0 ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
 }
 
 NTSTATUS registry_set_value(u64 key_id, const std::u16string& value_name, u32 type, const void* data, u32 len) {
     std::lock_guard lk(g_mu);
     if (!g_db) return st::UNSUCCESSFUL;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     RegKeyInfo kinfo;
     NTSTATUS ks = get_key_locked(key_id, kinfo);
     if (!nt::ok(ks)) return ks;
@@ -985,13 +1178,13 @@ NTSTATUS registry_set_value(u64 key_id, const std::u16string& value_name, u32 ty
     std::string nn = norm_name(value_name);
     {
         Stmt find;
-        if (find.prepare(g_db, "SELECT id, seq FROM reg_values WHERE key_id=? AND name_norm=?")) {
-            sqlite3_bind_int64(find.p, 1, static_cast<i64>(key_id));
-            sqlite3_bind_text(find.p, 2, nn.c_str(), static_cast<int>(nn.size()), SQLITE_TRANSIENT);
-            if (sqlite3_step(find.p) == SQLITE_ROW) {
-                existing_id = sqlite3_column_int64(find.p, 0);
-                seq = sqlite3_column_int64(find.p, 1);
-            }
+        if (!find.prepare(g_db, "SELECT id, seq FROM reg_values WHERE key_id=? AND name_norm=?"))
+            return st::UNSUCCESSFUL;
+        sqlite3_bind_int64(find.p, 1, static_cast<i64>(key_id));
+        sqlite3_bind_text(find.p, 2, nn.c_str(), static_cast<int>(nn.size()), SQLITE_TRANSIENT);
+        if (sqlite3_step(find.p) == SQLITE_ROW) {
+            existing_id = sqlite3_column_int64(find.p, 0);
+            seq = sqlite3_column_int64(find.p, 1);
         }
     }
     if (!existing_id) {
@@ -1002,11 +1195,10 @@ NTSTATUS registry_set_value(u64 key_id, const std::u16string& value_name, u32 ty
         }
     }
     std::string nm = to_utf8(value_name);
-    execute(g_db, "BEGIN IMMEDIATE");
     bool ok = false;
     if (existing_id) {
         Stmt up;
-        if (up.prepare(g_db, "UPDATE values SET type=?, data=? WHERE id=?")) {
+        if (up.prepare(g_db, "UPDATE reg_values SET type=?, data=? WHERE id=?")) {
             sqlite3_bind_int(up.p, 1, static_cast<int>(type));
             sqlite3_bind_blob(up.p, 2, len ? data : static_cast<const void*>(&data), static_cast<int>(len), SQLITE_TRANSIENT);
             sqlite3_bind_int64(up.p, 3, existing_id);
@@ -1024,11 +1216,10 @@ NTSTATUS registry_set_value(u64 key_id, const std::u16string& value_name, u32 ty
             ok = sqlite3_step(ins.p) == SQLITE_DONE;
         }
     }
-    if (!ok) {
-        execute(g_db, "ROLLBACK");
+    if (!ok || !txn.commit()) {
+        txn.rollback();
         return st::UNSUCCESSFUL;
     }
-    execute(g_db, "COMMIT");
     return st::SUCCESS;
 }
 
@@ -1069,6 +1260,8 @@ NTSTATUS registry_rename_key(u64 key_id, const std::u16string& new_name, std::u1
     std::lock_guard lk(g_mu);
     if (!g_db) return st::OBJECT_NAME_NOT_FOUND;
     if (new_name.empty()) return st::OBJECT_NAME_INVALID;
+    Txn txn(g_db);
+    if (!txn.begin(true)) return st::UNSUCCESSFUL;
     i64 parent = 0;
     {
         Stmt ps;
@@ -1090,6 +1283,7 @@ NTSTATUS registry_rename_key(u64 key_id, const std::u16string& new_name, std::u1
     sqlite3_bind_int(up.p, 3, static_cast<int>(new_name.size() * 2));
     sqlite3_bind_int64(up.p, 4, static_cast<i64>(key_id));
     if (sqlite3_step(up.p) != SQLITE_DONE) return st::UNSUCCESSFUL;
+    if (!txn.commit()) return st::UNSUCCESSFUL;
     new_path = join_parts(key_parts_locked(key_id));
     return st::SUCCESS;
 }
