@@ -4,15 +4,12 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <deque>
 #include <mutex>
 #include <unordered_map>
 
 #include "boot.hpp"
-#include "dns_rpc.hpp"
-#include "scm_rpc.hpp"
-#include "epm_rpc.hpp"
-#include "winhttp_rpc.hpp"
+#include "csr.hpp"
+#include "local_rpc.hpp"
 #include "log.hpp"
 #include "fs.hpp"
 #include "ipc.hpp"
@@ -28,13 +25,7 @@ constexpr u32 kLimit = 56 * 1024;
 constexpr u32 kLpcLimit = 0x3b8;
 constexpr NTSTATUS kMessageTooLong = 0xc000002f;
 constexpr u32 kReply = 1, kSyncRequest = 0x20000;
-struct Message {
-    u16 length, total, type, info;
-    u64 pid, tid;
-    u32 id, pad;
-    u64 view;
-};
-static_assert(sizeof(Message) == 40);
+using local_rpc::Message;
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
@@ -287,55 +278,13 @@ NTSTATUS lpc_connect(Call& c, bool secure) {
                          0, 0, 0, false, false, c.arg(5 + shift)});
 }
 
-struct LocalService {
-    std::u16string_view name;
-    u32 interface[5];
-    decltype(&dns_rpc) call;
-};
-constexpr LocalService services[] = {
-    {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, dns_rpc},
-    {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1}, nullptr},
-    {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2}, scm_rpc},
-    {u"\\RPC CONTROL\\EPMAPPER", {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3}, epm_rpc},
-    {u"\\RPC CONTROL\\NTEMU-WINHTTP", {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005}, winhttp_rpc},
-};
-
-struct LocalRpcPort final : Port {
-    explicit LocalRpcPort(const LocalService& service) : service(service) {}
-    const LocalService& service;
-    std::atomic<bool> bound = false;
-    std::mutex lock;
-    struct Reply { std::vector<u8> data; u64 context; };
-    std::deque<Reply> replies;
-    std::shared_ptr<Object> completion;
-    u64 key = 0;
-    u32 sequence = 0;
-    std::unordered_map<u64, u32> contexts;
-    u64 next_context = 0;
-};
-
 NTSTATUS alpc_connect(Call& c, bool extended) {
     std::u16string name;
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
-    for (auto& service : services) {
-        if (name != service.name) continue;
-        if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
-        auto port = std::make_shared<LocalRpcPort>(service);
-        if (!(c.arg32(4) & kSyncRequest)) {
-            // Asynchronous clients receive LPC_CONNECTION_REPLY on their first IOCP notification.
-            Message accepted{};
-            accepted.total = sizeof(accepted);
-            accepted.type = 11;
-            std::vector<u8> data(sizeof(accepted));
-            std::memcpy(data.data(), &accepted, sizeof(accepted));
-            port->replies.push_back({std::move(data), 0});
-        }
-        *gp<u64>(c.arg(0)) = handles().insert(port, 0x1f0001, 0);
-        return st::SUCCESS;
-    }
+    if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     if (c.arg(5)) return st::NOT_SUPPORTED;  // RequiredServerSid / security requirements
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
                          c.arg(9), c.arg(10), true, extended});
@@ -366,154 +315,16 @@ NTSTATUS exchange(Exchange args) {
         return st::ACCESS_VIOLATION;
     }
     Ipc io;
-    if (auto rpc = dynamic_cast<LocalRpcPort*>(port.get())) {
+    if (local_rpc::is_local(*port)) {
         if (!args.alpc) return st::INVALID_PARAMETER;
-        if (!args.send) {
-            std::lock_guard guard(rpc->lock);
-            if (rpc->replies.empty()) return st::TIMEOUT;
-            auto& [data, context] = rpc->replies.front();
-            if (capacity < data.size()) return st::BUFFER_TOO_SMALL;
-            std::memcpy(&io.id, data.data() + offsetof(Message, id), sizeof(io.id));
-            s = ipc_deliver(0, args.receive_attrs, io, context);
+        Message header{};
+        if (args.send) {
+            s = capture_message(args.send, io, header);
             if (!ok(s)) return s;
-            std::memcpy(gp<void>(args.receive), data.data(), data.size());
-            *gp<u64>(args.length) = data.size();
-            rpc->replies.pop_front();
-            LOG_TRACE("[lrpc] delivered reply");
-            return st::SUCCESS;
         }
-        Message header;
-        s = capture_message(args.send, io, header);
-        if (!ok(s)) return s;
-        if (header.total < 48) return st::INVALID_PARAMETER;
-        std::vector<u8> response;
-        u64 context = 0;
-        if (!args.receive) {
-            if (!args.asynchronous || (rpc->service.call != winhttp_rpc && rpc->service.call != epm_rpc))
-                return st::NOT_SUPPORTED;
-            if (!vm.writable(args.send, sizeof(Message))) return st::ACCESS_VIOLATION;
-            u64 security = 0;
-            s = ipc_context(args.send_attrs, context, security);
-            LOG_TRACE("[lrpc] message %u context %llx security %llx status %x", header.total, context, security, s);
-            if (security) {
-                std::lock_guard guard(rpc->lock);
-                if (!rpc->contexts.contains(security)) return st::INVALID_HANDLE;
-            }
-            if (!ok(s)) return s;
-            response.resize(kLimit);
-            args.receive = reinterpret_cast<u64>(response.data());
-        }
-        auto reply = [&](u32 total) {
-            header.type = 2; // LPC_REPLY
-            header.total = total;
-            header.length = total - sizeof(Message);
-            if (!response.empty()) {
-                std::lock_guard guard(rpc->lock);
-                if (!rpc->completion) return st::NOT_SUPPORTED;
-                LOG_TRACE("[lrpc] enqueue total %u key %llx", total, rpc->key);
-                header.id = ++rpc->sequence;
-                gp<Message>(args.send)->id = header.id;
-                response.resize(total);
-                std::memcpy(response.data(), &header, sizeof(header));
-                rpc->replies.push_back({std::move(response), context});
-                auto status = client().post_completion(rpc->completion->server_obj, {rpc->key, 0, {st::SUCCESS, 0}});
-                if (!ok(status)) rpc->replies.pop_back();
-                return status;
-            }
-            std::memcpy(gp<void>(args.receive), &header, sizeof(header));
-            *gp<u64>(args.length) = total;
-            return st::SUCCESS;
-        };
-        auto word = [&](size_t offset) {
-            u32 value;
-            std::memcpy(&value, io.data.data() + offset, sizeof(value));
-            return value;
-        };
-        if (header.total == 112 && word(40) == 1) {
-            // Bind only the matching service interface and negotiate NDR32.
-            LOG_TRACE("[lrpc] bind %x %x %x %x %x mask %x", word(52), word(56), word(60), word(64), word(68), word(72));
-            if (std::memcmp(io.data.data() + 52, rpc->service.interface, sizeof(rpc->service.interface)) ||
-                !(word(72) & 1)) return st::NOT_SUPPORTED;
-            if (capacity < header.total) return st::BUFFER_TOO_SMALL;
-            std::memcpy(gp<void>(args.receive), io.data.data(), header.total);
-            *gp<u32>(args.receive + 72) = 1;
-            rpc->bound = true;
-            return reply(header.total);
-        }
-        if (!rpc->bound || header.total < 104 || word(40) != 0) return st::NOT_SUPPORTED;
-        constexpr u32 prefix = 64;
-        if (capacity < prefix) return st::BUFFER_TOO_SMALL;
-        u32 bytes = 0;
-        if (rpc->service.call) {
-            s = rpc->service.call(word(60), std::span(io.data).subspan(104),
-                                  {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
-            LOG_TRACE("[lrpc] op %u input %u output %u status %x", word(60), header.total - 104, bytes, s);
-            if (!ok(s)) return s;
-        } else if (word(60) == 0 && header.total == 112) {
-            // SspiCli enumerates by binding index zero before scanning user
-            // providers. Publish the local catalog, not an authentication SSP.
-            bytes = 32;
-            if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
-            auto* result = gp<u32>(args.receive + prefix);
-            std::memset(result, 0, bytes);
-            result[1] = 1; // binding count
-            result[3] = 1; // non-null NDR context UUID
-        } else if (word(60) == 15 && header.total == 148) {
-            // GetUserNameExW: context, aligned CLIENT_ID and EXTENDED_NAME_FORMAT.
-            // Match the local account in boot.cpp, without claiming a domain identity.
-            std::u16string_view name;
-            switch (word(144) & 0xffff) {
-            case 2: name = u"NTEMU\\user"; break; // NameSamCompatible
-            case 3: case 13: name = u"user"; break; // NameDisplay, NameGivenName
-            default: break;
-            }
-            u32 chars = name.size();
-            u32 data = (chars * 2 + 3) & ~3u;
-            bytes = chars ? 28 + data : 16;
-            if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
-            auto* result = gp<u32>(args.receive + prefix);
-            std::memset(result, 0, bytes);
-            if (chars) {
-                result[0] = (chars * 2) * 0x10001; // UNICODE_STRING length and capacity
-                result[1] = 0x20000;
-                result[2] = result[4] = chars;
-                std::memcpy(result + 5, name.data(), chars * 2);
-            } else {
-                result[2] = 1332; // ERROR_NONE_MAPPED
-                result[3] = st::UNSUCCESSFUL;
-            }
-        } else {
-            LOG_TRACE("[lsa] method %u size %u", word(60), header.total);
-            if (word(60) != 3 || header.total != 348 || word(124) != 0xd8 || word(128) != 0xd8 ||
-                word(172) != 4 || word(196) || word(200))
-                return st::NOT_SUPPORTED;
-            // LsaCall: context, input length and conformant LPC message.
-            constexpr u32 length = 0xd8;
-            bytes = 12 + length + 32 + 4;
-            if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
-            constexpr char16_t description[] = u"ntemu\0Local SSPI catalog";
-            u64 base = 0, size = sizeof(description);
-            s = vm.allocate(base, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            if (!ok(s)) return s;
-            // LsaFreeReturnBuffer releases this single allocation by name.
-            std::memcpy(gp<void>(base), description, sizeof(description));
-            auto* result = gp<u32>(args.receive + prefix);
-            std::memset(result, 0, bytes);
-            result[0] = result[2] = length;
-            result[1] = 0x20000;
-            auto* packet = result + 3;
-            packet[0] = 0xd800b0;
-            packet[10] = 4; // GetBinding
-            struct String { u16 length, capacity; u32 reserved; u64 data; };
-            String strings[] = {{10, 12, 0, base}, {sizeof(description) - 14, sizeof(description) - 12, 0, base + 12}};
-            std::memcpy(packet + 18, strings, sizeof(strings));
-            packet[32] = 1; // built-in SSPI dispatch
-            packet[33] = 0x0001ffff; // version 1, no RPC authentication service
-        }
-        std::memset(gp<void>(args.receive + 40), 0, prefix - 40);
-        *gp<u32>(args.receive + 40) = 3; // LRPC_RESPONSE
-        *gp<u32>(args.receive + 52) = word(52);
-        return reply(prefix + bytes);
+        return local_rpc::exchange(*port, {args.send, args.receive, args.length, args.send_attrs,
+                                           args.receive_attrs, args.asynchronous, ipc_context, ipc_deliver},
+                                   header, io, capacity);
     }
     int fd = -1;
     u32 id = 0;
@@ -568,57 +379,28 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 
 }  // namespace
 
-// Local endpoints run as the caller and do not impersonate. Retain the
-// requested level on the port for the lifetime of the ALPC context.
 NTSYS(NtAlpcCreateSecurityContext) {
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
-    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
-    if (!rpc || c.arg32(1)) return st::NOT_SUPPORTED;
-    auto& vm = AddressSpace::get();
-    struct Security { u32 flags, pad; u64 qos, handle; };
-    if (!vm.writable(c.arg(2), sizeof(Security))) return st::ACCESS_VIOLATION;
-    auto* attr = gp<Security>(c.arg(2));
-    auto qos = attr->qos;
-    if (!vm.readable(qos, 12)) return st::ACCESS_VIOLATION;
-    auto level = *gp<u32>(qos + 4);
-    if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
-    std::lock_guard guard(rpc->lock);
-    auto id = ++rpc->next_context;
-    rpc->contexts.emplace(id, level);
-    attr->handle = id;
-    return st::SUCCESS;
+    if (c.arg32(1)) return st::NOT_SUPPORTED;
+    return local_rpc::create_context(*port, c.arg(2));
 }
 
 NTSYS(NtAlpcDeleteSecurityContext) {
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
-    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
-    if (!rpc || c.arg32(1)) return st::NOT_SUPPORTED;
-    std::lock_guard guard(rpc->lock);
-    return rpc->contexts.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
+    if (c.arg32(1)) return st::NOT_SUPPORTED;
+    return local_rpc::delete_context(*port, c.arg(2));
 }
 
 NTSYS(NtAlpcSetInformation) {
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
-    auto* rpc = dynamic_cast<LocalRpcPort*>(port.get());
-    if (!rpc || c.arg32(1) != 2) return st::NOT_SUPPORTED; // AlpcAssociateCompletionPortInformation
-    struct Association { u64 key, port; };
-    if (c.arg32(3) != sizeof(Association)) return st::INFO_LENGTH_MISMATCH;
-    if (!AddressSpace::get().readable(c.arg(2), sizeof(Association))) return st::ACCESS_VIOLATION;
-    auto info = *gp<Association>(c.arg(2));
-    auto completion = ref_as<Object>(info.port, ObjType::IoCompletion, s);
-    if (!completion) return s;
-    std::lock_guard guard(rpc->lock);
-    rpc->completion = std::move(completion);
-    rpc->key = info.key;
-    if (!rpc->replies.empty())
-        return client().post_completion(rpc->completion->server_obj, {rpc->key, 0, {st::SUCCESS, 0}});
-    return st::SUCCESS;
+    if (c.arg32(1) != 2) return st::NOT_SUPPORTED;
+    return local_rpc::associate(*port, c.arg(2), c.arg32(3));
 }
 
 NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
@@ -626,9 +408,32 @@ NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
     return exchange({port, message, 0, IpcAction::Request, 0, 0, 0, 0, 0, true, true});
 }
 
-NTSTATUS ipc_connect(Call& c) { return lpc_connect(c, false); }
+NTSYS(NtConnectPort) {
+    // (PortHandle, PortName, SecurityQos, ClientView, ServerView, MaxMessageLength,
+    //  ConnectionInformation, ConnectionInformationLength)
+    csr_init();
+    std::u16string path = read_ustr(c.arg(1));
+    auto ni = client().lookup_name(path);
+    if (!nt::ok(ni.status)) {
+        LOG_INFO("[port] %s not found", narrow(path).c_str());
+        return st::OBJECT_NAME_NOT_FOUND;
+    }
+    if (ni.kind != static_cast<u32>(ObjType::Port)) {
+        client().release_object(ni.objid);
+        return st::OBJECT_TYPE_MISMATCH;
+    }
+    if (!(ni.aux & 1)) {
+        client().release_object(ni.objid);
+        return lpc_connect(c, false);
+    }
+    return csr_connect(ni.objid, c.arg(0), c.arg(3), c.arg(4), c.arg(5), c.arg(6), c.arg(7));
+}
 
-NTSTATUS ipc_send_wait(Call& c) {
+NTSYS(NtAlpcSendWaitReceivePort) {
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    if (port->csr) return csr_send(c.arg(2), c.arg(4));
     auto flags = c.arg32(1);
     bool reply = flags & kReply;
     bool sync = flags & kSyncRequest;

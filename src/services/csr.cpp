@@ -4,6 +4,8 @@
 // SharedSection, connect to ApiPort with NtConnectPort, map the shared section read-only and
 // send API messages with NtAlpcSendWaitReceivePort. We have no server process, so the shared
 // section is built here and the port answers in place.
+#include "csr.hpp"
+
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -193,47 +195,11 @@ NTSTATUS handle_csr_api(u64 m) {
     }
 }
 
-// The USER thread attachment is lazy. A console thread has no windows or input queue.
-NTSYS(NtUserGetThreadState) {
-    if (c.arg32(0) != 0x0e) return 0;
-    auto& info = *gp<u64>(t_self->teb + 0x78);  // TEB.Win32ThreadInfo
-    if (!info) info = t_self->teb + 0x800;  // opaque identity backed by TEB.Win32ClientInfo
-    return info;
-}
+}  // namespace
 
-NTSYS(NtGdiInit2) {
-    // gdi32full requires DC_BRUSH and DC_PEN even for non-graphical processes.
-    auto& table = *gp<u64>(process().peb + 0xf8);  // PEB.GdiSharedHandleTable
-    if (!table) {
-        // GDI_SHARED_MEMORY includes session metadata after the handle entries.
-        // Win11 gdi32full reads the batch configuration at offset 0x180094.
-        constexpr u64 entries = 0x10000 * 0x18;
-        u64 addr = 0, bytes = entries + kPage;
-        auto& vm = AddressSpace::get();
-        if (!ok(vm.allocate(addr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return 0;
-        auto stock = [addr](u32 id, u16 type) {
-            // Stock bit and full object type form the handle's upper word.
-            u16 unique = 0x80 | type;
-            u64 entry = addr + id * 0x18;
-            *gp<u16>(entry + 0xc) = unique;
-            *gp<u8>(entry + 0xe) = type & 0x1f;
-            *gp<u64>(addr + entries + 0xb0 + id * 8) = (u64(unique) << 16) | id;
-        };
-        stock(18, 0x10);  // DC_BRUSH
-        stock(19, 0x30);  // DC_PEN
-        u32 old;
-        if (!ok(vm.protect(addr, bytes, PAGE_READONLY, old))) {
-            bytes = 0;
-            vm.free(addr, bytes, MEM_RELEASE);
-            return 0;
-        }
-        table = addr;
-    }
-    return table;
-}
+void csr_init() { shared(); }
 
-u64 csr_send(Call& c) {
-    u64 send = c.arg(2), recv = c.arg(4);
+NTSTATUS csr_send(u64 send, u64 recv) {
     if (!send) return st::INVALID_PARAMETER;
     NTSTATUS result = handle_csr_api(send);
     if (recv) {
@@ -247,36 +213,13 @@ u64 csr_send(Call& c) {
     return st::SUCCESS;
 }
 
-}  // namespace
-
-void csr_init() { shared(); }
-
-NTSTATUS ipc_connect(Call& c);
-NTSTATUS ipc_send_wait(Call& c);
-
-NTSYS(NtConnectPort) {
-    // (PortHandle, PortName, SecurityQos, ClientView, ServerView, MaxMessageLength,
-    //  ConnectionInformation, ConnectionInformationLength)
-    CsrShared& ss = shared();
-    std::u16string path = read_ustr(c.arg(1));
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) {
-        LOG_INFO("[port] %s not found", narrow(path).c_str());
-        return st::OBJECT_NAME_NOT_FOUND;
-    }
-    if (ni.kind != static_cast<u32>(ObjType::Port)) {
-        client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
-    if (!(ni.aux & 1)) {
-        client().release_object(ni.objid);
-        return ipc_connect(c);
-    }
+NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info, u64 length) {
+    auto& ss = shared();
     auto port = std::make_shared<Port>();
-    port->csr = (ni.aux & 1) != 0;
-    port->server_obj = ni.objid;
+    port->csr = true;
+    port->server_obj = object_id;
     // Client's port memory, if it asks for one.
-    if (u64 view = c.arg(3)) {
+    if (view) {
         NTSTATUS s;
         auto sec = ref_as<SectionImage>(*gp<u64>(view + 0x08), ObjType::Section, s);
         if (!sec) {
@@ -295,15 +238,15 @@ NTSYS(NtConnectPort) {
         *gp<u64>(view + 0x20) = base;
         *gp<u64>(view + 0x28) = base;
     }
-    if (u64 sv = c.arg(4)) {  // REMOTE_PORT_VIEW
+    if (sv) {  // REMOTE_PORT_VIEW
         *gp<u64>(sv + 0x08) = 0;
         *gp<u64>(sv + 0x10) = 0;
     }
-    if (u64 mml = c.arg(5)) *gp<u32>(mml) = 0x3B8;
+    if (mml) *gp<u32>(mml) = 0x3B8;
     // CSR_API_CONNECTINFO {SharedSectionBase, SharedStaticServerData, SharedSectionHeap, DebugFlags,
     //                      SizeOfPebData, SizeOfTebData, NumberOfServerDllNames, ServerProcessId}
-    if (u64 info = c.arg(6)) {
-        u32 len = c.arg(7) ? *gp<u32>(c.arg(7)) : 0;
+    if (info) {
+        u32 len = length ? *gp<u32>(length) : 0;
         std::memset(gp<void>(info), 0, len);
         if (len >= 0x30) {
             *gp<u64>(info + 0x00) = ss.guest;
@@ -312,16 +255,8 @@ NTSYS(NtConnectPort) {
             *gp<u64>(info + 0x28) = kCsrProcessId;
         }
     }
-    *gp<u64>(c.arg(0)) = handles().insert(port, 0x1F0001, 0);
+    *gp<u64>(out) = handles().insert(port, 0x1F0001, 0);
     return st::SUCCESS;
-}
-
-NTSYS(NtAlpcSendWaitReceivePort) {
-    NTSTATUS s;
-    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
-    if (!port) return s;
-    if (port->csr) return csr_send(c);
-    return ipc_send_wait(c);
 }
 
 }  // namespace nt
