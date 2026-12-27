@@ -17,7 +17,7 @@ HandleTable& handles() { return process().handles; }
 const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Section", "Event", "Mutant",
                                   "Semaphore", "Timer", "Key", "Process", "Thread", "Token",
-                                  "IoCompletion", "Port", "Other"};
+                                  "IoCompletion", "Port", "Pipe", "Other"};
     return names[static_cast<int>(t)];
 }
 

@@ -143,6 +143,21 @@ struct ServerSection : Object {
     std::u16string nt_path;
 };
 
+struct PipePair {
+    std::u16string name;
+    int fd[2] = {-1, -1};
+    ~PipePair() {
+        for (int& f : fd)
+            if (f >= 0) ::close(f);
+    }
+};
+
+struct ServerPipe : Object {
+    ServerPipe(std::shared_ptr<PipePair> p, int s) : Object(ObjType::Pipe), pair(std::move(p)), side(s) {}
+    std::shared_ptr<PipePair> pair;
+    int side = 0;
+};
+
 struct Session {
     std::map<u64, std::shared_ptr<Object>> objects;
     std::map<Object*, u64> obj_ids;
@@ -151,6 +166,7 @@ struct Session {
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
     std::map<FileId, FileGroup> file_groups;
+    std::map<std::u16string, std::shared_ptr<PipePair>> pipes;
     u64 next_obj = 1;
 
     u64 add_object(const std::shared_ptr<Object>& obj) {
@@ -204,6 +220,18 @@ struct Session {
                 if (git->second.ids.empty()) {
                     if (git->second.delete_pending) ::unlink(git->second.host_path.c_str());
                     file_groups.erase(git);
+                }
+            }
+        } else if (it->second->type == ObjType::Pipe) {
+            auto p = std::static_pointer_cast<ServerPipe>(it->second);
+            if (p->pair) {
+                if (p->side >= 0 && p->side < 2 && p->pair->fd[p->side] >= 0) {
+                    ::close(p->pair->fd[p->side]);
+                    p->pair->fd[p->side] = -1;
+                }
+                if (p->pair->fd[0] < 0 && p->pair->fd[1] < 0) {
+                    auto pit = pipes.find(p->pair->name);
+                    if (pit != pipes.end() && pit->second == p->pair) pipes.erase(pit);
                 }
             }
         }
@@ -1552,6 +1580,17 @@ struct Server {
                         aux = std::static_pointer_cast<Port>(obj)->csr ? 1u : 0u;
                         break;
                     }
+                    case ObjType::Pipe: {
+                        auto p = std::static_pointer_cast<ServerPipe>(obj);
+                        v[0] = static_cast<u64>(p->side);
+                        v[1] = p->pair ? 1 : 0;
+                        u1 = p->pair ? p->pair->name : std::u16string();
+                        if (p->pair && p->side >= 0 && p->side < 2 && p->pair->fd[p->side] >= 0) {
+                            sendfd = ::fcntl(p->pair->fd[p->side], F_DUPFD_CLOEXEC, 0);
+                            if (sendfd >= 0) close_fd = true;
+                        }
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -2244,6 +2283,80 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w64(id);
                 reply(conn, o);
+                break;
+            }
+            case Op::CreatePipe: {
+                std::u16string name = in.rstr();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                if (name.empty()) {
+                    static u64 seq = 0;
+                    name = u"\\Device\\NamedPipe\\anon-";
+                    name += widen(std::to_string(conn.pid) + "-" + std::to_string(++seq));
+                }
+                auto key = upcase(name);
+                if (auto it = ss.pipes.find(key); it != ss.pipes.end() && it->second->fd[0] >= 0) {
+                    reply_status(conn, st::OBJECT_NAME_COLLISION);
+                    break;
+                }
+                int pairfd[2];
+                if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pairfd) != 0) {
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                auto pair = std::make_shared<PipePair>();
+                pair->name = name;
+                pair->fd[0] = pairfd[0];
+                pair->fd[1] = pairfd[1];
+                ss.pipes[key] = pair;
+                auto sp = std::make_shared<ServerPipe>(pair, 0);
+                u64 id = ss.add_object(sp);
+                ss.acquire(conn.pid, id);
+                int sendfd = ::fcntl(pair->fd[0], F_DUPFD_CLOEXEC, 0);
+                if (sendfd < 0) {
+                    ss.release(conn.pid, id);
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(id);
+                o.wstr(name);
+                reply(conn, o, sendfd);
+                ::close(sendfd);
+                break;
+            }
+            case Op::OpenPipe: {
+                std::u16string name = in.rstr();
+                close_in_fd();
+                if (!in.ok || conn.pid == 0) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto it = ss.pipes.find(upcase(name));
+                if (it == ss.pipes.end() || it->second->fd[1] < 0) {
+                    reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                    break;
+                }
+                auto pair = it->second;
+                auto sp = std::make_shared<ServerPipe>(pair, 1);
+                u64 id = ss.add_object(sp);
+                ss.acquire(conn.pid, id);
+                int sendfd = ::fcntl(pair->fd[1], F_DUPFD_CLOEXEC, 0);
+                if (sendfd < 0) {
+                    ss.release(conn.pid, id);
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(id);
+                o.wstr(pair->name);
+                reply(conn, o, sendfd);
+                ::close(sendfd);
                 break;
             }
             default: {

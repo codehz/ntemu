@@ -389,6 +389,18 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 obj = f;
                 break;
             }
+            case ObjType::Pipe: {
+                auto f = std::make_shared<File>();
+                f->fd = di.fd;
+                di.fd = -1;
+                f->owns_fd = f->fd >= 0;
+                f->dev = File::Dev::Pipe;
+                f->pipe_name = di.u1;
+                f->pipe_server_end = di.v[0] == 0;
+                f->nt_path = di.u1;
+                obj = f;
+                break;
+            }
             case ObjType::Section: {
                 auto sec = std::make_shared<SectionImage>();
                 sec->image = di.v[0] != 0;

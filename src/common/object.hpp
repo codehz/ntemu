@@ -13,7 +13,7 @@ namespace nt {
 
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
-    Process, Thread, Token, IoCompletion, Port, Other
+    Process, Thread, Token, IoCompletion, Port, Pipe, Other
 };
 
 const char* type_name(ObjType t);
@@ -106,6 +106,8 @@ struct File : Object {
     std::string host_path;
     std::u16string nt_path;
     u32 access = 0, options = 0;
+    std::u16string pipe_name;
+    bool pipe_server_end = false;
     bool delete_on_close = false;
     std::u16string dir_pattern;  // captured on the first NtQueryDirectoryFile(Ex) call
     bool dir_pattern_set = false;

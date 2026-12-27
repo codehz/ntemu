@@ -52,6 +52,12 @@ __declspec(dllimport) DWORD __stdcall WaitForSingleObject(HANDLE h, DWORD ms);
 __declspec(dllimport) DWORD __stdcall WaitForMultipleObjects(DWORD n, HANDLE* hs, BOOL all, DWORD ms);
 __declspec(dllimport) BOOL __stdcall GetExitCodeProcess(HANDLE h, DWORD* code);
 __declspec(dllimport) BOOL __stdcall TerminateProcess(HANDLE h, DWORD code);
+__declspec(dllimport) BOOL __stdcall CreatePipe(HANDLE* rd, HANDLE* wr, void* sa, DWORD size);
+__declspec(dllimport) BOOL __stdcall ReadFile(HANDLE h, void* buf, DWORD n, DWORD* read, void* ovl);
+__declspec(dllimport) HANDLE __stdcall CreateNamedPipeA(LPCSTR name, DWORD mode, DWORD pipe_mode, DWORD instances,
+                                                        DWORD out_buf, DWORD in_buf, DWORD timeout, void* sa);
+__declspec(dllimport) BOOL __stdcall ConnectNamedPipe(HANDLE h, void* ovl);
+__declspec(dllimport) BOOL __stdcall DisconnectNamedPipe(HANDLE h);
 
 __declspec(dllimport) HANDLE __stdcall CreateThread(void* sa, unsigned long stack,
                                                    DWORD (__stdcall* start)(void*), void* param, DWORD flags,

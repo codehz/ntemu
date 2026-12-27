@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <vector>
 
 #include "fs.hpp"
 #include "console.hpp"
@@ -105,6 +106,26 @@ static void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
     }
 }
 
+// NtCreateNamedPipeFile with an empty name under \Device\NamedPipe creates anonymous pipe
+// instances; the following open on the same root connects the client end.
+static thread_local std::vector<std::u16string> t_pending_anon_pipes;
+
+static std::u16string canonical_pipe_path(std::u16string p) {
+    for (char16_t& c : p)
+        if (c == u'/') c = u'\\';
+    const std::u16string up = upcase(p);
+    for (const char16_t* prefix : {u"\\??\\PIPE\\", u"\\\\.\\PIPE\\", u"\\??\\PIPE", u"\\\\.\\PIPE"}) {
+        size_t n = std::u16string(prefix).size();
+        if (up.rfind(prefix, 0) == 0) {
+            std::u16string rest = p.substr(n);
+            if (rest.empty()) return u"\\Device\\NamedPipe";
+            if (rest[0] != u'\\') rest = u"\\" + rest;
+            return u"\\Device\\NamedPipe" + rest;
+        }
+    }
+    return p;
+}
+
 // ---- open/create ---------------------------------------------------------------------------
 
 static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 iosb, u32 disposition, u32 options,
@@ -112,6 +133,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     std::u16string path;
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
+    path = canonical_pipe_path(std::move(path));
     LOG_TRACE("[file] open %s (access %x disp %u opts %x share %x)", narrow(path).c_str(), access, disposition, options, share);
     {
         std::shared_ptr<File> cf;
@@ -138,6 +160,51 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             f->fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
             f->owns_fd = true;
             f->dev = File::Dev::Null;
+        } else if (d.rfind(u"NAMEDPIPE", 0) == 0) {
+            std::u16string up = upcase(path);
+            const bool root = up == u"\\DEVICE\\NAMEDPIPE" || up == u"\\DEVICE\\NAMEDPIPE\\";
+            if (root && (options & FILE_NON_DIRECTORY_FILE) && !t_pending_anon_pipes.empty()) {
+                std::u16string anon = t_pending_anon_pipes.back();
+                t_pending_anon_pipes.pop_back();
+                auto pi = client().open_pipe(anon);
+                if (!nt::ok(pi.status)) return pi.status;
+                auto pf = std::make_shared<File>();
+                pf->fd = pi.fd;
+                pf->owns_fd = true;
+                pf->dev = File::Dev::Pipe;
+                pf->pipe_name = pi.name;
+                pf->nt_path = pi.name;
+                pf->access = access;
+                pf->options = options;
+                pf->server_obj = pi.objid;
+                *gp<u64>(handle_out) = handles().insert(pf, access, handle_attributes(attrs));
+                put_iosb(iosb, st::SUCCESS, FILE_OPENED);
+                return st::SUCCESS;
+            }
+            if (root) {
+                f = std::make_shared<File>();
+                f->directory = true;
+                f->dev = File::Dev::Pipe;
+                f->nt_path = path;
+                f->options = options;
+                *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
+                put_iosb(iosb, st::SUCCESS, FILE_OPENED);
+                return st::SUCCESS;
+            }
+            auto pi = client().open_pipe(path);
+            if (!nt::ok(pi.status)) return pi.status;
+            auto pf = std::make_shared<File>();
+            pf->fd = pi.fd;
+            pf->owns_fd = true;
+            pf->dev = File::Dev::Pipe;
+            pf->pipe_name = pi.name;
+            pf->nt_path = path;
+            pf->access = access;
+            pf->options = options;
+            pf->server_obj = pi.objid;
+            *gp<u64>(handle_out) = handles().insert(pf, access, handle_attributes(attrs));
+            put_iosb(iosb, st::SUCCESS, FILE_OPENED);
+            return st::SUCCESS;
         } else {
             LOG_TRACE("[file] device %s not available (%s)", narrow(rp.device).c_str(), narrow(path).c_str());
             return st::OBJECT_NAME_NOT_FOUND;
@@ -228,8 +295,9 @@ NTSYS(NtReadFile) {
     }
     if (n < 0) return errno_status(errno);
     if (n == 0 && len) {
-        complete_plain(c.arg(1), c.arg(4), st::END_OF_FILE, 0);
-        return st::END_OF_FILE;
+        NTSTATUS eof = f->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
+        complete_plain(c.arg(1), c.arg(4), eof, 0);
+        return eof;
     }
     complete_plain(c.arg(1), c.arg(4), st::SUCCESS, static_cast<u64>(n));
     return st::SUCCESS;
@@ -718,12 +786,57 @@ NTSYS(NtFsControlFile) {
         event_signal(event);
         return r;
     }
+    if (f->dev == File::Dev::Pipe) {
+        u32 code = c.arg32(5);
+        NTSTATUS r = st::INVALID_DEVICE_REQUEST;
+        if (code == 0x00110008 || code == 0x00110004) r = st::SUCCESS;  // PIPE_LISTEN / PIPE_DISCONNECT
+        LOG_TRACE("[pipe] fsctl %x -> 0x%x", code, r);
+        if (iosb) put_iosb(iosb, r, 0);
+        event_signal(event);
+        return r;
+    }
     if (iosb) put_iosb(iosb, st::INVALID_DEVICE_REQUEST, 0);
     event_signal(event);
     return st::INVALID_DEVICE_REQUEST;
 }
 
-NTSYS(NtCreateNamedPipeFile) { return st::NOT_SUPPORTED; }
+NTSYS(NtCreateNamedPipeFile) {
+    u64 handle_out = c.arg(0);
+    u32 access = c.arg32(1);
+    u64 attrs = c.arg(2);
+    u64 iosb = c.arg(3);
+    if (!handle_out) return st::ACCESS_VIOLATION;
+    std::u16string path;
+    NTSTATUS s = object_path(attrs, path);
+    if (!nt::ok(s)) return s;
+    path = canonical_pipe_path(std::move(path));
+    std::u16string up = upcase(path);
+    const bool root = path.empty() || up == u"\\DEVICE\\NAMEDPIPE" || up == u"\\DEVICE\\NAMEDPIPE\\";
+    if (!root) {
+        if (up.rfind(u"\\DEVICE\\NAMEDPIPE\\", 0) != 0) {
+            if (path.rfind(u"\\Device\\", 0) == 0) path = u"\\Device\\NamedPipe\\" + path.substr(8);
+            else path = u"\\Device\\NamedPipe\\" + path;
+        }
+    } else {
+        path.clear();
+    }
+    auto pi = client().create_pipe(path);
+    if (!nt::ok(pi.status)) return pi.status;
+    auto f = std::make_shared<File>();
+    f->fd = pi.fd;
+    f->owns_fd = true;
+    f->dev = File::Dev::Pipe;
+    f->pipe_name = pi.name;
+    f->pipe_server_end = true;
+    f->nt_path = pi.name;
+    f->access = access;
+    f->options = c.arg32(6);
+    f->server_obj = pi.objid;
+    if (root) t_pending_anon_pipes.push_back(pi.name);
+    *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
+    put_iosb(iosb, st::SUCCESS, 2);  // FILE_CREATED
+    return st::SUCCESS;
+}
 
 // ---- directory enumeration ------------------------------------------------------------------
 

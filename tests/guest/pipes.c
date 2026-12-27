@@ -1,0 +1,31 @@
+// Anonymous and named pipe creation, read/write, and broken-pipe behavior.
+#include "win.h"
+
+void mainCRTStartup(void) {
+    HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
+    if (!CreatePipe(&rd, &wr, 0, 4096)) test_fail("pipes: CreatePipe failed\n", 1);
+    DWORD done = 0;
+    if (!WriteFile(wr, "hello", 5, &done, 0) || done != 5) test_fail("pipes: write failed\n", 2);
+    char buf[16];
+    test_zero(buf, sizeof(buf));
+    if (!ReadFile(rd, buf, sizeof(buf), &done, 0) || done != 5) test_fail("pipes: read failed\n", 3);
+    if (buf[0] != 'h' || buf[4] != 'o') test_fail("pipes: bad data\n", 4);
+    CloseHandle(wr);
+    if (ReadFile(rd, buf, sizeof(buf), &done, 0)) test_fail("pipes: EOF not reported\n", 5);
+    CloseHandle(rd);
+
+    // A named pipe server end and a client end in the same process.
+    HANDLE srv = CreateNamedPipeA("\\\\.\\pipe\\nt-pipe-test", 3, 0, 1, 4096, 4096, 0, 0);
+    if (srv == INVALID_HANDLE_VALUE) test_fail("pipes: CreateNamedPipe failed\n", 7);
+    HANDLE cli = CreateFileA("\\\\.\\pipe\\nt-pipe-test", 0xC0000000, 0, 0, 3, 0, 0);
+    if (cli == INVALID_HANDLE_VALUE) test_fail("pipes: client open failed\n", 9);
+    if (!WriteFile(cli, "xy", 2, &done, 0) || done != 2) test_fail("pipes: client write failed\n", 10);
+    if (!ReadFile(srv, buf, 2, &done, 0) || done != 2 || buf[0] != 'x') test_fail("pipes: server read failed\n", 11);
+    if (!WriteFile(srv, "z", 1, &done, 0) || done != 1) test_fail("pipes: server write failed\n", 12);
+    if (!ReadFile(cli, buf, 2, &done, 0) || done != 1 || buf[0] != 'z') test_fail("pipes: client read failed\n", 13);
+    DisconnectNamedPipe(srv);
+    CloseHandle(cli);
+    CloseHandle(srv);
+    test_out("pipes ok\n");
+    ExitProcess(0);
+}

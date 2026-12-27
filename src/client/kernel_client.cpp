@@ -547,6 +547,40 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     return fi;
 }
 
+static PipeInfo parse_pipe(BufIn& in, int fd) {
+    PipeInfo pi;
+    pi.status = in.r32();
+    pi.fd = fd;
+    if (!ok(pi.status)) {
+        if (fd >= 0) ::close(fd);
+        pi.fd = -1;
+        return pi;
+    }
+    pi.objid = in.r64();
+    pi.name = in.rstr();
+    return pi;
+}
+
+PipeInfo KernelClient::create_pipe(const std::u16string& name) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::CreatePipe, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    return parse_pipe(in, rfd);
+}
+
+PipeInfo KernelClient::open_pipe(const std::u16string& name) {
+    BufOut o;
+    o.wstr(name);
+    std::vector<u8> rsp;
+    int rfd = -1;
+    call(Op::OpenPipe, o.b, rsp, -1, &rfd);
+    BufIn in(rsp);
+    return parse_pipe(in, rfd);
+}
+
 NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
     BufOut o;
     o.w64(objid);
