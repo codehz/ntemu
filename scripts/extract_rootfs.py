@@ -49,6 +49,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "dhcpcsvc.dll", "dhcpcsvc6.dll",
     "wship6.dll", "winrnr.dll", "NapiNSP.dll", "dsparse.dll", "FWPUCLNT.DLL",
     "drivers/etc/hosts", "drivers/etc/services", "drivers/etc/protocol",
+    "winhttp.dll", "wininet.dll",
     "curl.exe", "Wldap32.dll", "crypt32.dll", "sspicli.dll", "cryptbase.dll", "msasn1.dll",
     "secur32.dll", "normaliz.dll", "wintrust.dll", "bcrypt.dll", "bcryptprimitives.dll",
     "cryptsp.dll", "rsaenh.dll", "ncrypt.dll", "ntasn1.dll",
