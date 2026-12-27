@@ -117,7 +117,7 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
 
 .PHONY: registry-host
-registry-host: build/tests/cm_names build/tests/cm_hive
+registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree
 	@for t in $^; do $$t || exit 1; done
 
 build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/registry/registry_name.cpp \
@@ -128,6 +128,16 @@ build/tests/cm_hive: tests/registry/hive.cpp src/registry/hive_view.cpp src/regi
 build/tests/cm_names: tests/registry/names.cpp src/registry/registry_name.cpp src/registry/cm.hpp src/common/nt.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+build/tests/cm_tree: tests/registry/tree.cpp src/registry/tree.cpp src/registry/tree_index.cpp \
+                     src/registry/hive_view.cpp src/registry/registry_name.cpp \
+                     src/registry/tree.hpp src/registry/cm_rpc.hpp src/registry/cm.hpp src/registry/registry.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
+.PHONY: registry-tree-host
+registry-tree-host: build/tests/cm_tree
+	@$<
 
 registry-cold: all build/tests/registry_read.exe
 	@python3 tests/registry_cold.py
