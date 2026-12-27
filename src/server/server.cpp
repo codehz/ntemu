@@ -244,6 +244,17 @@ int run_server(const std::string& socket_path, const std::string& root) {
             }
         }
         srv->reap_dead();
+        // Releasing inherited handles can terminate another job. Drain outside
+        // the member iteration and allow cleanup to enqueue further children.
+        auto& aborted = srv->ss.aborted_starts;
+        while (!aborted.empty()) {
+            auto it = srv->ss.procs.find(aborted.back());
+            aborted.pop_back();
+            if (it != srv->ss.procs.end()) {
+                srv->signal_ready(*it->second);
+                srv->cleanup_process(*it->second);
+            }
+        }
         auto now2 = Clock::now();
         if (srv->ss.conns.empty()) {
             if (had_client) {

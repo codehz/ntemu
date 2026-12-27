@@ -406,6 +406,7 @@ struct Session {
 
     std::shared_ptr<Object> find_object(u64 id) const;
     void terminate_job(ServerJob& job, u32 status);
+    std::vector<u64> aborted_starts;
 
     bool holds_ref(u64 pid, u64 objid) const;
 
