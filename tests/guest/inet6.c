@@ -8,14 +8,32 @@ WS int sendto(Socket, const char*, int, int, Address*, int);
 WS int WSARecvFrom(Socket, Buffer*, DWORD, DWORD*, DWORD*, Address*, int*, Overlapped*, void*);
 WS int connect(Socket, Address*, int);
 WS Socket accept(Socket, Address*, int*);
+WS int setsockopt(Socket, int, int, const char*, int);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
 static int loopback(Address* a, int len) {
     for (int i = 0; i < 15; i++) if (a->ip[i]) return 0;
     return len == 28 && a->family == 23 && a->ip[15] == 1 && !a->scope && a->port;
 }
+static void dual_stack(void) {
+    Socket server = socket(23, 1, 6), client = socket(2, 1, 6);
+    Address addr = {23};
+    int off = 0, size = sizeof(addr);
+    if (setsockopt(server, 41, 27, (const char*)&off, sizeof(off)) || bind(server, &addr, size) ||
+        getsockname(server, &addr, &size) || !addr.port || addr.ip[15] || listen(server, 1)) fail("dual bind\n");
+    Address v4 = {2, addr.port, 0x0100007f};
+    if (connect(client, &v4, 16)) fail("v4 to dual listener\n");
+    Socket peer = accept(server, &addr, &size);
+    if (peer == (Socket)-1 || addr.family != 23 || addr.ip[10] != 255 || addr.ip[11] != 255 ||
+        addr.ip[12] != 127 || addr.ip[15] != 1) fail("mapped peer\n");
+    closesocket(peer);
+    closesocket(client);
+    closesocket(server);
+}
+
 void mainCRTStartup(void) {
     ULONG_PTR data[64];
     if (WSAStartup(0x202, data)) fail("startup\n");
+    dual_stack();
     for (int tcp = 0; tcp <= 1; ++tcp) {
         Address local = {23}, remote;
         local.ip[15] = 1;

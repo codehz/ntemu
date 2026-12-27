@@ -109,26 +109,14 @@ void export_address(void* dest, const sockaddr_storage& address, socklen_t len) 
 }
 
 namespace {
-// Snapshot before validating so the host operation always uses exactly the
-// address we checked. Wildcards are permitted only for binding.
-bool loopback(sockaddr_storage& storage, bool bind) {
-    if (storage.ss_family == AF_INET6) {
-        auto& addr = reinterpret_cast<sockaddr_in6&>(storage);
-        if (bind && IN6_IS_ADDR_UNSPECIFIED(&addr.sin6_addr)) addr.sin6_addr = in6addr_loopback;
-        return IN6_IS_ADDR_LOOPBACK(&addr.sin6_addr) && !addr.sin6_scope_id;
-    }
-    auto& addr = reinterpret_cast<sockaddr_in&>(storage);
-    if (bind && !addr.sin_addr.s_addr) addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    return addr.sin_family == AF_INET && addr.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
-}
-
-NTSTATUS import_address(sockaddr_storage& addr, u64 src, u32 size, u16 family, bool bind = false) {
+// Snapshot the guest address before translating the Windows address family.
+NTSTATUS import_address(sockaddr_storage& addr, u64 src, u32 size, u16 family) {
     auto len = family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
     if (size < len) return st::INVALID_PARAMETER;
     std::memcpy(&addr, gp<void>(src), len);
     if (addr.ss_family != (family == AF_INET6 ? kWinInet6 : AF_INET)) return st::INVALID_PARAMETER;
     addr.ss_family = family;
-    return loopback(addr, bind) ? st::SUCCESS : st::ACCESS_DENIED;
+    return st::SUCCESS;
 }
 
 // GetAcceptExSockaddrs returns the beginning of each aligned address slot
@@ -322,6 +310,12 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (size < 32) return st::INVALID_PARAMETER;
             auto* args = gp<const u32>(in);
             LOG_TRACE("[afd] transport type %u level %x option %x", args[0], args[1], args[2]);
+            if (args[0] == 1 && args[1] == IPPROTO_IPV6 && args[2] == 27) { // IPV6_V6ONLY
+                auto ptr = *gp<u64>(in + 16);
+                if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
+                int only = *gp<u8>(ptr) != 0;
+                return ::setsockopt(ep.fd, IPPROTO_IPV6, IPV6_V6ONLY, &only, sizeof(only)) ? socket_error() : st::SUCCESS;
+            }
             if (args[0] == 1 && args[1] == 0xffff && args[2] == 0x80) {
                 auto ptr = *gp<u64>(in + 16);
                 if (*gp<u64>(in + 24) < 4 || !vm.readable(ptr, 4)) return st::INVALID_PARAMETER;
@@ -396,10 +390,6 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         }
         case 0x1200b: { // START_LISTEN
             if (size < 8 || !ep.stream) return st::INVALID_PARAMETER;
-            sockaddr_storage local{};
-            socklen_t len = sizeof(local);
-            if (::getsockname(ep.fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
-            if (!loopback(local, false)) return st::INVALID_ADDRESS;
             auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
             if (::listen(ep.fd, backlog)) return socket_error();
             ep.listening = true;
@@ -457,7 +447,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         case 0x12003: { // BIND
             if (size < 4 || capacity < ep.address_size()) return st::INVALID_PARAMETER;
             sockaddr_storage addr{};
-            auto s = import_address(addr, in + 4, size - 4, ep.family, true);
+            auto s = import_address(addr, in + 4, size - 4, ep.family);
             if (!ok(s)) return s;
             if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), ep.address_size())) return socket_error();
             [[fallthrough]];
