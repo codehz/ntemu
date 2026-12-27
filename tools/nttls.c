@@ -210,7 +210,9 @@ static U control(SecHandle* h, Desc* in) {
 static U peer_context(Context* ctx, void** result) {
     U n, status = request(ctx, CERT, 0, 0, &n);
     if (status) return status;
-    Handle store = CertOpenStore((const char*)2, 0, 0, 0, 0); // CERT_STORE_PROV_MEMORY
+    // WinHTTP retains the chain beyond TLS teardown, including on aborted reads.
+    // CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG keeps its backing store alive.
+    Handle store = CertOpenStore((const char*)2, 0, 0, 4, 0); // CERT_STORE_PROV_MEMORY
     if (!store) return INTERNAL;
     void* leaf = 0;
     if (!CertAddEncodedCertificateToStore(store, 1, ctx->payload, n, 4, &leaf)) status = INTERNAL;
