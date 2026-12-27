@@ -70,6 +70,14 @@ static void run_async(HANDLE connection, DWORD flags) {
     begin_read(&release);
     drain(&release);
     drain(&held);
+
+    static Transfer cancel;
+    start(&cancel, connection, flags, L"/pending");
+    begin_read(&cancel);
+    if (!WinHttpCloseHandle(cancel.request)) fail_http("cancel");
+    expect(&cancel, ERROR, "cancel callback");
+    if (cancel.error != 12017) test_fail("cancel error", 2);
+    finish(&cancel);
 }
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {

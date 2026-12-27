@@ -81,6 +81,14 @@ static void run_async(HANDLE connection, DWORD flags) {
     start(&release, connection, flags, L"/release");
     drain(&release, begin_read(&release));
     drain(&held, 1);
+
+    static Transfer cancel;
+    start(&cancel, connection, flags, L"/pending");
+    if (!begin_read(&cancel)) test_fail("expected pending read", 2);
+    if (!InternetCloseHandle(cancel.request)) fail_http("cancel");
+    wait_for(cancel.ready, "cancel callback");
+    if (cancel.status || cancel.error != 12017) test_fail("cancel error", 2);
+    finish(&cancel);
 }
 
 static void run(HANDLE connection, DWORD flags, enum Operation op) {

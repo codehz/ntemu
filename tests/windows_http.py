@@ -33,11 +33,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not held:
                 release.set()
             return
-        if self.path in ('/cancel', '/timeout'):
+        if self.path in ('/cancel', '/timeout', '/pending'):
             self.send_response(200)
             self.send_header('Content-Length', '1048576')
             self.end_headers()
-            self.wfile.write(b'x')
+            if self.path != '/pending':
+                self.wfile.write(b'x')
             # Leave the response unfinished. Wait for the client to abandon it.
             self.close_connection = True
             self.connection.settimeout(6)
@@ -118,7 +119,8 @@ with tempfile.TemporaryDirectory(dir='build') as tmp, http.server.ThreadingHTTPS
                                             stderr=errors, timeout=8, env=env)
                 if mode == 'async':
                     ok = (result.returncode == 0 and result.stdout == b'releasedheld\0response'
-                          and [path for path, peer in requests] == ['/hold', '/release']
+                          and [path for path, peer in requests] == ['/hold', '/release', '/pending']
+                          and requests[0][1] != requests[1][1]
                           and len({peer for path, peer in requests}) == 2)
                 elif mode in ('plain', 'trusted'):
                     ok = (result.returncode == 0 and result.stdout == b''.join(chunks) + body * 2 + b''.join(chunks)

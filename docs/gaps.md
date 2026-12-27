@@ -36,7 +36,7 @@
 | 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
 | 注册表 | 原生 hive 只读，同一 root 下不同 server 共享修改层；支持持久化、跨进程通知、WOW64 视图和事务 | 并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
 | 网络 | 宿主 IPv4/IPv6 TCP、UDP、双栈监听、异步 Poll、AcceptEx/ConnectEx、取消和半关闭；IP Helper 支持单播地址表、接口查询、默认 `GetAdaptersAddresses`、`GetIpForwardTable2` 和 `GetBestRoute2` | DNS 服务器采用宿主全局配置；WinNSI 轮询接口和单播地址键的增删，不覆盖属性变更、路由通知、DHCP 租约管理、完整策略路由和多路径选择 |
-| HTTP | `make windows-http`、`make windows-https` 验证原版 WinHTTP、WinINet 同步直连、302、连接复用、定长 POST 和分段写入、分块读取、关闭未读完的请求、接收超时后恢复及 HTTPS 证书拒绝 | 未验证代理、认证、异步取消与回调和持久缓存 |
+| HTTP | `make windows-http`、`make windows-https` 验证原版 WinHTTP、WinINet 同步直连、302、连接复用、定长 POST 和分段写入、分块读取、接收超时后恢复、HTTPS 证书拒绝，以及异步 GET 并发、读取回调和挂起读取取消 | 未验证代理、认证、异步上传和持久缓存 |
 | SSPI | 支持本地安全包发现及 Schannel 兼容出站 TLS 流，使用宿主 CA 或 `SSL_CERT_FILE` 校验对端 | 不提供完整 LSASS、Windows 证书策略、服务端 TLS 或双向认证 |
 | 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
