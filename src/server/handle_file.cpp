@@ -1,3 +1,5 @@
+#include <sys/syscall.h>
+
 #include "server_internal.hpp"
 
 namespace nt::server {
@@ -240,6 +242,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             BufOut o;
             o.w32(st::SUCCESS);
             o.w8(pending ? 1 : 0);
+            o.wstr(f->nt_path);
             reply(conn, o);
             break;
         }
@@ -247,6 +250,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 id = in.r64();
             std::string new_host = in.rbytes();
             std::u16string new_nt = in.rstr();
+            bool replace = in.r8() != 0;
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -259,6 +263,39 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto sf = std::static_pointer_cast<ServerFile>(obj);
             std::string old_host = sf->host_path;
+            // An open descriptor can outlive its directory entry after replacement.
+            struct stat sb {};
+            if (::stat(old_host.c_str(), &sb) || FileId{sb.st_dev, sb.st_ino} != sf->key) {
+                reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+                break;
+            }
+            if (replace && !::stat(new_host.c_str(), &sb)) {
+                FileId dest{sb.st_dev, sb.st_ino};
+                auto target = ss.file_groups.find(dest);
+                if (dest != sf->key && target != ss.file_groups.end()) {
+                    if (target->second.delete_pending) {
+                        reply_status(conn, st::DELETE_PENDING);
+                        break;
+                    }
+                    bool conflict = false;
+                    for (auto fid : target->second.ids) {
+                        auto file = std::static_pointer_cast<ServerFile>(ss.find_object(fid));
+                        if (share_conflict(file->access, file->share, 0x10000, 7)) {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    if (conflict) {
+                        reply_status(conn, st::SHARING_VIOLATION);
+                        break;
+                    }
+                }
+            }
+            if (::syscall(SYS_renameat2, AT_FDCWD, old_host.c_str(), AT_FDCWD, new_host.c_str(),
+                          replace ? 0 : RENAME_NOREPLACE)) {
+                reply_status(conn, fs_errno_status(errno));
+                break;
+            }
             sf->host_path = new_host;
             sf->nt_path = new_nt;
             auto git = ss.file_groups.find(sf->key);

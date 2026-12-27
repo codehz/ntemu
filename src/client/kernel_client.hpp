@@ -187,8 +187,8 @@ public:
     NTSTATUS listen_pipe(u64 objid, int& fd);
     NTSTATUS file_range(u64 id, RangeOp op, u64 start, u64 length, u32 key);
     NTSTATUS set_file_delete(u64 objid, bool pending);
-    NTSTATUS query_file(u64 objid, bool& delete_pending);
-    NTSTATUS rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path);
+    NTSTATUS query_file(u64 objid, bool& delete_pending, std::u16string* name = nullptr);
+    NTSTATUS rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path, bool replace);
     NTSTATUS attach_factory(u64 pid, u64 auth);
     ThreadInfo create_thread(u64 proc_objid, u64 start, u64 param, u32 flags);
     AttachInfo attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid, u64 teb, u64 stack_base, u64 stack_alloc);

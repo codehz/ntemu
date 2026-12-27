@@ -135,22 +135,26 @@ NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
     return in.r32();
 }
 
-NTSTATUS KernelClient::query_file(u64 objid, bool& delete_pending) {
+NTSTATUS KernelClient::query_file(u64 objid, bool& delete_pending, std::u16string* name) {
     BufOut o;
     o.w64(objid);
     std::vector<u8> rsp;
     call(Op::QueryFile, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
+    if (!ok(s)) return s;
     delete_pending = in.r8() != 0;
+    if (name) *name = in.rstr();
     return s;
 }
 
-NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path) {
+NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path,
+                                   bool replace) {
     BufOut o;
     o.w64(objid);
     o.wbytes(new_host_path);
     o.wstr(new_nt_path);
+    o.w8(replace);
     std::vector<u8> rsp;
     call(Op::RenameFile, o.b, rsp);
     BufIn in(rsp);

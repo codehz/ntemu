@@ -90,7 +90,14 @@ void Session::drop_if_unused(u64 objid) {
         if (git != file_groups.end()) {
             git->second.ids.erase(objid);
             if (git->second.ids.empty()) {
-                if (git->second.delete_pending) ::unlink(git->second.host_path.c_str());
+                if (git->second.delete_pending) {
+                    const char* path = git->second.host_path.c_str();
+                    struct stat sb {};
+                    if (!::stat(path, &sb) && FileId{sb.st_dev, sb.st_ino} == f->key) {
+                        if (f->directory) ::rmdir(path);
+                        else ::unlink(path);
+                    }
+                }
                 file_groups.erase(git);
             }
         }

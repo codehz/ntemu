@@ -19,6 +19,7 @@
   取消与正常完成并发时，原请求仍可成功。最终状态发布前已写入传输字节数；事件唤醒与 IOCP 包对应同一份完成结果。
 - `NtLockFile` `NtUnlockFile`：磁盘文件支持共享和独占字节范围锁。冲突时同步句柄可重试；要求立即失败或使用异步句柄时返回 `STATUS_LOCK_NOT_GRANTED`。
 - `NtQueryInformationFile` `NtSetInformationFile`：磁盘文件和管道的完成端口关联由同一打开实例的跨进程副本共享。替换关联不改变已挂起请求的端口及完成键。
+  重命名替换检查目标的删除共享权限。独立打开保留各自的文件位置，`FileNameInformation` 随同一路径的重命名更新。可撤销删除未决；被替换的旧句柄关闭时不会删除新文件。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryInformationByName`：FileStatInformation / FileStatBasicInformation；`NtSetInformationObject`：继承与保护关闭标志。
 - `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtDeviceIoControlFile` `NtFsControlFile`

@@ -1,6 +1,5 @@
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -86,6 +85,11 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
         return len >= n;
     };
     std::u16string nt = f->nt_path;
+    if (cls == 9 && f->dev == File::Dev::Disk && f->server_obj) {
+        bool pending;
+        auto status = client().query_file(f->server_obj, pending, &nt);
+        if (!ok(status)) return status;
+    }
     if (nt.rfind(u"\\??\\", 0) == 0) nt = nt.substr(4);
     std::u16string name_no_drive = nt.size() > 2 && nt[1] == u':' ? nt.substr(2) : nt;
     if (!name_no_drive.empty() && name_no_drive[0] != u'\\') name_no_drive = u"\\" + name_no_drive;
@@ -297,9 +301,14 @@ NTSYS(NtSetInformationFile) {
         }
         case 13:
         case 64: {  // disposition: delete on close
-            NTSTATUS rs = f->server_obj ? client().set_file_delete(f->server_obj, true) : st::SUCCESS;
-            if (!nt::ok(rs)) return rs;
-            f->delete_on_close = true;
+            u32 size = cls == 64 ? 4 : 1;
+            if (len < size) return st::INFO_LENGTH_MISMATCH;
+            if (!AddressSpace::get().readable(buf, size)) return st::ACCESS_VIOLATION;
+            bool pending = cls == 64 ? (*gp<u32>(buf) & 1) != 0 : *gp<u8>(buf) != 0;
+            if (f->server_obj) {
+                auto status = client().set_file_delete(f->server_obj, pending);
+                if (!ok(status)) return status;
+            } else f->delete_on_close = pending;
             break;
         }
         case 14: {  // FilePositionInformation
@@ -317,10 +326,13 @@ NTSYS(NtSetInformationFile) {
         }
         case 10:
         case 65: {  // FileRenameInformation(Ex)
+            if (len < 20) return st::INFO_LENGTH_MISMATCH;
+            if (!AddressSpace::get().readable(buf, len)) return st::ACCESS_VIOLATION;
             u32 flags = cls == 65 ? *gp<u32>(buf) : gp<const u8>(buf)[0];
             bool replace = cls == 65 ? (flags & 1) : flags != 0;
             u64 root = *gp<u64>(buf + 8);
             u32 nlen = *gp<u32>(buf + 16);
+            if (!nlen || (nlen & 1) || nlen > len - 20) return st::INVALID_PARAMETER;
             std::u16string name(gp<const char16_t>(buf + 20), nlen / 2);
             if (root) {
                 auto r = handles().get(root);
@@ -330,15 +342,12 @@ NTSYS(NtSetInformationFile) {
             ResolvedPath rp;
             s = resolve_nt_path(name, rp);
             if (!nt::ok(s)) return s;
-            int rflags = replace ? 0 : RENAME_NOREPLACE;
-            if (::syscall(SYS_renameat2, AT_FDCWD, f->host_path.c_str(), AT_FDCWD, rp.host.c_str(), rflags) != 0)
-                return errno_status(errno);
-            f->host_path = rp.host;
-            f->nt_path = dos_to_nt(rp.dos);
-            if (f->server_obj) {
-                NTSTATUS rs = client().rename_file(f->server_obj, f->host_path, f->nt_path);
-                if (!nt::ok(rs)) return rs;
-            }
+            if (!f->server_obj || f->dev != File::Dev::Disk) return st::INVALID_DEVICE_REQUEST;
+            auto path = dos_to_nt(rp.dos);
+            s = client().rename_file(f->server_obj, rp.host, path, replace);
+            if (!ok(s)) return s;
+            f->host_path = std::move(rp.host);
+            f->nt_path = std::move(path);
             break;
         }
         default:
