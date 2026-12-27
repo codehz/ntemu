@@ -5,7 +5,11 @@ mkdir -p build/tests
 base=build/tests/scm_lifecycle
 # Bootstrap the collision via another LocalSystem endpoint, not the separately
 # hosted EPMAPPER. Only change the collision probe in this private build.
-sed 's/EPMAPPER/NTEMU-WINHTTP/g' tests/guest/scm_observe.c > "$base.c"
+# Keep the split probes SCM-only so only epm_resolve can restart the mapper.
+sed -e 's/EPMAPPER/NTEMU-WINHTTP/g' \
+    -e 's/    endpoint();/    if (role[0] == '\''s'\'' ) endpoint();/' \
+    -e 's/: "single"/: arg[-1] == '\''S'\'' ? "probe" : "single"/' \
+    tests/guest/scm_observe.c > "$base.c"
 clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -Itests/guest -c "$base.c" -o "$base.obj"
 lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
     /usr/lib/wine/x86_64-windows/libkernel32.a /usr/lib/wine/x86_64-windows/librpcrt4.a \
@@ -13,6 +17,22 @@ lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
 
 tmp=$(mktemp -d /tmp/ntemu-life.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
+# Record the resolver's NT PID on stderr without changing its stdout contract.
+clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c tests/guest/epm_resolve.c -o "$tmp/epm.obj"
+clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -Itests/guest -x c -c - -o "$tmp/entry.obj" <<'C'
+#include "win.h"
+__declspec(dllimport) DWORD __stdcall GetCurrentProcessId(void);
+void mainCRTStartup(void);
+void entry(void) {
+    DWORD pid = GetCurrentProcessId(), written;
+    WriteFile(GetStdHandle((DWORD)-12), &pid, sizeof(pid), &written, 0);
+    mainCRTStartup();
+}
+C
+wine=/usr/lib/wine/x86_64-windows
+lld-link /nologo /subsystem:console /entry:entry /nodefaultlib \
+    "$wine/libkernel32.a" "$wine/librpcrt4.a" "$wine/libadvapi32.a" \
+    "$tmp/entry.obj" "$tmp/epm.obj" /out:"$tmp/epm_resolve.exe"
 python3 -u - "$tmp" "$base.exe" <<'PY'
 import os, re, signal, subprocess, sys, time
 from pathlib import Path
@@ -113,10 +133,11 @@ def settle():
     raise RuntimeError(f'procs:start=0 procs:end={current[0]} listeners={current[1]} settle timeout')
 
 
-def launch(role='1', sock=a):
+def launch(role='1', sock=a, stderr=None):
+    args = [guest, '-' + role] if role else [tmp + '/epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
-        p = subprocess.Popen([binary, '--root', str(root), '--log', '0', guest, '-' + role], stdout=out,
+        p = subprocess.Popen([binary, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
                              env=dict(os.environ, NTEMU_SERVER=sock))
     children.append((p, log))
     return p, log
@@ -148,7 +169,7 @@ def observation(job=None):
     output = finish(job or launch())
     match = re.search(r'scm=ok service=ok .*full=ok .*service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
-    epm = re.search(r' epm:(err:\d+|ncacn_np:\S+)', output)
+    epm = re.search(r' epm:(ncalrpc:\[NTSVCS\])', output)
     check(epm, output)
     return match[1], epm[1]
 
@@ -206,29 +227,48 @@ def runtime():
     return f'old=err:{old[1]} service_pid={old[2]}->{new}'
 
 
-class Skip(Exception):
-    pass
-
-
 def split():
-    first, binding = observation()
-    before = hosts()
-    scm = demanded(set(before), first, binding)
-    if len(before) == 1:
-        raise Skip(f'epm:{binding}; no non-SCM host observed after lookup')
-    epm, = set(before) - {scm}
-    # -H retries the retained SCM handle, then performs a fresh EPM lookup.
-    job = holding()
-    kill(epm)
-    output = finish(job)
-    check(' old=ok ' in output and f' service_pid={first} ' in output and
-          ' epm:ncacn_np:' in output, output)
-    after = hosts()
-    demanded(set(after), first, binding)
-    replacement, = set(after) - {scm}
-    check(after[scm] == before[scm] and replacement[0] == epm[0] and replacement != epm,
-          f'hosts={before}->{after}')
-    return f'service_pid={first} EPM={epm[1]}->{replacement[1]}'
+    guests = set()
+
+    def scm_query():
+        output = finish(launch('S'))
+        match = re.search(r' pid=(\d+) scm=ok service=ok .*full=ok .*service_pid=(\d+)', output)
+        check(match and ' epm:' not in output, output)
+        guests.add(match[1])
+        return match[2]
+
+    first = scm_query()
+    system = ('System', first)
+    initial = hosts()
+    check(set(initial) == {system}, f'expected System pid={first}, hosts={initial}')
+
+    def resolve():
+        pidfile = Path(tmp) / 'resolver.pid'
+        with pidfile.open('wb') as err:
+            job = launch(None, stderr=err)
+        until(lambda: any(k == 'NetworkService' for k, _ in hosts()) or job[0].poll() is not None,
+              'NetworkService startup')
+        output = finish(job)
+        live = hosts()
+        network = [key for key in live if key[0] == 'NetworkService']
+        check(output == 'ncalrpc:[NTSVCS] scm ok' and len(network) == 1 and
+              len(live) == 2 and live.get(system) == initial[system], f'hosts={live} guest={output}')
+        data = pidfile.read_bytes()
+        check(len(data) == 4, f'resolver stderr={data!r}')
+        guests.add(str(int.from_bytes(data, 'little')))
+        return network[0]
+
+    old = resolve()
+    held = holding()
+    kill(old)
+    output = finish(held)
+    guests.add(re.search(r' pid=(\d+)', output)[1])
+    check(' old=ok ' in output and f'service_pid={first}' in output.split(), output)
+    check(scm_query() == first and hosts() == initial, f'SCM changed: {hosts()}')
+    new = resolve()
+    pids = {first, old[1], new[1]}
+    check(len(pids) == 3 and pids.isdisjoint(guests), f'System={first} EPM={old}->{new} guests={guests}')
+    return f'System={first} old=ok NetworkService={old[1]}->{new[1]}'
 
 
 def idle():
@@ -266,8 +306,6 @@ for case in (concurrent, trigger, startup, runtime, split, idle, death, peer, se
         if case not in (concurrent, settle):
             settle()
         print(f'case {name}: pass {case()}')
-    except Skip as e:
-        print(f'case {name}: skip {e}')
     except Exception as e:
         failed = True
         print(f'case {name}: fail', ' '.join(str(e).split()))
