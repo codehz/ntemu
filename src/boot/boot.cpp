@@ -786,6 +786,8 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     Context ctx{};
     ctx.ContextFlags = CONTEXT_ALL;
     ctx.MxCsr = 0x1F80;
+    ctx.FltSave[0] = 0x7F;  // x87 control word 0x027F
+    ctx.FltSave[1] = 0x02;
     ctx.SegCs = 0x33;
     ctx.SegDs = ctx.SegEs = ctx.SegGs = ctx.SegSs = 0x2B;
     ctx.SegFs = 0x53;

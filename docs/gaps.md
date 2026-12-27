@@ -10,7 +10,7 @@
 | P0 | `NtQueryVolumeInformationFile` 信息类编号错位 | `cmd /c vol`、`cmd /c dir /b C:\Windows` 退出 1；日志 `NtQueryVolumeInformationFile class 1 not supported` | 待修 |
 | P2 | 伪令牌句柄未解析 | `NtQueryInformationToken(~2, ...)` 返回 `STATUS_INVALID_HANDLE` | 待修 |
 | P1 | 命名管道与 `\Device\NamedPipe\` 缺失 | `cmd /c "echo abc \| findstr b"` 退出 1；`device NAMEDPIPE\ not available` | 待修 |
-| P3 | 用户态 SEH / 异常分发 | 宿主故障只打印诊断并退出；`NtRaiseException` 返回 `STATUS_NOT_IMPLEMENTED` | 待修 |
+| P3 | 用户态 SEH / 异常分发 | 支持基础 x64 异常捕获与恢复；栈溢出、调试器通知未覆盖 | 部分实现 |
 | P4 | APC、定时器、IO 完成包 | `NtAlertThread` 等空成功；`NtCreateIoCompletion`/`NtCreateWaitCompletionPacket` 返回 `STATUS_NOT_SUPPORTED` | 记录 |
 | P4 | 跨进程句柄复制与远程线程 | 跨进程 `NtDuplicateObject` 与 `NtCreateThreadEx` 返回 `STATUS_NOT_SUPPORTED` | 记录 |
 | P4 | 注册表并发锁提示 | 连续启动时偶发 `sqlite3` `database is locked` / `cannot commit - no transaction is active` 日志 | 记录 |
@@ -59,14 +59,9 @@
 
 ## P3：用户态 SEH / 异常分发
 
-- 位置：`src/runtime/trap.cpp` 的 `on_fault` 与 `src/syscalls/nt_process.cpp` 的 `NtRaiseException`。
-- 问题：
-  - `SIGSEGV`/`SIGILL`/`SIGFPE` 等宿主信号直接 `dump_state` 后 `_exit`，没有构造 `EXCEPTION_RECORD`/`CONTEXT`
-    并转入 `ntdll!KiUserExceptionDispatcher`。
-  - `NtRaiseException` 仅记录日志并返回 `STATUS_NOT_IMPLEMENTED`。
-- 影响：真实 PE 的 `__try/__except`、C++ 异常、访问违例处理、`RaiseException` 等无法按 Windows 语义运行。
-- 验收：新增 guest fixture 覆盖 `__try/__except` 捕获显式 `NtRaiseException`、访问违例恢复、以及未捕获异常终止；
-  保留 `make test` 通过。
+- 已支持 `NtRaiseException`、访问违例、非法指令、整数除零和断点分发；未处理的二次异常按异常码终止进程。
+- `tests/guest/seh.c` 和 `unhandled.c` 覆盖显式抛出、访问违例恢复与未捕获异常终止。
+- 尚未覆盖栈溢出、调试器通知、完整浮点异常映射和 C++ 异常兼容性。
 
 ## P4：次级缺口
 

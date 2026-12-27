@@ -540,8 +540,19 @@ NTSYS(NtSetContextThread) {
 }
 
 NTSYS(NtRaiseException) {
-    LOG_WARN("[exception] NtRaiseException 0x%x", *gp<u32>(c.arg(0)));
-    return st::NOT_IMPLEMENTED;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(0), sizeof(ExceptionRecord)) || !vm.readable(c.arg(1), sizeof(Context)))
+        return st::ACCESS_VIOLATION;
+    ExceptionRecord record;
+    std::memcpy(&record, gp<void>(c.arg(0)), sizeof(record));
+    if (record.NumberParameters > EXCEPTION_MAXIMUM_PARAMETERS) return st::INVALID_PARAMETER;
+    if (!c.flag(2)) {
+        LOG_WARN("[exception] unhandled 0x%x at %llx", record.ExceptionCode, (unsigned long long)record.ExceptionAddress);
+        exit_process(record.ExceptionCode);
+    }
+    Context ctx;
+    std::memcpy(&ctx, gp<void>(c.arg(1)), sizeof(ctx));
+    return dispatch_exception(c, record, ctx);
 }
 
 // ---- termination ----------------------------------------------------------------------------

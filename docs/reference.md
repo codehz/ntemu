@@ -363,6 +363,6 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
 - `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
   也会运行真实 `cmd.exe /c echo hello world`。
 - 已知未实现/可选失败：`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket`、
-  `NtQuerySecurityAttributesToken`、named pipe 创建、APC 排队、SEH 分发等；加载器/CRT 对这些探测失败
+  `NtQuerySecurityAttributesToken`、named pipe 创建、APC 排队等；加载器/CRT 对这些探测失败
   一般都能回退。日志里 `not implemented` 只在 `--log >= 1` 时提示一次，`--log 0` 完全安静。
   当前缺口清单见 [gaps.md](gaps.md)。

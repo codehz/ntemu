@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "boot.hpp"
 #include "log.hpp"
 #include "vm.hpp"
 #include "console.hpp"
@@ -213,10 +214,21 @@ void context_from_uc(const ucontext_t* ucc, Context& c) {
     c.R14 = static_cast<u64>(uc->uc_mcontext.gregs[REG_R14]);
     c.R15 = static_cast<u64>(uc->uc_mcontext.gregs[REG_R15]);
     c.Rip = static_cast<u64>(uc->uc_mcontext.gregs[REG_RIP]);
+    if (auto* fp = uc->uc_mcontext.fpregs) {
+        c.MxCsr = fp->mxcsr;
+        // Only the FXSAVE registers, not Linux's reserved XSAVE metadata.
+        std::memcpy(c.FltSave, fp, 0x1A0);
+    }
 }
 
 void context_to_uc(const Context& c, ucontext_t* uc) {
     u32 fl = c.ContextFlags;
+    if (auto* fp = uc->uc_mcontext.fpregs; fp && (fl & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT) {
+        u32 mask = fp->mxcr_mask;
+        std::memcpy(fp, c.FltSave, 0x1A0);
+        fp->mxcr_mask = mask;
+        fp->mxcsr = c.MxCsr & (mask ? mask : 0xFFBF);
+    }
     if ((fl & CONTEXT_INTEGER) == CONTEXT_INTEGER) {
         uc->uc_mcontext.gregs[REG_RAX] = static_cast<greg_t>(c.Rax);
         uc->uc_mcontext.gregs[REG_RCX] = static_cast<greg_t>(c.Rcx);
@@ -351,9 +363,77 @@ static const char* signal_name(int sig) {
     return "signal";
 }
 
+// KiUserExceptionDispatcher consumes a stack frame, not a normal function call.
+struct ExceptionFrame {
+    Context context;
+    u8 extension[0x20];
+    ExceptionRecord record;
+    u64 padding;
+    u64 rip, cs, flags, rsp, ss;
+};
+static_assert(offsetof(ExceptionFrame, record) == 0x4F0);
+static_assert(offsetof(ExceptionFrame, rip) == 0x590);
+static_assert(sizeof(ExceptionFrame) == 0x5C0);
+
+NTSTATUS dispatch_exception(Call& c, const ExceptionRecord& record, const Context& ctx) {
+    if (!g_ntdll.KiUserExceptionDispatcher) return st::NOT_IMPLEMENTED;
+    u64 top = align_down(ctx.Rsp, 16);
+    if (top < sizeof(ExceptionFrame)) return st::STACK_OVERFLOW;
+    u64 sp = top - sizeof(ExceptionFrame);
+    if (!AddressSpace::get().writable(sp, sizeof(ExceptionFrame))) return st::STACK_OVERFLOW;
+    *gp<ExceptionFrame>(sp) = {ctx, {}, record, 0, ctx.Rip, ctx.SegCs, ctx.EFlags, ctx.Rsp, ctx.SegSs};
+    apply_context(c, ctx);
+    c.reg(REG_RSP) = sp;
+    c.reg(REG_RIP) = g_ntdll.KiUserExceptionDispatcher;
+    c.reg(REG_EFL) &= ~0x500ull;  // clear TF and DF only for the dispatcher
+    return st::SUCCESS;
+}
+
+static bool guest_fault(int sig, siginfo_t* si, ucontext_t* uc) {
+    Context ctx;
+    context_from_uc(uc, ctx);
+    ExceptionRecord record{};
+    switch (sig) {
+        case SIGSEGV:
+        case SIGBUS: {
+            auto& regs = uc->uc_mcontext.gregs;
+            u64 error = regs[REG_TRAPNO] == 14 ? regs[REG_ERR] : 0;
+            record.ExceptionCode = st::ACCESS_VIOLATION;
+            record.NumberParameters = 2;
+            record.ExceptionInformation[0] = (error & 16) ? 8 : (error & 2) ? 1 : 0;
+            record.ExceptionInformation[1] = reinterpret_cast<u64>(si->si_addr);
+            break;
+        }
+        case SIGILL: record.ExceptionCode = st::ILLEGAL_INSTRUCTION; break;
+        case SIGFPE:
+            if (si->si_code != FPE_INTDIV) return false;
+            record.ExceptionCode = st::INTEGER_DIVIDE_BY_ZERO;
+            break;
+        case SIGTRAP:
+            if (uc->uc_mcontext.gregs[REG_TRAPNO] == 3) {
+                --ctx.Rip;  // INT3 saves the following PC on Linux.
+                record.ExceptionCode = st::BREAKPOINT;
+                record.NumberParameters = 1;
+            } else {
+                record.ExceptionCode = st::SINGLE_STEP;
+            }
+            break;
+        default: return false;
+    }
+    record.ExceptionAddress = ctx.Rip;
+    Call call{uc};
+    return ok(dispatch_exception(call, record, ctx));
+}
+
 static void on_fault(int sig, siginfo_t* si, void* ucv) {
+    u8 prev = t_dispatch;
     t_dispatch = SYSCALL_DISPATCH_FILTER_ALLOW;
     auto* uc = static_cast<ucontext_t*>(ucv);
+    if (prev == SYSCALL_DISPATCH_FILTER_BLOCK && si->si_code > 0 &&
+        !host_pc(uc->uc_mcontext.gregs[REG_RIP]) && guest_fault(sig, si, uc)) {
+        t_dispatch = prev;
+        return;
+    }
     LOG_WARN("[crash] %s in %s code: addr=%llx", signal_name(sig),
              host_pc(static_cast<u64>(uc->uc_mcontext.gregs[REG_RIP])) ? "host" : "Windows",
              (unsigned long long)si->si_addr);

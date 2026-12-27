@@ -7,9 +7,14 @@ fail=0
 run() {
     name=$1
     want=$2
-    out=$(timeout 20 "$ntemu" --log 0 "$dir/$name.exe" 2>&1)
+    if [ "${3:-0}" -eq 0 ]; then
+        out=$(timeout 20 "$ntemu" --log 0 "$dir/$name.exe" 2>&1)
+    else
+        # An uncaught exception may also report missing WerFault on stderr.
+        out=$(timeout 20 "$ntemu" --log 0 "$dir/$name.exe")
+    fi
     rc=$?
-    if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -ne "${3:-0}" ]; then
         echo "FAIL $name (exit $rc): $out"
         fail=1
     elif [ "$out" != "$want" ]; then
@@ -28,6 +33,8 @@ run object "object ok"
 run directory "dir ok"
 run thread "thread ok"
 run ctx "context ok"
+run seh "seh ok"
+run unhandled "" 5
 run file "file ok"
 run sync "sync ok"
 run sync_edge "sync edge ok"

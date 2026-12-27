@@ -76,6 +76,7 @@ void set_thread_ref(std::shared_ptr<Thread> th);
 void context_from_uc(const ucontext_t* uc, Context& c);
 void context_to_uc(const Context& c, ucontext_t* uc);
 void apply_context(Call& c, const Context& ctx);
+NTSTATUS dispatch_exception(Call& c, const ExceptionRecord& record, const Context& ctx);
 
 void trap_init();
 void trap_thread_init(Thread* th);

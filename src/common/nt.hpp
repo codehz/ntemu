@@ -32,6 +32,7 @@ constexpr NTSTATUS IMAGE_NOT_AT_BASE = 0x40000003;
 constexpr NTSTATUS NO_YIELD_PERFORMED = 0x40000024;
 constexpr NTSTATUS GUARD_PAGE_VIOLATION = 0x80000001;
 constexpr NTSTATUS BREAKPOINT = 0x80000003;
+constexpr NTSTATUS SINGLE_STEP = 0x80000004;
 constexpr NTSTATUS NO_MORE_FILES = 0x80000006;
 constexpr NTSTATUS PARTIAL_COPY = 0x8000000D;
 constexpr NTSTATUS NO_MORE_ENTRIES = 0x8000001A;
@@ -157,6 +158,7 @@ constexpr u32 CONTEXT_DEBUG_REGISTERS = CONTEXT_AMD64 | 0x10;
 constexpr u32 CONTEXT_FULL = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_FLOATING_POINT;
 constexpr u32 CONTEXT_ALL = CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS | CONTEXT_FLOATING_POINT | CONTEXT_DEBUG_REGISTERS;
 
+
 struct alignas(16) Context {
     u64 P1Home, P2Home, P3Home, P4Home, P5Home, P6Home;
     u32 ContextFlags;
@@ -197,6 +199,7 @@ struct ExceptionRecord {
     u64 ExceptionInformation[EXCEPTION_MAXIMUM_PARAMETERS];
 };
 static_assert(sizeof(ExceptionRecord) == 0x98);
+static_assert(offsetof(ExceptionRecord, ExceptionInformation) == 0x20);
 constexpr u32 EXCEPTION_NONCONTINUABLE = 0x1;
 
 // Memory protection and allocation constants.
