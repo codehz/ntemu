@@ -170,6 +170,88 @@ def io_exit(ctx, iteration, depth):
             peer.close()
 
 
+def share_port(control, creator, depth):
+    import _overlapped as ov
+
+    reader, writer = mp.Pipe()
+    if creator:
+        port = ov.CreateIoCompletionPort(reader.fileno(), 0, 41, 0)
+        control.send(port)
+    else:
+        port = control.recv()
+        assert ov.CreateIoCompletionPort(reader.fileno(), port, 41, 0) == port
+    pending = [ov.Overlapped(0) for _ in range(depth)]
+    for request in pending:
+        request.ReadFile(reader.fileno(), 64)
+    assert all(request.pending for request in pending)
+    control.send('ready')
+    assert control.recv() == 'post'
+    ov.PostQueuedCompletionStatus(port, 7, 42, 99)
+    control.send('posted')
+    assert control.recv() == 'exit'
+    os._exit(73)
+
+
+def shared_io(ctx, iteration, depth):
+    import _overlapped as ov
+    import _winapi as win
+
+    creator = bool(iteration & 1)
+    forced = bool(iteration & 2)
+    control, remote = ctx.Pipe()
+    child = ctx.Process(target=share_port, args=(remote, creator, depth))
+    with remote:
+        child.start()
+    reader, writer = ctx.Pipe()
+    port = None
+    try:
+        current = win.GetCurrentProcess()
+        if creator:
+            port = win.DuplicateHandle(child.sentinel, control.recv(), current, 0, False, win.DUPLICATE_SAME_ACCESS)
+            assert ov.CreateIoCompletionPort(reader.fileno(), port, 43, 0) == port
+        else:
+            port = ov.CreateIoCompletionPort(reader.fileno(), 0, 43, 0)
+            control.send(win.DuplicateHandle(current, port, child.sentinel, 0, False, win.DUPLICATE_SAME_ACCESS))
+        assert control.recv() == 'ready'
+        reads = [ov.Overlapped(0) for _ in range(depth)]
+        for request in reads:
+            request.ReadFile(reader.fileno(), 64)
+        control.send('post')
+        assert control.recv() == 'posted'
+        if forced:
+            child.terminate()
+        else:
+            control.send('exit')
+        child.join(8)
+        assert child.exitcode == (-15 if forced else 73), child.exitcode
+        # A packet queued before exit survives, and the parent's requests
+        # must still be pending on the same port, including its wait event.
+        assert ov.GetQueuedCompletionStatus(port, 5000) == (0, 7, 42, 99)
+        assert all(request.pending for request in reads)
+        expected = {request.address: request for request in reads}
+        for _ in reads:
+            writer.send_bytes(b'alive')
+            packet = ov.GetQueuedCompletionStatus(port, 5000)
+            assert packet and packet[:3] == (0, 5, 43), packet
+            assert expected.pop(packet[3]).getresult() == b'alive'
+        assert not expected
+        again = ov.Overlapped(0)
+        again.ReadFile(reader.fileno(), 64)
+        again.cancel()
+        assert ov.GetQueuedCompletionStatus(port, 5000) == (995, 0, 43, again.address)
+        assert ov.GetQueuedCompletionStatus(port, 0) is None
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(5)
+        child.close()
+        control.close()
+        reader.close()
+        writer.close()
+        if port is not None:
+            win.CloseHandle(port)
+
+
 def checkpoint(i, manager):
     gc.collect()
     assert mp.active_children() == ([manager._process] if manager else [])
@@ -183,13 +265,15 @@ if __name__ == '__main__':
     scenario, count, *options = sys.argv[1:]
     with ctx.Manager() if scenario == 'manager' else nullcontext() as manager:
         values = manager.dict() if manager else None
-        if not manager and scenario != 'io-exit':
+        if not manager and not options:
             workload = {'pools': pools, 'shm': mappings, 'churn': churn}[scenario]
         for i in range(int(count)):
             if manager:
                 clients(ctx, values)
             elif scenario == 'io-exit':
                 io_exit(ctx, i, int(options[0]))
+            elif scenario == 'shared-io':
+                shared_io(ctx, i, int(options[0]))
             else:
                 workload(ctx, i)
             checkpoint(i, manager)
