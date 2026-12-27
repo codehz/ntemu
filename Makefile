@@ -11,7 +11,7 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll
+build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/winnsi.dll
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -24,10 +24,10 @@ CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -c
 LLD_WIN = lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
 	/usr/lib/wine/x86_64-windows/libkernel32.a
 
-build/netns.dll: tools/netns.c
+build/netns.dll build/winnsi.dll: build/%.dll: tools/%.c
 	@mkdir -p build
-	$(CLANG_WIN) -ffreestanding $< -o build/netns.obj
-	lld-link /dll /noentry /nodefaultlib build/netns.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
+	$(CLANG_WIN) -ffreestanding $< -o build/$*.obj
+	lld-link /dll /noentry /nodefaultlib build/$*.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
 
 build/nttls.dll: tools/nttls.c
 	@mkdir -p build
@@ -74,6 +74,8 @@ build/tests/namespace.exe build/tests/lpc.exe build/tests/alpc.exe: LLD_WIN += /
 WINSOCK_EXES := build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe
 $(WINSOCK_EXES): tests/guest/winsock.h
 $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
+build/tests/winhttp.exe: tests/guest/http.h
+build/tests/winhttp.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
 
 build/tests/%.exe: tests/guest/%.c tests/guest/win.h
 	@mkdir -p build/tests
@@ -119,6 +121,10 @@ cmake-projects: all
 .PHONY: cmake-upstream
 cmake-upstream: all
 	@python3 tests/cmake_upstream.py $(PROJECTS)
+
+.PHONY: windows-http
+windows-http: all build/tests/winhttp.exe
+	@python3 tests/windows_http.py
 
 python-net: all
 	@python3 tests/python_net.py

@@ -118,9 +118,11 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 - `NtCreateWnfStateName` `NtDeleteWnfStateName` `NtDeleteWnfStateData`
 - `NtUpdateWnfStateData` `NtQueryWnfStateData`
+- `NtSetWnfProcessNotificationEvent` `NtSubscribeWnfStateChange` `NtUnsubscribeWnfStateChange`
+- `NtGetCompleteWnfStateSubscription`
 
 说明：当前在进程内维护一张 WNF 状态表，支持名称创建/删除、状态数据覆盖与查询以及
-变更序号；订阅和名称信息查询仍未实现。
+变更序号；支持进程内事件订阅和合并通知，不支持跨进程投递及名称信息查询。
 
 ### 对象、句柄与查询
 
@@ -262,9 +264,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### WNF
 
-`NtGetCompleteWnfStateSubscription` `NtQueryWnfStateNameInformation`
-`NtSetWnfProcessNotificationEvent` `NtSubscribeWnfStateChange`
-`NtUnsubscribeWnfStateChange`
+`NtQueryWnfStateNameInformation`
 
 ### 其他
 

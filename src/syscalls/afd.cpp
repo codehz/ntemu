@@ -2,6 +2,10 @@
 #include "afd.hpp"
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <algorithm>
+#include <fstream>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
@@ -271,6 +275,42 @@ NTSTATUS transport_option(int fd, u64 in, u32 size, u64 out, u32 capacity, u64& 
     auto* args = gp<const u32>(in);
     auto type = args[0], level = args[1], option = args[2];
     LOG_TRACE("[afd] transport type %u level %x option %x", type, level, option);
+    if (type == 3 && !level && option == 0x98000011) { // SIO_TCP_INITIAL_RTO
+        auto ptr = *gp<u64>(in + 16), len = *gp<u64>(in + 24);
+        if (len < 3) return st::INVALID_PARAMETER;
+        if (!AddressSpace::get().readable(ptr, 3)) return st::ACCESS_VIOLATION;
+        // Linux computes the initial RTT itself. TCP_SYNCNT permits at least
+        // one SYN retry; zero restores the system default, 255 leaves it alone.
+        int retries = *gp<u8>(ptr + 2);
+        if (retries == 255) return st::SUCCESS;
+        if (!retries && !(std::ifstream("/proc/sys/net/ipv4/tcp_syn_retries") >> retries))
+            return st::UNSUCCESSFUL;
+        if (retries == 254) retries = 1;
+        return ::setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &retries, sizeof(retries)) ? socket_error() : st::SUCCESS;
+    }
+    if (type == 3 && !level && option == 0xc8000019) { // SIO_ADDRESS_LIST_SORT
+        auto ptr = *gp<u64>(in + 16), len = *gp<u64>(in + 24);
+        if (!len || len % sizeof(sockaddr_in6)) return st::INVALID_PARAMETER;
+        if (len > capacity) return st::BUFFER_TOO_SMALL;
+        if (!AddressSpace::get().readable(ptr, len)) return st::ACCESS_VIOLATION;
+        // The provider passes a flat array, including IPv4-mapped addresses.
+        // Apply default prefix precedence, retaining order within each class.
+        auto precedence = [](const sockaddr_in6& addr) {
+            auto& ip = addr.sin6_addr;
+            if (IN6_IS_ADDR_LOOPBACK(&ip)) return 50;
+            if (IN6_IS_ADDR_V4MAPPED(&ip)) return 35;
+            if ((ip.s6_addr[0] & 0xfe) == 0xfc) return 3;
+            if (ip.s6_addr[0] == 0x20 && ip.s6_addr[1] == 2) return 30;
+            return 40;
+        };
+        auto* list = gp<sockaddr_in6>(out);
+        std::memmove(list, gp<void>(ptr), len);
+        std::stable_sort(list, list + len / sizeof(*list), [&](auto& a, auto& b) {
+            return precedence(a) > precedence(b);
+        });
+        info = len;
+        return st::SUCCESS;
+    }
     struct Option { u32 level, name; int host_level, host_name; bool boolean; };
     static constexpr Option options[] = {
         {0xffff, 4, SOL_SOCKET, SO_REUSEADDR, true},
@@ -315,6 +355,37 @@ NTSTATUS transport_option(int fd, u64 in, u32 size, u64 out, u32 capacity, u64& 
     }
     return st::NOT_SUPPORTED;
 }
+
+// SIO_ADDRESS_LIST_QUERY: mswsock converts this packed TRANSPORT_ADDRESS
+// to SOCKET_ADDRESS_LIST and uses the total count to size a retry.
+NTSTATUS address_list(u16 family, u64 out, u32 capacity, u64& info) {
+    if (family != AF_INET && family != kWinInet6) return st::INVALID_PARAMETER;
+    if (capacity < 4) return st::BUFFER_TOO_SMALL;
+    ifaddrs* links;
+    if (getifaddrs(&links)) return socket_error();
+    int host = family == AF_INET ? AF_INET : AF_INET6;
+    u16 length = host == AF_INET ? sizeof(sockaddr_in) : sizeof(sockaddr_in6);
+    u32 count = 0;
+    info = 4;
+    bool overflow = false;
+    for (auto link = links; link; link = link->ifa_next) {
+        if (!(link->ifa_flags & IFF_UP) || !link->ifa_addr || link->ifa_addr->sa_family != host) continue;
+        ++count;
+        if (capacity - info < 2u + length) {
+            overflow = true;
+            continue;
+        }
+        auto dest = gp<u8>(out + info);
+        u16 payload = length - 2;
+        std::memcpy(dest, &payload, 2);
+        std::memcpy(dest + 2, &family, 2);
+        std::memcpy(dest + 4, reinterpret_cast<const u8*>(link->ifa_addr) + 2, payload);
+        info += 2 + length;
+    }
+    freeifaddrs(links);
+    std::memcpy(gp<void>(out), &count, 4);
+    return overflow ? st::BUFFER_OVERFLOW : st::SUCCESS;
+}
 }  // namespace
 
 NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
@@ -353,6 +424,10 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
     if ((size && !vm.readable(in, size)) || (capacity &&
         !(code == 0x120c7 ? vm.readable(out, capacity) : vm.writable(out, capacity)))) return st::ACCESS_VIOLATION;
     if (code == 0x12024) return afd_poll(in, size, out, capacity, info, pending);
+    if (code == 0x120b3) {
+        if (size < 2) return st::INVALID_PARAMETER;
+        return address_list(*gp<u16>(in), out, capacity, info);
+    }
     std::unique_lock lk(ep.mu);
     switch (code) {
         case 0x12037: // QUERY_HANDLES: TLI endpoints have no separate TDI file objects.
