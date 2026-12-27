@@ -149,6 +149,10 @@ static void read_failure(HANDLE connection, DWORD flags) {
     if (t.operation != 3) test_fail("not API_READ_DATA", 2);
     if (!WinHttpCloseHandle(t.request)) fail_http("close failed read");
     finish(&t);
+    if (protocol) {
+        if (!t.error) test_fail("missing reset error", 2);
+        return;
+    }
     report_error("callback", t.error);
 }
 
@@ -160,16 +164,29 @@ static void run_async(HANDLE connection, DWORD flags) {
     begin_read(&release);
     drain(&release);
     drain(&held);
-    post_async(connection, flags, STREAM);
-    post_async(connection, flags, CHUNKED);
+    if (!protocol) {
+        post_async(connection, flags, STREAM);
+        post_async(connection, flags, CHUNKED);
+    }
 
     static Transfer cancel;
     start(&cancel, connection, flags, L"/pending");
     begin_read(&cancel);
+    static Transfer survivor;
+    if (protocol) {
+        start(&survivor, connection, flags, L"/survive");
+        begin_read(&survivor);
+    }
     if (!WinHttpCloseHandle(cancel.request)) fail_http("cancel");
     expect(&cancel, ERROR, "cancel callback");
     if (cancel.error != 12017) test_fail("cancel error", 2);
     finish(&cancel);
+    if (protocol) {
+        drain(&survivor);
+        failure = 'r';
+        read_failure(connection, flags);
+        post_async(connection, flags, STREAM);
+    }
 }
 
 IMPORT BOOL WinHttpSetOption(HANDLE, DWORD, void*, DWORD);
@@ -253,7 +270,7 @@ void mainCRTStartup(void) {
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);
-    else if (protocol) {
+    else if (protocol && !*target) {
         run(connection, flags, RECOVER);
         run(connection, flags, POST);
         run(connection, flags, STREAM);

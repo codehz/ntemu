@@ -307,16 +307,17 @@ def tunnels(tmp, proxy):
             proxy_authentication(client, origin, proxy, env)
 
 
-with serving(Proxy) as proxy:
-    if '--https' in sys.argv:
-        with tempfile.TemporaryDirectory(dir='build') as tmp:
-            tunnels(tmp, proxy)
-    else:
-        with serving(Origin) as origin:
-            for client in ('winhttp', 'wininet'):
-                redirects(client, origin)
-                redirect_policy(client, origin)
-                proxy_http(client, origin, proxy)
-                authentication(client, origin, '/basic')
-                authentication(client, origin, '/digest')
-                proxy_authentication(client, origin, proxy)
+if __name__ == '__main__':
+    with serving(Proxy) as proxy:
+        if '--https' in sys.argv:
+            with tempfile.TemporaryDirectory(dir='build') as tmp:
+                tunnels(tmp, proxy)
+        else:
+            with serving(Origin) as origin:
+                for client in ('winhttp', 'wininet'):
+                    redirects(client, origin)
+                    redirect_policy(client, origin)
+                    proxy_http(client, origin, proxy)
+                    authentication(client, origin, '/basic')
+                    authentication(client, origin, '/digest')
+                    proxy_authentication(client, origin, proxy)

@@ -148,6 +148,7 @@ static void read_failure(HANDLE connection, DWORD flags) {
     if (t.status || !t.error) test_fail("expected read error", 2);
     if (!InternetCloseHandle(t.request)) fail_http("close failed read");
     finish(&t);
+    if (protocol) return;
     report_error("callback", t.error);
 }
 
@@ -158,15 +159,26 @@ static void run_async(HANDLE connection, DWORD flags) {
     start(&release, connection, flags, L"/release");
     drain(&release, begin_read(&release));
     drain(&held, 1);
-    post_async(connection, flags);
+    if (!protocol) post_async(connection, flags);
 
     static Transfer cancel;
     start(&cancel, connection, flags, L"/pending");
     if (!begin_read(&cancel)) test_fail("expected pending read", 2);
+    static Transfer survivor;
+    if (protocol) {
+        start(&survivor, connection, flags, L"/survive");
+        if (!begin_read(&survivor)) test_fail("expected survivor read", 2);
+    }
     if (!InternetCloseHandle(cancel.request)) fail_http("cancel");
     wait_for(cancel.ready, "cancel callback");
     if (cancel.status || cancel.error != 12017) test_fail("cancel error", 2);
     finish(&cancel);
+    if (protocol) {
+        drain(&survivor, 1);
+        failure = 'r';
+        read_failure(connection, flags);
+        post_async(connection, flags);
+    }
 }
 
 IMPORT BOOL HttpAddRequestHeadersW(HANDLE, Wide, DWORD, DWORD);
@@ -248,7 +260,7 @@ void mainCRTStartup(void) {
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);
-    else if (protocol) {
+    else if (protocol && !*target) {
         run(connection, flags, RECOVER);
         run(connection, flags, POST);
         run(connection, flags, STREAM);
