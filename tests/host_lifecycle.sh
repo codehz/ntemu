@@ -344,9 +344,44 @@ def death():
     return f'server={server} hosts={sorted(running)} gone; {detail}'
 
 
+def registry_owner():
+    lock = root / '.ntemu/registry/owner.lock'
+    rows = subprocess.check_output(['lslocks', '-n', '-u', '-o', 'PID,COMMAND,PATH'],
+                                   stderr=subprocess.DEVNULL, text=True, timeout=3)
+    for row in rows.splitlines():
+        if row.endswith(' ' + str(lock)):
+            return int(row.split()[0])
+    return None
+
+
+def check_owner():
+    # Servers detach from the launching guest; identify ours by private socket.
+    for attempt in range(2):
+        pid = registry_owner()
+        if pid is None:
+            return None
+        try:
+            args = Path(f'/proc/{pid}/cmdline').read_bytes().rstrip(b'\0')
+        except ProcessLookupError:
+            args = b''
+        except FileNotFoundError:
+            args = b''
+        if not args:
+            continue
+        cmd = os.fsdecode(args.replace(b'\0', b' '))
+        print(f'registry owner pid={pid}: {cmd}')
+        if pid in ids('server') + ids('server', b):
+            return pid
+        if registry_owner() == pid:
+            raise Skip(f'registry owner held by {cmd}')
+    raise RuntimeError('registry owner changed twice during probe')
+
+
 def peer():
+    check_owner()
     finish(launch())
     owner = one('server')
+    check(check_owner() == owner, f'server A pid={owner} does not own registry')
     job = holding(b)
     other = one('server', b)
     time.sleep(.6)
