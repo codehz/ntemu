@@ -708,7 +708,8 @@ NTSYS(NtDelayExecution) {
     u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));
     int alert = c.flag(0) ? prepare_alert_wait() : prepare_stop_wait();
     if (alert < 0) return err_status(alert);
-    while (deadline && !thread_terminating()) {
+    // Even a zero-duration alertable delay must poll for queued APCs.
+    while (!thread_terminating()) {
         int r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
         if (r == -EINTR) continue;
         if (r) return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);

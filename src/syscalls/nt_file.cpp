@@ -709,7 +709,7 @@ static NTSTATUS pipe_message_io(const std::shared_ptr<File>& f, u64 event, u64 r
         if (async_handle) return submit_pending(f, event, routine, context, iosb, buf, len, writing);
         pollfd pfd{f->fd, static_cast<short>(writing ? POLLOUT : POLLIN), 0};
         int r;
-        do r = ::poll(&pfd, 1, -1); while (r < 0 && errno == EINTR);
+        do r = ::poll(&pfd, 1, -1); while (r < 0 && errno == EINTR && !thread_terminating());
         if (r < 0) return errno_status(errno);
     }
 }
@@ -917,6 +917,7 @@ NTSYS(NtLockFile) {
     for (;;) {
         s = client().file_range(f->server_obj, op, start, length, c.arg32(7));
         if (s != st::LOCK_NOT_GRANTED || c.flag(8) || !file_is_sync(*f)) break;
+        if (thread_terminating()) return st::THREAD_IS_TERMINATING;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     if (ok(s)) complete_io(f, c.arg(1), c.arg(2), c.arg(3), c.arg(4), s, 0, !file_is_sync(*f));
@@ -970,7 +971,10 @@ NTSYS(NtReadFile) {
             return pipe_message_io(f, event_raw, apc_routine, apc_context, iosb, buf, len, false, async_handle);
         if (!async_handle) {
             ssize_t n;
-            do n = ::read(f->fd, gp<void>(buf), len); while (n < 0 && errno == EINTR);
+            do {
+                if (thread_terminating()) return st::THREAD_IS_TERMINATING;
+                n = ::read(f->fd, gp<void>(buf), len);
+            } while (n < 0 && errno == EINTR);
             if (n < 0) {
                 NTSTATUS e = errno_status(errno);
                 put_iosb(iosb, e, 0);
@@ -1078,7 +1082,10 @@ NTSYS(NtWriteFile) {
         return st::SUCCESS;
     }
     if (f->dev == File::Dev::Pipe || f->dev == File::Dev::Null) {
-        do n = ::write(f->fd, gp<void>(buf), len); while (n < 0 && errno == EINTR);
+        do {
+            if (thread_terminating()) return st::THREAD_IS_TERMINATING;
+            n = ::write(f->fd, gp<void>(buf), len);
+        } while (n < 0 && errno == EINTR);
         if (n < 0) {
             NTSTATUS e = errno_status(errno);
             put_iosb(iosb, e, 0);
@@ -1816,7 +1823,7 @@ NTSYS(NtFsControlFile) {
             }
             pollfd pfd{fd, POLLIN, 0};
             int n;
-            do n = ::poll(&pfd, 1, -1); while (n < 0 && errno == EINTR);
+            do n = ::poll(&pfd, 1, -1); while (n < 0 && errno == EINTR && !thread_terminating());
             if (n < 0) r = errno_status(errno);
             ::close(fd);
         } else if (code == 0x00110004) r = st::SUCCESS;  // PIPE_DISCONNECT
