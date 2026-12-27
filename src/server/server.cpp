@@ -31,6 +31,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ProcessStatus:
         case Op::CreateProcess:
         case Op::Bootstrap:
+        case Op::RegisterProxy:
+        case Op::ReadProxy:
         case Op::LiveEndpoints:
         case Op::PublishHost:
         case Op::AttachProcess:

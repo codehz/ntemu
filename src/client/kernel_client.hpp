@@ -10,6 +10,7 @@
 #include "protocol.hpp"
 
 #include "ipc.hpp"
+#include "proxy.hpp"
 
 namespace nt {
 
@@ -213,6 +214,8 @@ public:
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS publish_host(u32 mask);
+    NTSTATUS register_proxy(const ProxyConfig& cfg);
+    bool read_proxy(u64 caller, ProxyConfig& cfg);
     u32 live_endpoints();
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);

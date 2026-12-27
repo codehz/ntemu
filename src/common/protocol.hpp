@@ -90,6 +90,8 @@ enum class Op : u32 {
     Bootstrap = 87,
     PublishHost = 88,
     LiveEndpoints = 89,
+    RegisterProxy = 90,
+    ReadProxy = 91,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

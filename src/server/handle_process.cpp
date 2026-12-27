@@ -566,6 +566,36 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else reply_status(conn, s);
             break;
         }
+        case Op::RegisterProxy: {
+            close_in_fd();
+            auto owner = ss.procs.find(conn.pid);
+            if (owner == ss.procs.end() || !owner->second->proxy_config.empty()) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            std::vector<std::string> config(4);
+            for (auto& v : config) v = in.rbytes();
+            if (in.ok) owner->second->proxy_config = std::move(config);
+            reply_status(conn, in.ok ? st::SUCCESS : st::INVALID_PARAMETER);
+            break;
+        }
+        case Op::ReadProxy: {
+            close_in_fd();
+            auto owner = ss.procs.find(in.r64());
+            if (!conn.pid || hosts[Identity::LocalService].pid != conn.pid) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            if (owner == ss.procs.end() || owner->second->proxy_config.empty()) {
+                reply_status(conn, st::NOT_FOUND);
+                break;
+            }
+            BufOut out;
+            out.w32(st::SUCCESS);
+            for (auto& v : owner->second->proxy_config) out.wbytes(v);
+            reply(conn, out);
+            break;
+        }
         case Op::LiveEndpoints: {
             close_in_fd();
             u32 mask = 0;

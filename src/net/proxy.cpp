@@ -177,7 +177,20 @@ ProxySettings windows_settings(const ProxyConfig& cfg) {
 }
 } // namespace
 
+static thread_local const ProxyConfig* override_config;
+static thread_local bool registry_override;
+ScopedProxyConfig::ScopedProxyConfig(const ProxyConfig* config, bool registry)
+    : previous(override_config), previous_registry(registry_override) {
+    registry_override = registry;
+    override_config = config;
+}
+ScopedProxyConfig::~ScopedProxyConfig() {
+    override_config = previous;
+    registry_override = previous_registry;
+}
+
 const ProxyConfig& proxy_config() {
+    if (override_config) return *override_config;
     static const ProxyConfig config{
         environment("http_proxy", std::getenv("REQUEST_METHOD") ? nullptr : "HTTP_PROXY"),
         environment("https_proxy", "HTTPS_PROXY"), environment("all_proxy", "ALL_PROXY"),
@@ -220,7 +233,7 @@ ProxyDecision host_decision(const std::u16string& target) {
     auto address = lower(text.substr(0, text.find_first_of("/?#")));
     Authority destination{{}, protocol == "https" ? 443u : 80u};
     if (!authority(address, destination)) return {invalid_url, {}};
-    if (guest_proxy_configured()) return {detection_failed, {}};
+    if (override_config ? registry_override : guest_proxy_configured()) return {detection_failed, {}};
     const auto& cfg = proxy_config();
     if (bypassed(destination, cfg.bypass)) return {0, {{}}};
     Text selected = protocol == "https" ? cfg.https : cfg.http;

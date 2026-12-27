@@ -7,6 +7,12 @@ namespace nt {
 struct ProxyConfig {
     std::string http, https, all, bypass;
 };
+struct ScopedProxyConfig {
+    const ProxyConfig* previous;
+    bool previous_registry;
+    explicit ScopedProxyConfig(const ProxyConfig* config, bool registry);
+    ~ScopedProxyConfig();
+};
 struct ProxySettings {
     std::string server, bypass;
     bool automatic = false;

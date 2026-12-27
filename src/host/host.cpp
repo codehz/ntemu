@@ -105,7 +105,13 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 if (s == st::SUCCESS) {
                     io.handle = io.view = 0;
                     if (peer.association.endpoint == 2 && active < 4) {
-                        peer.pending = std::async(std::launch::async, [&peer, io = std::move(io)]() mutable {
+                        ProxyConfig cfg;
+                        bool registered = client().read_proxy(peer.association.caller, cfg);
+                        // Only the attached thread has a broker connection for registry reads.
+                        bool registry = guest_proxy_configured();
+                        peer.pending = std::async(std::launch::async, [&peer, io = std::move(io), registered, registry,
+                                                                      cfg = std::move(cfg)]() mutable {
+                            ScopedProxyConfig scope(registered ? &cfg : &proxy_config(), registry);
                             peer.association.dispatch(io.data);
                             return std::move(io);
                         });
