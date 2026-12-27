@@ -272,7 +272,21 @@ NTSYS(NtOpenProcess) {
 NTSYS(NtTerminateProcess) {
     u64 h = c.arg(0);
     u32 status = c.arg32(1);
-    if (h == 0) return st::SUCCESS;  // ends the other threads and lets the caller continue
+    if (h == 0) {
+        // RtlExitUserProcess stops peer threads before running DLL detach.
+        // Letting TLS/HTTP workers continue races the loader's heap teardown.
+        std::vector<std::shared_ptr<Thread>> peers;
+        {
+            std::lock_guard lock(process().threads_mu);
+            for (const auto& [tid, th] : process().local_threads)
+                if (th.get() != t_self && th->server_obj) peers.push_back(th);
+        }
+        for (auto& th : peers) {
+            client().terminate_thread(th->server_obj, status);
+            th->close_alerts();
+        }
+        return st::SUCCESS;
+    }
     std::shared_ptr<Object> o;
     if (h == kCurrentProcess) {
         o = process_ref();
