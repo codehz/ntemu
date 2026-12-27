@@ -816,6 +816,9 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             f->owns_fd = true;
             f->dev = File::Dev::Null;
         } else if (d.rfind(u"NAMEDPIPE", 0) == 0) {
+            // FileAccessInformation must expose FILE_READ_DATA / FILE_WRITE_DATA
+            // to callers detecting the direction of an inherited pipe.
+            duplicate_access(ObjType::File, 0x1f01ff, access);
             std::u16string up = upcase(path);
             const bool root = up == u"\\DEVICE\\NAMEDPIPE" || up == u"\\DEVICE\\NAMEDPIPE\\";
             if (root && (options & FILE_NON_DIRECTORY_FILE) && !t_pending_anon_pipes.empty()) {
@@ -1491,6 +1494,7 @@ NTSYS(NtFsControlFile) {
 NTSYS(NtCreateNamedPipeFile) {
     u64 handle_out = c.arg(0);
     u32 access = c.arg32(1);
+    duplicate_access(ObjType::File, 0x1f01ff, access);
     u64 attrs = c.arg(2);
     u64 iosb = c.arg(3);
     if (!handle_out) return st::ACCESS_VIOLATION;
