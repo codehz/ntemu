@@ -186,7 +186,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
     auto external_keepalive = [&] {
         for (auto& entry : srv->ss.conns) {
             auto& c = *entry.second;
-            if (c.registry_peer || !srv->reservation(c.pid)) return true;
+            if (c.registry_peer || !c.host_socket) return true;
         }
         return false;
     };
@@ -236,6 +236,15 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 if (cfd >= 0) {
                     auto c = std::make_unique<Conn>();
                     c->fd = cfd;
+                    // A host worker can open a separate connection without
+                    // attaching an NT thread. Classify by kernel credentials
+                    // while the actual child is still reserved, not by NT pid.
+                    ucred peer{};
+                    socklen_t len = sizeof(peer);
+                    if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
+                        for (const auto& [identity, host] : srv->hosts)
+                            if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
+                    }
                     c->serial = srv->next_connection++;
                     srv->watch_fd(cfd);
                     srv->ss.conns[cfd] = std::move(c);
@@ -267,7 +276,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     srv->close_conn(fd);
                     continue;
                 }
-                if (!conn.registry_peer) had_client = true;
+                if (!conn.registry_peer && !conn.host_socket) had_client = true;
                 BufIn in(body);
                 if (conn.registry_peer && op != Op::Registry) {
                     if (in_fd >= 0) ::close(in_fd);

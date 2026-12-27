@@ -132,6 +132,7 @@ struct DirEntry {
 
 class KernelClient {
 public:
+    ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);
     NTSTATUS ipc(Ipc& io, int& wait_fd);

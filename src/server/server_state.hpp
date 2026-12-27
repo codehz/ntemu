@@ -322,6 +322,7 @@ struct ProcState {
 struct Conn {
     u64 serial = 0;
     bool registry_peer = false;
+    bool host_socket = false;
     std::set<std::u16string> peer_watches;
     std::multiset<u64> peer_transactions;
     int fd = -1;
