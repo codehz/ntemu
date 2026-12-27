@@ -88,6 +88,11 @@ struct Thread : Object {
     std::atomic<bool> suspended{false};
     ThreadControl* suspend_gate = nullptr;
 
+    std::mutex io_mu;
+    std::condition_variable io_drained;
+    std::list<struct PendingOp*> issued_io;
+    void rundown_io();
+
     // Local guest threads only. The manual event is allocated on first
     // alertable wait and tracks both pending APCs and explicit alerts.
     std::mutex alert_mu;

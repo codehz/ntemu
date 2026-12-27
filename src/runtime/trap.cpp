@@ -332,6 +332,9 @@ void trap_thread_cleanup() {
         ::munmap(old.ss_sp, old.ss_size);
     auto* th = t_self;
     set_thread_suspend_gate(nullptr);
+    // Forced exits bypass NtTerminateThread on the victim. No more guest
+    // submissions are possible here; keep its stack mapped through the CQEs.
+    th->rundown_io();
     {
         std::lock_guard lk(process().threads_mu);
         process().local_threads.erase(th->tid);

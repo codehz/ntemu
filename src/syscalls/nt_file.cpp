@@ -153,6 +153,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     u64 buf = 0;
     u32 len = 0;
     u64 issuer = 0;
+    Thread* owner = nullptr;
     bool writing = false;
     u32 transferred = 0;
     std::shared_ptr<Event> event_obj;
@@ -213,6 +214,11 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     if (auto st = op->state.lock()) {
         std::lock_guard lk(st->mu);
         st->pending.remove(op);
+        // The issuer cannot leave rundown until we finish all guest access.
+        auto& owner = *op->owner;
+        std::lock_guard issuer_lock(owner.io_mu);
+        owner.issued_io.remove(op.get());
+        if (owner.issued_io.empty()) owner.io_drained.notify_all();
         if (st->pending.empty()) st->drained.notify_all();
     }
 }
@@ -585,6 +591,24 @@ void unwatch_socket(u64 id) {
     if (id) io_ring().unwatch(id);
 }
 
+static bool request_cancel(PendingOp& op) {
+    std::lock_guard lk(op.mu);
+    if (op.completing) return false;
+    if (!op.cancel_requested) {
+        op.cancel_requested = true;
+        io_ring().cancel(op);
+    }
+    return true;
+}
+
+void Thread::rundown_io() {
+    std::unique_lock lk(io_mu);
+    for (auto* op : issued_io) request_cancel(*op);
+    // Include previously cancelled and completing requests, but never
+    // wait for another issuer sharing the file.
+    io_drained.wait(lk, [&] { return issued_io.empty(); });
+}
+
 static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closing = false) {
     std::shared_ptr<FileIoState> state;
     {
@@ -597,13 +621,7 @@ static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closi
     for (auto& op : state->pending) {
         if (issuer && op->issuer != issuer) continue;
         if (request && op->iosb != request) continue;
-        std::lock_guard olk(op->mu);
-        if (op->completing) continue;
-        matched = true;
-        if (!op->cancel_requested) {
-            op->cancel_requested = true;
-            io_ring().cancel(*op);
-        }
+        if (request_cancel(*op)) matched = true;
     }
     // NtCancelIoFile[Ex] only requests cancellation. The original operation
     // retains all buffers and may still complete successfully. Last-close is
@@ -652,6 +670,7 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     op->file = f;
     op->event_raw = event_raw;
     op->issuer = t_self->tid;
+    op->owner = t_self;
     op->writing = writing;
     op->transferred = sent;
     if (event_raw) {
@@ -688,8 +707,11 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
     if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
     st->pending.push_back(op);
+    std::lock_guard issuer_lock(t_self->io_mu);
+    t_self->issued_io.push_back(op.get());
     if (!io_ring().submit(*op)) {
         st->pending.remove(op);
+        t_self->issued_io.pop_back();
         put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
         if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
         return st::INSUFFICIENT_RESOURCES;
