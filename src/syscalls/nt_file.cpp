@@ -254,9 +254,8 @@ class IoRing {
             auto op = p->shared_from_this();
             NTSTATUS status = st::SUCCESS;
             if (result < 0) {
-                status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
-                if (result == -ECONNREFUSED) status = 0xc0000236;
-                if (result == -ECONNRESET) status = 0xc000020d;
+                if (op->message) status = socket_error(-result);
+                else status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
             } else if (op->message && op->message->accepted) {
                 auto& m = *op->message;
                 auto accepted = std::move(m.accepted);
@@ -275,7 +274,7 @@ class IoRing {
                 op->transferred += result;
                 data.iov_base = static_cast<u8*>(data.iov_base) + result;
                 data.iov_len -= result;
-                if (m.sending && !result) status = st::PIPE_BROKEN;
+                if (m.sending && !result) status = socket_error(EPIPE);
                 else if (data.iov_len) {
                     std::lock_guard lk(op->mu);
                     m.sending = true;

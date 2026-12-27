@@ -141,10 +141,30 @@ static void accept_extensions(Socket server, Addr local) {
     }
 }
 
+static void tcp_errors(void) {
+    // Keep the port allocated but not listening so refusal is deterministic.
+    Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
+    Addr local = {2, 0, 0x0100007f};
+    int len = 16;
+    if (bind(server, &local, 16) || getsockname(server, &local, &len)) fail("error bind\n");
+    if (connect(client, &local, len) != -1 || WSAGetLastError() != 10061) fail("refused\n");
+    closesocket(client);
+    client = socket(2, 1, 6);
+    if (listen(server, 4) || connect(client, &local, len)) fail("reset connect\n");
+    Socket peer = accept(server, 0, 0);
+    WORD abortive[] = {1, 0};
+    if (setsockopt(peer, 0xffff, 0x80, abortive, 4) || closesocket(peer)) fail("reset close\n");
+    char data;
+    if (recv(client, &data, 1, 0) != -1 || WSAGetLastError() != 10054) fail("reset receive\n");
+    closesocket(client);
+    closesocket(server);
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
     int len = 16;
+    tcp_errors();
     if (bind(server, &local, len) || listen(server, 4) || getsockname(server, &local, &len)) fail("listen\n");
     if (connect(client, &local, len)) fail("connect\n");
     Set rd = {1, {server}};

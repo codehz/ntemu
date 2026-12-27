@@ -76,13 +76,22 @@ struct SendInfo { u64 buffers; u32 count, flags; u8 tdi[72]; u32 length, pad; u6
 static_assert(sizeof(OpenPacket) == 48 && sizeof(Buffer) == 16);
 static_assert(sizeof(DatagramInfo) == 40 && sizeof(SendInfo) == 104);
 
-NTSTATUS socket_error() {
-    switch (errno) {
+}  // namespace
+
+NTSTATUS socket_error(int error = errno) {
+    switch (error) {
         case EADDRINUSE: return 0xc000020a; // STATUS_ADDRESS_ALREADY_EXISTS
         case ECONNREFUSED: return 0xc0000236;
         case ECONNRESET: return 0xc000020d;
-        case ENOTCONN: return 0xc0000237;
-        case EPIPE: return 0xc000014b;
+        case ENOTCONN: return 0xc000020c; // STATUS_CONNECTION_DISCONNECTED
+        case ECONNABORTED: return 0xc0000241;
+        case ETIMEDOUT: return 0xc00000b5;
+        case EISCONN: return 0xc0000238;
+        case ESHUTDOWN: case EPIPE: return 0xc000020c;
+        case ENETUNREACH: return 0xc000023c;
+        case EHOSTUNREACH: return 0xc000023d;
+        case EINVAL: return st::INVALID_PARAMETER;
+        case ECANCELED: return st::CANCELLED;
         case EADDRNOTAVAIL: return st::INVALID_ADDRESS;
         case EACCES: return st::ACCESS_DENIED;
         case EAGAIN: return st::DEVICE_NOT_READY;
@@ -91,6 +100,8 @@ NTSTATUS socket_error() {
         default: return st::UNSUCCESSFUL;
     }
 }
+
+namespace {
 
 // mswsock's GetAcceptExSockaddrs consumes a TRANSPORT_ADDRESS per slot.
 // The family doubles as AddressType, and AddressLength excludes it.
@@ -276,6 +287,12 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (size < 32) return st::INVALID_PARAMETER;
             auto* args = gp<const u32>(in);
             LOG_TRACE("[afd] transport type %u level %x option %x", args[0], args[1], args[2]);
+            if (args[0] == 1 && args[1] == 0xffff && args[2] == 0x80) {
+                auto ptr = *gp<u64>(in + 16);
+                if (*gp<u64>(in + 24) < 4 || !vm.readable(ptr, 4)) return st::INVALID_PARAMETER;
+                linger option{*gp<u16>(ptr), *gp<u16>(ptr + 2)};
+                return ::setsockopt(ep.fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option)) ? socket_error() : st::SUCCESS;
+            }
             if (args[0] == 1 && args[1] == 0xffff && args[2] == 8) {
                 auto ptr = *gp<u64>(in + 16);
                 if (!*gp<u64>(in + 24) || !vm.readable(ptr, 1)) return st::INVALID_PARAMETER;
@@ -389,6 +406,10 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
         case 0x1202b: { // PARTIAL_DISCONNECT
             if (size < 4) return st::INVALID_PARAMETER;
             auto mode = *gp<u32>(in);
+            if (mode & 4) { // AFD_ABORTIVE_DISCONNECT: shutdown would send a FIN.
+                linger option{1, 0};
+                return ::setsockopt(ep.fd, SOL_SOCKET, SO_LINGER, &option, sizeof(option)) ? socket_error() : st::SUCCESS;
+            }
             int how = (mode & 7) == 1 ? SHUT_WR : (mode & 7) == 2 ? SHUT_RD : SHUT_RDWR;
             return ::shutdown(ep.fd, how) ? socket_error() : st::SUCCESS;
         }
