@@ -19,7 +19,7 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 ## 快速开始
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
-异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing；测试 PE 需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
+异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
 
 ```bash
 # 1. 提取 rootfs 和 CLI、网络测试依赖（需要 7z / wimlib-imagex）
@@ -133,7 +133,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
   使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。
-  这不会修改 Windows 证书存储。系统自带的 `curl.exe` 使用 Schannel，尚不能建立 HTTPS 连接。
+  系统自带的 `curl.exe` 可通过原版 Windows SSPI 和 `nttls.dll` 建立 HTTPS 连接。分发时将 `nttls.dll` 放在 `ntemu` 旁。
+  该提供程序兼容 Schannel 出站流接口，使用宿主 OpenSSL 校验证书和主机名，不修改 Windows 证书存储。暂不支持入站 TLS 和客户端证书。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
