@@ -145,8 +145,8 @@ static void run_async(HANDLE connection, DWORD flags) {
 }
 
 IMPORT BOOL WinHttpSetOption(HANDLE, DWORD, void*, DWORD);
-
 IMPORT BOOL WinHttpAddRequestHeaders(HANDLE, Wide, DWORD, DWORD);
+
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     BOOL post = op == POST || op == STREAM;
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
@@ -175,7 +175,7 @@ void mainCRTStartup(void) {
     Wide host;
     DWORD flags;
     WORD port = http_port(&host, &flags);
-    HANDLE session = WinHttpOpen(L"ntemu", 1, 0, 0, async_mode ? HTTP_ASYNC : 0); // direct
+    HANDLE session = WinHttpOpen(L"ntemu", named_proxy ? 3 : 1, named_proxy, 0, async_mode ? HTTP_ASYNC : 0);
     if (!session) fail_http("open");
     HANDLE connection = WinHttpConnect(session, host, port, 0);
     if (!connection) fail_http("connect");

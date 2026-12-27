@@ -180,7 +180,7 @@ void mainCRTStartup(void) {
     Wide host;
     DWORD flags;
     WORD port = http_port(&host, &flags);
-    HANDLE session = InternetOpenW(L"ntemu", 1, 0, 0, async_mode ? HTTP_ASYNC : 0); // direct
+    HANDLE session = InternetOpenW(L"ntemu", named_proxy ? 3 : 1, named_proxy, 0, async_mode ? HTTP_ASYNC : 0);
     if (!session) fail_http("open");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");

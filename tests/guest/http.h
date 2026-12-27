@@ -13,6 +13,8 @@ enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
 static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
 static WORD target[128];
 static char policy;
+static WORD proxy[16] = L"127.0.0.1:";
+static Wide named_proxy;
 static const WORD origin_headers[] = L"Authorization: Test origin-only\r\n";
 
 #define HTTP_ASYNC 0x10000000
@@ -60,6 +62,15 @@ static WORD http_port(Wide* host, DWORD* flags) {
         ++port;
     }
     *host = L"localhost";
+    // p<proxy port>:[s]<origin port>/<path>. Only the proxy knows the origin address.
+    if (*port == 'p') {
+        ++port;
+        DWORD n = 10;
+        while (*port >= '0' && *port <= '9' && n < 15) proxy[n++] = *port++;
+        if (n == 10 || *port++ != ':') test_fail("invalid proxy", 1);
+        named_proxy = proxy;
+        *host = L"origin.test";
+    }
     // Async error cases: DNS, connect/TLS, receive timeout, peer reset.
     if (async_mode && (*port == 'd' || *port == 'e' || *port == 't' || *port == 'r')) {
         failure = *port++;

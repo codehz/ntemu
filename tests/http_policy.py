@@ -1,5 +1,6 @@
 """Native redirect and proxy policy checks using loopback endpoints only."""
 from contextlib import contextmanager
+import http.client
 import http.server
 import subprocess
 import threading
@@ -21,6 +22,36 @@ def serving(handler):
         finally:
             server.shutdown()
             thread.join()
+
+
+class Proxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def forward(self):
+        origin = self.server.origin
+        host = f'origin.test:{origin.server_port}'
+        self.server.requests.append((self.command, self.path))
+        prefix = f'http://{host}'
+        if self.headers.get('Host') != host or not self.path.startswith(prefix + '/'):
+            self.send_error(400)
+            return
+        # Never resolve or connect to a client-supplied destination.
+        upstream = http.client.HTTPConnection(*origin.server_address, timeout=5)
+        try:
+            data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            upstream.request(self.command, self.path[len(prefix):], data, {'Host': host})
+            response = upstream.getresponse()
+            payload = response.read()
+            self.send_response(response.status)
+            if location := response.getheader('Location'):
+                self.send_header('Location', location)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        finally:
+            upstream.close()
+
+    do_GET = do_POST = forward
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
@@ -97,7 +128,18 @@ def redirect_policy(client, origin):
     print(f'PASS {client} manual, cross-host and loop policies')
 
 
-with serving(Origin) as origin:
+def proxy_http(client, origin, proxy):
+    proxy.requests.clear()
+    proxy.origin = origin
+    guest(client, origin, '/go/302', b'GET', prefix=f'p{proxy.server_port}:')
+    assert origin.requests == [('POST', '/go/302', BODY), ('GET', '/result?via=302', b'')]
+    assert proxy.requests == [(method, f'http://origin.test:{origin.server_port}{path}')
+                              for method, path, _ in origin.requests], proxy.requests
+    print(f'PASS {client} explicit HTTP proxy and redirected request')
+
+
+with serving(Origin) as origin, serving(Proxy) as proxy:
     for client in ('winhttp', 'wininet'):
         redirects(client, origin)
         redirect_policy(client, origin)
+        proxy_http(client, origin, proxy)
