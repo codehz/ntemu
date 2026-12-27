@@ -131,6 +131,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 - 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
+  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证状态码和分块二进制响应。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
   `GetAdaptersAddresses` 默认查询和 `DnsQueryConfig` 读取宿主全局 DNS 服务器列表；IP Helper 可枚举 IPv4/IPv6 路由并按前缀和度量值选择路由。
   使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。

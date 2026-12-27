@@ -8,6 +8,9 @@ typedef DWORD (*PfnDeleteWnfData)(void* name, void* type, void* scope);
 typedef DWORD (*PfnUpdateWnf)(void* name, const void* data, DWORD len, void* type, void* ts, DWORD stamp,
                               DWORD check);
 typedef DWORD (*PfnQueryWnf)(void* name, void* type, void* scope, DWORD* stamp, void* buf, DWORD* size);
+typedef DWORD (*Subscribe)(void*, DWORD, DWORD, ULONG_PTR*);
+typedef DWORD (*Complete)(void*, ULONG_PTR, DWORD, DWORD, void*, DWORD);
+typedef DWORD (*Unsubscribe)(void*);
 
 static int wnf_equal(const unsigned char* a, const unsigned char* b, DWORD n) {
     while (n--) {
@@ -44,6 +47,12 @@ void mainCRTStartup(void) {
         !wnf_equal(buf, first, 3))
         test_fail("wnf: query mismatch\n", 6);
 
+    Subscribe subscribe = (Subscribe)GetProcAddress(ntdll, "NtSubscribeWnfStateChange");
+    Complete complete = (Complete)GetProcAddress(ntdll, "NtGetCompleteWnfStateSubscription");
+    Unsubscribe unsubscribe = (Unsubscribe)GetProcAddress(ntdll, "NtUnsubscribeWnfStateChange");
+    ULONG_PTR id = 0;
+    if (!subscribe || !complete || !unsubscribe || subscribe(&name, stamp, 1, &id) || !id)
+        test_fail("wnf: subscribe\n", 17);
     if (update(&name, second, 6, 0, 0, 0, 0) != 0) test_fail("wnf: second update failed\n", 7);
     size = 2;
     if (query(&name, 0, 0, &stamp, buf, &size) != 0xC0000023u || size != 6)
@@ -51,6 +60,14 @@ void mainCRTStartup(void) {
     size = sizeof(buf);
     if (query(&name, 0, 0, &stamp, buf, &size) != 0 || size != 6 || !wnf_equal(buf, second, 6))
         test_fail("wnf: updated query failed\n", 9);
+    struct {
+        ULONG_PTR id, name;
+        DWORD stamp, length, mask, type[4], offset;
+        BYTE data[16];
+    } record;
+    if (complete(0, 0, 0, 0, &record, sizeof(record)) || record.id != id || record.name != name ||
+        record.mask != 1 || record.stamp != stamp || record.length != 6 || record.offset != 48 ||
+        !wnf_equal(record.data, second, 6) || unsubscribe(&name)) test_fail("wnf: delivery\n", 18);
 
     // Updating a well-known name without NtCreateWnfStateName must also work.
     unsigned long long well_known = 0x12345678ull;

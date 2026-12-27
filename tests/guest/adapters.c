@@ -27,6 +27,13 @@ typedef struct {
 typedef struct { DWORD count; IfRow rows[1]; } IfTable;
 typedef DWORD (__stdcall *GetInterfaces)(IfTable**);
 typedef DWORD (__stdcall *GetEntry)(IfRow*);
+typedef void (*Changed)(void*, void*, DWORD);
+typedef DWORD (*Subscribe)(WORD, Changed, void*, BYTE, HANDLE*);
+typedef DWORD (*Cancel)(HANDLE);
+
+static void changed(void* context, void* row, DWORD type) {
+    if (type == 3 && !row) ++*(DWORD*)context;
+}
 
 void mainCRTStartup(void) {
     HANDLE dll = LoadLibraryA("iphlpapi.dll");
@@ -155,6 +162,13 @@ void mainCRTStartup(void) {
     if (!found) test_fail("loopback interface", 12);
     release(table);
     if (!loopback) test_fail("missing loopback", 5);
+    Subscribe subscribe = (Subscribe)GetProcAddress(dll, "NotifyIpInterfaceChange");
+    Cancel cancel = (Cancel)GetProcAddress(dll, "CancelMibChangeNotify2");
+    HANDLE watch = 0;
+    DWORD initial = 0;
+    if (!subscribe || !cancel || subscribe(2, changed, &initial, 1, &watch) || !watch || initial != 1)
+        test_fail("initial interface notification", 23);
+    if (cancel(watch)) test_fail("cancel interface notification", 24);
     test_out("adapters ok\n");
     ExitProcess(0);
 }
