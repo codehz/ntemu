@@ -245,7 +245,10 @@ NTSYS(NtOpenKey) {
     if (!nt::ok(s)) return s;
     RegKeyInfo info;
     s = registry_open(path, info);
-    if (!nt::ok(s)) return s;
+    if (!nt::ok(s)) {
+        LOG_TRACE("[registry] open %s failed 0x%x", narrow(path).c_str(), s);
+        return s;
+    }
     LOG_TRACE("[registry] open %s -> id %llu", narrow(path).c_str(), (unsigned long long)info.id);
     return insert_key_handle(info, c.arg32(1), handle_attributes(c.arg(2)), c.arg(0));
 }

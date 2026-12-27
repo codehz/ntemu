@@ -39,4 +39,8 @@ with tempfile.TemporaryDirectory() as tmp:
                           "WHERE child.name_norm='controlset001' AND parent.name_norm='system'").fetchone()
         if rows != (1,):
             raise RuntimeError(f'expected one ControlSet001, got {rows[0]}')
+        shadow = db.execute("SELECT 1 FROM keys child JOIN keys parent ON child.parent=parent.id "
+                            "WHERE child.name_norm='currentcontrolset' AND parent.name_norm='system'").fetchone()
+        if shadow:
+            raise RuntimeError('creating a network identity shadowed the CurrentControlSet alias')
     print('PASS concurrent SYSTEM import')

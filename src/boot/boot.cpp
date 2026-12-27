@@ -505,6 +505,25 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     }
     auto proc_ptr = std::make_shared<Process>();
     registry_init(fs_root());
+    // Offline SYSTEM hives lack the active computer name and TCP/IP host
+    // identity normally populated at boot. Preserve configured guest values.
+    {
+        constexpr char16_t host[] = u"NTEMU";
+        constexpr char16_t domain[] = u"";
+        RegKeyInfo key;
+        RegValue value;
+        bool created;
+        auto active = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
+        if ((ok(registry_open(active, key)) || ok(registry_create(active, {}, key, created))) &&
+            registry_get_value(key.id, u"ComputerName", value) == st::OBJECT_NAME_NOT_FOUND)
+            registry_set_value(key.id, u"ComputerName", 1, host, sizeof(host));
+        if (ok(registry_open(u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters", key))) {
+            if (registry_get_value(key.id, u"Hostname", value) == st::OBJECT_NAME_NOT_FOUND)
+                registry_set_value(key.id, u"Hostname", 1, host, sizeof(host));
+            if (registry_get_value(key.id, u"Domain", value) == st::OBJECT_NAME_NOT_FOUND)
+                registry_set_value(key.id, u"Domain", 1, domain, sizeof(domain));
+        }
+    }
     proc_ptr->pid = ids.pid;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());

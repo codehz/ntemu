@@ -830,6 +830,13 @@ NTSTATUS create_under_locked(u64 parent_id, const std::u16string& relative, cons
     size_t idx = 0;
     for (; idx < sp.parts.size(); ++idx) {
         i64 child = 0;
+        // Follow the lookup alias before creating any missing descendant.
+        // A literal CurrentControlSet would hide the selected control set.
+        if (name_eq_ascii(sp.parts[idx], "currentcontrolset") && key_is_system_locked(parent)) {
+            std::u16string target;
+            if (!selected_control_set_locked(parent, target)) return st::OBJECT_PATH_NOT_FOUND;
+            sp.parts[idx] = std::move(target);
+        }
         if (!find_child(g_db, parent, sp.parts[idx], child)) break;
         parent = child;
         if (idx + 1 == sp.parts.size()) existing_final = static_cast<u64>(child);
@@ -856,37 +863,7 @@ NTSTATUS create_under_locked(u64 parent_id, const std::u16string& relative, cons
 
 NTSTATUS create_absolute_locked(const std::u16string& path, const std::u16string& class_name, RegKeyInfo& info,
                                 bool& created) {
-    SplitPath sp = split_path(path);
-    if (sp.parts.empty()) return st::OBJECT_NAME_INVALID;
-    i64 parent = 0;
-    i64 existing_final = 0;
-    size_t idx = 0;
-    Txn txn(g_db);
-    if (!txn.begin(true)) return st::UNSUCCESSFUL;
-    for (; idx < sp.parts.size(); ++idx) {
-        i64 child = 0;
-        if (!find_child(g_db, parent, sp.parts[idx], child)) break;
-        parent = child;
-        existing_final = child;
-    }
-    if (idx == sp.parts.size()) {
-        created = false;
-        txn.rollback();
-        NTSTATUS gs = get_key_locked(static_cast<u64>(existing_final), info);
-        return nt::ok(gs) ? st::OBJECT_NAME_EXISTS : gs;
-    }
-    u64 last_id = 0;
-    for (size_t k = idx; k < sp.parts.size(); ++k) {
-        last_id = insert_key_row(g_db, parent, sp.parts[k], k + 1 == sp.parts.size() ? class_name : std::u16string());
-        if (!last_id) {
-            txn.rollback();
-            return st::UNSUCCESSFUL;
-        }
-        parent = static_cast<i64>(last_id);
-    }
-    if (!txn.commit()) return st::UNSUCCESSFUL;
-    created = true;
-    return get_key_locked(last_id, info);
+    return create_under_locked(0, path, class_name, info, created);
 }
 
 NTSTATUS enum_key_locked(u64 key_id, u32 index, RegKeyInfo& out) {
