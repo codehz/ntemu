@@ -42,12 +42,13 @@ struct Reader {
         return true;
     }
 
-    bool delta(Delta& d) {
+    bool delta(Delta& d, u32 format) {
         u32 flags;
         u64 count;
         if (!number(d.parent) || session(d.parent) || !number(d.time) || !number(flags) || flags > 3 ||
             !sequence(d.name) || !sequence(d.cls) || !sequence(d.target) ||
-            !sequence(d.security) || !number(count)) return false;
+            // Version 1 predates explicit security descriptors.
+            (format >= 2 && !sequence(d.security)) || !number(count)) return false;
         d.deleted = flags & 1;
         d.link = flags & 2;
         for (u64 i = 0; i < count; ++i) {
@@ -108,14 +109,15 @@ NTSTATUS decode_overlay(std::span<const u8> bytes, Batch& batch) {
     Reader r{bytes};
     Batch decoded;
     u32 format;
-    if (!r.number(format) || format != version || !r.number(decoded.next) || (decoded.next >> 62) != 1)
+    if (!r.number(format) || (format != 1 && format != version) ||
+        !r.number(decoded.next) || (decoded.next >> 62) != 1)
         return st::REGISTRY_CORRUPT;
     while (!r.bytes.empty()) {
         u64 id;
         if (!r.number(id) || !id || session(id) || ((id >> 62) == 1 && id >= decoded.next))
             return st::REGISTRY_CORRUPT;
         auto [it, inserted] = decoded.changes.try_emplace(id);
-        if (!inserted || !r.delta(it->second)) return st::REGISTRY_CORRUPT;
+        if (!inserted || !r.delta(it->second, format)) return st::REGISTRY_CORRUPT;
     }
     batch = std::move(decoded);
     return st::SUCCESS;

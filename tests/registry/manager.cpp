@@ -1,4 +1,5 @@
 #include "cm_manager.hpp"
+#include "overlay_codec.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,27 @@ static Reply run(Manager& manager, Command op, u64 key, NameView name = {}, u32 
     return out;
 }
 
+static void legacy_overlay() {
+    // A v1 delta has children immediately after the link target.
+    const u8 record[] = {
+        1,0,0,0, 1,0,0,0,0,0,0,64,
+        7,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        1,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0, 'X',0, 8,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+    };
+    Batch b;
+    CHECK(ok(decode_overlay(record, b)));
+    CHECK(b.changes.at(7).security.empty() && b.changes.at(7).children.at(u"X") == 8);
+    auto current = encode_overlay(b.changes, b.next);
+    CHECK(ok(decode_overlay(current, b)) && b.changes.at(7).children.at(u"X") == 8);
+    current[0] = 3;
+    CHECK(decode_overlay(current, b) == st::REGISTRY_CORRUPT);
+    CHECK(decode_overlay(std::span(record).first(sizeof(record) - 1), b) == st::REGISTRY_CORRUPT);
+}
+
 int main() {
+    legacy_overlay();
     const char* source = std::getenv("NTEMU_ROOT");
     auto base = fs::absolute(source && *source ? source : "rootfs");
     char path[] = "/tmp/ntemu-manager-XXXXXX";
