@@ -36,7 +36,7 @@
 | 线程与 APC | 同进程普通用户 APC、可警报等待、定时器 APC | 不支持跨进程或特殊 APC；`NtCreateThreadEx` 限当前进程 |
 | 注册表 | 原生 hive 只读，同一 root 下不同 server 共享修改层；支持持久化、跨进程通知、WOW64 视图和事务 | 并发写入可使事务冲突，事务内不支持通知或 hive 操作。动态挂载不跨会话保留，详见[注册表](syscalls.md#注册表) |
 | 网络 | 宿主 IPv4/IPv6 TCP、UDP、双栈监听、异步 Poll、AcceptEx/ConnectEx、取消和半关闭；IP Helper 支持单播地址表、接口查询、默认 `GetAdaptersAddresses`、`GetIpForwardTable2` 和 `GetBestRoute2` | DNS 服务器采用宿主全局配置；WinNSI 轮询接口和单播地址键的增删，不覆盖属性变更、路由通知、DHCP 租约管理、完整策略路由和多路径选择 |
-| HTTP | `make windows-http`、`make windows-https` 验证原版 WinHTTP、WinINet 重定向策略、显式代理、HTTPS CONNECT、401 Basic/Digest、407 Basic、连接复用、定长 POST、分块读取、超时恢复、证书拒绝，以及异步并发 GET、分段上传、挂起读取取消和错误回调 | 未验证自动代理发现、集成登录、未知长度上传和持久缓存；Digest 限显式 ASCII 凭据、`qop=auth` |
+| HTTP | `make windows-http`、`make windows-https` 验证原版 WinHTTP、WinINet 重定向策略、显式代理、HTTPS CONNECT、401 Basic/Digest、407 Basic、连接复用、定长分段上传、分块读取、超时恢复、证书拒绝，以及异步并发 GET、挂起读取取消和错误回调；WinHTTP 另验证同步和异步 HTTP/1.1 分块上传 | 当前 WinINet 的 `HttpSendRequestExW` 仍附加 `Content-Length`，不支持未知长度分块上传；未验证自动代理发现、集成登录和持久缓存；Digest 限显式 ASCII 凭据、`qop=auth` |
 | SSPI | 支持本地安全包发现及 Schannel 兼容出站 TLS 流，使用宿主 CA 或 `SSL_CERT_FILE` 校验对端 | 不提供完整 LSASS、Windows 证书策略、服务端 TLS 或双向认证 |
 | 本地端口 | 同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | 不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |

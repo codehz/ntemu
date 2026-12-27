@@ -131,8 +131,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 - 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
-  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分段上传、分块读取、中途关闭响应、接收超时和后续请求恢复。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
-  两个 Windows HTTP 目标还验证异步并发 GET、定长分段 POST、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
+  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
+  两个 Windows HTTP 目标还验证同步和异步定长分段 POST、异步并发 GET、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。WinHTTP 另验证由调用方显式分帧的 HTTP/1.1 chunked 上传。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
   `tests/http_policy.py` 验证 POST 重定向、禁止自动跳转、循环限制和显式 HTTP 代理；加 `--https` 验证 CONNECT 隧道、源站 SNI 和不可信证书拒绝。跨主机用例由客户端禁用自动跳转，检查 `Location` 后另建请求，不复制 `Authorization`。测试代理只连接本地测试服务。
   WinHTTP 自动重发 307/308 的 POST；WinINet 遇到 307 时要求确认（12168），测试客户端仅对同源相对路径显式重发一次 307/308 的 POST。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
