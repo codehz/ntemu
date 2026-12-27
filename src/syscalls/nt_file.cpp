@@ -627,6 +627,9 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             (!ea_len && d.starts_with(u"AFD\\") && d.size() > 4 && d.find(u'\\', 4) == d.npos)) {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
+        } else if (d == u"MOUNTPOINTMANAGER") {
+            f = std::make_shared<File>();
+            f->dev = File::Dev::MountMgr;
         } else if (d == u"CNG") {
             f = std::make_shared<File>();
             f->dev = File::Dev::Cng;
@@ -1064,6 +1067,7 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             *gp<u32>(buf) = f->access;
             return st::SUCCESS;
         }
+        case 48:    // FileNormalizedNameInformation
         case 9: {  // FileNameInformation
             u32 n = static_cast<u32>(name_no_drive.size() * 2);
             written = 4 + n;
@@ -1446,6 +1450,28 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (f->dev == File::Dev::MountMgr) {
+        // IOCTL_MOUNTMGR_QUERY_DOS_VOLUME_PATH / PATHS: counted target name
+        // in, MOUNTMGR_VOLUME_PATHS containing a UTF-16 MULTI_SZ out.
+        if (code != 0x6d0030 && code != 0x6d0034) return st::INVALID_DEVICE_REQUEST;
+        if (inlen < 2 || outlen < 4) return st::BUFFER_TOO_SMALL;
+        auto& as = AddressSpace::get();
+        if (!as.readable(inbuf, inlen) || !as.writable(outbuf, outlen)) return st::ACCESS_VIOLATION;
+        u32 bytes = *gp<u16>(inbuf);
+        if (bytes % 2 || bytes > inlen - 2) return st::INVALID_PARAMETER;
+        auto volume = upcase(std::u16string(gp<char16_t>(inbuf + 2), bytes / 2));
+        char16_t paths[] = u"C:\0";
+        if (volume == u"\\DEVICE\\HARDDISKVOLUME4") paths[0] = u'Z';
+        else if (volume != u"\\DEVICE\\HARDDISKVOLUME3") return st::OBJECT_NAME_NOT_FOUND;
+        *gp<u32>(outbuf) = sizeof(paths);
+        if (outlen < 4 + sizeof(paths)) {
+            put_iosb(iosb, st::BUFFER_OVERFLOW, 4);
+            return st::BUFFER_OVERFLOW;
+        }
+        std::memcpy(gp<void>(outbuf + 4), paths, sizeof(paths));
+        complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, 4 + sizeof(paths), !file_is_sync(*f));
+        return st::SUCCESS;
+    }
     if (f->dev == File::Dev::Ksec) {
         if (code == 0x390400) {
             if (inlen < 8 || !AddressSpace::get().readable(inbuf, inlen)) return st::INVALID_PARAMETER;

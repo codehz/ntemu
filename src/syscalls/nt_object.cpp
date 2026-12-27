@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "fs.hpp"
 #include "kernel_client.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -22,7 +23,7 @@ static std::u16string object_name(const Object* obj) {
     if (!obj->name.empty()) return obj->name;
     if (obj->type == ObjType::File) {
         const auto* f = static_cast<const File*>(obj);
-        return f->nt_path;
+        return f->dev == File::Dev::Disk ? device_path(f->nt_path) : f->nt_path;
     }
     return std::u16string();
 }

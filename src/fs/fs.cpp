@@ -95,15 +95,20 @@ static bool normalize_to_dos(const std::u16string& in, std::u16string& dos, std:
         device = u"NULL";
         return false;
     }
+    if (s.size() == 17 && starts_with_i(s, u"MountPointManager")) {
+        device = u"MOUNTPOINTMANAGER";
+        return false;
+    }
     // GLOBALROOT is a DOS object-manager link to the NT namespace root.
     if (starts_with_i(s, u"GLOBALROOT\\Device\\")) s.erase(0, 10);
     if (starts_with_i(s, u"\\SystemRoot")) {
         s = u"C:\\Windows" + s.substr(11);
     } else if (starts_with_i(s, u"\\Device\\HarddiskVolume")) {
-        // Any harddisk volume in this single-volume world is C:.
+        // Keep the host drive separate from the guest system volume.
         size_t p = 8;
         while (p < s.size() && s[p] != u'\\') ++p;
-        s = u"C:" + s.substr(p);
+        bool host = upcase(s.substr(0, p)) == u"\\DEVICE\\HARDDISKVOLUME4";
+        s = (host ? u"Z:" : u"C:") + s.substr(p);
     } else if (starts_with_i(s, u"\\Device\\")) {
         device = upcase(s.substr(8));
         return false;
@@ -272,6 +277,7 @@ std::u16string device_path(const std::u16string& nt) {
     if (is_drive_path(s)) {
         char16_t letter = static_cast<char16_t>(s[0] >= u'a' ? s[0] - u'a' + u'A' : s[0]);
         if (letter == u'C') return kVolumePrefix + s.substr(2);
+        if (letter == u'Z') return u"\\Device\\HarddiskVolume4" + s.substr(2);
     }
     return nt;
 }
