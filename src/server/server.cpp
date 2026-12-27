@@ -1,4 +1,5 @@
 #include "server.hpp"
+#include <sys/file.h>
 #include "server_internal.hpp"
 
 namespace nt::server {
@@ -122,6 +123,18 @@ int run_server(const std::string& socket_path, const std::string& root) {
     std::memcpy(addr.sun_path, socket_path.c_str(), socket_path.size() + 1);
     socklen_t addrlen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + socket_path.size() + 1);
 
+    // A racing launcher can see a bound but not yet listening socket and
+    // mistake ECONNREFUSED for a stale path. Serialize probe through listen.
+    auto slash = socket_path.rfind('/');
+    auto dir = slash == std::string::npos ? "." : socket_path.substr(0, slash + 1);
+    struct Publication {
+        int fd;
+        ~Publication() { if (fd >= 0) ::close(fd); }
+    } publication{::open(dir.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC)};
+    if (publication.fd < 0 || ::flock(publication.fd, LOCK_EX)) {
+        ::close(lfd);
+        return 1;
+    }
     // If another server already owns the socket, stay out of the way.
     struct stat st{};
     if (::stat(socket_path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode)) {
@@ -147,6 +160,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
         return 1;
     }
 
+    ::close(publication.fd);
+    publication.fd = -1;
     g_verbose = std::getenv("NTEMU_LOG") ? std::atoi(std::getenv("NTEMU_LOG")) : 0;
     ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
