@@ -19,9 +19,13 @@ struct SocketMessage {
     std::shared_ptr<File> connect_target;
     socklen_t peer_length = sizeof(sockaddr_in);
     std::function<NTSTATUS(int, u32&)> accepted;
+    // AcceptEx owns the new descriptor until the optional first read succeeds.
+    int accepted_fd = -1;
+    std::function<NTSTATUS()> attach;
     int poll_fd = -1, timer_fd = -1;
     std::function<u32()> collect;
     ~SocketMessage() {
+        if (accepted_fd >= 0) ::close(accepted_fd);
         if (poll_fd >= 0) ::close(poll_fd);
         if (timer_fd >= 0) ::close(timer_fd);
     }

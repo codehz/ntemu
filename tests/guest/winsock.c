@@ -95,6 +95,45 @@ static void connect_ex(Socket server, Addr local) {
     CloseHandle(ov.event);
 }
 
+WS int setsockopt(Socket, int, int, const void*, int);
+WS int getpeername(Socket, Addr*, int*);
+typedef BOOL (*AcceptFn)(Socket, Socket, void*, DWORD, DWORD, DWORD, DWORD*, Overlapped*);
+typedef void (*AddressFn)(void*, DWORD, DWORD, DWORD, Addr**, int*, Addr**, int*);
+static AcceptFn accept_ex;
+static AddressFn addresses;
+
+static void accept_extensions(Socket server, Addr local) {
+    DWORD id[] = {0xb5367df1, 0x11cfcbac, 0x8000ca95, 0x92a1485f}, n;
+    if (WSAIoctl(server, 0xc8000006, id, 16, &accept_ex, sizeof(accept_ex), &n, 0, 0)) fail("AcceptEx lookup\n");
+    ++id[0];
+    if (WSAIoctl(server, 0xc8000006, id, 16, &addresses, sizeof(addresses), &n, 0, 0)) fail("address lookup\n");
+    for (DWORD initial = 0; initial <= 8; initial += 8) {
+        Socket peer = socket(2, 1, 6), client = socket(2, 1, 6);
+        char buf[72];
+        Overlapped ov = {0};
+        ov.event = CreateEventA(0, 1, 0, 0);
+        if (accept_ex(server, peer, buf, initial, 32, 32, &n, &ov) || WSAGetLastError() != 997)
+            fail("AcceptEx pending\n");
+        if (connect(client, &local, 16)) fail("AcceptEx connect\n");
+        if (initial && (WaitForSingleObject(ov.event, 10) != WAIT_TIMEOUT || send(client, "hi", 2, 0) != 2))
+            fail("AcceptEx early\n");
+        if (WaitForSingleObject(ov.event, 2000) || ov.status || ov.bytes != (initial ? 2 : 0) ||
+            (initial && (buf[0] != 'h' || buf[1] != 'i'))) fail("AcceptEx data\n");
+        Addr *here, *there, src;
+        int a, b, len = 16;
+        addresses(buf, initial, 32, 32, &here, &a, &there, &b);
+        if (getsockname(client, &src, &len) || a != 16 || b != 16 || !here || !there || here->port != local.port ||
+            there->port != src.port || here->address != local.address || there->address != local.address)
+            fail("AcceptEx addresses\n");
+        if (setsockopt(peer, 0xffff, 0x700b, &server, sizeof(server)) || getpeername(peer, &src, &len) ||
+            src.port != there->port || send(peer, "x", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'x')
+            fail("accept context\n");
+        closesocket(peer);
+        closesocket(client);
+        CloseHandle(ov.event);
+    }
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
@@ -111,6 +150,7 @@ static void tcp_loopback(void) {
     if (recv(peer, buf, 3, 0) != 3 || buf[0] != 't' || buf[2] != 'p' || recv(peer, buf, 1, 0)) fail("tcp eof\n");
     if (send(peer, "r", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'r') fail("reply\n");
     connect_ex(server, local);
+    accept_extensions(server, local);
     if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
 }
 

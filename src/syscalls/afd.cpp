@@ -26,6 +26,8 @@ struct Endpoint : File {
     std::shared_ptr<Selection> selection;
     bool nonblocking = false;
     bool stream = false;
+    bool listening = false;
+    std::atomic<bool> accepting = false;
     u32 sequence = 0;
     std::map<u32, int> incoming;
     ~Endpoint() override {
@@ -88,6 +90,66 @@ NTSTATUS socket_error() {
         case ENOBUFS: return st::INSUFFICIENT_RESOURCES;
         default: return st::UNSUCCESSFUL;
     }
+}
+
+// mswsock's GetAcceptExSockaddrs consumes a TRANSPORT_ADDRESS per slot.
+// The family doubles as AddressType, and AddressLength excludes it.
+void write_address(u64 slot, const sockaddr_in& address) {
+    const u32 count = 1;
+    const u16 length = sizeof(address) - sizeof(address.sin_family);
+    std::memcpy(gp<void>(slot), &count, 4);
+    std::memcpy(gp<void>(slot + 4), &length, 2);
+    std::memcpy(gp<void>(slot + 6), &address, sizeof(address));
+}
+
+struct AcceptRequest {
+    u8 san, aligned, pad[6];
+    u64 handle;
+    u32 initial, local, remote;
+};
+static_assert(sizeof(AcceptRequest) == 32);
+
+NTSTATUS accept_ex(Endpoint& listener, u64 in, u32 size, u64 out, u32 capacity,
+                   std::unique_ptr<SocketMessage>& pending) {
+    if (size < sizeof(AcceptRequest) || !listener.listening) return st::INVALID_PARAMETER;
+    AcceptRequest request;
+    std::memcpy(&request, gp<void>(in), sizeof(request));
+    if (request.remote < 32 || (request.local && request.local < 32) ||
+        u64(request.initial) + request.local + request.remote > capacity) return st::INVALID_PARAMETER;
+    NTSTATUS s;
+    auto target = ref_as<File>(request.handle, ObjType::File, s);
+    if (!target || target->dev != File::Dev::Afd || target.get() == &listener) return st::INVALID_HANDLE;
+    auto peer = std::static_pointer_cast<Endpoint>(target);
+    std::unique_lock lock(peer->mu, std::try_to_lock);
+    if (!lock || !peer->stream || peer->listening) return st::INVALID_PARAMETER;
+    sockaddr_in current{};
+    socklen_t len = sizeof(current);
+    if (::getsockname(peer->fd, reinterpret_cast<sockaddr*>(&current), &len) || current.sin_port ||
+        peer->accepting.exchange(true)) return st::INVALID_PARAMETER;
+    auto op = std::make_unique<SocketMessage>();
+    auto* msg = op.get();
+    // Release the reservation on every path, including submission failure and cancellation.
+    auto reservation = std::shared_ptr<Endpoint>(peer.get(), [peer](Endpoint*) { peer->accepting = false; });
+    op->attach = [reservation, msg, request, out]() -> NTSTATUS {
+        sockaddr_in local{};
+        socklen_t len = sizeof(local);
+        if (::getsockname(msg->accepted_fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
+        std::lock_guard lk(reservation->mu);
+        if (::dup3(msg->accepted_fd, reservation->fd, O_CLOEXEC) < 0) return socket_error();
+        if (request.local) write_address(out + request.initial, local);
+        write_address(out + request.initial + request.local, msg->destination);
+        return st::SUCCESS;
+    };
+    op->accepted = [msg, request, out](int fd, u32&) -> NTSTATUS {
+        msg->accepted_fd = fd;
+        if (!request.initial) return msg->attach();
+        msg->buffers.push_back({gp<void>(out), request.initial});
+        msg->msg.msg_iov = msg->buffers.data();
+        msg->msg.msg_iovlen = 1;
+        return st::PENDING;
+    };
+    pending = std::move(op);
+    return st::PENDING;
 }
 
 NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& info,
@@ -282,8 +344,12 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (::getsockname(ep.fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
             if (local.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::INVALID_ADDRESS;
             auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
-            return ::listen(ep.fd, backlog) ? socket_error() : st::SUCCESS;
+            if (::listen(ep.fd, backlog)) return socket_error();
+            ep.listening = true;
+            return st::SUCCESS;
         }
+        case 0x12083:
+            return accept_ex(ep, in, size, out, capacity, pending);
         case 0x1200c: // WAIT_FOR_LISTEN
         case 0x12090: { // WAIT_FOR_LISTEN_LIFO
             if (!ep.stream || capacity < 20) return st::INVALID_PARAMETER;

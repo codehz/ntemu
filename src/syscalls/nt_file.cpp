@@ -258,7 +258,16 @@ class IoRing {
                 if (result == -ECONNREFUSED) status = 0xc0000236;
                 if (result == -ECONNRESET) status = 0xc000020d;
             } else if (op->message && op->message->accepted) {
-                status = op->message->accepted(result, op->transferred);
+                auto& m = *op->message;
+                auto accepted = std::move(m.accepted);
+                m.accepted = nullptr;
+                status = accepted(result, op->transferred);
+                if (status == st::PENDING) {
+                    std::lock_guard lk(op->mu);
+                    if (op->cancel_requested) status = st::CANCELLED;
+                    else if (submit(*op)) continue;
+                    else status = st::INSUFFICIENT_RESOURCES;
+                }
             } else if (op->message && op->message->collect) {
                 op->transferred = op->message->collect();
             } else if (op->message) {
@@ -266,6 +275,7 @@ class IoRing {
                 if (d.address_length) *d.address_length = d.msg.msg_namelen;
                 if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
                 op->transferred = result;
+                if (d.attach) status = d.attach();
             } else if (!result && op->len) {
                 status = op->file->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
             } else {
@@ -277,6 +287,8 @@ class IoRing {
                     else status = st::INSUFFICIENT_RESOURCES;
                 }
             }
+            // Release the AcceptEx reservation before signaling completion.
+            if (op->message && op->message->attach) op->message.reset();
             finish_pending(op, status, status == st::CANCELLED ? 0 : op->transferred);
         }
     }
@@ -308,6 +320,7 @@ public:
         if (op.message) {
             auto& m = *op.message;
             if (m.connect_target) fd = m.connect_target->fd;
+            if (m.accepted_fd >= 0) fd = m.accepted_fd;
             if (m.connecting) io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
             else if (m.accepted) io_uring_prep_accept(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), &m.peer_length, SOCK_CLOEXEC);
             else if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
