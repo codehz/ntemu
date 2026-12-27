@@ -21,6 +21,11 @@ WS BOOL CancelIoEx(HANDLE, Overlapped*);
 WS HANDLE CreateIoCompletionPort(HANDLE, HANDLE, ULONG_PTR, DWORD);
 WS BOOL GetQueuedCompletionStatus(HANDLE, DWORD*, ULONG_PTR*, void**, DWORD);
 WS DWORD GetLastError(void);
+typedef struct { DWORD count; Socket sockets[2]; } Set;
+typedef struct { long seconds, usec; } Timeout;
+typedef struct { Socket fd; short events, returned; } PollFd;
+WS int select(int, Set*, Set*, Set*, const Timeout*);
+WS int WSAPoll(PollFd*, DWORD, int);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
 
 static void udp_async(Socket a, Socket b, Addr local) {
@@ -60,7 +65,16 @@ void mainCRTStartup(void) {
     int size = sizeof(local);
     if (bind(a, &local, size) || bind(b, &local, size)) fail("bind\n");
     if (getsockname(a, &local, &size) || !local.port || size != 16) fail("name\n");
+    Set rd = {2, {b, a}};
+    Timeout timeout = {0, 10000};
+    if (select(0, &rd, 0, 0, &timeout) || rd.count) fail("select timeout\n");
     if (sendto(b, "udp", 3, 0, &local, size) != 3) fail("send\n");
+    PollFd fds[] = {{b, 0x100, 0}, {a, 0x100, 0}};
+    if (WSAPoll(fds, 2, 1000) != 1 || fds[0].returned || !(fds[1].returned & 0x100)) fail("poll ready\n");
+    rd.count = 2;
+    rd.sockets[0] = b;
+    rd.sockets[1] = a;
+    if (select(0, &rd, 0, 0, &timeout) != 1 || rd.count != 1 || rd.sockets[0] != a) fail("select ready\n");
     char buf[8];
     if (recvfrom(a, buf, 8, 0, &peer, &size) != 3 || peer.address != local.address || !peer.port ||
         buf[0] != 'u' || buf[1] != 'd' || buf[2] != 'p') fail("receive\n");

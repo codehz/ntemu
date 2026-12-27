@@ -113,6 +113,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
     LOG_TRACE("[afd] ioctl %x input %u output %u", code, size, capacity);
     auto& vm = AddressSpace::get();
     if ((size && !vm.readable(in, size)) || (capacity && !vm.writable(out, capacity))) return st::ACCESS_VIOLATION;
+    if (code == 0x12024) return afd_poll(in, size, out, capacity, info);
     std::lock_guard lk(ep.mu);
     switch (code) {
         case 0x12047: // SET_CONTEXT
