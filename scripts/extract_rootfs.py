@@ -39,6 +39,8 @@ CORE = [
 ]
 CLI = [f"Windows/System32/{name}" for name in (
     "findstr.exe", "where.exe", "sort.exe",
+    "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
+    "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",
     "C_437.NLS",
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll",
     "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)

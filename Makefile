@@ -77,6 +77,10 @@ test: all $(TEST_EXES)
 compat: all
 	@python3 tests/compat.py
 
+.PHONY: node-compat
+node-compat: all
+	@python3 tests/node_compat.py
+
 python-net: all
 	@python3 tests/python_net.py
 
