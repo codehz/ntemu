@@ -17,7 +17,7 @@
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtCancelIoFileEx`：提交取消后返回，原请求独立完成；调用方须等到通知后再重用缓冲区。达到挂起请求上限时，新请求返回 `STATUS_INSUFFICIENT_RESOURCES`，已提交请求仍可取消。
   取消与正常完成并发时，原请求仍可成功。最终状态发布前已写入传输字节数；事件唤醒与 IOCP 包对应同一份完成结果。
-- `NtLockFile` `NtUnlockFile`：磁盘文件支持共享和独占字节范围锁。冲突时同步句柄可重试；要求立即失败或使用异步句柄时返回 `STATUS_LOCK_NOT_GRANTED`。
+- `NtLockFile` `NtUnlockFile`：磁盘文件支持共享和独占字节范围锁。要求立即失败时冲突返回 `STATUS_LOCK_NOT_GRANTED`；否则同步等待或异步挂起。解锁或持锁进程退出后唤醒可获锁请求，异步等待可取消。
 - `NtQueryInformationFile` `NtSetInformationFile`：磁盘文件和管道的完成端口关联由同一打开实例的跨进程副本共享。替换关联不改变已挂起请求的端口及完成键。
   重命名替换检查目标的删除共享权限。独立打开保留各自的文件位置，`FileNameInformation` 随同一路径的重命名更新。可撤销删除未决；被替换的旧句柄关闭时不会删除新文件。
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`

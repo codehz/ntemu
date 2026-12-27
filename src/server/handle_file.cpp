@@ -196,6 +196,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto op = static_cast<RangeOp>(in.r8());
             u64 start = in.r64(), length = in.r64();
             u32 key = in.r32();
+            u64 ticket = in.r64();
             close_in_fd();
             auto obj = lookup_held(conn, id, ObjType::File, s);
             if (!obj || !in.ok) {
@@ -205,7 +206,29 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto f = std::static_pointer_cast<ServerFile>(obj);
             auto group = ss.file_groups.find(f->key);
             if (group == ss.file_groups.end() || f->directory) s = st::INVALID_PARAMETER;
-            else s = group->second.range(id, conn.pid, op, start, length, key);
+            else if (op == RangeOp::Cancel && ticket) {
+                group->second.discard_ranges(conn.pid, id, ticket);
+                s = st::SUCCESS;
+            } else {
+                auto& g = group->second;
+                s = g.range(id, conn.pid, op, start, length, key);
+                if (op == RangeOp::Unlock && ok(s)) g.wake_ranges();
+                if (s == st::LOCK_NOT_GRANTED && ticket) {
+                    int fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+                    if (fd < 0) {
+                        reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                        break;
+                    }
+                    auto wait = std::make_unique<FileGroup::Waiter>();
+                    wait->request = {id, conn.pid, start, start + length, key, op == RangeOp::Exclusive, ticket};
+                    wait->fd = fd;
+                    g.waiting.push_back(std::move(wait));
+                    BufOut out;
+                    out.w32(st::PENDING);
+                    reply(conn, out, fd);
+                    break;
+                }
+            }
             reply_status(conn, s);
             break;
         }

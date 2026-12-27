@@ -9,7 +9,7 @@
 
 namespace nt {
 
-enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write };
+enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
 namespace proto {
 

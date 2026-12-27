@@ -159,8 +159,35 @@ struct FileGroup {
         u64 id, pid, start, end;
         u32 key;
         bool exclusive;
+        u64 ticket = 0;
     };
     std::vector<Lock> locks;
+    struct Waiter {
+        Lock request;
+        int fd;
+        ~Waiter() { ::close(fd); }
+    };
+    std::vector<std::unique_ptr<Waiter>> waiting;
+
+    void wake_ranges() {
+        std::erase_if(waiting, [&](const auto& w) {
+            const auto& r = w->request;
+            auto op = r.exclusive ? RangeOp::Exclusive : RangeOp::Shared;
+            if (range(r.id, r.pid, op, r.start, r.end - r.start, r.key) != st::SUCCESS) return false;
+            locks.back().ticket = r.ticket;
+            while (::eventfd_write(w->fd, 1) < 0 && errno == EINTR) {}
+            return true;
+        });
+    }
+
+    // A cancelled poll may race a grant. Roll back only that exact request.
+    void discard_ranges(u64 pid, u64 id, u64 ticket = 0) {
+        auto match = [=](const Lock& l) {
+            return l.pid == pid && l.id == id && (!ticket || l.ticket == ticket);
+        };
+        std::erase_if(waiting, [&](const auto& w) { return match(w->request); });
+        if (std::erase_if(locks, match)) wake_ranges();
+    }
 
     NTSTATUS range(u64 id, u64 pid, RangeOp op, u64 start, u64 length, u32 key) {
         if (op > RangeOp::Write || length > UINT64_MAX - start) return st::INVALID_PARAMETER;

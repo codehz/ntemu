@@ -132,8 +132,7 @@ void Session::release_locks(u64 pid, u64 id) {
     auto obj = find_object(id);
     if (!obj || obj->type != ObjType::File) return;
     auto group = file_groups.find(std::static_pointer_cast<ServerFile>(obj)->key);
-    if (group != file_groups.end())
-        std::erase_if(group->second.locks, [=](const auto& l) { return l.pid == pid && l.id == id; });
+    if (group != file_groups.end()) group->second.discard_ranges(pid, id);
 }
 
 void Session::release(u64 pid, u64 objid) {

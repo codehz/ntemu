@@ -45,6 +45,7 @@ run stack_guard "stack guard ok"
 run unwind "unwind ok"
 run unhandled "" 5
 run file "file ok"
+run range_wait "range wait ok"
 run sync "sync ok"
 run sync_edge "sync edge ok"
 run iocp "iocp ok"

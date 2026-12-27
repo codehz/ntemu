@@ -106,6 +106,8 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     bool in_ring = false; // protected by IoRing::sq
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
+    int range_fd = -1;
+    ~PendingOp() { if (range_fd >= 0) ::close(range_fd); }
 };
 
 static void post_iocp_direct(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info) {
@@ -391,6 +393,15 @@ class IoRing {
             if (result < 0) {
                 if (op->message) status = socket_error(-result);
                 else status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+                if (op->range_fd >= 0) {
+                    auto& c = client();
+                    if (ok(c.attach_factory(op->pid, op->auth)))
+                        c.file_range(op->file->server_obj, RangeOp::Cancel, 0, 0, 0, op->offset);
+                    c.disconnect();
+                }
+            } else if (op->range_fd >= 0) {
+                // POLLIN is a grant, not a byte count.
+                status = st::SUCCESS;
             } else if (op->message && op->message->accepted) {
                 auto& m = *op->message;
                 auto accepted = std::move(m.accepted);
@@ -472,7 +483,9 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.message) {
+        if (op.range_fd >= 0) {
+            io_uring_prep_poll_add(entry, op.range_fd, POLLIN);
+        } else if (op.message) {
             auto& m = *op.message;
             if (m.connect_target) fd = m.connect_target->fd;
             if (m.accepted_fd >= 0) fd = m.accepted_fd;
@@ -620,8 +633,9 @@ static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& er
 
 static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0,
-                               u64 offset = 0, std::unique_ptr<SocketMessage> message = {}) {
+                               u64 offset = 0, std::unique_ptr<SocketMessage> message = {}, int range_fd = -1) {
     auto op = std::make_shared<PendingOp>();
+    op->range_fd = range_fd;
     op->message = std::move(message);
     op->file = f;
     op->event_raw = event_raw;
@@ -893,11 +907,22 @@ NTSYS(NtLockFile) {
         return st::ACCESS_VIOLATION;
     u64 start = *gp<u64>(c.arg(5)), length = *gp<u64>(c.arg(6));
     auto op = c.flag(9) ? RangeOp::Exclusive : RangeOp::Shared;
-    for (;;) {
-        s = client().file_range(f->server_obj, op, start, length, c.arg32(7));
-        if (s != st::LOCK_NOT_GRANTED || c.flag(8) || !file_is_sync(*f)) break;
-        if (thread_terminating()) return st::THREAD_IS_TERMINATING;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    static std::atomic<u64> next_ticket{1};
+    u64 ticket = c.flag(8) ? 0 : next_ticket.fetch_add(1, std::memory_order_relaxed);
+    int fd = -1;
+    s = client().file_range(f->server_obj, op, start, length, c.arg32(7), ticket, &fd);
+    if (s == st::PENDING) {
+        if (!file_is_sync(*f)) {
+            s = submit_pending(f, c.arg(1), c.arg(2), c.arg(3), c.arg(4), 0, 0, false, 0, ticket, {}, fd);
+            if (s == st::PENDING) return s;
+        } else {
+            pollfd ready{fd, POLLIN, 0};
+            int r;
+            do r = ::poll(&ready, 1, -1); while (r < 0 && errno == EINTR && !thread_terminating());
+            s = r > 0 ? st::SUCCESS : st::THREAD_IS_TERMINATING;
+            ::close(fd);
+        }
+        if (!ok(s)) client().file_range(f->server_obj, RangeOp::Cancel, 0, 0, 0, ticket);
     }
     if (ok(s)) complete_io(f, c.arg(1), c.arg(2), c.arg(3), c.arg(4), s, 0, !file_is_sync(*f));
     else put_iosb(c.arg(4), s, 0);
