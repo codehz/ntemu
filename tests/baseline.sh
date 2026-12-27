@@ -84,12 +84,52 @@ rc=0
 out=$("$ntemu" --log 0 "$base.exe") || rc=$?
 if [ -z "$out" ]; then rc=2; fi
 printf '%s\n' "$out" | LC_ALL=C sort -k1,1
+printf '%s\n' "$out" | awk '{
+    for (i = 1; i <= NF; i++) if ($i ~ /^service_pid=[0-9]+$/ && !seen[$i]++) n++
+} END { print "service_pids:" (n + 0) }'
 
 if [ -f build/tests/autoproxy.exe ]; then
-    proxy_rc=0
-    proxy=$("$ntemu" --log 0 build/tests/autoproxy.exe) || proxy_rc=$?
-    summary=$(printf '%s' "$proxy" | tr '\r\n' '  ' | cut -c1-120)
-    printf 'winhttp:%s exit=%s\n' "$summary" "$proxy_rc"
+    python3 - "$ntemu" <<'PY'
+import http.server
+import subprocess
+import sys
+import threading
+
+# Serve the successful case from tests/autoproxy.py without its assertions.
+pac = b"""function FindProxyForURL(url, host) {
+    if (shExpMatch(host, "app.*") && dnsDomainIs(host, ".test")) return "PROXY 127.0.0.1:4567";
+    return "DIRECT";
+}"""
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != '/proxy.pac':
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/x-ns-proxy-autoconfig')
+        self.send_header('Content-Length', str(len(pac)))
+        self.end_headers()
+        self.wfile.write(pac)
+
+with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+    thread.start()
+    try:
+        url = f'http://127.0.0.1:{server.server_port}/proxy.pac'
+        result = subprocess.run([sys.argv[1], '--log', '0', 'build/tests/autoproxy.exe', url],
+                                stdout=subprocess.PIPE, text=True, timeout=15)
+        summary = ' '.join(result.stdout.splitlines())[:120]
+        print(f'winhttp:{summary} exit={result.returncode}')
+    except subprocess.TimeoutExpired:
+        print('winhttp:timeout')
+    finally:
+        server.shutdown()
+        thread.join()
+PY
 else
     echo winhttp:fixture-missing
 fi
