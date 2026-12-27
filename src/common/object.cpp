@@ -124,6 +124,8 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     f->pipe_name = di.u1;
     f->nt_path = di.u1;
     f->pipe_server_end = di.v[0] == 0;
+    f->pipe_message = di.v[3];
+    f->pipe_read_message = di.v[4];
     f->options = static_cast<u32>(di.v[2]);
     f->access = info.access;
     if (!(f->options & 0x30)) f->sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);

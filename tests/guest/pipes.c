@@ -45,6 +45,30 @@ void mainCRTStartup(void) {
     CloseHandle(ov.event);
     CloseHandle(cli);
     CloseHandle(srv);
+
+    __declspec(dllimport) BOOL __stdcall PeekNamedPipe(HANDLE, void*, DWORD, DWORD*, DWORD*, DWORD*);
+    __declspec(dllimport) BOOL __stdcall SetNamedPipeHandleState(HANDLE, DWORD*, DWORD*, DWORD*);
+    const char* name = "\\\\.\\pipe\\nt-pipe-messages";
+    srv = CreateNamedPipeA(name, 3, 6, 1, 4096, 4096, 0, 0);
+    cli = CreateFileA(name, 0xC0000000, 0, 0, 3, 0, 0);
+    DWORD mode = 2, available, left;
+    if (srv == INVALID_HANDLE_VALUE || cli == INVALID_HANDLE_VALUE || !SetNamedPipeHandleState(cli, &mode, 0, 0))
+        test_fail("pipes: message setup\n", 19);
+    if (!WriteFile(srv, "abcdef", 6, &done, 0) || !WriteFile(srv, "xy", 2, &done, 0))
+        test_fail("pipes: message writes\n", 20);
+    if (ReadFile(cli, buf, 2, &done, 0) || GetLastError() != 234 || done != 2 || buf[1] != 'b')
+        test_fail("pipes: expected more data\n", 21);
+    if (!PeekNamedPipe(cli, buf, 2, &done, &available, &left) || done != 2 || available != 6 || left != 2 || buf[0] != 'c')
+        test_fail("pipes: message peek\n", 22);
+    if (!ReadFile(cli, buf, sizeof(buf), &done, 0) || done != 4 || buf[0] != 'c' || buf[3] != 'f' ||
+        !ReadFile(cli, buf, sizeof(buf), &done, 0) || done != 2 || buf[1] != 'y')
+        test_fail("pipes: message boundaries\n", 23);
+    if (!WriteFile(cli, "", 0, &done, 0) || !WriteFile(cli, "z", 1, &done, 0) ||
+        !ReadFile(srv, buf, 0, &done, 0) || done || ReadFile(srv, buf, 0, &done, 0) || GetLastError() != 234 ||
+        !ReadFile(srv, buf, sizeof(buf), &done, 0) || done != 1 || buf[0] != 'z')
+        test_fail("pipes: empty message\n", 24);
+    CloseHandle(cli);
+    CloseHandle(srv);
     test_out("pipes ok\n");
     ExitProcess(0);
 }

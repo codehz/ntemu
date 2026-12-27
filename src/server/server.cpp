@@ -292,6 +292,7 @@ struct PipePair {
     std::u16string name;
     int fd[2] = {-1, -1};
     bool connected = false;
+    bool message = false;
     int listener = -1;
     ~PipePair() {
         if (listener >= 0) ::close(listener);
@@ -305,6 +306,7 @@ struct ServerPipe : Object {
     std::shared_ptr<PipePair> pair;
     int side = 0;
     u32 options = 0;
+    bool read_message = false;
 };
 
 struct ServerTimer : Object {
@@ -1753,6 +1755,7 @@ struct Server {
                 reply(conn, o);
                 break;
             }
+            case Op::SetPipeMode:
             case Op::ListenPipe: {
                 u64 id = in.r64();
                 close_in_fd();
@@ -1763,6 +1766,15 @@ struct Server {
                 }
                 auto pipe = std::static_pointer_cast<ServerPipe>(obj);
                 auto& pair = *pipe->pair;
+                if (op == Op::SetPipeMode) {
+                    bool mode = in.r8();
+                    if (!in.ok || (mode && !pair.message)) reply_status(conn, st::INVALID_PARAMETER);
+                    else {
+                        pipe->read_message = mode;
+                        reply_status(conn, st::SUCCESS);
+                    }
+                    break;
+                }
                 if (pipe->side != 0 || pair.connected) {
                     reply_status(conn, pipe->side ? st::INVALID_DEVICE_REQUEST : st::PIPE_CONNECTED);
                     break;
@@ -1856,6 +1868,8 @@ struct Server {
                         v[0] = static_cast<u64>(p->side);
                         v[1] = p->pair ? 1 : 0;
                         v[2] = p->options;
+                        v[3] = p->pair->message;
+                        v[4] = p->read_message;
                         u1 = p->pair ? p->pair->name : std::u16string();
                         if (p->pair && p->side >= 0 && p->side < 2 && p->pair->fd[p->side] >= 0) {
                             sendfd = ::fcntl(p->pair->fd[p->side], F_DUPFD_CLOEXEC, 0);
@@ -2860,6 +2874,7 @@ struct Server {
             case Op::CreatePipe: {
                 std::u16string name = in.rstr();
                 u32 options = in.r32();
+                bool message = in.r8(), read_message = in.r8();
                 close_in_fd();
                 if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -2876,17 +2891,20 @@ struct Server {
                     break;
                 }
                 int pairfd[2];
-                if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pairfd) != 0) {
+                int type = message ? SOCK_SEQPACKET : SOCK_STREAM;
+                if (::socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, pairfd) != 0) {
                     reply_status(conn, st::NO_MEMORY);
                     break;
                 }
                 auto pair = std::make_shared<PipePair>();
                 pair->name = name;
+                pair->message = message;
                 pair->fd[0] = pairfd[0];
                 pair->fd[1] = pairfd[1];
                 ss.pipes[key] = pair;
                 auto sp = std::make_shared<ServerPipe>(pair, 0);
                 sp->options = options;
+                sp->read_message = read_message;
                 u64 id = ss.add_object(sp);
                 ss.acquire(conn.pid, id);
                 int sendfd = ::fcntl(pair->fd[0], F_DUPFD_CLOEXEC, 0);
@@ -2899,6 +2917,7 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w64(id);
                 o.wstr(name);
+                o.w8(message);
                 reply(conn, o, sendfd);
                 ::close(sendfd);
                 break;
@@ -2941,6 +2960,7 @@ struct Server {
                 o.w32(st::SUCCESS);
                 o.w64(id);
                 o.wstr(pair->name);
+                o.w8(pair->message);
                 reply(conn, o, sendfd);
                 ::close(sendfd);
                 break;

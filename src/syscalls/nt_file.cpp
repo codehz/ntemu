@@ -4,6 +4,8 @@
 #include <sys/stat.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <poll.h>
@@ -226,6 +228,139 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     }
 }
 
+// Each seqpacket carries a length and (for nonempty messages) a memfd.
+// A fixed-size envelope avoids AF_UNIX's datagram size limit. MSG_PEEK
+// duplicates the same open file description, so its offset is the unread
+// cursor even across handle transfers. Leave it queued until the last byte
+// so poll still sees a partially consumed message.
+struct PipePacket {
+    u32 length = 0;
+    int fd = -1;
+    ~PipePacket() { if (fd >= 0) ::close(fd); }
+
+    NTSTATUS transfer(int socket, bool sending) {
+        iovec io{&length, sizeof(length)};
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+        msghdr msg{};
+        msg.msg_iov = &io;
+        msg.msg_iovlen = 1;
+        if (!sending || fd >= 0) {
+            msg.msg_control = control;
+            msg.msg_controllen = sizeof(control);
+        }
+        if (sending && fd >= 0) {
+            auto* c = CMSG_FIRSTHDR(&msg);
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
+        }
+        ssize_t n;
+        do {
+            n = sending ? ::sendmsg(socket, &msg, MSG_DONTWAIT | MSG_NOSIGNAL)
+                        : ::recvmsg(socket, &msg, MSG_PEEK | MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) return errno == EAGAIN ? st::PENDING : errno_status(errno);
+        if (!n) return st::PIPE_BROKEN;
+        if (!sending && length) {
+            auto* c = CMSG_FIRSTHDR(&msg);
+            if (!c || c->cmsg_type != SCM_RIGHTS) return st::INSUFFICIENT_RESOURCES;
+            std::memcpy(&fd, CMSG_DATA(c), sizeof(fd));
+        }
+        return st::SUCCESS;
+    }
+
+    u32 remaining() const {
+        return length ? length - static_cast<u32>(::lseek(fd, 0, SEEK_CUR)) : 0;
+    }
+};
+
+static NTSTATUS pipe_message_try(File& f, u64 buf, u32 len, bool writing, u32& done) {
+    PipePacket packet;
+    if (writing) {
+        packet.length = len;
+        if (len) {
+            packet.fd = ::memfd_create("pipe-message", MFD_CLOEXEC);
+            if (packet.fd < 0) return errno_status(errno);
+            for (u32 pos = 0; pos < len;) {
+                ssize_t n = ::pwrite(packet.fd, gp<void>(buf + pos), len - pos, pos);
+                if (n < 0 && errno == EINTR) continue;
+                if (n < 0) return errno_status(errno);
+                pos += n;
+            }
+        }
+        NTSTATUS s = packet.transfer(f.fd, true);
+        if (s == st::SUCCESS) done = len;
+        return s;
+    }
+    std::lock_guard lk(f.mu);
+    NTSTATUS s = packet.transfer(f.fd, false);
+    if (s != st::SUCCESS) return s;
+    u32 remaining = packet.remaining();
+    while (done < std::min(len, remaining)) {
+        ssize_t n = ::read(packet.fd, gp<void>(buf + done), std::min(len, remaining) - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return errno_status(errno);
+        if (!n) return st::PIPE_BROKEN;
+        done += n;
+    }
+    if (done < remaining) return f.pipe_read_message ? st::BUFFER_OVERFLOW : st::SUCCESS;
+    ssize_t n;
+    do n = ::recv(f.fd, nullptr, 0, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    return n < 0 ? errno_status(errno) : st::SUCCESS;
+}
+
+struct PipePeek {
+    u32 state, available, messages, first_length;
+};
+
+static NTSTATUS pipe_peek(File& f, PipePeek& out, u32 capacity, u32& copied) {
+    std::lock_guard lk(f.mu);
+    out = {3, 0, 0, 0};  // FILE_PIPE_CONNECTED_STATE
+    if (!f.pipe_message) {
+        if (::ioctl(f.fd, FIONREAD, &out.available) < 0) return errno_status(errno);
+        char probe;
+        void* dest = capacity ? static_cast<void*>(&out + 1) : &probe;
+        ssize_t n;
+        do n = ::recv(f.fd, dest, capacity ? capacity : 1, MSG_PEEK | MSG_DONTWAIT);
+        while (n < 0 && errno == EINTR);
+        if (n < 0) return errno == EAGAIN ? st::SUCCESS : errno_status(errno);
+        if (!n) return st::PIPE_BROKEN;
+        copied = capacity ? n : 0;
+        return st::SUCCESS;
+    }
+    // Walk the envelopes without removing them. Only the first message
+    // contributes data, but PeekNamedPipe reports the total across all.
+    int offset = 0;
+    if (::setsockopt(f.fd, SOL_SOCKET, SO_PEEK_OFF, &offset, sizeof(offset))) return errno_status(errno);
+    NTSTATUS status = st::SUCCESS;
+    for (;;) {
+        PipePacket packet;
+        NTSTATUS s = packet.transfer(f.fd, false);
+        if (s != st::SUCCESS) {
+            if (s != st::PENDING && !(s == st::PIPE_BROKEN && out.messages)) status = s;
+            break;
+        }
+        out.available += packet.remaining();
+        if (out.messages++) continue;
+        out.first_length = out.available;
+        if (capacity && out.first_length) {
+            ssize_t n;
+            do n = ::pread(packet.fd, &out + 1, std::min(capacity, out.first_length), packet.length - out.first_length);
+            while (n < 0 && errno == EINTR);
+            if (n < 0) {
+                status = errno_status(errno);
+                break;
+            }
+            copied = n;
+        }
+        if (copied < out.first_length) status = st::BUFFER_OVERFLOW;
+    }
+    offset = -1;
+    ::setsockopt(f.fd, SOL_SOCKET, SO_PEEK_OFF, &offset, sizeof(offset));
+    return status;
+}
+
 // One ring and one completion consumer per host process. The file's pending
 // list owns each request until its final CQE, including after ASYNC_CANCEL.
 namespace {
@@ -334,6 +469,14 @@ class IoRing {
                 if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
                 op->transferred = result;
                 if (d.attach) status = d.attach();
+            } else if (op->file->pipe_message) {
+                status = pipe_message_try(*op->file, op->buf, op->len, op->writing, op->transferred);
+                if (status == st::PENDING) {
+                    std::lock_guard lk(op->mu);
+                    if (op->cancel_requested) status = st::CANCELLED;
+                    else if (submit(*op)) continue;
+                    else status = st::INSUFFICIENT_RESOURCES;
+                }
             } else if (!result && op->len) {
                 status = op->file->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
             } else {
@@ -389,7 +532,8 @@ public:
             else if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
             else io_uring_prep_recvmsg(entry, fd, &m.msg, m.flags);
         } else if (op.file->dev == File::Dev::Pipe) {
-            if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);
+            if (op.file->pipe_message) io_uring_prep_poll_add(entry, fd, op.writing ? POLLOUT : POLLIN);
+            else if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);
             else io_uring_prep_recv(entry, fd, buf, len, 0);
         } else if (op.writing) {
             io_uring_prep_write(entry, fd, buf, len, op.offset + op.transferred);
@@ -571,6 +715,23 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     return st::PENDING;
 }
 
+static NTSTATUS pipe_message_io(const std::shared_ptr<File>& f, u64 event, u64 routine, u64 context,
+                                u64 iosb, u64 buf, u32 len, bool writing, bool async_handle) {
+    for (;;) {
+        u32 done = 0;
+        NTSTATUS s = pipe_message_try(*f, buf, len, writing, done);
+        if (s != st::PENDING) {
+            complete_io(f, event, routine, context, iosb, s, done, async_handle);
+            return s;
+        }
+        if (async_handle) return submit_pending(f, event, routine, context, iosb, buf, len, writing);
+        pollfd pfd{f->fd, static_cast<short>(writing ? POLLOUT : POLLIN), 0};
+        int r;
+        do r = ::poll(&pfd, 1, -1); while (r < 0 && errno == EINTR);
+        if (r < 0) return errno_status(errno);
+    }
+}
+
 // NtCreateNamedPipeFile with an empty name under \Device\NamedPipe creates anonymous pipe
 // instances; the following open on the same root connects the client end.
 static thread_local std::vector<std::u16string> t_pending_anon_pipes;
@@ -654,6 +815,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
                 pf->owns_fd = true;
                 pf->dev = File::Dev::Pipe;
                 pf->pipe_name = pi.name;
+                pf->pipe_message = pi.message;
                 pf->nt_path = pi.name;
                 pf->access = access;
                 pf->options = options;
@@ -681,6 +843,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             pf->owns_fd = true;
             pf->dev = File::Dev::Pipe;
             pf->pipe_name = pi.name;
+            pf->pipe_message = pi.message;
             pf->nt_path = path;
             pf->access = access;
             pf->options = options;
@@ -821,6 +984,8 @@ NTSYS(NtReadFile) {
         return cs;
     }
     if (f->dev == File::Dev::Pipe) {
+        if (f->pipe_message)
+            return pipe_message_io(f, event_raw, apc_routine, apc_context, iosb, buf, len, false, async_handle);
         if (!async_handle) {
             ssize_t n;
             do n = ::read(f->fd, gp<void>(buf), len); while (n < 0 && errno == EINTR);
@@ -921,6 +1086,8 @@ NTSYS(NtWriteFile) {
         complete_plain(event_raw, iosb, cs, done);
         return cs;
     }
+    if (f->pipe_message)
+        return pipe_message_io(f, event_raw, apc_routine, apc_context, iosb, buf, len, true, async_handle);
     if (async_handle && f->dev == File::Dev::Pipe && len) {
         do n = ::send(f->fd, gp<void>(buf), len, MSG_DONTWAIT | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
         if (n < 0 && errno != EAGAIN) return errno_status(errno);
@@ -1026,6 +1193,14 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
     std::u16string name_no_drive = nt.size() > 2 && nt[1] == u':' ? nt.substr(2) : nt;
     if (!name_no_drive.empty() && name_no_drive[0] != u'\\') name_no_drive = u"\\" + name_no_drive;
     switch (cls) {
+        case 23: {  // FilePipeInformation
+            if (f->dev != File::Dev::Pipe) return st::INVALID_DEVICE_REQUEST;
+            if (!need(8)) return st::INFO_LENGTH_MISMATCH;
+            std::lock_guard lk(f->mu);
+            *gp<u32>(buf) = f->pipe_read_message;
+            *gp<u32>(buf + 4) = 0;
+            return st::SUCCESS;
+        }
         case 4: {  // FileBasicInformation
             if (!need(sizeof(BasicInfo))) return st::INFO_LENGTH_MISMATCH;
             BasicInfo bi = (have && f->dev == File::Dev::Disk) ? basic_of_fd(f->fd, sb) : BasicInfo{};
@@ -1174,6 +1349,19 @@ NTSYS(NtSetInformationFile) {
     u32 len = c.arg32(3);
     u32 cls = c.arg32(4);
     switch (cls) {
+        case 23: {  // FilePipeInformation
+            if (f->dev != File::Dev::Pipe) return st::INVALID_DEVICE_REQUEST;
+            if (len < 8) return st::INFO_LENGTH_MISMATCH;
+            if (!AddressSpace::get().readable(buf, 8)) return st::ACCESS_VIOLATION;
+            u32 mode = *gp<u32>(buf);
+            if (mode > 1 || (mode && !f->pipe_message)) return st::INVALID_PARAMETER;
+            if (!f->pipe_message) break;
+            std::lock_guard lk(f->mu);
+            s = client().set_pipe_mode(f->server_obj, mode);
+            if (!ok(s)) return s;
+            f->pipe_read_message = mode;
+            break;
+        }
         case 4: {  // FileBasicInformation
             if (len < 0x28) return st::INFO_LENGTH_MISMATCH;
             // Attributes are not really enforced; ignore.
@@ -1581,6 +1769,15 @@ NTSYS(NtFsControlFile) {
     if (f->dev == File::Dev::Pipe) {
         u32 code = c.arg32(5);
         NTSTATUS r = st::INVALID_DEVICE_REQUEST;
+        if (code == 0x0011400c) {  // FSCTL_PIPE_PEEK
+            u64 buf = c.arg(8);
+            u32 len = c.arg32(9), copied = 0;
+            if (len < sizeof(PipePeek)) return st::BUFFER_TOO_SMALL;
+            if (!AddressSpace::get().writable(buf, len)) return st::ACCESS_VIOLATION;
+            r = pipe_peek(*f, *gp<PipePeek>(buf), len - sizeof(PipePeek), copied);
+            complete_plain(event, iosb, r, ok(r) || r == st::BUFFER_OVERFLOW ? sizeof(PipePeek) + copied : 0);
+            return r;
+        }
         if (code == 0x00110008 && f->pipe_server_end) {  // FSCTL_PIPE_LISTEN
             // The client can win the race with ConnectNamedPipe. In that case
             // no overlapped request was queued, so do not signal completion.
@@ -1630,7 +1827,9 @@ NTSYS(NtCreateNamedPipeFile) {
         path.clear();
     }
     u32 options = c.arg32(6);
-    auto pi = client().create_pipe(path, options);
+    bool message = c.arg32(7) & 1, read_message = c.arg32(8) & 1;
+    if (read_message && !message) return st::INVALID_PARAMETER;
+    auto pi = client().create_pipe(path, options, message, read_message);
     if (!nt::ok(pi.status)) return pi.status;
     auto f = std::make_shared<File>();
     f->fd = pi.fd;
@@ -1638,6 +1837,8 @@ NTSYS(NtCreateNamedPipeFile) {
     f->dev = File::Dev::Pipe;
     f->pipe_name = pi.name;
     f->pipe_server_end = true;
+    f->pipe_message = pi.message;
+    f->pipe_read_message = read_message;
     f->nt_path = pi.name;
     f->access = access;
     f->options = options;

@@ -133,6 +133,8 @@ struct File : Object {
     u32 access = 0, options = 0;
     std::u16string pipe_name;
     bool pipe_server_end = false;
+    bool pipe_message = false;
+    bool pipe_read_message = false;
     bool delete_on_close = false;
     std::u16string dir_pattern;  // captured on the first NtQueryDirectoryFile(Ex) call
     bool dir_pattern_set = false;

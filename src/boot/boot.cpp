@@ -409,6 +409,8 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 f->dev = File::Dev::Pipe;
                 f->pipe_name = di.u1;
                 f->pipe_server_end = di.v[0] == 0;
+                f->pipe_message = di.v[3];
+                f->pipe_read_message = di.v[4];
                 f->options = static_cast<u32>(di.v[2]);
                 f->nt_path = di.u1;
                 obj = f;

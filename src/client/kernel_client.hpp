@@ -97,6 +97,7 @@ struct PipeInfo {
     u64 objid = 0;
     std::u16string name;
     int fd = -1;
+    bool message = false;
 };
 
 struct NameInfo {
@@ -172,7 +173,8 @@ public:
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
                        u32 options, u32 share, u32 file_attributes);
-    PipeInfo create_pipe(const std::u16string& name, u32 options);
+    PipeInfo create_pipe(const std::u16string& name, u32 options, bool message, bool read_message);
+    NTSTATUS set_pipe_mode(u64 id, bool read_message);
     PipeInfo open_pipe(const std::u16string& name, u32 options);
     NTSTATUS listen_pipe(u64 objid, int& fd);
     NTSTATUS file_range(u64 id, RangeOp op, u64 start, u64 length, u32 key);

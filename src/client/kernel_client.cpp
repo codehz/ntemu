@@ -742,13 +742,16 @@ static PipeInfo parse_pipe(BufIn& in, int fd) {
     }
     pi.objid = in.r64();
     pi.name = in.rstr();
+    pi.message = in.r8();
     return pi;
 }
 
-PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options) {
+PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool message, bool read_message) {
     BufOut o;
     o.wstr(name);
     o.w32(options);
+    o.w8(message);
+    o.w8(read_message);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::CreatePipe, o.b, rsp, -1, &rfd);
@@ -765,6 +768,16 @@ PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
     call(Op::OpenPipe, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
     return parse_pipe(in, rfd);
+}
+
+NTSTATUS KernelClient::set_pipe_mode(u64 id, bool read_message) {
+    BufOut o;
+    o.w64(id);
+    o.w8(read_message);
+    std::vector<u8> rsp;
+    call(Op::SetPipeMode, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
 }
 
 NTSTATUS KernelClient::listen_pipe(u64 objid, int& fd) {
