@@ -65,8 +65,7 @@ def run(cmd, **kw):
     subprocess.run(cmd, check=True, **kw)
 
 
-def main():
-    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+def parse_args(root):
     ap = argparse.ArgumentParser()
     ap.add_argument("--iso", default=None)
     ap.add_argument("--wim", default=os.path.join(root, ".work/sources/install.wim"))
@@ -74,28 +73,33 @@ def main():
     ap.add_argument("--dest", default=os.path.join(root, "rootfs"))
     ap.add_argument("--add", action="append", default=[], help="extra file path or glob")
     ap.add_argument("--cli", action="store_true", help="include make compat tools and dependencies (zh-CN)")
-    args = ap.parse_args()
+    return ap.parse_args()
 
-    wim = args.wim
+
+def ensure_wim(wim, iso):
     if not os.path.exists(wim):
-        if not args.iso or not os.path.exists(args.iso):
+        if not iso or not os.path.exists(iso):
             sys.exit(f"fatal: WIM not found at {wim} and no ISO given (--iso)")
         os.makedirs(os.path.dirname(wim), exist_ok=True)
-        run(["7z", "x", args.iso, "sources/install.wim", f"-o{os.path.dirname(os.path.dirname(wim))}", "-y"],
+        run(["7z", "x", iso, "sources/install.wim", f"-o{os.path.dirname(os.path.dirname(wim))}", "-y"],
             stdout=subprocess.DEVNULL)
-    os.makedirs(args.dest, exist_ok=True)
 
-    # Listing is needed for exact case: WIM paths are case-sensitive (KernelBase.dll, HOSTNAME.EXE).
-    cache = os.path.join(root, ".work", f"wim{args.index}.list")
+
+def image_paths(wim, index, cache):
     if not os.path.exists(cache):
         os.makedirs(os.path.dirname(cache), exist_ok=True)
-        out = subprocess.check_output(["wimlib-imagex", "dir", wim, str(args.index)], text=True)
-        open(cache, "w").write(out)
-    all_paths = [l.strip().lstrip("/") for l in open(cache) if l.startswith("/")]
+        out = subprocess.check_output(["wimlib-imagex", "dir", wim, str(index)], text=True)
+        with open(cache, "w") as listing:
+            listing.write(out)
+    with open(cache) as listing:
+        return [line.strip().lstrip("/") for line in listing if line.startswith("/")]
+
+
+def select_paths(all_paths, requested):
     lower = {p.lower(): p for p in all_paths}
 
     wanted, missing = [], []
-    for extra in CORE + (CLI if args.cli else []) + args.add:
+    for extra in requested:
         e = extra.lstrip("/")
         if "*" in e or "?" in e:
             hits = [p for p in all_paths if fnmatch.fnmatch(p.lower(), e.lower()) and not p.endswith("/")]
@@ -105,6 +109,20 @@ def main():
         else:
             p = lower.get(e.lower())
             (wanted if p else missing).append(p if p else extra)
+    return wanted, missing
+
+
+def main():
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    args = parse_args(root)
+    wim = args.wim
+    ensure_wim(wim, args.iso)
+    os.makedirs(args.dest, exist_ok=True)
+
+    # Listing is needed for exact case: WIM paths are case-sensitive (KernelBase.dll, HOSTNAME.EXE).
+    cache = os.path.join(root, ".work", f"wim{args.index}.list")
+    all_paths = image_paths(wim, args.index, cache)
+    wanted, missing = select_paths(all_paths, CORE + (CLI if args.cli else []) + args.add)
     if missing:
         print("warning: not in the image:", ", ".join(missing), file=sys.stderr)
 
