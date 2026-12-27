@@ -97,6 +97,10 @@ ninja-toolchain: all
 cxx-toolchain: all
 	@python3 tests/cxx_toolchain.py
 
+.PHONY: cmake-toolchain
+cmake-toolchain: all
+	@python3 tests/cmake_toolchain.py
+
 python-net: all
 	@python3 tests/python_net.py
 

@@ -63,6 +63,8 @@ NTEMU_PYTHON=.work/python315/python.exe make python-net
 scripts/fetch_toolchain.sh  # curl 下载，sha256sum 校验，7z 解压；复用 .work/downloads 缓存
 make llvm-compat           # Windows Clang 编译 hello.c，LLD 链接，运行并检查输出
 make ninja-toolchain       # Windows Ninja -j2、Clang 默认链接 UCRT、头文件增量构建、编译失败与恢复
+make cxx-toolchain         # clang++、libc++、跨 DLL 异常、线程与文件系统
+make cmake-toolchain       # Windows CMake 3.31.8 探测编译器、生成 Ninja 项目、构建并运行
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，

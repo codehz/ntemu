@@ -44,7 +44,7 @@
 以下是仓库回归尚不能回答的问题，不代表应用已知无法运行。验收应使用 Windows x64 程序，不能用宿主程序替代。
 
 - **CMD**：已覆盖两层 `call :标签`、输出重定向和退出码传播，尚未覆盖延迟环境变量展开及复杂 `for /f` 脚本。
-- **Ninja**：`make ninja-toolchain` 使用 Windows Clang 驱动和 LLD 默认链接 MinGW UCRT，验证双源文件、参数、标准输出、depfile、增量构建和编译错误恢复。尚未覆盖 MSVC SDK 和 C++ 运行库链接。
+- **Ninja / CMake**：`make ninja-toolchain` 覆盖 MinGW UCRT、depfile、增量构建和编译错误恢复。`make cxx-toolchain` 和 `make cmake-toolchain` 分别直接和通过 Windows CMake 构建 libc++ DLL 与调用程序，尚未覆盖 MSVC SDK。
 - **Node.js**：子进程测试不覆盖 npm、原生扩展或长时间运行的服务。
 - **Python**：Windows Embeddable 包的选定标准库用例不覆盖 pip 安装、第三方原生扩展加载或完整标准库。
 
