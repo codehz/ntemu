@@ -1,6 +1,9 @@
 #include "association.hpp"
 #include "host.hpp"
 #include "kernel_client.hpp"
+#include <algorithm>
+#include <poll.h>
+#include <unistd.h>
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "local_rpc.hpp"
@@ -51,6 +54,22 @@ void Association::dispatch(std::vector<u8>& message) {
     auto s = endpoint == 0 ? scm.invoke(req->opnum, req->input, payload, written) :
              endpoint == 1 ? epm_rpc(live, req->opnum, req->input, payload, written) :
                              winhttp_rpc(req->opnum, req->input, payload, written);
+    // The only service supported by SCM is WinHttpAutoProxySvc. A successful
+    // open creates demand for its listener before clients ask EPM for a tower.
+    if (endpoint == 0 && req->opnum == 16 && ok(s) && written == 24 &&
+        std::all_of(payload.begin() + 20, payload.begin() + 24, [](u8 b) { return !b; })) {
+        u64 generation = 0;
+        int fd;
+        auto status = client().bootstrap(endpoints[2].name, generation, fd);
+        if (status == st::PENDING) {
+            pollfd ready{fd, POLLIN, 0};
+            int n = ::poll(&ready, 1, 11000);
+            ::close(fd);
+            if (n <= 0) return fault(message, 1722);
+            status = client().bootstrap(endpoints[2].name, generation, fd);
+        }
+        if (status != st::SUCCESS) return fault(message, 1722);
+    }
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);
     response.resize(64 + written);
     finish(response, 3, req->call_id);

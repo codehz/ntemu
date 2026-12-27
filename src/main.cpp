@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
         if (argc != 7 || !realpath(argv[5], root)) return 70;
         fs_init(root);
         g_verbose = std::atoi(argv[6]);
-        for (auto id : {Identity::System, Identity::NetworkService})
+        for (auto id : {Identity::System, Identity::LocalService, Identity::NetworkService})
             if (!std::strcmp(argv[2], kind(id)))
                 return run_host(id, std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
         return 70;
