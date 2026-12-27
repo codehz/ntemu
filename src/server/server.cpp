@@ -214,6 +214,11 @@ struct InheritedHandle {
     u8 con_kind = 0;
     std::string console_sock;
 };
+struct PipeHandle {
+    u64 objid = 0;
+    u32 access = 0, attributes = 0;
+    bool materialized = false;
+};
 struct RemoteRegion {
     u64 size = 0;
     u32 prot = 0;
@@ -250,6 +255,8 @@ struct ProcState {
     int proc_pidfd = -1;
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
+    std::map<u64, PipeHandle> pipe_handles;
+    u64 next_remote_handle = kRemoteHandleBase;
     u64 arena_base = 0, arena_size = 0;
     std::map<u64, RemoteRegion> remote_allocs;
     std::map<u64, std::shared_ptr<Thread>> threads;  // tid -> thread
@@ -1587,6 +1594,11 @@ struct Server {
                 ps->boot_std[2] = std_err;
                 ps->ready_fd = ready_fd;
                 ps->inherited = inh;
+                for (const auto& h : inh) {
+                    auto obj = ss.find_object(h.objid);
+                    if (obj && obj->type == ObjType::Pipe)
+                        ps->pipe_handles[h.handle] = {h.objid, h.access, h.attributes, true};
+                }
                 ps->threads[tid] = t;
                 ps->thread_objs[tid] = thread_obj;
                 ss.procs[pid] = std::move(ps);
@@ -2160,6 +2172,91 @@ struct Server {
                 }
                 ss.release(conn.pid, id);
                 reply_status(conn, st::SUCCESS);
+                break;
+            }
+            case Op::PublishPipe: {
+                u64 handle = in.r64(), id = in.r64();
+                u32 access = in.r32();
+                close_in_fd();
+                auto pit = ss.procs.find(conn.pid);
+                auto obj = ss.find_object(id);
+                if (!in.ok || pit == ss.procs.end() || (id && (!obj || obj->type != ObjType::Pipe ||
+                    !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto& table = pit->second->pipe_handles;
+                if (!id) table.erase(handle);
+                else {
+                    auto& entry = table[handle];
+                    entry.objid = id;
+                    entry.access = access;
+                    entry.materialized = true;
+                }
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
+            case Op::DuplicatePipe: {
+                u64 src = in.r64(), handle = in.r64(), dst = in.r64();
+                u32 attributes = in.r32();
+                u32 access = in.r32(), options = in.r32();
+                close_in_fd();
+                auto source = ss.procs.find(src), target = ss.procs.find(dst);
+                if (!in.ok || source == ss.procs.end() || target == ss.procs.end() ||
+                    (src != conn.pid && dst != conn.pid)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto& table = source->second->pipe_handles;
+                auto it = table.find(handle);
+                auto& dest = *target->second;
+                if (it == table.end() || !ss.holds_ref(src, it->second.objid)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                // A staged duplicate can be moved atomically until its owner maps an fd.
+                if ((options & 1) && (it->second.materialized || (it->second.attributes & 1))) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                while (dest.pipe_handles.count(dest.next_remote_handle)) dest.next_remote_handle += 4;
+                if (dest.next_remote_handle >= 0x80000000) {
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+                u64 h = dest.next_remote_handle;
+                dest.next_remote_handle += 4;
+                auto& entry = dest.pipe_handles[h];
+                entry.objid = it->second.objid;
+                entry.access = (options & 2) ? it->second.access : access;
+                entry.attributes = attributes;
+                ss.acquire(dst, entry.objid);
+                if (options & 1) {
+                    table.erase(it);
+                    ss.release(src, entry.objid);
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(h);
+                reply(conn, o);
+                break;
+            }
+            case Op::LookupPipe: {
+                u64 handle = in.r64();
+                close_in_fd();
+                auto pit = ss.procs.find(conn.pid);
+                if (!in.ok || pit == ss.procs.end() || !pit->second->pipe_handles.count(handle)) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto& entry = pit->second->pipe_handles.at(handle);
+                entry.materialized = true;
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(entry.objid);
+                o.w32(entry.access);
+                o.w32(entry.attributes);
+                reply(conn, o);
                 break;
             }
             case Op::AcquireObject: {

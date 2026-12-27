@@ -89,7 +89,30 @@ NTSYS(NtDuplicateObject) {
     u32 options = c.arg32(6);
     constexpr u32 kCloseSource = 0x1, kSameAccess = 0x2;
 
-    if (!is_self_process(source_process) || !is_self_process(target_process)) return st::NOT_SUPPORTED;
+    bool local_source = is_self_process(source_process), local_target = is_self_process(target_process);
+    if (!local_source || !local_target) {
+        if (local_source == local_target || (options & ~(kSameAccess | kCloseSource)) || !target_out)
+            return st::NOT_SUPPORTED;
+        if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
+        HandleEntry remote;
+        if (!handles().entry(local_source ? target_process : source_process, remote)) return st::INVALID_HANDLE;
+        if (remote.obj->type != ObjType::Process) return st::OBJECT_TYPE_MISMATCH;
+        if (!(remote.access & (0x40u | 0x10000000u))) return st::ACCESS_DENIED; // PROCESS_DUP_HANDLE
+        u64 pid = static_cast<Process&>(*remote.obj).pid;
+        return client().duplicate_pipe(local_source ? process().pid : pid, source_handle & ~3ull,
+                                       local_target ? process().pid : pid, handle_attributes, desired_access,
+                                       options, *gp<u64>(target_out));
+    }
+    // A real target process handle can stage a duplicate for another process to take
+    // with DUPLICATE_CLOSE_SOURCE. Keep it server-owned until the first local use.
+    if (target_process != kCurrentProcess && target_out && !(options & kCloseSource)) {
+        auto obj = handles().get(source_handle);
+        if (obj && obj->type == ObjType::File && static_cast<File&>(*obj).dev == File::Dev::Pipe) {
+            if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
+            return client().duplicate_pipe(process().pid, source_handle & ~3ull, process().pid,
+                                           handle_attributes, desired_access, options, *gp<u64>(target_out));
+        }
+    }
 
     std::shared_ptr<Object> obj;
     HandleEntry source;

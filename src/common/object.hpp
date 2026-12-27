@@ -45,6 +45,9 @@ struct HandleEntry {
     u32 attributes = 0;
 };
 
+// Remote insertions cannot allocate slots in another client's dense table.
+constexpr u64 kRemoteHandleBase = 0x40000000;
+
 class HandleTable {
 public:
     u64 insert(std::shared_ptr<Object> obj, u32 access, u32 attributes);
@@ -57,6 +60,8 @@ public:
     size_t size();
 
 private:
+    HandleEntry* lookup_locked(u64 handle);
+    std::map<u64, HandleEntry> remote_;
     std::mutex mu_;
     std::vector<HandleEntry> entries_;
     std::vector<u32> free_;

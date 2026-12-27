@@ -5,6 +5,8 @@
 #include <algorithm>
 
 #include "syscall.hpp"
+#include "kernel_client.hpp"
+#include "ntsync.hpp"
 
 namespace nt {
 
@@ -38,6 +40,10 @@ File::~File() {
     if (local_close_fd >= 0) ::close(local_close_fd);
 }
 
+static bool is_server_pipe(const Object& obj) {
+    return obj.server_obj && obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe;
+}
+
 u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes) {
     std::lock_guard lk(mu_);
     u32 idx;
@@ -49,13 +55,18 @@ u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes)
         entries_.emplace_back();
     }
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
-    return (static_cast<u64>(idx) + 1) * 4;
+    u64 handle = (static_cast<u64>(idx) + 1) * 4;
+    auto& entry = entries_[idx];
+    if (is_server_pipe(*entry.obj)) client().publish_pipe(handle, entry.obj->server_obj, access);
+    return handle;
 }
 
 bool HandleTable::insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes) {
     handle &= ~3ull;
     if (!handle || handle > 0xFFFFFFFFull) return false;
     std::lock_guard lk(mu_);
+    if (handle >= kRemoteHandleBase)
+        return remote_.emplace(handle, HandleEntry{std::move(obj), access, attributes}).second;
     u64 idx = handle / 4 - 1;
     while (entries_.size() <= idx) {
         free_.push_back(static_cast<u32>(entries_.size()));
@@ -64,6 +75,7 @@ bool HandleTable::insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access,
     if (entries_[idx].obj) return false;
     free_.erase(std::remove(free_.begin(), free_.end(), static_cast<u32>(idx)), free_.end());
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
+    if (is_server_pipe(*entries_[idx].obj)) client().publish_pipe(handle, entries_[idx].obj->server_obj, access);
     return true;
 }
 
@@ -73,6 +85,7 @@ std::vector<std::pair<u64, HandleEntry>> HandleTable::snapshot() {
     std::vector<std::pair<u64, HandleEntry>> out;
     for (size_t i = 0; i < entries_.size(); ++i)
         if (entries_[i].obj) out.emplace_back((i + 1) * 4, entries_[i]);
+    out.insert(out.end(), remote_.begin(), remote_.end());
     return out;
 }
 
@@ -81,21 +94,49 @@ std::shared_ptr<Object> HandleTable::get(u64 handle) {
     return entry(handle, e) ? e.obj : nullptr;
 }
 
+HandleEntry* HandleTable::lookup_locked(u64 handle) {
+    if (handle < kRemoteHandleBase) {
+        u64 idx = handle / 4 - 1;
+        return idx < entries_.size() && entries_[idx].obj ? &entries_[idx] : nullptr;
+    }
+    if (handle >= 0x80000000) return nullptr;
+    auto it = remote_.find(handle);
+    if (it != remote_.end()) return &it->second;
+
+    // DuplicatePipe already acquired the target reference; fetch its fd only on first use.
+    InheritedHandle info;
+    if (!ok(client().lookup_pipe(handle, info))) return nullptr;
+    auto di = client().describe_object(info.objid);
+    if (!ok(di.status) || di.fd < 0) return nullptr;
+    auto f = std::make_shared<File>();
+    f->server_obj = info.objid;
+    f->fd = di.fd;
+    f->owns_fd = true;
+    f->dev = File::Dev::Pipe;
+    f->pipe_name = di.u1;
+    f->nt_path = di.u1;
+    f->pipe_server_end = di.v[0] == 0;
+    f->options = static_cast<u32>(di.v[2]);
+    f->access = info.access;
+    if (!(f->options & 0x30)) f->sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);
+    return &remote_.emplace(handle, HandleEntry{std::move(f), info.access, info.attributes}).first->second;
+}
+
 bool HandleTable::entry(u64 handle, HandleEntry& out) {
     handle &= ~3ull;
     if (!handle || handle > 0xFFFFFFFFull) return false;
     std::lock_guard lk(mu_);
-    u64 idx = handle / 4 - 1;
-    if (idx >= entries_.size() || !entries_[idx].obj) return false;
-    out = entries_[idx];
+    auto e = lookup_locked(handle);
+    if (!e) return false;
+    out = *e;
     return true;
 }
 
 NTSTATUS HandleTable::set_flags(u64 handle, bool inherit, bool protect) {
     std::lock_guard lk(mu_);
-    u64 idx = handle / 4 - 1;
-    if (idx >= entries_.size() || !entries_[idx].obj) return st::INVALID_HANDLE;
-    auto& flags = entries_[idx].attributes;
+    auto e = lookup_locked(handle & ~3ull);
+    if (!e) return st::INVALID_HANDLE;
+    auto& flags = e->attributes;
     flags = (flags & ~3u) | (inherit ? OBJ_INHERIT : 0) | (protect ? 1 : 0);
     return st::SUCCESS;
 }
@@ -107,15 +148,20 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
         std::lock_guard lk(mu_);
         handle &= ~3ull;
         if (!handle || handle > 0xFFFFFFFFull) return st::INVALID_HANDLE;
-        u64 idx = handle / 4 - 1;
-        if (idx >= entries_.size() || !entries_[idx].obj) return st::INVALID_HANDLE;
-        if (entries_[idx].attributes & 1) return 0xc0000235; // STATUS_HANDLE_NOT_CLOSABLE
-        server_obj = entries_[idx].obj->server_obj;
-        dropped = std::move(entries_[idx].obj);
-        entries_[idx] = {};
-        free_.push_back(static_cast<u32>(idx));
+        auto e = lookup_locked(handle);
+        if (!e) return st::INVALID_HANDLE;
+        if (e->attributes & 1) return 0xc0000235; // STATUS_HANDLE_NOT_CLOSABLE
+        server_obj = e->obj->server_obj;
+        if (is_server_pipe(*e->obj)) client().publish_pipe(handle, 0, 0);
+        dropped = std::move(e->obj);
+        if (handle >= kRemoteHandleBase) remote_.erase(handle);
+        else {
+            *e = {};
+            free_.push_back(static_cast<u32>(handle / 4 - 1));
+        }
         if (dropped->type == ObjType::File)
-            last_file = std::none_of(entries_.begin(), entries_.end(), [&](const auto& e) { return e.obj == dropped; });
+            last_file = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; }) &&
+                        std::none_of(remote_.begin(), remote_.end(), [&](const auto& item) { return item.second.obj == dropped; });
     }
     if (last_file) static_cast<File&>(*dropped).close_io();
     return st::SUCCESS;
@@ -123,7 +169,7 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
 
 size_t HandleTable::size() {
     std::lock_guard lk(mu_);
-    size_t n = 0;
+    size_t n = remote_.size();
     for (auto& e : entries_)
         if (e.obj) ++n;
     return n;
