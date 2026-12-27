@@ -15,15 +15,29 @@ void mainCRTStartup(void) {
     CloseHandle(rd);
 
     // A named pipe server end and a client end in the same process.
+    __declspec(dllimport) DWORD __stdcall GetLastError(void);
     HANDLE srv = CreateNamedPipeA("\\\\.\\pipe\\nt-pipe-test", 3, 0, 1, 4096, 4096, 0, 0);
     if (srv == INVALID_HANDLE_VALUE) test_fail("pipes: CreateNamedPipe failed\n", 7);
     HANDLE cli = CreateFileA("\\\\.\\pipe\\nt-pipe-test", 0xC0000000, 0, 0, 3, 0, 0);
     if (cli == INVALID_HANDLE_VALUE) test_fail("pipes: client open failed\n", 9);
+    if (ConnectNamedPipe(srv, 0) || GetLastError() != 535) test_fail("pipes: already connected\n", 14);
     if (!WriteFile(cli, "xy", 2, &done, 0) || done != 2) test_fail("pipes: client write failed\n", 10);
     if (!ReadFile(srv, buf, 2, &done, 0) || done != 2 || buf[0] != 'x') test_fail("pipes: server read failed\n", 11);
     if (!WriteFile(srv, "z", 1, &done, 0) || done != 1) test_fail("pipes: server write failed\n", 12);
     if (!ReadFile(cli, buf, 2, &done, 0) || done != 1 || buf[0] != 'z') test_fail("pipes: client read failed\n", 13);
     DisconnectNamedPipe(srv);
+    CloseHandle(cli);
+    CloseHandle(srv);
+
+    srv = CreateNamedPipeA("\\\\.\\pipe\\nt-pipe-listen", 0x40000003, 0, 1, 4096, 4096, 0, 0);
+    struct { unsigned long long status, bytes, offset; HANDLE event; } ov = {0};
+    ov.event = CreateEventA(0, 1, 0, 0);
+    if (ConnectNamedPipe(srv, &ov) || GetLastError() != 997 || WaitForSingleObject(ov.event, 0) != WAIT_TIMEOUT)
+        test_fail("pipes: expected pending listen\n", 15);
+    cli = CreateFileA("\\\\.\\pipe\\nt-pipe-listen", 0xC0000000, 0, 0, 3, 0, 0);
+    if (cli == INVALID_HANDLE_VALUE || WaitForSingleObject(ov.event, 2000) || ov.status || ov.bytes)
+        test_fail("pipes: listen completion\n", 16);
+    CloseHandle(ov.event);
     CloseHandle(cli);
     CloseHandle(srv);
     test_out("pipes ok\n");

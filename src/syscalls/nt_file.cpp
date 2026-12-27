@@ -1504,7 +1504,24 @@ NTSYS(NtFsControlFile) {
     if (f->dev == File::Dev::Pipe) {
         u32 code = c.arg32(5);
         NTSTATUS r = st::INVALID_DEVICE_REQUEST;
-        if (code == 0x00110008 || code == 0x00110004) r = st::SUCCESS;  // PIPE_LISTEN / PIPE_DISCONNECT
+        if (code == 0x00110008 && f->pipe_server_end) {  // FSCTL_PIPE_LISTEN
+            // The client can win the race with ConnectNamedPipe. In that case
+            // no overlapped request was queued, so do not signal completion.
+            int fd = -1;
+            r = client().listen_pipe(f->server_obj, fd);
+            if (!ok(r)) return r;
+            if (!file_is_sync(*f)) {
+                auto listen = std::make_unique<SocketMessage>();
+                listen->poll_fd = fd;
+                listen->collect = [] { return 0u; };
+                return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, 0, 0, std::move(listen));
+            }
+            pollfd pfd{fd, POLLIN, 0};
+            int n;
+            do n = ::poll(&pfd, 1, -1); while (n < 0 && errno == EINTR);
+            if (n < 0) r = errno_status(errno);
+            ::close(fd);
+        } else if (code == 0x00110004) r = st::SUCCESS;  // PIPE_DISCONNECT
         LOG_TRACE("[pipe] fsctl %x -> 0x%x", code, r);
         if (iosb) put_iosb(iosb, r, 0);
         event_signal(event);

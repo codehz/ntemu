@@ -170,6 +170,7 @@ public:
                        u32 options, u32 share, u32 file_attributes);
     PipeInfo create_pipe(const std::u16string& name, u32 options);
     PipeInfo open_pipe(const std::u16string& name, u32 options);
+    NTSTATUS listen_pipe(u64 objid, int& fd);
     NTSTATUS set_file_delete(u64 objid, bool pending);
     NTSTATUS query_file(u64 objid, bool& delete_pending);
     NTSTATUS rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path);

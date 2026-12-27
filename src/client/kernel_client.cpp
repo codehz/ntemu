@@ -725,6 +725,15 @@ PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
     return parse_pipe(in, rfd);
 }
 
+NTSTATUS KernelClient::listen_pipe(u64 objid, int& fd) {
+    BufOut o;
+    o.w64(objid);
+    std::vector<u8> rsp;
+    call(Op::ListenPipe, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    return in.r32();
+}
+
 NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
     BufOut o;
     o.w64(objid);

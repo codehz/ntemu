@@ -252,7 +252,10 @@ struct ServerSection : Object {
 struct PipePair {
     std::u16string name;
     int fd[2] = {-1, -1};
+    bool connected = false;
+    int listener = -1;
     ~PipePair() {
+        if (listener >= 0) ::close(listener);
         for (int& f : fd)
             if (f >= 0) ::close(f);
     }
@@ -376,8 +379,9 @@ struct Session {
                     ::close(p->pair->fd[p->side]);
                     p->pair->fd[p->side] = -1;
                 }
-                if (p->pair->fd[0] < 0 && p->pair->fd[1] < 0) {
-                    auto pit = pipes.find(p->pair->name);
+                // The unclaimed client fd belongs to the listening instance.
+                if (p->side == 0) {
+                    auto pit = pipes.find(upcase(p->pair->name));
                     if (pit != pipes.end() && pit->second == p->pair) pipes.erase(pit);
                 }
             }
@@ -1672,6 +1676,31 @@ struct Server {
                 reply(conn, o);
                 break;
             }
+            case Op::ListenPipe: {
+                u64 id = in.r64();
+                close_in_fd();
+                auto obj = ss.find_object(id);
+                if (!in.ok || !ss.holds_ref(conn.pid, id) || !obj || obj->type != ObjType::Pipe) {
+                    reply_status(conn, st::INVALID_HANDLE);
+                    break;
+                }
+                auto pipe = std::static_pointer_cast<ServerPipe>(obj);
+                auto& pair = *pipe->pair;
+                if (pipe->side != 0 || pair.connected) {
+                    reply_status(conn, pipe->side ? st::INVALID_DEVICE_REQUEST : st::PIPE_CONNECTED);
+                    break;
+                }
+                // Level-triggered: OpenPipe may run before the caller arms its poll.
+                if (pair.listener < 0) pair.listener = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+                if (pair.listener < 0) {
+                    reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                    break;
+                }
+                BufOut o;
+                o.w32(st::SUCCESS);
+                reply(conn, o, pair.listener);
+                break;
+            }
             case Op::DescribeObject: {
                 u64 id = in.r64();
                 close_in_fd();
@@ -2725,6 +2754,10 @@ struct Server {
                     break;
                 }
                 auto pair = it->second;
+                if (pair->connected) {
+                    reply_status(conn, st::PIPE_BUSY);
+                    break;
+                }
                 auto sp = std::make_shared<ServerPipe>(pair, 1);
                 sp->options = options;
                 u64 id = ss.add_object(sp);
@@ -2734,6 +2767,12 @@ struct Server {
                     ss.release(conn.pid, id);
                     reply_status(conn, st::NO_MEMORY);
                     break;
+                }
+                pair->connected = true;
+                if (pair->listener >= 0) {
+                    while (::eventfd_write(pair->listener, 1) < 0 && errno == EINTR) {}
+                    ::close(pair->listener);
+                    pair->listener = -1;
                 }
                 BufOut o;
                 o.w32(st::SUCCESS);

@@ -57,6 +57,7 @@ enum class Op : u32 {
     AcquireObject = 49,
     CreatePipe = 50,
     OpenPipe = 51,
+    ListenPipe = 80,
     CreateCompletion = 52,
     PostCompletion = 53,
     RemoveCompletion = 54,
