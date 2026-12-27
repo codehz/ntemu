@@ -23,6 +23,7 @@
 - `NtQueryAttributesFile` `NtQueryFullAttributesFile` `NtQueryVolumeInformationFile`
 - `NtQueryInformationByName`：FileStatInformation / FileStatBasicInformation；`NtSetInformationObject`：继承与保护关闭标志。
 - `NtNotifyChangeDirectoryFile` `NtNotifyChangeDirectoryFileEx`：普通和扩展记录、子树相对路径、名称与元数据过滤、取消和溢出重枚举。跨批次移动可能拆成删除与新增；已删除对象的扩展元数据不完整。大小和写入过滤共用修改事件。
+  目录在监听树内移动后使用新相对路径，移出后停止报告其子项。支持跨进程变更、可警报等待中的 APC、IOCP 及最后句柄关闭时取消异步通知。
 - `NtQueryDirectoryFile` `NtQueryDirectoryFileEx` `NtDeviceIoControlFile` `NtFsControlFile`
 - `NtCreateSection` `NtCreateSectionEx` `NtOpenSection` `NtMapViewOfSection` `NtMapViewOfSectionEx`
 - `NtUnmapViewOfSection` `NtUnmapViewOfSectionEx` `NtQuerySection` `NtExtendSection` `NtAreMappedFilesTheSame`

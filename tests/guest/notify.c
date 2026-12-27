@@ -24,12 +24,87 @@ static void create(char* path) {
     if (h == INVALID_HANDLE_VALUE || !CloseHandle(h)) test_fail("create\n", 3);
 }
 
+__declspec(dllimport) DWORD SleepEx(DWORD, BOOL);
+__declspec(dllimport) HANDLE CreateIoCompletionPort(HANDLE, HANDLE, ULONG_PTR, DWORD);
+__declspec(dllimport) BOOL GetQueuedCompletionStatus(HANDLE, DWORD*, ULONG_PTR*, void**, DWORD);
+static volatile DWORD calls;
+
+static void __stdcall callback(DWORD error, DWORD bytes, void* context) {
+    if (error || context != ov || bytes != ov[1] || ov[0] || buf[1] != 1 || ((WORD*)(buf + 3))[4] != 'b')
+        test_fail("notify APC result\n", 12);
+    ++calls;
+}
+
+static void lifecycle(char* root, char* sub, char* a, char* b) {
+    char cmd[600], moved[600], outside[600], stray[600];
+    test_sibling(cmd, sizeof(cmd), "notify.exe");
+    test_sibling(moved, sizeof(moved), "nt-dir-notify.tmp\\new");
+    test_sibling(outside, sizeof(outside), "nt-dir-detached.tmp");
+    test_sibling(stray, sizeof(stray), "nt-dir-detached.tmp\\z");
+    struct STARTUPINFOA si;
+    struct PROCESS_INFORMATION pi;
+    test_zero(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ov[3] = 0;
+    if (!ReadDirectoryChangesW(dir, buf, sizeof(buf), 1, 1, 0, ov, callback) ||
+        !SetEnvironmentVariableW(L"NTEMU_DN_CHILD", L"1") ||
+        !CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, &si, &pi)) test_fail("notify child\n", 13);
+    if (WaitForSingleObject(pi.hProcess, 5000) || calls || SleepEx(3000, 1) != 192 || calls != 1)
+        test_fail("notify alertable\n", 14);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!MoveFileExA(sub, moved, 0)) test_fail("move subtree\n", 15);
+    char inside[600];
+    test_sibling(inside, sizeof(inside), "nt-dir-notify.tmp\\new\\c");
+    create(inside);
+    start(sizeof(buf));
+    wait_status(0);
+    WORD* name = (WORD*)(buf + 3);
+    if (buf[1] != 1 || name[0] != 'n' || name[4] != 'c') test_fail("new prefix\n", 16);
+    DeleteFileA(inside);
+    start(sizeof(buf));
+    wait_status(0);
+    if (!MoveFileExA(moved, outside, 0)) test_fail("detach\n", 17);
+    create(stray);
+    start(sizeof(buf));
+    if (WaitForSingleObject(event, 50) != WAIT_TIMEOUT) test_fail("detached event\n", 18);
+    if (!MoveFileExA(outside, sub, 0)) test_fail("reattach\n", 19);
+    if (!CancelIoEx(dir, ov)) test_fail("detach cancel\n", 20);
+    wait_status(0xc0000120);
+    CloseHandle(dir);
+    test_sibling(stray, sizeof(stray), "nt-dir-notify.tmp\\sub\\z");
+    DeleteFileA(stray);
+    dir = CreateFileA(root, 1, 7, 0, 3, 0x42000000, 0);
+    HANDLE port = CreateIoCompletionPort(dir, 0, 37, 1);
+    if (!port) test_fail("notify port\n", 21);
+    start(sizeof(buf));
+    DeleteFileA(b);
+    DWORD bytes;
+    ULONG_PTR key;
+    void* ctx;
+    if (!GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 3000) || ctx != ov || key != 37 ||
+        bytes != ov[1] || ov[0] || buf[1] != 2) test_fail("delete packet\n", 22);
+    start(sizeof(buf));
+    if (!CloseHandle(dir) || GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 3000) ||
+        GetLastError() != 995 || ctx != ov || key != 37 || bytes || ov[0] != 0xc0000120)
+        test_fail("close packet\n", 23);
+    DeleteFileA(a);
+    if (GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+        test_fail("duplicate packet\n", 24);
+    CloseHandle(port);
+}
+
 void mainCRTStartup(void) {
     char root[600], sub[600], a[600], b[600];
     test_sibling(root, sizeof(root), "nt-dir-notify.tmp");
     test_sibling(sub, sizeof(sub), "nt-dir-notify.tmp\\sub");
     test_sibling(a, sizeof(a), "nt-dir-notify.tmp\\sub\\a");
     test_sibling(b, sizeof(b), "nt-dir-notify.tmp\\sub\\b");
+    WORD child[4];
+    if (GetEnvironmentVariableW(L"NTEMU_DN_CHILD", child, 4)) {
+        create(b);
+        ExitProcess(0);
+    }
     CreateDirectoryA(root, 0);
     CreateDirectoryA(sub, 0);
     DeleteFileA(a);
@@ -62,9 +137,8 @@ void mainCRTStartup(void) {
     DeleteFileA(b);
     wait_status(0);
     if (buf[1] != 2 || buf[20] != 10 || ((WORD*)(buf + 21))[4] != 'b') test_fail("extended\n", 11);
-    CloseHandle(dir);
+    lifecycle(root, sub, a, b);
     CloseHandle(event);
-    DeleteFileA(a);
     RemoveDirectoryA(sub);
     RemoveDirectoryA(root);
     test_out("notify ok\n");

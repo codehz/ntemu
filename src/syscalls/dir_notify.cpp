@@ -40,6 +40,8 @@ bool DirectoryWatch::add(const std::string& prefix) {
     return !ec;
 }
 
+// Drain the queued tail when a rename straddles the read buffer. Never wait
+// for a partner: a move out of the watched subtree has no MOVED_TO.
 NTSTATUS DirectoryWatch::collect(u64 buffer, u32 size, u32 cls, u32& used) {
     std::lock_guard lock(mu);
     alignas(inotify_event) char raw[16384];
@@ -85,6 +87,7 @@ NTSTATUS DirectoryWatch::collect(u64 buffer, u32 size, u32 cls, u32& used) {
     };
     struct Move { std::string path; bool directory; };
     std::map<u32, Move> moves;
+    unsigned batches = 0;
     for (ssize_t at = 0; at < count;) {
         auto& e = *reinterpret_cast<inotify_event*>(raw + at);
         at += sizeof(e) + e.len;
@@ -97,6 +100,12 @@ NTSTATUS DirectoryWatch::collect(u64 buffer, u32 size, u32 cls, u32& used) {
             continue;
         }
         if (!e.len) continue;
+        // A detached directory still emits events until its watch is removed.
+        if (std::any_of(moves.begin(), moves.end(), [&](const auto& pair) {
+                const auto& m = pair.second;
+                return m.directory && it->second.starts_with(m.path) && it->second.size() > m.path.size() &&
+                       it->second[m.path.size()] == '/';
+            })) continue;
         bool dir = e.mask & IN_ISDIR;
         auto path = it->second + e.name;
         bool names = filter & (dir ? 2 : 1);
@@ -119,6 +128,11 @@ NTSTATUS DirectoryWatch::collect(u64 buffer, u32 size, u32 cls, u32& used) {
         } else if (e.mask & IN_DELETE) {
             if (names) emit(2, path, dir);
         } else if (e.mask & (IN_ACCESS | IN_MODIFY | IN_ATTRIB)) emit(3, path, dir);
+        if (at == count && !moves.empty() && ++batches < 8) {
+            do count = ::read(fd, raw, sizeof(raw)); while (count < 0 && errno == EINTR);
+            if (count < 0 && errno != EAGAIN) lost = true;
+            at = 0;
+        }
     }
     for (auto& [cookie, move] : moves) {
         if (move.directory && tree) {
