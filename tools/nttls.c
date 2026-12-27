@@ -37,20 +37,22 @@ static void copy(Byte* dst, const Byte* src, U n) {
 static U release(void* ptr) { return LocalFree(ptr) ? INVALID : 0; }
 static U unsupported(void) { return UNSUPPORTED; }
 
-// UNISP and Schannel are the two SSPI names used by TLS stream clients.
+// WinINet requests Default TLS SSP, WebIO uses UNISP and curl uses Schannel.
 static U packages(U* count, Package** out, int wide) {
-    Package* p = LocalAlloc(0x40, 2 * sizeof(Package));
+    static const char* const names[] = {"Microsoft Unified Security Protocol Provider", "Schannel", "Default TLS SSP"};
+    static const W* const names_w[] = {L"Microsoft Unified Security Protocol Provider", L"Schannel", L"Default TLS SSP"};
+    const U n = sizeof(names) / sizeof(names[0]);
+    Package* p = LocalAlloc(0x40, n * sizeof(Package));
     if (!p) return NOMEM;
-    for (int i = 0; i < 2; ++i) {
+    for (U i = 0; i < n; ++i) {
         p[i].flags = 0x413; // integrity, privacy, connection, stream
         p[i].version = 1;
         p[i].rpc = 14;
         p[i].max_token = 65536;
-        p[i].name = wide ? (void*)(i ? L"Schannel" : L"Microsoft Unified Security Protocol Provider")
-                         : (void*)(i ? "Schannel" : "Microsoft Unified Security Protocol Provider");
+        p[i].name = wide ? (void*)names_w[i] : (void*)names[i];
         p[i].comment = wide ? (void*)L"ntemu TLS client" : (void*)"ntemu TLS client";
     }
-    *count = 2;
+    *count = n;
     *out = p;
     return 0;
 }
@@ -263,7 +265,15 @@ static U query(SecHandle* h, U attr, U* result) {
 static U encrypt(SecHandle* h, U qop, Desc* desc, U sequence) {
     Context* ctx = h->object;
     Buffer *header = find(desc, HEADER), *data = find(desc, DATA), *tail = find(desc, TRAILER);
-    if (qop || !header || !data || !tail || data->size > 16384) return BAD_TOKEN;
+    // WinINet's SealMessage uses TOKEN/DATA/TOKEN for the same stream
+    // framing that EncryptMessage labels STREAM_HEADER and STREAM_TRAILER.
+    if (!header && !tail && desc && desc->count == 3 && data == desc->buffers + 1 &&
+        desc->buffers[0].type == TOKEN && desc->buffers[2].type == TOKEN) {
+        header = desc->buffers;
+        tail = desc->buffers + 2;
+    }
+    if (qop || !header || !data || !tail || !header->data || !tail->data || !data->data ||
+        data->size > 16384) return BAD_TOKEN;
     if (header->size < 5 || tail->size < 256) return SMALL;
     U n, status = request(ctx, SEAL, data->data, data->size, &n);
     if (status) return status;
