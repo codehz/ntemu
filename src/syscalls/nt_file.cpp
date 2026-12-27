@@ -524,6 +524,7 @@ static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error
     std::u16string path;
     error = object_path(attrs, path);
     if (!nt::ok(error)) return error;
+    LOG_TRACE("[file] attributes %s", narrow(path).c_str());
     ResolvedPath rp;
     error = resolve_nt_path(path, rp);
     if (!nt::ok(error)) return error;
@@ -551,7 +552,6 @@ NTSYS(NtQueryAttributesFile) {
     NTSTATUS s;
     attributes_from_path(c.arg(0), sb, s, &bi);
     if (!nt::ok(s)) return s;
-    if (c.arg32(2) < sizeof(BasicInfo)) return st::INFO_LENGTH_MISMATCH;
     std::memcpy(gp<void>(c.arg(1)), &bi, sizeof(bi));
     return st::SUCCESS;
 }
@@ -562,7 +562,6 @@ NTSYS(NtQueryFullAttributesFile) {
     NTSTATUS s;
     attributes_from_path(c.arg(0), sb, s, &bi);
     if (!nt::ok(s)) return s;
-    if (c.arg32(2) < 0x38) return st::INFO_LENGTH_MISMATCH;
     std::memset(gp<void>(c.arg(1)), 0, 0x38);
     std::memcpy(gp<void>(c.arg(1)), &bi, 32);
     *gp<u64>(c.arg(1) + 32) = align_up(static_cast<u64>(sb.st_size), 4096);
@@ -581,9 +580,53 @@ NTSYS(NtQueryVolumeInformationFile) {
     u32 written = 0;
     NTSTATUS r = st::SUCCESS;
     switch (cls) {
+        case 1: {  // FileFsVolumeInformation
+            const char16_t* label = u"Windows";
+            const u32 label_bytes = 7 * 2;
+            const u32 need = 0x12 + label_bytes;
+            written = need;
+            if (len < need) {
+                r = st::INFO_LENGTH_MISMATCH;
+                break;
+            }
+            std::memset(gp<void>(buf), 0, need);
+            *gp<u64>(buf) = 134000000000000000ull;
+            *gp<u32>(buf + 8) = 0xC1D00001;  // volume serial
+            *gp<u32>(buf + 12) = label_bytes;
+            *gp<u8>(buf + 16) = 0;  // SupportsObjects
+            std::memcpy(gp<void>(buf + 18), label, label_bytes);
+            break;
+        }
+        case 2: {  // FileFsLabelInformation
+            const char16_t* label = u"Windows";
+            const u32 label_bytes = 7 * 2;
+            const u32 need = 4 + label_bytes;
+            written = need;
+            if (len < need) {
+                r = st::INFO_LENGTH_MISMATCH;
+                break;
+            }
+            *gp<u32>(buf) = label_bytes;
+            std::memcpy(gp<void>(buf + 4), label, label_bytes);
+            break;
+        }
+        case 3: {  // FileFsSizeInformation
+            constexpr u32 need = 0x18;
+            written = need;
+            if (len < need) {
+                r = st::INFO_LENGTH_MISMATCH;
+                break;
+            }
+            *gp<u64>(buf) = 1ull << 24;
+            *gp<u64>(buf + 8) = 1ull << 22;
+            *gp<u32>(buf + 16) = 8;
+            *gp<u32>(buf + 20) = 512;
+            break;
+        }
         case 4: {  // FileFsDeviceInformation {DeviceType, Characteristics}
-            if (len < 8) {
-                written = 8;
+            constexpr u32 need = 8;
+            written = need;
+            if (len < need) {
                 r = st::INFO_LENGTH_MISMATCH;
                 break;
             }
@@ -597,41 +640,28 @@ NTSYS(NtQueryVolumeInformationFile) {
             }
             *gp<u32>(buf) = type;
             *gp<u32>(buf + 4) = chars;
-            written = 8;
             break;
         }
-        case 5: {  // FileFsSizeInformation {TotalAllocationUnits, AvailableAllocationUnits, SectorsPerAllocationUnit, BytesPerSector}
-            if (len < 0x18) {
-                written = 0x18;
-                r = st::INFO_LENGTH_MISMATCH;
-                break;
-            }
-            *gp<u64>(buf) = 1ull << 24;
-            *gp<u64>(buf + 8) = 1ull << 22;
-            *gp<u32>(buf + 16) = 8;
-            *gp<u32>(buf + 20) = 512;
-            written = 0x18;
-            break;
-        }
-        case 7: {  // FileFsAttributeInformation
+        case 5: {  // FileFsAttributeInformation
             const char16_t* fsname = u"NTFS";
-            u32 need = 0x0C + 10 + 2;
+            const u32 name_bytes = 4 * 2;
+            const u32 need = 0x0C + name_bytes + 2;
+            written = need;
             if (len < need) {
-                written = need;
                 r = st::INFO_LENGTH_MISMATCH;
                 break;
             }
             std::memset(gp<void>(buf), 0, need);
             *gp<u32>(buf) = 0x00000003;      // FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK
             *gp<u32>(buf + 4) = 255;         // MaximumComponentNameLength
-            *gp<u32>(buf + 8) = 10;          // FileSystemNameLength
-            std::memcpy(gp<void>(buf + 12), fsname, 10);
-            written = need;
+            *gp<u32>(buf + 8) = name_bytes;  // FileSystemNameLength
+            std::memcpy(gp<void>(buf + 12), fsname, name_bytes);
             break;
         }
-        case 8: {  // FileFsFullSizeInformation
-            if (len < 0x20) {
-                written = 0x20;
+        case 7: {  // FileFsFullSizeInformation
+            constexpr u32 need = 0x20;
+            written = need;
+            if (len < need) {
                 r = st::INFO_LENGTH_MISMATCH;
                 break;
             }
@@ -640,23 +670,6 @@ NTSYS(NtQueryVolumeInformationFile) {
             *gp<u64>(buf + 16) = 1ull << 22;
             *gp<u32>(buf + 24) = 8;
             *gp<u32>(buf + 28) = 512;
-            written = 0x20;
-            break;
-        }
-        case 0: {  // FileFsVolumeInformation
-            u32 need = 0x12 + 8;
-            if (len < need) {
-                written = need;
-                r = st::INFO_LENGTH_MISMATCH;
-                break;
-            }
-            std::memset(gp<void>(buf), 0, need);
-            *gp<u64>(buf) = 134000000000000000ull;
-            *gp<u32>(buf + 8) = 0xC1D00001;  // volume serial
-            *gp<u32>(buf + 12) = 8;
-            *gp<u8>(buf + 16) = 0;
-            std::memcpy(gp<void>(buf + 18), u"Windows", 14);
-            written = need;
             break;
         }
         default:

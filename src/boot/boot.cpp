@@ -703,6 +703,8 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
     *gp<u64>(pp + upp::StandardOutput) = hout;
     *gp<u64>(pp + upp::StandardError) = herr;
     put_ustr(pp + upp::CurrentDirectory, pool, cwd);
+    // RtlSetCurrentDirectory_U sizes its temporary path buffer from DosPath.MaximumLength.
+    gp<UnicodeString>(pp + upp::CurrentDirectory)->MaximumLength = 0x208;
     put_ustr(pp + upp::DllPath, pool, u"");
     put_ustr(pp + upp::ImagePathName, pool, image_dos);
     put_ustr(pp + upp::CommandLine, pool, cmdline);
