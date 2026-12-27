@@ -140,12 +140,16 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
             auto f = file_of(file_handle, s, &granted, 1);
             if (!f) return s;
             struct stat sb;
-            fstat(f->fd, &sb);
+            if (fstat(f->fd, &sb) != 0) return st::ACCESS_DENIED;
             if (!size) size = static_cast<u64>(sb.st_size);
             if (!size) return 0xC0000156;  // STATUS_MAPPED_FILE_SIZE_ZERO
             bool writable = prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
             if ((writable || size > static_cast<u64>(sb.st_size)) && !(granted & 2)) return st::ACCESS_DENIED;
             if ((prot & 0xf0) && !(granted & 0x20)) return st::ACCESS_DENIED;
+            // Unlike mmap, a file section with a larger maximum grows the file.
+            // Otherwise the first write to an empty output mapping raises SIGBUS.
+            if (size > static_cast<u64>(sb.st_size) && ftruncate(f->fd, static_cast<off_t>(size)) != 0)
+                return st::SECTION_NOT_EXTENDED;
             // A reduced duplicate may still hold an O_RDWR fd. Limit the section itself.
             sec->fd = ::open(("/proc/self/fd/" + std::to_string(f->fd)).c_str(),
                              (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC);
