@@ -470,12 +470,26 @@ NTSYS(NtAlpcQueryInformation) {
 }
 
 NTSYS(NtAlpcSetInformation) {
+    if (g_verbose >= 3) {
+        HandleEntry e;
+        bool present = handles().entry(c.arg(0), e);
+        std::string bytes;
+        for (u32 i = 0; i < std::min(32u, c.arg32(3)) && AddressSpace::get().readable(c.arg(2), i + 1); ++i) {
+            auto b = *gp<u8>(c.arg(2) + i);
+            constexpr char hex[] = "0123456789abcdef";
+            bytes += hex[b >> 4];
+            bytes += hex[b & 15];
+        }
+        LOG_TRACE("[alpc] set endpoint=%s handle=%llx present=%d type=%d class=%u length=%u bytes=%s",
+                  present ? narrow(e.obj->name).c_str() : "", (unsigned long long)c.arg(0), present,
+                  present ? int(e.obj->type) : -1, c.arg32(1), c.arg32(3), bytes.c_str());
+    }
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1) != 2) return st::NOT_SUPPORTED;
     if (local_rpc::is_local(*port)) return local_rpc::associate(*port, c.arg(2), c.arg32(3));
-    struct Association { u64 handle, key; };
+    struct Association { u64 key, handle; };
     if (c.arg32(3) != sizeof(Association)) return st::INFO_LENGTH_MISMATCH;
     if (!AddressSpace::get().readable(c.arg(2), sizeof(Association))) return st::ACCESS_VIOLATION;
     auto info = *gp<Association>(c.arg(2));

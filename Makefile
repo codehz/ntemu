@@ -87,6 +87,7 @@ $(WINSOCK_EXES): tests/guest/winsock.h
 $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
 build/tests/winhttp.exe build/tests/wininet.exe build/tests/websocket.exe: tests/guest/http.h
 build/tests/winhttp.exe build/tests/autoproxy.exe build/tests/websocket.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
+build/tests/epm_resolve.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/librpcrt4.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 build/tests/process_shutdown.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libntdll.a
 build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
 build/tests/proxy_settings.exe build/tests/host_proxy.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a \

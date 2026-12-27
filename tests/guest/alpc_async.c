@@ -247,7 +247,7 @@ void mainCRTStartup(void) {
     DWORD first = submit(port, 41);
     HANDLE queue;
     CHECK(!NtCreateIoCompletion(&queue, 0x1f0003, 0, 0));
-    struct { HANDLE queue; ULONG_PTR key; } info = {queue, 123};
+    struct { ULONG_PTR key; HANDLE queue; } info = {123, queue};
     CHECK(!NtAlpcSetInformation(port, 2, &info, sizeof(info)));
     completion(queue, 0);
     DWORD second = submit(port, 51);

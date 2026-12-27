@@ -91,7 +91,7 @@ static void endpoint(void) {
 #undef RPC
     WORD *input = 0, *output = 0;
     HANDLE binding = 0;
-    error = RpcStringBindingComposeW(0, L"ncacn_np", 0, 0, 0, &input);
+    error = RpcStringBindingComposeW(0, L"ncalrpc", 0, 0, 0, &input);
     if (!error) error = RpcBindingFromStringBindingW(input, &binding);
     if (!error) error = RpcEpResolveBinding(binding, &scm_client);
     if (!error) error = RpcBindingToStringBindingW(binding, &output);
