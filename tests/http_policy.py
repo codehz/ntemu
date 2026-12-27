@@ -2,7 +2,13 @@
 from contextlib import contextmanager
 import http.client
 import http.server
+import os
+import select
+import socket
+import ssl
 import subprocess
+import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -12,9 +18,11 @@ CODES = (301, 302, 303, 307, 308)
 
 
 @contextmanager
-def serving(handler):
+def serving(handler, tls=None):
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         server.requests = []
+        if tls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
@@ -52,6 +60,30 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             upstream.close()
 
     do_GET = do_POST = forward
+
+    def do_CONNECT(self):
+        self.close_connection = True
+        origin = self.server.origin
+        self.server.requests.append((self.command, self.path))
+        if self.path != f'origin.test:{origin.server_port}':
+            self.send_error(403)
+            return
+        with socket.create_connection(origin.server_address, timeout=5) as upstream:
+            self.send_response_only(200, 'Connection Established')
+            self.end_headers()
+            peers = {self.connection: upstream, upstream: self.connection}
+            while True:
+                ready, _, _ = select.select(list(peers), [], [], 5)
+                if not ready:
+                    return
+                for source in ready:
+                    try:
+                        data = source.recv(16384)
+                        if not data:
+                            return
+                        peers[source].sendall(data)
+                    except ConnectionError:
+                        return
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
@@ -98,7 +130,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 def guest(client, origin, path, expected, *, prefix='', env=None, exit_code=0):
     origin.requests.clear()
-    log = Path(f'build/{client}-policy.log')
+    log = Path(f'build/{client}-policy{"-tls" if env else ""}.log')
     with log.open('wb') as errors:
         result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
                                  f'{prefix}{origin.server_port}{path}'], stdout=subprocess.PIPE,
@@ -112,7 +144,12 @@ def redirects(client, origin):
     for code in CODES:
         path = f'/go/{code}'
         method, payload = ('POST', BODY) if code in (307, 308) else ('GET', b'')
-        guest(client, origin, path, method.encode() + payload)
+        if client == 'wininet' and code == 307:
+            # ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION: no implicit POST replay.
+            guest(client, origin, path, b'post 0x00002f88\n', exit_code=1)
+            assert origin.requests == [('POST', path, BODY)]
+        replay = client == 'wininet' and code in (307, 308)
+        guest(client, origin, path, method.encode() + payload, prefix='b' if replay else '')
         assert origin.requests == [('POST', path, BODY), (method, f'/result?via={code}', payload)], origin.requests
     print(f'PASS {client} POST redirect methods and bodies')
 
@@ -122,7 +159,7 @@ def redirect_policy(client, origin):
     assert origin.requests == [('POST', '/manual', BODY)]
     guest(client, origin, '/cross', b'other', prefix='c')
     assert origin.requests == [('POST', '/cross', BODY), ('GET', '/other', b'')]
-    error = b'receive 0x00002f7c\n' if client == 'winhttp' else b'post 0x00002f70\n'
+    error = b'receive 0x00002f7c\n' if client == 'winhttp' else b'post 0x00002f7c\n'
     guest(client, origin, '/loop', error, prefix='l', exit_code=1)
     assert 1 < len(origin.requests) <= (3 if client == 'winhttp' else 20), origin.requests
     print(f'PASS {client} manual, cross-host and loop policies')
@@ -138,8 +175,45 @@ def proxy_http(client, origin, proxy):
     print(f'PASS {client} explicit HTTP proxy and redirected request')
 
 
-with serving(Origin) as origin, serving(Proxy) as proxy:
-    for client in ('winhttp', 'wininet'):
-        redirects(client, origin)
-        redirect_policy(client, origin)
-        proxy_http(client, origin, proxy)
+def tunnels(tmp, proxy):
+    cert = Path(tmp).resolve() / 'origin.pem'
+    key = cert.with_suffix('.key')
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                    '-nodes', '-days', '1', '-subj', '/CN=origin.test', '-addext', 'subjectAltName=DNS:origin.test',
+                    '-keyout', key, '-out', cert], check=True)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    names = []
+    tls.sni_callback = lambda sock, host, ctx: names.append(host)
+    with serving(Origin, tls) as origin:
+        proxy.origin = origin
+        prefix = f'p{proxy.server_port}:s'
+        for client in ('winhttp', 'wininet'):
+            for trusted in (True, False):
+                proxy.requests.clear()
+                names.clear()
+                env = os.environ.copy()
+                if trusted:
+                    env['SSL_CERT_FILE'] = str(cert)
+                    guest(client, origin, '/result?via=tunnel', b'POST' + BODY, prefix=prefix, env=env)
+                    assert origin.requests == [('POST', '/result?via=tunnel', BODY)]
+                else:
+                    env.pop('SSL_CERT_FILE', None)
+                    error = b'send 0x80090325\n' if client == 'winhttp' else b'post 0x00002f7d\n'
+                    guest(client, origin, '/result?via=tunnel', error, prefix=prefix, env=env, exit_code=1)
+                    assert not origin.requests
+                assert proxy.requests == [('CONNECT', f'origin.test:{origin.server_port}')], proxy.requests
+                assert names == ['origin.test'], names
+            print(f'PASS {client} CONNECT, origin SNI and trust rejection')
+
+
+with serving(Proxy) as proxy:
+    if '--https' in sys.argv:
+        with tempfile.TemporaryDirectory(dir='build') as tmp:
+            tunnels(tmp, proxy)
+    else:
+        with serving(Origin) as origin:
+            for client in ('winhttp', 'wininet'):
+                redirects(client, origin)
+                redirect_policy(client, origin)
+                proxy_http(client, origin, proxy)

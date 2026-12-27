@@ -130,6 +130,7 @@ windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 
 windows-https: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py --https
+	@python3 tests/http_policy.py --https
 
 python-net: all
 	@python3 tests/python_net.py

@@ -133,6 +133,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
   `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分段上传、分块读取、中途关闭响应、接收超时和后续请求恢复。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
   两个 Windows HTTP 目标还验证异步并发 GET、定长分段 POST、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
+  `tests/http_policy.py` 验证 POST 重定向、禁止自动跳转、循环限制和显式 HTTP 代理；加 `--https` 验证 CONNECT 隧道、源站 SNI 和不可信证书拒绝。跨主机用例由客户端禁用自动跳转，检查 `Location` 后另建请求，不复制 `Authorization`。测试代理只连接本地测试服务。
+  WinHTTP 自动重发 307/308 的 POST；WinINet 遇到 307 时要求确认（12168），测试客户端仅对同源相对路径显式重发一次 307/308 的 POST。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
   `GetAdaptersAddresses` 默认查询和 `DnsQueryConfig` 读取宿主全局 DNS 服务器列表；IP Helper 可枚举 IPv4/IPv6 路由并按前缀和度量值选择路由。
   使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。
