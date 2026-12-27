@@ -3,7 +3,7 @@
 
 namespace nt {
 enum class IpcAction : u32 {
-    Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate
+    Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate, Query
 };
 
 struct Ipc {
@@ -15,6 +15,7 @@ struct Ipc {
     u64 completion = 0, key = 0;
 
     std::vector<u8> sid;
+    u32 security_level = ~0u; // absent; never a credential
 
     std::string sid_text() const {
         u64 authority = 0;
@@ -46,6 +47,7 @@ struct Ipc {
         out.w64(key);
         out.w32(sid.size());
         if (!sid.empty()) out.raw(sid.data(), sid.size());
+        out.w32(security_level);
     }
 
     bool decode(proto::BufIn& in) {
@@ -61,15 +63,17 @@ struct Ipc {
         access = in.r32();
         name = in.rstr();
         auto bytes = in.r32();
-        if (!in.ok || action > IpcAction::Associate || bytes > 56 * 1024 || in.n - in.at < bytes + 20) return false;
+        if (!in.ok || action > IpcAction::Query || bytes > 56 * 1024 || in.n - in.at < bytes + 24) return false;
         data.assign(in.p + in.at, in.p + in.at + bytes);
         in.at += bytes;
         completion = in.r64();
         key = in.r64();
         auto len = in.r32();
-        if (!in.ok || len != in.n - in.at || len > 68) return false;
-        sid.assign(in.p + in.at, in.p + in.n);
-        in.at = in.n;
+        if (!in.ok || len > 68 || len + 4 != in.n - in.at) return false;
+        sid.assign(in.p + in.at, in.p + in.at + len);
+        in.at += len;
+        security_level = in.r32();
+        if (security_level != ~0u && security_level > 1) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);
     }
 };

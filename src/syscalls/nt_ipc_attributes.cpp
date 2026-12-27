@@ -7,6 +7,7 @@
 #include <mutex>
 
 #include "image.hpp"
+#include "log.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -34,7 +35,7 @@ struct Attributes {
         header = gp<Header>(p);
         auto [allocated, mask] = *header;
         if (send && (mask & ~allocated)) return st::INVALID_PARAMETER;
-        if (send && (mask & ~(local ? kSecurity | kContext : kView | kContext | kHandle))) return st::NOT_SUPPORTED;
+        if (send && (mask & ~(local ? kSecurity | kContext : kSecurity | kView | kContext | kHandle))) return st::NOT_SUPPORTED;
         valid = send ? mask : 0;
         // AlpcGetMessageAttribute walks allocated slots, not just valid ones.
         u64 next = p + sizeof(Header);
@@ -219,10 +220,22 @@ NTSYS(NtAlpcDeleteSectionView) {
     return mapped ? vm.unmap_view(base) : st::INVALID_PARAMETER;
 }
 
-NTSTATUS ipc_capture(u64 port_id, u64 attrs, Ipc& io) {
+NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io) {
     Attributes a;
     auto status = a.parse(attrs, true);
     if (!ok(status)) return status;
+    u64 port_id = port ? port->server_obj : 0;
+    LOG_TRACE("[alpc] send mask=%08x", a.valid);
+    if (a.valid & kSecurity) {
+        if (!port) return st::INVALID_HANDLE;
+        auto id = *gp<u64>(attrs + sizeof(Header) + 16);
+        std::lock_guard lock(port->security_lock);
+        auto it = port->security_levels.find(id);
+        if (it == port->security_levels.end()) return st::INVALID_HANDLE;
+        LOG_TRACE("[alpc] send security level=%u", it->second);
+        if (it->second >= 2) return st::NOT_SUPPORTED;
+        io.security_level = it->second;
+    }
     if (a.valid & kHandle) {
         auto handle = *a.handle;
         if (handle.flags & ~0x30000u) return st::NOT_SUPPORTED;

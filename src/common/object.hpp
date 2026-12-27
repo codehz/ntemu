@@ -227,6 +227,8 @@ struct Key : Object {
 struct Port : Object {
     Port() : Object(ObjType::Port) {}
     bool csr = false;
+    std::mutex security_lock;
+    std::map<u64, u32> security_levels;
 };
 
 struct Token : Object {

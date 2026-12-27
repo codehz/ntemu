@@ -99,7 +99,7 @@ struct Session::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
-    u32 handshake = 0;
+    u32 handshake = 0, sequence = 0;
     u64 completion = 0, key = 0;
     Signal ready;
     void post(Packet& packet) {
@@ -196,6 +196,14 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     auto it = ports.find(io.port);
     if (it == ports.end()) return disconnected;
     auto& ep = *it->second;
+    if (io.action == A::Query) {
+        io.flags = ep.listener ? 1 : ep.parent ? 3 : 2;
+        if (ep.closed) io.flags |= 0x10;
+        io.context = ep.context;
+        io.id = ep.sequence;
+        return st::SUCCESS;
+    }
+    if (io.security_level != ~0u) LOG_TRACE("[alpc] requested level=%u", io.security_level);
     if (io.action == A::Disconnect) {
         ss.disconnect_port(static_cast<Port&>(*ss.find_object(io.port)));
         return st::SUCCESS;
@@ -320,6 +328,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             }
         }
     }
+    ++ep.sequence;
     peer.enqueue(std::move(msg));
     if (ports.count(peer.parent)) ports.at(peer.parent)->ready.wake();
     return fd >= 0 ? st::PENDING : st::SUCCESS;

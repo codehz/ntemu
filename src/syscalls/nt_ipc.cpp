@@ -259,7 +259,7 @@ NTSTATUS accept_port(Call& c, bool alpc) {
     io.flags = (accept ? 1u : 0u) | (alpc ? 2u : 0u);
     io.id = header.id;
     if (alpc) {
-        s = ipc_capture(io.port, c.arg(7), io);
+        s = ipc_capture(listener.get(), c.arg(7), io);
         if (!ok(s)) return s;
     }
     int fd;
@@ -284,6 +284,8 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
+    if (c.arg(3) && AddressSpace::get().readable(c.arg(3), 16))
+        LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), *gp<u32>(c.arg(3) + 8));
     Ipc io;
     if (c.arg(5)) {
         if (extended) return st::NOT_SUPPORTED; // SECURITY_DESCRIPTOR, not PSID
@@ -363,7 +365,7 @@ NTSTATUS exchange(Exchange args) {
         if (args.asynchronous && (header.type & 0xff) == 3) io.action = IpcAction::Send;
         if (io.action == IpcAction::Reply) io.id = header.id;
         if (io.action == IpcAction::Request && args.asynchronous) io.flags = 1;
-        s = ipc_capture(io.port, args.send_attrs, io);
+        s = ipc_capture(port.get(), args.send_attrs, io);
         if (!ok(s)) return s;
         s = client().ipc(io, fd);
         if (s == st::PENDING) {
@@ -409,7 +411,22 @@ NTSYS(NtAlpcCreateSecurityContext) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1)) return st::NOT_SUPPORTED;
-    return local_rpc::create_context(*port, c.arg(2));
+    if (local_rpc::is_local(*port)) return local_rpc::create_context(*port, c.arg(2));
+    struct Security { u32 flags, pad; u64 qos, handle; };
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(2), sizeof(Security))) return st::ACCESS_VIOLATION;
+    auto attr = gp<Security>(c.arg(2));
+    auto qos = attr->qos;
+    if (!vm.readable(qos, 12)) return st::ACCESS_VIOLATION;
+    auto level = *gp<u32>(qos + 4);
+    LOG_TRACE("[alpc] create security level=%u", level);
+    if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
+    static std::atomic<u64> next{};
+    std::lock_guard lock(port->security_lock);
+    auto id = ++next;
+    port->security_levels.emplace(id, level);
+    attr->handle = id;
+    return st::SUCCESS;
 }
 
 NTSYS(NtAlpcDeleteSecurityContext) {
@@ -417,7 +434,33 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1)) return st::NOT_SUPPORTED;
-    return local_rpc::delete_context(*port, c.arg(2));
+    if (local_rpc::is_local(*port)) return local_rpc::delete_context(*port, c.arg(2));
+    std::lock_guard lock(port->security_lock);
+    return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
+}
+
+NTSYS(NtAlpcQueryInformation) {
+    LOG_TRACE("[alpc] query class=%u length=%u", c.arg32(1), c.arg32(3));
+    if (c.arg32(1)) return st::INVALID_INFO_CLASS;
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    struct Basic { u32 flags, sequence; u64 context; };
+    auto& vm = AddressSpace::get();
+    if (c.arg(4)) {
+        if (!vm.writable(c.arg(4), sizeof(u32))) return st::ACCESS_VIOLATION;
+        *gp<u32>(c.arg(4)) = sizeof(Basic);
+    }
+    if (c.arg32(3) < sizeof(Basic)) return st::INFO_LENGTH_MISMATCH;
+    if (!vm.writable(c.arg(2), sizeof(Basic))) return st::ACCESS_VIOLATION;
+    if (local_rpc::is_local(*port) || port->csr) return st::NOT_SUPPORTED;
+    Ipc io;
+    io.action = IpcAction::Query;
+    io.port = port->server_obj;
+    int fd;
+    s = client().ipc(io, fd);
+    if (ok(s)) *gp<Basic>(c.arg(2)) = {io.flags, io.id, io.context};
+    return s;
 }
 
 NTSYS(NtAlpcSetInformation) {
