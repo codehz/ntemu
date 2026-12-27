@@ -96,6 +96,10 @@ void mainCRTStartup(void) {
         Unicast *dns;
     } Adapter;
     static ULONG_PTR buffer[8192];
+    typedef DWORD (__stdcall *QueryConfig)(DWORD, DWORD, WORD*, void*, void*, DWORD*);
+    HANDLE dnsapi = LoadLibraryA("dnsapi.dll");
+    QueryConfig config = (QueryConfig)GetProcAddress(dnsapi, "DnsQueryConfig");
+    if (!config) test_fail("missing DnsQueryConfig", 20);
     if (!adapters) test_fail("missing adapters", 13);
     const DWORD families[] = {0, 2, 23};
     for (int f = 0; f < 6; ++f) {
@@ -116,6 +120,21 @@ void mainCRTStartup(void) {
                 BYTE* addr = dns->address;
                 if (!addr || (addr[0] != 2 && addr[0] != 23) || (family && addr[0] != family) ||
                     dns->size < (addr[0] == 2 ? 16 : 28)) test_fail("DNS address", 19);
+            }
+            if (!f && !i) {
+                // Compare the independently marshaled DNSAPI IPv4 list with IP Helper.
+                DWORD servers[64], bytes = sizeof(servers);
+                DWORD rc = config(6, 0, 0, 0, servers, &bytes);
+                DWORD v4 = 0;
+                for (Unicast* dns = a->dns; dns; dns = dns->next) {
+                    if (dns->address[0] != 2) continue;
+                    if (rc || bytes < 8 || servers[0] > (bytes - 4) / 4) test_fail("DNS configuration", rc | 1);
+                    DWORD j = 0;
+                    while (j < servers[0] && servers[j + 1] != *(DWORD*)(dns->address + 4)) ++j;
+                    if (j == servers[0]) test_fail("DNS server mismatch", 21);
+                    ++v4;
+                }
+                if (!v4 && !rc && servers[0]) test_fail("missing adapter DNS", 22);
             }
             int matched = 0;
             for (Unicast *u = a->first; u; u = u->next) {
