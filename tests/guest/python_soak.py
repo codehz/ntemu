@@ -103,6 +103,73 @@ def churn(ctx, iteration):
     mappings(ctx, iteration + 1)
 
 
+def abandon_io(endpoint, name, ready, stop, depth):
+    import _overlapped as ov
+
+    block = SharedMemory(name, create=True, size=4096)
+    block.buf[0] = 73
+    handle = endpoint.fileno()
+    port = ov.CreateIoCompletionPort(handle, 0, 17, 0)
+    # No input is sent. Verify the association with one cancelled read,
+    # then leave both queued completions and outstanding reads behind.
+    reads = [ov.Overlapped(0) for _ in range(depth + 1)]
+    for request in reads:
+        request.ReadFile(handle, 4096)
+    reads[0].cancel()
+    packet = ov.GetQueuedCompletionStatus(port, 5000)
+    assert packet == (995, 0, 17, reads[0].address), packet
+    for i in range(8):
+        ov.PostQueuedCompletionStatus(port, i, 23, i + 1)
+    assert all(request.pending for request in reads[1:])
+    ready.release()
+    assert stop.acquire(timeout=15)
+    os._exit(73)
+
+
+def io_exit(ctx, iteration, depth):
+    from multiprocessing.connection import wait
+
+    ready = ctx.Semaphore(0)
+    workers = []
+    try:
+        for index in range(2):
+            name = f'io_exit_{os.getpid()}_{index}'
+            peer, endpoint = ctx.Pipe()
+            stop = ctx.Semaphore(0)
+            child = ctx.Process(target=abandon_io, args=(endpoint, name, ready, stop, depth))
+            with endpoint:
+                child.start()
+            workers.append((child, peer, stop, name))
+        for _ in workers:
+            assert ready.acquire(timeout=8), 'pending reads not established'
+        forced = iteration % 2
+        workers[1 - forced][2].release()
+        workers[forced][0].terminate()
+        for index, (child, peer, _, name) in enumerate(workers):
+            child.join(8)
+            expected = -15 if index == forced else 73
+            assert child.exitcode == expected, (expected, child.exitcode)
+            assert wait([peer], 5) == [peer], 'pipe still held after child exit'
+            try:
+                peer.recv_bytes()
+            except EOFError:
+                pass
+            else:
+                raise AssertionError('expected EOF after owner exit')
+            fresh = SharedMemory(name, create=True, size=4096)
+            try:
+                assert fresh.buf[0] == 0
+            finally:
+                fresh.close()
+    finally:
+        for child, peer, _, _ in workers:
+            if child.is_alive():
+                child.kill()
+                child.join(5)
+            child.close()
+            peer.close()
+
+
 def checkpoint(i, manager):
     gc.collect()
     assert mp.active_children() == ([manager._process] if manager else [])
@@ -113,14 +180,16 @@ def checkpoint(i, manager):
 
 if __name__ == '__main__':
     ctx = mp.get_context('spawn')
-    scenario, count = sys.argv[1:]
+    scenario, count, *options = sys.argv[1:]
     with ctx.Manager() if scenario == 'manager' else nullcontext() as manager:
         values = manager.dict() if manager else None
-        if not manager:
+        if not manager and scenario != 'io-exit':
             workload = {'pools': pools, 'shm': mappings, 'churn': churn}[scenario]
         for i in range(int(count)):
             if manager:
                 clients(ctx, values)
+            elif scenario == 'io-exit':
+                io_exit(ctx, i, int(options[0]))
             else:
                 workload(ctx, i)
             checkpoint(i, manager)

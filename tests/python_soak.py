@@ -86,6 +86,8 @@ def run(scenario, rounds, path):
     level = '1' if scenario == 'manager' else '0'
     args = ['./build/ntemu', '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
+    if scenario == 'io-exit':
+        args.append(str(depth))
     with log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
             args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
         try:
@@ -140,11 +142,14 @@ if __name__ == '__main__':
     exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
     try:
         rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))
+        depth = int(os.getenv('NTEMU_SOAK_DEPTH', '128'))
     except ValueError:
-        raise SystemExit('NTEMU_SOAK_ROUNDS must be an integer')
+        raise SystemExit('NTEMU_SOAK_ROUNDS and NTEMU_SOAK_DEPTH must be integers')
     if rounds < 4:
         raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
-    available = ('pools', 'manager', 'shm', 'churn')
+    if not 1 <= depth <= 512:
+        raise SystemExit('NTEMU_SOAK_DEPTH must be between 1 and 512')
+    available = ('pools', 'manager', 'shm', 'churn', 'io-exit')
     selected = os.getenv('NTEMU_SOAK_SCENARIOS', ','.join(available)).replace(',', ' ').split()
     if not selected or not set(selected).issubset(available):
         raise SystemExit(f'NTEMU_SOAK_SCENARIOS must select from {", ".join(available)}')
