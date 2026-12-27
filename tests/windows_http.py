@@ -28,7 +28,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     try:
-        for client in ['winhttp']:
+        for client in ['winhttp', 'wininet']:
             log = Path(f'build/{client}.log')
             with log.open('wb') as errors:
                 result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',

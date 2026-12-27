@@ -377,6 +377,30 @@ NTSTATUS exchange(Exchange args) {
             std::memset(result, 0, bytes);
             result[1] = 1; // binding count
             result[3] = 1; // non-null NDR context UUID
+        } else if (word(60) == 15 && header.total == 148) {
+            // GetUserNameExW: context, aligned CLIENT_ID and EXTENDED_NAME_FORMAT.
+            // Match the local account in boot.cpp, without claiming a domain identity.
+            std::u16string_view name;
+            switch (word(144) & 0xffff) {
+            case 2: name = u"NTEMU\\user"; break; // NameSamCompatible
+            case 3: case 13: name = u"user"; break; // NameDisplay, NameGivenName
+            default: break;
+            }
+            u32 chars = name.size();
+            u32 data = (chars * 2 + 3) & ~3u;
+            bytes = chars ? 28 + data : 16;
+            if (capacity < prefix + bytes) return st::BUFFER_TOO_SMALL;
+            auto* result = gp<u32>(args.receive + prefix);
+            std::memset(result, 0, bytes);
+            if (chars) {
+                result[0] = (chars * 2) * 0x10001; // UNICODE_STRING length and capacity
+                result[1] = 0x20000;
+                result[2] = result[4] = chars;
+                std::memcpy(result + 5, name.data(), chars * 2);
+            } else {
+                result[2] = 1332; // ERROR_NONE_MAPPED
+                result[3] = st::UNSUCCESSFUL;
+            }
         } else {
             LOG_TRACE("[lsa] method %u size %u", word(60), header.total);
             if (word(60) != 3 || header.total != 348 || word(124) != 0xd8 || word(128) != 0xd8 ||

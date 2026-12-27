@@ -74,8 +74,9 @@ build/tests/namespace.exe build/tests/lpc.exe build/tests/alpc.exe: LLD_WIN += /
 WINSOCK_EXES := build/tests/winsock.exe build/tests/inet6.exe build/tests/resolve.exe
 $(WINSOCK_EXES): tests/guest/winsock.h
 $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
-build/tests/winhttp.exe: tests/guest/http.h
+build/tests/winhttp.exe build/tests/wininet.exe: tests/guest/http.h
 build/tests/winhttp.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
+build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
 
 build/tests/%.exe: tests/guest/%.c tests/guest/win.h
 	@mkdir -p build/tests
@@ -123,7 +124,7 @@ cmake-upstream: all
 	@python3 tests/cmake_upstream.py $(PROJECTS)
 
 .PHONY: windows-http
-windows-http: all build/tests/winhttp.exe
+windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
 	@python3 tests/windows_http.py
 
 python-net: all
