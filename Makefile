@@ -81,6 +81,10 @@ compat: all
 node-compat: all
 	@python3 tests/node_compat.py
 
+.PHONY: ninja-compat
+ninja-compat: all
+	@python3 tests/ninja_compat.py
+
 python-net: all
 	@python3 tests/python_net.py
 
