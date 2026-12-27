@@ -19,14 +19,18 @@ IMPORT Handle CreateFileW(const W*, U, U, void*, U, U, Handle);
 IMPORT int CloseHandle(Handle);
 IMPORT int DeviceIoControl(Handle, U, void*, U, void*, U, U*, void*);
 IMPORT int WideCharToMultiByte(U, U, const W*, int, char*, int, void*, void*);
-IMPORT void* CertCreateCertificateContext(U, const Byte*, U);
+IMPORT Handle CertOpenStore(const char*, U, Size, U, const void*);
+IMPORT int CertAddEncodedCertificateToStore(Handle, U, const Byte*, U, U, void**);
+IMPORT int CertCloseStore(Handle, U);
+IMPORT int CertFreeCertificateContext(void*);
 
 enum { NOMEM = 0x80090300, INVALID = 0x80090301, UNSUPPORTED = 0x80090302,
        INTERNAL = 0x80090304, BAD_TOKEN = NOMEM + 8, INCOMPLETE = 0x80090318,
        SMALL = 0x80090321, CONTINUE = 0x90312, CLOSED = 0x90317 };
 enum { EMPTY, DATA, TOKEN, MISSING = 4, EXTRA, TRAILER, HEADER };
 enum { START = 0x222000, STEP = 0x222004, SEAL = 0x222008, OPEN = 0x22200c,
-       SHUTDOWN = 0x222010, CERT = 0x222014 };
+       SHUTDOWN = 0x222010, CERT = 0x222014, OFFER = 0x222018, SELECTED = 0x22201c,
+       CONNECTION = 0x222020, CIPHER = 0x222024, CHAIN = 0x222028 };
 static void copy(Byte* dst, const Byte* src, U n) {
     for (U i = 0; i < n; ++i) dst[i] = src[i];
 }
@@ -96,6 +100,31 @@ static U record(Desc* desc, Buffer* b, U* length) {
     if (missing) *missing = (Buffer){*length - b->size, MISSING, 0};
     return INCOMPLETE;
 }
+// SEC_APPLICATION_PROTOCOLS may contain several packed extension lists.
+// WebIO offers ALPN followed by a legacy NPN list, not a single vector.
+static U offer(Context* ctx, Buffer* protocols) {
+    const Byte* p = protocols->data;
+    U left = protocols->size;
+    if (!p || left < 4 || *(const U*)p != left - 4) return BAD_TOKEN;
+    p += 4;
+    left -= 4;
+    Byte* alpn = 0;
+    U size = 0;
+    while (left) {
+        if (left < 6) return BAD_TOKEN;
+        U kind = *(const U*)p, len = *(const W*)(p + 4);
+        if (len > left - 6) return BAD_TOKEN;
+        if (kind == 2) {
+            if (alpn || !len) return BAD_TOKEN;
+            alpn = (Byte*)p + 6;
+            size = len;
+        }
+        p += len + 6;
+        left -= len + 6;
+    }
+    U done;
+    return alpn ? request(ctx, OFFER, alpn, size, &done) : 0;
+}
 static U initialize(SecHandle* cred, SecHandle* old, void* target, U flags, U reserved, U rep,
                     Desc* in, U reserved2, SecHandle* handle, Desc* out, U* attrs, Size* expiry, int wide) {
     Buffer* token = find(out, TOKEN);
@@ -127,12 +156,7 @@ static U initialize(SecHandle* cred, SecHandle* old, void* target, U flags, U re
         *handle = (SecHandle){ctx, 0};
         status = request(ctx, START, dns, n, &n);
         Buffer* protocols = find(in, 18); // SECBUFFER_APPLICATION_PROTOCOLS
-        if (!status && protocols) {
-            const Byte* p = protocols->data;
-            if (!p || protocols->size < 10 || *(const U*)p != protocols->size - 4 ||
-                *(const U*)(p + 4) != 2 || *(const W*)(p + 8) != protocols->size - 10) status = BAD_TOKEN;
-            else status = request(ctx, 0x222018, protocols->data + 10, protocols->size - 10, &n);
-        }
+        if (!status && protocols) status = offer(ctx, protocols);
         if (!status) status = request(ctx, STEP, 0, 0, &n);
     } else {
         ctx = old->object;
@@ -179,10 +203,40 @@ static U control(SecHandle* h, Desc* in) {
     ((Context*)h->object)->closing = 1;
     return 0;
 }
-static U query(SecHandle* h, U attr, U* result) {
+// Keep the peer's intermediate certificates in the returned context's
+// memory store. The caller owns the leaf; this store grants no trust.
+static U peer_context(Context* ctx, void** result) {
+    U n, status = request(ctx, CERT, 0, 0, &n);
+    if (status) return status;
+    Handle store = CertOpenStore((const char*)2, 0, 0, 0, 0); // CERT_STORE_PROV_MEMORY
+    if (!store) return INTERNAL;
+    void* leaf = 0;
+    if (!CertAddEncodedCertificateToStore(store, 1, ctx->payload, n, 4, &leaf)) status = INTERNAL;
+    for (U i = 1; !status; ++i) {
+        status = request(ctx, CHAIN, &i, sizeof(i), &n);
+        if (status || !n) break;
+        if (!CertAddEncodedCertificateToStore(store, 1, ctx->payload, n, 4, 0)) status = INTERNAL;
+    }
+    CertCloseStore(store, 0);
+    if (status && leaf) CertFreeCertificateContext(leaf);
+    *result = status ? 0 : leaf;
+    return status;
+}
+static U query_ex(SecHandle* h, U attr, U* result, U size) {
+    if (!h || !h->object || !result) return INVALID;
+    Context* ctx = h->object;
+    if (attr == 0x5a || attr == 0x64) { // CONNECTION_INFO / CIPHER_INFO
+        U need = attr == 0x5a ? 28 : 680;
+        if (size < need) return SMALL;
+        U n, status = request(ctx, attr == 0x5a ? CONNECTION : CIPHER, 0, 0, &n);
+        if (status) return status;
+        if (n != need) return INTERNAL;
+        copy((Byte*)result, ctx->payload, n);
+        return 0;
+    }
     if (attr == 35) { // SECPKG_ATTR_APPLICATION_PROTOCOL
-        Context* ctx = h->object;
-        U n, status = request(ctx, 0x22201c, 0, 0, &n);
+        if (size < 264) return SMALL;
+        U n, status = request(ctx, SELECTED, 0, 0, &n);
         if (status) return status;
         if (n > 255) return INTERNAL;
         result[0] = n ? 1 : 0;
@@ -193,17 +247,18 @@ static U query(SecHandle* h, U attr, U* result) {
         return 0;
     }
     if (attr == 4) { // SECPKG_ATTR_STREAM_SIZES
+        if (size < 20) return SMALL;
         result[0] = 5; result[1] = 256; result[2] = 16384; result[3] = 4; result[4] = 1;
         return 0;
     }
     if (attr == 0x53) { // SECPKG_ATTR_REMOTE_CERT_CONTEXT
-        Context* ctx = h->object;
-        U n, status = request(ctx, CERT, 0, 0, &n);
-        if (status) return status;
-        *(void**)result = CertCreateCertificateContext(1, ctx->payload, n);
-        return *(void**)result ? 0 : INTERNAL;
+        if (size < sizeof(void*)) return SMALL;
+        return peer_context(ctx, (void**)result);
     }
     return UNSUPPORTED;
+}
+static U query(SecHandle* h, U attr, U* result) {
+    return query_ex(h, attr, result, ~0u);
 }
 static U encrypt(SecHandle* h, U qop, Desc* desc, U sequence) {
     Context* ctx = h->object;
@@ -239,9 +294,10 @@ static U decrypt(SecHandle* h, Desc* desc, U sequence, U* qop) {
     desc->buffers[3] = (Buffer){size - len, size > len ? EXTRA : EMPTY, src + len};
     return status;
 }
-#define TABLE(enumerate, init) {1, {enumerate, unsupported, acquire, free_cred, 0, init, unsupported, \
+#define TABLE(enumerate, init) {5, {enumerate, unsupported, acquire, free_cred, 0, init, unsupported, \
     unsupported, destroy, control, query, unsupported, unsupported, unsupported, unsupported, release, \
-    unsupported, encrypt, decrypt, unsupported, unsupported, unsupported, 0, unsupported, encrypt, decrypt, unsupported}}
+    unsupported, encrypt, decrypt, unsupported, unsupported, unsupported, 0, unsupported, encrypt, decrypt, \
+    unsupported, unsupported, unsupported, query_ex, unsupported}}
 static Table ansi = TABLE(enum_a, init_a), unicode = TABLE(enum_w, init_w);
 __declspec(dllexport) Table* InitSecurityInterfaceW(void) { return &unicode; }
 __declspec(dllexport) Table* InitSecurityInterfaceA(void) { return &ansi; }

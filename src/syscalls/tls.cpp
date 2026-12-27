@@ -7,16 +7,96 @@
 #include <cstdlib>
 #include <cstring>
 #include "object.hpp"
+#include "log.hpp"
 #include "vm.hpp"
 
 namespace nt {
 namespace {
 constexpr u32 init = 0x222000, handshake = 0x222004, encrypt_data = 0x222008,
               decrypt_data = 0x22200c, close_tls = 0x222010, peer_cert = 0x222014,
-              offer_protocols = 0x222018, selected_protocol = 0x22201c;
+              offer_protocols = 0x222018, selected_protocol = 0x22201c,
+              connection_info = 0x222020, cipher_info = 0x222024, chain_cert = 0x222028;
 constexpr u32 more = 0x90312, expired = 0x90317, internal = 0x80090304,
               invalid = internal + 4, sequence = 0x80090310, untrusted = 0x80090325;
 constexpr size_t capacity = 65536;
+
+// x64 SecPkgContext_ConnectionInfo and SecPkgContext_CipherInfo V1.
+struct ConnectionInfo {
+    u32 protocol, cipher, cipher_bits, hash, hash_bits, exchange, exchange_bits;
+};
+struct CipherInfo {
+    u32 version, protocol, suite, base;
+    char16_t suite_name[64], cipher[64];
+    u32 bits, block;
+    char16_t hash[64];
+    u32 hash_bits;
+    char16_t exchange[64];
+    u32 min_bits, max_bits;
+    char16_t certificate[64];
+    u32 key_type;
+};
+static_assert(sizeof(ConnectionInfo) == 28 && sizeof(CipherInfo) == 680);
+
+u32 negotiated(SSL* ssl, u32 op, u8* output, size_t& n) {
+    const SSL_CIPHER* suite = SSL_get_current_cipher(ssl);
+    if (!suite) return sequence;
+    ConnectionInfo info{};
+    info.protocol = SSL_version(ssl) == TLS1_3_VERSION ? 0x2000 : 0x800;
+    info.cipher_bits = SSL_CIPHER_get_bits(suite, nullptr);
+    const char* cipher = nullptr;
+    switch (SSL_CIPHER_get_cipher_nid(suite)) {
+    case NID_aes_128_gcm: case NID_aes_128_cbc: info.cipher = 0x660e; cipher = "AES"; break;
+    case NID_aes_256_gcm: case NID_aes_256_cbc: info.cipher = 0x6610; cipher = "AES"; break;
+    case NID_chacha20_poly1305: cipher = "CHACHA20_POLY1305"; break;
+    default: cipher = OBJ_nid2sn(SSL_CIPHER_get_cipher_nid(suite)); break;
+    }
+    const EVP_MD* md = SSL_CIPHER_get_handshake_digest(suite);
+    if (md) {
+        info.hash_bits = EVP_MD_get_size(md) * 8;
+        switch (EVP_MD_get_type(md)) {
+        case NID_sha256: info.hash = 0x800c; break;
+        case NID_sha384: info.hash = 0x800d; break;
+        case NID_sha512: info.hash = 0x800e; break;
+        }
+    }
+    EVP_PKEY* key = nullptr;
+    const char* exchange = nullptr;
+    if (SSL_get_peer_tmp_key(ssl, &key) == 1) {
+        info.exchange_bits = EVP_PKEY_get_bits(key);
+        bool dh = EVP_PKEY_is_a(key, "DH");
+        exchange = dh ? "DH" : "ECDH";
+        info.exchange = dh ? 0xaa02 : 0xae06;
+        EVP_PKEY_free(key);
+    }
+    if (op == connection_info) {
+        n = sizeof(info);
+        std::memcpy(output, &info, n);
+        return 0;
+    }
+    CipherInfo data{};
+    auto name = [](char16_t (&dest)[64], const char* src) {
+        if (src) for (size_t i = 0; i < 63 && src[i]; ++i) dest[i] = src[i];
+    };
+    data.version = 1;
+    data.protocol = info.protocol;
+    data.suite = data.base = SSL_CIPHER_get_protocol_id(suite);
+    name(data.suite_name, SSL_CIPHER_standard_name(suite));
+    name(data.cipher, cipher);
+    data.bits = info.cipher_bits;
+    data.block = info.cipher ? 16 : 1;
+    name(data.hash, md ? OBJ_nid2sn(EVP_MD_get_type(md)) : nullptr);
+    data.hash_bits = info.hash_bits;
+    name(data.exchange, exchange);
+    data.min_bits = data.max_bits = info.exchange_bits;
+    if (auto* peer = SSL_get0_peer_certificate(ssl)) {
+        auto* pub = X509_get0_pubkey(peer);
+        if (pub && EVP_PKEY_is_a(pub, "EC")) name(data.certificate, "ECDSA");
+        else if (pub) name(data.certificate, EVP_PKEY_get0_type_name(pub));
+    }
+    n = sizeof(data);
+    std::memcpy(output, &data, n);
+    return 0;
+}
 
 struct TlsDevice final : File {
     std::unique_ptr<SSL, decltype(&SSL_free)> session{nullptr, SSL_free};
@@ -82,8 +162,16 @@ struct TlsDevice final : File {
             n = length;
             return 0;
         }
-        if (op == peer_cert) {
-            auto cert = SSL_get0_peer_certificate(ssl);
+        if (op == connection_info || op == cipher_info) return negotiated(ssl, op, output, n);
+        if (op == peer_cert || op == chain_cert) {
+            auto* cert = SSL_get0_peer_certificate(ssl);
+            if (op == chain_cert) {
+                auto* chain = SSL_get0_verified_chain(ssl);
+                u32 index;
+                std::memcpy(&index, input.data(), sizeof(index));
+                if (!chain || index >= u32(sk_X509_num(chain))) return 0;
+                cert = sk_X509_value(chain, index);
+            }
             int len = cert ? i2d_X509(cert, nullptr) : 0;
             if (len <= 0 || size_t(len) > capacity || i2d_X509(cert, &output) != len) return internal;
             n = len;
@@ -145,9 +233,10 @@ std::shared_ptr<File> tls_open() {
 }
 
 NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen, u64& bytes) {
-    if (code < init || code > selected_protocol || (code & 3)) return st::INVALID_DEVICE_REQUEST;
+    if (code < init || code > chain_cert || (code & 3)) return st::INVALID_DEVICE_REQUEST;
     if (inlen > 18437 || (code == encrypt_data && inlen > 16384) ||
-        (code == decrypt_data && !inlen) || (code >= close_tls && code != offer_protocols && inlen))
+        (code == decrypt_data && !inlen) || (code == chain_cert && inlen != 4) ||
+        (code >= close_tls && code != offer_protocols && code != chain_cert && inlen))
         return st::INVALID_PARAMETER;
     size_t limit = code == init ? 4 : capacity + 4;
     if (outlen < limit) return st::BUFFER_TOO_SMALL;
@@ -160,6 +249,7 @@ NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen,
     size_t n = 0;
     ERR_clear_error();
     u32 status = static_cast<TlsDevice&>(file).run(code, input, reply.get() + 4, n);
+    LOG_TRACE("[tls] op %x in %u out %zu status %x", code, inlen, n, status);
     ERR_clear_error();
     std::memcpy(reply.get(), &status, 4);
     bytes = n + 4;
