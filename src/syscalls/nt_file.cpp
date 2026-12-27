@@ -140,7 +140,7 @@ struct KsecDevice : File {
 };
 
 struct FileIoState {
-    bool closing = false;
+    std::condition_variable drained;
     std::mutex mu;
     std::list<std::shared_ptr<PendingOp>> pending;
 };
@@ -158,20 +158,12 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     std::shared_ptr<Event> event_obj;
     std::shared_ptr<Thread> apc_thread;
     std::mutex mu;
-    std::condition_variable cv;
     bool cancel_requested = false;
     bool completing = false;
     bool in_ring = false; // protected by IoRing::sq
-    bool finished = false;
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
 };
-
-static std::shared_ptr<FileIoState> get_io_state(const std::shared_ptr<File>& f) {
-    std::lock_guard lk(f->mu);
-    if (!f->io_state) f->io_state = std::make_shared<FileIoState>();
-    return f->io_state;
-}
 
 static void post_iocp_direct(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info) {
     if (!server_obj) return;
@@ -218,14 +210,10 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
         enqueue_apc(*op->apc_thread, UserApc{op->apc_routine, op->apc_context, op->iosb, 0});
     if (op->iocp_port && !op->apc_routine && op->apc_context && !(op->event_raw & 1))
         post_iocp_background(op->iocp_port, op->iocp_key, op->apc_context, status, info, op->pid, op->auth);
-    {
-        std::lock_guard lk(op->mu);
-        op->finished = true;
-    }
-    op->cv.notify_all();
     if (auto st = op->state.lock()) {
         std::lock_guard lk(st->mu);
         st->pending.remove(op);
+        if (st->pending.empty()) st->drained.notify_all();
     }
 }
 
@@ -601,38 +589,26 @@ static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closi
     std::shared_ptr<FileIoState> state;
     {
         std::lock_guard lk(f.mu);
-        // An in-flight syscall may already hold a file reference without
-        // having created its pending list when the last handle is closed.
-        if (closing && !f.io_state && f.dev == File::Dev::Afd) f.io_state = std::make_shared<FileIoState>();
         state = f.io_state;
     }
     if (!state) return st::NOT_FOUND;
-    std::vector<std::shared_ptr<PendingOp>> drain;
     bool matched = false;
-    {
-        std::lock_guard lk(state->mu);
-        if (closing) state->closing = true;
-        for (auto& op : state->pending) {
-            if (issuer && op->issuer != issuer) continue;
-            if (request && op->iosb != request) continue;
-            std::lock_guard olk(op->mu);
-            if (op->finished) continue;
-            if (closing) drain.push_back(op);
-            if (op->completing) continue;
-            matched = true;
-            if (!op->cancel_requested) {
-                op->cancel_requested = true;
-                io_ring().cancel(*op);
-            }
+    std::unique_lock lk(state->mu);
+    for (auto& op : state->pending) {
+        if (issuer && op->issuer != issuer) continue;
+        if (request && op->iosb != request) continue;
+        std::lock_guard olk(op->mu);
+        if (op->completing) continue;
+        matched = true;
+        if (!op->cancel_requested) {
+            op->cancel_requested = true;
+            io_ring().cancel(*op);
         }
     }
     // NtCancelIoFile[Ex] only requests cancellation. The original operation
     // retains all buffers and may still complete successfully. Last-close is
     // a lifetime barrier, including for previously requested cancellations.
-    for (auto& op : drain) {
-        std::unique_lock lk(op->mu);
-        op->cv.wait(lk, [&] { return op->finished; });
-    }
+    if (closing) state->drained.wait(lk, [&] { return state->pending.empty(); });
     return matched ? st::SUCCESS : st::NOT_FOUND;
 }
 
@@ -691,18 +667,23 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     op->pid = process().pid;
     op->auth = process().auth;
     if (apc_routine) op->apc_thread = thread_ref();
-    {
-        std::lock_guard lk(f->mu);
-        if (f->completion_port) {
-            op->iocp_port = f->completion_port->server_obj;
-            op->iocp_key = f->completion_key;
-        }
-    }
     op->offset = offset;
-    auto st = get_io_state(f);
+    std::unique_lock file_lock(f->mu);
+    if (f->locally_closed) {
+        put_iosb(iosb, st::CANCELLED, 0);
+        return st::CANCELLED;
+    }
+    if (f->completion_port) {
+        op->iocp_port = f->completion_port->server_obj;
+        op->iocp_key = f->completion_key;
+    }
+    if (!f->io_state) f->io_state = std::make_shared<FileIoState>();
+    auto& st = f->io_state;
     op->state = st;
+    // Acquire the list lock before dropping File::mu: close must see
+    // either a rejected submission or a fully published ring operation.
     std::lock_guard lk(st->mu);
-    if (st->closing) return st::CANCELLED;
+    file_lock.unlock();
     put_iosb(iosb, st::PENDING, 0);
     if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
     if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
@@ -900,15 +881,17 @@ NTSYS(NtOpenFile) {
 void File::close_io() {
     if (dev == Dev::Afd) {
         std::lock_guard lk(mu);
-        locally_closed = true;
         if (local_close_fd >= 0) {
             while (::eventfd_write(local_close_fd, 1) < 0 && errno == EINTR) {}
         }
     }
     cancel_file_ops(*this, 0, 0, true);
-    std::lock_guard lk(mu);
-    if (completion_port) client().release_object(completion_port->server_obj);
-    completion_port.reset();
+    std::shared_ptr<Object> port;
+    {
+        std::lock_guard lk(mu);
+        port = std::move(completion_port);
+    }
+    if (port) client().release_object(port->server_obj);
 }
 
 NTSYS(NtClose) {
@@ -1374,6 +1357,7 @@ NTSYS(NtSetInformationFile) {
             u64 key = *gp<u64>(buf + 8);
             std::shared_ptr<Object> port;
             std::lock_guard lk(f->mu);
+            if (f->locally_closed) return st::INVALID_HANDLE;
             if (file_is_sync(*f) || (cls == 30 && (!port_handle || f->completion_port))) return st::INVALID_PARAMETER;
             if (port_handle) {
                 port = ref_as<Object>(port_handle, ObjType::IoCompletion, s);
