@@ -1340,21 +1340,28 @@ NTSYS(NtDeviceIoControlFile) {
         // CryptProtectMemory / CryptUnprotectMemory, same process only. The
         // caller owns a fixed-size in-place buffer and may move it before use.
         if (code == 0x39000e || code == 0x390012) {
-            if (inbuf != outbuf || inlen != outlen || !inlen || inlen % 16 || inlen > INT_MAX)
+            // SystemFunction040/041 also accept legacy 8-byte blocks (WinINet).
+            if (inbuf != outbuf || inlen != outlen || !inlen || inlen % 8 || inlen > INT_MAX)
                 return st::INVALID_PARAMETER;
             auto& vm = AddressSpace::get();
             if (!vm.readable(inbuf, inlen) || !vm.writable(outbuf, outlen)) return st::ACCESS_VIOLATION;
             struct ProcessKey {
-                u8 key[32], iv[16];
-                bool ready = RAND_priv_bytes(key, sizeof(key)) == 1 && RAND_bytes(iv, sizeof(iv)) == 1;
-                ~ProcessKey() { OPENSSL_cleanse(key, sizeof(key)); }
+                u8 key[32], legacy[24], iv[16];
+                bool ready = RAND_priv_bytes(key, sizeof(key)) == 1 && RAND_priv_bytes(legacy, sizeof(legacy)) == 1 &&
+                             RAND_bytes(iv, sizeof(iv)) == 1;
+                ~ProcessKey() {
+                    OPENSSL_cleanse(key, sizeof(key));
+                    OPENSSL_cleanse(legacy, sizeof(legacy));
+                }
             };
             static const ProcessKey secret{};
             std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
             auto* data = gp<u8>(inbuf);
             int written, tail;
-            if (!secret.ready || !ctx || !EVP_CipherInit_ex(ctx.get(), EVP_aes_256_cbc(), nullptr,
-                    secret.key, secret.iv, code == 0x39000e) || !EVP_CIPHER_CTX_set_padding(ctx.get(), 0) ||
+            bool legacy = inlen % 16;
+            if (!secret.ready || !ctx || !EVP_CipherInit_ex(ctx.get(), legacy ? EVP_des_ede3_cbc() : EVP_aes_256_cbc(),
+                    nullptr, legacy ? secret.legacy : secret.key, secret.iv, code == 0x39000e) ||
+                !EVP_CIPHER_CTX_set_padding(ctx.get(), 0) ||
                 !EVP_CipherUpdate(ctx.get(), data, &written, data, inlen) || written != (int)inlen ||
                 !EVP_CipherFinal_ex(ctx.get(), data + written, &tail) || tail) return st::UNSUCCESSFUL;
             complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, outlen, !file_is_sync(*f));
