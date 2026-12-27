@@ -168,10 +168,56 @@ NTSTATUS resolve_name(u64 input, u32 length) {
     std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
     return st::SUCCESS;
 }
+u32 link_type(const ifaddrs* link) {
+    return link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
+}
+
+u64 link_luid(u32 index, u32 type) {
+    return (u64(type) << 48) | (u64(index & 0xffffff) << 24);
+}
+
+NTSTATUS get_parameter(u64 input, u32 length) {
+    struct Parameter {
+        u64 reserved[2], module, table, store, key;
+        u32 key_size, padding, kind, offset;
+        u64 data;
+        u32 size, tail;
+    } p;
+    auto& vm = AddressSpace::get();
+    if (length != sizeof(p)) return st::INVALID_PARAMETER;
+    if (!vm.readable(input, length)) return st::ACCESS_VIOLATION;
+    std::memcpy(&p, reinterpret_cast<void*>(input), length);
+    if (!vm.readable(p.module, 24)) return st::ACCESS_VIOLATION;
+    u32 module;
+    std::memcpy(&module, reinterpret_cast<void*>(p.module + 8), 4);
+    // NDIS static fields: table 0 maps LUID to index, table 2 the inverse.
+    if (module != ndis || (p.table != 0 && p.table != 2) || p.kind != 2 || p.offset)
+        return st::NOT_FOUND;
+    if (p.key_size != (p.table ? 4 : 8) || p.size != (p.table ? 8 : 4))
+        return st::INVALID_PARAMETER;
+    if (!vm.readable(p.key, p.key_size) || !vm.writable(p.data, p.size))
+        return st::ACCESS_VIOLATION;
+    u64 key = 0;
+    std::memcpy(&key, reinterpret_cast<void*>(p.key), p.key_size);
+    ifaddrs* list;
+    if (getifaddrs(&list)) return st::UNSUCCESSFUL;
+    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
+    for (auto link = list; link; link = link->ifa_next) {
+        if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
+        u32 index = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr)->sll_ifindex;
+        u64 luid = link_luid(index, link_type(link));
+        if (key != (p.table ? index : luid)) continue;
+        u64 value = p.table ? luid : index;
+        std::memcpy(reinterpret_cast<void*>(p.data), &value, p.size);
+        return st::SUCCESS;
+    }
+    return st::NOT_FOUND;
+}
 } // namespace
 
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     if (code == 0x122003) return resolve_name(input, length);
+    if (code == 0x120007) return get_parameter(input, length);
     if (code != 0x12001b) return st::INVALID_DEVICE_REQUEST;
     if (length != sizeof(Query)) return st::INVALID_PARAMETER;
     auto& as = AddressSpace::get();
@@ -202,8 +248,8 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
         for (auto link = list; link && ok(rows.status); link = link->ifa_next) {
             if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
             auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
-            u32 type = link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
-            u64 luid = (u64(type) << 48) | (u64(packet->sll_ifindex & 0xffffff) << 24);
+            u32 type = link_type(link);
+            u64 luid = link_luid(packet->sll_ifindex, type);
             if (interfaces) {
                 if (rows.total < q.count) {
                     rows.put(0, luid);
