@@ -12,6 +12,8 @@ static const WORD headers[] = L"X-Upload: binary\r\n";
 enum Operation { REDIRECT, POST, STREAM, CANCEL, TIMEOUT, RECOVER, END };
 static Wide paths[] = {L"/redirect", L"/post", L"/stream", L"/cancel", L"/timeout", L"/recover"};
 static WORD target[128];
+static char policy;
+static const WORD origin_headers[] = L"Authorization: Test origin-only\r\n";
 
 #define HTTP_ASYNC 0x10000000
 typedef void (*HttpCallback)(HANDLE, ULONG_PTR, DWORD, void*, DWORD);
@@ -52,6 +54,7 @@ static WORD http_port(Wide* host, DWORD* flags) {
     char* arg = GetCommandLineA();
     char* port = arg;
     while (*arg) if (*arg++ == ' ') port = arg;
+    if (*port == 'n' || *port == 'l' || *port == 'c') policy = *port++;
     if (*port == 'a') {
         async_mode = 1;
         ++port;
@@ -100,7 +103,7 @@ static void upload(HANDLE request, BOOL (*write_data)(HANDLE, const void*, DWORD
 }
 
 static void read_http(enum Operation op, HANDLE request, DWORD status, BOOL (*read_data)(HANDLE, void*, DWORD, DWORD*)) {
-    if (status != 200) test_fail("unexpected status", 2);
+    if (status != (policy == 'n' ? 302 : 200)) test_fail("unexpected status", 2);
     if (op == CANCEL || op == TIMEOUT) {
         char byte;
         DWORD count;

@@ -147,9 +147,12 @@ static void run_async(HANDLE connection, DWORD flags) {
     finish(&cancel);
 }
 
+IMPORT BOOL HttpAddRequestHeadersW(HANDLE, Wide, DWORD, DWORD);
+
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     // Keep alive, reload, and avoid persistent cache writes.
     BOOL post = op == POST || op == STREAM;
+    if (policy == 'n') flags |= 0x00200000; // INTERNET_FLAG_NO_AUTO_REDIRECT
     HANDLE request = HttpOpenRequestW(connection, post ? L"POST" : L"GET", paths[op],
                                       0, 0, 0, 0x84400000 | flags, 0);
     if (!request) fail_http("request");
@@ -163,6 +166,8 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
         upload(request, InternetWriteFile);
         if (!HttpEndRequestW(request, 0, 0, 0)) fail_http("end");
     } else if (op == POST) {
+        if (policy == 'c' && !HttpAddRequestHeadersW(request, origin_headers, (DWORD)-1, 0x20000000))
+            fail_http("origin header");
         if (!HttpSendRequestW(request, headers, HEADER_LEN, body, sizeof(body))) fail_http("post");
     } else if (!HttpSendRequestW(request, 0, 0, 0, 0)) fail_http("send");
     DWORD status, size = sizeof(status);

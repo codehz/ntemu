@@ -144,11 +144,21 @@ static void run_async(HANDLE connection, DWORD flags) {
     finish(&cancel);
 }
 
+IMPORT BOOL WinHttpSetOption(HANDLE, DWORD, void*, DWORD);
+
+IMPORT BOOL WinHttpAddRequestHeaders(HANDLE, Wide, DWORD, DWORD);
 static void run(HANDLE connection, DWORD flags, enum Operation op) {
     BOOL post = op == POST || op == STREAM;
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
     if (!request) fail_http("request");
     if (op == TIMEOUT && !WinHttpSetTimeouts(request, 0, 3000, 3000, 300)) fail_http("timeouts");
+    if (policy == 'n' || policy == 'l') {
+        DWORD option = policy == 'n' ? 88 : 89; // REDIRECT_POLICY / MAX_HTTP_AUTOMATIC_REDIRECTS
+        DWORD value = policy == 'n' ? 0 : 2;
+        if (!WinHttpSetOption(request, option, &value, sizeof(value))) fail_http("redirect policy");
+    }
+    if (policy == 'c' && !WinHttpAddRequestHeaders(request, origin_headers, (DWORD)-1, 0x20000000))
+        fail_http("origin header");
     BOOL sent = !post ? WinHttpSendRequest(request, 0, 0, 0, 0, 0, 0) :
         WinHttpSendRequest(request, headers, HEADER_LEN, op == POST ? body : 0,
                            op == POST ? sizeof(body) : 0, sizeof(body), 0);
