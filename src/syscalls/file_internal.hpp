@@ -10,6 +10,10 @@ struct BasicInfo {
     u32 FileAttributes, pad;
 };
 
+constexpr u32 kFileSyncOptions = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT | NONALERT
+
+inline bool file_is_sync(const File& f) { return (f.options & kFileSyncOptions) != 0; }
+
 inline std::shared_ptr<File> file_of(u64 h, NTSTATUS& s) { return ref_as<File>(h, ObjType::File, s); }
 
 BasicInfo basic_with_statx(const struct stat& sb, const struct statx* sx);
