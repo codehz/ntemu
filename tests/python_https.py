@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
                     '-keyout', key, '-out', cert], check=True)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
+    tls.set_alpn_protocols(['http/1.1'])
     names = []
     tls.sni_callback = lambda sock, host, ctx: names.append(host)
     os.environ['SSL_CERT_FILE'] = os.path.relpath(cert)
@@ -40,6 +41,21 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
         try:
             check_guest('https', ['verified HTTPS', 'hostname and trust rejection'], str(server.server_port))
             assert names == ['localhost', None, 'localhost'], names
+            for host, trusted in [('localhost', True), ('127.0.0.1', True), ('localhost', False)]:
+                env = os.environ.copy()
+                if not trusted:
+                    env.pop('SSL_CERT_FILE')
+                result = subprocess.run(['./build/ntemu', '--log', '0', r'C:\Windows\System32\curl.exe',
+                                         '-q', '--noproxy', '*', '-fsS', '--max-time', '5',
+                                         f'https://{host}:{server.server_port}/ntemu'],
+                                        capture_output=True, timeout=9, env=env)
+                if host == 'localhost' and trusted:
+                    if result.returncode or result.stdout != b'ntemu HTTPS\n':
+                        raise SystemExit(f'curl TLS failure: {result.returncode} {result.stderr!r}')
+                elif result.returncode not in (35, 60) or result.stdout:
+                    raise SystemExit(f'curl certificate rejection: {result.returncode} {result.stderr!r}')
+            assert names[3:] == ['localhost', None, 'localhost'], names
+            print('PASS Windows curl HTTPS and certificate rejection')
         finally:
             server.shutdown()
             worker.join()
