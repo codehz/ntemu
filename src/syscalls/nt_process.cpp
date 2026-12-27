@@ -721,7 +721,10 @@ NTSYS(NtTerminateThread) {
         if (!th) return s;
     }
     u32 status = c.arg32(1);
-    if (th.get() == t_self) exit_current_thread(status);
+    if (th.get() == t_self) {
+        th.reset();
+        exit_current_thread(status);
+    }
     if (!th->server_obj) return st::INVALID_HANDLE;
     client().terminate_thread(th->server_obj, status);
     if (th->pid == process().pid) th->close_alerts();
@@ -1143,6 +1146,11 @@ NTSYS(NtCreateUserProcess) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;
     }
+    auto abort_child = [&] {
+        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        client().release_object(ci.thread_obj);
+        client().release_object(ci.proc_obj);
+    };
     int pfd = -1, tfd = -1;
     NTSTATUS gs = client().get_sync_fd(ci.proc_obj, pfd);
     if (nt::ok(gs)) gs = client().get_sync_fd(ci.thread_obj, tfd);
@@ -1150,14 +1158,14 @@ NTSYS(NtCreateUserProcess) {
         if (pfd >= 0) ::close(pfd);
         if (tfd >= 0) ::close(tfd);
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
-        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        abort_child();
         return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
     }
     if (!spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         ::close(pfd);
         ::close(tfd);
-        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        abort_child();
         return st::INSUFFICIENT_RESOURCES;
     }
     ProcessStateInfo ps;
@@ -1167,7 +1175,7 @@ NTSYS(NtCreateUserProcess) {
         LOG_TRACE("[process] child %llu failed to become ready", (unsigned long long)ci.pid);
         ::close(pfd);
         ::close(tfd);
-        client().terminate_process(ci.proc_obj, st::UNSUCCESSFUL);
+        abort_child();
         return ws;
     }
     auto p = std::make_shared<Process>();

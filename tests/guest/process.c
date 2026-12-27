@@ -1,6 +1,8 @@
 // Child creation, readiness notification, and remote termination.
 #include "win.h"
 
+__declspec(dllimport) HANDLE __stdcall OpenProcess(DWORD access, BOOL inherit, DWORD pid);
+
 void mainCRTStartup(void) {
     char path[600];
     char cmd[600];
@@ -55,9 +57,14 @@ void mainCRTStartup(void) {
     wr = WaitForSingleObject(pi.hProcess, 3000);
     code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
+    HANDLE retained = OpenProcess(0x1000, 0, pi.dwProcessId);
+    if (!retained) test_fail("process: exited process lost while held\n", 10);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     if (wr != WAIT_OBJECT_0 || code != 99) test_fail("process: terminate wait failed\n", 5);
+    if (!GetExitCodeProcess(retained, &code) || code != 99) test_fail("process: retained status lost\n", 11);
+    CloseHandle(retained);
+    if (OpenProcess(0x1000, 0, pi.dwProcessId)) test_fail("process: pid survived final close\n", 12);
 
     test_out("process ok\n");
     ExitProcess(0);

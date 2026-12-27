@@ -291,7 +291,7 @@ void exit_process(u32 status) {
 }
 
 void exit_current_thread(u32 status) {
-    auto th = thread_ref();
+    auto* th = t_self;
     if (!th) _exit(static_cast<int>(status));
     th->close_alerts();
     bool last = true;
@@ -302,6 +302,15 @@ void exit_current_thread(u32 status) {
         LOG_INFO("[process] exit status 0x%x", status);
         _exit(static_cast<int>(status));
     }
+    // SYS_exit bypasses C++ thread-local destructors. Remaining handles
+    // keep the thread object alive for waits and exit-status queries.
+    set_thread_suspend_gate(nullptr);
+    {
+        std::lock_guard lk(process().threads_mu);
+        process().local_threads.erase(th->tid);
+    }
+    set_thread_ref(nullptr);
+    set_process_ref(nullptr);
     ::syscall(SYS_exit, 0);
     __builtin_unreachable();
 }

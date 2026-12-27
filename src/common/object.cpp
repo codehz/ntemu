@@ -1,5 +1,6 @@
 #include "object.hpp"
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -16,6 +17,7 @@ Object::~Object() {
 
 Thread::~Thread() {
     if (alert_fd >= 0) ::close(alert_fd);
+    if (suspend_gate) ::munmap(suspend_gate, 0x1000);
 }
 
 void Thread::close_alerts() {

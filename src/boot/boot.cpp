@@ -902,24 +902,25 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
 }
 
 void spawn_guest_thread(std::shared_ptr<Process> proc, std::shared_ptr<Thread> th) {
-    std::thread([proc, th]() {
-        set_process_ref(proc);
-        set_thread_ref(th);
+    // Guest exit uses SYS_exit rather than unwinding this host stack. Move
+    // the captures into TLS so the exit path can release both references.
+    std::thread([owner = std::move(proc), worker = std::move(th)]() mutable {
+        set_process_ref(std::move(owner));
+        set_thread_ref(std::move(worker));
+        auto* th = t_self;
         u64 host_tid = static_cast<u64>(::syscall(SYS_gettid));
         th->host_tid.store(host_tid);
-        trap_thread_init(th.get());
+        trap_thread_init(th);
         set_thread_suspend_gate(th->suspend_gate);
-        auto ai = client().attach_thread(proc->pid, proc->auth, th->tid, host_tid, th->teb, th->stack_base,
+        auto ai = client().attach_thread(process().pid, process().auth, th->tid, host_tid, th->teb, th->stack_base,
                                          th->stack_alloc);
-        if (!ok(ai.status)) {
-            LOG_TRACE("[thread] attach tid %llu failed 0x%x", (unsigned long long)th->tid, ai.status);
+        if (!ok(ai.status) || ai.exited) {
+            if (!ok(ai.status))
+                LOG_TRACE("[thread] attach tid %llu failed 0x%x", (unsigned long long)th->tid, ai.status);
             close_current_client_socket();
-            ::syscall(SYS_exit, 0);
-            return;
-        }
-        if (ai.exited) {
-            close_current_client_socket();
-            ::syscall(SYS_exit, 0);
+            set_thread_suspend_gate(nullptr);
+            std::lock_guard lk(process().threads_mu);
+            process().local_threads.erase(th->tid);
             return;
         }
         wait_thread_gate(th->suspend_gate);

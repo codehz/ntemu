@@ -399,6 +399,17 @@ struct Session {
         auto it = objects.find(objid);
         if (it == objects.end()) return;
         if (it->second->permanent) return;
+        // A live process and each attached thread own one implicit reference.
+        // After exit, retain their IDs only for as long as real handles exist.
+        if (it->second->type == ObjType::Process) {
+            procs.erase(std::static_pointer_cast<Process>(it->second)->pid);
+        } else if (it->second->type == ObjType::Thread) {
+            auto t = std::static_pointer_cast<Thread>(it->second);
+            if (auto p = procs.find(t->pid); p != procs.end()) {
+                p->second->threads.erase(t->tid);
+                p->second->thread_objs.erase(t->tid);
+            }
+        }
         if (it->second->type == ObjType::Timer) {
             timers.erase(objid);
             timer_apcs.erase(objid);
@@ -759,7 +770,6 @@ struct Server {
         if (last && !ps.exited) {
             ps.exited = true;
             ps.proc->exit_status = status;
-            signal_exit(*ps.proc);
             signal_ready(ps);
         }
         return last;
@@ -800,12 +810,10 @@ struct Server {
                 p->image_path = image;
                 p->command_line = cmdline;
                 p->create_time = system_time_100ns();
-                p->permanent = true;
                 auto t = std::make_shared<Thread>();
                 t->pid = p->pid;
                 t->tid = k.alloc_thread_id();
                 t->create_time = p->create_time;
-                t->permanent = true;
                 int pfd = make_wait_fd();
                 int tfd = make_wait_fd();
                 if (pfd < 0 || tfd < 0) {
@@ -1012,7 +1020,6 @@ struct Server {
                     if (!ps.exited) {
                         ps.exited = true;
                         ps.proc->exit_status = status;
-                        signal_exit(*ps.proc);
                         signal_ready(ps);
                     }
                 }
@@ -1023,6 +1030,8 @@ struct Server {
                     else
                         ::kill(static_cast<pid_t>(host_pid), SIGKILL);
                 }
+                // A failed launch has no client connection to drive teardown.
+                if (ps.conns.empty() && !was_exited) cleanup_process(ps);
                 break;
             }
             case Op::ListProcesses: {
@@ -1355,7 +1364,6 @@ struct Server {
                 t->param = param;
                 t->create_time = system_time_100ns();
                 t->suspended.store((flags & 1) != 0);
-                t->permanent = true;
                 int tfd = make_wait_fd();
                 if (tfd < 0) {
                     reply_status(conn, sync_status(tfd));
@@ -1556,13 +1564,11 @@ struct Server {
                 p->image_path = image;
                 p->command_line = cmdline;
                 p->create_time = system_time_100ns();
-                p->permanent = true;
                 auto t = std::make_shared<Thread>();
                 t->pid = p->pid;
                 t->tid = k.alloc_thread_id();
                 t->create_time = p->create_time;
                 t->suspended.store((flags & 0x200u) != 0);
-                t->permanent = true;
                 int pfd = make_wait_fd();
                 int tfd = make_wait_fd();
                 if (pfd < 0 || tfd < 0) {
@@ -2986,11 +2992,18 @@ struct Server {
             }
             ps.exited = true;
             ps.proc->exit_status = st::ACCESS_VIOLATION;
-            signal_exit(*ps.proc);
             signal_ready(ps);
         }
         close_all_pidfds(ps);
+        close_fd(ps.ready_fd);
+        ps.transfers.clear();
+        ps.inherited.clear();
+        ps.remote_allocs.clear();
+        // Release mappings, locks and pipes before waking process waiters.
+        // Dropping the implicit reference may erase ps itself.
+        auto proc = ps.proc;
         ss.release_all(pid);
+        signal_exit(*proc);
     }
 
     void close_conn(int fd) {
@@ -3027,12 +3040,18 @@ struct Server {
                     if (!live && !ps.exited) {
                         ps.exited = true;
                         ps.proc->exit_status = st::ACCESS_VIOLATION;
-                        signal_exit(*ps.proc);
                         signal_ready(ps);
                     }
                 }
                 close_thread_pidfd(ps, conn->tid);
-                if (ps.conns.empty()) close_all_pidfds(ps);
+                if (conn->thread) {
+                    auto gate = ps.thread_gates.extract(conn->tid);
+                    if (gate) {
+                        ::close(gate.mapped().fd);
+                        ::munmap(gate.mapped().page, 0x1000);
+                    }
+                    ss.release(conn->pid, ps.thread_objs.at(conn->tid));
+                }
                 ps.conns.erase(conn.get());
                 if (ps.conns.empty()) cleanup_process(ps);
             }
@@ -3062,7 +3081,6 @@ struct Server {
                 if (!ps.exited) {
                     ps.exited = true;
                     ps.proc->exit_status = st::ACCESS_VIOLATION;
-                    signal_exit(*ps.proc);
                 }
                 signal_ready(ps);
                 close_all_pidfds(ps);
