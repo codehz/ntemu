@@ -66,6 +66,11 @@ make ninja-toolchain       # Windows Ninja -j2、Clang 默认链接 UCRT、头�
 make cxx-toolchain         # clang++、libc++、跨 DLL 异常、线程与文件系统
 make cmake-toolchain       # Windows CMake 3.31.8 探测编译器、生成 Ninja 项目、构建并运行
 make cmake-projects        # 自动下载校验 zlib、fmt、pugixml、libuv 和 Catch2，安装后用 Windows CTest 验证消费项目
+make cmake-upstream        # Windows 上游测试，独立于下游安装验证
+make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
+# libuv 串行运行 11 个独立用例；Catch2 需要第 7 步的 Windows Python（可设 NTEMU_PYTHON），运行 SelfTest 的 RunTests。
+# fmt 11.1.4 使用 MinGW 的 long double 格式化并将 invalid-specialization 降为警告；Catch2 3.8.1 使用旧版模板匹配规则。
+# zlib 额外比较 -j1/-j4 清理重建，退出采样见 build/zlib-j*.server.tsv。
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，

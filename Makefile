@@ -105,6 +105,10 @@ cmake-toolchain: all
 cmake-projects: all
 	@python3 tests/cmake_projects.py
 
+.PHONY: cmake-upstream
+cmake-upstream: all
+	@python3 tests/cmake_upstream.py $(PROJECTS)
+
 python-net: all
 	@python3 tests/python_net.py
 
