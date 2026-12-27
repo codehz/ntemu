@@ -156,6 +156,7 @@ public:
     NTSTATUS file_completion(u64 file, u32 cls, u64& port, u64& key);
     NTSTATUS object_counts(u64 id, u32& handles, u32& pointers);
     std::vector<u64> list_transfers();
+    const u64* map_handle_epoch();
     NTSTATUS duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
                             u32 access, u32 options, u64& result);
     NTSTATUS lookup_handle(u64 handle, InheritedHandle& info);

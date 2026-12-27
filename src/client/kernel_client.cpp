@@ -1,6 +1,7 @@
 #include "kernel_client.hpp"
 
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/syscall.h>
@@ -23,6 +24,16 @@ namespace nt {
 using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
+
+const u64* KernelClient::map_handle_epoch() {
+    std::vector<u8> rsp;
+    int fd = -1;
+    call(Op::HandleEpoch, {}, rsp, -1, &fd);
+    if (fd < 0) return nullptr;
+    auto p = ::mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    ::close(fd);
+    return p == MAP_FAILED ? nullptr : static_cast<const u64*>(p);
+}
 
 namespace {
 

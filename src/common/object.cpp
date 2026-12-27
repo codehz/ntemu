@@ -116,6 +116,10 @@ std::shared_ptr<Object> HandleTable::get(u64 handle) {
     return entry(handle, e) ? e.obj : nullptr;
 }
 
+HandleTable::~HandleTable() {
+    if (epoch_) ::munmap(const_cast<u64*>(epoch_), 4096);
+}
+
 HandleEntry* HandleTable::lookup_locked(u64 handle) {
     if (!handle || handle >= 0x80000000) return nullptr;
     bool remote = handle >= kRemoteHandleBase;
@@ -126,8 +130,13 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
         cached = &entries_[idx];
     } else if (auto it = remote_.find(handle); it != remote_.end()) cached = &it->second;
     if (cached && !transferable(*cached->obj)) return cached;
+    // Only a server-side move can revoke a slot outside mu_. Sample before
+    // validation: a move racing the reply must invalidate the next hit too.
+    if (!epoch_) epoch_ = client().map_handle_epoch();
+    u64 epoch = epoch_ ? __atomic_load_n(epoch_, __ATOMIC_ACQUIRE) : 0;
+    if (cached && epoch && cached->validated_epoch == epoch) return cached;
     InheritedHandle info;
-    if (!ok(client().lookup_handle(handle, info))) {
+    if (!ok(client().lookup_handle(handle, info)) || (cached && cached->obj->server_obj != info.objid)) {
         // A remote move already released this reference. Never release it twice.
         if (cached) {
             if (cached->wait) {
@@ -143,10 +152,16 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
         }
         return nullptr;
     }
-    if (cached) return cached;
+    if (cached) {
+        cached->validated_epoch = epoch;
+        return cached;
+    }
     auto obj = import_object(info);
     if (!obj) return nullptr;
-    return &remote_.emplace(handle, HandleEntry{std::move(obj), info.access, info.attributes}).first->second;
+    auto& entry = remote_[handle];
+    entry = HandleEntry{std::move(obj), info.access, info.attributes};
+    entry.validated_epoch = epoch;
+    return &entry;
 }
 
 bool HandleTable::entry(u64 handle, HandleEntry& out) {

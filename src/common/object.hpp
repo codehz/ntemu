@@ -76,6 +76,7 @@ struct HandleEntry {
     u32 access = 0;
     u32 attributes = 0;
     std::shared_ptr<CompletionWait> wait{};
+    u64 validated_epoch = 0;
 };
 
 // Remote insertions cannot allocate slots in another client's dense table.
@@ -83,6 +84,7 @@ constexpr u64 kRemoteHandleBase = 0x40000000;
 
 class HandleTable {
 public:
+    ~HandleTable();
     u64 insert(std::shared_ptr<Object> obj, u32 access, u32 attributes);
     bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
     std::shared_ptr<Object> get(u64 handle);
@@ -94,6 +96,7 @@ public:
     size_t size();
 
 private:
+    const u64* epoch_ = nullptr;
     HandleEntry* lookup_locked(u64 handle);
     std::map<u64, HandleEntry> remote_;
     std::mutex mu_;

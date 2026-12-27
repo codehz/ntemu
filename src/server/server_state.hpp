@@ -273,8 +273,12 @@ struct ServerJob : Object {
 };
 
 struct ProcState {
+    int epoch_fd = -1;
+    u64* handle_epoch = nullptr;
     std::vector<std::shared_ptr<ServerJob>> jobs;
     ~ProcState() {
+        if (handle_epoch) ::munmap(handle_epoch, 4096);
+        if (epoch_fd >= 0) ::close(epoch_fd);
         if (ready_fd >= 0) ::close(ready_fd);
         if (proc_pidfd >= 0) ::close(proc_pidfd);
         for (auto& [tid, fd] : thread_pidfds)

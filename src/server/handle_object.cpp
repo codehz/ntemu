@@ -1,5 +1,7 @@
 #include "server_internal.hpp"
 
+#include <sys/mman.h>
+
 namespace nt::server {
 
 void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
@@ -401,12 +403,44 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             ss.acquire(dst, entry.objid);
             if (options & 1) {
                 table.erase(it);
+                if (auto epoch = source->second->handle_epoch)
+                    __atomic_add_fetch(epoch, 1, __ATOMIC_RELEASE);
                 ss.release(src, entry.objid);
             }
             BufOut o;
             o.w32(st::SUCCESS);
             o.w64(h);
             reply(conn, o);
+            break;
+        }
+        case Op::HandleEpoch: {
+            close_in_fd();
+            auto pit = ss.procs.find(conn.pid);
+            if (pit == ss.procs.end()) {
+                reply_status(conn, st::INVALID_HANDLE);
+                break;
+            }
+            auto& ps = *pit->second;
+            if (!ps.handle_epoch) {
+                int fd = ::memfd_create("handle-epoch", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+                if (fd >= 0 && ::ftruncate(fd, 4096) == 0) {
+                    void* p = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                    if (p != MAP_FAILED) {
+                        ::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE);
+                        ps.epoch_fd = fd;
+                        ps.handle_epoch = static_cast<u64*>(p);
+                        *ps.handle_epoch = 1;
+                    }
+                }
+                if (!ps.handle_epoch) {
+                    if (fd >= 0) ::close(fd);
+                    reply_status(conn, st::NO_MEMORY);
+                    break;
+                }
+            }
+            BufOut o;
+            o.w32(st::SUCCESS);
+            reply(conn, o, ps.epoch_fd);
             break;
         }
         case Op::LookupHandle: {

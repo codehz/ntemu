@@ -86,6 +86,7 @@ enum class Op : u32 {
     Registry = 83,
     CreateLink = 84,
     IpcControl = 85,
+    HandleEpoch = 86,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
