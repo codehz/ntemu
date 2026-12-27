@@ -420,10 +420,9 @@ NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size) {
     return st::SUCCESS;
 }
 
-NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage>& pending) {
+NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity,
+                   u64& info, std::unique_ptr<SocketMessage>& pending) {
     auto& ep = static_cast<Endpoint&>(file);
-    u64 in = c.arg(6), out = c.arg(8);
-    u32 size = c.arg32(7), capacity = c.arg32(9), code = c.arg32(5);
     LOG_TRACE("[afd] ioctl %x input %u output %u", code, size, capacity);
     auto& vm = AddressSpace::get();
     // SUPER_CONNECT uses the method-neither output slot as its send buffer.

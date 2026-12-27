@@ -1,5 +1,6 @@
 #pragma once
-#include "file_internal.hpp"
+#include "fs.hpp"
+#include <mutex>
 #include <map>
 
 namespace nt {

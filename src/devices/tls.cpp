@@ -6,7 +6,7 @@
 #include <openssl/x509v3.h>
 #include <cstdlib>
 #include <cstring>
-#include "object.hpp"
+#include "tls.hpp"
 #include "log.hpp"
 #include "vm.hpp"
 

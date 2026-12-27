@@ -1,14 +1,8 @@
 #pragma once
 
-#include <sys/stat.h>
 #include "object.hpp"
 
 namespace nt {
-
-struct BasicInfo {
-    u64 CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
-    u32 FileAttributes, pad;
-};
 
 constexpr u32 kFileSyncOptions = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT | NONALERT
 
@@ -34,8 +28,10 @@ inline std::shared_ptr<File> file_of(u64 h, NTSTATUS& s, u32* access = nullptr, 
     return f;
 }
 
-BasicInfo basic_with_statx(const struct stat& sb, const struct statx* sx);
-NTSTATUS errno_status(int e);
+struct KsecDevice : File {
+    std::vector<std::shared_ptr<Event>> notifications;
+};
+
 void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info);
 
 }  // namespace nt

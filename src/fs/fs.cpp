@@ -20,6 +20,55 @@ namespace nt {
 static std::string g_root;
 static constexpr const char16_t* kVolumePrefix = u"\\Device\\HarddiskVolume3";
 
+NTSTATUS errno_status(int e) {
+    switch (e) {
+        case ENOENT: return st::OBJECT_NAME_NOT_FOUND;
+        case ENOTDIR: return st::OBJECT_PATH_NOT_FOUND;
+        case EEXIST: return st::OBJECT_NAME_COLLISION;
+        case EACCES:
+        case EPERM: return st::ACCESS_DENIED;
+        case EISDIR: return st::FILE_IS_A_DIRECTORY;
+        case ENOTEMPTY: return st::DIRECTORY_NOT_EMPTY;
+        case ENOSPC: return 0xC000007F;
+        case EPIPE: return st::PIPE_BROKEN;
+    }
+    return st::UNSUCCESSFUL;
+}
+
+constexpr u32 FILE_ATTRIBUTE_READONLY = 0x1, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_ARCHIVE = 0x20;
+
+static u64 nt_time(const struct stat& sb) {
+    return static_cast<u64>(sb.st_mtim.tv_sec) * 10000000ull + sb.st_mtim.tv_nsec / 100 +
+           116444736000000000ull;
+}
+
+static u64 nt_time(const struct statx_timestamp& ts) {
+    return static_cast<u64>(ts.tv_sec) * 10000000ull + static_cast<u64>(ts.tv_nsec) / 100 +
+           116444736000000000ull;
+}
+
+u32 attributes_of(const struct stat& sb) {
+    if (S_ISDIR(sb.st_mode)) return FILE_ATTRIBUTE_DIRECTORY;
+    if (S_ISFIFO(sb.st_mode) || S_ISSOCK(sb.st_mode)) return FILE_ATTRIBUTE_NORMAL;
+    u32 a = FILE_ATTRIBUTE_ARCHIVE;
+    if (!(sb.st_mode & S_IWUSR)) a |= FILE_ATTRIBUTE_READONLY;
+    return a;
+}
+
+BasicInfo basic_with_statx(const struct stat& sb, const struct statx* sx) {
+    u64 t = nt_time(sb);
+    BasicInfo b{t, t, t, t, attributes_of(sb), 0};
+    if (!sx) return b;
+    auto pick = [&](u32 bit, const struct statx_timestamp& ts, u64 fallback) {
+        return (sx->stx_mask & bit) ? nt_time(ts) : fallback;
+    };
+    b.CreationTime = (sx->stx_mask & STATX_BTIME) ? nt_time(sx->stx_btime) : t;
+    b.LastAccessTime = pick(STATX_ATIME, sx->stx_atime, t);
+    b.LastWriteTime = pick(STATX_MTIME, sx->stx_mtime, t);
+    b.ChangeTime = pick(STATX_CTIME, sx->stx_ctime, t);
+    return b;
+}
+
 void fs_init(const std::string& root) {
     char buf[4096];
     if (realpath(root.c_str(), buf)) g_root = buf;

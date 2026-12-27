@@ -1,10 +1,12 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "file_internal.hpp"
+#include "dir_notify.hpp"
+#include "file_io_internal.hpp"
 #include "fs.hpp"
 #include "log.hpp"
 #include "syscall.hpp"
@@ -234,5 +236,45 @@ NTSTATUS query_directory(Call& c, bool extended) {
 
 NTSYS(NtQueryDirectoryFile) { return query_directory(c, false); }
 NTSYS(NtQueryDirectoryFileEx) { return query_directory(c, true); }
+
+static NTSTATUS notify_directory(Call& c, u32 cls) {
+    NTSTATUS s;
+    auto f = file_of(c.arg(0), s, nullptr, 1);
+    if (!f) return s;
+    if (!f->directory) return st::NOT_A_DIRECTORY;
+    if (cls != 1 && cls != 2) return st::INVALID_INFO_CLASS;
+    u64 iosb = c.arg(4), buf = c.arg(5);
+    u32 len = c.arg32(6), filter = c.arg32(7);
+    bool tree = c.flag(8);
+    if (!filter || (filter & ~0x17fu) || !len || (buf & 3)) return st::INVALID_PARAMETER;
+    auto& as = AddressSpace::get();
+    if (!as.writable(iosb, 16) || !as.writable(buf, len)) return st::ACCESS_VIOLATION;
+    std::shared_ptr<DirectoryWatch> watch;
+    {
+        std::lock_guard lk(f->mu);
+        watch = f->directory_watch;
+        if (!watch || watch->filter != filter || watch->tree != tree) {
+            watch = std::make_shared<DirectoryWatch>(f->fd, filter, tree);
+            if (watch->fd < 0) return errno_status(errno);
+            f->directory_watch = watch;
+        }
+    }
+    if (!file_is_sync(*f))
+        return submit_pending(f, c.arg(1), c.arg(2), c.arg(3), iosb, buf, len, false, 0, cls, {}, -1, watch);
+    u32 used = 0;
+    pollfd ready{watch->fd, POLLIN, 0};
+    do {
+        if (::poll(&ready, 1, -1) < 0) {
+            if (errno == EINTR && !thread_terminating()) { s = st::PENDING; continue; }
+            return errno_status(errno);
+        }
+        s = watch->collect(buf, len, cls, used);
+    } while (s == st::PENDING);
+    complete_io(f, c.arg(1), c.arg(2), c.arg(3), iosb, s, used, false);
+    return s;
+}
+
+NTSYS(NtNotifyChangeDirectoryFile) { return notify_directory(c, 1); }
+NTSYS(NtNotifyChangeDirectoryFileEx) { return notify_directory(c, c.arg32(9)); }
 
 }  // namespace nt

@@ -3,7 +3,7 @@
 #include <netinet/in.h>
 #include <functional>
 #include <unistd.h>
-#include "syscall.hpp"
+#include "object.hpp"
 
 namespace nt {
 u64 watch_socket(int fd, short mask, std::function<void(int)> notify);
@@ -53,5 +53,6 @@ struct SocketMessage {
 NTSTATUS socket_error(int error);
 NTSTATUS afd_open(std::shared_ptr<File>& file, u64 ea, u32 size);
 NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info, std::unique_ptr<SocketMessage>& pending);
-NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage>& pending);
+NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity,
+                   u64& info, std::unique_ptr<SocketMessage>& pending);
 }  // namespace nt

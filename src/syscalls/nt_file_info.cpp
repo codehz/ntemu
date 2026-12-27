@@ -22,41 +22,6 @@
 #endif
 namespace nt {
 
-constexpr u32 FILE_ATTRIBUTE_READONLY = 0x1, FILE_ATTRIBUTE_HIDDEN = 0x2, FILE_ATTRIBUTE_SYSTEM = 0x4,
-              FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_ARCHIVE = 0x20, FILE_ATTRIBUTE_NORMAL = 0x80;
-
-static u64 nt_time(const struct stat& sb) {
-    return static_cast<u64>(sb.st_mtim.tv_sec) * 10000000ull + sb.st_mtim.tv_nsec / 100 +
-           116444736000000000ull;
-}
-
-static u64 nt_time(const struct statx_timestamp& ts) {
-    return static_cast<u64>(ts.tv_sec) * 10000000ull + static_cast<u64>(ts.tv_nsec) / 100 +
-           116444736000000000ull;
-}
-
-static u32 attributes_of(const struct stat& sb) {
-    if (S_ISDIR(sb.st_mode)) return FILE_ATTRIBUTE_DIRECTORY;
-    if (S_ISFIFO(sb.st_mode) || S_ISSOCK(sb.st_mode)) return FILE_ATTRIBUTE_NORMAL;
-    u32 a = FILE_ATTRIBUTE_ARCHIVE;
-    if (!(sb.st_mode & S_IWUSR)) a |= FILE_ATTRIBUTE_READONLY;
-    return a;
-}
-
-BasicInfo basic_with_statx(const struct stat& sb, const struct statx* sx) {
-    u64 t = nt_time(sb);
-    BasicInfo b{t, t, t, t, attributes_of(sb), 0};
-    if (!sx) return b;
-    auto pick = [&](u32 bit, const struct statx_timestamp& ts, u64 fallback) {
-        return (sx->stx_mask & bit) ? nt_time(ts) : fallback;
-    };
-    b.CreationTime = (sx->stx_mask & STATX_BTIME) ? nt_time(sx->stx_btime) : t;
-    b.LastAccessTime = pick(STATX_ATIME, sx->stx_atime, t);
-    b.LastWriteTime = pick(STATX_MTIME, sx->stx_mtime, t);
-    b.ChangeTime = pick(STATX_CTIME, sx->stx_ctime, t);
-    return b;
-}
-
 static BasicInfo basic_of_fd(int fd, const struct stat& sb) {
     struct statx sx{};
     bool ok = fd >= 0 && ::statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT,
