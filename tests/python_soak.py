@@ -1,6 +1,7 @@
 """Sample the same Windows process and private server between workload rounds."""
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import struct
@@ -27,7 +28,8 @@ def run(scenario, rounds, path):
     log = Path(f'build/soak-{scenario}.log')
     report = log.with_suffix('.tsv')
     env = dict(os.environ, NTEMU_SERVER=path, MALLOC_ARENA_MAX='2')
-    args = ['./build/ntemu', '--log', '0', exe, '-u', guest_path('tests/guest/python_soak.py'),
+    level = '1' if scenario == 'manager' else '0'
+    args = ['./build/ntemu', '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
     with log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
             args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
@@ -41,6 +43,13 @@ def run(scenario, rounds, path):
                     raise SystemExit(f'{scenario} round {i}: unexpected {line!r}; see {log}')
                 if i == 0:
                     roles = {'parent': proc.pid, 'server': server_pid(path)}
+                    if scenario == 'manager':
+                        # The first child is the persistent SyncManager. Guest PIDs
+                        # are server IDs, not valid /proc indices.
+                        match = re.search(rb'\[process\] created pid \d+ tid \d+ host (\d+)', log.read_bytes())
+                        if not match:
+                            raise SystemExit(f'Missing Manager host PID; see {log}')
+                        roles['manager'] = int(match[1])
                 for role, pid in roles.items():
                     print(i, role, *sample(pid), sep='\t', file=out, flush=True)
                 proc.stdin.write(b'next\n')
@@ -57,6 +66,6 @@ exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
 rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))
 if rounds < 4:
     raise SystemExit('NTEMU_SOAK_ROUNDS must be at least 4')
-for scenario in ['pools']:
+for scenario in ['pools', 'manager']:
     with tempfile.TemporaryDirectory() as directory:
         run(scenario, rounds, directory + '/nt.sock')
