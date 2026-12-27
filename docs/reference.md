@@ -240,7 +240,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 
 1. ntdll 读 PEB/ProcessParameters；`NtQueryPerformanceCounter`、一堆 `NtProtectVirtualMemory`
    （只读页临时改为 RW 再改回）、`NtQueryVirtualMemory(MemoryImageInformation=6)`。
-2. 试探性 syscall：`NtManageHotPatch`、`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket` 等，
+2. 试探性 syscall：`NtManageHotPatch`、`NtCreateWaitCompletionPacket` 等，
    失败可忽略。注册表探测（现在由 SQLite 注册表从真实 hive 导入提供）：
    - `\Registry\Machine\System\CurrentControlSet\Control\Nls\CodePage`
    - `\Registry\MACHINE\System\CurrentControlSet\Control\Session Manager`
@@ -361,7 +361,7 @@ ntemu 的 `src/syscalls/nt_csr.cpp` 做了单进程最小版：
   （FileFsDeviceInformation class 4）区分 disk/pipe。
 - `tools/hello.c` 的 `GetStdHandle/WriteFile/ExitProcess` 足以验证加载链；`make check`
   也会运行真实 `cmd.exe /c echo hello world`。
-- 已知未实现/可选失败：`NtCreateIoCompletion`、`NtCreateWaitCompletionPacket`、
+- 已知未实现/可选失败：`NtCreateWaitCompletionPacket`、
   `NtQuerySecurityAttributesToken`、APC 排队等。未绑定服务在 `--log >= 1` 时首次触发会提示；
   判断影响时需检查调用者是否有回退路径，不能只统计日志次数。
   当前缺口清单见 [gaps.md](gaps.md)。

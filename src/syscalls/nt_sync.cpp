@@ -4,6 +4,7 @@
 #include <sched.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <climits>
@@ -19,6 +20,7 @@
 #include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
+#include "vm.hpp"
 
 namespace nt {
 
@@ -298,6 +300,104 @@ NTSYS(NtQueryMutant) {
     *gp<u64>(c.arg(2) + 8) = 0;
     if (c.arg(4)) *gp<u32>(c.arg(4)) = 16;
     return st::SUCCESS;
+}
+
+// ---- completion ports ----------------------------------------------------------------------
+
+namespace {
+NTSTATUS completion_handle(Call& c, bool create) {
+    if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    std::u16string path;
+    NTSTATUS s = object_path(c.arg(2), path);
+    if (!ok(s)) return s;
+    u32 attrs = handle_attributes(c.arg(2));
+    auto ni = create ? client().create_completion(path, attrs & OBJ_OPENIF) : client().lookup_name(path);
+    if (!ok(ni.status)) return ni.status;
+    auto port = std::make_shared<Object>(ObjType::IoCompletion);
+    s = ni.kind == static_cast<u32>(port->type) ? client().get_sync_fd(ni.objid, port->sync_fd)
+                                               : st::OBJECT_TYPE_MISMATCH;
+    if (!ok(s)) {
+        client().release_object(ni.objid);
+        return s;
+    }
+    port->server_obj = ni.objid;
+    *gp<u64>(c.arg(0)) = handles().insert(port, c.arg32(1), attrs);
+    return ni.status;
+}
+
+NTSTATUS remove_packets(u64 handle, CompletionPacket* packets, u32 capacity, u32& count, u64 timeout) {
+    NTSTATUS s;
+    auto port = ref_as<Object>(handle, ObjType::IoCompletion, s);
+    if (!port) return s;
+    if (timeout && !AddressSpace::get().readable(timeout, sizeof(i64))) return st::ACCESS_VIOLATION;
+    // A competing consumer can drain the FIFO between notification and RPC.
+    // Keep both the original object and the original deadline across retries.
+    u64 deadline = wait_timeout_ns(gp<const u64>(timeout));
+    for (;;) {
+        s = client().remove_completion(port->server_obj, packets, capacity, count);
+        if (s == st::INVALID_HANDLE) return st::ABANDONED;
+        if (s != st::TIMEOUT || !deadline) return s;
+        int dev = ntsync_device_fd();
+        if (dev < 0) return st::NOT_SUPPORTED;
+        u32 index = 0;
+        int r;
+        do {
+            r = ntsync::wait_any(dev, &port->sync_fd, 1, t_self->tid, deadline, &index);
+        } while (r == -EINTR);
+        if (r == -ETIMEDOUT) return st::TIMEOUT;
+        if (r < 0) return err_status(r);
+    }
+}
+}  // namespace
+
+NTSYS(NtCreateIoCompletion) { return completion_handle(c, true); }
+NTSYS(NtOpenIoCompletion) { return completion_handle(c, false); }
+
+NTSYS(NtQueryIoCompletion) {
+    if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
+    if (c.arg32(3) != sizeof(u32)) return st::INFO_LENGTH_MISMATCH;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(2), 4) || (c.arg(4) && !vm.writable(c.arg(4), 4))) return st::ACCESS_VIOLATION;
+    NTSTATUS s;
+    auto port = ref_as<Object>(c.arg(0), ObjType::IoCompletion, s);
+    if (!port) return s;
+    s = client().query_completion(port->server_obj, *gp<u32>(c.arg(2)));
+    if (ok(s) && c.arg(4)) *gp<u32>(c.arg(4)) = sizeof(u32);
+    return s;
+}
+
+NTSYS(NtSetIoCompletion) {
+    NTSTATUS s;
+    auto port = ref_as<Object>(c.arg(0), ObjType::IoCompletion, s);
+    if (!port) return s;
+    return client().post_completion(port->server_obj, {c.arg(1), c.arg(2), {c.arg32(3), c.arg(4)}});
+}
+
+NTSYS(NtRemoveIoCompletion) {
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(1), 8) || !vm.writable(c.arg(2), 8) || !vm.writable(c.arg(3), sizeof(IoStatusBlock)))
+        return st::ACCESS_VIOLATION;
+    CompletionPacket p;
+    u32 count;
+    NTSTATUS s = remove_packets(c.arg(0), &p, 1, count, c.arg(4));
+    if (s == st::SUCCESS) {
+        *gp<u64>(c.arg(1)) = p.key;
+        *gp<u64>(c.arg(2)) = p.context;
+        *gp<IoStatusBlock>(c.arg(3)) = p.iosb;
+    }
+    return s;
+}
+
+NTSYS(NtRemoveIoCompletionEx) {
+    u32 capacity = std::min(c.arg32(2), proto::kCompletionBatch);
+    if (!capacity) return st::INVALID_PARAMETER;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(1), capacity * sizeof(CompletionPacket)) || !vm.writable(c.arg(3), 4))
+        return st::ACCESS_VIOLATION;
+    u32 count = 0;
+    NTSTATUS s = remove_packets(c.arg(0), gp<CompletionPacket>(c.arg(1)), capacity, count, c.arg(4));
+    *gp<u32>(c.arg(3)) = count;
+    return s;
 }
 
 // ---- semaphores ----------------------------------------------------------------------------

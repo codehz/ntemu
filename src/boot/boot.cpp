@@ -468,7 +468,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
                 obj = std::make_shared<Object>(static_cast<ObjType>(di.type));
                 break;
         }
-        if (is_waitable_type(obj->type)) {
+        if (is_waitable_type(obj->type) || obj->type == ObjType::IoCompletion) {
             NTSTATUS fs = client().get_sync_fd(ih.objid, obj->sync_fd);
             if (!nt::ok(fs) || obj->sync_fd < 0) {
                 LOG_TRACE("[boot] inherited handle %llu ntsync fd failed 0x%x",

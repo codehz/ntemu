@@ -667,7 +667,6 @@ NTSYS(NtQueryWnfStateData) {
     return st::SUCCESS;
 }
 NTSYS(NtManageHotPatch) { return st::SUCCESS; }
-NTSYS(NtCreateIoCompletion) { return st::NOT_SUPPORTED; }
 NTSYS(NtCreateWaitCompletionPacket) { return st::NOT_SUPPORTED; }
 NTSYS(NtApphelpCacheControl) { return st::SUCCESS; }
 NTSYS(NtQuerySecurityAttributesToken) { return st::NOT_SUPPORTED; }
