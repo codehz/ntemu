@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <chrono>
 #include <set>
+#include <utility>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -188,29 +189,37 @@ NTSYS(NtQueryInformationProcess) {
 
 static NTSTATUS replace_tls(u64 buf, u32 len) {
     if (len < 16) return st::INFO_LENGTH_MISMATCH;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(buf, len)) return st::ACCESS_VIOLATION;
     u32 op = *gp<u32>(buf + 4);
-    u32 count = std::min<u32>(*gp<u32>(buf + 8), (len - 16) / 24);
+    u32 count = *gp<u32>(buf + 8);
+    if (count > (len - 16) / 24) return st::INFO_LENGTH_MISMATCH;
     u32 index = *gp<u32>(buf + 12);
     if (op > 1) return st::INVALID_PARAMETER;
     u32 used = 0;
-    Thread* th = t_self;
-    if (th && th->teb) {
+    // The loader supplies one replacement per initialized thread. Entries
+    // left unconsumed are freed and deducted from its TLS thread count.
+    std::lock_guard lock(process().threads_mu);
+    for (const auto& [tid, th] : process().local_threads) {
+        if (used == count) break;
+        if (!th->teb) continue;
         u64 teb = th->teb;
         u64 vec = *gp<u64>(teb + 0x58);
-        if (vec && used < count) {
-            u64 e = buf + 16 + 24ull * used++;
-            u64 fresh = *gp<u64>(e + 8);
-            if (op == 0) {
-                *gp<u64>(e + 8) = gp<u64>(vec)[index];
-                gp<u64>(vec)[index] = fresh;
-            } else {
-                std::memcpy(gp<void>(fresh), gp<void>(vec), 8ull * index);
-                *gp<u64>(teb + 0x58) = fresh;
-                *gp<u64>(e + 8) = (vec == teb + 0x58) ? 0 : vec;
-            }
-            *gp<u64>(e + 16) = th->tid;
-            *gp<u32>(e) = 2;
+        if (!vec) continue;
+        u64 e = buf + 16 + 24ull * used++;
+        u64 fresh = *gp<u64>(e + 8);
+        if (op == 0 && !vm.writable(vec + 8ull * index, 8)) return st::ACCESS_VIOLATION;
+        if (op && index && (!vm.readable(vec, 8ull * index) || !vm.writable(fresh, 8ull * index)))
+            return st::ACCESS_VIOLATION;
+        if (op == 0) {
+            *gp<u64>(e + 8) = std::exchange(gp<u64>(vec)[index], fresh);
+        } else {
+            std::memcpy(gp<void>(fresh), gp<void>(vec), 8ull * index);
+            __atomic_store_n(gp<u64>(teb + 0x58), fresh, __ATOMIC_RELEASE);
+            *gp<u64>(e + 8) = (vec == teb + 0x58) ? 0 : vec;
         }
+        *gp<u64>(e + 16) = tid;
+        *gp<u32>(e) = 2;
     }
     for (u32 i = used; i < count; ++i) *gp<u32>(buf + 16 + 24ull * i) = 0;
     LOG_TRACE("[process] tls %s %u: %u of %u threads", op ? "vector" : "index", index, used, count);
