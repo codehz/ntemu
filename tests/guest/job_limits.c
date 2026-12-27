@@ -68,6 +68,11 @@ void mainCRTStartup(void) {
     job = CreateJobObjectA(0, name);
     port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
     ULONG_PTR binding[2] = {85, (ULONG_PTR)port};
+    // libuv combines exception policy, breakaway and kill-on-close.
+    DWORD extended[36];
+    limits(0x3c00, 0);
+    if (!QueryInformationJobObject(job, 9, extended, sizeof(extended), 0) || extended[4] != 0x3c00)
+        test_fail("extended job flags\n", 16);
     limits(8, 2);
     if (!port || !SetInformationJobObject(job, 7, binding, 16) || !AssignProcessToJobObject(job, GetCurrentProcess()))
         test_fail("self assign\n", 8);

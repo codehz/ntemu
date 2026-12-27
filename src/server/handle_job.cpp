@@ -77,7 +77,9 @@ void Server::handle_job(Conn& conn, BufIn& in) {
             break;
         }
         case JobAction::Limits:
-            if ((arg & ~0x3808ull) || ((arg & 8) && !value)) return reply_status(conn, st::INVALID_PARAMETER);
+            // DIE_ON_UNHANDLED_EXCEPTION (0x400) is queryable; guests already
+            // terminate on unhandled exceptions without a host error dialog.
+            if ((arg & ~0x3c08ull) || ((arg & 8) && !value)) return reply_status(conn, st::INVALID_PARAMETER);
             job->flags = arg;
             job->limit = value;
             break;
