@@ -42,6 +42,12 @@ make test
 
 # 6. 真实 Windows CLI 回归（需要 cmd.exe；缺少的可选工具记为 SKIP）
 make compat
+
+# 7. Windows Python Embeddable 回环网络（需要 --cli，使用未修改的 x64 包）
+curl -fL https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -o .work/python312.zip
+echo '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3  .work/python312.zip' | sha256sum -c -
+unzip .work/python312.zip -d .work/python312
+make python-net  # 也可用 NTEMU_PYTHON 指定已解压的 python.exe
 ```
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，
