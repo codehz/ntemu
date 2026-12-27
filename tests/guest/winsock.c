@@ -160,6 +160,30 @@ static void tcp_errors(void) {
     closesocket(server);
 }
 
+// Cancel after the connection has reached the initial-data phase. Reuse the
+// same accept socket and OVERLAPPED immediately after the event is signaled.
+static void cancel_initial(Socket server, Addr local) {
+    Socket peer = socket(2, 1, 6);
+    Overlapped op = {0};
+    op.event = CreateEventA(0, 1, 0, 0);
+    DWORD n;
+    char buf[65];
+    for (int pass = 0; pass < 2; ++pass) {
+        Socket client = socket(2, 1, 6);
+        if (accept_ex(server, peer, buf, 1, 32, 32, &n, &op) || WSAGetLastError() != 997 ||
+            connect(client, &local, 16) || WaitForSingleObject(op.event, 10) != WAIT_TIMEOUT)
+            fail("pending initial read\n");
+        if (!pass) {
+            if (!CancelIoEx((HANDLE)server, &op) || WaitForSingleObject(op.event, 2000) ||
+                (DWORD)op.status != 0xc0000120) fail("cancel initial read\n");
+        } else if (send(client, "z", 1, 0) != 1 || WaitForSingleObject(op.event, 2000) ||
+                   op.status || op.bytes != 1 || buf[0] != 'z') fail("reuse initial read\n");
+        closesocket(client);
+    }
+    closesocket(peer);
+    CloseHandle(op.event);
+}
+
 static void stress_accept(Socket server, Addr local) {
     enum { width = 8, rounds = 8 };
     HANDLE port = CreateIoCompletionPort((HANDLE)server, 0, 0xace, 1);
@@ -227,6 +251,7 @@ static void tcp_loopback(void) {
     connect_ex(server, local, 0);
     connect_ex(server, local, 5);
     accept_extensions(server, local);
+    cancel_initial(server, local);
     stress_accept(server, local);
     if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
 }

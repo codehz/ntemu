@@ -135,6 +135,7 @@ struct KsecDevice : File {
 };
 
 struct FileIoState {
+    bool closing = false;
     std::mutex mu;
     std::list<std::shared_ptr<PendingOp>> pending;
 };
@@ -402,16 +403,20 @@ void unwatch_socket(u64 id) {
     if (id) io_ring().unwatch(id);
 }
 
-static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0) {
+static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0, bool closing = false) {
     std::shared_ptr<FileIoState> state;
     {
         std::lock_guard lk(f.mu);
+        // An in-flight syscall may already hold a file reference without
+        // having created its pending list when the last handle is closed.
+        if (closing && !f.io_state && f.dev == File::Dev::Afd) f.io_state = std::make_shared<FileIoState>();
         state = f.io_state;
     }
     if (!state) return st::NOT_FOUND;
     std::vector<std::shared_ptr<PendingOp>> hits;
     {
         std::lock_guard lk(state->mu);
+        if (closing) state->closing = true;
         for (auto& op : state->pending) {
             if (issuer && op->issuer != issuer) continue;
             if (request && op->iosb != request) continue;
@@ -495,10 +500,11 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     op->offset = offset;
     auto st = get_io_state(f);
     op->state = st;
+    std::lock_guard lk(st->mu);
+    if (st->closing) return st::CANCELLED;
     put_iosb(iosb, st::PENDING, 0);
     if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
     if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
-    std::lock_guard lk(st->mu);
     st->pending.push_back(op);
     if (!io_ring().submit(*op)) {
         st->pending.remove(op);
@@ -666,7 +672,7 @@ NTSYS(NtOpenFile) {
 }
 
 void File::close_io() {
-    cancel_file_ops(*this, 0);
+    cancel_file_ops(*this, 0, 0, true);
     std::lock_guard lk(mu);
     if (completion_port) client().release_object(completion_port->server_obj);
     completion_port.reset();
