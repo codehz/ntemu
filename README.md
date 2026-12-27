@@ -19,7 +19,7 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 ## 快速开始
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
-异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
+异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
 
 ```bash
 # 1. 提取 rootfs 和 CLI、网络测试依赖（需要 7z / wimlib-imagex）
@@ -134,7 +134,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
   两个 Windows HTTP 目标还验证同步和异步定长分段 POST、异步并发 GET、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。WinHTTP 另验证由调用方显式分帧的 HTTP/1.1 chunked 上传。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
   `python3 tests/windows_http.py --uploads-only [--https]` 验证两个客户端在接收端暂停读取时的 8 MiB 异步上传、数据完整性、挂起写入取消和发送超时。
-  `make windows-proxy` 使用临时 root 验证读取当前用户的代理、绕过列表和 PAC URL，两个客户端显式应用静态设置，以及 WinHTTP 的 DNS WPAD 发现；不含自动执行 PAC。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。
+  `make windows-proxy` 验证当前用户代理、绕过列表、DNS WPAD 发现及 `WinHttpGetProxyForUrl` 的显式 PAC URL。分发时将 `ntpac` 放在 `ntemu` 旁；脚本下载不使用代理，支持 HTTP/HTTPS。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。
   `tests/http_policy.py` 验证 POST 重定向、禁止自动跳转、循环限制和显式 HTTP 代理；加 `--https` 验证 CONNECT 隧道、源站 SNI 和不可信证书拒绝。跨主机用例由客户端禁用自动跳转，检查 `Location` 后另建请求，不复制 `Authorization`。测试代理只连接本地测试服务。
   WinHTTP 自动重发 307/308 的 POST；WinINet 遇到 307 时要求确认（12168），测试客户端仅对同源相对路径显式重发一次 307/308 的 POST。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
