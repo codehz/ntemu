@@ -116,10 +116,20 @@ NTSYS(NtDuplicateObject) {
         *gp<u64>(target_out) = handles().insert(obj, access, handle_attributes);
     }
     if (close_source && source_real_handle) {
-        if (obj->server_obj) client().release_object(obj->server_obj);
-        handles().close(source_handle);
+        u64 id = 0;
+        auto status = handles().close(source_handle, id);
+        if (!ok(status)) return status;
+        if (id) client().release_object(id);
     }
     return st::SUCCESS;
+}
+
+NTSYS(NtSetInformationObject) {
+    if (c.arg32(1) != 4) return st::INVALID_INFO_CLASS;
+    if (c.arg32(3) != 2) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), 2)) return st::ACCESS_VIOLATION;
+    auto flags = gp<const u8>(c.arg(2));
+    return handles().set_flags(c.arg(0), flags[0], flags[1]);
 }
 
 NTSYS(NtQueryObject) {
@@ -150,7 +160,7 @@ NTSYS(NtQueryObject) {
                 s = st::ACCESS_VIOLATION;
             } else {
                 gp<u8>(buf)[0] = (e.attributes & OBJ_INHERIT) ? 1 : 0;
-                gp<u8>(buf)[1] = 0;
+                gp<u8>(buf)[1] = e.attributes & 1;
                 s = st::SUCCESS;
             }
             break;

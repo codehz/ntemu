@@ -687,11 +687,10 @@ void File::close_io() {
 
 NTSYS(NtClose) {
     u64 h = c.arg(0);
-    HandleEntry e;
-    if (handles().entry(h, e) && e.obj) {
-        if (e.obj->server_obj) client().release_object(e.obj->server_obj);
-    }
-    return handles().close(h);
+    u64 id = 0;
+    auto status = handles().close(h, id);
+    if (ok(status) && id) client().release_object(id);
+    return status;
 }
 
 // ---- read/write ----------------------------------------------------------------------------
@@ -884,6 +883,20 @@ NTSYS(NtCancelIoFileEx) {
 
 // ---- information --------------------------------------------------------------------------
 
+static void file_stat_info(u64 buf, u32 cls, const struct stat& sb, const BasicInfo& bi, u32 access) {
+    *gp<u64>(buf) = sb.st_ino;
+    std::memcpy(gp<void>(buf + 8), &bi, 32);
+    *gp<u64>(buf + 40) = align_up(static_cast<u64>(sb.st_size), 4096);
+    *gp<u64>(buf + 48) = sb.st_size;
+    *gp<u32>(buf + 56) = bi.FileAttributes;
+    *gp<u32>(buf + 64) = sb.st_nlink;
+    if (cls == 77) {
+        *gp<u32>(buf + 68) = 7; // FILE_DEVICE_DISK
+        *gp<u64>(buf + 80) = 0xC1D00001;
+        *gp<u64>(buf + 88) = sb.st_ino;
+    } else *gp<u32>(buf + 68) = access;
+}
+
 static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written) {
     struct stat sb {};
     bool have = f->fd >= 0 && fstat(f->fd, &sb) == 0;
@@ -1013,19 +1026,11 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             *gp<u64>(buf + 16) = 0;
             return st::SUCCESS;
         }
-        case 68: {  // FileStatInformation
-            if (!need(0x48)) return st::INFO_LENGTH_MISMATCH;
-            std::memset(gp<void>(buf), 0, 0x48);
-            if (have) {
-                *gp<u64>(buf) = static_cast<u64>(sb.st_ino);
-                BasicInfo bi = basic_of_fd(f->fd, sb);
-                std::memcpy(gp<void>(buf + 8), &bi, 32);
-                *gp<u64>(buf + 40) = align_up(static_cast<u64>(sb.st_size), 4096);
-                *gp<u64>(buf + 48) = static_cast<u64>(sb.st_size);
-                *gp<u32>(buf + 56) = bi.FileAttributes;
-                *gp<u32>(buf + 64) = static_cast<u32>(sb.st_nlink);
-                *gp<u32>(buf + 68) = f->access;
-            }
+        case 68: // FileStatInformation
+        case 77: { // FileStatBasicInformation
+            if (!need(cls == 77 ? 104 : 72)) return st::INFO_LENGTH_MISMATCH;
+            std::memset(gp<void>(buf), 0, written);
+            if (have) file_stat_info(buf, cls, sb, basic_of_fd(f->fd, sb), f->access);
             return st::SUCCESS;
         }
     }
@@ -1160,6 +1165,25 @@ static NTSTATUS attributes_from_path(u64 attrs, struct stat& sb, NTSTATUS& error
     return st::SUCCESS;
 }
 
+NTSYS(NtQueryInformationByName) {
+    u32 cls = c.arg32(4);
+    if (cls != 68 && cls != 77) return st::INVALID_INFO_CLASS;
+    u32 size = cls == 77 ? 104 : 72;
+    if (c.arg32(3) < size) return st::INFO_LENGTH_MISMATCH;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(1), sizeof(IoStatusBlock)) || !vm.writable(c.arg(2), size)) return st::ACCESS_VIOLATION;
+    struct stat sb;
+    BasicInfo bi{};
+    NTSTATUS s;
+    attributes_from_path(c.arg(0), sb, s, &bi);
+    if (ok(s)) {
+        std::memset(gp<void>(c.arg(2)), 0, size);
+        file_stat_info(c.arg(2), cls, sb, bi, 0);
+    }
+    put_iosb(c.arg(1), s, ok(s) ? size : 0);
+    return s;
+}
+
 NTSYS(NtQueryAttributesFile) {
     struct stat sb;
     BasicInfo bi{};
@@ -1198,17 +1222,18 @@ NTSYS(NtQueryVolumeInformationFile) {
             const char16_t* label = u"Windows";
             const u32 label_bytes = 7 * 2;
             const u32 need = 0x12 + label_bytes;
-            written = need;
-            if (len < need) {
+            written = std::min(len, need);
+            if (len < 0x12) {
                 r = st::INFO_LENGTH_MISMATCH;
                 break;
             }
-            std::memset(gp<void>(buf), 0, need);
+            if (len < need) r = st::BUFFER_OVERFLOW;
+            std::memset(gp<void>(buf), 0, written);
             *gp<u64>(buf) = 134000000000000000ull;
             *gp<u32>(buf + 8) = 0xC1D00001;  // volume serial
             *gp<u32>(buf + 12) = label_bytes;
             *gp<u8>(buf + 16) = 0;  // SupportsObjects
-            std::memcpy(gp<void>(buf + 18), label, label_bytes);
+            std::memcpy(gp<void>(buf + 18), label, written - 18);
             break;
         }
         case 2: {  // FileFsLabelInformation

@@ -90,7 +90,16 @@ bool HandleTable::entry(u64 handle, HandleEntry& out) {
     return true;
 }
 
-NTSTATUS HandleTable::close(u64 handle) {
+NTSTATUS HandleTable::set_flags(u64 handle, bool inherit, bool protect) {
+    std::lock_guard lk(mu_);
+    u64 idx = handle / 4 - 1;
+    if (idx >= entries_.size() || !entries_[idx].obj) return st::INVALID_HANDLE;
+    auto& flags = entries_[idx].attributes;
+    flags = (flags & ~3u) | (inherit ? OBJ_INHERIT : 0) | (protect ? 1 : 0);
+    return st::SUCCESS;
+}
+
+NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
     std::shared_ptr<Object> dropped;
     bool last_file = false;
     {
@@ -99,6 +108,8 @@ NTSTATUS HandleTable::close(u64 handle) {
         if (!handle || handle > 0xFFFFFFFFull) return st::INVALID_HANDLE;
         u64 idx = handle / 4 - 1;
         if (idx >= entries_.size() || !entries_[idx].obj) return st::INVALID_HANDLE;
+        if (entries_[idx].attributes & 1) return 0xc0000235; // STATUS_HANDLE_NOT_CLOSABLE
+        server_obj = entries_[idx].obj->server_obj;
         dropped = std::move(entries_[idx].obj);
         entries_[idx] = {};
         free_.push_back(static_cast<u32>(idx));

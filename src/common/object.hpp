@@ -51,7 +51,8 @@ public:
     bool insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access, u32 attributes);
     std::shared_ptr<Object> get(u64 handle);
     bool entry(u64 handle, HandleEntry& out);
-    NTSTATUS close(u64 handle);
+    NTSTATUS set_flags(u64 handle, bool inherit, bool protect);
+    NTSTATUS close(u64 handle, u64& server_obj);
     std::vector<std::pair<u64, HandleEntry>> snapshot();
     size_t size();
 
