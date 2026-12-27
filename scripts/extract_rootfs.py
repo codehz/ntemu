@@ -40,6 +40,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "findstr.exe", "where.exe", "sort.exe",
     "C_437.NLS",
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll",
+    "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
     "wship6.dll", "winrnr.dll", "NapiNSP.dll", "dsparse.dll", "FWPUCLNT.DLL",

@@ -301,6 +301,33 @@ def consume_batches(control, depth):
         assert all(b[1] == a[1] + 1 for a, b in zip(batch, batch[1:]))
         packets.extend(batch)
     control.send(packets)
+    assert control.recv() == 'wait'
+    control.send('waiting')
+    control.send(dequeue(1, 200))
+
+
+def cancel_among_waiters(ctx, port, active):
+    import _overlapped as ov
+
+    reader, writer = ctx.Pipe()
+    with reader, writer:
+        assert ov.CreateIoCompletionPort(reader.fileno(), port, 71, 0) == port
+        request = ov.Overlapped(0)
+        request.ReadFile(reader.fileno(), 64)
+        assert request.pending
+        for _, control in active:
+            control.send('wait')
+        for _, control in active:
+            assert control.recv() == 'waiting'
+        # Four one-entry waits share a cancellation and a successful post.
+        # The two losing consumers must time out without taking stale entries.
+        request.cancel()
+        ov.PostQueuedCompletionStatus(port, 9, 72, 1)
+        results = [control.recv() for _, control in active]
+        assert results.count([]) == 2, results
+        assert [(0xc0000120, 0, 71, request.address)] in results, results
+        assert [(0, 9, 72, 1)] in results, results
+        assert not request.pending
 
 
 def consumers(ctx, iteration, depth, batched):
@@ -341,6 +368,9 @@ def consumers(ctx, iteration, depth, batched):
             for packet in control.recv():
                 assert packet in expected, ('duplicate or unexpected packet', packet)
                 expected.remove(packet)
+        if batched:
+            cancel_among_waiters(ctx, port, active)
+        for child, _ in active:
             child.join(5)
             assert child.exitcode == 0, child.exitcode
         assert not expected and ov.GetQueuedCompletionStatus(port, 0) is None
