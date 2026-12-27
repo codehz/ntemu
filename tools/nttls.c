@@ -5,7 +5,8 @@ typedef unsigned short W;
 typedef unsigned int U;
 typedef unsigned long long Size;
 typedef void* Handle;
-typedef struct { void* object; Size tag; } SecHandle;
+// SspiCli caches dwLower per package. Only dwUpper is per handle.
+typedef struct { void* package; void* object; } SecHandle;
 typedef struct { U size, type; Byte* data; } Buffer;
 typedef struct { U version, count; Buffer* buffers; } Desc;
 typedef struct { U flags; W version, rpc; U max_token; void *name, *comment; } Package;
@@ -63,8 +64,7 @@ static U acquire(void* principal, void* name, U use, void* id, const U* auth, vo
     if (use != 2 || key || !cred) return UNSUPPORTED;
     // No client certificates or custom credential stores.
     if (auth && ((auth[0] != 4 && auth[0] != 5) || auth[1])) return UNSUPPORTED;
-    cred->object = &acquire;
-    cred->tag = 0;
+    *cred = (SecHandle){&acquire, &acquire};
     if (expiry) *expiry = 0x7fffffffffffffffULL;
     return 0;
 }
@@ -155,7 +155,7 @@ static U initialize(SecHandle* cred, SecHandle* old, void* target, U flags, U re
         if (!ctx) return NOMEM;
         ctx->file = CreateFileW(L"\\\\?\\GLOBALROOT\\Device\\NtemuTls", 0, 3, 0, 3, 0, 0);
         if (ctx->file == (Handle)-1) { release(ctx); return INTERNAL; }
-        *handle = (SecHandle){ctx, 0};
+        *handle = (SecHandle){&acquire, ctx};
         status = request(ctx, START, dns, n, &n);
         Buffer* protocols = find(in, 18); // SECBUFFER_APPLICATION_PROTOCOLS
         if (!status && protocols) status = offer(ctx, protocols);
