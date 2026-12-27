@@ -3,7 +3,7 @@ CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-fram
 LDLIBS ?= -luring -lssl -lcrypto -lidn2
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net services syscalls
+INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host syscalls
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
@@ -221,6 +221,14 @@ build/tests/registry_read.exe: tests/guest/registry.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DREGISTRY_READ_ONLY $< -o build/tests/registry_read.obj
 	$(LLD_WIN) build/tests/registry_read.obj /out:$@
+
+.PHONY: lrpc-codec
+lrpc-codec: build/tests/lrpc_codec
+	@$<
+
+build/tests/lrpc_codec: tests/rpc/codec.cpp src/rpc/lrpc.cpp src/rpc/lrpc.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
 .PHONY: registry-host
 registry-host: build/tests/cm_names build/tests/cm_hive build/tests/cm_tree build/tests/cm_info build/tests/cm_hive_io

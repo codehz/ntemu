@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "dns_rpc.hpp"
+#include "lrpc.hpp"
 #include "scm_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
@@ -19,7 +20,7 @@ namespace nt::local_rpc {
 namespace {
 struct LocalService {
     std::u16string_view name;
-    u32 interface[5];
+    lrpc::Interface interface;
     decltype(&dns_rpc) call;
 };
 constexpr LocalService services[] = {
@@ -124,32 +125,32 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
         *gp<u64>(args.length) = total;
         return st::SUCCESS;
     };
-    auto word = [&](size_t offset) {
-        u32 value;
-        std::memcpy(&value, io.data.data() + offset, sizeof(value));
-        return value;
-    };
-    if (header.total == 112 && word(40) == 1) {
+    // Use the validated header snapshot even if the guest changed total during capture.
+    std::memcpy(io.data.data() + offsetof(Message, total), &header.total, sizeof(header.total));
+    if (auto bind = lrpc::parse_bind(io.data)) {
         // Bind only the matching service interface and negotiate NDR32.
-        LOG_TRACE("[lrpc] bind %x %x %x %x %x mask %x", word(52), word(56), word(60), word(64), word(68), word(72));
-        if (std::memcmp(io.data.data() + 52, rpc->service.interface, sizeof(rpc->service.interface)) ||
-            !(word(72) & 1)) return st::NOT_SUPPORTED;
+        const auto& id = bind->interface;
+        LOG_TRACE("[lrpc] bind %x %x %x %x %x mask %x", id.data[0], id.data[1], id.data[2], id.data[3],
+                  id.version, bind->syntax_mask);
+        if (!lrpc::accepts(*bind, rpc->service.interface)) return st::NOT_SUPPORTED;
         if (capacity < header.total) return st::BUFFER_TOO_SMALL;
         std::memcpy(gp<void>(args.receive), io.data.data(), header.total);
-        *gp<u32>(args.receive + 72) = 1;
+        *gp<u32>(args.receive + lrpc::syntax_mask_offset) = 1;
         rpc->bound = true;
         return reply(header.total);
     }
-    if (!rpc->bound || header.total < 104 || word(40) != 0) return st::NOT_SUPPORTED;
+    if (!rpc->bound) return st::NOT_SUPPORTED;
+    auto request = lrpc::parse_request(io.data);
+    if (!request) return st::NOT_SUPPORTED;
     constexpr u32 prefix = 64;
     if (capacity < prefix) return st::BUFFER_TOO_SMALL;
     u32 bytes = 0;
     if (rpc->service.call) {
-        s = rpc->service.call(word(60), std::span(io.data).subspan(104),
+        s = rpc->service.call(request->opnum, request->input,
                               {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
-        LOG_TRACE("[lrpc] op %u input %u output %u status %x", word(60), header.total - 104, bytes, s);
+        LOG_TRACE("[lrpc] op %u input %u output %u status %x", request->opnum, u32(request->input.size()), bytes, s);
         if (!ok(s)) return s;
-    } else if (word(60) == 0 && header.total == 112) {
+    } else if (request->opnum == 0 && header.total == 112) {
         // SspiCli enumerates by binding index zero before scanning user
         // providers. Publish the local catalog, not an authentication SSP.
         bytes = 32;
@@ -158,11 +159,13 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
         std::memset(result, 0, bytes);
         result[1] = 1; // binding count
         result[3] = 1; // non-null NDR context UUID
-    } else if (word(60) == 15 && header.total == 148) {
+    } else if (request->opnum == 15 && header.total == 148) {
         // GetUserNameExW: context, aligned CLIENT_ID and EXTENDED_NAME_FORMAT.
         // Match the local account in boot.cpp, without claiming a domain identity.
         std::u16string_view name;
-        switch (word(144) & 0xffff) {
+        u32 format;
+        std::memcpy(&format, io.data.data() + 144, sizeof(format));
+        switch (format & 0xffff) {
         case 2: name = u"NTEMU\\user"; break; // NameSamCompatible
         case 3: case 13: name = u"user"; break; // NameDisplay, NameGivenName
         default: break;
@@ -183,8 +186,13 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
             result[3] = st::UNSUCCESSFUL;
         }
     } else {
-        LOG_TRACE("[lsa] method %u size %u", word(60), header.total);
-        if (word(60) != 3 || header.total != 348 || word(124) != 0xd8 || word(128) != 0xd8 ||
+        LOG_TRACE("[lsa] method %u size %u", request->opnum, header.total);
+        auto word = [&](size_t offset) {
+            u32 value;
+            std::memcpy(&value, io.data.data() + offset, sizeof(value));
+            return value;
+        };
+        if (request->opnum != 3 || header.total != 348 || word(124) != 0xd8 || word(128) != 0xd8 ||
             word(172) != 4 || word(196) || word(200))
             return st::NOT_SUPPORTED;
         // LsaCall: context, input length and conformant LPC message.
@@ -210,9 +218,9 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
         packet[32] = 1; // built-in SSPI dispatch
         packet[33] = 0x0001ffff; // version 1, no RPC authentication service
     }
-    std::memset(gp<void>(args.receive + 40), 0, prefix - 40);
-    *gp<u32>(args.receive + 40) = 3; // LRPC_RESPONSE
-    *gp<u32>(args.receive + 52) = word(52);
+    std::memset(gp<void>(args.receive + lrpc::kind_offset), 0, prefix - lrpc::kind_offset);
+    *gp<u32>(args.receive + lrpc::kind_offset) = 3; // LRPC_RESPONSE
+    *gp<u32>(args.receive + lrpc::call_id_offset) = request->call_id;
     return reply(prefix + bytes);
 }
 
