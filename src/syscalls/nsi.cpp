@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <linux/rtnetlink.h>
 #include <ifaddrs.h>
 #include <memory>
 #include <net/if.h>
@@ -225,6 +226,124 @@ u64 link_luid(u32 index, u32 type) {
     return (u64(type) << 48) | (u64(index & 0xffffff) << 24);
 }
 
+// NSI IP table 16. Addresses stay in network order throughout.
+template<size_t N> struct ForwardKey {
+    u32 compartment;
+    u8 prefix[N], bits, reserved[15];
+    u64 luid, next_luid;
+    u8 gateway[N];
+};
+struct ForwardConfig {
+    u32 site, valid, preferred, metric, protocol;
+    u8 loopback, automatic, publish, immortal;
+    u32 reserved;
+};
+template<size_t N> struct ForwardState {
+    u32 age;
+    u8 address[N];
+};
+struct ForwardInfo {
+    u32 origin, index;
+};
+static_assert(sizeof(ForwardKey<4>) == 48 && sizeof(ForwardKey<16>) == 72);
+
+template<size_t N> struct Route {
+    ForwardKey<N> key;
+    ForwardConfig config;
+    ForwardState<N> state;
+    ForwardInfo info;
+    u32 scope;
+    u8 source[N];
+};
+static_assert(sizeof(Route<4>) == 104 && sizeof(Route<16>) == 152);
+
+template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, const rtmsg* msg, int length) {
+    if (msg->rtm_dst_len > N * 8 || msg->rtm_src_len ||
+        (msg->rtm_type != RTN_UNICAST && msg->rtm_type != RTN_LOCAL && msg->rtm_type != RTN_BROADCAST)) return;
+    Route<N> row{};
+    auto& key = row.key;
+    key.compartment = 1;
+    key.bits = msg->rtm_dst_len;
+    auto& config = row.config;
+    config.valid = config.preferred = ~0u;
+    config.immortal = 1;
+    config.loopback = msg->rtm_type == RTN_LOCAL;
+    config.protocol = msg->rtm_protocol == RTPROT_KERNEL ? 2 : 3; // local or net management
+    if (msg->rtm_protocol == RTPROT_DHCP) {
+        config.protocol = 19;
+        row.info.origin = 2;
+    } else if (msg->rtm_protocol == RTPROT_RA) {
+        config.protocol = 4;
+        config.automatic = 1;
+        row.info.origin = 4;
+    }
+    for (auto attr = RTM_RTA(msg); RTA_OK(attr, length); attr = RTA_NEXT(attr, length)) {
+        auto copy = [&](auto& value) {
+            if (RTA_PAYLOAD(attr) == sizeof(value)) std::memcpy(&value, RTA_DATA(attr), sizeof(value));
+        };
+        switch (attr->rta_type) {
+        case RTA_DST: copy(key.prefix); break;
+        case RTA_GATEWAY: copy(key.gateway); break;
+        case RTA_OIF: copy(row.info.index); break;
+        case RTA_PRIORITY: copy(config.metric); break;
+        case RTA_PREFSRC: copy(row.source); break;
+        }
+    }
+    for (auto link = links; link; link = link->ifa_next) {
+        if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
+        auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
+        if (u32(packet->sll_ifindex) != row.info.index) continue;
+        key.luid = key.next_luid = link_luid(row.info.index, link_type(link));
+        std::memcpy(row.state.address, key.prefix, N);
+        rows.put(0, key);
+        struct { ForwardConfig config; u32 reserved; } rw{config, 0};
+        rows.put(1, rw);
+        struct { u32 age, reserved[3]; u8 address[N]; } dynamic{};
+        std::memcpy(dynamic.address, key.prefix, N);
+        rows.put(2, dynamic);
+        rows.put(3, row.info);
+        ++rows.total;
+        return;
+    }
+}
+
+// Include the local table (in particular host routes to loopback addresses).
+NTSTATUS dump_routes(Enumeration& rows, const ifaddrs* links, int family, int fd) {
+    struct {
+        nlmsghdr header;
+        rtmsg route;
+    } request{};
+    request.header = {sizeof(request), RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, 1, 0};
+    request.route.rtm_family = family;
+    sockaddr_nl kernel{};
+    kernel.nl_family = AF_NETLINK;
+    if (sendto(fd, &request, sizeof(request), 0, reinterpret_cast<sockaddr*>(&kernel), sizeof(kernel)) < 0)
+        return st::UNSUCCESSFUL;
+    alignas(nlmsghdr) char buffer[32768];
+    for (;;) {
+        sockaddr_nl sender{};
+        socklen_t size = sizeof(sender);
+        int left = recvfrom(fd, buffer, sizeof(buffer), MSG_TRUNC, reinterpret_cast<sockaddr*>(&sender), &size);
+        if (left < 0 && errno == EINTR) continue;
+        if (left <= 0 || size_t(left) > sizeof(buffer) || sender.nl_pid) return st::UNSUCCESSFUL;
+        for (auto h = reinterpret_cast<nlmsghdr*>(buffer); NLMSG_OK(h, left); h = NLMSG_NEXT(h, left)) {
+            if (h->nlmsg_flags & NLM_F_DUMP_INTR) return st::UNSUCCESSFUL;
+            if (h->nlmsg_type == NLMSG_DONE) {
+                int result = 0;
+                if (h->nlmsg_len >= NLMSG_LENGTH(sizeof(result))) std::memcpy(&result, NLMSG_DATA(h), 4);
+                return result ? st::UNSUCCESSFUL : rows.status;
+            }
+            if (h->nlmsg_type != RTM_NEWROUTE || h->nlmsg_len < NLMSG_LENGTH(sizeof(rtmsg)))
+                return st::UNSUCCESSFUL;
+            auto msg = static_cast<rtmsg*>(NLMSG_DATA(h));
+            if (msg->rtm_family != family) continue;
+            if (family == AF_INET) emit_route<4>(rows, links, msg, RTM_PAYLOAD(h));
+            else emit_route<16>(rows, links, msg, RTM_PAYLOAD(h));
+            if (!ok(rows.status)) return rows.status;
+        }
+    }
+}
+
 NTSTATUS get_parameter(u64 input, u32 length) {
     struct Parameter {
         u64 reserved[2], module, table, store, key;
@@ -294,7 +413,8 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     bool ip_interfaces = ip && q.table == 7;
     // getifaddrs has no anycast or multicast membership rows.
     bool empty = ip && (q.table == 8 || q.table == 9);
-    if (!interfaces && !addresses && !ip_interfaces && !empty) return st::NOT_FOUND;
+    bool routes = ip && q.table == 16;
+    if (!interfaces && !addresses && !ip_interfaces && !empty && !routes) return st::NOT_FOUND;
     bool count_only = true;
     for (auto col : q.columns) if (col.stride) count_only = false;
     if (count_only) q.count = 0;
@@ -303,6 +423,13 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
         if (getifaddrs(&list)) return st::UNSUCCESSFUL;
         std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
         int family = module == ipv4 ? AF_INET : AF_INET6;
+        if (routes) {
+            int netlink = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+            if (netlink < 0) return st::UNSUCCESSFUL;
+            rows.status = dump_routes(rows, list, family, netlink);
+            close(netlink);
+            list = nullptr;
+        }
         int fd = interfaces && q.count ? socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
         for (auto link = list; link && ok(rows.status); link = link->ifa_next) {
             if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
