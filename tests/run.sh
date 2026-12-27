@@ -71,6 +71,7 @@ run pipes "pipes ok"
 run winsock "winsock ok"
 run inet6 "inet6 ok"
 run resolve "resolve ok"
+run adapters "adapters ok"
 rm -f "$dir"/nt-file-*.tmp "$dir"/nt-dir-*.tmp
 
 if [ "$fail" -eq 0 ]; then

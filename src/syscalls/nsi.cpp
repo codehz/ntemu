@@ -1,0 +1,205 @@
+#include "nsi.hpp"
+#include "vm.hpp"
+#include <algorithm>
+#include <bit>
+#include <cstring>
+#include <ifaddrs.h>
+#include <memory>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netpacket/packet.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+namespace nt {
+namespace {
+// NsiEnumerateObjectsAllParametersEx: four optional parallel arrays, in/out count.
+struct Column {
+    u64 data;
+    u32 stride, reserved;
+};
+struct Query {
+    u64 reserved[2], module, table;
+    u32 store, flags;
+    Column columns[4];
+    u64 count;
+};
+static_assert(sizeof(Query) == 112);
+constexpr u32 ndis = 0xeb004a11, ipv4 = 0xeb004a00, ipv6 = 0xeb004a01;
+
+struct CountedName {
+    u16 length;
+    char16_t text[257];
+};
+struct InterfaceStatic {
+    u32 index;
+    CountedName description;
+    u32 type, access, direction, connection;
+    u32 guid[4];
+    u32 reserved[4];
+};
+struct InterfaceDynamic {
+    u32 compartment, network_guid[4];
+    CountedName alias;
+    u32 status, flags, mtu;
+    u16 mac_length;
+    u8 mac[32];
+    u8 reserved[0x290 - 0x246];
+};
+static_assert(sizeof(InterfaceStatic) == 0x238 && sizeof(InterfaceDynamic) == 0x290);
+
+struct AddressKey {
+    u64 luid;
+    u8 address[16];
+};
+struct AddressConfig {
+    u32 preferred, valid, prefix_origin, suffix_origin, prefix, reserved[2];
+};
+struct AddressState {
+    u32 scope, dad;
+};
+
+const void* ip_bytes(const sockaddr* addr) {
+    if (addr->sa_family == AF_INET) return &reinterpret_cast<const sockaddr_in*>(addr)->sin_addr;
+    return &reinterpret_cast<const sockaddr_in6*>(addr)->sin6_addr;
+}
+
+// Match by name, not position: getifaddrs can return several addresses per link.
+bool on_link(const ifaddrs* addr, const ifaddrs* link, int family) {
+    return addr->ifa_addr && addr->ifa_addr->sa_family == family &&
+           !std::strcmp(addr->ifa_name, link->ifa_name);
+}
+
+struct Enumeration {
+    Query query;
+    u64 total = 0;
+    NTSTATUS status = st::SUCCESS;
+
+    template<class T> void put(unsigned column, const T& value) {
+        auto [base, stride, reserved] = query.columns[column];
+        if (!stride || total >= query.count || !ok(status)) return;
+        if (stride > sizeof(value)) {
+            status = st::INVALID_PARAMETER;
+            return;
+        }
+        u64 dest = base + total * stride;
+        if (dest < base || !AddressSpace::get().writable(dest, stride)) {
+            status = st::ACCESS_VIOLATION;
+            return;
+        }
+        std::memcpy(reinterpret_cast<void*>(dest), &value, stride);
+    }
+
+    void interface(const ifaddrs* link, const sockaddr_ll* packet, u32 type, int fd) {
+        InterfaceStatic info{};
+        InterfaceDynamic state{};
+        info.index = packet->sll_ifindex;
+        info.type = type;
+        info.access = type == 24 ? 1 : 2;
+        info.connection = 1;
+        info.guid[0] = info.index;
+        info.guid[1] = 0x454d4e54;
+        info.guid[2] = 0x80;
+        info.guid[3] = 0x01000000;
+        state.compartment = 1;
+        std::copy_n(info.guid, 4, state.network_guid);
+        auto name = widen(link->ifa_name);
+        info.description.length = name.size() * 2;
+        std::copy(name.begin(), name.end(), info.description.text);
+        state.alias = info.description;
+        state.status = (link->ifa_flags & IFF_RUNNING) ? 1 : 2;
+        if (type != 24) {
+            state.mac_length = std::min<size_t>(packet->sll_halen, sizeof(packet->sll_addr));
+            std::memcpy(state.mac, packet->sll_addr, state.mac_length);
+        }
+        ifreq req{};
+        std::strncpy(req.ifr_name, link->ifa_name, IFNAMSIZ - 1);
+        if (!ioctl(fd, SIOCGIFMTU, &req)) state.mtu = req.ifr_mtu;
+        put(2, state);
+        put(3, info);
+    }
+
+    void address(const ifaddrs* addr, u64 luid, int family) {
+        AddressKey key{luid, {}};
+        AddressConfig config{~0u, ~0u, 1, 1, 0, {}};
+        AddressState state{0, 4}; // preferred
+        unsigned length = family == AF_INET ? 4 : 16;
+        std::memcpy(key.address, ip_bytes(addr->ifa_addr), length);
+        if (addr->ifa_netmask) {
+            auto mask = static_cast<const u8*>(ip_bytes(addr->ifa_netmask));
+            for (unsigned i = 0; i < length; ++i) config.prefix += std::popcount(mask[i]);
+        }
+        if (family == AF_INET6)
+            state.scope = reinterpret_cast<const sockaddr_in6*>(addr->ifa_addr)->sin6_scope_id;
+        put(0, key);
+        put(1, config);
+        put(2, state);
+        put(3, u64{});
+    }
+};
+} // namespace
+
+NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
+    if (code != 0x12001b) return st::INVALID_DEVICE_REQUEST;
+    if (length != sizeof(Query)) return st::INVALID_PARAMETER;
+    auto& as = AddressSpace::get();
+    if (!as.readable(input, length) || !as.writable(input + offsetof(Query, count), 8))
+        return st::ACCESS_VIOLATION;
+    Enumeration rows{};
+    auto& q = rows.query;
+    std::memcpy(&q, reinterpret_cast<void*>(input), sizeof(q));
+    if (!as.readable(q.module, 24)) return st::ACCESS_VIOLATION;
+    u32 module;
+    std::memcpy(&module, reinterpret_cast<void*>(q.module + 8), 4);
+    bool ip = module == ipv4 || module == ipv6;
+    bool interfaces = module == ndis && q.table == 1;
+    bool addresses = ip && q.table == 10;
+    bool ip_interfaces = ip && q.table == 7;
+    // getifaddrs has no anycast or multicast membership rows.
+    bool empty = ip && (q.table == 8 || q.table == 9);
+    if (!interfaces && !addresses && !ip_interfaces && !empty) return st::NOT_FOUND;
+    bool count_only = true;
+    for (auto col : q.columns) if (col.stride) count_only = false;
+    if (count_only) q.count = 0;
+    if (!empty) {
+        ifaddrs* list;
+        if (getifaddrs(&list)) return st::UNSUCCESSFUL;
+        std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
+        int family = module == ipv4 ? AF_INET : AF_INET6;
+        int fd = interfaces && q.count ? socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
+        for (auto link = list; link && ok(rows.status); link = link->ifa_next) {
+            if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
+            auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
+            u32 type = link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
+            u64 luid = (u64(type) << 48) | (u64(packet->sll_ifindex & 0xffffff) << 24);
+            if (interfaces) {
+                if (rows.total < q.count) {
+                    rows.put(0, luid);
+                    rows.interface(link, packet, type, fd);
+                }
+                ++rows.total;
+                continue;
+            }
+            for (auto addr = list; addr; addr = addr->ifa_next) {
+                if (!on_link(addr, link, family)) continue;
+                if (ip_interfaces) {
+                    u32 config[60]{}, state[64]{}, info[8]{};
+                    rows.put(0, luid);
+                    rows.put(1, config);
+                    rows.put(2, state);
+                    rows.put(3, info);
+                    ++rows.total;
+                    break;
+                }
+                if (rows.total < q.count) rows.address(addr, luid, family);
+                ++rows.total;
+            }
+        }
+        if (fd >= 0) close(fd);
+    }
+    if (!ok(rows.status)) return rows.status;
+    u64 count = count_only ? rows.total : std::min(rows.total, q.count);
+    std::memcpy(reinterpret_cast<void*>(input + offsetof(Query, count)), &count, sizeof(count));
+    return count < rows.total ? st::BUFFER_OVERFLOW : st::SUCCESS;
+}
+} // namespace nt

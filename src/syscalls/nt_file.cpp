@@ -12,6 +12,7 @@
 #include <sys/eventfd.h>
 #include <liburing.h>
 #include "afd.hpp"
+#include "nsi.hpp"
 #include "dir_notify.hpp"
 
 #include <algorithm>
@@ -779,6 +780,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
     path = canonical_pipe_path(std::move(path));
+    if (path.size() == 7 && upcase(path) == u"\\??\\NSI") path = u"\\Device\\Nsi";
     LOG_TRACE("[file] open %s (access %x disp %u opts %x share %x)", narrow(path).c_str(), access, disposition, options, share);
     {
         std::shared_ptr<File> cf;
@@ -807,6 +809,9 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             (!ea_len && d.starts_with(u"AFD\\") && d.size() > 4 && d.find(u'\\', 4) == d.npos)) {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
+        } else if (d == u"NSI") {
+            f = std::make_shared<File>();
+            f->dev = File::Dev::Nsi;
         } else if (d == u"MOUNTPOINTMANAGER") {
             f = std::make_shared<File>();
             f->dev = File::Dev::MountMgr;
@@ -1288,6 +1293,12 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (f->dev == File::Dev::Nsi) {
+        s = nsi_ioctl(code, inbuf, inlen);
+        if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, 0, !file_is_sync(*f));
+        else put_iosb(iosb, s, 0);
+        return s;
+    }
     if (f->dev == File::Dev::MountMgr) {
         // IOCTL_MOUNTMGR_QUERY_DOS_VOLUME_PATH / PATHS: counted target name
         // in, MOUNTMGR_VOLUME_PATHS containing a UTF-16 MULTI_SZ out.
