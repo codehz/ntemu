@@ -166,8 +166,9 @@ static void authenticate(HANDLE connection, DWORD flags) {
         if (tried) test_fail("rejected", 3);
         DWORD schemes, first, scope;
         if (!WinHttpQueryAuthSchemes(request, &schemes, &first, &scope)) fail_http("schemes");
-        if (scope || !(schemes & 1)) test_fail("unexpected challenge", 2);
-        if (!WinHttpSetCredentials(request, scope, 1, L"origin", auth == 'w' ? L"wrong" : L"fixture", 0))
+        DWORD scheme = schemes & 8 ? 8 : schemes & 1; // Digest before Basic
+        if (scope || !scheme) test_fail("unexpected challenge", 2);
+        if (!WinHttpSetCredentials(request, scope, scheme, L"origin", auth == 'w' ? L"wrong" : L"fixture", 0))
             fail_http("credentials");
         tried = 1;
     }

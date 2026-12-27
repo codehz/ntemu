@@ -1,6 +1,10 @@
 """Native redirect and proxy policy checks using loopback endpoints only."""
 import base64
 from contextlib import contextmanager
+import hashlib
+import hmac
+import secrets
+from urllib.request import parse_http_list, parse_keqv_list
 import http.client
 import http.server
 import os
@@ -98,13 +102,33 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def digest(self, value):
+        if not value or not value.startswith('Digest '):
+            return False
+        fields = parse_keqv_list(parse_http_list(value[7:]))
+        nonce = self.server.nonce
+        if not all(fields.get(k) == v for k, v in dict(username='origin', realm='origin', nonce=nonce,
+                   uri=self.path, qop='auth', nc='00000001', opaque='test').items()) or not fields.get('cnonce'):
+            return False
+        def md5(text):
+            return hashlib.md5(text.encode()).hexdigest()
+        ha1 = md5('origin:origin:fixture')
+        ha2 = md5(f'{self.command}:{self.path}')
+        expected = md5(f"{ha1}:{nonce}:00000001:{fields['cnonce']}:auth:{ha2}")
+        return hmac.compare_digest(fields.get('response', ''), expected)
+
     def authorize(self):
         value = self.headers.get('Authorization')
-        accepted = value == 'Basic ' + base64.b64encode(b'origin:fixture').decode()
+        if self.path == '/digest':
+            accepted = self.digest(value)
+            challenge = f'Digest realm="origin", nonce="{self.server.nonce}", algorithm=MD5, qop="auth", opaque="test"'
+        else:
+            accepted = value == 'Basic ' + base64.b64encode(b'origin:fixture').decode()
+            challenge = 'Basic realm="origin"'
         self.server.auth.append('ok' if accepted else 'wrong' if value else 'missing')
         if not accepted:
             self.send_response(401)
-            self.send_header('WWW-Authenticate', 'Basic realm="origin"')
+            self.send_header('WWW-Authenticate', challenge)
             self.send_header('Content-Length', '0')
             self.end_headers()
         return accepted
@@ -112,7 +136,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def handle_request(self):
         data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         self.server.requests.append((self.command, self.path, data))
-        if self.path == '/basic':
+        if self.path in ('/basic', '/digest'):
             if self.authorize():
                 self.respond(200, b'authorized:' + data)
         elif self.path == '/manual':
@@ -190,14 +214,15 @@ def proxy_http(client, origin, proxy):
     print(f'PASS {client} explicit HTTP proxy and redirected request')
 
 
-def authentication(client, origin):
+def authentication(client, origin, path):
     for wrong in (False, True):
         origin.auth = []
-        guest(client, origin, '/basic', b'rejected' if wrong else b'authorized:' + BODY,
+        origin.nonce = secrets.token_hex(16)
+        guest(client, origin, path, b'rejected' if wrong else b'authorized:' + BODY,
               prefix='w' if wrong else 'u', exit_code=3 if wrong else 0)
         assert origin.auth == ['missing', 'wrong' if wrong else 'ok'], origin.auth
-        assert origin.requests == [('POST', '/basic', BODY)] * 2, origin.requests
-    print(f'PASS {client} Basic challenge, replay and rejection')
+        assert origin.requests == [('POST', path, BODY)] * 2, origin.requests
+    print(f'PASS {client} {path} challenge, replay and rejection')
 
 
 def tunnels(tmp, proxy):
@@ -242,4 +267,5 @@ with serving(Proxy) as proxy:
                 redirects(client, origin)
                 redirect_policy(client, origin)
                 proxy_http(client, origin, proxy)
-                authentication(client, origin)
+                authentication(client, origin, '/basic')
+                authentication(client, origin, '/digest')

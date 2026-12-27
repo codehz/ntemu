@@ -11,7 +11,7 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/winnsi.dll
+build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -28,6 +28,12 @@ build/netns.dll build/winnsi.dll: build/%.dll: tools/%.c
 	@mkdir -p build
 	$(CLANG_WIN) -ffreestanding $< -o build/$*.obj
 	lld-link /dll /noentry /nodefaultlib build/$*.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
+
+build/ntdigest.dll: tools/ntdigest.c
+	@mkdir -p build
+	$(CLANG_WIN) -ffreestanding $< -o build/ntdigest.obj
+	lld-link /dll /noentry /nodefaultlib build/ntdigest.obj /usr/lib/wine/x86_64-windows/libkernel32.a \
+		/usr/lib/wine/x86_64-windows/libbcrypt.a /out:$@
 
 build/nttls.dll: tools/nttls.c
 	@mkdir -p build

@@ -33,7 +33,7 @@ struct Manager::State {
     u64 next_tx = 1, revision = 0;
     u64 namespace_catalog = 0;
     u64 security_providers = 0;
-    std::u16string tls_provider;
+    std::u16string user_providers;
     struct Watch {
         u64 key;
         u32 mask;
@@ -181,7 +181,7 @@ struct Manager::State {
         case Command::Create: break;
         default: {
             auto status = tree.read(req, out);
-            // Expose our user-mode SSP for this session only. Preserve installed
+            // Expose user-mode SSPs for this session only. Preserve installed
             // providers, never write the host build directory into the hive.
             if (security_providers && req.key == security_providers && req.op == Command::QueryValue &&
                 req.name == u"SecurityProviders") {
@@ -193,8 +193,8 @@ struct Manager::State {
                     auto& data = out.values.front().data;
                     while (data.size() >= 2 && !data.back() && !data[data.size() - 2]) data.resize(data.size() - 2);
                     if (!data.empty()) data.insert(data.end(), {',', 0});
-                    auto bytes = reinterpret_cast<const u8*>(tls_provider.c_str());
-                    data.insert(data.end(), bytes, bytes + (tls_provider.size() + 1) * 2);
+                    auto bytes = reinterpret_cast<const u8*>(user_providers.c_str());
+                    data.insert(data.end(), bytes, bytes + (user_providers.size() + 1) * 2);
                 }
             }
             if (namespace_catalog && req.key == namespace_catalog && req.op == Command::QueryValue &&
@@ -314,15 +314,18 @@ struct Manager::State {
         req.name = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
         Reply out;
         std::error_code error;
-        auto dll = std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / "nttls.dll";
-        if (!error && std::filesystem::is_regular_file(dll, error)) {
+        auto dir = std::filesystem::read_symlink("/proc/self/exe", error).parent_path();
+        if (!error) for (auto name : {"nttls.dll", "ntdigest.dll"}) {
+            auto dll = dir / name;
+            if (!std::filesystem::is_regular_file(dll, error)) continue;
+            if (!user_providers.empty()) user_providers += u',';
+            user_providers += u"Z:" + dll.u16string();
+        }
+        if (!user_providers.empty()) {
+            std::replace(user_providers.begin(), user_providers.end(), u'/', u'\\');
             Request providers;
             providers.name = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SecurityProviders";
-            if (ok(execute(providers, out))) {
-                security_providers = out.key.id;
-                tls_provider = u"Z:" + dll.u16string();
-                std::replace(tls_provider.begin(), tls_provider.end(), u'/', u'\\');
-            }
+            if (ok(execute(providers, out))) security_providers = out.key.id;
         }
         auto status = execute(req, out);
         if (status == st::OBJECT_NAME_NOT_FOUND) {
