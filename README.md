@@ -145,7 +145,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   原版 Windows `curl.exe`、WinHTTP 和 WinINet 使用 SSPI 与 `nttls.dll` 建立 HTTPS 连接。分发时将 `nttls.dll` 放在 `ntemu` 旁。
   `make windows-http2`（测试端需要 Python `h2`）验证 WinHTTP 和 WinINet 经 Schannel ALPN 协商 HTTP/2、复用连接、二进制上传及 HTTP/1.1 回退。
   HTTP/2 回归还覆盖异步多路复用、单流取消和复位、流控上传、GOAWAY 后重连、CONNECT 隧道、Basic 认证和跨端口重定向。
-  `make windows-websocket` 验证原版 WinHTTP 的 WS/WSS 升级、分片、异步收发、取消和 CONNECT 代理认证。旧 rootfs 可运行 `python3 scripts/extract_rootfs.py --add Windows/System32/websocket.dll` 补齐依赖。
+  `make windows-websocket` 验证 WS/WSS 升级、文本和二进制分片、扩展长度大消息、空闲 Ping/Pong、关闭写侧后的半关闭、异步收发与取消，以及 CONNECT 代理认证。旧 rootfs 可用 `python3 scripts/extract_rootfs.py --add Windows/System32/websocket.dll` 补齐依赖。
   `make windows-http` 验证源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP 代理 Basic 认证；`make windows-https` 还验证 CONNECT 代理认证。分发时将 `ntdigest.dll` 放在 `ntemu` 旁。Basic 本身不加密凭据，测试只使用本地临时服务和测试账号。
   `make windows-https` 验证本地 HTTPS、主机名不匹配和不受信任的证书。Schannel 兼容提供程序使用宿主 OpenSSL 校验对端；
   Windows 证书链检查可读取当前进程的 PEM 根证书，既不写入注册表也不替换已有 Windows 根证书。暂不支持入站 TLS 和客户端证书。

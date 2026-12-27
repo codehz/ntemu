@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 
 from http_policy import Proxy, serving
 
@@ -16,15 +17,22 @@ class Peer(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
     def frame(self):
-        opcode, length = self.rfile.read(2)
-        assert 128 <= length < 254, 'expected masked short frame'
-        mask = self.rfile.read(4)
-        data = self.rfile.read(length - 128)
-        return opcode, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        first = self.rfile.read(2)
+        assert len(first) == 2
+        opcode, length = first
+        final, masked, length = opcode >> 7, length >> 7, length & 127
+        if length == 126:
+            length = int.from_bytes(self.rfile.read(2), 'big')
+        elif length == 127:
+            length = int.from_bytes(self.rfile.read(8), 'big')
+        mask = self.rfile.read(4) if masked else b''
+        data = self.rfile.read(length)
+        self.last_final = final
+        return opcode & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if masked else data
 
     def do_GET(self):
         self.close_connection = True
-        self.connection.settimeout(5)
+        self.connection.settimeout(45)
         assert self.headers['Upgrade'].lower() == 'websocket'
         assert 'upgrade' in self.headers['Connection'].lower()
         assert self.headers['Sec-WebSocket-Version'] == '13'
@@ -43,15 +51,53 @@ class Peer(http.server.BaseHTTPRequestHandler):
         elif self.path == '/echo':
             for _ in range(8):
                 assert self.frame() == (1, b'hel')
-                assert self.frame() == (128, b'lo')
-                # A control frame inside a fragmented text message isn't user data.
+                assert self.frame() == (0, b'lo')
                 self.wfile.write(b'\x01\x02wo\x89\x01?\x80\x03rld')
-                assert self.frame() == (138, b'?')
+                assert self.frame() == (10, b'?')
                 assert self.frame() == (2, b'n\0t')
-                assert self.frame() == (128, b'\xffemu')
+                assert self.frame() == (0, b'\xffemu')
                 self.wfile.write(b'\x02\x03n\0t\x80\x04\xffemu')
             self.wfile.write(b'\x88\x04\x03\xe8ok')
-            assert self.frame() == (136, b'\x03\xe8')
+            assert self.frame() == (8, b'\x03\xe8')
+        elif self.path == '/large':
+            for index, size in enumerate((2, 125, 126, 65535, 65536, 131071)):
+                opcode, payload = self.frame()
+                assert opcode == 2 and not self.last_final
+                while not self.last_final:
+                    opcode, chunk = self.frame()
+                    assert opcode == 0
+                    payload += chunk
+                expected = bytes((i * 31 + index) & 255 for i in range(size))
+                assert payload == expected, (size, len(payload))
+                length = (bytes([size]) if size <= 125 else b'\x7e' + size.to_bytes(2, 'big') if size <= 65535 else
+                          b'\x7f' + size.to_bytes(8, 'big'))
+                self.connection.sendall(bytes([0x82]) + length + expected)
+        elif self.path == '/half':
+            assert self.frame() == (8, b'\x03\xe8bye')
+            self.connection.sendall(b'\x88\x04\x03\xe8ok')
+        elif self.path == '/keepalive':
+            time.sleep(15.5)
+            self.connection.sendall(b'\x89\x01K')
+            while True:
+                opcode, payload = self.frame()
+                if opcode == 9:
+                    self.connection.sendall(bytes([0x8a, len(payload)]) + payload)
+                elif opcode == 10 and payload == b'K':
+                    break
+                else:
+                    assert opcode == 10, (opcode, payload)
+            self.connection.sendall(b'\x81\x05alive')
+            while True:
+                opcode, payload = self.frame()
+                if opcode == 9:
+                    self.connection.sendall(bytes([0x8a, len(payload)]) + payload)
+                elif opcode == 1:
+                    assert payload == b'alive'
+                    break
+                else:
+                    assert opcode == 10, (opcode, payload)
+            self.connection.sendall(b'\x88\x04\x03\xe8ok')
+            assert self.frame() == (8, b'\x03\xe8')
         self.server.done.set()
 
 
@@ -69,7 +115,7 @@ def run(server, mode, path, *, proxy=None, error=None):
     with log.open('wb') as errors:
         result = subprocess.run(['build/ntemu', '--log', '3', 'build/tests/websocket.exe',
                                  f'{mode}{server.server_port}/{path}'], env=env, stdout=subprocess.PIPE,
-                                stderr=errors, timeout=12)
+                                stderr=errors, timeout=55)
     if error:
         ok = result.returncode == 1 and result.stdout == error and not server.requests
     else:
@@ -93,6 +139,14 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
         with serving(Peer, context) as server:
             run(server, mode, 'echo')
             run(server, mode, 'drop')
+            run(server, mode, 'large')
+            run(server, 'a' + mode, 'large')
+            run(server, mode, 'half')
+            run(server, 'a' + mode, 'half')
+            if mode:
+                run(server, 'a' + mode, 'keepalive')
+            else:
+                run(server, mode, 'keepalive')
             run(server, 'a' + mode, 'echo')
             run(server, 'a' + mode, 'cancel')
             if context:
@@ -101,3 +155,5 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
                 with serving(Proxy) as proxy:
                     run(server, mode, 'echo', proxy=proxy)
                     run(server, 'a' + mode, 'echo', proxy=proxy)
+                    run(server, 'a' + mode, 'large', proxy=proxy)
+                    run(server, 'a' + mode, 'half', proxy=proxy)
