@@ -214,7 +214,7 @@ struct InheritedHandle {
     u8 con_kind = 0;
     std::string console_sock;
 };
-struct PipeHandle {
+struct TransferHandle {
     u64 objid = 0;
     u32 access = 0, attributes = 0;
     bool materialized = false;
@@ -255,7 +255,7 @@ struct ProcState {
     int proc_pidfd = -1;
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
-    std::map<u64, PipeHandle> pipe_handles;
+    std::map<u64, TransferHandle> transfers;
     u64 next_remote_handle = kRemoteHandleBase;
     u64 arena_base = 0, arena_size = 0;
     std::map<u64, RemoteRegion> remote_allocs;
@@ -1596,8 +1596,8 @@ struct Server {
                 ps->inherited = inh;
                 for (const auto& h : inh) {
                     auto obj = ss.find_object(h.objid);
-                    if (obj && obj->type == ObjType::Pipe)
-                        ps->pipe_handles[h.handle] = {h.objid, h.access, h.attributes, true};
+                    if (obj && (obj->type == ObjType::Pipe || obj->type == ObjType::Semaphore))
+                        ps->transfers[h.handle] = {h.objid, h.access, h.attributes, true};
                 }
                 ps->threads[tid] = t;
                 ps->thread_objs[tid] = thread_obj;
@@ -2174,18 +2174,19 @@ struct Server {
                 reply_status(conn, st::SUCCESS);
                 break;
             }
-            case Op::PublishPipe: {
+            case Op::PublishHandle: {
                 u64 handle = in.r64(), id = in.r64();
                 u32 access = in.r32();
                 close_in_fd();
                 auto pit = ss.procs.find(conn.pid);
                 auto obj = ss.find_object(id);
-                if (!in.ok || pit == ss.procs.end() || (id && (!obj || obj->type != ObjType::Pipe ||
+                if (!in.ok || pit == ss.procs.end() || (id && (!obj ||
+                    (obj->type != ObjType::Pipe && obj->type != ObjType::Semaphore) ||
                     !ss.holds_ref(conn.pid, id) || handle >= kRemoteHandleBase))) {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }
-                auto& table = pit->second->pipe_handles;
+                auto& table = pit->second->transfers;
                 if (!id) table.erase(handle);
                 else {
                     auto& entry = table[handle];
@@ -2196,7 +2197,7 @@ struct Server {
                 reply_status(conn, st::SUCCESS);
                 break;
             }
-            case Op::DuplicatePipe: {
+            case Op::DuplicateHandle: {
                 u64 src = in.r64(), handle = in.r64(), dst = in.r64();
                 u32 attributes = in.r32();
                 u32 access = in.r32(), options = in.r32();
@@ -2207,7 +2208,7 @@ struct Server {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }
-                auto& table = source->second->pipe_handles;
+                auto& table = source->second->transfers;
                 auto it = table.find(handle);
                 auto& dest = *target->second;
                 if (it == table.end() || !ss.holds_ref(src, it->second.objid)) {
@@ -2219,14 +2220,14 @@ struct Server {
                     reply_status(conn, st::NOT_SUPPORTED);
                     break;
                 }
-                while (dest.pipe_handles.count(dest.next_remote_handle)) dest.next_remote_handle += 4;
+                while (dest.transfers.count(dest.next_remote_handle)) dest.next_remote_handle += 4;
                 if (dest.next_remote_handle >= 0x80000000) {
                     reply_status(conn, st::NO_MEMORY);
                     break;
                 }
                 u64 h = dest.next_remote_handle;
                 dest.next_remote_handle += 4;
-                auto& entry = dest.pipe_handles[h];
+                auto& entry = dest.transfers[h];
                 entry.objid = it->second.objid;
                 entry.access = (options & 2) ? it->second.access : access;
                 entry.attributes = attributes;
@@ -2241,15 +2242,15 @@ struct Server {
                 reply(conn, o);
                 break;
             }
-            case Op::LookupPipe: {
+            case Op::LookupHandle: {
                 u64 handle = in.r64();
                 close_in_fd();
                 auto pit = ss.procs.find(conn.pid);
-                if (!in.ok || pit == ss.procs.end() || !pit->second->pipe_handles.count(handle)) {
+                if (!in.ok || pit == ss.procs.end() || !pit->second->transfers.count(handle)) {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }
-                auto& entry = pit->second->pipe_handles.at(handle);
+                auto& entry = pit->second->transfers.at(handle);
                 entry.materialized = true;
                 BufOut o;
                 o.w32(st::SUCCESS);

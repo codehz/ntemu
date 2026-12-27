@@ -72,9 +72,9 @@ enum class Op : u32 {
     AttachFactory = 61,
     QueryTimer = 62,
     TakeTimerApc = 63,
-    PublishPipe = 64,
-    DuplicatePipe = 65,
-    LookupPipe = 66,
+    PublishHandle = 64,
+    DuplicateHandle = 65,
+    LookupHandle = 66,
     FileRange = 75,
 };
 

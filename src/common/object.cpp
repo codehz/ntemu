@@ -40,8 +40,9 @@ File::~File() {
     if (local_close_fd >= 0) ::close(local_close_fd);
 }
 
-static bool is_server_pipe(const Object& obj) {
-    return obj.server_obj && obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe;
+static bool transferable(const Object& obj) {
+    return obj.server_obj && (obj.type == ObjType::Semaphore ||
+        (obj.type == ObjType::File && static_cast<const File&>(obj).dev == File::Dev::Pipe));
 }
 
 u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes) {
@@ -57,7 +58,7 @@ u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes)
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
     u64 handle = (static_cast<u64>(idx) + 1) * 4;
     auto& entry = entries_[idx];
-    if (is_server_pipe(*entry.obj)) client().publish_pipe(handle, entry.obj->server_obj, access);
+    if (transferable(*entry.obj)) client().publish_handle(handle, entry.obj->server_obj, access);
     return handle;
 }
 
@@ -75,7 +76,7 @@ bool HandleTable::insert_at(u64 handle, std::shared_ptr<Object> obj, u32 access,
     if (entries_[idx].obj) return false;
     free_.erase(std::remove(free_.begin(), free_.end(), static_cast<u32>(idx)), free_.end());
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
-    if (is_server_pipe(*entries_[idx].obj)) client().publish_pipe(handle, entries_[idx].obj->server_obj, access);
+    if (transferable(*entries_[idx].obj)) client().publish_handle(handle, entries_[idx].obj->server_obj, access);
     return true;
 }
 
@@ -103,11 +104,18 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     auto it = remote_.find(handle);
     if (it != remote_.end()) return &it->second;
 
-    // DuplicatePipe already acquired the target reference; fetch its fd only on first use.
+    // The transfer acquired the target reference; fetch its fd only on first use.
     InheritedHandle info;
-    if (!ok(client().lookup_pipe(handle, info))) return nullptr;
+    if (!ok(client().lookup_handle(handle, info))) return nullptr;
     auto di = client().describe_object(info.objid);
-    if (!ok(di.status) || di.fd < 0) return nullptr;
+    if (!ok(di.status)) return nullptr;
+    if (di.type == static_cast<u32>(ObjType::Semaphore)) {
+        auto sem = std::make_shared<Semaphore>();
+        sem->server_obj = info.objid;
+        if (!ok(client().get_sync_fd(info.objid, sem->sync_fd))) return nullptr;
+        return &remote_.emplace(handle, HandleEntry{std::move(sem), info.access, info.attributes}).first->second;
+    }
+    if (di.fd < 0) return nullptr;
     auto f = std::make_shared<File>();
     f->server_obj = info.objid;
     f->fd = di.fd;
@@ -152,7 +160,7 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
         if (!e) return st::INVALID_HANDLE;
         if (e->attributes & 1) return 0xc0000235; // STATUS_HANDLE_NOT_CLOSABLE
         server_obj = e->obj->server_obj;
-        if (is_server_pipe(*e->obj)) client().publish_pipe(handle, 0, 0);
+        if (transferable(*e->obj)) client().publish_handle(handle, 0, 0);
         dropped = std::move(e->obj);
         if (handle >= kRemoteHandleBase) remote_.erase(handle);
         else {

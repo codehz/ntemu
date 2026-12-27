@@ -624,13 +624,13 @@ NTSYS(NtQuerySemaphore) {
     if (!sem) return s;
     if (sem->sync_fd < 0) return st::UNSUCCESSFUL;
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
-    if (c.arg32(3) < 12) return st::INFO_LENGTH_MISMATCH;
+    if (c.arg32(3) < 8) return st::INFO_LENGTH_MISMATCH;
     u32 count = 0, maximum = 0;
     int r = ntsync::semaphore_read(sem->sync_fd, count, maximum);
     if (r < 0) return err_status(r);
     *gp<u32>(c.arg(2)) = count;
     *gp<u32>(c.arg(2) + 4) = maximum;
-    if (c.arg(4)) *gp<u32>(c.arg(4)) = 12;
+    if (c.arg(4)) *gp<u32>(c.arg(4)) = 8;
     return st::SUCCESS;
 }
 

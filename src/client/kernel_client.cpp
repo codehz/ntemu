@@ -296,17 +296,17 @@ void KernelClient::release_object(u64 objid) {
     call(Op::ReleaseObject, o.b, rsp);
 }
 
-NTSTATUS KernelClient::publish_pipe(u64 handle, u64 id, u32 access) {
+NTSTATUS KernelClient::publish_handle(u64 handle, u64 id, u32 access) {
     BufOut o;
     o.w64(handle);
     o.w64(id);
     o.w32(access);
     std::vector<u8> rsp;
-    call(Op::PublishPipe, o.b, rsp);
+    call(Op::PublishHandle, o.b, rsp);
     return BufIn(rsp).r32();
 }
 
-NTSTATUS KernelClient::duplicate_pipe(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
+NTSTATUS KernelClient::duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
                                      u32 access, u32 options, u64& result) {
     BufOut o;
     o.w64(source_pid);
@@ -316,18 +316,18 @@ NTSTATUS KernelClient::duplicate_pipe(u64 source_pid, u64 handle, u64 target_pid
     o.w32(access);
     o.w32(options);
     std::vector<u8> rsp;
-    call(Op::DuplicatePipe, o.b, rsp);
+    call(Op::DuplicateHandle, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS status = in.r32();
     if (ok(status)) result = in.r64();
     return status;
 }
 
-NTSTATUS KernelClient::lookup_pipe(u64 handle, InheritedHandle& info) {
+NTSTATUS KernelClient::lookup_handle(u64 handle, InheritedHandle& info) {
     BufOut o;
     o.w64(handle);
     std::vector<u8> rsp;
-    call(Op::LookupPipe, o.b, rsp);
+    call(Op::LookupHandle, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS status = in.r32();
     if (ok(status)) {

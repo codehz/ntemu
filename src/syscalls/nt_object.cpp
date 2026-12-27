@@ -100,7 +100,7 @@ NTSYS(NtDuplicateObject) {
         if (remote.obj->type != ObjType::Process) return st::OBJECT_TYPE_MISMATCH;
         if (!(remote.access & (0x40u | 0x10000000u))) return st::ACCESS_DENIED; // PROCESS_DUP_HANDLE
         u64 pid = static_cast<Process&>(*remote.obj).pid;
-        return client().duplicate_pipe(local_source ? process().pid : pid, source_handle & ~3ull,
+        return client().duplicate_handle(local_source ? process().pid : pid, source_handle & ~3ull,
                                        local_target ? process().pid : pid, handle_attributes, desired_access,
                                        options, *gp<u64>(target_out));
     }
@@ -108,9 +108,10 @@ NTSYS(NtDuplicateObject) {
     // with DUPLICATE_CLOSE_SOURCE. Keep it server-owned until the first local use.
     if (target_process != kCurrentProcess && target_out && !(options & kCloseSource)) {
         auto obj = handles().get(source_handle);
-        if (obj && obj->type == ObjType::File && static_cast<File&>(*obj).dev == File::Dev::Pipe) {
+        if (obj && (obj->type == ObjType::Semaphore ||
+                    (obj->type == ObjType::File && static_cast<File&>(*obj).dev == File::Dev::Pipe))) {
             if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
-            return client().duplicate_pipe(process().pid, source_handle & ~3ull, process().pid,
+            return client().duplicate_handle(process().pid, source_handle & ~3ull, process().pid,
                                            handle_attributes, desired_access, options, *gp<u64>(target_out));
         }
     }

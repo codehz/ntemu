@@ -140,10 +140,10 @@ public:
     NameInfo lookup_name(const std::u16string& name);
     void release_object(u64 objid);
     NTSTATUS acquire_object(u64 objid);
-    NTSTATUS publish_pipe(u64 handle, u64 id, u32 access);
-    NTSTATUS duplicate_pipe(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
+    NTSTATUS publish_handle(u64 handle, u64 id, u32 access);
+    NTSTATUS duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
                             u32 access, u32 options, u64& result);
-    NTSTATUS lookup_pipe(u64 handle, InheritedHandle& info);
+    NTSTATUS lookup_handle(u64 handle, InheritedHandle& info);
     NameInfo create_directory(const std::u16string& name, bool open_if);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
 
