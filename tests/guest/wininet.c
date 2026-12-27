@@ -82,9 +82,30 @@ static void drain(Transfer* t, BOOL waiting) {
 
 static BOOL write_async(HANDLE context, const void* bytes, DWORD size, DWORD* written) {
     Transfer* t = context;
-    if (pending(InternetWriteFile(t->request, bytes, size, written), "async write"))
-        complete(t, "write callback");
+    if (pending(InternetWriteFile(t->request, bytes, size, written), "async write")) {
+        BOOL cancel = failure == 'x' && WaitForSingleObject(t->ready, 150) == WAIT_TIMEOUT;
+        if (cancel && !InternetCloseHandle(t->request)) fail_http("cancel write");
+        if (cancel || failure != 'x') wait_for(t->ready, "write callback");
+        if (!t->status || t->error || cancel) {
+            if (!cancel && !InternetCloseHandle(t->request)) fail_http("close write");
+            finish(t);
+            report_error("write", t->error);
+        }
+    }
     return 1;
+}
+
+static void bulk(HANDLE connection, DWORD flags) {
+    static Transfer t;
+    open_async(&t, connection, flags, L"POST", bulk_path());
+    DWORD timeout = 500;
+    if (failure == 'z' && !InternetSetOptionW(t.request, 5, &timeout, sizeof(timeout))) fail_http("send timeout");
+    InternetBuffers input = {.size = sizeof(input), .total = BULK_SIZE};
+    if (pending(HttpSendRequestExW(t.request, &input, 0, 0, (ULONG_PTR)&t), "bulk begin"))
+        complete(&t, "bulk begin callback");
+    bulk_upload(&t, write_async);
+    if (pending(HttpEndRequestW(t.request, 0, 0, (ULONG_PTR)&t), "bulk end")) complete(&t, "bulk end callback");
+    drain(&t, begin_read(&t));
 }
 
 static void post_async(HANDLE connection, DWORD flags) {
@@ -214,7 +235,8 @@ void mainCRTStartup(void) {
     if (!session) fail_http("open");
     HANDLE connection = InternetConnectW(session, host, port, 0, 0, 3, 0, 0);
     if (!connection) fail_http("connect");
-    if (failure == 'r' || failure == 't') read_failure(connection, flags);
+    if (failure == 'g' || failure == 'x' || failure == 'z') bulk(connection, flags);
+    else if (failure == 'r' || failure == 't') read_failure(connection, flags);
     else if (failure) send_failure(connection, flags);
     else if (async_mode) run_async(connection, flags);
     else if (auth) authenticate(connection, flags);

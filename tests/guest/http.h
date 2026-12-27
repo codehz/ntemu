@@ -88,6 +88,7 @@ static WORD http_port(Wide* host, DWORD* flags) {
         named_proxy = proxy;
         *host = L"origin.test";
     }
+    if (async_mode && (*port == 'g' || *port == 'x' || *port == 'z')) failure = *port++;
     // Async error cases: DNS, connect/TLS, receive timeout, peer reset.
     if (async_mode && (*port == 'd' || *port == 'e' || *port == 't' || *port == 'r')) {
         failure = *port++;
@@ -121,6 +122,26 @@ static void fail_http(const char* stage) {
 }
 
 typedef BOOL (*Writer)(HANDLE, const void*, DWORD, DWORD*);
+
+// Reuse one block, changing its first bytes so skipped or repeated writes are visible.
+static char block[256 * 1024];
+#define BULK_SIZE (32 * sizeof(block))
+static Wide bulk_path(void) {
+    return failure == 'g' ? L"/bulk" : failure == 'x' ? L"/abort" : L"/stall";
+}
+
+static void bulk_upload(Transfer* t, Writer writer) {
+    for (DWORD i = 0; i < sizeof(block); ++i) block[i] = (char)i;
+    for (DWORD pos = 0; pos < BULK_SIZE;) {
+        DWORD offset = pos % sizeof(block), written = 0;
+        if (!offset) block[0] = (char)(pos / sizeof(block));
+        DWORD size = sizeof(block) - offset;
+        if (!writer(t, block + offset, size, &written)) fail_http("bulk write");
+        if (!written || written > size) test_fail("bulk count", 2);
+        pos += written;
+    }
+    if (failure != 'g') test_fail("expected blocked upload", 2);
+}
 
 static void write_all(HANDLE request, Writer write_data, const char* bytes, DWORD size) {
     while (size) {
