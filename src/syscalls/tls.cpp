@@ -201,8 +201,12 @@ struct TlsDevice final : File {
             } else if (err == SSL_ERROR_ZERO_RETURN) {
                 return expired;
             } else {
+                auto error = ERR_peek_last_error();
                 long verify = SSL_get_verify_result(ssl);
                 session.reset();
+                if (op == handshake && ERR_GET_LIB(error) == ERR_LIB_SSL &&
+                    ERR_GET_REASON(error) == SSL_R_TLSV1_ALERT_NO_APPLICATION_PROTOCOL)
+                    return 0x80090367; // SEC_E_APPLICATION_PROTOCOL_MISMATCH
                 if (verify == X509_V_ERR_HOSTNAME_MISMATCH || verify == X509_V_ERR_IP_ADDRESS_MISMATCH)
                     return 0x80090322;
                 if (verify == X509_V_ERR_CERT_HAS_EXPIRED || verify == X509_V_ERR_CERT_NOT_YET_VALID)
@@ -234,7 +238,7 @@ std::shared_ptr<File> tls_open() {
 
 NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen, u64& bytes) {
     if (code < init || code > chain_cert || (code & 3)) return st::INVALID_DEVICE_REQUEST;
-    if (inlen > 18437 || (code == encrypt_data && inlen > 16384) ||
+    if (inlen > (code == offer_protocols ? 65533u : 18437u) || (code == encrypt_data && inlen > 16384) ||
         (code == decrypt_data && !inlen) || (code == chain_cert && inlen != 4) ||
         (code >= close_tls && code != offer_protocols && code != chain_cert && inlen))
         return st::INVALID_PARAMETER;

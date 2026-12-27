@@ -107,19 +107,31 @@ static U record(Desc* desc, Buffer* b, U* length) {
 static U offer(Context* ctx, Buffer* protocols) {
     const Byte* p = protocols->data;
     U left = protocols->size;
-    if (!p || left < 4 || *(const U*)p != left - 4) return BAD_TOKEN;
+    U total;
+    if (!p || left < 4) return BAD_TOKEN;
+    copy((Byte*)&total, p, sizeof(total));
+    if (total != left - 4) return BAD_TOKEN;
     p += 4;
     left -= 4;
     Byte* alpn = 0;
     U size = 0;
     while (left) {
         if (left < 6) return BAD_TOKEN;
-        U kind = *(const U*)p, len = *(const W*)(p + 4);
+        // A preceding variable-length list can leave both fields unaligned.
+        U kind;
+        W len;
+        copy((Byte*)&kind, p, sizeof(kind));
+        copy((Byte*)&len, p + 4, sizeof(len));
         if (len > left - 6) return BAD_TOKEN;
         if (kind == 2) {
             if (alpn || !len) return BAD_TOKEN;
             alpn = (Byte*)p + 6;
             size = len;
+            for (U pos = 0; pos < size;) {
+                U id_size = alpn[pos++];
+                if (!id_size || id_size > size - pos) return BAD_TOKEN;
+                pos += id_size;
+            }
         }
         p += len + 6;
         left -= len + 6;
