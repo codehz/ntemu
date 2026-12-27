@@ -23,3 +23,5 @@ fetch mstorsjo/llvm-mingw 20250613 "$llvm.zip" \
     45145c035d9246e1de16f1873aa9afa863d93909f4a8f363e2eb38a04031d3c3 .work
 fetch ninja-build/ninja v1.13.1 ninja-win.zip \
     26a40fa8595694dec2fad4911e62d29e10525d2133c9a4230b66397774ae25bf .work/ninja
+fetch Kitware/CMake v3.31.8 cmake-3.31.8-windows-x86_64.zip \
+    81aa9964dbabd71fe02e7ec50472fd3ad56138c49944515ece9001efbff8d719 .work
