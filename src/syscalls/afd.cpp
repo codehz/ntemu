@@ -234,7 +234,9 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
     u32 size = c.arg32(7), capacity = c.arg32(9), code = c.arg32(5);
     LOG_TRACE("[afd] ioctl %x input %u output %u", code, size, capacity);
     auto& vm = AddressSpace::get();
-    if ((size && !vm.readable(in, size)) || (capacity && !vm.writable(out, capacity))) return st::ACCESS_VIOLATION;
+    // SUPER_CONNECT uses the method-neither output slot as its send buffer.
+    if ((size && !vm.readable(in, size)) || (capacity &&
+        !(code == 0x120c7 ? vm.readable(out, capacity) : vm.writable(out, capacity)))) return st::ACCESS_VIOLATION;
     if (code == 0x12024) return afd_poll(in, size, out, capacity, info, pending);
     std::unique_lock lk(ep.mu);
     switch (code) {
@@ -313,7 +315,7 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
             if (size < offset + sizeof(sockaddr_in)) return st::INVALID_PARAMETER;
             if (code == 0x12007 && size >= 46 && *gp<u32>(in + 24) == 1 && *gp<u16>(in + 28) == 14)
                 offset = 30;
-            if (code == 0x120c7 && capacity) return st::NOT_SUPPORTED;
+            if (code == 0x120c7 && !ep.stream) return st::INVALID_PARAMETER;
             sockaddr_in addr;
             std::memcpy(&addr, gp<void>(in + offset), sizeof(addr));
             if (addr.sin_family != AF_INET || addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) return st::ACCESS_DENIED;
@@ -333,6 +335,11 @@ NTSTATUS afd_ioctl(File& file, Call& c, u64& info, std::unique_ptr<SocketMessage
                 pending = std::make_unique<SocketMessage>();
                 pending->connecting = true;
                 pending->destination = addr;
+                if (code == 0x120c7 && capacity) {
+                    pending->buffers.push_back({gp<void>(out), capacity});
+                    pending->msg.msg_iov = pending->buffers.data();
+                    pending->msg.msg_iovlen = 1;
+                }
                 return st::PENDING;
             }
             return ::connect(ep.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) ? socket_error() : st::SUCCESS;

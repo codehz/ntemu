@@ -79,7 +79,9 @@ static void async_poll(Socket a, Socket b, Addr local) {
 }
 
 WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*);
-static void connect_ex(Socket server, Addr local) {
+WS int setsockopt(Socket, int, int, const void*, int);
+WS int getpeername(Socket, Addr*, int*);
+static void connect_ex(Socket server, Addr local, DWORD initial) {
     DWORD id[] = {0x25a207b9, 0x4660ddf3, 0xe576e98e, 0x3e06748c};
     BOOL (__stdcall *start)(Socket, Addr*, int, void*, DWORD, DWORD*, Overlapped*) = 0;
     Socket s = socket(2, 1, 6);
@@ -88,15 +90,20 @@ static void connect_ex(Socket server, Addr local) {
     if (bind(s, &src, 16) || WSAIoctl(s, 0xc8000006, id, 16, &start, sizeof(start), &n, 0, 0)) fail("ConnectEx lookup\n");
     Overlapped ov = {0};
     ov.event = CreateEventA(0, 1, 0, 0);
-    if (!start(s, &local, 16, 0, 0, &n, &ov) && WSAGetLastError() != 997) fail("ConnectEx submit\n");
-    if (WaitForSingleObject(ov.event, 2000) || ov.status) fail("ConnectEx result\n");
+    if (!start(s, &local, 16, initial ? "first" : 0, initial, &n, &ov) && WSAGetLastError() != 997)
+        fail("ConnectEx submit\n");
+    if (WaitForSingleObject(ov.event, 2000) || ov.status || ov.bytes != initial) fail("ConnectEx result\n");
+    Addr remote;
+    int len = 16;
+    if (setsockopt(s, 0xffff, 0x7010, 0, 0) || getpeername(s, &remote, &len) || remote.port != local.port)
+        fail("connect context\n");
     Socket peer = accept(server, 0, 0);
+    char buf[5];
+    if (initial && (recv(peer, buf, 5, 0) != 5 || buf[0] != 'f' || buf[4] != 't')) fail("initial send\n");
     if (peer == (Socket)-1 || closesocket(peer) || closesocket(s)) fail("ConnectEx close\n");
     CloseHandle(ov.event);
 }
 
-WS int setsockopt(Socket, int, int, const void*, int);
-WS int getpeername(Socket, Addr*, int*);
 typedef BOOL (*AcceptFn)(Socket, Socket, void*, DWORD, DWORD, DWORD, DWORD*, Overlapped*);
 typedef void (*AddressFn)(void*, DWORD, DWORD, DWORD, Addr**, int*, Addr**, int*);
 static AcceptFn accept_ex;
@@ -149,7 +156,8 @@ static void tcp_loopback(void) {
     if (send(client, "tcp", 3, 0) != 3 || shutdown(client, 1)) fail("send tcp\n");
     if (recv(peer, buf, 3, 0) != 3 || buf[0] != 't' || buf[2] != 'p' || recv(peer, buf, 1, 0)) fail("tcp eof\n");
     if (send(peer, "r", 1, 0) != 1 || recv(client, buf, 1, 0) != 1 || buf[0] != 'r') fail("reply\n");
-    connect_ex(server, local);
+    connect_ex(server, local, 0);
+    connect_ex(server, local, 5);
     accept_extensions(server, local);
     if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
 }

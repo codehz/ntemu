@@ -268,6 +268,21 @@ class IoRing {
                     else if (submit(*op)) continue;
                     else status = st::INSUFFICIENT_RESOURCES;
                 }
+            } else if (op->message && op->message->connecting && !op->message->buffers.empty()) {
+                // Keep one cancellation identity across connect and partial sends.
+                auto& m = *op->message;
+                auto& data = m.buffers.front();
+                op->transferred += result;
+                data.iov_base = static_cast<u8*>(data.iov_base) + result;
+                data.iov_len -= result;
+                if (m.sending && !result) status = st::PIPE_BROKEN;
+                else if (data.iov_len) {
+                    std::lock_guard lk(op->mu);
+                    m.sending = true;
+                    if (op->cancel_requested) status = st::CANCELLED;
+                    else if (submit(*op)) continue;
+                    else status = st::INSUFFICIENT_RESOURCES;
+                }
             } else if (op->message && op->message->collect) {
                 op->transferred = op->message->collect();
             } else if (op->message) {
@@ -321,7 +336,8 @@ public:
             auto& m = *op.message;
             if (m.connect_target) fd = m.connect_target->fd;
             if (m.accepted_fd >= 0) fd = m.accepted_fd;
-            if (m.connecting) io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
+            if (m.connecting && !m.sending)
+                io_uring_prep_connect(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), sizeof(m.destination));
             else if (m.accepted) io_uring_prep_accept(entry, fd, reinterpret_cast<sockaddr*>(&m.destination), &m.peer_length, SOCK_CLOEXEC);
             else if (m.poll_fd >= 0) io_uring_prep_poll_add(entry, m.poll_fd, POLLIN);
             else if (m.sending) io_uring_prep_sendmsg(entry, fd, &m.msg, MSG_NOSIGNAL);
