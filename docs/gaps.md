@@ -10,6 +10,8 @@
 | --- | --- |
 | `make test` | 45/45 通过，包括 x87、跨 DLL 展开、嵌套重抛及默认 root 下的注册表读写和事务 |
 | `make check`、`make compat` | 冒烟检查通过；CMD 8/8 通过，包括批处理和多行排序，无跳过 |
+| `make node-compat` | Windows Node.js 22.16.0 默认 V8 模式通过：定时器启动 `cmd.exe`，分别读取 stdout 和 stderr，两个流结束后通过 `setImmediate` 传回退出码 7 |
+| `make ninja-compat` | Windows Ninja 1.13.1 以 `-j2` 构建两个独立目标并合并；无修改时不重建，单个输入变更只重建对应分支及合并目标，失败子命令退出码 7 传回宿主 |
 | `registry-host`、`registry-mutation-host`、`registry-persistence-host`、`registry-cold` | 三组宿主测试及跨 server 共享、重启恢复均通过 |
 | `python-concurrency`、`python-net`、`python3 tests/curl_http.py` | 11 个并发子目标通过，回环网络通过，Windows curl 请求 `/ntemu` 返回 HTTP 200 |
 | `python-soak` | 8 个场景各通过 12 轮，包括进程池、Manager、共享内存、进程反复创建退出及下列 IOCP 场景 |
@@ -27,6 +29,7 @@
 | --- | --- | --- |
 | 句柄传递与计数 | 第三个进程可在同一 server 的两个进程间复制或移动文件、管道、Section、同步对象、IOCP、注册表键和事务句柄 | 两端的真实进程句柄都须有复制权限。`ObjectBasicInformation` 区分句柄和逻辑引用，不模拟 Windows x64 的批量引用偏置，见[对象与句柄](syscalls.md#对象句柄与查询) |
 | Job | 限制活动进程数、嵌套继承、脱离、最后句柄关闭时终止进程、完成端口通知 | 不实施 CPU 或内存配额 |
+| 可执行内存 | 可执行页接受 `PAGE_TARGETS_INVALID` 和 `PAGE_TARGETS_NO_UPDATE`，可供 V8 设置代码页权限 | 不维护 CFG 目标位图，不提供间接调用目标检查 |
 | 令牌与访问控制 | 注册表键和磁盘文件按打开时的有效令牌授权，支持线程模拟、组和特权调整、允许/拒绝 ACE 及 DACL 继承 | 用户 SID 固定，不支持 SACL 或条件 ACE。磁盘描述符持久化依赖宿主文件系统的扩展属性；这些检查不提供宿主隔离 |
 | 文件与异步 I/O | 共享模式、删除未决、字节范围锁等待、目录变更通知、重叠 I/O、取消及完成通知 | 递归监听新目录有注册窗口；跨批次移动可能拆成删除与新增；缺少完整 oplock 语义 |
 | IOCP 与原生线程池 | 单包和批量取包、跨进程消费、工作/等待/定时器/I/O 回调 | 未实施 IOCP 工作线程并发配额；等待完成包不支持互斥体，工作线程工厂不支持 ALPC 延迟工作 |
@@ -41,8 +44,8 @@
 以下是仓库回归尚不能回答的问题，不代表应用已知无法运行。验收应使用 Windows x64 程序，不能用宿主程序替代。
 
 - **CMD**：已覆盖两层 `call :标签`、输出重定向和退出码传播，尚未覆盖延迟环境变量展开及复杂 `for /f` 脚本。
-- **Ninja**：用 Windows `ninja.exe` 并行构建多个目标，检查无改动时不重建、修改输入后只重建受影响的目标，以及子命令失败时的退出码。
-- **Node.js**：用 Windows `node.exe` 启动子进程，检查 stdout/stderr 管道、流结束和非零退出码传播。
+- **Ninja**：当前构建只调用 CMD，尚未覆盖真实编译器、链接器及头文件依赖跟踪。
+- **Node.js**：子进程测试不覆盖 npm、原生扩展或长时间运行的服务。
 - **Python**：Windows Embeddable 包的选定标准库用例不覆盖 pip 安装、第三方原生扩展加载或完整标准库。
 
 ## 按症状选择回归
@@ -59,6 +62,7 @@
 | --- | --- |
 | `make check` | 检查 `hello.exe` 输出 `hello world`、`hello_exit.exe` 退出码为 42。即使指定了其他 root，也仅在默认路径 `rootfs/Windows/System32/cmd.exe` 存在时检查 CMD 回显 |
 | `make compat` | 需要 `cmd.exe` 和 `cmdext.dll`。检查目录、环境继承、子进程退出码及批处理嵌套调用（文件内容正确、stdout/stderr 为空、退出码 7）。缺少 `findstr.exe`、`where.exe` 或 `sort.exe` 时分别跳过 `pipe`、`path` 或多行 `sort` |
+| `make node-compat` / `make ninja-compat` | 先用新版 `--cli` 文件集补齐 Node 所需的 DLL。另备 Windows x64 程序，分别用 `NTEMU_NODE`、`NTEMU_NINJA` 指定宿主上的 EXE 路径，默认 `.work/node/node.exe`、`.work/ninja/ninja.exe`。两项目标独立运行，不包含在 `make compat` 中 |
 | `make test` | 除上述用例外，还检查进程、同步、命名空间、LPC/ALPC、IOCP、线程池、管道、Winsock 和 localhost 解析 |
 | `make registry-host` / `make registry-mutation-host` / `make registry-persistence-host` | 分别检查名称、hive、树和信息布局，键修改，以及日志、快照与恢复 |
 | `make registry-cold` | 在临时 root 用四个独立 socket 并发读取 SYSTEM（要求 ACP 936）。随后跨 server 读写，检查其他客户端仍活跃时原 owner 不退出；全部退出后重启，持久值应保留、易失键应消失 |
