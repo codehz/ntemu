@@ -103,14 +103,12 @@ NTSTATUS socket_error(int error = errno) {
 
 namespace {
 
-// mswsock's GetAcceptExSockaddrs consumes a TRANSPORT_ADDRESS per slot.
-// The family doubles as AddressType, and AddressLength excludes it.
-void write_address(u64 slot, const sockaddr_in& address) {
-    const u32 count = 1;
-    const u16 length = sizeof(address) - sizeof(address.sin_family);
-    std::memcpy(gp<void>(slot), &count, 4);
-    std::memcpy(gp<void>(slot + 4), &length, 2);
-    std::memcpy(gp<void>(slot + 6), &address, sizeof(address));
+// GetAcceptExSockaddrs returns the beginning of each aligned address slot
+// and reads its actual sockaddr length from the last two bytes.
+void write_address(u64 slot, u32 capacity, const sockaddr_in& address) {
+    const u16 length = sizeof(address);
+    std::memcpy(gp<void>(slot), &address, length);
+    std::memcpy(gp<void>(slot + capacity - sizeof(length)), &length, sizeof(length));
 }
 
 struct AcceptRequest {
@@ -147,8 +145,8 @@ NTSTATUS accept_ex(Endpoint& listener, u64 in, u32 size, u64 out, u32 capacity,
         if (::getsockname(msg->accepted_fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
         std::lock_guard lk(reservation->mu);
         if (::dup3(msg->accepted_fd, reservation->fd, O_CLOEXEC) < 0) return socket_error();
-        if (request.local) write_address(out + request.initial, local);
-        write_address(out + request.initial + request.local, msg->destination);
+        if (request.local) write_address(out + request.initial, request.local, local);
+        write_address(out + request.initial + request.local, request.remote, msg->destination);
         return st::SUCCESS;
     };
     op->accepted = [msg, request, out](int fd, u32&) -> NTSTATUS {

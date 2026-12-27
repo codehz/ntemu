@@ -160,6 +160,54 @@ static void tcp_errors(void) {
     closesocket(server);
 }
 
+static void stress_accept(Socket server, Addr local) {
+    enum { width = 8, rounds = 8 };
+    HANDLE port = CreateIoCompletionPort((HANDLE)server, 0, 0xace, 1);
+    if (!port) fail("accept port\n");
+    static Overlapped ops[width];
+    static char buffers[width][65];
+    Socket peers[width], clients[width];
+    DWORD bytes;
+    ULONG_PTR key;
+    void* ctx;
+    for (int round = 0; round < rounds; ++round) {
+        DWORD seen = 0, payloads = 0;
+        for (int i = 0; i < width; ++i) {
+            peers[i] = socket(2, 1, 6);
+            test_zero(&ops[i], sizeof(ops[i]));
+            if (accept_ex(server, peers[i], buffers[i], 1, 32, 32, &bytes, &ops[i]) || WSAGetLastError() != 997)
+                fail("batch accept\n");
+        }
+        // Cancel one slot before any connections exist, then reuse it.
+        int slot = round % width;
+        if (!CancelIoEx((HANDLE)server, &ops[slot]) || GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) ||
+            GetLastError() != 995 || ctx != &ops[slot] || key != 0xace || bytes) fail("accept cancellation\n");
+        if (accept_ex(server, peers[slot], buffers[slot], 1, 32, 32, &bytes, &ops[slot]) || WSAGetLastError() != 997)
+            fail("accept reuse\n");
+        for (int i = 0; i < width; ++i) {
+            clients[i] = socket(2, 1, 6);
+            char id = (char)(round * width + i);
+            if (connect(clients[i], &local, 16) || send(clients[i], &id, 1, 0) != 1) fail("batch send\n");
+        }
+        for (int i = 0; i < width; ++i) {
+            if (!GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) || key != 0xace || bytes != 1)
+                fail("batch completion\n");
+            int j = 0;
+            while (j < width && ctx != &ops[j]) ++j;
+            if (j == width || (seen & (1u << j)) || ops[j].status || ops[j].bytes != 1) fail("duplicate accept\n");
+            seen |= 1u << j;
+            int id = buffers[j][0] - round * width;
+            if (id < 0 || id >= width || (payloads & (1u << id))) fail("batch payload\n");
+            payloads |= 1u << id;
+        }
+        for (int i = 0; i < width; ++i)
+            if (closesocket(peers[i]) || closesocket(clients[i])) fail("batch close\n");
+    }
+    if (GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT)
+        fail("extra completion\n");
+    CloseHandle(port);
+}
+
 static void tcp_loopback(void) {
     Socket server = socket(2, 1, 6), client = socket(2, 1, 6);
     Addr local = {2, 0, 0x0100007f}, remote;
@@ -179,6 +227,7 @@ static void tcp_loopback(void) {
     connect_ex(server, local, 0);
     connect_ex(server, local, 5);
     accept_extensions(server, local);
+    stress_accept(server, local);
     if (closesocket(peer) || closesocket(client) || closesocket(server)) fail("tcp close\n");
 }
 
