@@ -3,14 +3,12 @@
 #include "overlay_codec.hpp"
 #include "store.hpp"
 
-#include <arpa/inet.h>
+#include "resolver.hpp"
 #include <filesystem>
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
-#include <fstream>
 #include <net/if.h>
-#include <sstream>
 
 #include <cerrno>
 #include <sys/socket.h>
@@ -19,27 +17,6 @@
 
 namespace nt::cm {
 
-namespace {
-
-std::u16string host_nameservers() {
-    std::ifstream config("/etc/resolv.conf");
-    std::string line, directive, address;
-    std::u16string servers;
-    unsigned count = 0;
-    while (count < 3 && std::getline(config, line)) {
-        std::istringstream fields(line.substr(0, line.find_first_of("#;")));
-        if (!(fields >> directive >> address) || directive != "nameserver") continue;
-        in6_addr binary{};
-        if (address.find('\0') != std::string::npos ||
-            (inet_pton(AF_INET, address.c_str(), &binary) != 1 &&
-             inet_pton(AF_INET6, address.c_str(), &binary) != 1)) continue;
-        if (count++) servers += u' ';
-        servers.append(address.begin(), address.end());
-    }
-    return servers;
-}
-
-} // namespace
 
 struct Manager::State {
     Tree tree;
@@ -366,7 +343,11 @@ struct Manager::State {
 
         // Match NSI's synthetic adapter GUIDs. Keep host settings ephemeral
         // and leave any static NameServer or guest DHCP override intact.
-        auto servers = host_nameservers();
+        std::u16string servers;
+        for (auto& server : name_servers()) {
+            if (!servers.empty()) servers += u' ';
+            servers.append(server.text.begin(), server.text.end());
+        }
         if (servers.empty()) return st::SUCCESS;
         req.name += u"\\Interfaces";
         status = execute(req, out);

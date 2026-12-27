@@ -92,14 +92,15 @@ void mainCRTStartup(void) {
         struct Adapter *next;
         char *name;
         Unicast *first;
+        void *anycast, *multicast;
+        Unicast *dns;
     } Adapter;
     static ULONG_PTR buffer[8192];
     if (!adapters) test_fail("missing adapters", 13);
     const DWORD families[] = {0, 2, 23};
-    for (int f = 0; f < 3; ++f) {
-        DWORD family = families[f], size = 0;
-        // Skip anycast, multicast, DNS servers, friendly names and DNS suffixes.
-        DWORD flags = 0x82e;
+    for (int f = 0; f < 6; ++f) {
+        DWORD family = families[f % 3], size = 0;
+        DWORD flags = f < 3 ? 0 : 0x82e;
         err = adapters(family, flags, 0, 0, &size);
         if (err != 111 || !size || size > sizeof(buffer)) test_fail("adapter sizing", err | 1);
         err = adapters(family, flags, 0, buffer, &size);
@@ -110,6 +111,12 @@ void mainCRTStartup(void) {
             Adapter *a = (Adapter*)buffer;
             while (a && a->index != row->index) a = a->next;
             if (!a || !a->name || !*a->name) test_fail("adapter identity", 14);
+            if (flags && a->dns) test_fail("unexpected DNS list", 18);
+            for (Unicast* dns = a->dns; dns; dns = dns->next) {
+                BYTE* addr = dns->address;
+                if (!addr || (addr[0] != 2 && addr[0] != 23) || (family && addr[0] != family) ||
+                    dns->size < (addr[0] == 2 ? 16 : 28)) test_fail("DNS address", 19);
+            }
             int matched = 0;
             for (Unicast *u = a->first; u; u = u->next) {
                 if (!u->address || u->size < 16 || (family && u->address[0] != family))
