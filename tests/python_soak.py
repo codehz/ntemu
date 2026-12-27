@@ -128,6 +128,7 @@ def run(scenario, rounds, path, depth):
     with retention.open() as stream:
         rows = 0
         exits = ports = packets = 0
+        final = False
         for row in csv.DictReader(stream, delimiter='\t'):
             rows += 1
             # In this isolated session only the parent remains after the
@@ -138,6 +139,14 @@ def run(scenario, rounds, path, depth):
                     raise SystemExit(f"PID {row['pid']} did not release its IOCP backlog; see {retention}")
                 ports += int(row['exit_ports'])
                 packets += int(row['exit_packets'])
+            if scenario == 'shared-io':
+                # Each round retires the previous port before spawning the
+                # next child. No shared queue may outlive the final parent.
+                final = not int(row['owners'])
+                counts = tuple(int(row[k]) for k in ('shared_ports', 'preserved_packets', 'surviving_ports'))
+                if counts != ((0, 0, 0) if final else (1, 1, 1)):
+                    raise SystemExit(f"PID {row['pid']} unexpected shared IOCP counts {counts}; see {retention}")
+                exits += not final
             if int(row['expired']):
                 raise SystemExit(f"{scenario}: expired namespace entries after PID {row['pid']}; see {retention}")
         if scenario == 'io-exit':
@@ -145,6 +154,10 @@ def run(scenario, rounds, path, depth):
                 raise SystemExit(f'Expected {2 * rounds} worker exits, saw {exits}; see {retention}')
             print(f'io-exit: {exits} workers, {depth * exits} pending reads, '
                   f'{ports} ports and {packets} queued packets released')
+        if scenario == 'shared-io':
+            if exits != rounds or not final:
+                raise SystemExit(f'Incomplete shared IOCP teardown; see {retention}')
+            print(f'shared-io: {exits} ports retained then released, {depth * exits} survivor reads completed')
         if rows < rounds:
             raise SystemExit(f'{scenario}: incomplete server retention samples; see {retention}')
     for role, history in samples.items():

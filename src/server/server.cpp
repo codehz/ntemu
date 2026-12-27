@@ -59,6 +59,7 @@ struct Registration {
 
 struct ServerCompletion : Object {
     ServerCompletion() : Object(ObjType::IoCompletion) {}
+    bool survived_exit = false;  // retention diagnostics only
     struct Entry {
         CompletionPacket packet;
         std::shared_ptr<Registration> registration;
@@ -496,6 +497,7 @@ struct Session {
 
     struct ExitIo {
         size_t ports = 0, packets = 0;
+        size_t shared = 0, preserved = 0;
     };
 
     void release_all(u64 pid, ExitIo* io) {
@@ -509,19 +511,22 @@ struct Session {
             if (tit == total_refs.end()) continue;
             if (tit->second > count) tit->second -= count;
             else tit->second = 0;
-            if (tit->second) continue;
-            // Count only completion ports losing their last reference here,
-            // never shared ports that survive in another process.
             if (io) {
                 auto it = objects.find(id);
                 if (it != objects.end() && it->second->type == ObjType::IoCompletion) {
                     auto& port = static_cast<ServerCompletion&>(*it->second);
                     std::lock_guard lk(port.mu);
-                    ++io->ports;
-                    io->packets += port.packets.size();
+                    if (tit->second) {
+                        port.survived_exit = true;
+                        ++io->shared;
+                        io->preserved += port.packets.size();
+                    } else {
+                        ++io->ports;
+                        io->packets += port.packets.size();
+                    }
                 }
             }
-            drop_if_unused(id);
+            if (!tit->second) drop_if_unused(id);
         }
     }
 };
@@ -585,19 +590,25 @@ struct Server {
         if (const char* path = std::getenv("NTEMU_SERVER_STATS"); path && *path) {
             stats = std::fopen(path, "wex");
             if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\texpired\tprocs\towners\tfiles\tpipes\t"
-                                           "heap_used\theap_free\texit_ports\texit_packets\n");
+                                           "heap_used\theap_free\texit_ports\texit_packets\tshared_ports\t"
+                                           "preserved_packets\tsurviving_ports\n");
         }
     }
 
     void sample_retention(u64 pid, const Session::ExitIo& io) {
-        size_t permanent = 0;
-        for (const auto& [id, obj] : ss.objects) permanent += obj->permanent;
+        size_t permanent = 0, surviving = 0;
+        for (const auto& [id, obj] : ss.objects) {
+            permanent += obj->permanent;
+            if (obj->type == ObjType::IoCompletion)
+                surviving += static_cast<ServerCompletion&>(*obj).survived_exit;
+        }
         auto [names, expired] = k.ns().temporary_names();
         auto heap = ::mallinfo2();
-        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
+        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
                      static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
                      names, expired, ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
-                     ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets);
+                     ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets,
+                     io.shared, io.preserved, surviving);
         std::fflush(stats);
     }
 
