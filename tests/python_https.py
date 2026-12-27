@@ -30,13 +30,16 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
                     '-keyout', key, '-out', cert], check=True)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
-    os.environ['SSL_CERT_FILE'] = str(cert)
+    names = []
+    tls.sni_callback = lambda sock, host, ctx: names.append(host)
+    os.environ['SSL_CERT_FILE'] = os.path.relpath(cert)
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         worker.start()
         try:
             check_guest('https', ['verified HTTPS', 'hostname and trust rejection'], str(server.server_port))
+            assert names == ['localhost', None, 'localhost'], names
         finally:
             server.shutdown()
             worker.join()
