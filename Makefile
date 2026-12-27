@@ -1,6 +1,6 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
-LDLIBS ?= -luring
+LDLIBS ?= -luring -lssl -lcrypto -lidn2
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
 INCLUDE_DIRS := common runtime memory boot fs server client registry console syscalls
@@ -11,7 +11,7 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-build/ntemu: $(OBJS) | build/netns.dll
+build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -28,6 +28,12 @@ build/netns.dll: tools/netns.c
 	@mkdir -p build
 	$(CLANG_WIN) -ffreestanding $< -o build/netns.obj
 	lld-link /dll /noentry /nodefaultlib build/netns.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
+
+build/nttls.dll: tools/nttls.c
+	@mkdir -p build
+	$(CLANG_WIN) -ffreestanding $< -o build/nttls.obj
+	lld-link /dll /noentry /nodefaultlib build/nttls.obj /usr/lib/wine/x86_64-windows/libkernel32.a \
+		/usr/lib/wine/x86_64-windows/libcrypt32.a /out:$@
 
 tools/hello.exe: tools/hello.c
 	@mkdir -p build

@@ -12,9 +12,10 @@
 namespace nt {
 namespace {
 constexpr u32 init = 0x222000, handshake = 0x222004, encrypt_data = 0x222008,
-              decrypt_data = 0x22200c, close_tls = 0x222010, peer_cert = 0x222014;
+              decrypt_data = 0x22200c, close_tls = 0x222010, peer_cert = 0x222014,
+              offer_protocols = 0x222018, selected_protocol = 0x22201c;
 constexpr u32 more = 0x90312, expired = 0x90317, internal = 0x80090304,
-              invalid = 0x80090308, sequence = 0x80090310, untrusted = 0x80090325;
+              invalid = internal + 4, sequence = 0x80090310, untrusted = 0x80090325;
 constexpr size_t capacity = 65536;
 
 struct TlsDevice final : File {
@@ -51,7 +52,8 @@ struct TlsDevice final : File {
             if (dns.empty() || dns.starts_with('.') || dns.ends_with('.') || dns.find("..") != dns.npos ||
                 inet_pton(AF_INET, dns.c_str(), ip) == 1) return invalid;
             X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-            if (!SSL_set1_host(ssl, dns.c_str()) || !SSL_set_tlsext_host_name(ssl, dns.c_str())) return internal;
+            if (!X509_VERIFY_PARAM_set1_host(param, dns.c_str(), dns.size()) ||
+                !SSL_set_tlsext_host_name(ssl, dns.c_str())) return internal;
         }
         SSL_set0_rbio(ssl, BIO_new(BIO_s_mem()));
         SSL_set0_wbio(ssl, BIO_new(BIO_s_mem()));
@@ -65,9 +67,21 @@ struct TlsDevice final : File {
         if (op == init) return initialize(input);
         SSL* ssl = session.get();
         if (!ssl) return sequence;
+        if (op == offer_protocols) {
+            if (started || input.empty()) return sequence;
+            return SSL_set_alpn_protos(ssl, reinterpret_cast<const u8*>(input.data()), input.size()) ? invalid : 0;
+        }
         if (op == handshake) {
             if (SSL_is_init_finished(ssl) || started != !input.empty()) return sequence;
         } else if (!SSL_is_init_finished(ssl)) return sequence;
+        if (op == selected_protocol) {
+            const unsigned char* protocol = nullptr;
+            unsigned length = 0;
+            SSL_get0_alpn_selected(ssl, &protocol, &length);
+            if (length) std::memcpy(output, protocol, length);
+            n = length;
+            return 0;
+        }
         if (op == peer_cert) {
             auto cert = SSL_get0_peer_certificate(ssl);
             int len = cert ? i2d_X509(cert, nullptr) : 0;
@@ -131,9 +145,10 @@ std::shared_ptr<File> tls_open() {
 }
 
 NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen, u64& bytes) {
-    if (code < init || code > peer_cert || (code & 3)) return st::INVALID_DEVICE_REQUEST;
+    if (code < init || code > selected_protocol || (code & 3)) return st::INVALID_DEVICE_REQUEST;
     if (inlen > 18437 || (code == encrypt_data && inlen > 16384) ||
-        (code == decrypt_data && !inlen) || (code >= close_tls && inlen)) return st::INVALID_PARAMETER;
+        (code == decrypt_data && !inlen) || (code >= close_tls && code != offer_protocols && inlen))
+        return st::INVALID_PARAMETER;
     size_t limit = code == init ? 4 : capacity + 4;
     if (outlen < limit) return st::BUFFER_TOO_SMALL;
     auto& vm = AddressSpace::get();
