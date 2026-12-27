@@ -14,6 +14,7 @@
 #include <sys/pidfd.h>
 #include <sys/syscall.h>
 #include <sys/random.h>
+#include <malloc.h>
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,7 @@
 #include <climits>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -558,8 +560,30 @@ struct Server {
     int epoll_fd = -1;
     int timer_fd = -1;
     int ntsync_fd = -1;
+    FILE* stats = nullptr;
+
+    // Opt-in, one sample after releasing each process's references. A
+    // private soak session owns the file; never truncate an existing path.
+    Server() {
+        if (const char* path = std::getenv("NTEMU_SERVER_STATS"); path && *path) {
+            stats = std::fopen(path, "wex");
+            if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\tprocs\towners\tfiles\tpipes\theap_used\theap_free\n");
+        }
+    }
+
+    void sample_retention(u64 pid) {
+        size_t permanent = 0;
+        for (const auto& [id, obj] : ss.objects) permanent += obj->permanent;
+        auto heap = ::mallinfo2();
+        std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
+                     static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
+                     k.ns().temporary_names(), ss.procs.size(), ss.user_refs.size(), ss.file_groups.size(),
+                     ss.pipes.size(), heap.uordblks, heap.fordblks);
+        std::fflush(stats);
+    }
 
     ~Server() {
+        if (stats) std::fclose(stats);
         if (epoll_fd >= 0) ::close(epoll_fd);
         if (timer_fd >= 0) ::close(timer_fd);
         if (ntsync_fd >= 0) ::close(ntsync_fd);
@@ -3078,6 +3102,7 @@ struct Server {
         // Dropping the implicit reference may erase ps itself.
         auto proc = ps.proc;
         ss.release_all(pid);
+        if (stats) sample_retention(pid);
         signal_exit(*proc);
     }
 
