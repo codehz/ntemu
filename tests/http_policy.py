@@ -93,6 +93,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.path != f'origin.test:{origin.server_port}':
             self.send_error(403)
             return
+        if 'Authorization' in self.headers:
+            self.send_error(400)
+            return
+        if not self.authorize():
+            return
         with socket.create_connection(origin.server_address, timeout=5) as upstream:
             self.send_response_only(200, 'Connection Established')
             self.end_headers()
@@ -123,7 +128,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def digest(self, value):
-        if not value or not value.startswith('Digest '):
+        if not value or not value.lower().startswith('digest '):
             return False
         fields = parse_keqv_list(parse_http_list(value[7:]))
         nonce = self.server.nonce
@@ -156,6 +161,9 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def handle_request(self):
         data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         self.server.requests.append((self.command, self.path, data))
+        if 'Proxy-Authorization' in self.headers:
+            self.send_error(400)
+            return
         if self.path in ('/basic', '/digest'):
             if self.authorize():
                 self.respond(200, b'authorized:' + data)
@@ -196,7 +204,7 @@ def guest(client, origin, path, expected, *, prefix='', env=None, exit_code=0):
                                 stderr=errors, timeout=10, env=env)
     if (result.returncode, result.stdout) != (exit_code, expected):
         raise SystemExit(f'{client} {path}: exit={result.returncode}, output={result.stdout!r}, '
-                         f'requests={origin.requests!r}; see {log}')
+                         f'requests={origin.requests!r}, auth={getattr(origin, "auth", [])}; see {log}')
 
 
 def redirects(client, origin):
@@ -257,11 +265,12 @@ def proxy_authentication(client, origin, proxy, env=None):
         if wrong:
             assert proxy.auth == ['missing', 'wrong'] and not origin.requests, proxy.auth
         else:
-            assert proxy.auth == ['missing', 'ok', 'ok'], proxy.auth
+            assert proxy.auth == (['missing', 'ok'] if env else ['missing', 'ok', 'ok']), proxy.auth
             assert origin.auth == ['missing', 'ok'], origin.auth
             assert origin.requests == [('POST', '/basic', BODY)] * 2
     proxy.protected = False
-    print(f'PASS {client} proxy challenge, separate origin credentials and rejection')
+    kind = 'CONNECT' if env else 'HTTP'
+    print(f'PASS {client} {kind} proxy challenge, separate origin credentials and rejection')
 
 
 def tunnels(tmp, proxy):
@@ -294,6 +303,8 @@ def tunnels(tmp, proxy):
                 assert proxy.requests == [('CONNECT', f'origin.test:{origin.server_port}')], proxy.requests
                 assert names == ['origin.test'], names
             print(f'PASS {client} CONNECT, origin SNI and trust rejection')
+            env['SSL_CERT_FILE'] = str(cert)
+            proxy_authentication(client, origin, proxy, env)
 
 
 with serving(Proxy) as proxy:
