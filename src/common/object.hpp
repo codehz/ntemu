@@ -22,7 +22,7 @@ struct Thread;
 
 inline bool is_waitable_type(ObjType t) {
     return t == ObjType::Event || t == ObjType::Mutant || t == ObjType::Semaphore ||
-           t == ObjType::Process || t == ObjType::Thread;
+           t == ObjType::Process || t == ObjType::Thread || t == ObjType::Timer;
 }
 
 
@@ -116,12 +116,6 @@ struct File : Object {
     i64 pos() const { return pos_value; }
     void set_pos(i64 p) { pos_value = p; }
 };
-
-struct CompletionPort : Object {
-    CompletionPort() : Object(ObjType::IoCompletion) {}
-    std::atomic<std::weak_ptr<Object>> factory;
-};
-NTSTATUS ensure_port_worker(const std::shared_ptr<Object>& port);
 
 struct Event : Object {
     Event() : Object(ObjType::Event) {}

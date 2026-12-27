@@ -64,6 +64,9 @@ enum class Op : u32 {
     CreateWaitPacket = 56,
     AssociateWaitPacket = 57,
     CancelWaitPacket = 58,
+    CreateTimer = 59,
+    UpdateTimer = 60,
+    AttachFactory = 61,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

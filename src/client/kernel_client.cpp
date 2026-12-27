@@ -473,6 +473,28 @@ NTSTATUS KernelClient::cancel_wait_packet(u64 id, bool remove) {
     return BufIn(rsp).r32();
 }
 
+NTSTATUS KernelClient::create_timer(bool manual, u64& id) {
+    BufOut o;
+    o.w8(manual);
+    std::vector<u8> rsp;
+    call(Op::CreateTimer, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (ok(s)) id = in.r64();
+    return s;
+}
+
+NTSTATUS KernelClient::update_timer(u64 id, bool arm, u64 deadline, u64 period) {
+    BufOut o;
+    o.w64(id);
+    o.w8(arm);
+    o.w64(deadline);
+    o.w64(period);
+    std::vector<u8> rsp;
+    call(Op::UpdateTimer, o.b, rsp);
+    return BufIn(rsp).r32();
+}
+
 
 NTSTATUS KernelClient::get_sync_fd(u64 objid, int& fd) {
     fd = -1;
@@ -695,6 +717,15 @@ NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, 
     call(Op::RenameFile, o.b, rsp);
     BufIn in(rsp);
     return in.r32();
+}
+
+NTSTATUS KernelClient::attach_factory(u64 pid, u64 auth) {
+    BufOut o;
+    o.w64(pid);
+    o.w64(auth);
+    std::vector<u8> rsp;
+    call(Op::AttachFactory, o.b, rsp);
+    return BufIn(rsp).r32();
 }
 
 ThreadInfo KernelClient::create_thread(u64 proc_objid, u64 start, u64 param, u32 flags) {

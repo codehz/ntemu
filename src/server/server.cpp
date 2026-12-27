@@ -266,6 +266,30 @@ struct ServerPipe : Object {
 
 struct Session {
     std::map<u64, std::shared_ptr<Object>> objects;
+    struct TimerSchedule {
+        Clock::time_point due;
+        Clock::duration period;
+    };
+    std::map<u64, TimerSchedule> timers;
+
+    Clock::time_point expire_timers(Clock::time_point now) {
+        auto next = Clock::time_point::max();
+        for (auto it = timers.begin(); it != timers.end();) {
+            auto& t = it->second;
+            if (t.due <= now) {
+                ntsync::event_set(objects.at(it->first)->sync_fd);
+                if (!t.period.count()) {
+                    it = timers.erase(it);
+                    continue;
+                }
+                // Coalesce missed ticks without drifting from the original phase.
+                t.due = now + (t.period - (now - t.due) % t.period);
+            }
+            next = std::min(next, t.due);
+            ++it;
+        }
+        return next;
+    }
     std::map<Object*, u64> obj_ids;
     std::map<u64, u32> total_refs;
     std::map<u64, std::map<u64, u32>> user_refs;  // pid -> objid -> count
@@ -318,6 +342,7 @@ struct Session {
         auto it = objects.find(objid);
         if (it == objects.end()) return;
         if (it->second->permanent) return;
+        if (it->second->type == ObjType::Timer) timers.erase(objid);
         if (it->second->type == ObjType::File) {
             auto f = std::static_pointer_cast<ServerFile>(it->second);
             auto git = file_groups.find(f->key);
@@ -1183,13 +1208,29 @@ struct Server {
                 reply_status(conn, st::SUCCESS);
                 break;
             }
+            // A factory's port listener creates the first thread on demand.
+            // It has no guest TID and must not participate in last-thread exit.
+            case Op::AttachFactory: {
+                close_in_fd();
+                u64 pid = in.r64(), auth = in.r64();
+                auto pit = ss.procs.find(pid);
+                if (!in.ok || conn.pid || !auth || pit == ss.procs.end() || pit->second->auth != auth) {
+                    reply_status(conn, st::ACCESS_DENIED);
+                    break;
+                }
+                conn.pid = pid;
+                conn.host_pid = pit->second->host_pid;
+                pit->second->conns.insert(&conn);
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
             case Op::CreateThread: {
                 u64 proc_objid = in.r64();
                 u64 start = in.r64();
                 u64 param = in.r64();
                 u32 flags = in.r32();
                 close_in_fd();
-                if (!in.ok || conn.pid == 0 || conn.tid == 0) {
+                if (!in.ok || conn.pid == 0) {
                     reply_status(conn, st::INVALID_PARAMETER);
                     break;
                 }
@@ -2244,6 +2285,47 @@ struct Server {
                 reply(conn, o);
                 break;
             }
+            case Op::CreateTimer: {
+                close_in_fd();
+                bool manual = in.r8();
+                if (!in.ok || !conn.pid) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                auto timer = std::make_shared<Object>(ObjType::Timer);
+                timer->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
+                if (timer->sync_fd < 0) {
+                    reply_status(conn, sync_status(timer->sync_fd));
+                    break;
+                }
+                u64 id = ss.add_object(timer);
+                ss.acquire(conn.pid, id);
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.w64(id);
+                reply(conn, o);
+                break;
+            }
+            case Op::UpdateTimer: {
+                close_in_fd();
+                u64 id = in.r64();
+                bool arm = in.r8();
+                u64 deadline = in.r64(), period = in.r64();
+                auto timer = lookup_held(conn, id, ObjType::Timer, s);
+                if (!timer || !in.ok || deadline > INT64_MAX || period > INT64_MAX / 2) {
+                    reply_status(conn, timer ? st::INVALID_PARAMETER : s);
+                    break;
+                }
+                if (arm) {
+                    ntsync::event_reset(timer->sync_fd);
+                    ss.timers[id] = {Clock::time_point(std::chrono::nanoseconds(deadline)),
+                                     std::chrono::nanoseconds(period)};
+                } else {
+                    ss.timers.erase(id);
+                }
+                reply_status(conn, st::SUCCESS);
+                break;
+            }
             case Op::CreateWaitPacket: {
                 close_in_fd();
                 if (!conn.pid) {
@@ -2774,7 +2856,7 @@ int run_server(const std::string& socket_path) {
     Clock::time_point idle_since;
     for (;;) {
         auto now = Clock::now();
-        Clock::time_point next_wake = Clock::time_point::max();
+        Clock::time_point next_wake = srv->ss.expire_timers(now);
         if (srv->ss.conns.empty()) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now;

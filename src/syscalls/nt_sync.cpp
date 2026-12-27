@@ -400,6 +400,71 @@ NTSYS(NtRemoveIoCompletionEx) {
     return s;
 }
 
+NTSYS(NtCreateWaitCompletionPacket) {
+    if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+    auto wait = std::make_shared<Object>(ObjType::WaitCompletionPacket);
+    NTSTATUS s = client().create_wait_packet(wait->server_obj);
+    if (!ok(s)) return s;
+    *gp<u64>(c.arg(0)) = handles().insert(wait, c.arg32(1), handle_attributes(c.arg(2)));
+    return st::SUCCESS;
+}
+
+NTSYS(NtAssociateWaitCompletionPacket) {
+    NTSTATUS s;
+    auto wait = ref_as<Object>(c.arg(0), ObjType::WaitCompletionPacket, s);
+    if (!wait) return s;
+    auto port = ref_as<Object>(c.arg(1), ObjType::IoCompletion, s);
+    if (!port) return s;
+    auto target = wait_object(c.arg(2));
+    if (!target) return st::INVALID_HANDLE;
+    if (c.arg(7) && !AddressSpace::get().writable(c.arg(7), 1)) return st::ACCESS_VIOLATION;
+    CompletionPacket packet{c.arg(3), c.arg(4), {c.arg32(5), c.arg(6)}};
+    return client().associate_wait_packet(wait->server_obj, port->server_obj, target->server_obj, packet,
+                                          out_ptr<u8>(c.arg(7)));
+}
+
+NTSYS(NtCancelWaitCompletionPacket) {
+    NTSTATUS s;
+    auto wait = ref_as<Object>(c.arg(0), ObjType::WaitCompletionPacket, s);
+    return wait ? client().cancel_wait_packet(wait->server_obj, c.flag(1)) : s;
+}
+
+NTSYS(NtCreateTimer2) {
+    if (c.arg(1) || c.arg(2) || (c.arg32(3) & ~0x8000000cu)) return st::NOT_SUPPORTED;
+    if (!AddressSpace::get().writable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+    auto timer = std::make_shared<Object>(ObjType::Timer);
+    NTSTATUS s = client().create_timer(c.arg32(3) & 0x80000000u, timer->server_obj);
+    if (!ok(s)) return s;
+    s = client().get_sync_fd(timer->server_obj, timer->sync_fd);
+    if (!ok(s)) {
+        client().release_object(timer->server_obj);
+        return s;
+    }
+    *gp<u64>(c.arg(0)) = handles().insert(timer, c.arg32(4), 0);
+    return st::SUCCESS;
+}
+
+NTSYS(NtSetTimer2) {
+    NTSTATUS s;
+    auto timer = ref_as<Object>(c.arg(0), ObjType::Timer, s);
+    if (!timer) return s;
+    auto& vm = AddressSpace::get();
+    if (!c.arg(1)) return invalid_param(2);
+    if (!vm.readable(c.arg(1), 8) || (c.arg(2) && !vm.readable(c.arg(2), 8)) ||
+        (c.arg(3) && !vm.readable(c.arg(3), 16))) return st::ACCESS_VIOLATION;
+    if (c.arg(3) && (*gp<u32>(c.arg(3)) || *gp<i64>(c.arg(3) + 8) < -1)) return invalid_param(3);
+    u64 period = c.arg(2) ? *gp<u64>(c.arg(2)) : 0;
+    if (period > INT64_MAX / 200) return st::INVALID_PARAMETER;
+    u64 deadline = wait_timeout_ns(gp<const u64>(c.arg(1)));
+    return client().update_timer(timer->server_obj, true, deadline, period * 100);
+}
+
+NTSYS(NtCancelTimer2) {
+    NTSTATUS s;
+    auto timer = ref_as<Object>(c.arg(0), ObjType::Timer, s);
+    return timer ? client().update_timer(timer->server_obj, false) : s;
+}
+
 // ---- semaphores ----------------------------------------------------------------------------
 
 NTSYS(NtCreateSemaphore) {

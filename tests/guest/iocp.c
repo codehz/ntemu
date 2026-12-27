@@ -15,6 +15,35 @@ __declspec(dllimport) DWORD __stdcall GetLastError(void);
 __declspec(dllimport) DWORD __stdcall NtQueryIoCompletion(HANDLE, DWORD, DWORD*, DWORD, DWORD*);
 __declspec(dllimport) DWORD __stdcall NtSetIoCompletion(HANDLE, ULONG_PTR, void*, DWORD, ULONG_PTR);
 
+static void test_wait_packet(HANDLE port) {
+    HANDLE ntdll = GetModuleHandleA("ntdll.dll"), packet;
+    DWORD (__stdcall *create)(HANDLE*, DWORD, void*) = GetProcAddress(ntdll, "NtCreateWaitCompletionPacket");
+    DWORD (__stdcall *associate)(HANDLE, HANDLE, HANDLE, ULONG_PTR, void*, DWORD, ULONG_PTR, BYTE*) =
+        GetProcAddress(ntdll, "NtAssociateWaitCompletionPacket");
+    DWORD (__stdcall *cancel)(HANDLE, BYTE) = GetProcAddress(ntdll, "NtCancelWaitCompletionPacket");
+    HANDLE event = CreateEventA(0, 0, 1, 0);
+    if (!event || !create || !associate || !cancel || create(&packet, 1, 0)) test_fail("wait create\n", 12);
+    BYTE ready = 0;
+    if (cancel(packet, 1) != 0xc0000120 || associate(packet, port, event, 7, event, 0, 33, &ready) || !ready ||
+        !associate(packet, port, event, 0, 0, 0, 0, 0) || cancel(packet, 0) != 0x103 || cancel(packet, 1))
+        test_fail("queued cancellation\n", 13);
+    DWORD bytes;
+    ULONG_PTR key;
+    void* ctx;
+    if (GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 0) || GetLastError() != WAIT_TIMEOUT ||
+        associate(packet, port, event, 7, event, 0, 33, &ready) || ready || cancel(packet, 0))
+        test_fail("pending cancellation\n", 14);
+    if (associate(packet, port, event, 91, &packet, 0, 57, 0) || !SetEvent(event) ||
+        !GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 2000) || bytes != 57 || key != 91 || ctx != &packet ||
+        cancel(packet, 1) != 0xc0000120 || WaitForSingleObject(event, 0) != WAIT_TIMEOUT)
+        test_fail("wait delivery\n", 15);
+    if (!SetEvent(event) || associate(packet, port, event, 13, event, 0, 24, &ready) || !ready ||
+        !GetQueuedCompletionStatus(port, &bytes, &key, &ctx, 0) || key != 13 || ctx != event || bytes != 24)
+        test_fail("wait reuse\n", 16);
+    CloseHandle(event);
+    CloseHandle(packet);
+}
+
 static DWORD __stdcall producer(void* port) {
     Sleep(20);
     if (!PostQueuedCompletionStatus(port, 123, 456, 0)) test_fail("producer failed\n", 11);
@@ -51,6 +80,7 @@ void mainCRTStartup(void) {
     if (WaitForSingleObject(thread, 2000) || NtQueryIoCompletion(dup, 0, &depth, 4, 0) || depth)
         test_fail("drain\n", 9);
     CloseHandle(thread);
+    test_wait_packet(dup);
     CloseHandle(dup);
     test_out("iocp ok\n");
     ExitProcess(0);

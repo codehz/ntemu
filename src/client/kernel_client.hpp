@@ -153,6 +153,8 @@ public:
     NTSTATUS create_wait_packet(u64& id);
     NTSTATUS associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled);
     NTSTATUS cancel_wait_packet(u64 id, bool remove);
+    NTSTATUS create_timer(bool manual, u64& id);
+    NTSTATUS update_timer(u64 id, bool arm, u64 deadline = 0, u64 period = 0);
     NTSTATUS get_sync_fd(u64 objid, int& fd);
     int ntsync_device();
 
@@ -168,6 +170,7 @@ public:
     NTSTATUS set_file_delete(u64 objid, bool pending);
     NTSTATUS query_file(u64 objid, bool& delete_pending);
     NTSTATUS rename_file(u64 objid, const std::string& new_host_path, const std::u16string& new_nt_path);
+    NTSTATUS attach_factory(u64 pid, u64 auth);
     ThreadInfo create_thread(u64 proc_objid, u64 start, u64 param, u32 flags);
     AttachInfo attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid, u64 teb, u64 stack_base, u64 stack_alloc);
     ThreadInfo query_thread(u64 objid);
