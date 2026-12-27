@@ -7,6 +7,7 @@
 #include <memory>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netdb.h>
 #include <netpacket/packet.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -137,9 +138,40 @@ struct Enumeration {
         put(3, u64{});
     }
 };
+
+// Private METHOD_NEITHER request shared with tools/netns.c. Resolve on the
+// calling thread, never in the shared kernel server or io_uring consumer.
+NTSTATUS resolve_name(u64 input, u32 length) {
+    struct Lookup {
+        char16_t name[256];
+        u32 count;
+        sockaddr_in6 addresses[32];
+    };
+    if (length != sizeof(Lookup)) return st::INVALID_PARAMETER;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(input, length) || !vm.writable(input, length)) return st::ACCESS_VIOLATION;
+    Lookup lookup{};
+    std::memcpy(lookup.name, reinterpret_cast<void*>(input), sizeof(lookup.name));
+    if (lookup.name[255] || !lookup.name[0]) return st::INVALID_PARAMETER;
+    auto name = narrow(lookup.name);
+    addrinfo hints{}, *list = nullptr;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(name.c_str(), nullptr, &hints, &list)) return st::NOT_FOUND;
+    for (auto* it = list; it && lookup.count < 32; it = it->ai_next) {
+        if (it->ai_family != AF_INET && it->ai_family != AF_INET6) continue;
+        if (it->ai_addrlen > sizeof(sockaddr_in6)) continue;
+        auto& addr = lookup.addresses[lookup.count++];
+        std::memcpy(&addr, it->ai_addr, it->ai_addrlen);
+        if (it->ai_family == AF_INET6) addr.sin6_family = 23;
+    }
+    freeaddrinfo(list);
+    std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
+    return st::SUCCESS;
+}
 } // namespace
 
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
+    if (code == 0x122003) return resolve_name(input, length);
     if (code != 0x12001b) return st::INVALID_DEVICE_REQUEST;
     if (length != sizeof(Query)) return st::INVALID_PARAMETER;
     auto& as = AddressSpace::get();

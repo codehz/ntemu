@@ -11,7 +11,7 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-build/ntemu: $(OBJS)
+build/ntemu: $(OBJS) | build/netns.dll
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -23,6 +23,11 @@ build/obj/%.o: src/%.cpp $(HDRS)
 CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -c
 LLD_WIN = lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
 	/usr/lib/wine/x86_64-windows/libkernel32.a
+
+build/netns.dll: tools/netns.c
+	@mkdir -p build
+	$(CLANG_WIN) -ffreestanding $< -o build/netns.obj
+	lld-link /dll /noentry /nodefaultlib build/netns.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
 
 tools/hello.exe: tools/hello.c
 	@mkdir -p build
