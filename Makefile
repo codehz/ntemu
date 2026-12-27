@@ -83,6 +83,8 @@ $(WINSOCK_EXES): LLD_WIN += /usr/lib/wine/x86_64-windows/libws2_32.a
 build/tests/winhttp.exe build/tests/wininet.exe: tests/guest/http.h
 build/tests/winhttp.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a
 build/tests/wininet.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwininet.a
+build/tests/proxy_settings.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libwinhttp.a \
+    /usr/lib/wine/x86_64-windows/libwininet.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 
 build/tests/%.exe: tests/guest/%.c tests/guest/win.h
 	@mkdir -p build/tests
@@ -128,6 +130,10 @@ cmake-projects: all
 .PHONY: cmake-upstream
 cmake-upstream: all
 	@python3 tests/cmake_upstream.py $(PROJECTS)
+
+.PHONY: windows-proxy
+windows-proxy: all build/tests/proxy_settings.exe
+	@python3 tests/proxy_settings.py
 
 .PHONY: windows-http windows-https
 windows-http: all build/tests/winhttp.exe build/tests/wininet.exe
