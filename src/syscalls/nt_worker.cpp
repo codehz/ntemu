@@ -65,7 +65,7 @@ struct Factory : Object {
         goal = std::min(goal, info.maximum);
         while (info.total < goal) {
             std::shared_ptr<Thread> th;
-            info.last_status = create_guest_thread(info.routine, info.parameter, 0, info.reserve, th);
+            info.last_status = create_guest_thread(info.routine, info.parameter, 0, info.reserve, info.commit, th);
             if (!ok(info.last_status)) return info.last_status;
             client().release_object(th->server_obj);
             ++info.total;

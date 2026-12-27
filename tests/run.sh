@@ -41,6 +41,7 @@ run directory "dir ok"
 run thread "thread ok"
 run ctx "context ok"
 run seh "seh ok"
+run stack_guard "stack guard ok"
 run unhandled "" 5
 run file "file ok"
 run sync "sync ok"

@@ -522,17 +522,41 @@ bool AddressSpace::writable(u64 addr, u64 len) {
     return true;
 }
 
-bool AddressSpace::clear_guard(u64 addr) {
+NTSTATUS AddressSpace::guard_fault(u64 addr, u64 stack_alloc, u64& limit) {
     std::lock_guard lk(mu_);
     u64 page = align_down(addr, kPage);
     auto it = regions_.upper_bound(page);
-    if (it == regions_.begin()) return false;
+    if (it == regions_.begin()) return st::ACCESS_VIOLATION;
     --it;
-    if (it->second.end <= page || it->second.state != MEM_COMMIT || !(it->second.prot & PAGE_GUARD)) return false;
+    const auto& region = it->second;
+    if (region.end <= page || region.state != MEM_COMMIT || !(region.prot & PAGE_GUARD))
+        return st::ACCESS_VIOLATION;
+    bool stack = region.alloc_base == stack_alloc && page + kPage == limit;
     u32 prot = it->second.prot & ~PAGE_GUARD;
-    mprotect(reinterpret_cast<void*>(page), kPage, host_prot(prot));
+    if (mprotect(reinterpret_cast<void*>(page), kPage, host_prot(prot))) return st::ACCESS_VIOLATION;
     apply(page, page + kPage, MEM_COMMIT, prot);
-    return true;
+    if (!stack) return st::GUARD_PAGE_VIOLATION;
+
+    limit = page;
+    // Leave the bottom page inaccessible and room for the exception dispatcher.
+    bool overflow = page <= stack_alloc + 4 * kPage;
+    u64 start = overflow ? stack_alloc + kPage : page - kPage;
+    if (start >= page) return st::STACK_OVERFLOW;
+    auto below = regions_.upper_bound(start);
+    if (below == regions_.begin()) return st::STACK_OVERFLOW;
+    --below;
+    if (below->second.alloc_base != stack_alloc || below->second.state != MEM_RESERVE || below->second.end < page)
+        return st::STACK_OVERFLOW;
+    // Reserved pages already have PROT_NONE, just like a fresh guard.
+    if (!overflow) {
+        apply(start, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+        return st::SUCCESS;
+    }
+    if (!mprotect(reinterpret_cast<void*>(start), page - start, PROT_READ | PROT_WRITE)) {
+        apply(start, page, MEM_COMMIT, PAGE_READWRITE);
+        limit = start;
+    }
+    return st::STACK_OVERFLOW;
 }
 
 }  // namespace nt

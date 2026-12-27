@@ -62,7 +62,7 @@ public:
 
     bool readable(u64 addr, u64 len);
     bool writable(u64 addr, u64 len);
-    bool clear_guard(u64 addr);
+    NTSTATUS guard_fault(u64 addr, u64 stack_alloc, u64& limit);
 
 private:
     struct Region {

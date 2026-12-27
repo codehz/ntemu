@@ -49,6 +49,7 @@
 
 支持进程及有效线程伪令牌的基本查询。`NtRaiseException` 已接入 x64 用户态异常分发，
 由 `tests/guest/seh.c` 和 `unhandled.c` 覆盖恢复与未捕获退出。
+主线程、新线程和工作线程分别保留栈空间并提交栈顶。逐页探栈移动保护页并更新 `TEB.StackLimit`，耗尽时分发 `STATUS_STACK_OVERFLOW`。普通保护页首次访问分发 `STATUS_GUARD_PAGE_VIOLATION`，随后恢复原保护。
 
 ### 同步、等待与事件
 

@@ -462,7 +462,7 @@ NTSYS(NtTerminateThread) {
     return st::SUCCESS;
 }
 
-NTSTATUS create_guest_thread(u64 start, u64 param, u32 flags, u64 reserve, std::shared_ptr<Thread>& th) {
+NTSTATUS create_guest_thread(u64 start, u64 param, u32 flags, u64 reserve, u64 commit, std::shared_ptr<Thread>& th) {
     auto ti = client().create_thread(process().server_obj, start, param, flags);
     if (!nt::ok(ti.status)) return ti.status;
     th = std::make_shared<Thread>();
@@ -479,8 +479,8 @@ NTSTATUS create_guest_thread(u64 start, u64 param, u32 flags, u64 reserve, std::
         return nt::ok(tfs) ? st::UNSUCCESSFUL : tfs;
     }
     if (!reserve) reserve = exe_image().img.stack_reserve;
-    if (!reserve) reserve = 1u << 20;
-    NTSTATUS rs = setup_thread_memory(th.get(), reserve);
+    if (!commit) commit = exe_image().img.stack_commit;
+    NTSTATUS rs = setup_thread_memory(th.get(), reserve, commit);
     if (!nt::ok(rs)) {
         client().terminate_thread(th->server_obj, rs);
         client().release_object(th->server_obj);
@@ -508,7 +508,7 @@ NTSYS(NtCreateThreadEx) {
         if (po.get() != &process()) return st::NOT_SUPPORTED;
     }
     std::shared_ptr<Thread> th;
-    NTSTATUS s = create_guest_thread(c.arg(4), c.arg(5), c.arg32(6), c.arg(9), th);
+    NTSTATUS s = create_guest_thread(c.arg(4), c.arg(5), c.arg32(6), c.arg(9), c.arg(8), th);
     if (!ok(s)) return s;
     *gp<u64>(handle_out) = handles().insert(th, access, handle_attributes(attrs));
     spawn_guest_thread(process_ref(), th);

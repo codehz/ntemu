@@ -422,6 +422,12 @@ static bool guest_fault(int sig, siginfo_t* si, ucontext_t* uc) {
             record.NumberParameters = 2;
             record.ExceptionInformation[0] = (error & 16) ? 8 : (error & 2) ? 1 : 0;
             record.ExceptionInformation[1] = reinterpret_cast<u64>(si->si_addr);
+            if (sig == SIGSEGV && si->si_code == SEGV_ACCERR && t_self) {
+                auto& limit = *gp<u64>(t_self->teb + 0x10);
+                record.ExceptionCode = AddressSpace::get().guard_fault(record.ExceptionInformation[1],
+                                                                        t_self->stack_alloc, limit);
+                if (record.ExceptionCode == st::SUCCESS) return true;
+            }
             break;
         }
         case SIGILL: record.ExceptionCode = st::ILLEGAL_INSTRUCTION; break;

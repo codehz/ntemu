@@ -224,17 +224,25 @@ constexpr u32 ExceptionList = 0x0, StackBase = 0x8, StackLimit = 0x10, Self = 0x
               DeallocationStack = 0x1478, SameTebFlags = 0x17EE;
 }
 
-NTSTATUS setup_thread_memory(Thread* th, u64 reserve) {
+NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
+    if (reserve > (1ull << 40) || commit > (1ull << 40)) return st::NO_MEMORY;
+    // enter_loader places the initial CONTEXT two pages below StackBase.
+    commit = align_up(std::max<u64>(commit, 4 * kPage), kPage);
     auto& as = AddressSpace::get();
     u64 t = 0, ts = 0x2000;
     NTSTATUS s = as.allocate(t, ts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!nt::ok(s)) return s;
     if (!reserve) reserve = 1u << 20;
-    reserve = align_up(reserve, kAllocationGranularity);
-    if (reserve < 0x100000) reserve = 0x100000;
-    if (reserve > 16u << 20) reserve = 16u << 20;
+    reserve = align_up(std::max(reserve, commit + 5 * kPage), kAllocationGranularity);
     u64 sb = 0, ss = reserve;
-    s = as.allocate(sb, ss, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    s = as.allocate(sb, ss, MEM_RESERVE, PAGE_READWRITE);
+    u64 limit = sb + ss - commit;
+    if (ok(s)) {
+        u64 guard = limit - kPage, size = kPage;
+        s = as.allocate(limit, commit, MEM_COMMIT, PAGE_READWRITE);
+        if (ok(s)) s = as.allocate(guard, size, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+        if (!ok(s)) as.free(sb, ss, MEM_RELEASE);
+    }
     if (!nt::ok(s)) {
         as.free(t, ts, MEM_RELEASE);
         return s;
@@ -246,7 +254,7 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve) {
     std::memset(gp<void>(t), 0, 0x2000);
     *gp<u64>(t + teb::ExceptionList) = ~0ull;
     *gp<u64>(t + teb::StackBase) = sb + ss;
-    *gp<u64>(t + teb::StackLimit) = sb;
+    *gp<u64>(t + teb::StackLimit) = limit;
     *gp<u64>(t + teb::Self) = t;
     *gp<u64>(t + teb::ClientId) = process().pid;
     *gp<u64>(t + teb::ClientId + 8) = th->tid;
@@ -688,7 +696,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         logf("fatal: cannot acquire ntsync thread handle (0x%x)", tsync);
         _exit(70);
     }
-    s = setup_thread_memory(th.get(), g_exe->img.stack_reserve);
+    s = setup_thread_memory(th.get(), g_exe->img.stack_reserve, g_exe->img.stack_commit);
     if (!nt::ok(s)) {
         logf("fatal: cannot allocate the initial thread");
         _exit(70);
