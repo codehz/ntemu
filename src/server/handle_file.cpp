@@ -104,26 +104,27 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                     reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
                     break;
                 }
-                if (options & kFileDir) {
-                    reply_status(conn, st::OBJECT_PATH_NOT_FOUND);
+                if ((options & kFileDir) && ::mkdir(host.c_str(), 0755) != 0) {
+                    reply_status(conn, errno == ENOENT ? st::OBJECT_PATH_NOT_FOUND : fs_errno_status(errno));
                     break;
                 }
             }
-            bool dir = exists && S_ISDIR(sb.st_mode);
+            bool dir = exists ? S_ISDIR(sb.st_mode) : (options & kFileDir) != 0;
             bool replaces = exists && !dir && (disposition == 0 || disposition == 4 || disposition == 5);
-            u32 info = 1;  // FILE_OPENED
+            u32 info = exists ? 1 : 2;  // FILE_OPENED / FILE_CREATED
             int fd = -1;
-            if (!exists) {
+            if (!exists && !dir) {
                 fd = ::open(host.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0644);
                 if (fd < 0) {
                     reply_status(conn, fs_errno_status(errno));
                     break;
                 }
-                info = 2;  // FILE_CREATED
             } else if (dir) {
                 fd = ::open(host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
                 if (fd < 0) {
-                    reply_status(conn, fs_errno_status(errno));
+                    int error = errno;
+                    if (!exists) ::rmdir(host.c_str());
+                    reply_status(conn, fs_errno_status(error));
                     break;
                 }
             } else {
