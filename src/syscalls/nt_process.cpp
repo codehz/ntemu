@@ -973,6 +973,11 @@ NTSYS(NtCreateUserProcess) {
     u64 thread_out = c.arg(1);
     u32 process_access = c.arg32(2);
     u32 thread_access = c.arg32(3);
+    // CreateProcess requests MAXIMUM_ALLOWED. Store the granted rights on
+    // the new handles, not the request bit, for later PROCESS_DUP_HANDLE checks.
+    constexpr u32 maximum_allowed = 0x02000000;
+    if (process_access & maximum_allowed) process_access = 0x1fffff;
+    if (thread_access & maximum_allowed) thread_access = 0x1fffff;
     u64 process_attrs = c.arg(4);
     u64 thread_attrs = c.arg(5);
     u32 process_flags = c.arg32(6);
