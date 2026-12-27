@@ -62,26 +62,38 @@ static DWORD __stdcall blocked(void* port) {
     return 0;
 }
 
+static DWORD __stdcall blocked_batch(void* port) {
+    Entry entries[4];
+    DWORD count = 0;
+    SetEvent(waiting);
+    if (GetQueuedCompletionStatusEx(port, entries, 4, &count, 3000, 0) || GetLastError() != 735 || count)
+        test_fail("closed batch wait: expected ERROR_ABANDONED_WAIT_0\n", 23);
+    return 0;
+}
+
 static void test_close_wait(void) {
     waiting = CreateEventA(0, 0, 0, 0);
     for (int i = 0; i < 8; ++i) {
         HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0), other = 0;
         if ((i & 1) && !DuplicateHandle(GetCurrentProcess(), port, GetCurrentProcess(), &other, 0, 0, 2))
             test_fail("closed wait: duplicate\n", 18);
-        HANDLE thread = CreateThread(0, 0, blocked, port, 0, 0);
-        if (!thread || WaitForSingleObject(waiting, 2000)) test_fail("closed wait: start\n", 19);
+        HANDLE threads[6];
+        for (int j = 0; j < 6; ++j) {
+            threads[j] = CreateThread(0, 0, j % 2 ? blocked_batch : blocked, port, 0, 0);
+            if (!threads[j] || WaitForSingleObject(waiting, 2000)) test_fail("closed wait: start\n", 19);
+        }
         Sleep(10);
         if (!CloseHandle(port)) test_fail("closed wait: close\n", 20);
         HANDLE fresh = CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 0);
         HANDLE live = other ? other : fresh;
-        if (!PostQueuedCompletionStatus(live, 1, 2, waiting) || WaitForSingleObject(thread, 1000))
+        if (!PostQueuedCompletionStatus(live, 1, 2, waiting) || WaitForMultipleObjects(6, threads, 1, 1000))
             test_fail("closed wait: wake\n", 21);
         DWORD bytes;
         ULONG_PTR key;
         void* ctx;
         if (!GetQueuedCompletionStatus(live, &bytes, &key, &ctx, 0) || bytes != 1 || key != 2 || ctx != waiting)
             test_fail("closed wait: stolen packet\n", 22);
-        CloseHandle(thread);
+        for (int j = 0; j < 6; ++j) CloseHandle(threads[j]);
         CloseHandle(fresh);
         if (other) CloseHandle(other);
     }
