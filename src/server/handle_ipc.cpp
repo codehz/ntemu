@@ -24,6 +24,7 @@ struct Signal {
 struct Packet {
     Session& ss;
     Ipc msg;
+    bool notify = false;
     u64 from = 0;
     explicit Packet(Session& s) : ss(s) {}
     ~Packet() {
@@ -98,17 +99,28 @@ struct Session::Endpoint {
     bool listener = false, closed = false;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0;
+    u64 completion = 0, key = 0;
     Signal ready;
+    void post(Packet& packet) {
+        if (!completion || !packet.notify) return;
+        auto port = std::static_pointer_cast<ServerCompletion>(packet.ss.find_object(completion));
+        port->post({key, packet.msg.id, {st::SUCCESS, 0}});
+        packet.notify = false;
+    }
     std::deque<std::unique_ptr<Packet>> queue;
     std::map<u32, Transaction> requests;
+    std::deque<u32> retries;
     void enqueue(std::unique_ptr<Packet> msg) {
+        post(*msg);
         queue.push_back(std::move(msg));
         ready.wake();
     }
-    void stop() {
+    void stop(Session& ss) {
         closed = true;
         ready.wake();
-        queue.clear();
+        if (completion) ss.release(0, completion);
+        completion = 0;
+        std::erase_if(queue, [](auto& p) { return p->msg.data[4] != 2; });
         for (auto& [id, t] : requests) if (t.status == st::PENDING) t.finish(disconnected);
     }
 };
@@ -117,9 +129,9 @@ void Session::disconnect_port(Port& port) {
     auto node = ipc_ports.extract(port.server_obj);
     if (!node) return;
     auto& ep = *node.mapped();
-    ep.stop();
+    ep.stop(*this);
     for (auto& [id, other] : ipc_ports) {
-        if (other->peer == port.server_obj) other->stop();
+        if (other->peer == port.server_obj) other->stop(*this);
         if (ep.peer == id && other->listener)
             std::erase_if(other->queue, [&](auto& p) { return p->from == port.server_obj; });
     }
@@ -178,16 +190,39 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         ss.disconnect_port(static_cast<Port&>(*ss.find_object(io.port)));
         return st::SUCCESS;
     }
+    if (io.action == A::Receive && !ep.retries.empty()) {
+        io.id = ep.retries.front();
+        io.action = A::Collect;
+    }
     if (io.action == A::Collect) {
         auto t = ep.requests.find(io.id);
         if (t == ep.requests.end()) return mismatch;
         auto s = t->second.status;
         if (s == st::PENDING) return t->second.signal.pending(fd);
         if (ok(s)) s = t->second.reply->deliver(c, io);
+        // A later receive-only syscall retries a short synchronous Collect.
+        if (s == st::BUFFER_TOO_SMALL) {
+            if (std::find(ep.retries.begin(), ep.retries.end(), io.id) == ep.retries.end()) {
+                ep.retries.push_back(io.id);
+                ep.ready.wake();
+            }
+            return s;
+        }
+        std::erase(ep.retries, io.id);
         ep.requests.erase(t);
         return s;
     }
-    if (ep.closed) return disconnected;
+    if (ep.closed && (io.action != A::Receive || ep.queue.empty())) return disconnected;
+    if (io.action == A::Associate) {
+        NTSTATUS s;
+        if (!lookup_held(c, io.completion, ObjType::IoCompletion, s)) return s;
+        ss.acquire(0, io.completion);
+        if (ep.completion) ss.release(0, ep.completion);
+        ep.completion = io.completion;
+        ep.key = io.key;
+        for (auto& packet : ep.queue) ep.post(*packet);
+        return st::SUCCESS;
+    }
     if (io.action == A::Receive || io.action == A::Listen) {
         auto receive = [&](Session::Endpoint& source) {
             auto s = source.queue.front()->deliver(c, io);
@@ -205,6 +240,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         for (auto& [n, client] : ports) {
             if (client->peer != io.port || client->handshake != io.id || !client->requests.count(io.id)) continue;
             auto& t = client->requests.at(io.id);
+            if (t.status != st::PENDING) return mismatch;
             if (!(io.flags & 1)) {
                 t.finish(0xc0000041);
                 return st::SUCCESS;
@@ -227,7 +263,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     }
     if (io.action == A::Cancel) {
         if (!io.id) return st::SUCCESS;
-        if (!ep.requests.erase(io.id)) return mismatch;
+        auto t = ep.requests.find(io.id);
+        if (t == ep.requests.end() || t->second.status != st::PENDING) return mismatch;
+        t->second.finish(st::CANCELLED);
+        if (t->second.async || io.flags) ep.requests.erase(t);
         if (ports.count(ep.peer)) std::erase_if(ports.at(ep.peer)->queue, [&](auto& m) { return m->msg.id == io.id; });
         return st::SUCCESS;
     }
@@ -256,6 +295,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             t->second.finish(st::SUCCESS);
             return st::SUCCESS;
         }
+        msg->notify = true;
         peer.requests.erase(t);
     } else {
         io.id = id();

@@ -70,9 +70,10 @@ NTSTATUS wait_ready(int fd, Deadline until) {
     return status;
 }
 
-NTSTATUS simple(IpcAction action, u64 port, u32 id = 0) {
+NTSTATUS simple(IpcAction action, u64 port, u32 id = 0, bool abandon = false) {
     Ipc io;
     io.action = action;
+    io.flags = abandon;
     io.port = port;
     io.id = id;
     int fd;
@@ -87,7 +88,10 @@ NTSTATUS retrieve(Ipc& io, IpcAction action, u64 port, u32 capacity, Deadline un
         if (fd >= 0) {
             auto s = wait_ready(fd, until);
             if (s != st::SUCCESS) {
-                simple(IpcAction::Cancel, port, id ? id : io.id);
+                if (id && simple(IpcAction::Cancel, port, id, true) != st::SUCCESS) {
+                    fd = -1; // Reply or disconnect won; collect that result.
+                    continue;
+                }
                 return s;
             }
         }
@@ -98,8 +102,6 @@ NTSTATUS retrieve(Ipc& io, IpcAction action, u64 port, u32 capacity, Deadline un
         io.id = id;
         auto s = client().ipc(io, fd);
         if (s == st::PENDING) continue;
-        // There is no guest-visible Collect operation for synchronous calls.
-        if (id && s == st::BUFFER_TOO_SMALL) simple(IpcAction::Cancel, port, id);
         return s;
     }
 }
@@ -349,7 +351,7 @@ NTSTATUS exchange(Exchange args) {
         }
         if (args.alpc && args.action == IpcAction::Request && vm.writable(args.send, sizeof(Message)))
             gp<Message>(args.send)->id = io.id;
-        if (!args.receive) return s;
+        if (!args.receive || args.asynchronous) return s;
     }
     s = retrieve(io, receive, port->server_obj, capacity, until, id, fd);
     if (s == st::BUFFER_TOO_SMALL && args.length) *gp<u64>(args.length) = io.capacity;
@@ -400,7 +402,20 @@ NTSYS(NtAlpcSetInformation) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1) != 2) return st::NOT_SUPPORTED;
-    return local_rpc::associate(*port, c.arg(2), c.arg32(3));
+    if (local_rpc::is_local(*port)) return local_rpc::associate(*port, c.arg(2), c.arg32(3));
+    struct Association { u64 handle, key; };
+    if (c.arg32(3) != sizeof(Association)) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(Association))) return st::ACCESS_VIOLATION;
+    auto info = *gp<Association>(c.arg(2));
+    auto completion = ref_as<Object>(info.handle, ObjType::IoCompletion, s);
+    if (!completion) return s;
+    Ipc io;
+    io.action = IpcAction::Associate;
+    io.port = port->server_obj;
+    io.completion = completion->server_obj;
+    io.key = info.key;
+    int fd;
+    return client().ipc(io, fd);
 }
 
 NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {

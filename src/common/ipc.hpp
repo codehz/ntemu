@@ -3,7 +3,7 @@
 
 namespace nt {
 enum class IpcAction : u32 {
-    Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect
+    Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate
 };
 
 struct Ipc {
@@ -12,6 +12,7 @@ struct Ipc {
     u32 flags = 0, id = 0, capacity = 0, access = 0;
     std::u16string name;
     std::vector<u8> data;
+    u64 completion = 0, key = 0;
 
     void encode(proto::BufOut& out) const {
         out.w32(static_cast<u32>(action));
@@ -26,6 +27,8 @@ struct Ipc {
         out.w32(access);
         out.wstr(name);
         if (!data.empty()) out.raw(data.data(), data.size());
+        out.w64(completion);
+        out.w64(key);
     }
 
     bool decode(proto::BufIn& in) {
@@ -40,8 +43,11 @@ struct Ipc {
         capacity = in.r32();
         access = in.r32();
         name = in.rstr();
-        if (!in.ok || action > IpcAction::Disconnect || in.n - in.at > 56 * 1024) return false;
-        data.assign(in.p + in.at, in.p + in.n);
+        if (!in.ok || action > IpcAction::Associate || in.n - in.at < 16 || in.n - in.at - 16 > 56 * 1024) return false;
+        data.assign(in.p + in.at, in.p + in.n - 16);
+        in.at = in.n - 16;
+        completion = in.r64();
+        key = in.r64();
         return true;
     }
 };
