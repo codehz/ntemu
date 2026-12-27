@@ -8,6 +8,7 @@
 
 #include "fs.hpp"
 #include "log.hpp"
+#include "ntsync.hpp"
 #include "object.hpp"
 #include "registry.hpp"
 #include "vm.hpp"
@@ -21,6 +22,31 @@ struct KeyData : Key {
     u64 key_id = 0;
     std::u16string path;
 };
+
+// One-shot, event-based key notifications within this guest process.
+struct KeyWatch {
+    std::weak_ptr<KeyData> key;
+    std::shared_ptr<Event> event;
+    u32 filter;
+    bool subtree;
+};
+std::mutex watches_mu;
+std::vector<KeyWatch> watches;
+
+void changed(const std::u16string& path, u32 mask) {
+    std::lock_guard lk(watches_mu);
+    if (watches.empty()) return;
+    auto target = upcase(path);
+    std::erase_if(watches, [&](const KeyWatch& w) {
+        auto key = w.key.lock();
+        if (!key) return true;
+        if (!(mask & w.filter)) return false;
+        auto parent = upcase(key->path);
+        if (target != parent && !(w.subtree && target.starts_with(parent + u"\\"))) return false;
+        ntsync::event_set(w.event->sync_fd);
+        return true;
+    });
+}
 
 std::shared_ptr<KeyData> key_of(u64 h, NTSTATUS& s) {
     s = st::INVALID_HANDLE;
@@ -270,6 +296,7 @@ NTSYS(NtCreateKey) {
     NTSTATUS hs = insert_key_handle(info, access, handle_attributes(attrs), out_addr);
     if (!nt::ok(hs)) return hs;
     if (disp) *gp<u32>(disp) = created ? 1u : 2u;
+    if (created) changed(path.substr(0, path.rfind(u'\\')), 1);
     return st::SUCCESS;
 }
 NTSYS(NtCreateKeyTransacted) { return sys_NtCreateKey(c); }
@@ -279,6 +306,7 @@ NTSYS(NtDeleteKey) {
     auto k = key_of(c.arg(0), s);
     if (!k) return s;
     NTSTATUS ds = registry_delete_key(k->key_id);
+    if (ok(ds)) changed(k->path.substr(0, k->path.rfind(u'\\')), 1);
     return ds;
 }
 
@@ -287,7 +315,9 @@ NTSYS(NtDeleteValueKey) {
     auto k = key_of(c.arg(0), s);
     if (!k) return s;
     std::u16string name = read_value_name(c.arg(1));
-    return registry_delete_value(k->key_id, name);
+    s = registry_delete_value(k->key_id, name);
+    if (ok(s)) changed(k->path, 4);
+    return s;
 }
 
 NTSYS(NtSetValueKey) {
@@ -299,7 +329,9 @@ NTSYS(NtSetValueKey) {
     u32 len = c.arg32(5);
     u64 data = c.arg(4);
     if (len && (!data || !AddressSpace::get().readable(data, len))) return st::ACCESS_VIOLATION;
-    return registry_set_value(k->key_id, name, type, len ? gp<const void>(data) : nullptr, len);
+    s = registry_set_value(k->key_id, name, type, len ? gp<const void>(data) : nullptr, len);
+    if (ok(s)) changed(k->path, 4);
+    return s;
 }
 
 static NTSTATUS query_value_key(Call& c, bool ex) {
@@ -318,6 +350,14 @@ static NTSTATUS query_value_key(Call& c, bool ex) {
     s = registry_get_value(k->key_id, name, value);
     if (!nt::ok(s)) return s;
     std::vector<u8> out = build_value_info(cls, value);
+    // RegQueryValueEx probes with a header and a short data prefix. Return
+    // the full DataLength and a warning so it can grow the buffer.
+    if ((cls == 2 || cls == 4) && len >= (cls == 2 ? 12u : 8u) && len < out.size()) {
+        if (!AddressSpace::get().writable(buf, len)) return st::ACCESS_VIOLATION;
+        if (ret_ptr) *gp<u32>(ret_ptr) = static_cast<u32>(out.size());
+        std::memcpy(gp<void>(buf), out.data(), len);
+        return st::BUFFER_OVERFLOW;
+    }
     return check_put(s, buf, len, out_ptr<u32>(ret_ptr), out);
 }
 
@@ -464,6 +504,18 @@ NTSYS(NtFlushKey) {
     return registry_flush();
 }
 
-NTSYS(NtNotifyChangeKey) { return st::NOT_SUPPORTED; }
+NTSYS(NtNotifyChangeKey) {
+    if (!c.flag(9) || !c.arg(1) || c.arg(2) || c.arg32(8)) return st::NOT_SUPPORTED;
+    NTSTATUS s;
+    auto key = key_of(c.arg(0), s);
+    if (!key) return s;
+    auto event = ref_as<Event>(c.arg(1), ObjType::Event, s);
+    if (!event) return s;
+    std::lock_guard lk(watches_mu);
+    std::erase_if(watches, [](const KeyWatch& w) { return w.key.expired(); });
+    ntsync::event_reset(event->sync_fd);
+    watches.push_back({key, event, c.arg32(5), c.flag(6)});
+    return st::PENDING;
+}
 
 }  // namespace nt

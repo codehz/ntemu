@@ -83,6 +83,9 @@ void mainCRTStartup(void) {
         test_fail("registry: ACP query failed\n", 4);
     if (!bytes_eq(buf + 12, (const unsigned char*)(WCHAR*)L"936", 6))
         test_fail("registry: ACP value mismatch\n", 5);
+    st = NtQueryValueKey(h, &av, 2, buf, 16, &ret);
+    if (st != 0x80000005u || ret != 20 || buf[8] != 8 || buf[12] != '9')
+        test_fail("registry: partial data\n", 50);
 #ifdef REGISTRY_READ_ONLY
     ExitProcess(0);
 #endif

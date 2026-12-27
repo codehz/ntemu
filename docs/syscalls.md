@@ -82,7 +82,7 @@
 - `NtOpenKey` `NtOpenKeyEx` `NtOpenKeyTransacted` `NtOpenKeyTransactedEx` `NtCreateKey` `NtCreateKeyTransacted`
 - `NtDeleteKey` `NtDeleteValueKey` `NtSetValueKey` `NtQueryValueKey` `NtQueryValueKeyEx`
 - `NtEnumerateKey` `NtEnumerateValueKey` `NtQueryKey` `NtRenameKey` `NtQueryMultipleValueKey` `NtFlushKey`
-- `NtNotifyChangeKey`（返回 `STATUS_NOT_SUPPORTED`）
+- `NtNotifyChangeKey`（本进程的异步注册表变更事件，不支持 APC 和同步等待）
 
 说明：底层存储使用 SQLite（`<root>/registry.db`，WAL 模式）。启动时从
 `Windows/System32/config/{SYSTEM,SOFTWARE,SAM,SECURITY,DEFAULT}` 和 `Users/Default/NTUSER.DAT`
