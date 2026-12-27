@@ -127,9 +127,9 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
 - 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
-- 网络：`--cli` 提供 Winsock 服务提供程序；支持 IPv4 和 IPv6 UDP/TCP 回环、UDP 重叠收发及 `select`/`WSAPoll`。
-  `python3 tests/curl_http.py` 使用 Windows `curl.exe` 请求本地临时 HTTP 服务并检查响应。
-  仅限本机，通配地址绑定限定到 `127.0.0.1` 或 `::1`，IPv6 套接字只接受 IPv6。名称解析限本地，不提供外部 DNS。
+- 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
+  通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
+  `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
