@@ -191,7 +191,7 @@ struct TlsDevice final : File {
         if (op == handshake) rc = SSL_do_handshake(ssl);
         else if (op == close_tls) rc = SSL_shutdown(ssl);
         else if (op == encrypt_data) rc = SSL_write(ssl, input.data(), input.size());
-        else rc = SSL_read(ssl, output, capacity);
+        else rc = SSL_read(ssl, output, 16384);
         u32 status = 0;
         if (rc <= 0 && !(rc == 0 && (op == close_tls || (op == encrypt_data && input.empty())))) {
             int err = SSL_get_error(ssl, rc);
@@ -220,7 +220,8 @@ struct TlsDevice final : File {
         }
         BIO* wire = SSL_get_wbio(ssl);
         size_t pending = BIO_ctrl_pending(wire);
-        if (pending > capacity || (pending && BIO_read(wire, output, pending) != int(pending))) {
+        const size_t limit = op == encrypt_data ? 18437 : capacity;
+        if (pending > limit || (pending && BIO_read(wire, output, pending) != int(pending))) {
             session.reset();
             return internal;
         }
@@ -242,7 +243,7 @@ NTSTATUS tls_ioctl(File& file, u32 code, u64 in, u32 inlen, u64 out, u32 outlen,
         (code == decrypt_data && !inlen) || (code == chain_cert && inlen != 4) ||
         (code >= close_tls && code != offer_protocols && code != chain_cert && inlen))
         return st::INVALID_PARAMETER;
-    size_t limit = code == init ? 4 : capacity + 4;
+    size_t limit = code == init ? 4 : (code == encrypt_data || code == decrypt_data ? 18437 : capacity) + 4;
     if (outlen < limit) return st::BUFFER_TOO_SMALL;
     auto& vm = AddressSpace::get();
     if ((inlen && !vm.readable(in, inlen)) || !vm.writable(out, limit)) return st::ACCESS_VIOLATION;

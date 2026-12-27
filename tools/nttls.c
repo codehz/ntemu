@@ -11,7 +11,10 @@ typedef struct { U size, type; Byte* data; } Buffer;
 typedef struct { U version, count; Buffer* buffers; } Desc;
 typedef struct { U flags; W version, rpc; U max_token; void *name, *comment; } Package;
 typedef struct { U version; void *slot[31]; } Table;
-typedef struct { Handle file; U closing, status; Byte payload[65536]; } Context;
+// SSPI permits one encrypt and one decrypt concurrently. The device lock
+// ends before the caller scatters the result into its SecBuffers.
+typedef struct { U status; Byte payload[18437]; } Record;
+typedef struct { Handle file; U closing, status; Byte payload[65536]; Record tx, rx; } Context;
 _Static_assert(sizeof(Package) == 32 && sizeof(Buffer) == 16 && sizeof(Desc) == 16, "SSPI ABI");
 #define IMPORT __declspec(dllimport)
 IMPORT void* LocalAlloc(U, Size);
@@ -83,10 +86,13 @@ static U destroy(SecHandle* handle) {
 static U request(Context* ctx, U code, void* input, U len, U* bytes) {
     U done = 0;
     *bytes = 0;
-    if (!DeviceIoControl(ctx->file, code, input, len, &ctx->status, sizeof(ctx->payload) + 4, &done, 0) || done < 4)
+    Record* record = code == SEAL ? &ctx->tx : code == OPEN ? &ctx->rx : 0;
+    U* status = record ? &record->status : &ctx->status;
+    U capacity = record ? sizeof(record->payload) : sizeof(ctx->payload);
+    if (!DeviceIoControl(ctx->file, code, input, len, status, capacity + 4, &done, 0) || done < 4)
         return INTERNAL;
     *bytes = done - 4;
-    return ctx->status;
+    return *status;
 }
 static Buffer* find(Desc* desc, U type) {
     if (desc) for (U i = 0; i < desc->count; ++i)
@@ -294,9 +300,9 @@ static U encrypt(SecHandle* h, U qop, Desc* desc, U sequence) {
     if (n < 5 + data->size || n > 5 + data->size + tail->size) return INTERNAL;
     header->size = 5;
     tail->size = n - data->size - 5;
-    copy(header->data, ctx->payload, 5);
-    copy(data->data, ctx->payload + 5, data->size);
-    copy(tail->data, ctx->payload + 5 + data->size, tail->size);
+    copy(header->data, ctx->tx.payload, 5);
+    copy(data->data, ctx->tx.payload + 5, data->size);
+    copy(tail->data, ctx->tx.payload + 5 + data->size, tail->size);
     return 0;
 }
 static U decrypt(SecHandle* h, Desc* desc, U sequence, U* qop) {
@@ -311,7 +317,7 @@ static U decrypt(SecHandle* h, Desc* desc, U sequence, U* qop) {
     if (status && status != CLOSED) return status;
     if (n > len - 5) return INTERNAL;
     if (qop) *qop = 0;
-    copy(src + 5, ctx->payload, n);
+    copy(src + 5, ctx->rx.payload, n);
     desc->buffers[0] = (Buffer){5, HEADER, src};
     desc->buffers[1] = (Buffer){n, DATA, src + 5};
     desc->buffers[2] = (Buffer){len - n - 5, TRAILER, src + 5 + n};
