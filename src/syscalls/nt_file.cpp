@@ -6,7 +6,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <poll.h>
-#include <sys/eventfd.h>
+#include <liburing.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -134,8 +134,8 @@ struct FileIoState {
     std::list<std::shared_ptr<PendingOp>> pending;
 };
 
-struct PendingOp {
-    std::weak_ptr<File> file;
+struct PendingOp : std::enable_shared_from_this<PendingOp> {
+    std::shared_ptr<File> file;
     std::weak_ptr<FileIoState> state;
     u64 event_raw = 0, apc_routine = 0, apc_context = 0, iosb = 0;
     u64 iocp_port = 0, iocp_key = 0, pid = 0, auth = 0;
@@ -150,10 +150,7 @@ struct PendingOp {
     std::condition_variable cv;
     bool cancel_requested = false;
     bool finished = false;
-    int cancel_fd = -1;
-    ~PendingOp() {
-        if (cancel_fd >= 0) ::close(cancel_fd);
-    }
+    u64 offset = 0;
 };
 
 static std::shared_ptr<FileIoState> get_io_state(const std::shared_ptr<File>& f) {
@@ -193,7 +190,7 @@ static void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_r
 }
 
 static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status, u64 info) {
-    auto f = op->file.lock();
+    auto& f = op->file;
     put_iosb(op->iosb, status, info);
     if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
     if (f && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
@@ -211,6 +208,102 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
         st->pending.remove(op);
     }
 }
+
+// One ring and one completion consumer per host process. The file's pending
+// list owns each request until its final CQE, including after ASYNC_CANCEL.
+namespace {
+class IoRing {
+    io_uring ring{};
+    std::mutex sq;
+    bool ready = false;
+
+    int flush() {
+        int n;
+        do n = io_uring_submit(&ring); while (n == -EINTR);
+        return n;
+    }
+
+    void consume() {
+        for (;;) {
+            io_uring_cqe* cqe;
+            int r = io_uring_wait_cqe(&ring, &cqe);
+            if (r == -EINTR) continue;
+            if (r < 0) std::terminate(); // outstanding guest buffers are still owned by the kernel
+            auto* p = static_cast<PendingOp*>(io_uring_cqe_get_data(cqe));
+            int result = cqe->res;
+            io_uring_cqe_seen(&ring, cqe);
+            if (!p) continue; // cancellation acknowledgment, not the original completion
+            auto op = p->shared_from_this();
+            NTSTATUS status = st::SUCCESS;
+            if (result < 0) {
+                status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+            } else if (!result && op->len) {
+                status = op->file->dev == File::Dev::Pipe ? st::PIPE_BROKEN : st::END_OF_FILE;
+            } else {
+                op->transferred += result;
+                if (op->writing && op->transferred < op->len) {
+                    std::lock_guard lk(op->mu);
+                    if (op->cancel_requested) status = st::CANCELLED;
+                    else if (submit(*op)) continue;
+                    else status = st::INSUFFICIENT_RESOURCES;
+                }
+            }
+            finish_pending(op, status, status == st::CANCELLED ? 0 : op->transferred);
+        }
+    }
+
+public:
+    IoRing() {
+        int r = io_uring_queue_init(256, &ring, 0);
+        if (r < 0) {
+            LOG_INFO("[io] io_uring initialization failed: %s", strerror(-r));
+            return;
+        }
+        try {
+            std::thread(&IoRing::consume, this).detach();
+            ready = true;
+            LOG_INFO("[io] io_uring enabled");
+        } catch (const std::system_error&) {
+            io_uring_queue_exit(&ring);
+        }
+    }
+
+    bool submit(PendingOp& op) {
+        std::lock_guard lk(sq);
+        if (!ready) return false;
+        auto* entry = io_uring_get_sqe(&ring);
+        if (!entry) return false;
+        auto fd = op.file->fd;
+        auto* buf = gp<void>(op.buf + op.transferred);
+        auto len = op.len - op.transferred;
+        if (op.file->dev == File::Dev::Pipe) {
+            if (op.writing) io_uring_prep_send(entry, fd, buf, len, MSG_NOSIGNAL);
+            else io_uring_prep_recv(entry, fd, buf, len, 0);
+        } else if (op.writing) {
+            io_uring_prep_write(entry, fd, buf, len, op.offset + op.transferred);
+        } else {
+            io_uring_prep_read(entry, fd, buf, len, op.offset);
+        }
+        io_uring_sqe_set_data(entry, &op);
+        return flush() == 1;
+    }
+
+    void cancel(PendingOp& op) {
+        std::lock_guard lk(sq);
+        auto* entry = io_uring_get_sqe(&ring);
+        if (!entry) return;
+        io_uring_prep_cancel(entry, &op, 0);
+        io_uring_sqe_set_data(entry, nullptr);
+        flush();
+    }
+};
+
+IoRing& io_ring() {
+    // Guest process teardown uses _exit; never destruct a live consumer.
+    static auto* ring = new IoRing;
+    return *ring;
+}
+}  // namespace
 
 static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0) {
     std::shared_ptr<FileIoState> state;
@@ -232,10 +325,7 @@ static NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer = 0) {
         }
     }
     if (hits.empty()) return st::NOT_FOUND;
-    for (auto& op : hits) {
-        uint64_t one = 1;
-        (void)!::write(op->cancel_fd, &one, sizeof(one));
-    }
+    for (auto& op : hits) io_ring().cancel(*op);
     for (auto& op : hits) {
         std::unique_lock lk(op->mu);
         op->cv.wait(lk, [&] { return op->finished; });
@@ -275,69 +365,9 @@ static ssize_t pipe_read_try(int fd, u64 buf, u32 len, bool& again, NTSTATUS& er
     return -1;
 }
 
-static void pending_worker(std::shared_ptr<PendingOp> op) {
-    auto f = op->file.lock();
-    if (!f) {
-        finish_pending(op, st::CANCELLED, 0);
-        return;
-    }
-    int fd = f->fd;
-    for (;;) {
-        bool cancelled = false;
-        {
-            std::lock_guard lk(op->mu);
-            cancelled = op->cancel_requested;
-        }
-        if (cancelled) {
-            finish_pending(op, st::CANCELLED, 0);
-            return;
-        }
-        short interest = op->writing ? POLLOUT : POLLIN;
-        pollfd p[2] = {{fd, interest, 0}, {op->cancel_fd, POLLIN, 0}};
-        int r = ::poll(p, 2, -1);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            finish_pending(op, errno_status(errno), 0);
-            return;
-        }
-        {
-            std::lock_guard lk(op->mu);
-            cancelled = op->cancel_requested;
-        }
-        if (cancelled || p[1].revents) {
-            finish_pending(op, st::CANCELLED, 0);
-            return;
-        }
-        if (!(p[0].revents & (interest | POLLHUP | POLLERR | POLLNVAL))) continue;
-        if (op->writing) {
-            auto n = ::send(fd, gp<void>(op->buf + op->transferred), op->len - op->transferred,
-                            MSG_DONTWAIT | MSG_NOSIGNAL);
-            if (n < 0) {
-                if (errno == EINTR || errno == EAGAIN) continue;
-                finish_pending(op, errno_status(errno), op->transferred);
-                return;
-            }
-            op->transferred += n;
-            if (op->transferred < op->len) continue;
-            finish_pending(op, st::SUCCESS, op->transferred);
-            return;
-        }
-        bool again = false;
-        NTSTATUS err = st::SUCCESS;
-        ssize_t n = pipe_read_try(fd, op->buf, op->len, again, err);
-        if (n < 0) {
-            if (again) continue;
-            finish_pending(op, err, 0);
-            return;
-        }
-        if (n == 0) finish_pending(op, op->len ? st::PIPE_BROKEN : st::SUCCESS, 0);
-        else finish_pending(op, st::SUCCESS, static_cast<u64>(n));
-        return;
-    }
-}
-
 static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
-                               u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0) {
+                               u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing = false, u32 sent = 0,
+                               u64 offset = 0) {
     auto op = std::make_shared<PendingOp>();
     op->file = f;
     op->event_raw = event_raw;
@@ -364,8 +394,7 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
             op->iocp_key = f->completion_key;
         }
     }
-    op->cancel_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (op->cancel_fd < 0) return st::INSUFFICIENT_RESOURCES;
+    op->offset = offset;
     auto st = get_io_state(f);
     op->state = st;
     put_iosb(iosb, st::PENDING, 0);
@@ -373,9 +402,7 @@ static NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u6
     if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
     std::lock_guard lk(st->mu);
     st->pending.push_back(op);
-    try {
-        std::thread(pending_worker, op).detach();
-    } catch (const std::system_error&) {
+    if (!io_ring().submit(*op)) {
         st->pending.remove(op);
         put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
         if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
@@ -560,6 +587,8 @@ NTSYS(NtReadFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     bool async_handle = !file_is_sync(*f);
+    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len)
+        return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, false, 0, *gp<u64>(off_ptr));
     if (f->dev == File::Dev::Console) {
         u64 done = 0;
         NTSTATUS cs = console_read(*f, buf, len, done);
@@ -653,6 +682,8 @@ NTSYS(NtWriteFile) {
     u32 len = c.arg32(6);
     u64 off_ptr = c.arg(7);
     bool async_handle = !file_is_sync(*f);
+    if (async_handle && f->dev == File::Dev::Disk && off_ptr && *gp<i64>(off_ptr) >= 0 && len)
+        return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, true, 0, *gp<u64>(off_ptr));
     ssize_t n;
     if (f->dev == File::Dev::Console) {
         u64 done = 0;

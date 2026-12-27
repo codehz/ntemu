@@ -1,6 +1,6 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
-LDLIBS ?= -lsqlite3
+LDLIBS ?= -lsqlite3 -luring
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
 INCLUDE_DIRS := common runtime memory boot fs server client registry console

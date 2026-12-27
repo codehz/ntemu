@@ -25,7 +25,7 @@ scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 # 已有 WIM 时补齐 make compat 的命令、依赖和中文资源
 python3 scripts/extract_rootfs.py --cli
 
-# 2. 编译模拟器和测试程序
+# 2. 编译模拟器和测试程序（需要 SQLite 和 liburing 开发包）
 make -j$(nproc)
 make hello
 
@@ -114,8 +114,8 @@ make compat
   释放后 host 映射保留、保护未实际生效、不支持远程映射 section 或其他 Query 信息类。
 - 文件：server 按规范化主机路径维护 open 组，检查 access/share 冲突（`STATUS_SHARING_VIOLATION`）、删除未决
   （`STATUS_DELETE_PENDING`），`FILE_DELETE_ON_CLOSE` / 删除处置在最后句柄关闭时 unlink，重命名同步更新组；
-  支持基础命名管道、匿名管道及常用卷信息查询。重叠 I/O 支持事件、APC 和完成端口通知，普通文件可即时完成，
-  命名管道读取可挂起和取消。尚无完整的跨进程异步 I/O、byte-range locks、oplock 和 ACL 语义。
+  支持基础命名管道、匿名管道及常用卷信息查询。重叠 I/O 支持事件、APC 和完成端口通知，
+  异步磁盘读写和挂起的管道请求需要宿主允许 io_uring。尚无完整的跨进程异步 I/O、byte-range locks、oplock 和 ACL 语义。
 - server socket 默认在 `$XDG_RUNTIME_DIR`（或 `/tmp`）的 `ntemu-<uid>/session-<rootfs-hash>.sock`，可用 `NTEMU_SERVER` 覆盖。
 
 
