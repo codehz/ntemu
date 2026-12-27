@@ -736,7 +736,6 @@ NTSYS(NtQueryWnfStateData) {
 }
 NTSYS(NtManageHotPatch) { return st::SUCCESS; }
 NTSYS(NtApphelpCacheControl) { return st::SUCCESS; }
-NTSYS(NtQuerySecurityAttributesToken) { return st::NOT_SUPPORTED; }
 NTSYS(NtIsUILanguageComitted) { return st::SUCCESS; }
 NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
     auto& vm = AddressSpace::get();

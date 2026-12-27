@@ -151,7 +151,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 ### 其余占位或部分实现
 
 - `NtCreateEventPair`：返回未实现。
-- `NtQuerySecurityAttributesToken`：返回 `STATUS_NOT_SUPPORTED`。
+- `NtQuerySecurityAttributesToken`：本地令牌没有应用包身份或声明，返回空属性列表。
 
 ## 未实现
 

@@ -188,6 +188,23 @@ static NTSTATUS put_sid_info(u64 buf, u32 len, u32* ret, const u8* sid, size_t s
     return st::SUCCESS;
 }
 
+NTSYS(NtQuerySecurityAttributesToken) {
+    NTSTATUS s;
+    if (!token_of(c.arg(0), s)) return s;
+    auto& vm = AddressSpace::get();
+    auto count = c.arg32(2);
+    if (count && !vm.readable(c.arg(1), u64(count) * sizeof(UnicodeString))) return st::ACCESS_VIOLATION;
+    // Local tokens have no package identity or claim attributes. Both full
+    // and filtered queries return a versioned empty attribute list.
+    struct Attributes { u16 version, reserved; u32 count; u64 entries; } result{1, 0, 0, 0};
+    if (!vm.writable(c.arg(5), 4)) return st::ACCESS_VIOLATION;
+    *gp<u32>(c.arg(5)) = sizeof(result);
+    if (c.arg32(4) < sizeof(result)) return st::BUFFER_TOO_SMALL;
+    if (!vm.writable(c.arg(3), sizeof(result))) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(c.arg(3)), &result, sizeof(result));
+    return st::SUCCESS;
+}
+
 NTSYS(NtQueryInformationToken) {
     NTSTATUS s;
     auto tok = token_of(c.arg(0), s);

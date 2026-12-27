@@ -5,6 +5,7 @@ __declspec(dllimport) DWORD NtOpenThreadToken(HANDLE, DWORD, BOOL, HANDLE*);
 __declspec(dllimport) DWORD NtDuplicateToken(HANDLE, DWORD, void*, BOOL, DWORD, HANDLE*);
 __declspec(dllimport) DWORD NtSetInformationThread(HANDLE, DWORD, void*, DWORD);
 __declspec(dllimport) DWORD NtQueryInformationToken(HANDLE, DWORD, void*, DWORD, DWORD*);
+typedef DWORD (*QueryAttributes)(HANDLE, void*, DWORD, void*, DWORD, DWORD*);
 
 static DWORD query(HANDLE token, DWORD cls) {
     DWORD result, len;
@@ -25,6 +26,13 @@ void mainCRTStartup(void) {
     ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};
     if (NtOpenProcessTokenEx((HANDLE)-1, 14, 0, &primary) || query(primary, 8) != 1)
         test_fail("primary\n", 3);
+    ULONG_PTR claims[2] = {~0ull, ~0ull};
+    DWORD need;
+    QueryAttributes attributes = (QueryAttributes)GetProcAddress(GetModuleHandleA("ntdll.dll"),
+                                                               "NtQuerySecurityAttributesToken");
+    if (!attributes || attributes(primary, 0, 0, 0, 0, &need) != 0xc0000023 || need != sizeof(claims) ||
+        attributes(primary, 0, 0, claims, need, &need) || claims[0] != 1 || claims[1])
+        test_fail("unpackaged token claims\n", 10);
     if (NtSetInformationThread(self, 5, &primary, 8) != 0xc00000a8) test_fail("bad type\n", 4);
     if (NtDuplicateToken(primary, 0, attrs, 0, 2, &copy) || NtSetInformationThread(self, 5, &copy, 8))
         test_fail("assign\n", 5);
