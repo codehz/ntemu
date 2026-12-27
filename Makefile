@@ -39,7 +39,7 @@ hello: tools/hello.exe tools/hello_exit.exe
 
 TEST_SRCS := $(wildcard tests/guest/*.c)
 TEST_EXES := $(patsubst tests/guest/%.c,build/tests/%.exe,$(TEST_SRCS))
-UNWIND_EXES := build/tests/unwind.exe build/tests/unwind_dll.exe
+UNWIND_EXES := build/tests/unwind.exe build/tests/unwind_dll.exe build/tests/unwind_rethrow.exe
 TEST_EXES += $(UNWIND_EXES)
 TEST_CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c
 
