@@ -1,3 +1,7 @@
+#include "association.hpp"
+#include <future>
+#include <algorithm>
+#include <map>
 #include "host.hpp"
 #include "local_rpc.hpp"
 #include "ipc.hpp"
@@ -12,36 +16,18 @@ namespace {
 volatile sig_atomic_t stopping;
 void stop(int) { stopping = 1; }
 
-bool serve(u64 listener, pollfd& wait) {
-    Ipc io;
-    io.action = IpcAction::Receive;
-    io.port = listener;
-    io.capacity = 56 * 1024;
+struct Connection {
+    lrpc::Association association;
+    explicit Connection(lrpc::Association a) : association(std::move(a)) {}
+    int fd = -1;
+    std::future<Ipc> pending;
+    ~Connection() { if (fd >= 0) ::close(fd); }
+};
+
+void respond(Ipc& io) {
     int fd;
-    auto s = client().ipc(io, fd);
-    if (s == st::PENDING) {
-        wait = {fd, POLLIN, 0};
-        return true;
-    }
-    if (!ok(s)) return false;
-    // No interface dispatch yet. Never reflect transferred attributes.
-    using local_rpc::Message;
-    if (io.data.size() < sizeof(Message)) return false;
-    Message header;
-    std::memcpy(&header, io.data.data(), sizeof(header));
-    bool connect = header.type == 10;
-    io.action = connect ? IpcAction::Accept : IpcAction::Reply;
-    io.flags = connect ? 3 : 0;
-    io.handle = io.view = 0;
-    NTSTATUS unsupported = st::NOT_SUPPORTED;
-    header.length = sizeof(unsupported);
-    header.total = sizeof(header) + header.length;
-    io.data.resize(header.total);
-    std::memcpy(io.data.data(), &header, sizeof(header));
-    std::memcpy(io.data.data() + sizeof(header), &unsupported, sizeof(unsupported));
-    s = client().ipc(io, fd);
-    if (connect && ok(s)) LOG_TRACE("[services] accepted port=%llu", (unsigned long long)io.port);
-    return true;
+    io.action = IpcAction::Reply;
+    client().ipc(io, fd);
 }
 } // namespace
 
@@ -65,17 +51,89 @@ int run_host(u64 pid, u64 auth) {
         waits[i].fd = -1;
     }
     if (!ok(client().publish_host())) return 70;
+    std::map<u64, Connection> peers;
+    size_t active = 0;
     while (!stopping) {
-        bool busy = false;
+        std::vector<pollfd> pollset;
         for (size_t i = 0; i < count; ++i) {
             auto& w = waits[i];
-            if (w.fd >= 0 && !w.revents) continue;
-            if (w.fd >= 0) ::close(w.fd);
-            w.fd = -1;
-            if (!serve(ports[i], w)) return 70;
-            busy |= w.fd < 0;
+            if (w.fd < 0 || w.revents) {
+                if (w.fd >= 0) ::close(w.fd);
+                w = {-1, POLLIN, 0};
+                Ipc io;
+                io.port = ports[i];
+                io.action = IpcAction::Listen;
+                io.capacity = 56 * 1024;
+                auto s = client().ipc(io, w.fd);
+                if (s == st::SUCCESS) {
+                    local_rpc::Message header;
+                    if (io.data.size() < sizeof(header)) return 70;
+                    std::memcpy(&header, io.data.data(), sizeof(header));
+                    io.action = IpcAction::Accept;
+                    io.flags = peers.size() < 256 ? 3 : 0;
+                    io.handle = io.view = 0;
+                    int fd;
+                    if (ok(client().ipc(io, fd)) && io.flags)
+                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, pid));
+                } else if (s != st::PENDING) return 70;
+            }
+            pollset.push_back(w);
         }
-        if (::poll(waits, count, busy ? 0 : 100) < 0 && errno != EINTR) return 70;
+        bool busy = false;
+        for (auto it = peers.begin(); it != peers.end();) {
+            auto& peer = it->second;
+            if (peer.pending.valid()) {
+                if (peer.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    auto reply = peer.pending.get();
+                    --active;
+                    respond(reply);
+                } else {
+                    ++it;
+                    continue;
+                }
+            }
+            if (peer.fd < 0) {
+                Ipc io;
+                io.action = IpcAction::Receive;
+                io.port = it->first;
+                io.capacity = 56 * 1024;
+                auto s = client().ipc(io, peer.fd);
+                if (s == st::SUCCESS) {
+                    io.handle = io.view = 0;
+                    if (peer.association.endpoint == 2 && active < 4) {
+                        peer.pending = std::async(std::launch::async, [&peer, io = std::move(io)]() mutable {
+                            peer.association.dispatch(io.data);
+                            return std::move(io);
+                        });
+                        ++active;
+                    } else {
+                        if (peer.association.endpoint == 2) lrpc::fault(io.data, 1723);
+                        else peer.association.dispatch(io.data);
+                        respond(io);
+                    }
+                    busy = true;
+                } else if (s != st::PENDING) {
+                    client().release_object(it->first);
+                    it = peers.erase(it);
+                    continue;
+                }
+            }
+            if (peer.fd >= 0) pollset.push_back({peer.fd, POLLIN, 0});
+            ++it;
+        }
+        for (auto& w : waits) busy |= w.fd < 0;
+        if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
+            if (errno != EINTR) return 70;
+            continue;
+        }
+        std::copy_n(pollset.begin(), count, waits);
+        size_t index = count;
+        for (auto& [port, peer] : peers) {
+            if (peer.fd >= 0 && pollset[index++].revents) {
+                ::close(peer.fd);
+                peer.fd = -1;
+            }
+        }
     }
     return 0;
 }

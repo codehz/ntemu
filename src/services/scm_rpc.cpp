@@ -2,6 +2,7 @@
 #include "syscall.hpp"
 #include <cstring>
 #include <mutex>
+#include <sys/random.h>
 #include <string_view>
 #include <unordered_map>
 
@@ -13,14 +14,6 @@ struct ScmContext {
     bool operator==(const ScmContext&) const = default;
 };
 static_assert(sizeof(ScmContext) == 20);
-struct Handle {
-    bool service;
-    u32 access;
-};
-std::mutex context_lock;
-std::unordered_map<u32, Handle> contexts;
-u32 next_id;
-
 constexpr u32 invalid_handle = 6, access_denied = 5, no_service = 1060;
 constexpr u32 generic_read = 0x80000000, generic_all = 0x10000000, maximum_allowed = 0x02000000;
 
@@ -57,16 +50,27 @@ struct Request {
     }
 };
 
-ScmContext context(u32 id) { return {0, id, 0x53434d, {0, 0}}; }
+
 } // namespace
 
 NTSTATUS scm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+    static ScmState local(process().pid);
+    static std::mutex lock;
+    std::lock_guard guard(lock);
+    return local.invoke(method, input, output, written);
+}
+
+ScmState::ScmState(u64 host) : pid(host) {
+    if (::getrandom(&nonce, sizeof(nonce), 0) != sizeof(nonce)) std::abort();
+}
+
+NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+    auto context = [&](u32 id) { return ScmContext{0, id, 0x53434d, {u32(nonce), u32(nonce >> 32)}}; };
     written = 0;
     Request req{input};
     ScmContext key{};
     u32 access = 0, error = 0;
     bool matches = false;
-    std::lock_guard guard(context_lock);
     auto lookup = [&](bool service) -> u32 {
         auto it = contexts.find(key.id);
         if (key != context(key.id) || it == contexts.end() || it->second.service != service)
@@ -107,7 +111,7 @@ NTSTATUS scm_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
         if (!req.take(key)) return st::INVALID_PARAMETER;
         error = lookup(true);
         // SERVICE_WIN32_SHARE_PROCESS, SERVICE_RUNNING, no accepted controls.
-        u32 status[] = {0x20, 4, 0, 0, 0, 0, 0, static_cast<u32>(process().pid), 0};
+        u32 status[] = {0x20, 4, 0, 0, 0, 0, 0, static_cast<u32>(pid), 0};
         if (method == 6) {
             if (!req.bytes.empty()) return st::INVALID_PARAMETER;
             if (output.size() < 32) return st::BUFFER_TOO_SMALL;
