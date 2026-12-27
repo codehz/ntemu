@@ -101,6 +101,7 @@ make compat
 - 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
 - 网络：`--cli` 提供 Winsock 服务提供程序；支持 IPv4 UDP/TCP 回环、UDP 重叠收发及 `select`/`WSAPoll`。
+  `python3 tests/curl_http.py` 使用 Windows `curl.exe` 请求本地临时 HTTP 服务并检查响应。
   不支持外部网络、IPv6 和 DNS。通配地址绑定限定到 `127.0.0.1`。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
