@@ -93,6 +93,10 @@ llvm-compat: all
 ninja-toolchain: all
 	@python3 tests/ninja_toolchain.py
 
+.PHONY: cxx-toolchain
+cxx-toolchain: all
+	@python3 tests/cxx_toolchain.py
+
 python-net: all
 	@python3 tests/python_net.py
 
