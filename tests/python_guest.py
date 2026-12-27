@@ -3,16 +3,20 @@ from pathlib import Path
 import subprocess
 
 
-def check_guest(name, checks):
+def guest_path(path):
+    return 'Z:' + str(Path(path).resolve()).replace('/', '\\')
+
+
+def check_guest(name, checks, *args):
     exe = Path(os.environ.get('NTEMU_PYTHON', '.work/python312/python.exe'))
     if not exe.is_file():
         raise SystemExit(f'Missing {exe}; extract Windows Python Embeddable or set NTEMU_PYTHON')
-    script = 'Z:' + str(Path(f'tests/guest/python_{name}.py').resolve()).replace('/', '\\')
+    script = guest_path(f'tests/guest/python_{name}.py')
     log = Path(f'build/python-{name}.log')
     with log.open('wb') as errors:
         try:
             result = subprocess.run(['./build/ntemu', '--log', os.environ.get('NTEMU_PY_LOG', '0'),
-                                     str(exe), '-u', script], stdout=subprocess.PIPE, stderr=errors, timeout=30)
+                                     str(exe), '-u', script, *args], stdout=subprocess.PIPE, stderr=errors, timeout=30)
         except subprocess.TimeoutExpired:
             raise SystemExit(f'Python guest timed out; see {log}')
     print(result.stdout.decode('ascii', errors='replace'), end='')

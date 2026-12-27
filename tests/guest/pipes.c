@@ -16,6 +16,7 @@ void mainCRTStartup(void) {
 
     // A named pipe server end and a client end in the same process.
     __declspec(dllimport) DWORD __stdcall GetLastError(void);
+    __declspec(dllimport) BOOL __stdcall CancelIoEx(HANDLE, void*);
     HANDLE srv = CreateNamedPipeA("\\\\.\\pipe\\nt-pipe-test", 3, 0, 1, 4096, 4096, 0, 0);
     if (srv == INVALID_HANDLE_VALUE) test_fail("pipes: CreateNamedPipe failed\n", 7);
     HANDLE cli = CreateFileA("\\\\.\\pipe\\nt-pipe-test", 0xC0000000, 0, 0, 3, 0, 0);
@@ -34,6 +35,10 @@ void mainCRTStartup(void) {
     ov.event = CreateEventA(0, 1, 0, 0);
     if (ConnectNamedPipe(srv, &ov) || GetLastError() != 997 || WaitForSingleObject(ov.event, 0) != WAIT_TIMEOUT)
         test_fail("pipes: expected pending listen\n", 15);
+    if (!CancelIoEx(srv, &ov) || WaitForSingleObject(ov.event, 2000) || ov.status != 0xc0000120)
+        test_fail("pipes: cancel pending listen\n", 17);
+    if (ConnectNamedPipe(srv, &ov) || GetLastError() != 997 || WaitForSingleObject(ov.event, 0) != WAIT_TIMEOUT)
+        test_fail("pipes: expected pending relisten\n", 18);
     cli = CreateFileA("\\\\.\\pipe\\nt-pipe-listen", 0xC0000000, 0, 0, 3, 0, 0);
     if (cli == INVALID_HANDLE_VALUE || WaitForSingleObject(ov.event, 2000) || ov.status || ov.bytes)
         test_fail("pipes: listen completion\n", 16);

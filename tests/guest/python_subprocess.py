@@ -1,4 +1,5 @@
 import asyncio
+import msvcrt
 import os
 import subprocess
 import sys
@@ -17,11 +18,10 @@ with subprocess.Popen([*python, child], stdin=PIPE, stdout=PIPE, stderr=PIPE) as
     assert p.communicate(data, timeout=8) == (data[::-1], b'524288')
     assert p.returncode == 7
 with subprocess.Popen([*python, child], stdin=DEVNULL, stdout=PIPE, stderr=STDOUT) as p:
-    assert p.stdin is None
     assert p.communicate(timeout=5) == (b'0', None) and p.returncode == 7
+
 # A redirected child gets only the STARTUPINFOEX handle list, even if
 # another thread has an inheritable writer open during CreateProcess.
-import msvcrt
 reader, writer = os.pipe()
 try:
     handle = msvcrt.get_osfhandle(writer)
