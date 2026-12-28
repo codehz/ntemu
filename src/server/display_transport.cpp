@@ -50,6 +50,9 @@ void Presentation::disconnect(Server& srv) {
     close(socket);
     socket = -1;
     pending.clear();
+    clip_connected = clip_pending = false;
+    clip_revision = 0;
+    clip_buffer.clear();
     for (auto& [hwnd, view] : views) {
         view.mapped = false;
         view.projection = 0;
@@ -69,6 +72,10 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     p.projection = view.projection;
     p.revision = view.revision;
     p.generation = view.generation;
+    if (p.kind == DisplayPacket::Pixels && p.hwnd == caret_view) {
+        p.caret = caret_rect;
+        p.caret_mask = caret_mask;
+    }
     if (p.kind == DisplayPacket::Hide) view.projection = 0;
     // A stalled compositor must not block NT waits or grow the control queue forever.
     if (pending.size() >= 1024) return disconnect(srv);
@@ -119,6 +126,10 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         auto count = recv(socket, &p, sizeof(p), MSG_DONTWAIT);
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) break;
         if (count != sizeof(p)) return disconnect(srv);
+        if (p.kind == DisplayPacket::Clipboard) {
+            host_clipboard(p);
+            continue;
+        }
         if (p.kind == DisplayPacket::Output) {
             event(s, p);
             continue;
@@ -168,6 +179,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
 }
 
 void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
+    collect_clipboard(srv);
     if (child && socket < 0) {
         if (waitpid(child, nullptr, WNOHANG) == child) child = 0;
         else wake = std::min(wake, Clock::now() + std::chrono::milliseconds(100));
@@ -193,5 +205,6 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
         }
         ++it;
     }
+    collect_caret(srv, s, wake);
 }
 }  // namespace nt::server

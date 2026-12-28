@@ -210,12 +210,17 @@ public:
         }
     }
 
+    WindowRect caret{};
+    u32 caret_mask{};
     void snapshot(int x, int y, int w, int h) {
         for (int row = y; row < y + h; ++row) {
             auto src = source + scale->sample(row) * source_width;
             auto dst = image + row * width;
             if (depth == 24 && scale->dpi == 96) memcpy(dst + x, src + x, w * sizeof(u32));
             else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale->sample(i)]);
+            if (caret_mask && row >= caret.top && row < caret.bottom)
+                for (int i = std::max(x, caret.left); i < std::min(x + w, caret.right); ++i)
+                    dst[i] ^= caret_mask;
         }
     }
 
@@ -275,6 +280,8 @@ public:
 
         // Invert floor(dst * 96 / dpi) with ceil at both damage edges.
         auto edge = [&](int n) { return (n * dpi.dpi + 95) / 96; };
+        caret = {edge(p.caret.left), edge(p.caret.top), edge(p.caret.right), edge(p.caret.bottom)};
+        caret_mask = p.caret_mask;
         int right = std::min(width, edge(x + int(w))), bottom = std::min(height, edge(y + int(h)));
         x = edge(x);
         y = edge(y);

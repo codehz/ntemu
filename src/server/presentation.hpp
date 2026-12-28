@@ -33,6 +33,19 @@ private:
     u64 focus = 0, capture = 0, active = 0;
     i32 cursor_x = 0, cursor_y = 0;
     u8 keys[256]{};
+    struct Caret {
+        u64 hwnd;
+        i32 width, height, x = 0, y = 0, hidden = 1;
+        u32 mask;
+        Clock::time_point epoch;
+    };
+    std::map<u64, Caret> carets;
+    u32 blink_ms = 530;
+    u64 caret_view = 0;
+    WindowRect caret_rect{};
+    u32 caret_mask = 0;
+    WindowReply caret(NtSession&, Conn&, const WindowRequest&);
+    void collect_caret(Server&, NtSession&, Clock::time_point&);
     std::weak_ptr<Thread> clipboard_thread;
     u64 clipboard_window = 0, clipboard_owner = 0;
     u32 clipboard_sequence = 0;
@@ -41,6 +54,12 @@ private:
         std::u16string bytes;
     };
     std::vector<ClipData> clipboard;
+    bool clip_connected = false, clip_exported = false;
+    bool clip_dirty = false, clip_pending = false, clip_shared = false;
+    u64 clip_revision = 0;
+    std::u16string clip_buffer;
+    void collect_clipboard(Server&);
+    void host_clipboard(const DisplayPacket&);
     WindowReply clip(NtSession&, Conn&, const WindowRequest&);
     u64 next_generation = 1;
     pid_t child = 0;

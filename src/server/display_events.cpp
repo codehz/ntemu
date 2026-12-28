@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "frame_geometry.hpp"
+#include "keyboard.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -162,8 +163,11 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         auto key = keys[req.value];
         reply.value = ((key & 0x80) << 8) | (key & 1);
     } else if (req.index == 5) {
-        if (set && req.window.title.size() == sizeof(keys) / sizeof(char16_t))
+        if (set && req.window.title.size() == sizeof(keys) / sizeof(char16_t)) {
             std::memcpy(keys, req.window.title.data(), sizeof(keys));
+            for (u32 i = 0; i < 3; ++i)
+                keys[16 + i] |= (keys[0xa0 + i * 2] | keys[0xa1 + i * 2]) & 128;
+        }
         reply.window.title.resize(sizeof(keys) / sizeof(char16_t));
         std::memcpy(reply.window.title.data(), keys, sizeof(keys));
     } else reply.error = 87;
@@ -286,17 +290,21 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     }
     if (msg >= 0x100 && msg <= 0x109) {
         if ((msg == 0x100 || msg == 0x101 || msg == 0x104 || msg == 0x105) && p.wp < sizeof(keys)) {
-            auto& key = keys[p.wp];
+            auto side = keyboard::sided(p.wp, (p.lp >> 16) & 0x1ff);
+            auto& key = keys[side];
             if (msg & 1) key &= 1;
             else {
                 if (!(key & 0x80) && (p.wp == 0x14 || p.wp == 0x90 || p.wp == 0x91)) key ^= 1;
                 key |= 0x80;
             }
+            if (side != p.wp) keys[p.wp] = (keys[side] | keys[side ^ 1]) & 128;
         }
         // Ctrl-up can arrive before the client reads Ctrl+S. Input has no
         // synchronous send cookie, so carry the modifiers in that slot.
         auto target = root(session.windows, focus) == p.hwnd ? focus : p.hwnd;
         u32 modifiers = 1 | ((keys[16] >> 7) << 2) | ((keys[17] >> 7) << 3) | ((keys[18] >> 7) << 4);
+        for (u32 vk = 0xa0; vk <= 0xa5; ++vk)
+            if (keys[vk] & 128) modifiers |= keyboard::modifier_bit(vk);
         post_display_message(session, session.windows.get(target)->tid, {msg, 0, p.wp, p.lp, target, modifiers});
         return;
     }

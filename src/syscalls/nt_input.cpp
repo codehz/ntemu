@@ -1,6 +1,7 @@
 #include <cstring>
 #include "boot.hpp"
 #include "kernel_client.hpp"
+#include "keyboard.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
@@ -111,7 +112,7 @@ NTSYS(NtUserSetCursorPos) {
 
 NTSYS(NtUserGetKeyState) {
     u32 key = c.arg32(0);
-    if (modifiers && key >= 16 && key <= 18) return modifiers & (4u << (key - 16)) ? 0x8000 : 0;
+    if (auto bit = keyboard::modifier_bit(key); modifiers && bit) return modifiers & bit ? 0x8000 : 0;
     return query(Key, key).value;
 }
 NTSYS(NtUserGetAsyncKeyState) { return query(Key, c.arg32(0)).value & 0x8000; }
@@ -123,7 +124,9 @@ NTSYS(NtUserGetKeyboardState) {
     if (result.window.title.size() != 128) return fail(13);
     std::memcpy(gp<void>(c.arg(0)), result.window.title.data(), 256);
     if (modifiers) {
-        for (unsigned i = 0; i < 3; ++i) *gp<u8>(c.arg(0) + 16 + i) = modifiers & (4u << i) ? 128 : 0;
+        auto* keys = gp<u8>(c.arg(0));
+        for (u32 vk = 16; vk <= 18; ++vk) keys[vk] = modifiers & keyboard::modifier_bit(vk) ? 128 : 0;
+        for (u32 vk = 0xa0; vk <= 0xa5; ++vk) keys[vk] = modifiers & keyboard::modifier_bit(vk) ? 128 : 0;
     }
     return 1;
 }
@@ -140,11 +143,19 @@ NTSYS(NtUserSetKeyboardState) {
     return result.error ? fail(result.error) : 1;
 }
 
-// The host already translated physical events with the seat's XKB state;
-// TranslateMessage reports key messages without generating duplicate chars.
+// Host XKB supplies layout-dependent text. Defer Ctrl+A..Z until here:
+// a consumed accelerator must not also send WM_CHAR to the focused edit.
 NTSYS(NtUserTranslateMessage) {
     if (!AddressSpace::get().readable(c.arg(0), 48)) return fail(998);
     u32 message = *gp<u32>(c.arg(0) + 8);
+    if (message == 0x100 && (modifiers & 24) == 8) {
+        u64 vk = *gp<u64>(c.arg(0) + 16);
+        if (vk >= 'A' && vk <= 'Z') {
+            QueueRequest post{QueueOp::Post};
+            post.msg = {0x102, 0, vk - 'A' + 1, *gp<u64>(c.arg(0) + 24), *gp<u64>(c.arg(0))};
+            return ok(client().user_queue(post).status);
+        }
+    }
     return message == 0x100 || message == 0x101 || message == 0x104 || message == 0x105;
 }
 
@@ -162,7 +173,7 @@ u32 accelerator_modifiers() {
 }
 
 void input_message(PostedMessage& msg) {
-    if (msg.message >= 0x100 && msg.message <= 0x109) modifiers = msg.cookie & 29;
+    if (msg.message >= 0x100 && msg.message <= 0x109) modifiers = msg.cookie & 0x7fd;
     if (msg.message == 8) modifiers = 0;
     if (msg.message == 6 || msg.message == 7 || msg.message == 8) refresh();
     if (msg.message != 0x2e0 || !msg.wparam || msg.lparam) return;

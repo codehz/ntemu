@@ -1,7 +1,7 @@
 #pragma once
 #include "display_x11_dpi.hpp"
 #include "display.hpp"
-#include <array>
+#include "display_keyboard.hpp"
 #include <cstdlib>
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon-x11.h>
@@ -19,7 +19,7 @@ class XInput {
     xkb_context* context = nullptr;
     xkb_state* state = nullptr;
     uint8_t base = 0;
-    std::array<u32, 256> pressed{};
+    DisplayKeyboard translation;
     xcb_window_t grabbed = 0;
     u32 extra_buttons = 0;
 
@@ -33,96 +33,18 @@ class XInput {
         if (!next) return;
         xkb_state_unref(state);
         state = next;
-    }
-
-    bool mod(const char* name) const {
-        return state && xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0;
-    }
-
-    // evdev key codes 1..83 coincide with PC set-1 make codes. Extended
-    // entries pack VK in the low byte and E0/scan in the next nine bits.
-    u32 key_code(u32 key) const {
-        static constexpr unsigned char vk[] = {
-            0, 27, '1','2','3','4','5','6','7','8','9','0',0xbd,0xbb,8,9,
-            'Q','W','E','R','T','Y','U','I','O','P',0xdb,0xdd,13,17,
-            'A','S','D','F','G','H','J','K','L',0xba,0xde,0xc0,16,0xdc,
-            'Z','X','C','V','B','N','M',0xbc,0xbe,0xbf,16,0x6a,18,32,20,
-            0x70,0x71,0x72,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x90,0x91,
-            0x67,0x68,0x69,0x6d,0x64,0x65,0x66,0x6b,0x61,0x62,0x63,0x60,0x6e
-        };
-        if (key < sizeof(vk)) {
-            u32 value = vk[key];
-            if (state && value >= 'A' && value <= 'Z') {
-                auto* map = xkb_state_get_keymap(state);
-                const xkb_keysym_t* symbols;
-                auto layout = xkb_state_key_get_layout(state, key + 8);
-                if (xkb_keymap_key_get_syms_by_level(map, key + 8, layout, 0, &symbols) == 1) {
-                    auto sym = xkb_keysym_to_upper(symbols[0]);
-                    if (sym >= 'A' && sym <= 'Z') value = sym;
-                }
-            }
-            if (key >= 71 && key <= 83 && !mod(XKB_MOD_NAME_NUM)) {
-                static constexpr u32 navigation[] = {36,38,33,0x6d,37,12,39,0x6b,35,40,34,45,46};
-                value = navigation[key - 71];
-            }
-            return value | (key << 8);
-        }
-        switch (key) {
-            case 86: return 0x056e2;
-            case 87: return 0x0577a;
-            case 88: return 0x0587b;
-            case 96: return 0x11c0d;
-            case 97: return 0x11d11;
-            case 98: return 0x1356f;
-            case 99: return 0x1372c;
-            case 100: return 0x13812;
-            case 102: return 0x14724;
-            case 103: return 0x14826;
-            case 104: return 0x14921;
-            case 105: return 0x14b25;
-            case 106: return 0x14d27;
-            case 107: return 0x14f23;
-            case 108: return 0x15028;
-            case 109: return 0x15122;
-            case 110: return 0x1522d;
-            case 111: return 0x1532e;
-            case 119: return 0x04513;
-            case 125: return 0x15b5b;
-            case 126: return 0x15c5c;
-            case 127: return 0x15d5d;
-            default: return 0;
-        }
+        translation.configure(context);
     }
 
     void key(DisplayPacket& p, const xcb_key_press_event_t& e, bool down) {
         // Core events contain the effective modifiers and group before the key transition.
         if (state) xkb_state_update_mask(state, e.state & 255, 0, 0, 0, 0, (e.state >> 13) & 3);
-        auto code = e.detail;
-        bool held = pressed[code] != 0;
-        u32 packed = held ? pressed[code] : key_code(code - 8);
-        pressed[code] = down ? packed : 0;
-        u32 vk = packed & 255;
-        bool alt = (e.state & XCB_MOD_MASK_1) && !(e.state & XCB_MOD_MASK_CONTROL);
-        bool sys = alt || vk == 18 || vk == 0x79;
-        p.lp = 1 | ((packed >> 8) << 16) | (alt ? 1u << 29 : 0) |
-               (down ? (held ? 1u << 30 : 0) : 0xc0000000u);
-        if (vk) {
-            p.message = (sys ? 0x104 : 0x100) + !down;
-            p.wp = vk;
+        translation.key(state, e.detail - 8, down, [&](u32 msg, u32 wp, u32 lp) {
+            p.message = msg;
+            p.wp = wp;
+            p.lp = lp;
             display_send(p);
-        }
-        if (!down || !state) return;
-        u32 ch = xkb_state_key_get_utf32(state, code);
-        if (!ch || ch == 127) return;
-        p.message = sys ? 0x106 : 0x102;
-        if (ch > 0xffff) {
-            ch -= 0x10000;
-            p.wp = 0xd800 + (ch >> 10);
-            display_send(p);
-            ch = 0xdc00 + (ch & 1023);
-        }
-        p.wp = ch;
-        display_send(p);
+        });
     }
 
     template<class Event>
@@ -235,7 +157,7 @@ public:
                 if (e.mode == XCB_NOTIFY_MODE_GRAB || e.mode == XCB_NOTIFY_MODE_UNGRAB ||
                     e.detail == XCB_NOTIFY_DETAIL_INFERIOR) return true;
                 if (type == XCB_FOCUS_OUT) {
-                    pressed.fill(0);
+                    translation.reset();
                     extra_buttons = 0;
                     if (grabbed == e.event) {
                         capture(e.event, win, false);

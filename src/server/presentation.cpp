@@ -31,6 +31,7 @@ void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
 WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const WindowRequest& r) {
     if (r.op == WindowOp::Input) return input(srv, s, conn, r);
     if (r.op == WindowOp::Monitor) return monitor(s, r);
+    if (r.op >= WindowOp::CreateCaret && r.op <= WindowOp::GetCaretBlink) return caret(s, conn, r);
     const auto hwnd = r.window.hwnd;
     WindowReply result;
     if (r.op == WindowOp::Ready || r.op == WindowOp::Display) {

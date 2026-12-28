@@ -12,7 +12,8 @@ enum ClipboardInput : i32 {
 enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,
-    SetLayered, SetRegion, SetDialog
+    SetLayered, SetRegion, SetDialog, CreateCaret, DestroyCaret, ShowCaret, HideCaret,
+    SetCaretPos, GetCaretPos, SetCaretBlink, GetCaretBlink
 };
 
 constexpr u32 kMaxWindowRects = 64;

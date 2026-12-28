@@ -13,6 +13,45 @@ __declspec(dllimport) BOOL GetKeyboardLayoutNameW(unsigned short*);
 __declspec(dllimport) HANDLE ActivateKeyboardLayout(HANDLE, DWORD);
 __declspec(dllimport) HANDLE LoadKeyboardLayoutW(const unsigned short*, DWORD);
 __declspec(dllimport) char* GetCommandLineA(void);
+__declspec(dllimport) DWORD MapVirtualKeyExW(DWORD, DWORD, HANDLE);
+__declspec(dllimport) int ToUnicodeEx(DWORD, DWORD, const BYTE*, WORD*, int, DWORD, HANDLE);
+__declspec(dllimport) short VkKeyScanExW(WORD, HANDLE);
+__declspec(dllimport) BOOL GetKeyboardState(BYTE*);
+__declspec(dllimport) BOOL SetKeyboardState(const BYTE*);
+__declspec(dllimport) short GetKeyState(int);
+
+static void conversion(void) {
+    CHECK(MapVirtualKeyExW('A', 0, US) == 0x1e);
+    CHECK(MapVirtualKeyExW(0x36, 1, US) == 16);
+    CHECK(MapVirtualKeyExW(0x36, 3, US) == 0xa1);
+    CHECK(MapVirtualKeyExW(0xe01d, 3, US) == 0xa3);
+    CHECK(MapVirtualKeyExW(0xa5, 4, US) == 0xe038);
+    CHECK(MapVirtualKeyExW(0x25, 4, US) == 0xe04b);
+    CHECK(MapVirtualKeyExW('A', 2, US) == 'A');
+    CHECK(MapVirtualKeyExW(0xde, 2, US) == '\'');
+    CHECK(VkKeyScanExW('a', US) == 'A');
+    CHECK(VkKeyScanExW('?', US) == 0x1bf);
+    CHECK(VkKeyScanExW(0x4e00, US) == -1);
+
+    BYTE keys[256], saved[256], current[256];
+    WORD out[2] = {0, 0xbeef};
+    test_zero(keys, sizeof(keys));
+    CHECK(ToUnicodeEx('A', 30, keys, out, 1, 0, US) == 1 && out[0] == 'a');
+    keys[0xa1] = 128;
+    CHECK(ToUnicodeEx('A', 30, keys, out, 1, 0, US) == 1 && out[0] == 'A');
+    keys[20] = 1;
+    CHECK(ToUnicodeEx('A', 30, keys, out, 1, 0, US) == 1 && out[0] == 'a');
+    CHECK(ToUnicodeEx('1', 2, keys, out, 1, 0, US) == 1 && out[0] == '!');
+    keys[0xa2] = 128;
+    CHECK(ToUnicodeEx('C', 46, keys, out, 1, 0, US) == 1 && out[0] == 3);
+    CHECK(!ToUnicodeEx('C', 0x802e, keys, out, 1, 0, US) && out[1] == 0xbeef);
+    CHECK(GetKeyboardState(saved));
+    CHECK(SetKeyboardState(keys));
+    CHECK(GetKeyboardState(current));
+    CHECK(current[16] && current[17] && current[0xa1] && !current[0xa0]);
+    CHECK(GetKeyState(0xa2) < 0 && GetKeyState(0xa3) == 0 && GetKeyState(20) == 1);
+    CHECK(SetKeyboardState(saved));
+}
 
 static DWORD __stdcall worker(void* event) {
     return WaitForSingleObject(event, 5000);
@@ -79,6 +118,7 @@ void mainCRTStartup(void) {
     CHECK(LoadKeyboardLayoutW(L"00000409", KLF_ACTIVATE) == US);
     CHECK(!LoadKeyboardLayoutW(L"ffffffff", 0));
     CHECK(GetKeyboardLayout(0) == US);
+    conversion();
     test_out("user_layout ok\n");
     ExitProcess(0);
 }

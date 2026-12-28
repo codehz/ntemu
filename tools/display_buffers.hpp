@@ -80,6 +80,8 @@ struct DisplayBuffers {
     int width{}, height{};
     u32 scale{};
     Damage pending;
+    WindowRect caret{};
+    u32 caret_mask{};
 
     void invalidate(Damage d) {
         pending.add(d);
@@ -107,6 +109,8 @@ struct DisplayBuffers {
             source.device = info.st_dev;
             source.inode = info.st_ino;
         }
+        caret = p.caret;
+        caret_mask = p.caret_mask;
         if (first) invalidate({0, 0, width, height});
         else invalidate({p.x, p.y, p.x + int(std::min<u64>(p.wp, width - p.x)),
                          p.y + int(std::min<u64>(p.lp, height - p.y))});
@@ -139,6 +143,9 @@ struct DisplayBuffers {
                 auto src = source.pixels + (int64_t(y) * height / h) * width;
                 if (w == width) memcpy(dst + left, src + left, (right - left) * 4);
                 else for (int x = left; x < right; ++x) dst[x] = src[int64_t(x) * width / w];
+                if (caret_mask && y >= y_pixel(caret.top) && y < y_pixel(caret.bottom))
+                    for (int x = std::max<int>(left, x_pixel(caret.left)); x < std::min<int>(right, x_pixel(caret.right)); ++x)
+                        dst[x] ^= caret_mask;
             }
             wl_surface_attach(surface, slot.buffer, 0, 0);
             wl_surface_damage(surface, pending.left, pending.top, pending.right - pending.left,

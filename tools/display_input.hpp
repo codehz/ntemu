@@ -8,6 +8,7 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include "display.hpp"
+#include "display_keyboard.hpp"
 
 namespace nt {
 
@@ -26,6 +27,7 @@ private:
     i32 x = 0, y = 0;
     xkb_context* context = nullptr;
     xkb_state* state = nullptr;
+    DisplayKeyboard translation;
     u32 repeating = 0;
     int rate = 25, delay = 600;
     Clock::time_point next;
@@ -116,6 +118,7 @@ private:
 
     void keymap(u32 format, int fd, u32 size) {
         repeating = 0;
+        translation.reset();
         xkb_state_unref(state);
         state = nullptr;
         if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size) {
@@ -127,6 +130,7 @@ private:
                                                           XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
                     if (map) {
                         state = xkb_state_new(map);
+                        translation.configure(context);
                         xkb_keymap_unref(map);
                     }
                 }
@@ -136,83 +140,14 @@ private:
         close(fd);
     }
 
-    // evdev key codes 1..83 coincide with PC set-1 make codes. Extended
-    // entries pack VK in the low byte and E0/scan in the next nine bits.
-    u32 key_code(u32 key) const {
-        static constexpr unsigned char vk[] = {
-            0, 27, '1','2','3','4','5','6','7','8','9','0',0xbd,0xbb,8,9,
-            'Q','W','E','R','T','Y','U','I','O','P',0xdb,0xdd,13,17,
-            'A','S','D','F','G','H','J','K','L',0xba,0xde,0xc0,16,0xdc,
-            'Z','X','C','V','B','N','M',0xbc,0xbe,0xbf,16,0x6a,18,32,20,
-            0x70,0x71,0x72,0x73,0x74,0x75,0x76,0x77,0x78,0x79,0x90,0x91,
-            0x67,0x68,0x69,0x6d,0x64,0x65,0x66,0x6b,0x61,0x62,0x63,0x60,0x6e
-        };
-        if (key < sizeof(vk)) {
-            u32 value = vk[key];
-            if (state && value >= 'A' && value <= 'Z') {
-                auto* map = xkb_state_get_keymap(state);
-                const xkb_keysym_t* symbols;
-                auto layout = xkb_state_key_get_layout(state, key + 8);
-                if (xkb_keymap_key_get_syms_by_level(map, key + 8, layout, 0, &symbols) == 1) {
-                    auto sym = xkb_keysym_to_upper(symbols[0]);
-                    if (sym >= 'A' && sym <= 'Z') value = sym;
-                }
-            }
-            if (key >= 71 && key <= 83 && !mod(XKB_MOD_NAME_NUM)) {
-                static constexpr u32 navigation[] = {36,38,33,0x6d,37,12,39,0x6b,35,40,34,45,46};
-                value = navigation[key - 71];
-            }
-            return value | (key << 8);
-        }
-        switch (key) {
-            case 86: return 0x056e2;
-            case 87: return 0x0577a;
-            case 88: return 0x0587b;
-            case 96: return 0x11c0d;
-            case 97: return 0x11d11;
-            case 98: return 0x1356f;
-            case 99: return 0x1372c;
-            case 100: return 0x13812;
-            case 102: return 0x14724;
-            case 103: return 0x14826;
-            case 104: return 0x14921;
-            case 105: return 0x14b25;
-            case 106: return 0x14d27;
-            case 107: return 0x14f23;
-            case 108: return 0x15028;
-            case 109: return 0x15122;
-            case 110: return 0x1522d;
-            case 111: return 0x1532e;
-            case 119: return 0x04513;
-            case 125: return 0x15b5b;
-            case 126: return 0x15c5c;
-            case 127: return 0x15d5d;
-            default: return 0;
-        }
-    }
-
     void key(u32 code, bool down, bool held = false) {
         if (!focus) return;
-        u32 packed = key_code(code), vk = packed & 255;
-        bool alt = mod(XKB_MOD_NAME_ALT) && !mod(XKB_MOD_NAME_CTRL);
-        bool sys = alt || vk == 18 || vk == 0x79;
-        u32 lp = 1 | ((packed >> 8) << 16) | (alt ? 1u << 29 : 0) |
-                 (down ? (held ? 1u << 30 : 0) : 0xc0000000);
-        if (vk) message(focus, (sys ? 0x104 : 0x100) + !down, vk, lp);
+        translation.key(state, code, down, [this](u32 msg, u32 wp, u32 lp) { message(focus, msg, wp, lp); });
         if (!down) {
             if (repeating == code) repeating = 0;
             return;
         }
         if (!state) return;
-        u32 ch = xkb_state_key_get_utf32(state, code + 8);
-        if (ch && ch != 127) {
-            if (ch > 0xffff) {
-                ch -= 0x10000;
-                message(focus, sys ? 0x106 : 0x102, 0xd800 + (ch >> 10), lp);
-                ch = 0xdc00 + (ch & 1023);
-            }
-            message(focus, sys ? 0x106 : 0x102, ch, lp);
-        }
         if (!held && rate && xkb_keymap_key_repeats(xkb_state_get_keymap(state), code + 8)) {
             repeating = code;
             next = Clock::now() + Ms(delay);
@@ -222,6 +157,7 @@ private:
     void set_focus(wl_surface* s) {
         if (s == focus) return;
         repeating = 0;
+        translation.reset();
         message(focus, 8);
         focus = s;
         message(focus, 7);

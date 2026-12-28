@@ -252,6 +252,9 @@ bool attach_user_desktop(u64 teb) {
     *gp<u16>(teb + 0x810) = 0x0a00; // CLIENTINFO expected Windows version; disables Win3.x metric adjustments
     *gp<u64>(teb + 0x820) = base + offsetof(UserShared, desktop_info);
     *gp<u64>(teb + 0x828) = base;
+    // Win11 GetKeyState uses cached bits for VK < 32 when this generation
+    // matches SERVERINFO. Leave it invalid: the queue snapshot lives in NT.
+    *gp<u32>(teb + 0x870) = UINT32_MAX;
     return true;
 }
 

@@ -42,6 +42,9 @@ X11 := $(shell pkg-config --exists $(X11_PKGS) && echo yes)
 ifeq ($(X11),yes)
 DISPLAY_SRC += tools/display_x11.cpp
 DISPLAY_FLAGS += -DHAVE_X11 $(shell pkg-config --cflags --libs $(X11_PKGS))
+ifneq ($(shell pkg-config --exists xcb-xfixes && echo yes),)
+DISPLAY_FLAGS += -DHAVE_XCB_XFIXES $(shell pkg-config --cflags --libs xcb-xfixes)
+endif
 ifneq ($(shell pkg-config --exists xcb-present && echo yes),)
 DISPLAY_FLAGS += -DHAVE_XCB_PRESENT $(shell pkg-config --cflags --libs xcb-present)
 endif
@@ -49,6 +52,7 @@ endif
 ifneq ($(DISPLAY_SRC),)
 build/ntemu: | build/ntdisplay
 build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp src/common/window.hpp \
+                 src/common/keyboard.hpp \
                  $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES)) Makefile
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -Ibuild/wl -Isrc/common $(filter %.cpp %.o,$^) -o $@ $(DISPLAY_FLAGS)

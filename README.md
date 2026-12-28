@@ -147,7 +147,9 @@ NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
 
 交互验证：准备上述 Windows CMake 和 `.work/ninja/ninja.exe`，运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/cmake_gui.py`。脚本创建独立的无编译器项目，先用命令行初始化 Ninja 缓存，再追加生成规则。在 GUI 搜索 `show`，勾选 `SHOW_DETAILS`，依次按 Configure、Generate 并关闭窗口。脚本检查两个阶段输出及新增的 Ninja 目标，项目保留在 `build/gui-*/`。
 
-记事本验证：运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/notepad_gui.py`，在打开的测试文件里按 Ctrl+A，输入 `desktop`，按 Ctrl+S 后关闭。脚本检查保存内容并在另一个独立实例中重新打开文件，确认文字后再次关闭。测试文件保留在 `build/notepad-*/`。剪贴板测试使用同一模拟会话中的两个 Windows 进程，不与宿主剪贴板互通。
+记事本验证：运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/notepad_gui.py`，在打开的测试文件里按 Ctrl+A，输入 `desktop`，按 Ctrl+S 后关闭。脚本检查保存内容并在另一个独立实例中重新打开文件，确认文字后再次关闭。测试文件保留在 `build/notepad-*/`。
+
+剪贴板默认只在同一模拟会话的 Windows 进程间共享。启动新 server 前设置 `NTEMU_X11_CLIPBOARD=1`，可让该会话与 X11/XWayland 的 CLIPBOARD 双向共享 Unicode 文本（含终止符最多 29,500 个 UTF-16 码元）。启用后，guest 可以读取及替换宿主剪贴板文本。
 
 `NTEMU_DISPLAY=auto`（默认）优先连接现有 `$DISPLAY`，其次为原生 Wayland；也可指定 `x11`、`wayland` 或 `headless`。显示环境由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。X11 默认 `NTEMU_X11_WINDOW_MODE=hybrid`，主窗口与对话框由宿主管理，菜单、下拉列表和提示使用 override-redirect。`managed` 和 `unmanaged` 可强制切换策略，后者通常没有任务栏或 Alt+Tab 集成。原生 Wayland 的窗口位置由合成器决定。
 

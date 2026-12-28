@@ -4,6 +4,7 @@
 #include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
 #include "display_backend.hpp"
+#include "display_x11_clipboard.hpp"
 #include <xcb/xcb.h>
 #include <algorithm>
 #include <cstdio>
@@ -50,6 +51,7 @@ struct XHost {
     std::map<u64, XWindow> windows;
     std::map<xcb_window_t, u64> handles;
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
+    XClipboard clipboard{c, screen->root, [this](const char* name) { return atom(name); }};
 
     u8 depth = screen->root_depth;
     xcb_visualid_t visual = screen->root_visual;
@@ -258,6 +260,7 @@ struct XHost {
     }
 
     void receive(const DisplayPacket& p, int fd) {
+        if (p.kind == DisplayPacket::Clipboard) return clipboard.receive(p);
         if (p.kind == DisplayPacket::Show) return show(p);
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
@@ -299,6 +302,7 @@ struct XHost {
     }
 
     void event(xcb_generic_event_t* e) {
+        if (clipboard.event(e)) return;
         auto type = e->response_type & 127;
 #ifdef HAVE_XCB_PRESENT
         if (type == XCB_GE_GENERIC && present_opcode) {
@@ -400,6 +404,7 @@ struct XHost {
 
     int run() {
         while (!xcb_connection_has_error(c)) {
+            clipboard.tick();
             int n = 0;
             for (; n < 128; ++n) {
                 auto e = xcb_poll_for_event(c);
@@ -410,7 +415,7 @@ struct XHost {
             if (!flush_events() || xcb_flush(c) <= 0) break;
             pollfd fds[] = {{xcb_get_file_descriptor(c), POLLIN, 0}, {channel, POLLIN, 0}};
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
-            if (poll(fds, 2, n == 128 ? 0 : -1) < 0 && errno != EINTR) break;
+            if (poll(fds, 2, n == 128 ? 0 : clipboard.timeout()) < 0 && errno != EINTR) break;
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
             if ((fds[1].revents & POLLIN) && !receive_packet([&](auto& p, int fd) { receive(p, fd); })) return 0;
