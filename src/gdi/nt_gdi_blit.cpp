@@ -3,6 +3,11 @@
 #include "boot.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
+#include "raster_color.hpp"
+#include "raster_clip.hpp"
+#include "stretch.hpp"
+#include "raster_effects.hpp"
+#include "inverse_palette.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -41,32 +46,12 @@ Box blit_bounds(Box b) {
     return b;
 }
 
-i64 sample_axis(i64 p, i64 d, i64 end, i64 s, i64 last) {
-    i64 i = d < end ? p-d : d-p;
-    i64 offset = u64(i) * std::abs(last-s) / std::abs(end-d);
-    return s < last ? s+offset : s-offset;
-}
-
 enum class Transfer { copy, stretch, alpha, key, masked };
 
 struct BlitMask {
     const GraphicObject* image = nullptr;
     i64 x = 0, y = 0;
 };
-
-// AC_SRC_ALPHA supplies premultiplied BGRA, not straight RGB. Constant
-// alpha scales both the premultiplied channels and the coverage.
-u32 source_over(u32 src, u32 dst, u32 blend) {
-    u32 opacity = (blend >> 16) & 255;
-    if (!(blend >> 24)) src |= 0xff000000;
-    u32 rest = 255 - ((src >> 24)*opacity + 127)/255;
-    u32 result = 0;
-    for (unsigned shift = 0; shift < 32; shift += 8) {
-        u32 value = ((src >> shift) & 255)*opacity + ((dst >> shift) & 255)*rest;
-        result |= std::min(255u,(value+127)/255) << shift;
-    }
-    return result;
-}
 
 template<class Read>
 bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
@@ -84,24 +69,29 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
         for (i64 y = valid.t; y < valid.b; ++y)
             for (i64 x = valid.l; x < valid.r; ++x) saved.push_back(read(x,y));
     }
+    ScanClip clip{out.d.mapping.clip ? &*out.d.mapping.clip : nullptr};
     for (i64 y = b.t; y < b.b; ++y) {
         i64 sy = sample_axis(y,dst.t,dst.b,src.t,src.b);
         if (sy < valid.t || sy >= valid.b) continue;
-        for (i64 x = b.l; x < b.r; ++x) {
-            if (!out.visible(x,y)) continue;
-            i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
-            if (sx < valid.l || sx >= valid.r) continue;
-            bool set = true;
-            if (mask.image) {
-                auto index = (mask.y + y-dst.t)*mask.image->width + mask.x + x-dst.l;
-                set = mask.image->bits[index] != 0;
+        clip.row(y,b.l,b.r,false,[&](i64 left, i64 right) {
+            for (i64 x = left; x < right; ++x) {
+                i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
+                if (sx < valid.l || sx >= valid.r) continue;
+                bool set = true;
+                if (mask.image) {
+                    auto index = (mask.y + y-dst.t)*mask.image->width + mask.x + x-dst.l;
+                    set = mask.image->bits[index] != 0;
+                }
+                u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
+                if (mode == Transfer::key) {
+                    if (transparent_key(p,param)) continue;
+                    p &= white;
+                }
+                u32& dest = *out.at(x,y);
+                dest = mode == Transfer::alpha ? source_over(p,dest,param) :
+                       op.apply(x-out.d.attr->brush_x,y-out.d.attr->brush_y,p,dest,set);
             }
-            u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
-            if (mode == Transfer::key && (p & white) == param) continue;
-            u32& dest = *out.at(x,y);
-            dest = mode == Transfer::alpha ? source_over(p,dest,param) :
-                   op.apply(x-out.d.attr->brush_x,y-out.d.attr->brush_y,p,dest,set);
-        }
+        });
     }
     out.damage(b);
     return true;
@@ -111,7 +101,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto guard = lock_gdi();
     auto dst = lookup_dc(c.arg(0));
     if (!dst) return false;
-    Box d = blit_box(c);
+    Box logical = blit_box(c);
     bool copy = mode == Transfer::copy || mode == Transfer::masked;
     BlitMask mask;
     u32 param = c.arg32(mode == Transfer::masked ? 11 : copy ? 8 : 10);
@@ -123,13 +113,13 @@ bool dc_transfer(Call& c, Transfer mode) {
             mask.x < 0 || mask.y < 0) return false;
     } else if (copy || mode == Transfer::stretch) {
         op = {u8(param >> 16),u8(param >> 16)};
-        if (!op.needs_source()) return pattern(*dst,blit_bounds(d),param,dst->attr->brush);
+        if (!op.needs_source()) return pattern(*dst,blit_bounds(logical),param,dst->attr->brush);
     } else if (mode == Transfer::key) param = swap_rb(param);
     // Win11 COMCTL32 sets bit 7 of BlendFlags on image-list source-over draws.
     else if (param & 0xfe007fff) return false;
     if (!realize_brush(op,*dst,dst->attr->brush)) return false;
     Raster out(*dst);
-    d = map_blit(out,d);
+    Box d = map_blit(out,logical);
     if (mask.image && (d.empty() || mask.x+d.r-d.l > mask.image->width ||
                        mask.y+d.b-d.t > mask.image->height || mask.image->bits.data() == out.bits)) return false;
     if (!op.needs_source())
@@ -137,9 +127,8 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto src = lookup_dc(c.arg(5));
     if (!src) return false;
     i64 x = i32(c.arg32(6)), y = i32(c.arg32(7));
-    Box logical = blit_box(c);
     Box s{x,y,x+(copy ? logical.r-logical.l : i32(c.arg32(8))),y+(copy ? logical.b-logical.t : i32(c.arg32(9)))};
-    if ((mode == Transfer::alpha || mode == Transfer::key) && (s.empty() || d.empty())) return false;
+    if ((mode == Transfer::alpha || mode == Transfer::key) && (s.empty() || logical.empty())) return false;
     Raster in(*src);
     s = map_blit(in,s);
     Box extent{0,0,in.width,in.height};
@@ -151,23 +140,23 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto source = lookup_bitmap(src->image);
     auto target = lookup_bitmap(dst->image);
     bool expand = source && source->monochrome && (!target || !target->monochrome);
-    if (!mask.image && !expand && !dst->mapping.clip && op.foreground == 0xcc && (copy || mode == Transfer::stretch) && !d.empty() &&
+    bool shared = source && target && source != target && source->dib && target->dib &&
+                  source->dib->backing == target->dib->backing;
+    if (!shared && !mask.image && !expand && op.foreground == 0xcc && (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
         if (b.empty()) return true;
-        bool reverse = overlap && src->y+dy < dst->y;
-        for (i64 i = 0; i < b.b-b.t; ++i) {
-            i64 row = reverse ? b.b-1-i : b.t+i;
-            std::memmove(out.at(b.l,row),in.at(b.l+dx,row+dy),(b.r-b.l)*4);
-        }
+        ScanClip clip{dst->mapping.clip ? &*dst->mapping.clip : nullptr};
+        clip.copy(out.at(b.l,b.t),out.stride,in.at(b.l+dx,b.t+dy),in.stride,b.l,b.t,b.r,b.b,
+                  overlap && src->x+dx < dst->x,overlap && src->y+dy < dst->y);
         out.damage(b);
         return true;
     }
     return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
         auto p = *in.at(sx,sy);
         return expand ? swap_rb(p ? dst->attr->background : dst->attr->text) : p;
-    },overlap,mode,param,op,mask);
+    },overlap || shared,mode,param,op,mask);
 }
 
 NTSYS(NtGdiBitBlt) { return dc_transfer(c,Transfer::copy); }
@@ -176,15 +165,26 @@ NTSYS(NtGdiStretchBlt) { return dc_transfer(c,Transfer::stretch); }
 NTSYS(NtGdiAlphaBlend) { return dc_transfer(c,Transfer::alpha); }
 NTSYS(NtGdiTransparentBlt) { return dc_transfer(c,Transfer::key); }
 
+bool direct_format(PixelFormat& format, const BitmapInfoHeader& h, u64 info, u32 limit) {
+    format = {h.depth};
+    if (!h.compression) return true; // BI_RGB defaults to RGB555 for 16-bit DIBs.
+    if (h.compression != 3 || (h.depth != 16 && h.depth != 32) || limit < 52 ||
+        !AddressSpace::get().readable(info,52)) return false;
+    u32 masks[3];
+    std::memcpy(masks,gp<void>(info+40),12);
+    if (h.depth == 32) return masks[0] == 0xff0000 && masks[1] == 0xff00 && masks[2] == 0xff;
+    format.rgb565 = masks[0] == 0xf800 && masks[1] == 0x7e0;
+    return masks[2] == 31 && (format.rgb565 || (masks[0] == 0x7c00 && masks[1] == 0x3e0));
+}
+
 struct DibInput {
     BitmapInfoHeader h;
     const u8* bits;
     int height, stride, first, count;
-    const u8* palette;
-    u32 colors;
+    PixelFormat format;
 
     static bool supported(u16 depth) {
-        return depth == 1 || depth == 4 || depth == 8 || depth == 24 || depth == 32;
+        return depth == 1 || depth == 4 || depth == 8 || depth == 16 || depth == 24 || depth == 32;
     }
 
     bool init(u64 info, u32 info_size, u64 data, u32 data_size, u32 start, u32 lines) {
@@ -194,15 +194,12 @@ struct DibInput {
         if (h.size < sizeof(h) || h.size > info_size || h.planes != 1 ||
             h.width <= 0 || h.width > 32767 || !h.height || h.height < -32767 || h.height > 32767 ||
             !supported(h.depth)) return false;
-        if (h.compression == 3 && h.depth == 32) {
-            constexpr u32 rgb[] = {0xff0000,0xff00,0xff};
-            if (info_size < 52 || !vm.readable(info,52) || std::memcmp(gp<void>(info+40),rgb,12)) return false;
-        } else if (h.compression) return false;
-        if (h.depth == 4 || h.depth == 8) {
-            colors = h.used ? h.used : 1u << h.depth;
-            if (colors > (1u << h.depth) || colors * 4 > info_size - h.size ||
-                !vm.readable(info, u64(h.size) + colors * 4)) return false;
-            palette = gp<u8>(info + h.size);
+        if (!direct_format(format,h,info,info_size)) return false;
+        if (h.depth <= 8) {
+            format.colors = h.used ? h.used : 1u << h.depth;
+            if (format.colors > (1u << h.depth) || format.colors*4 > info_size-h.size ||
+                !vm.readable(info,u64(h.size)+format.colors*4)) return false;
+            format.palette = gp<u8>(info+h.size);
         }
         height = std::abs(h.height);
         if (start >= u32(height) || !lines) return false;
@@ -217,17 +214,7 @@ struct DibInput {
 
     u32 pixel(i64 x, i64 y) const {
         i64 line = h.height > 0 ? height-1-y : y;
-        if (h.depth == 1) return bits[(line-first)*stride+x/8] & (0x80 >> (x%8)) ? white : 0;
-        u32 value = 0;
-        if (h.depth == 4 || h.depth == 8) {
-            auto row = bits + (line-first)*stride;
-            // Packed pixels start in the high nibble. RGBQUAD's fourth byte is reserved.
-            u32 index = h.depth == 8 ? row[x] : (row[x/2] >> (x%2 ? 0 : 4)) & 15;
-            if (index < colors) std::memcpy(&value, palette + index*4, 3);
-            return value;
-        }
-        std::memcpy(&value,bits+(line-first)*stride + x*(h.depth/8),h.depth/8);
-        return value;
+        return format.read(bits+(line-first)*stride,x);
     }
 };
 
@@ -252,7 +239,12 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
     auto image = lookup_bitmap(handle);
     image->monochrome = dib.h.depth == 1;
     for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x) image->bits[y*width+x] = dib.pixel(x,y);
+        for (int x = 0; x < width; ++x) {
+            // A monochrome DDB retains bits, not the input DIB's RGB colors.
+            int row = dib.h.height > 0 ? height-1-y : y;
+            image->bits[y*width+x] = image->monochrome ?
+                PixelFormat::index(dib.bits+row*dib.stride,x,1)*white : dib.pixel(x,y);
+        }
     return handle;
 }
 
@@ -291,6 +283,29 @@ int dib_transfer(Call& c, bool stretch) {
 NTSYS(NtGdiStretchDIBitsInternal) { return dib_transfer(c,true); }
 NTSYS(NtGdiSetDIBitsToDeviceInternal) { return dib_transfer(c,false); }
 
+// GetDIBits synthesizes a table for a true-color source; callers do not
+// provide one. Use a fixed 3:3:2 cube until system palettes are available.
+const auto& indexed_colors() {
+    static const auto table = [] {
+        std::array<u32,256> colors;
+        for (unsigned i = 0; i < colors.size(); ++i)
+            colors[i] = ((i>>5)*255/7 << 16) | (((i>>2)&7)*255/7 << 8) | (i&3)*85;
+        return colors;
+    }();
+    return table;
+}
+
+const InversePalette& indexed_inverse() {
+    static const auto inverse = [] {
+        auto colors = indexed_colors();
+        for (auto& color : colors) color = swap_rb(color);
+        InversePalette result;
+        result.build(colors.data(),colors.size());
+        return result;
+    }();
+    return inverse;
+}
+
 NTSYS(NtGdiGetDIBitsInternal) {
     auto guard = lock_gdi();
     auto image = lookup_bitmap(c.arg(1));
@@ -305,7 +320,16 @@ NTSYS(NtGdiGetDIBitsInternal) {
     if (!h.depth && !data) {
         h = {sizeof(h),image->width,image->height,1,32,0,u32(image->width*image->height*4),0,0,0,0};
     } else if (h.width != image->width || std::abs(i64(h.height)) != image->height || h.planes != 1 ||
-               (h.depth != 24 && h.depth != 32) || h.compression) return 0;
+               (h.depth != 8 && h.depth != 16 && h.depth != 24 && h.depth != 32)) return 0;
+    PixelFormat format;
+    if (!direct_format(format,h,info,c.arg32(8) ? c.arg32(8) : invalid)) return 0;
+    if (h.depth == 8) {
+        constexpr u32 size = 256*sizeof(u32);
+        if (h.size != sizeof(h) || (h.used && h.used != 256) ||
+            (c.arg32(8) && c.arg32(8) < h.size+size) || !vm.writable(info,h.size+size)) return 0;
+        std::memcpy(gp<void>(info+h.size),indexed_colors().data(),size);
+        h.used = 256;
+    }
     int bytes = h.depth/8, stride = (bytes*h.width+3) & ~3;
     h.bytes = u32(stride)*image->height;
     std::memcpy(gp<void>(info),&h,sizeof(h));
@@ -320,8 +344,11 @@ NTSYS(NtGdiGetDIBitsInternal) {
         const u32* row = image->dib ? image->dib->pixels + y*image->dib->stride : image->bits.data() + y*h.width;
         if (bytes == 4) std::memcpy(dest,row,stride);
         else {
-            for (int x = 0; x < h.width; ++x) std::memcpy(dest+3*x,row+x,3);
-            std::memset(dest+3*h.width,0,stride-3*h.width);
+            if (bytes == 1) {
+                auto& inverse = indexed_inverse();
+                for (int x = 0; x < h.width; ++x) dest[x] = inverse.lookup(row[x]);
+            } else for (int x = 0; x < h.width; ++x) format.write(dest,x,row[x]);
+            std::memset(dest+bytes*h.width,0,stride-bytes*h.width);
         }
     }
     return count;

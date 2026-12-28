@@ -1,6 +1,14 @@
 // Standalone Linux x86-64 probe. Executes trusted Windows code, not sandboxed.
 #include "image.hpp"
 #include "gdi/rop.hpp"
+#include "gdi/raster_color.hpp"
+#include "gdi/raster_clip.hpp"
+#include "gdi/inverse_palette.hpp"
+#include "gdi/stretch.hpp"
+#include "gdi/raster_line.hpp"
+#include "gdi/raster_effects.hpp"
+#include <cairo/cairo.h>
+#include <cmath>
 #include <array>
 #include <atomic>
 #include <thread>
@@ -55,7 +63,9 @@ struct Engine {
     Copy copy; Blt blt; Transparent transparent; Alpha alpha; Gradient gradient; Stretch stretch;
     GetPalette palette; EnumStart start; EnumNext next;
     BuildInverse build_inverse;
+    u64 base;
 };
+int __attribute__((ms_abi)) enum_path(void*,void*);
 
 struct Palette {
     u64 header[3];
@@ -173,6 +183,8 @@ Engine load(const char* file) {
             auto name = reinterpret_cast<const char*>(base+*names+2);
             if (!std::strcmp(name,"?vSync@PDEVOBJ@@QEAAXPEAU_SURFOBJ@@PEAU_RECTL@@K@Z"))
                 *slots = reinterpret_cast<u64>(sync_bitmap);
+            if (!std::strcmp(name,"?bEnum@EPATHOBJ@@QEAAHPEAU_PATHDATA@@@Z"))
+                *slots = reinterpret_cast<u64>(enum_path);
             if (!std::strcmp(name,"?Globals@Base@Gre@@YAAEAUSESSION_GLOBALS@12@XZ"))
                 *slots = reinterpret_cast<u64>(get_session);
             if (!std::strcmp(name,"PsGetCurrentThreadWin32Thread"))
@@ -212,7 +224,7 @@ Engine load(const char* file) {
     // Private 26100.9444 routine called by the palette cache builder. Supply its
     // work buffers directly, without entering the session's palette lock manager.
     auto build_inverse = reinterpret_cast<BuildInverse>(base+0x175718);
-    return {copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse};
+    return {copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse,img.image_base};
 }
 
 void check_palettes(GetPalette palette) {
@@ -248,9 +260,9 @@ Surface bitmap(Pixels& data) {
 // Mirroring copies the source into a private DIB before reversing pixels.
 int __attribute__((ms_abi)) create_dib(Surface** result, const DibInfo* info, void* bits, void*, u32,
                                      void*, u64, int, int, int, int) {
-    if (bits || active_dib || info->format != 6 || info->size.x <= 0 || info->size.x > width ||
-        info->size.y <= 0 || info->size.y > height) return 0;
     static thread_local Pixels pixels;
+    if (bits || active_dib || info->format != 6 || info->size.x <= 0 || info->size.y <= 0 ||
+        u64(info->size.x)*info->size.y > pixels.size()) return 0;
     static thread_local Surface staging;
     staging = bitmap(pixels);
     staging.obj.size = info->size;
@@ -391,8 +403,8 @@ void store_pixel(Pixels& pixels, int stride, int x, int y, u32 value) {
 }
 
 // Use different strides, odd x offsets and an odd width to exercise packed tails.
-template<int Src, int Dst, class Convert>
-void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
+template<int Src, int Dst, class Convert = std::nullptr_t>
+void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert = nullptr) {
     Transfer t;
     t.in.obj.format = bitmap_format(Src);
     t.out.obj.format = bitmap_format(Dst);
@@ -407,12 +419,18 @@ void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
     auto expected = t.output;
     Point src{1,2};
     Rect dst{3,1,34,16};
+    gdi_detail::PixelFormat input{Src,false,static_cast<const u8*>(xlate.table),xlate.entries}, output{Dst};
+    if constexpr (Src == 16) input.rgb565 = static_cast<Palette*>(xlate.source_palette)->channels[1] == 0x7e0;
+    if constexpr (Dst == 16) output.rgb565 = static_cast<Palette*>(xlate.target_palette)->channels[1] == 0x7e0;
     unsigned i = 0;
     for (int y = dst.top; y < dst.bottom; ++y) {
         for (int x = dst.left; x < dst.right; ++x, ++i) {
             u32 value = (i == 1 ? ~0u : i*0x9e3779b9u) & (~0u >> (32-Src));
-            store_pixel<Src>(t.input,t.in.obj.delta,src.x+x-dst.left,src.y+y-dst.top,value);
-            store_pixel<Dst>(expected,t.out.obj.delta,x,y,convert(value));
+            int sx = src.x+x-dst.left, sy = src.y+y-dst.top;
+            store_pixel<Src>(t.input,t.in.obj.delta,sx,sy,value);
+            auto color = input.read(reinterpret_cast<const u8*>(t.input.data())+sy*t.in.obj.delta,sx);
+            if constexpr (Dst == 8) store_pixel<8>(expected,t.out.obj.delta,x,y,convert(color));
+            else output.write(reinterpret_cast<u8*>(expected.data())+y*t.out.obj.delta,x,color);
         }
     }
     auto before = t.input;
@@ -466,17 +484,10 @@ void check_conversions(Copy copy, BuildInverse build_inverse) {
         xlate.flags = 0;
         xlate.source_palette = &packed;
         xlate.target_palette = &bgr;
-        check_depth<16,32>(copy,rgb565 ? "RGB565 -> XRGB8888" : "RGB555 -> XRGB8888",xlate,[&](u16 v) {
-            auto expand = [](unsigned c, unsigned bits) { return (c << (8-bits)) | (c >> (2*bits-8)); };
-            return (expand((v & fields[0]) >> (green+5),5) << 16) |
-                   (expand((v & fields[1]) >> 5,green) << 8) | expand(v & 31,5);
-        });
+        check_depth<16,32>(copy,rgb565 ? "RGB565 -> XRGB8888" : "RGB555 -> XRGB8888",xlate);
         xlate.source_palette = &bgr;
         xlate.target_palette = &packed;
-        check_depth<32,16>(copy,rgb565 ? "XRGB8888 -> RGB565" : "XRGB8888 -> RGB555",xlate,[&](u32 v) {
-            u32 r = (v >> 19) & 31, g = ((v >> 8) & 255) >> (8-green), b = (v >> 3) & 31;
-            return (r << (green+5)) | (g << 5) | b;
-        });
+        check_depth<32,16>(copy,rgb565 ? "XRGB8888 -> RGB565" : "XRGB8888 -> RGB555",xlate);
     }
     std::array<u32,256> colors;
     for (unsigned i = 0; i < colors.size(); ++i) colors[i] = (i*0x13579u) & 0xffffff;
@@ -486,18 +497,16 @@ void check_conversions(Copy copy, BuildInverse build_inverse) {
     lookup.table = colors.data();
     lookup.source_palette = &indexed;
     lookup.target_palette = &bgr;
-    auto expand = [&](u32 index) { return colors[index]; };
     lookup.entries = indexed.entries = 2;
-    check_depth<1,32>(copy,"mono 1 -> XRGB8888",lookup,expand);
+    check_depth<1,32>(copy,"mono 1 -> XRGB8888",lookup);
     lookup.entries = indexed.entries = 16;
-    check_depth<4,32>(copy,"indexed 4 -> XRGB8888",lookup,expand);
+    check_depth<4,32>(copy,"indexed 4 -> XRGB8888",lookup);
     lookup.entries = indexed.entries = 256;
-    check_depth<8,32>(copy,"indexed 8 -> XRGB8888",lookup,expand);
+    check_depth<8,32>(copy,"indexed 8 -> XRGB8888",lookup);
     Xlate rgb{};
     rgb.source_palette = rgb.target_palette = &bgr;
-    auto low24 = [](u32 value) { return value & 0xffffff; };
-    check_depth<24,32>(copy,"BGR24 -> XRGB8888",rgb,low24);
-    check_depth<32,24>(copy,"XRGB8888 -> BGR24",rgb,low24);
+    check_depth<24,32>(copy,"BGR24 -> XRGB8888",rgb);
+    check_depth<32,24>(copy,"XRGB8888 -> BGR24",rgb);
     check_quantization(copy,build_inverse,bgr);
 }
 
@@ -522,7 +531,8 @@ static_assert(offsetof(Clip,region) == 0x38 && offsetof(Region,first) == 0x18);
 static_assert(offsetof(Region,scan_bytes) == 0x28 && offsetof(Region,count) == 0x30);
 
 void check_directions(Clip& clip, EnumStart start, EnumNext next, Copy copy) {
-    constexpr Rect bands[] = {{6,4,10,6},{15,4,20,6},{8,8,18,10}};
+    const std::vector<WindowRect> bands{{6,4,10,6},{15,4,20,6},{8,8,18,10}};
+    gdi_detail::ScanClip local{&bands};
     constexpr int order[][3] = {{0,1,2},{1,0,2},{2,0,1},{2,1,0}};
     for (unsigned dir = 0; dir < 4; ++dir) {
         start(&clip,0,0,dir,0);
@@ -540,18 +550,24 @@ void check_directions(Clip& clip, EnumStart start, EnumNext next, Copy copy) {
         } while (more);
         if (seen != 3) fail("missing clip rectangles");
 
-        // Read from an immutable snapshot so incorrect traversal corrupts the comparison.
-        Transfer t;
-        for (unsigned i = 0; i < t.output.size(); ++i) t.output[i] = i*701;
-        auto expected = t.output;
-        int dx = dir & 1 ? -1 : 1, dy = dir & 2 ? -1 : 1;
-        Point src{t.dst.left+dx,t.dst.top+dy};
-        for (auto r : bands)
-            for (int y = r.top; y < r.bottom; ++y)
-                for (int x = r.left; x < r.right; ++x)
-                    expected[y*pitch+x] = t.output[(y+dy)*pitch+x+dx];
-        if (!copy(&t.out.obj,&t.out.obj,&clip,nullptr,&t.dst,&src) || t.output != expected)
-            fail("clipped overlapping copy");
+        // Compare actual in-place traversal, not a snapshot of the source.
+        for (bool horizontal : {false,true}) {
+            Transfer t;
+            for (unsigned i = 0; i < t.output.size(); ++i) t.output[i] = i*701;
+            auto expected = t.output;
+            int dx = dir & 1 ? -1 : 1, dy = dir & 2 ? -1 : 1;
+            if (horizontal) {
+                dx *= 6; // Each source span can overlap a different destination span.
+                dy = 0;
+                t.dst.left = 6;
+            }
+            Point src{t.dst.left+dx,t.dst.top+dy};
+            local.copy(expected.data()+t.dst.top*pitch+t.dst.left,pitch,
+                       expected.data()+src.y*pitch+src.x,pitch,t.dst.left,t.dst.top,t.dst.right,t.dst.bottom,
+                       dx < 0,dy < 0);
+            if (!copy(&t.out.obj,&t.out.obj,&clip,nullptr,&t.dst,&src) || t.output != expected)
+                fail("clipped overlapping copy");
+        }
     }
     std::puts("PASS CLIPOBJ four enumeration orders and overlapping copies");
 }
@@ -655,6 +671,12 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
     if (guarded_region) fail("unreleased stretch region");
     if (active_dib) fail("unreleased stretch DIB");
 }
+
+#include "eng_stretch.inc"
+#include "eng_palette.inc"
+#include "eng_paths.inc"
+#include "eng_effects.inc"
+
 }  // namespace
 }  // namespace nt
 
@@ -663,7 +685,7 @@ int main(int argc, char** argv) {
     check_truth_tables();
     if (argc == 2 && !std::strcmp(argv[1],"--local")) return 0;
     if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys | --local>");
-    auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse] = load(argv[1]);
+    auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse,base] = load(argv[1]);
     check_palettes(palette);
     check(copy,"full",{0,0,width,height},{0,0},false);
     check(copy,"offset",{3,4,27,16},{7,1},false);
@@ -677,6 +699,10 @@ int main(int argc, char** argv) {
     check_clip(copy,blt,start,next);
     check_packed(copy);
     check_conversions(copy,build_inverse);
+    check_sampling(stretch);
+    check_inverse_palettes(build_inverse,copy);
+    check_paths(base);
+    check_native_effects(alpha,transparent,gradient);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
     std::thread other(worker);
     worker();

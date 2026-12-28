@@ -57,6 +57,9 @@ void mainCRTStartup(void) {
     CHECK(GetPixel(mem, 1, 10) == 0x00ff00 && GetPixel(mem, 2, 10) == 0x123456);
     CHECK(MoveToEx(mem, 2, 5, 0) && LineTo(mem, 20, 5));
     CHECK(GetPixel(mem, 2, 5) == 0x00ff00 && GetPixel(mem, 20, 5) == 0x123456);
+    CHECK(MoveToEx(mem, 10, 26, 0) && LineTo(mem, 14, 28));
+    CHECK(GetPixel(mem, 11, 26) == 0x00ff00 && GetPixel(mem, 11, 27) == 0x123456);
+    CHECK(GetPixel(mem, 13, 27) == 0x00ff00 && GetPixel(mem, 14, 28) == 0x123456);
     CHECK(SelectObject(mem, GetStockObject(18)) == brush);
     CHECK(SetDCBrushColor(mem, 0xaabbcc) != 0xffffffff);
     CHECK(Ellipse(mem, 8, 8, 24, 24));

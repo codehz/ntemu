@@ -14,8 +14,11 @@
 - 原生裁剪实验：向 `EngCopyBits` 和 `EngBitBlt` 传入矩形或含水平、垂直空隙的多带区域，核对复制与 XOR。另测带行填充的 24bpp 复制、垂直渐变、非整数放缩和双线程独立位图；不等同于共享 DC 并发或完整 Region 管理。
 - 32bpp guest 光栅操作：`user_blit` 回读底向上 DIB 图案快照、画刷原点、MERGECOPY、掩码 XOR/PATCOPY 和重叠 XOR；`user_gdi` 覆盖单色图案反色。差分覆盖像素算法，不等同于穷举所有 guest DC、裁剪和位深组合。另测原生水平镜像 2 倍放大。
 - 原生 ABI 探针：`XLATEOBJ_cGetPalette` 分别读取 RGB565 源和 RGB888 目标掩码；`CLIPOBJ` 四方向分批枚举同一区域，并按原图核对四方向裁剪重叠复制。
-- `EngCopyBits` 跨位深探针：RGB565、RGB555、BGR24 分别与 XRGB8888 双向转换，1/4/8bpp 按预设颜色表展开到 XRGB8888。核对奇数宽度、源目标偏移和行填充。
-- 反向量化：用 26100.9444 的私有例程为 RGB 立方体八个顶点生成 32³ 项逆表，逐项核对，再验证 XRGB8888 → 8bpp 索引输出。不覆盖自动选色或调色板缓存管理。
+- `EngCopyBits` 与 guest 共用的 DIB 转换算法逐字节对照：RGB565、RGB555、BGR24 与 XRGB8888 双向转换，1/4/8bpp 按颜色表展开，覆盖非对齐起点和行填充。`user_blit` 回读单色自定义表、16 位 BI_RGB 和 BI_BITFIELDS 输入及 555 输出；可映射的 DIB section 仍限 32bpp。
+- 量化：以 12 组含重复色、等距色和随机色的调色板逐项对照原生 32³ 逆表与索引输出。`user_blit` 验证 `GetDIBits` 的 8 位回读；返回固定 3:3:2 颜色表，并非 Windows 系统调色板。
+- `EngStretchBlt` 模式 3：横纵尺寸 1–256、镜像和裁剪逐像素对照；`user_blit` 检查缩小、镜像和负步长多段裁剪自复制。未覆盖 HALFTONE。
+- `user_blit` 检查 XRGB 色键与混合高字节；`user_gradient` 回读正反顶点、裁剪、横纵矩形渐变。另与原生引擎对照常量和预乘 Alpha、低位非零的 COLOR16 渐变。不支持三角网格渐变。
+- `EngLineTo` 与 `EngStrokePath` 的 560 条整数线段对照显示 Cairo 有 288 条不同；非旋转单像素实线改用独立算法，`user_gdi` 检查半像素取舍和终点排除。`EngFillPath` 矩形与 Cairo 一致，三角形相差 8 像素；仍保留 Cairo 的复杂几何绘制，未覆盖曲线、宽笔及任意多边形。
 
 ## 已建立的能力
 

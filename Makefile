@@ -62,9 +62,9 @@ build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp)
 endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
-build/engcopybits: tools/engcopybits.cpp src/memory/image.cpp $(HDRS)
+build/engcopybits: tools/engcopybits.cpp $(wildcard tools/eng_*.inc) src/memory/image.cpp $(HDRS)
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -ffunction-sections -Wl,--gc-sections $(filter %.cpp,$^) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -ffunction-sections -Wl,--gc-sections $(filter %.cpp,$^) -lcairo -o $@
 
 build/ntpac: tools/pac.cpp
 	@mkdir -p build
@@ -163,7 +163,7 @@ GUI_TESTS += user_font
 GUI_TESTS += user_enumfont
 GUI_TESTS += user_glyph
 GUI_TESTS += user_dib
-GUI_TESTS += user_blit
+GUI_TESTS += user_blit user_gradient
 GUI_TESTS += user_dc
 GUI_TESTS += user_control
 GUI_TESTS += user_dialog

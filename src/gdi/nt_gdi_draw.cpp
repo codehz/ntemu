@@ -6,6 +6,8 @@
 #include "gdi.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
+#include "raster_line.hpp"
+#include "raster_clip.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "system_colors.hpp"
@@ -66,19 +68,16 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
     RasterOp op{code,code};
     if (op.needs_source()) return false;
     if (!realize_brush(op,d,h)) return h == stock_object(5);
-    auto fill = [&](Box v) {
-        if (v.empty()) return;
-        bool constant = !op.brush.pixels && (code == 0xf0 || code == 0 || code == 0xff);
-        for (i64 y = v.t; y < v.b; ++y) {
-            auto pixel = out.at(v.l, y);
-            if (constant) std::fill_n(pixel,v.r-v.l,op.apply(0,0,0,0));
-            else for (i64 x = v.l; x < v.r; ++x, ++pixel)
+    ScanClip clip{d.mapping.clip ? &*d.mapping.clip : nullptr};
+    bool constant = !op.brush.pixels && (code == 0xf0 || code == 0 || code == 0xff);
+    for (i64 y = b.t; y < b.b; ++y) {
+        clip.row(y,b.l,b.r,false,[&](i64 left, i64 right) {
+            auto pixel = out.at(left,y);
+            if (constant) std::fill_n(pixel,right-left,op.apply(0,0,0,0));
+            else for (i64 x = left; x < right; ++x, ++pixel)
                 *pixel = op.apply(x-d.attr->brush_x,y-d.attr->brush_y,0,*pixel);
-        }
-    };
-    if (d.mapping.clip) {
-        for (auto r : *d.mapping.clip) fill(b.intersect({r.left,r.top,r.right,r.bottom}));
-    } else fill(b);
+        });
+    }
     out.damage(b);
     return true;
 }
@@ -244,6 +243,24 @@ bool primitive(Call& c, Primitive kind) {
     i64 r = line ? std::exchange(a.x,x) : i32(c.arg32(3));
     i64 b = line ? std::exchange(a.y,y) : i32(c.arg32(4));
     if (d->clip.empty()) return true;
+    auto p = lookup_paint(a.pen, pen);
+    auto edge = color(*d,a.pen,pen);
+    int w = p && edge != invalid ? p->width : 0;
+    if (line && !w) return true;
+    if (line && w == 1) {
+        Raster raster(*d);
+        if (!raster.transform.xy && !raster.transform.yx) {
+            auto [x0,y0] = raster.map(r,b);
+            auto [x1,y1] = raster.map(x,y);
+            auto clip = d->clip;
+            u32 pixel = swap_rb(edge);
+            cosmetic_line(x0,y0,x1,y1,clip.l,clip.t,clip.r,clip.b,[&](i64 i, i64 j) {
+                if (raster.visible(i,j)) *raster.at(i,j) = pixel;
+            });
+            raster.damage({std::min(x0,x1),std::min(y0,y1),std::max(x0,x1)+1,std::max(y0,y1)+1});
+            return true;
+        }
+    }
     Canvas out(*d);
     bool rotated = out.transform.xy || out.transform.yx;
     if (rotated) cairo_transform(out.cr,&out.transform);
@@ -252,12 +269,7 @@ bool primitive(Call& c, Primitive kind) {
         std::tie(r,b) = out.map(r,b);
     }
     auto cr = out.cr;
-    auto p = lookup_paint(a.pen, pen);
-    auto edge = color(*d,a.pen,pen);
-    int w = p && edge != invalid ? p->width : 0;
     if (line) {
-        // A cosmetic LineTo includes the starting pixel but not the endpoint.
-        if (!w) return true;
         double length = std::hypot(double(x-r),double(y-b));
         if (!length) return true;
         double ox = .5 - (x-r)*.5/length, oy = .5 - (y-b)*.5/length;
