@@ -49,18 +49,24 @@ struct Clip;
 using GetPalette = u32 (__attribute__((ms_abi)) *)(Xlate*,u32,u32,u32*);
 using EnumStart = u32 (__attribute__((ms_abi)) *)(Clip*,int,u32,u32,u32);
 using EnumNext = int (__attribute__((ms_abi)) *)(Clip*,u32,void*);
+using BuildInverse = void (__attribute__((ms_abi)) *)(void*,u32,const u32*,u32,u32*,u8*);
 struct Engine {
     Copy copy; Blt blt; Transparent transparent; Alpha alpha; Gradient gradient; Stretch stretch;
     GetPalette palette; EnumStart start; EnumNext next;
+    BuildInverse build_inverse;
 };
 
 struct Palette {
     u64 header[3];
     u32 flags, entries;
-    u8 reserved[0x70-0x20];
+    u32 generation{}, inverse_generation{};
+    u8 reserved[0x68-0x28]{};
+    u8* inverse{};
     u32* channels;
+    Palette* owner{};
+    Palette(u32 format, u32 count, u32* data) : header{}, flags(format), entries(count), channels(data) {}
 };
-static_assert(offsetof(Palette,channels) == 0x70);
+static_assert(offsetof(Palette,inverse) == 0x68 && offsetof(Palette,channels) == 0x70 && offsetof(Palette,owner) == 0x78);
 struct Xlate {
     u32 unique;
     u16 flags = 1, src_type, dst_type;
@@ -70,8 +76,11 @@ struct Xlate {
     void* source_palette;
     void* target_palette;
     void* extra_palette;
+    void* transform;
+    u32 transform_state, extended_flags;
 };
 static_assert(offsetof(Xlate,source_palette) == 0x28 && offsetof(Xlate,target_palette) == 0x30);
+static_assert(offsetof(Xlate,extended_flags) == 0x4c);
 struct Session {
     u8 prefix[0x11c8];
     Xlate xlate;
@@ -199,12 +208,15 @@ Engine load(const char* file) {
     auto next = reinterpret_cast<EnumNext>(pe_export(img.image_base,"CLIPOBJ_bEnum"));
     if (!copy || !blt || !transparent || !alpha || !gradient || !stretch || !palette || !start || !next)
         fail("export not found");
-    return {copy,blt,transparent,alpha,gradient,stretch,palette,start,next};
+    // Private 26100.9444 routine called by the palette cache builder. Supply its
+    // work buffers directly, without entering the session's palette lock manager.
+    auto build_inverse = reinterpret_cast<BuildInverse>(base+0x175718);
+    return {copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse};
 }
 
 void check_palettes(GetPalette palette) {
     std::array<u32,3> rgb565{0xf800,0x07e0,0x001f}, rgb888{0xff0000,0xff00,0xff}, masks{};
-    Palette src{{},2,0,{},rgb565.data()}, dst{{},8,0,{},rgb888.data()};
+    Palette src{2,0,rgb565.data()}, dst{8,0,rgb888.data()};
     Xlate xlate{};
     xlate.flags = 0;
     xlate.source_palette = &src;
@@ -220,7 +232,7 @@ using Pixels = std::array<u32,pitch*height>;
 Surface bitmap(Pixels& data) {
     Surface s{};
     static u32 masks[] = {0xff0000,0xff00,0xff};
-    static Palette bgr{{},8,0,{},masks}; // PAL_BGR: 0x00RRGGBB
+    static Palette bgr{8,0,masks}; // PAL_BGR: 0x00RRGGBB
     s.palette = &bgr;
     s.obj.hsurf = reinterpret_cast<u64>(data.data()); // Distinguish disjoint storage from self-blits.
     s.obj.size = {width,height};
@@ -340,16 +352,33 @@ struct Transfer {
     u32 source(int x, int y) const { return input[(src.top+y)*pitch+src.left+x]; }
 };
 
+constexpr u32 bitmap_format(int bits) {
+    return bits == 1 ? 1 : bits == 4 ? 2 : bits == 8 ? 3 : bits == 16 ? 4 : bits == 24 ? 5 : 6;
+}
+
+// DIB scanlines pack the most significant bit or nibble first.
+template<int Bits>
+void store_pixel(Pixels& pixels, int stride, int x, int y, u32 value) {
+    auto p = reinterpret_cast<u8*>(pixels.data()) + y*stride + x*Bits/8;
+    if constexpr (Bits < 8) {
+        unsigned shift = 8-Bits-(x*Bits)%8;
+        unsigned mask = ((1u << Bits)-1) << shift;
+        *p = (*p & ~mask) | ((value << shift) & mask);
+    } else {
+        std::memcpy(p,&value,Bits/8);
+    }
+}
+
 // Use different strides, odd x offsets and an odd width to exercise packed tails.
-template<class Src, class Dst, class Convert>
+template<int Src, int Dst, class Convert>
 void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
     Transfer t;
-    t.in.obj.format = sizeof(Src) == 1 ? 3 : sizeof(Src) == 2 ? 4 : 6;
-    t.out.obj.format = sizeof(Dst) == 2 ? 4 : 6;
+    t.in.obj.format = bitmap_format(Src);
+    t.out.obj.format = bitmap_format(Dst);
     t.in.palette = xlate.source_palette;
     t.out.palette = xlate.target_palette;
-    t.in.obj.delta = pitch*sizeof(Src);
-    t.out.obj.delta = pitch*sizeof(Dst);
+    t.in.obj.delta = ((pitch*Src+31)/32)*4;
+    t.out.obj.delta = ((pitch*Dst+31)/32)*4;
     t.in.obj.bytes = height*t.in.obj.delta;
     t.out.obj.bytes = height*t.out.obj.delta;
     t.input.fill(0xcccccccc);
@@ -360,11 +389,9 @@ void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
     unsigned i = 0;
     for (int y = dst.top; y < dst.bottom; ++y) {
         for (int x = dst.left; x < dst.right; ++x, ++i) {
-            Src value = static_cast<Src>(i == 1 ? ~0u : i*0x9e3779b9u);
-            Dst pixel = convert(value);
-            auto offset = (src.y+y-dst.top)*pitch+src.x+x-dst.left;
-            std::memcpy(reinterpret_cast<u8*>(t.input.data())+offset*sizeof(Src),&value,sizeof(value));
-            std::memcpy(reinterpret_cast<u8*>(expected.data())+(y*pitch+x)*sizeof(Dst),&pixel,sizeof(pixel));
+            u32 value = (i == 1 ? ~0u : i*0x9e3779b9u) & (~0u >> (32-Src));
+            store_pixel<Src>(t.input,t.in.obj.delta,src.x+x-dst.left,src.y+y-dst.top,value);
+            store_pixel<Dst>(expected,t.out.obj.delta,x,y,convert(value));
         }
     }
     auto before = t.input;
@@ -378,40 +405,79 @@ void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
     std::printf("PASS %s\n",name);
 }
 
-void check_conversions(Copy copy) {
+void check_quantization(Copy copy, BuildInverse build_inverse, Palette& bgr) {
+    // Eight RGB cube corners in PALETTEENTRY order (red in the low byte).
+    // Each channel independently selects the nearer endpoint, without ties.
+    u32 colors[] = {0,0xff,0xff00,0xffff,0xff0000,0xff00ff,0xffff00,0xffffff};
+    // The builder initializes the cube dimensions but inherits the inclusive
+    // green and blue scan limits from its session workspace on subsequent rows.
+    alignas(16) u32 state[0x100/4]{};
+    state[0x80/4] = state[0xb0/4] = 31;
+    std::array<u32,32768> distances;
+    std::array<u8,32768> inverse;
+    inverse.fill(0xff);
+    build_inverse(state,std::size(colors),colors,0,distances.data(),inverse.data());
+    for (unsigned i = 0; i < inverse.size(); ++i) {
+        unsigned expected = ((i >> 14) & 1) | ((i >> 8) & 2) | ((i >> 2) & 4);
+        if (inverse[i] != expected) fail("native inverse palette cube");
+    }
+    Palette indexed{1,std::size(colors),colors};
+    indexed.owner = &indexed;
+    indexed.inverse = inverse.data();
+    Xlate quantize{};
+    quantize.flags = 0;
+    quantize.source_palette = &bgr;
+    quantize.target_palette = &indexed;
+    check_depth<32,8>(copy,"XRGB8888 -> indexed 8 (native inverse palette)",quantize,[](u32 v) {
+        return ((v >> 23) & 1) | ((v >> 14) & 2) | ((v >> 5) & 4);
+    });
+}
+
+void check_conversions(Copy copy, BuildInverse build_inverse) {
     u32 masks[] = {0xff0000,0xff00,0xff};
-    Palette bgr{{},8,0,{},masks};
+    Palette bgr{8,0,masks};
     for (bool rgb565 : {true,false}) {
         unsigned green = rgb565 ? 6 : 5;
         u32 fields[] = {31u << (green+5),((1u << green)-1)<<5,31};
         // 26100 uses bits 22/21 to select its 565/555 packing routines.
-        Palette packed{{},2u | (1u << (rgb565 ? 22 : 21)),0,{},fields};
+        Palette packed{2u | (1u << (rgb565 ? 22 : 21)),0,fields};
         Xlate xlate{};
         xlate.flags = 0;
         xlate.source_palette = &packed;
         xlate.target_palette = &bgr;
-        check_depth<u16,u32>(copy,rgb565 ? "RGB565 -> XRGB8888" : "RGB555 -> XRGB8888",xlate,[&](u16 v) {
+        check_depth<16,32>(copy,rgb565 ? "RGB565 -> XRGB8888" : "RGB555 -> XRGB8888",xlate,[&](u16 v) {
             auto expand = [](unsigned c, unsigned bits) { return (c << (8-bits)) | (c >> (2*bits-8)); };
             return (expand((v & fields[0]) >> (green+5),5) << 16) |
                    (expand((v & fields[1]) >> 5,green) << 8) | expand(v & 31,5);
         });
         xlate.source_palette = &bgr;
         xlate.target_palette = &packed;
-        check_depth<u32,u16>(copy,rgb565 ? "XRGB8888 -> RGB565" : "XRGB8888 -> RGB555",xlate,[&](u32 v) {
+        check_depth<32,16>(copy,rgb565 ? "XRGB8888 -> RGB565" : "XRGB8888 -> RGB555",xlate,[&](u32 v) {
             u32 r = (v >> 19) & 31, g = ((v >> 8) & 255) >> (8-green), b = (v >> 3) & 31;
             return (r << (green+5)) | (g << 5) | b;
         });
     }
     std::array<u32,256> colors;
     for (unsigned i = 0; i < colors.size(); ++i) colors[i] = (i*0x13579u) & 0xffffff;
-    Palette indexed{{},1,256,{},colors.data()};
+    Palette indexed{1,256,colors.data()};
     Xlate lookup{};
     lookup.flags = 2; // XO_TABLE
-    lookup.entries = colors.size();
     lookup.table = colors.data();
     lookup.source_palette = &indexed;
     lookup.target_palette = &bgr;
-    check_depth<u8,u32>(copy,"indexed 8 -> XRGB8888",lookup,[&](u8 v) { return colors[v]; });
+    auto expand = [&](u32 index) { return colors[index]; };
+    lookup.entries = indexed.entries = 2;
+    check_depth<1,32>(copy,"mono 1 -> XRGB8888",lookup,expand);
+    lookup.entries = indexed.entries = 16;
+    check_depth<4,32>(copy,"indexed 4 -> XRGB8888",lookup,expand);
+    lookup.entries = indexed.entries = 256;
+    check_depth<8,32>(copy,"indexed 8 -> XRGB8888",lookup,expand);
+    Xlate rgb{};
+    rgb.source_palette = rgb.target_palette = &bgr;
+    auto low24 = [](u32 value) { return value & 0xffffff; };
+    check_depth<24,32>(copy,"BGR24 -> XRGB8888",rgb,low24);
+    check_depth<32,24>(copy,"XRGB8888 -> BGR24",rgb,low24);
+    check_quantization(copy,build_inverse,bgr);
 }
 
 // Native scan records: wall count, top, bottom, paired x walls, repeated count.
@@ -597,7 +663,7 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
 int main(int argc, char** argv) {
     using namespace nt;
     if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys>");
-    auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next] = load(argv[1]);
+    auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse] = load(argv[1]);
     check_palettes(palette);
     check(copy,"full",{0,0,width,height},{0,0},false);
     check(copy,"offset",{3,4,27,16},{7,1},false);
@@ -610,7 +676,7 @@ int main(int argc, char** argv) {
     check_effects(transparent,alpha,gradient,stretch);
     check_clip(copy,blt,start,next);
     check_packed(copy);
-    check_conversions(copy);
+    check_conversions(copy,build_inverse);
     check_pattern(blt);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
     std::thread other(worker);
