@@ -56,6 +56,8 @@ struct AttachProcessInfo {
     bool local_system = false;
     std::vector<InheritedHandle> inherited;
     std::string console_sock;
+    u32 console_flags = 0;
+    u32 console_group = 0;
     u64 std_handle[3] = {};
 };
 
@@ -221,7 +223,8 @@ public:
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                      const std::u16string& cwd, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
-                                     const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err);
+                                     const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
+                                     u32 console_flags, u32 console_group);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);

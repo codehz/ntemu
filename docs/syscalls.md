@@ -113,6 +113,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 `AttachConsole` 支持 `ATTACH_PARENT_PROCESS` 或同实例的活动 NT PID。`FreeConsole` 释放当前附着，`AllocConsole` 分配独立隐藏控制台，不启动原版 `conhost.exe`。已附着时不能重复分配或附着。
 
+`GenerateConsoleCtrlEvent` 支持同一控制台内广播 Ctrl+C、Ctrl+Break，以及按 `CREATE_NEW_PROCESS_GROUP` 组 ID 定向发送 Ctrl+Break。非零组 ID 不投递 Ctrl+C。处理器在独立 Windows 线程上运行；`SetConsoleCtrlHandler` 的忽略标志和默认处理由原版 KernelBase 处理。此处不包括 Linux 终端信号转发。
+
 每个实例的 Session 1 持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。

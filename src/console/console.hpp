@@ -12,6 +12,7 @@ struct Call;
 
 enum class ConKind : u8 { None, Reference, Connect, Input, Output, Server, CurrentIn, CurrentOut };
 
+void console_bind_kernelbase(u64 base);
 bool console_attached();
 std::string console_socket();
 void console_attach(const std::string& sock);

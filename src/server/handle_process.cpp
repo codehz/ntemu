@@ -522,12 +522,15 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 inh.push_back(h);
             }
             std::string console_sock;
+            u32 console_flags = 0, console_group = 0;
             u64 std_in = 0, std_out = 0, std_err = 0;
             if (!service) {
                 console_sock = in.rbytes();
                 std_in = in.r64();
                 std_out = in.r64();
                 std_err = in.r64();
+                console_flags = in.r32();
+                console_group = in.r32();
             }
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -612,6 +615,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->initial_tid = tid;
             ps->boot_cwd = cwd;
             ps->boot_console = console_sock;
+            ps->boot_console_flags = console_flags;
+            ps->boot_console_group = console_group;
             ps->boot_std[0] = std_in;
             ps->boot_std[1] = std_out;
             ps->boot_std[2] = std_err;
@@ -853,6 +858,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             o.wbytes(ps.boot_console);
             for (int k = 0; k < 3; ++k) o.w64(ps.boot_std[k]);
+            o.w32(ps.boot_console_flags);
+            o.w32(ps.boot_console_group);
             o.w8(service != services.end());
             reply(conn, o);
             break;

@@ -251,6 +251,10 @@ NTSYS(NtCreateUserProcess) {
     // Console policy. KernelBase encodes the child's console request in the child's
     // RTL_USER_PROCESS_PARAMETERS.ConsoleHandle; see the value table below.
     u64 child_console = AddressSpace::get().readable(pp, 0x40) ? *gp<u64>(pp + 0x10) : 0;
+    u32 console_flags = *gp<u32>(pp + 0x18);
+    u32 console_group = 0;
+    if (*gp<u32>(pp + 4) >= 0x40C && AddressSpace::get().readable(pp + 0x408, sizeof(u32)))
+        console_group = *gp<u32>(pp + 0x408);
     u64 child_std[3] = {0, 0, 0};
     if (AddressSpace::get().readable(pp, 0x40)) {
         child_std[0] = *gp<u64>(pp + 0x20);
@@ -327,12 +331,13 @@ NTSYS(NtCreateUserProcess) {
             }
         }
     }
-    LOG_TRACE("[process] child console=%llx -> sock='%s' std %llx/%llx/%llx", (unsigned long long)child_console,
+    LOG_TRACE("[process] child console=%llx ConsoleFlags=%x ProcessGroupId=%u -> sock='%s' std %llx/%llx/%llx",
+              (unsigned long long)child_console, console_flags, console_group,
               child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
               (unsigned long long)std_want[2]);
 
     auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited, child_console_sock,
-                                      std_want[0], std_want[1], std_want[2]);
+                                      std_want[0], std_want[1], std_want[2], console_flags, console_group);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;

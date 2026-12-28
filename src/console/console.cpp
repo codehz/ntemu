@@ -17,11 +17,13 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "boot.hpp"
 #include "conproto.hpp"
 #include "fs.hpp"
+#include "image.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "protocol.hpp"
@@ -37,6 +39,7 @@ std::weak_ptr<File> connection;
 u64 generation = 0;
 std::string g_console_sock;
 int g_console_keep = -1;
+std::atomic<u64> ctrl_routine{0};
 std::atomic<u32> g_sock_seq{0};
 struct ConsoleConnection {
     int fd = -1;
@@ -79,6 +82,7 @@ int connect_console(const std::string& path) {
 bool attach_fd(int fd) {
     proto::BufOut o;
     o.w64(process().pid);
+    o.w32(process().console_group);
     if (!conproto::send_frame(fd, conproto::Attach, o.b)) return false;
     u32 op = 0;
     std::vector<u8> rsp;
@@ -139,7 +143,42 @@ std::string unique_socket_path() {
     return dir + name;
 }
 
+// After the framed Attach reply, the keepalive carries one byte per event.
+// KernelBase owns the handler list, Ctrl+C ignore bit and default exit action.
+void receive_controls(int fd, u64 epoch, std::shared_ptr<Process> proc) {
+    set_process_ref(proc);
+    bool attached = false;
+    for (;;) {
+        u8 event;
+        auto n = ::read(fd, &event, 1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n != 1 || event > 1) break;
+        {
+            std::lock_guard guard(console_mu);
+            if (generation != epoch) break;
+        }
+        if (!attached) {
+            if (!ok(client().attach_factory(proc->pid, proc->auth))) break;
+            attached = true;
+        }
+        std::shared_ptr<Thread> th;
+        auto s = create_guest_thread(ctrl_routine.load(), event, 0, 0, 0, th);
+        if (!ok(s)) {
+            LOG_INFO("[console] cannot start control routine: %x", s);
+            continue;
+        }
+        client().release_object(th->server_obj);
+        spawn_guest_thread(proc, th);
+    }
+    if (attached) client().disconnect();
+    ::close(fd);
+}
+
 }  // namespace
+
+void console_bind_kernelbase(u64 base) {
+    if (!ctrl_routine.load()) ctrl_routine.store(pe_export(base, "CtrlRoutine"));
+}
 
 std::string console_socket() {
     std::lock_guard guard(console_mu);
@@ -410,7 +449,23 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
     }
     LOG_TRACE("[console] open %s -> kind %d", narrow(path).c_str(), static_cast<int>(k));
     out = console_make_file(k, g_console_sock);
-    if (k == ConKind::Connect && connection.expired()) connection = out;
+    if (k == ConKind::Connect && connection.expired()) {
+        if (ctrl_routine.load()) {
+            int fd = ::fcntl(g_console_keep, F_DUPFD_CLOEXEC, 0);
+            if (fd < 0) {
+                console_detach();
+                return st::INSUFFICIENT_RESOURCES;
+            }
+            try {
+                std::thread(receive_controls, fd, generation, process_ref()).detach();
+            } catch (const std::system_error&) {
+                ::close(fd);
+                console_detach();
+                return st::INSUFFICIENT_RESOURCES;
+            }
+        }
+        connection = out;
+    }
     out->nt_path = path;
     out->options = options;
     out->access = access;

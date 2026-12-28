@@ -301,6 +301,8 @@ struct ProcState {
     u64 initial_tid = 0;
     std::u16string boot_cwd;
     std::string boot_console;
+    u32 boot_console_flags = 0;
+    u32 boot_console_group = 0;
     std::string live_console;
     u64 boot_std[3] = {};
     bool ready = false;

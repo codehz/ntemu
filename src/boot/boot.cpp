@@ -316,7 +316,8 @@ constexpr u32 MaximumLength = 0x0, Length = 0x4, Flags = 0x8, DebugFlags = 0xC, 
               ConsoleFlags = 0x18, StandardInput = 0x20, StandardOutput = 0x28, StandardError = 0x30,
               CurrentDirectory = 0x38, CurrentDirectoryHandle = 0x48, DllPath = 0x50, ImagePathName = 0x60,
               CommandLine = 0x70, Environment = 0x80, StartingX = 0x88, ShowWindowFlags = 0xA8, WindowTitle = 0xB0,
-              DesktopInfo = 0xC0, ShellInfo = 0xD0, RuntimeData = 0xE0, EnvironmentSize = 0x3F0, Size = 0x448;
+              DesktopInfo = 0xC0, ShellInfo = 0xD0, RuntimeData = 0xE0, EnvironmentSize = 0x3F0,
+              ProcessGroupId = 0x408, Size = 0x448;
 }
 
 // PEB offsets (x64).
@@ -571,6 +572,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     *gp<u64>(p + peb::OemCodePageData) = oem_data;
     *gp<u64>(p + peb::UnicodeCaseTableData) = case_data;
 
+    proc.console_group = spec.console_group ? spec.console_group : static_cast<u32>(proc.pid);
+    LOG_TRACE("[boot] pid=%llu ConsoleFlags=%x ProcessGroupId=%u", (unsigned long long)proc.pid,
+              spec.console_flags, proc.console_group);
+
     // Console policy: a top-level process uses its terminal, or gets a hidden console if it is
     // a console program without one. A child was given its console socket by its parent.
     if (spec.console_decided) {
@@ -673,6 +678,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     u64 hcon = ~0ull;
     if (console_attached()) hcon = handles().insert(console_make_file(ConKind::Reference, console_socket()), 0x12019F, 0);
     *gp<u64>(pp + upp::ConsoleHandle) = hcon;
+    *gp<u32>(pp + upp::ConsoleFlags) = spec.console_flags;
+    *gp<u32>(pp + upp::ProcessGroupId) = proc.console_group;
     *gp<u64>(pp + upp::StandardInput) = hin;
     *gp<u64>(pp + upp::StandardOutput) = hout;
     *gp<u64>(pp + upp::StandardError) = herr;
@@ -796,6 +803,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.cmdline = ap.cmdline;
     spec.cwd = ap.cwd;
     spec.console_sock = ap.console_sock;
+    spec.console_flags = ap.console_flags;
+    spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
     spec.console_decided = true;
     boot_process(ids, spec, ap.auth, ap.parent_pid, ap.create_time, ap.inherited);

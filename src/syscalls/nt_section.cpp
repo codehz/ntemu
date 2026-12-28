@@ -13,6 +13,7 @@
 #include <mutex>
 
 #include "boot.hpp"
+#include "console.hpp"
 #include "fs.hpp"
 #include "file_internal.hpp"
 #include "image.hpp"
@@ -257,6 +258,7 @@ static NTSTATUS map_view(Call& c, u64 sh, u64 ph, u64 base_ptr, u64 zero_bits, u
         if (base_ptr) *gp<u64>(base_ptr) = base;
         if (size_ptr) *gp<u64>(size_ptr) = sec->img.size_of_image;
         note_module(base, sec->img.size_of_image, sec->nt_path);
+        if (upcase(sec->nt_path).ends_with(u"\\KERNELBASE.DLL")) console_bind_kernelbase(base);
         constexpr std::u16string_view win32u = u"\\WIN32U.DLL";
         if (sec->nt_path.size() >= win32u.size() &&
             upcase(sec->nt_path.substr(sec->nt_path.size() - win32u.size())) == win32u) {

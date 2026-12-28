@@ -247,7 +247,8 @@ NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 s
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                                const std::u16string& cwd, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
-                                               const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err) {
+                                               const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
+                                               u32 console_flags, u32 console_group) {
     BufOut o;
     o.wstr(image_path);
     o.wstr(cmdline);
@@ -267,6 +268,8 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     o.w64(std_in);
     o.w64(std_out);
     o.w64(std_err);
+    o.w32(console_flags);
+    o.w32(console_group);
     std::vector<u8> rsp;
     int rfd = -1;
     call(Op::CreateProcess, o.b, rsp, -1, &rfd);
@@ -415,6 +418,8 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     }
     ai.console_sock = in.rbytes();
     for (int i = 0; i < 3; ++i) ai.std_handle[i] = in.r64();
+    ai.console_flags = in.r32();
+    ai.console_group = in.r32();
     ai.local_system = in.r8() != 0;
     if (!in.ok) ai.status = st::UNSUCCESSFUL;
     return ai;

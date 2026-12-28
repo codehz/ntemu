@@ -41,7 +41,8 @@ namespace {
 // Only process keepalives register, not per-thread I/O sockets. Membership
 // must not wait for the screen lock while another client blocks on input.
 std::mutex members_mu;
-std::vector<u32> members;
+struct Member { u32 pid, group; int fd; };
+std::vector<Member> members;
 bool ever_attached = false;
 
 struct Msg {
@@ -112,7 +113,8 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
     for (u32 i = 0; i < nout_extra && in.ok; ++i) m.out_sizes.push_back(in.r32());
 
     State& st = state();
-    std::lock_guard lk(st.mu);
+    std::unique_lock lk(st.mu, std::defer_lock);
+    if (m.api != 0x02000001 && m.api != 0x03000029) lk.lock();
     NTSTATUS status = st::SUCCESS;
     u64 info = 0;
     std::vector<std::string> outdata;
@@ -239,7 +241,22 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             info = done;
             break;
         }
-        case 0x02000001:  // GenerateConsoleCtrlEvent
+        case 0x02000001: {  // GenerateConsoleCtrlEvent
+            u32 event = m.get32(0), group = m.get32(4);
+            if (m.desc.size() != 8 || event > 1) {
+                status = st::INVALID_PARAMETER;
+                break;
+            }
+            if (!event && group) break; // Ctrl+C cannot target a process group.
+            std::lock_guard guard(members_mu);
+            u8 code = event;
+            for (auto& member : members) {
+                if (group && group != member.group) continue;
+                if (::send(member.fd, &code, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)
+                    status = st::UNSUCCESSFUL;
+            }
+            break;
+        }
         case 0x02000002:  // SetActiveScreenBuffer
             break;
         case 0x02000003:  // FlushInputBuffer
@@ -514,8 +531,12 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             std::lock_guard guard(members_mu);
             m.set32(0, members.size());
             size_t bytes = members.size() * sizeof(u32);
-            if (bytes && bytes <= m.out_sizes[0])
-                outdata.emplace_back(reinterpret_cast<const char*>(members.data()), bytes);
+            if (bytes && bytes <= m.out_sizes[0]) {
+                auto& ids = outdata.emplace_back();
+                ids.reserve(bytes);
+                for (auto& member : members)
+                    ids.append(reinterpret_cast<const char*>(&member.pid), sizeof(member.pid));
+            }
             break;
         }
         case 0x0300001f: {  // GetConsoleWindow (no desktop here)
@@ -619,13 +640,16 @@ void handle_client(int fd) {
         proto::BufOut o;
         if (op == conproto::Attach) {
             auto id = in.r64();
+            auto group = in.r32();
             std::lock_guard guard(members_mu);
             if (!in.ok || !id || id > UINT32_MAX || pid ||
-                std::find(members.begin(), members.end(), id) != members.end()) break;
-            pid = static_cast<u32>(id);
-            members.push_back(pid);
-            ever_attached = true;
+                std::any_of(members.begin(), members.end(), [id](auto& m) { return m.pid == id; })) break;
             o.w32(0);
+            if (!conproto::send_frame(fd, op, o.b)) break;
+            pid = static_cast<u32>(id);
+            members.push_back({pid, group, fd});
+            ever_attached = true;
+            continue;
         } else if (op == conproto::GetServerPid) {
             o.w32(0);
             o.w32(static_cast<u32>(::getpid()));
@@ -696,7 +720,7 @@ void handle_client(int fd) {
     }
     if (pid) {
         std::lock_guard guard(members_mu);
-        std::erase(members, pid);
+        std::erase_if(members, [fd](auto& m) { return m.fd == fd; });
     }
     ::close(fd);
 }

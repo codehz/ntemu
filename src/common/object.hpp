@@ -151,6 +151,7 @@ struct Process : Object {
     u64 pid = 0;
     u64 parent_pid = 0;
     u64 host_pid = 0;
+    u32 console_group = 0;
     u64 peb = 0;
     u64 image_base = 0;
     std::u16string image_path;  // NT path
