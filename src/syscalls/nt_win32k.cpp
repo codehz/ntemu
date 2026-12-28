@@ -9,6 +9,8 @@
 #include "frame.hpp"
 
 namespace nt {
+u64 input_state(u32 index);
+void input_message(PostedMessage& msg);
 
 namespace {
 
@@ -25,6 +27,9 @@ thread_local unsigned send_depth;
 
 NTSYS(NtUserGetThreadState) {
     switch (c.arg32(0)) {
+        case 0: return input_state(0);
+        case 1: return input_state(2);
+        case 2: return input_state(1);
         case 8: return send_depth != 0; // InSendMessage[Ex]
         case 9: return message_time;
         case 0x0e: return attach_user_thread();
@@ -208,6 +213,7 @@ u64 receive(Call& c, bool blocking) {
         if (reply.result == 2) return dispatch_sent(c, reply.msg, 0, blocking);
         if (reply.result) {
             auto& m = reply.msg;
+            input_message(m);
             const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, 0, 0, 0};
             if (!AddressSpace::get().writable(c.arg(0), sizeof(msg))) return fail(998, error);
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
