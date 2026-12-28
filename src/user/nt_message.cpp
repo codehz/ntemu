@@ -2,7 +2,7 @@
 #include "kernel_client.hpp"
 #include "user_wait.hpp"
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user_thread.hpp"
 #include "syscall.hpp"
 #include "gdi.hpp"
 #include "vm.hpp"
@@ -14,22 +14,10 @@
 #include "scroll_input.hpp"
 
 namespace nt {
-u64 input_state(u32 index);
 u32 accelerator_modifiers();
 void input_message(PostedMessage& msg);
 
 namespace {
-
-// USER32 consults Win32ThreadInfo even in console processes. The thread can
-// have an identity before its first queue operation; don't allocate it here.
-u64 attach_user_thread() {
-    auto& info = *gp<u64>(t_self->teb + 0x78);
-    if (!info && attach_user_desktop(t_self->teb)) {
-        info = t_self->teb + 0x800;
-        attach_control_state();
-    }
-    return info;
-}
 
 thread_local u32 message_time;
 thread_local u32 message_pos;
@@ -53,18 +41,6 @@ bool reply_sent(u64 result) {
 
 NTSYS(NtUserReplyMessage) { return reply_sent(c.arg(0)); }
 NTSYS(NtUserGetMessagePos) { return message_pos; }
-
-NTSYS(NtUserGetThreadState) {
-    switch (c.arg32(0)) {
-        case 0: return input_state(0);
-        case 1: return input_state(2);
-        case 2: return input_state(1);
-        case 8: return active_send.flags; // InSendMessage[Ex]
-        case 9: return message_time;
-        case 0x0e: return attach_user_thread();
-        default: return 0;
-    }
-}
 
 u64 fail(u32 error, u64 result = 0) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -485,11 +461,10 @@ NTSYS(NtUserGetQueueStatusReadonly) {
     return client().user_queue({QueueOp::StatusReadonly, 0, c.arg32(0)}).result;
 }
 
-NTSYS(NtGdiInit2) {
-    return init_gdi();
-}
-
 }  // namespace
+
+u32 sent_message_flags() { return active_send.flags; }
+u32 last_message_time() { return message_time; }
 
 u64 dispatch_sent_message(Call& c, const PostedMessage& msg, WindowCompletion done) {
     auto target = lookup(msg.hwnd);
