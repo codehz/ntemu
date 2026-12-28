@@ -1,0 +1,103 @@
+#include "server_internal.hpp"
+#include "frame_geometry.hpp"
+#include <cctype>
+
+namespace nt::server {
+void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
+    if (auto w = s.windows.get(hwnd)) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
+        post_display_message(s, w->tid, {message, u32(ms.count()), wp, lp, hwnd});
+    }
+}
+
+WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const WindowRequest& r) {
+    if (r.op == WindowOp::Input) return input(s, conn, r);
+    if (r.op == WindowOp::Monitor) return monitor(s, r);
+    const auto hwnd = r.window.hwnd;
+    WindowReply result;
+    if (r.op == WindowOp::Ready || r.op == WindowOp::Display) {
+        auto w = s.windows.get(hwnd);
+        if (!w || w->tid != conn.tid) result.error = 1400;
+        else if (r.op == WindowOp::Ready) {
+            auto& view = views[hwnd];
+            view.ready = true;
+            view.tid = conn.tid;
+            update(srv, s, *w, view);
+        } else if (views.contains(hwnd) && views.at(hwnd).mapped) {
+            DisplayPacket p{};
+            p.kind = r.flags == 1 ? DisplayPacket::Move : DisplayPacket::Resize;
+            p.hwnd = hwnd;
+            p.wp = r.value;
+            send(srv, p);
+            result.value = 1;
+        }
+        return result;
+    }
+    result = s.windows.request(r, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
+    if (!result.error && (r.op == WindowOp::Position || r.op == WindowOp::SetText ||
+                          r.op == WindowOp::SetParent || r.op == WindowOp::SetLong)) {
+        auto it = views.find(hwnd);
+        if (it != views.end() && it->second.ready) update(srv, s, *s.windows.get(hwnd), it->second);
+    }
+    return result;
+}
+
+void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v) {
+    const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
+    bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height);
+    if (v.width != w.width || v.height != w.height) {
+        if (v.fd >= 0) close(v.fd);
+        v.fd = -1;
+        v.width = w.width;
+        v.height = w.height;
+    }
+    if (!visible && v.visible) {
+        clear_window_paint(s, w.tid, w.hwnd);
+        lost(s, w.hwnd);
+    }
+    v.visible = visible;
+    if (repaint) {
+        auto f = frame_insets(w.style, w.exstyle);
+        if (f.top) post(s, w.hwnd, 0x85, 1);
+        post(s, w.hwnd, 15, std::max(0, w.width - f.left - f.right), std::max(0, w.height - f.top - f.bottom));
+    }
+    DisplayPacket p{};
+    p.hwnd = w.hwnd;
+    if (!visible || w.parent || s.id != srv.ss.sessions.active_console_id || !s.windows.on_desktop(w.hwnd, s.input_desktop)) {
+        if (v.mapped) {
+            p.kind = DisplayPacket::Hide;
+            send(srv, p);
+            v.mapped = false;
+        }
+        return;
+    }
+    start(srv);
+    if (socket < 0) return;
+    p.kind = DisplayPacket::Show;
+    p.owner = w.owner;
+    p.x = w.x;
+    p.y = w.y;
+    p.width = w.width;
+    p.height = w.height;
+    p.style = w.style;
+    p.exstyle = w.exstyle;
+    auto title = narrow(w.title);
+    size_t n = std::min(title.size(), sizeof(p.title) - 1);
+    while (n && (title[n] & 0xc0) == 0x80) --n;
+    memcpy(p.title, title.data(), n);
+    strcpy(p.app, "org.ntemu");
+    strcpy(p.app, "org.ntemu");
+    strcpy(p.app, "org.ntemu");
+    strcpy(p.app, "org.ntemu");
+    bool first = !v.mapped;
+    v.mapped = true;
+    send(srv, p);
+    if (first && v.fd >= 0) {
+        p.kind = DisplayPacket::Pixels;
+        p.x = p.y = 0;
+        p.wp = w.width;
+        p.lp = w.height;
+        send(srv, p);
+    }
+}
+}  // namespace nt::server

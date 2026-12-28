@@ -11,6 +11,32 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
+LDLIBS += -lcairo
+WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon 'wayland-protocols >= 1.31' && echo yes)
+ifeq ($(WAYLAND),yes)
+build/ntemu: | build/ntdisplay
+WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+WL_XML := stable/xdg-shell/xdg-shell stable/viewporter/viewporter staging/fractional-scale/fractional-scale-v1 \
+          unstable/xdg-output/xdg-output-unstable-v1
+ifneq ($(wildcard $(WP)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml),)
+WL_XML += staging/xdg-toplevel-icon/xdg-toplevel-icon-v1
+endif
+wl_name = $(subst -unstable-v1,,$(notdir $(1)))
+define wl_protocol
+build/wl/$(call wl_name,$(1)).h: $(WP)/$(1).xml
+	@mkdir -p build/wl
+	wayland-scanner client-header $$< $$@
+build/wl/$(call wl_name,$(1)).o: $(WP)/$(1).xml Makefile
+	@mkdir -p build/wl
+	wayland-scanner private-code $$< $$@.c
+	$$(CC) -c $$@.c -o $$@
+endef
+$(foreach p,$(WL_XML),$(eval $(call wl_protocol,$(p))))
+WL_FILES := $(foreach p,$(WL_XML),build/wl/$(call wl_name,$(p)))
+build/ntdisplay: tools/display.cpp $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp \
+                 $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES))
+	$(CXX) $(CXXFLAGS) -Ibuild/wl -Isrc/common $< $(filter %.o,$^) -o $@ -lwayland-client -lwayland-cursor -lxkbcommon
+endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
 build/ntpac: tools/pac.cpp

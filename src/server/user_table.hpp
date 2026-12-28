@@ -33,7 +33,7 @@ struct UserWindow {
     u64 parent, child, owner, next, previous;
     struct Rect { i32 left, top, right, bottom; } window, client;
     u64 proc, cls;
-    u8 reserved88[0x10];
+    u64 update_region, reserved90;
     u64 menu;
     u8 reserveda0[0x28];
     u32 extra;
@@ -117,6 +117,12 @@ public:
     void set_dpi(u64 hwnd, u32 dpi);
     // USER32!GetCapture skips NtUserGetThreadState when this field is zero.
     void set_capture(u64 hwnd) { view_->capture = static_cast<u32>(hwnd); }
+    void set_dirty(u64 hwnd, bool dirty) {
+        auto index = u16(hwnd);
+        if (view_->windows[index].handle != hwnd) return;
+        // USER32 checks WND+0x88 before entering GetUpdateRect / UpdateWindow.
+        view_->windows[index].update_region = view_->foreign[index].update_region = dirty;
+    }
     u32 create_menu(u64 pid, bool popup);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra = 0);

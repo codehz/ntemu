@@ -1,0 +1,241 @@
+#include "server_internal.hpp"
+#include "frame_geometry.hpp"
+#include <algorithm>
+#include <cstring>
+
+namespace nt::server {
+namespace {
+u32 scale_dpi(u32 scale) {
+    return scale ? std::clamp<u64>((u64(scale) * 96 + 60) / 120, 1, 65535) : 96;
+}
+
+u64 root(const WindowStore& windows, u64 hwnd) {
+    while (auto* w = windows.get(hwnd)) {
+        if (!w->parent) return hwnd;
+        hwnd = w->parent;
+    }
+    return 0;
+}
+
+u32 point(i64 x, i64 y) {
+    return u16(x) | (u32(u16(y)) << 16);
+}
+
+// The shared WND already contains the accumulated ancestor client offsets.
+// Descend in Z order, stopping at the first non-client frame.
+int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
+    int hit = frame_hit_test(*target, x, y);
+    while (hit == 1) {
+        WindowRequest req{WindowOp::Children};
+        req.window.hwnd = target->hwnd;
+        auto children = session.windows.request(req, *session.user_table, target->pid, target->tid,
+                                                session.input_desktop);
+        const auto* parent = target;
+        for (auto hwnd : children.handles) {
+            auto* child = session.windows.get(hwnd);
+            if ((child->style & 0x18000000) != 0x10000000 || (child->exstyle & 0x20)) continue;
+            auto rect = session.user_table->screen_rect(hwnd);
+            if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
+            target = child;
+            hit = frame_hit_test(*child, i32(i64(x) - rect.left + child->x),
+                                 i32(i64(y) - rect.top + child->y));
+            break;
+        }
+        if (target == parent) break;
+    }
+    return hit;
+}
+}  // namespace
+
+WindowReply Presentation::input(NtSession& session, Conn& conn, const WindowRequest& req) {
+    WindowReply reply;
+    const bool set = req.flags == 1;
+    if (req.index >= 0 && req.index <= 2) {
+        auto& slot = req.index == 0 ? focus : req.index == 1 ? capture : active;
+        const auto& desktop = conn.thread->desktop;
+        if (session.windows.on_desktop(slot, desktop)) reply.value = slot;
+        if (!set) return reply;
+        auto next = req.window.hwnd;
+        if (next && !session.windows.on_desktop(next, desktop)) {
+            reply.error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+            return reply;
+        }
+        if (slot == next) return reply;
+        auto old = slot;
+        slot = next;
+        if (req.index == 0) {
+            if (old) post(session, old, 8, next);
+            if (next) post(session, next, 7, old);
+        } else if (req.index == 1) {
+            session.user_table->set_capture(next);
+            if (old) post(session, old, 0x215, 0, next);
+        } else {
+            if (old) post(session, old, 6, 0, next);
+            if (next) post(session, next, 6, 1, old);
+        }
+    } else if (req.index == 3) {
+        if (set) {
+            cursor_x = req.window.x;
+            cursor_y = req.window.y;
+        }
+        reply.window.x = cursor_x;
+        reply.window.y = cursor_y;
+    } else if (req.index == 4 && req.value < sizeof(keys)) {
+        auto key = keys[req.value];
+        reply.value = ((key & 0x80) << 8) | (key & 1);
+    } else if (req.index == 5) {
+        reply.window.title.resize(sizeof(keys) / sizeof(char16_t));
+        std::memcpy(reply.window.title.data(), keys, sizeof(keys));
+    } else reply.error = 87;
+    return reply;
+}
+
+WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) {
+    WindowReply reply;
+    auto hwnd = req.window.hwnd;
+    auto selected = outputs.end();
+    if (hwnd) {
+        auto top = root(session.windows, hwnd);
+        if (!top) {
+            reply.error = 1400;
+            return reply;
+        }
+        auto binding = output_for.find(top);
+        if (binding != output_for.end()) selected = outputs.find(binding->second);
+        if (selected == outputs.end()) selected = outputs.begin();
+        auto scale = dpi.find(top);
+        if (scale != dpi.end()) reply.value = scale->second;
+    } else if (req.flags >= UserShared::monitor_limit || (req.flags && req.flags >= outputs.size())) {
+        reply.error = 1461; // ERROR_INVALID_MONITOR_HANDLE
+        return reply;
+    } else selected = std::next(outputs.begin(), req.flags);
+    auto& w = reply.window;
+    if (selected == outputs.end()) {
+        w.width = 1920;
+        w.height = 1080;
+        if (!reply.value) reply.value = 96;
+    } else {
+        const auto& output = selected->second;
+        w.x = output.x;
+        w.y = output.y;
+        w.width = output.width;
+        w.height = output.height;
+        if (!reply.value) reply.value = scale_dpi(output.scale);
+    }
+    return reply;
+}
+
+void Presentation::lost(NtSession& session, u64 hwnd) {
+    if (focus == hwnd) focus = 0;
+    if (active == hwnd) active = 0;
+    if (capture == hwnd) {
+        capture = 0;
+        session.user_table->set_capture(0);
+    }
+    dpi.erase(hwnd);
+    output_for.erase(hwnd);
+}
+
+void Presentation::event(NtSession& session, const DisplayPacket& p) {
+    if (p.kind == DisplayPacket::Output) {
+        if (p.width > 0 && p.height > 0) outputs[p.hwnd] = p;
+        else {
+            outputs.erase(p.hwnd);
+            std::erase_if(output_for, [&](const auto& item) { return item.second == p.hwnd; });
+        }
+        u32 index = 0;
+        for (const auto& [id, out] : outputs) {
+            session.user_table->set_monitor(index++, out.x, out.y, out.width, out.height, scale_dpi(out.scale));
+            if (index == UserShared::monitor_limit) break;
+        }
+        if (!index) session.user_table->set_monitor(0, 0, 0, 1920, 1080, 96);
+        return;
+    }
+    auto* w = session.windows.get(p.hwnd);
+    if (!w) return;
+    if (p.kind == DisplayPacket::Scale) {
+        output_for[p.hwnd] = p.owner;
+        auto next = scale_dpi(p.scale);
+        auto it = dpi.try_emplace(p.hwnd, 96).first;
+        session.user_table->set_dpi(p.hwnd, next);
+        if (it->second != next) {
+            it->second = next;
+            // The receiving guest supplies a process-local suggested RECT.
+            post(session, p.hwnd, 0x2e0, next | (next << 16));
+        }
+        return;
+    }
+    if (p.kind != DisplayPacket::Message || !session.windows.on_desktop(p.hwnd, session.input_desktop)) return;
+    auto msg = p.message;
+    if (msg == 7) {
+        if (active != p.hwnd) {
+            if (active) post(session, active, 6, 0, p.hwnd);
+            post(session, p.hwnd, 6, 1, active);
+            active = p.hwnd;
+        }
+        if (root(session.windows, focus) != p.hwnd) {
+            if (focus) post(session, focus, 8, p.hwnd);
+            post(session, p.hwnd, 7, focus);
+            focus = p.hwnd;
+        }
+        return;
+    }
+    if (msg == 8) {
+        if (root(session.windows, focus) == p.hwnd) {
+            post(session, focus, 8);
+            focus = 0;
+        }
+        if (active == p.hwnd) {
+            post(session, active, 6);
+            active = 0;
+            for (auto& key : keys) key &= 1;
+        }
+        if (root(session.windows, capture) == p.hwnd) {
+            post(session, capture, 0x215);
+            capture = 0;
+            session.user_table->set_capture(0);
+        }
+        return;
+    }
+    if (msg >= 0x100 && msg <= 0x109) {
+        if ((msg == 0x100 || msg == 0x101 || msg == 0x104 || msg == 0x105) && p.wp < sizeof(keys)) {
+            auto& key = keys[p.wp];
+            if (msg & 1) key &= 1;
+            else {
+                if (!(key & 0x80) && (p.wp == 0x14 || p.wp == 0x90 || p.wp == 0x91)) key ^= 1;
+                key |= 0x80;
+            }
+        }
+        post(session, root(session.windows, focus) == p.hwnd ? focus : p.hwnd, msg, p.wp, p.lp);
+        return;
+    }
+    if (msg >= 0x200 && msg <= 0x20e) {
+        cursor_x = i32(i64(w->x) + p.x);
+        cursor_y = i32(i64(w->y) + p.y);
+        keys[1] = p.wp & 1 ? 0x80 : 0;
+        keys[2] = p.wp & 2 ? 0x80 : 0;
+        keys[4] = p.wp & 16 ? 0x80 : 0;
+        keys[5] = p.wp & 32 ? 0x80 : 0;
+        keys[6] = p.wp & 64 ? 0x80 : 0;
+        auto* held = session.windows.on_desktop(capture, session.input_desktop) ? session.windows.get(capture) : nullptr;
+        if (held) w = held;
+        if (msg == 0x20a || msg == 0x20e) {
+            auto dest = !held && root(session.windows, focus) == p.hwnd ? focus : w->hwnd;
+            post(session, dest, msg, p.wp, point(cursor_x, cursor_y));
+            return;
+        }
+        int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
+        if (hit == 1) {
+            auto rect = session.user_table->screen_rect(w->hwnd);
+            auto frame = frame_insets(w->style, w->exstyle);
+            post(session, w->hwnd, msg, p.wp, point(i64(cursor_x) - rect.left - frame.left,
+                                                    i64(cursor_y) - rect.top - frame.top));
+        } else if (hit) {
+            // WM_NC* counterparts preserve the high word for X buttons.
+            post(session, w->hwnd, msg - 0x160, (p.wp & 0xffff0000) | hit, point(cursor_x, cursor_y));
+        }
+        return;
+    }
+    post(session, p.hwnd, msg, p.wp, p.lp);
+}
+}  // namespace nt::server

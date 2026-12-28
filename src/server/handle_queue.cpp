@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "frame_geometry.hpp"
 
 #include <deque>
 #include <optional>
@@ -10,6 +11,51 @@ constexpr u32 post_bits = posted | all_posted;
 constexpr u32 sent = 0x40;
 u64 next_cookie = 0; // Only allocated on the server loop.
 constexpr size_t queue_limit = 10000;
+constexpr u32 paint = 0x0f, qs_paint = 0x20;
+
+struct DamageRect {
+    i32 left, top, right, bottom;
+    bool empty() const { return left >= right || top >= bottom; }
+    DamageRect intersect(DamageRect b) const {
+        return {std::max(left, b.left), std::max(top, b.top),
+                std::min(right, b.right), std::min(bottom, b.bottom)};
+    }
+};
+
+u64 pair32(i32 x, i32 y) { return u32(x) | (u64(u32(y)) << 32); }
+
+// Keep disjoint pieces: validating the gap between two invalidations must
+// not generate a third paint. PAINTSTRUCT receives their bounding box.
+struct Damage {
+    std::vector<DamageRect> pieces;
+    bool erase = false, internal = false;
+
+    void subtract(DamageRect cut) {
+        auto add = [&](DamageRect r) { if (!r.empty()) pieces.push_back(r); };
+        for (size_t i = pieces.size(); i--;) {
+            auto r = pieces[i], b = r.intersect(cut);
+            if (b.empty()) continue;
+            pieces[i] = pieces.back();
+            pieces.pop_back();
+            add({r.left, r.top, r.right, b.top});
+            add({r.left, b.bottom, r.right, r.bottom});
+            add({r.left, b.top, b.left, b.bottom});
+            add({b.right, b.top, r.right, b.bottom});
+        }
+    }
+
+    DamageRect bounds() const {
+        if (pieces.empty()) return {};
+        auto b = pieces.front();
+        for (auto r : pieces) {
+            b.left = std::min(b.left, r.left);
+            b.top = std::min(b.top, r.top);
+            b.right = std::max(b.right, r.right);
+            b.bottom = std::max(b.bottom, r.bottom);
+        }
+        return b;
+    }
+};
 
 // The queue carries two scalar machine words, not a captured USER buffer.
 // WM_USER and above have application-defined marshalling.
@@ -55,6 +101,7 @@ struct MessageQueue {
     u64 waiting = 0;
     std::deque<PostedMessage> messages;
     std::optional<PostedMessage> quitting;
+    std::map<u64, Damage> dirty;
     u32 changed = 0, mask = 0, first = 0, last = 0;
     int event = -1;
 
@@ -81,7 +128,30 @@ struct MessageQueue {
     }
 
     u32 present() const {
-        return (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent);
+        return (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent) |
+               (dirty.empty() ? 0 : qs_paint);
+    }
+
+    void validate(u64 hwnd) {
+        dirty.erase(hwnd);
+        if (dirty.empty()) changed &= ~qs_paint;
+    }
+
+    void redraw(u64 hwnd, DamageRect rect, u32 flags) {
+        auto& d = dirty[hwnd];
+        if ((flags & 0x9) && !rect.empty()) {
+            d.subtract(rect);
+            if (flags & 1) d.pieces.push_back(rect);
+        }
+        if (flags & 2) d.internal = true;
+        if (flags & 0x10) d.internal = false;
+        if ((flags & 5) == 5 && !rect.empty()) d.erase = true;
+        if (d.pieces.empty() || (flags & 0x20)) d.erase = false;
+        if (d.pieces.empty() && !d.internal) return validate(hwnd);
+        if (flags & 3) {
+            changed |= qs_paint;
+            if ((mask & qs_paint) && matches(paint, first, last)) wake();
+        }
     }
 
     bool take_sent(PostedMessage& msg) {
@@ -113,7 +183,23 @@ struct MessageQueue {
 
     bool take(const QueueRequest& r, PostedMessage& msg) {
         const auto categories = r.flags >> 16;
-        if (categories && !(categories & post_bits)) return false;
+        if (!categories || (categories & post_bits)) {
+            if (take_posted(r, msg)) return true;
+        }
+        if ((categories && !(categories & qs_paint)) || !matches(paint, r.first, r.last)) return false;
+        auto it = r.msg.hwnd ? dirty.find(r.msg.hwnd) : dirty.begin();
+        if (it == dirty.end()) return false;
+        changed &= ~qs_paint;
+        msg = {paint, static_cast<u32>(interrupt_time_100ns() / 10000), 0, 0, it->first};
+        // PM_REMOVE consumes internal paints, never the update region.
+        if (r.op == QueueOp::Get || (r.flags & 1)) {
+            it->second.internal = false;
+            if (it->second.pieces.empty()) validate(it->first);
+        }
+        return true;
+    }
+
+    bool take_posted(const QueueRequest& r, PostedMessage& msg) {
         changed &= ~posted;
         if (!r.first && !r.last) changed &= ~all_posted;
         bool remove = r.op == QueueOp::Get || (r.flags & 1);
@@ -138,10 +224,27 @@ void ensure_window_queue(NtSession& session, u64 tid) {
     if (!slot) slot = std::make_shared<MessageQueue>();
 }
 
+void clear_window_paint(NtSession& session, u64 tid, u64 hwnd) {
+    auto it = session.queues.find(tid);
+    if (it != session.queues.end()) it->second->validate(hwnd);
+    session.user_table->set_dirty(hwnd, false);
+}
+
+void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
+    auto it = session.queues.find(tid);
+    if (it == session.queues.end()) return;
+    auto& queue = *it->second;
+    if (msg.message == paint) {
+        queue.validate(msg.hwnd);
+        queue.redraw(msg.hwnd, {0, 0, i32(msg.wparam), i32(msg.lparam)}, 5);
+        session.user_table->set_dirty(msg.hwnd, queue.dirty.contains(msg.hwnd));
+    } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
+}
+
 void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     QueueRequest r{static_cast<QueueOp>(in.r32()), in.r32(), in.r32(), in.r32(), in.r32()};
     r.msg = {in.r32(), 0, in.r64(), in.r64(), in.r64(), in.r64()};
-    if (!in.ok || in.at != in.n || r.op > QueueOp::ReplySend)
+    if (!in.ok || in.at != in.n || r.op > QueueOp::BeginPaint)
         return reply_status(conn, st::INVALID_PARAMETER);
 
     ensure_window_queue(session, conn.tid);
@@ -151,6 +254,42 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     u32 result = 0;
     PostedMessage msg;
     switch (r.op) {
+        case QueueOp::Invalidate:
+        case QueueOp::Validate:
+        case QueueOp::UpdateRegion:
+        case QueueOp::BeginPaint: {
+            WindowRequest lookup{WindowOp::Lookup};
+            lookup.window.hwnd = r.msg.hwnd;
+            const auto& desktop = conn.thread->desktop ? conn.thread->desktop : ss.procs.at(conn.pid)->default_desktop;
+            auto target = session.windows.request(lookup, *session.user_table, conn.pid, conn.tid, desktop);
+            if (target.error) return reply_status(conn, st::INVALID_HANDLE);
+            const auto& w = target.window;
+            auto owner = session.queues.find(w.tid);
+            if (owner == session.queues.end()) return reply_status(conn, st::INVALID_HANDLE);
+            auto& q = *owner->second;
+            auto f = frame_insets(w.style, w.exstyle);
+            DamageRect client{0, 0, std::max(0, w.width) - f.left - f.right,
+                                    std::max(0, w.height) - f.top - f.bottom};
+            if (r.op == QueueOp::Invalidate || r.op == QueueOp::Validate) {
+                // Whole-client validation also removes any stale damage
+                // beyond the new client boundary after a resize.
+                if (r.op == QueueOp::Validate && !r.first && !(r.flags & 1))
+                    client = {0, 0, INT32_MAX, INT32_MAX};
+                if (r.first) client = client.intersect({i32(r.msg.wparam), i32(r.msg.wparam >> 32),
+                                                       i32(r.msg.lparam), i32(r.msg.lparam >> 32)});
+                q.redraw(w.hwnd, client, r.flags);
+                session.user_table->set_dirty(w.hwnd, q.dirty.contains(w.hwnd));
+                break;
+            }
+            auto it = q.dirty.find(w.hwnd);
+            if (it == q.dirty.end()) break;
+            auto b = it->second.bounds().intersect(client);
+            if (b.empty()) b = {};
+            msg = {it->second.erase, 0, pair32(b.left, b.top), pair32(b.right, b.bottom), w.hwnd};
+            result = 1;
+            if (r.op == QueueOp::BeginPaint) clear_window_paint(session, w.tid, w.hwnd);
+            break;
+        }
         case QueueOp::Send:
         case QueueOp::Post: {
             u64 tid = r.tid;
@@ -223,7 +362,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             if ((!(r.flags >> 16) || ((r.flags >> 16) & sent)) && queue.take_sent(msg)) result = 2;
             else result = queue.take(r, msg);
             if (!result && r.op == QueueOp::Get) {
-                if (!queue.arm(ntsync_device(), post_bits | sent, false, r.first, r.last))
+                if (!queue.arm(ntsync_device(), post_bits | sent | qs_paint, false, r.first, r.last))
                     return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 fd = queue.event;
             }
@@ -245,7 +384,8 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     out.w32(st::SUCCESS);
     out.w32(result);
     if (result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
-                   r.op == QueueOp::Send || r.op == QueueOp::PollSend)) {
+                   r.op == QueueOp::Send || r.op == QueueOp::PollSend ||
+                   r.op == QueueOp::BeginPaint || r.op == QueueOp::UpdateRegion)) {
         out.w32(msg.message);
         out.w32(msg.time);
         out.w64(msg.wparam);

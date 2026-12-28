@@ -9,6 +9,7 @@
 
 #include "ipc.hpp"
 #include "host.hpp"
+#include "presentation.hpp"
 
 namespace nt::server {
 
@@ -16,6 +17,7 @@ struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
     KernelState ss;
+    std::map<u32, Presentation> displays;
     struct Reservation {
         u32 published = 0;
         u64 pid = 0, generation = 0;

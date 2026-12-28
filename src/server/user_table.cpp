@@ -8,7 +8,6 @@
 #include "log.hpp"
 #include "window.hpp"
 #include "frame_geometry.hpp"
-#include <algorithm>
 
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U

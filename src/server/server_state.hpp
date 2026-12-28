@@ -409,6 +409,8 @@ struct NtSession {
 };
 
 void ensure_window_queue(NtSession& session, u64 tid);
+void post_display_message(NtSession&, u64 tid, PostedMessage msg);
+void clear_window_paint(NtSession&, u64 tid, u64 hwnd);
 
 struct SessionManager {
     static constexpr u32 services = 0, console = 1;

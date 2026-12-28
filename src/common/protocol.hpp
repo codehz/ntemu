@@ -11,7 +11,10 @@ namespace nt {
 
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
-enum class QueueOp : u32 { Post, Quit, Peek, Get, Arm, Status, StatusReadonly, Send, PollSend, ReplySend };
+enum class QueueOp : u32 {
+    Post, Quit, Peek, Get, Arm, Status, StatusReadonly, Send, PollSend, ReplySend,
+    Invalidate, Validate, UpdateRegion, BeginPaint
+};
 
 struct PostedMessage {
     u32 message = 0, time = 0;
@@ -130,6 +133,7 @@ enum class Op : u32 {
     CreateMenu = 100,
     DestroyMenu = 101,
     Window = 102,
+    Surface = 103,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

@@ -37,7 +37,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             request.flags = in.r32();
             request.name = in.rstr();
             if (!in.ok || in.at != in.n) return reply_status(conn, 87);
-            auto result = session.windows.request(request, *session.user_table, conn.pid, conn.tid, conn.thread->desktop);
+            auto& display = displays[session.id];
+            auto result = display.request(*this, session, conn, request);
             if (result.error) return reply_status(conn, result.error);
             if (request.op == WindowOp::Create) ensure_window_queue(session, conn.tid);
             BufOut out;
@@ -320,6 +321,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
             if (running || !has_clients(true))
                 next_wake = std::min(next_wake, had_client ? idle_since + grace : started + std::chrono::seconds(5));
         }
+        for (auto& [id, display] : srv->displays)
+            display.collect(*srv, srv->ss.sessions.entries.at(id), next_wake);
         arm_timer(next_wake);
 
         epoll_event events[64];
@@ -330,6 +333,14 @@ int run_server(const std::string& socket_path, const std::string& root) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            bool display_event = false;
+            for (auto& [id, display] : srv->displays) {
+                if (fd != display.socket) continue;
+                display.dispatch(*srv, srv->ss.sessions.entries.at(id), events[i].events);
+                display_event = true;
+                break;
+            }
+            if (display_event) continue;
             if (fd == srv->registry.ready) {
                 srv->registry.complete(*srv);
                 continue;

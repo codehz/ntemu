@@ -1,0 +1,46 @@
+#pragma once
+#include "display.hpp"
+#include "server_state.hpp"
+#include <deque>
+
+namespace nt::server {
+struct Server;
+struct Presentation {
+    int socket = -1;
+    ~Presentation();
+    WindowReply request(Server&, NtSession&, Conn&, const WindowRequest&);
+    void surface(Server&, NtSession&, Conn&, BufIn&);
+    void dispatch(Server&, NtSession&, u32 events);
+    void collect(Server&, NtSession&, Clock::time_point& wake);
+
+private:
+    struct View {
+        bool ready = false, visible = false, mapped = false;
+        u64 tid = 0, generation = 0;
+        int fd = -1;
+        i32 width = 0, height = 0;
+        ~View() { if (fd >= 0) ::close(fd); }
+    };
+    std::map<u64, View> views;
+    std::map<u64, DisplayPacket> outputs;
+    std::map<u64, u64> output_for;
+    std::map<u64, u32> dpi;
+    u64 focus = 0, capture = 0, active = 0;
+    i32 cursor_x = 0, cursor_y = 0;
+    u8 keys[256]{};
+    u64 next_generation = 1;
+    pid_t child = 0;
+    Clock::time_point retry{};
+    std::deque<DisplayPacket> pending;
+    void start(Server&);
+    void disconnect(Server&);
+    void flush(Server&);
+    void send(Server&, DisplayPacket);
+    void update(Server&, NtSession&, const WindowInfo&, View&);
+    void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);
+    WindowReply input(NtSession&, Conn&, const WindowRequest&);
+    WindowReply monitor(NtSession&, const WindowRequest&);
+    void event(NtSession&, const DisplayPacket&);
+    void lost(NtSession&, u64 hwnd);
+};
+}  // namespace nt::server

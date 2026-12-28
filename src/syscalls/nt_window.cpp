@@ -144,7 +144,12 @@ NTSYS(NtUserCreateWindowEx) {
                 return call_window_proc(c, current.window, wm_create, 0, cs, [hwnd, rsp](Call& c, u64 value) -> u64 {
                     c.reg(REG_RSP) = rsp;
                     if (!live_classes.contains(hwnd)) return 0;
-                    if (value != UINT64_MAX) return hwnd;
+                    if (value != UINT64_MAX) {
+                        WindowRequest ready{WindowOp::Ready};
+                        ready.window.hwnd = hwnd;
+                        client().window(ready);
+                        return hwnd;
+                    }
                     return retire(c, hwnd, true, 0);
                 });
             }
