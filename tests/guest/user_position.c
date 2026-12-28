@@ -19,10 +19,20 @@ __declspec(dllimport) HANDLE GetWindow(HANDLE, unsigned);
 static HANDLE parent;
 static unsigned shown, hidden, changing, changed, sizes, moves, last_size, last_move, type;
 static int adjust;
+static int limit;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (hwnd == parent) {
         switch (msg) {
         case 0x18: if (wp) ++shown; else ++hidden; break;
+        case 0x24:
+            if (limit) {
+                int* points = (int*)lp;
+                points[6] = 480;
+                points[7] = 320;
+                points[8] = 720;
+                points[9] = 540;
+            }
+            break;
         case 0x46: {
             WindowPos* pos = (WindowPos*)lp;
             CHECK(pos->hwnd == hwnd);
@@ -65,6 +75,13 @@ void mainCRTStartup(void) {
     saved.normal = (Rect){23, 17, 623, 417};
     CHECK(SetWindowPlacement(parent, &saved) && GetWindowRect(parent, &initial));
     CHECK(initial.left == 23 && initial.top == 17 && initial.right == 623 && initial.bottom == 417);
+    limit = 1;
+    CHECK(SetWindowPos(parent, 0, 0, 0, 100, 800, 0x16));
+    CHECK(GetWindowRect(parent, &initial));
+    CHECK(initial.right - initial.left == 480 && initial.bottom - initial.top == 540);
+    CHECK(GetClientRect(parent, &initial));
+    CHECK(last_size == ((unsigned)initial.bottom << 16 | (unsigned)initial.right));
+    limit = 0;
     CHECK(DestroyWindow(parent));
     shown = sizes = 0;
     parent = create_window(name, L"Position", 0);

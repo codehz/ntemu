@@ -62,6 +62,12 @@ struct WindowPos {
     u32 flags, padding = 0;
 };
 static_assert(sizeof(WindowPos) == 40);
+// WM_GETMINMAXINFO: ptReserved, ptMaxSize, ptMaxPosition, ptMinTrackSize,
+// ptMaxTrackSize. Track limits apply to the outer window in its own DPI.
+struct MinMaxInfo {
+    struct Point { i32 x, y; } reserved, size, position, minimum, maximum;
+};
+static_assert(sizeof(MinMaxInfo) == 40);
 
 u64 fail(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -159,9 +165,44 @@ struct Change {
                                 [*this](Call& c, u64 r) { return notify(c, r); });
     }
 
+    u64 constrain(Call& c) {
+        auto current = lookup(hwnd);
+        if (current.error) return finish(c, current.error);
+        const auto& w = current.window;
+        if (!AddressSpace::get().readable(address, sizeof(WindowPos))) return finish(c, 998);
+        auto flags = gp<WindowPos>(address)->flags;
+        if ((flags & no_size) || !(w.style & 0x40000) || (w.style & (0x40000000 | minimized)) || command == 3)
+            return commit(c);
+
+        WindowRequest req{WindowOp::Monitor};
+        req.window.hwnd = hwnd;
+        auto monitor = client().window(req);
+        if (monitor.error) return finish(c, monitor.error);
+        logical_area(monitor, w.dpi);
+        auto& area = monitor.window;
+        auto ptr = align_down(address - sizeof(MinMaxInfo), 16);
+        if (!AddressSpace::get().writable(ptr, sizeof(MinMaxInfo))) return finish(c, 1001);
+        *gp<MinMaxInfo>(ptr) = {{}, {area.width, area.height}, {area.x, area.y}, {}, {INT32_MAX, INT32_MAX}};
+        c.reg(REG_RSP) = ptr;
+        return call_window_proc(c, w, 0x24, 0, ptr, [*this, ptr](Call& next, u64) mutable {
+            auto& vm = AddressSpace::get();
+            if (!vm.readable(ptr, sizeof(MinMaxInfo)) || !vm.writable(address, sizeof(WindowPos)))
+                return finish(next, 998);
+            auto limits = *gp<MinMaxInfo>(ptr);
+            auto& pos = *gp<WindowPos>(address);
+            auto clamp = [](i32 value, i32 low, i32 high) {
+                return std::max(low, high > 0 ? std::min(value, high) : value);
+            };
+            pos.width = clamp(pos.width, limits.minimum.x, limits.maximum.x);
+            pos.height = clamp(pos.height, limits.minimum.y, limits.maximum.y);
+            next.reg(REG_RSP) = address;
+            return commit(next);
+        });
+    }
+
     u64 changing(Call& c, const WindowInfo& w, u32 flags) {
         if (flags & no_changing) return commit(c);
-        return call_window_proc(c, w, 0x46, 0, address, [*this](Call& c, u64) mutable { return commit(c); });
+        return call_window_proc(c, w, 0x46, 0, address, [*this](Call& c, u64) mutable { return constrain(c); });
     }
 };
 
