@@ -1,0 +1,193 @@
+#include "user_window.h"
+
+#define WS_OVERLAPPEDWINDOW 0x00cf0000u
+#define WS_VISIBLE 0x10000000u
+#define WS_CLIPCHILDREN 0x02000000u
+#define WS_CAPTION 0x00c00000u
+#define WS_SYSMENU 0x00080000u
+#define WM_PAINT 0x0f
+#define WM_CLOSE 0x10
+#define WM_QUIT 0x12
+#define WM_KEYDOWN 0x100
+#define WM_LBUTTONDOWN 0x201
+#define PATCOPY 0x00f00021u
+#define PM_REMOVE 1
+
+typedef struct { long left, top, right, bottom; } RECT;
+typedef struct {
+    HANDLE dc;
+    BOOL erase;
+    RECT rect;
+    BOOL restore, inc_update;
+    unsigned char reserved[32];
+} PAINTSTRUCT;
+typedef struct {
+    HANDLE hwnd;
+    DWORD message;
+    ULONG_PTR wp;
+    LONG_PTR lp;
+    DWORD time;
+    long x, y;
+    DWORD private_data;
+} MSG;
+
+__declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL GetClientRect(HANDLE, RECT*);
+__declspec(dllimport) HANDLE GetParent(HANDLE);
+__declspec(dllimport) BOOL IsChild(HANDLE, HANDLE);
+__declspec(dllimport) HANDLE BeginPaint(HANDLE, PAINTSTRUCT*);
+__declspec(dllimport) BOOL EndPaint(HANDLE, const PAINTSTRUCT*);
+__declspec(dllimport) BOOL InvalidateRect(HANDLE, const RECT*, BOOL);
+__declspec(dllimport) BOOL UpdateWindow(HANDLE);
+__declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
+__declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
+__declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) BOOL PatBlt(HANDLE, int, int, int, int, DWORD);
+__declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
+__declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
+__declspec(dllimport) BOOL TranslateMessage(const MSG*);
+__declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
+__declspec(dllimport) void PostQuitMessage(int);
+
+static const WORD frame_class[] = L"NtemuFrame", tile_class[] = L"NtemuTile";
+static HANDLE frame, dialog, tile;
+static unsigned frame_paints, dialog_paints, tile_paints;
+static BOOL alternate, clicked;
+
+static void fill(HANDLE dc, int x, int y, int w, int h, DWORD color) {
+    HANDLE brush = CreateSolidBrush(color);
+    CHECK(brush);
+    HANDLE old = SelectObject(dc, brush);
+    CHECK(old);
+    CHECK(PatBlt(dc, x, y, w, h, PATCOPY));
+    CHECK(SelectObject(dc, old) == brush);
+    CHECK(DeleteObject(brush));
+}
+
+static void paint(HANDLE hwnd) {
+    PAINTSTRUCT ps;
+    RECT r;
+    HANDLE dc = BeginPaint(hwnd, &ps);
+    CHECK(dc && GetClientRect(hwnd, &r));
+    int w = r.right, h = r.bottom;
+    if (w > 0 && h > 0) {
+        if (hwnd == tile) {
+            fill(dc, 0, 0, w, h, clicked ? 0x66ccff : 0xadd735);
+            fill(dc, clicked ? w / 2 : 0, 0, w / 2, h, 0x745030);
+            ++tile_paints;
+        } else if (hwnd == dialog) {
+            fill(dc, 0, 0, w, h, 0xeadaca);
+            if (w > 32 && h > 32) fill(dc, 16, 16, w - 32, h - 32, 0x704dd9);
+            ++dialog_paints;
+        } else {
+            fill(dc, 0, 0, w, h, alternate ? 0x543d71 : 0x40271c);
+            if (w > 48 && h > 48) fill(dc, 24, 24, w - 48, 16, 0x66ccff);
+            ++frame_paints;
+        }
+    }
+    CHECK(EndPaint(hwnd, &ps));
+}
+
+static void redraw(HANDLE hwnd) {
+    CHECK(InvalidateRect(hwnd, 0, 0));
+    CHECK(UpdateWindow(hwnd));
+}
+
+static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    switch (msg) {
+    case WM_NCCREATE:
+        return 1;
+    case WM_PAINT:
+        paint(hwnd);
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == 27) {
+            CHECK(PostMessageW(frame, WM_CLOSE, 0, 0));
+            return 0;
+        }
+        alternate = !alternate;
+        redraw(frame);
+        redraw(tile);
+        return 0;
+    case WM_LBUTTONDOWN:
+        clicked = !clicked;
+        redraw(tile);
+        return 0;
+    case WM_CLOSE:
+        CHECK(DestroyWindow(hwnd));
+        return 0;
+    case WM_DESTROY:
+        if (hwnd == frame) PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static BOOL interactive_mode(void) {
+    const WORD* p = GetCommandLineW();
+    BOOL quoted = 0;
+    while (*p && (quoted || (*p != ' ' && *p != '\t'))) {
+        if (*p == '"') quoted = !quoted;
+        ++p;
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    return same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
+}
+
+void mainCRTStartup(void) {
+    BOOL interactive = interactive_mode();
+    register_class(frame_class, proc);
+    register_class(tile_class, proc);
+    frame = CreateWindowExW(0, frame_class, L"ntemu - press a key or click",
+                            WS_VISIBLE | WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                            80, 80, 480, 320, 0, 0, instance, 0);
+    CHECK(frame && IsWindow(frame));
+    tile = CreateWindowExW(0, tile_class, L"Color tile", WS_VISIBLE | WS_CHILD,
+                           24, 64, 240, 120, frame, (HANDLE)101, instance, 0);
+    CHECK(tile && GetParent(tile) == frame && IsChild(frame, tile));
+    dialog = CreateWindowExW(0, frame_class, L"ntemu - palette",
+                             WS_VISIBLE | WS_POPUP | WS_CAPTION | WS_SYSMENU,
+                             580, 120, 240, 180, frame, 0, instance, 0);
+    CHECK(dialog && GetParent(dialog) == frame && !IsChild(frame, dialog));
+    redraw(frame);
+    redraw(tile);
+    redraw(dialog);
+    CHECK(frame_paints && tile_paints && dialog_paints);
+
+    unsigned initial_frame = frame_paints, initial_tile = tile_paints;
+    if (!interactive) {
+        CHECK(PostMessageW(frame, WM_KEYDOWN, 'A', 1));
+        CHECK(PostMessageW(tile, WM_LBUTTONDOWN, 1, (32 << 16) | 48));
+        CHECK(PostMessageW(dialog, WM_CLOSE, 0, 0));
+        CHECK(PostMessageW(frame, WM_CLOSE, 0, 0));
+    }
+
+    // Never block or spin indefinitely on missing input/quit in the regression path.
+    for (unsigned n = 0;; ++n) {
+        MSG msg;
+        if (interactive) {
+            BOOL result = GetMessageW(&msg, 0, 0, 0);
+            CHECK(result != -1);
+            if (!result) break;
+        } else {
+            CHECK(n < 128 && PeekMessageW(&msg, 0, 0, 0, PM_REMOVE));
+            if (msg.message == WM_QUIT) break;
+            if (msg.hwnd == frame && msg.message == WM_CLOSE) {
+                CHECK(!IsWindow(dialog) && IsWindow(tile));
+            }
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (!interactive) {
+        CHECK(alternate && clicked);
+        CHECK(frame_paints > initial_frame && tile_paints > initial_tile + 1);
+    }
+    CHECK(!IsWindow(frame) && !IsWindow(tile) && !IsWindow(dialog));
+    CHECK(UnregisterClassW(tile_class, instance));
+    CHECK(UnregisterClassW(frame_class, instance));
+    test_out("user_seamless ok\n");
+    ExitProcess(0);
+}

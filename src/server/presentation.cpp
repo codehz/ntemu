@@ -89,7 +89,10 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     size_t n = std::min(title.size(), sizeof(p.title) - 1);
     while (n && (title[n] & 0xc0) == 0x80) --n;
     memcpy(p.title, title.data(), n);
-    strcpy(p.app, "org.ntemu");
+    auto& path = srv.ss.procs.at(w.pid)->proc->image_path;
+    auto name = narrow(path.substr(path.find_last_of(u"\\/") + 1));
+    for (auto& ch : name) ch = std::isalnum((unsigned char)ch) ? std::tolower((unsigned char)ch) : '_';
+    snprintf(p.app, sizeof(p.app), "org.ntemu.%s", name.c_str());
     bool first = !v.mapped;
     v.mapped = true;
     send(srv, p);

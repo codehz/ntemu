@@ -214,6 +214,14 @@ u64 receive(Call& c, bool blocking) {
         if (reply.result) {
             auto& m = reply.msg;
             input_message(m);
+            // Nonclient updates are sent, not posted. Let the guest override
+            // the standard frame before resuming the interrupted message pump.
+            if ((blocking || (request.flags & 1)) && (m.message == 0x85 || m.message == 0xa1 || m.message == 0xa3)) {
+                auto target = lookup(m.hwnd);
+                if (target.error) continue;
+                return call_window_proc(c, target.window, m.message, m.wparam, m.lparam,
+                                        [blocking](Call& next, u64) { return receive(next, blocking); });
+            }
             const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, 0, 0, 0};
             if (!AddressSpace::get().writable(c.arg(0), sizeof(msg))) return fail(998, error);
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));

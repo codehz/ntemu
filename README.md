@@ -20,6 +20,7 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
 异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
+软件绘图需要 Cairo。安装 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+ 和 xkbcommon 开发包后，构建会自动启用原生 Wayland 显示；`make WAYLAND=` 可跳过显示宿主的构建。
 
 ```bash
 # 1. 提取 rootfs 和 CLI、网络测试依赖（需要 7z / wimlib-imagex）
@@ -127,8 +128,10 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   `NtCreateThreadEx` 仅支持当前进程；优先级/亲和性实际调度未实现。
 - 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
-- 其他：支持无显示环境的 Unicode 窗口类、父子窗口、消息窗口、窗口过程回调、空菜单和线程消息；不支持可见窗口和绘图。
+- 窗口：Unicode 窗口类、父子窗口、消息窗口、窗口过程回调、消息队列、基础软件 GDI 和原生 Wayland 顶层窗口。没有完整的 Windows Shell 或标准控件支持。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
+
+可用 `make build/tests/user_seamless.exe all` 后执行 `./build/ntemu build/tests/user_seamless.exe --interactive`。主窗口和工具窗口独立显示，单击色块或按键可重绘，Esc 退出。窗口位置由合成器决定，Win32 屏幕坐标是逻辑坐标。使用 `NTEMU_DISPLAY=headless` 可禁止创建宿主窗口；此环境变量由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。
 - 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。

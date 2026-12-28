@@ -157,6 +157,8 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             }
         };
         append(order);
+        if (req.op == Children && req.flags && parent && parent != message)
+            append(nodes_.at(parent).owned);
         if (!parent && req.op == Enumerate && (req.flags & 2)) append(messages_);
         return reply;
     }

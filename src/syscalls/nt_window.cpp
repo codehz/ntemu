@@ -75,6 +75,7 @@ u64 advance(Call& c, const std::shared_ptr<Destruction>& state) {
         if (phase == Destruction::Children) {
             state->work.push_back({hwnd, Destruction::NonClient});
             WindowRequest r{WindowOp::Children};
+            r.flags = 1; // Include owned popups in the destruction walk.
             r.window.hwnd = hwnd;
             auto children = client().window(r).handles;
             for (auto it = children.rbegin(); it != children.rend(); ++it)

@@ -4,7 +4,7 @@
 源码注册名、DLL 导出和实际绑定的服务是三个不同集合。例如，源码有 `NtQueryValueKeyEx`，但该镜像的 ntdll 没有此导出。
 
 - 用 `./build/ntemu --log 1 tools/hello.exe` 查看当前镜像的 `[syscall] ntdll.dll` 统计。`src/runtime/syscall.cpp` 只统计可识别服务号的 `Nt*` stub，再按名称匹配 handler。
-- `win32u.dll` 在映射时单独绑定，不计入 ntdll 统计。`NtGdiInit2` 和 `NtUserGetThreadState` 仅提供控制台程序加载 GDI32/USER32 所需的初始化，不提供窗口或绘图服务。
+- `win32u.dll` 在映射时单独绑定，不计入 ntdll 统计。USER32/GDI32 支持基础窗口、消息分派、DC 和软件绘图。
 - 未绑定的服务由 `dispatch_syscall` 返回 `STATUS_NOT_IMPLEMENTED`（每个服务首次触发时在 `--log >= 1` 下提示一次）。
 - “已实现”只表示存在 handler；各分组中仍标注为占位的 handler 仍是固定返回值实现。
 
@@ -123,7 +123,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 线程可用 `PeekMessageW` 建立队列，接收同会话其他线程或进程通过 `PostThreadMessageW` 投递的消息。支持按编号过滤、非移除查看、`GetMessageW` 阻塞读取、`WM_QUIT`、`WaitMessage`、`GetQueueStatus` 和 `MsgWaitForMultipleObjectsEx`（含等待全部、可警醒等待及已查看输入）。支持空菜单和 `WM_TIMER` 分派回调，不含定时器调度。
 
-无显示环境下可注册 Unicode 窗口类，创建顶层窗口、子窗口与 `HWND_MESSAGE` 消息窗口，处理创建及销毁回调、发送和投递窗口消息、枚举和查找窗口、查询与修改窗口属性。跨线程同步发送允许被调用线程回发消息。跨进程不提供通用指针参数封送。创建窗口不产生宿主可见界面，也不提供绘图或设备输入。
+可注册 Unicode 窗口类，创建顶层窗口、子窗口与 `HWND_MESSAGE` 消息窗口，处理创建及销毁回调、发送和投递窗口消息、枚举和查找窗口、查询与修改窗口属性。跨线程同步发送允许被调用线程回发消息。跨进程不提供通用指针参数封送。交互桌面的可见顶层窗口在 Wayland 上独立呈现；子窗口在所属顶层窗口内绘制，消息窗口不映射。支持矩形失效、`WM_PAINT`、基础非客户区和键鼠消息。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 
