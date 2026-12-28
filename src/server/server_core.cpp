@@ -75,32 +75,42 @@ void Server::unwatch_fd(int fd) {
 }
 
 void Server::init_namespace() {
-    for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\BaseNamedObjects", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
-                                  u"\\RPC Control", u"\\SECURITY",
-                                  u"\\Sessions", u"\\Sessions\\1", u"\\Sessions\\1\\BaseNamedObjects",
-                                  u"\\Sessions\\1\\AppContainerNamedObjects", u"\\Sessions\\1\\Windows"}) {
-        std::shared_ptr<Object> existing;
-        auto d = std::make_shared<Object>(ObjType::Directory);
-        d->permanent = true;
-        ss.add_object(d);
-        k.ns().insert(path, d, existing);
-    }
-    auto publish = [&](const char16_t* path, const std::shared_ptr<Object>& obj) {
+    auto publish = [&](const std::u16string& path, const std::shared_ptr<Object>& obj) {
         obj->permanent = true;
         ss.add_object(obj);
         std::shared_ptr<Object> existing;
         if (!k.ns().insert(path, obj, existing)) _exit(70);
     };
-    auto section = std::make_shared<ServerSection>();
-    section->fd = csr_create_section();
-    section->attrs = SEC_COMMIT;
-    section->prot = PAGE_READONLY;
-    section->size = csr_section_size;
-    section->nt_path = csr_section_name;
-    publish(csr_section_name, section);
-    auto port = std::make_shared<Port>();
-    port->csr = true;
-    publish(u"\\Sessions\\1\\Windows\\ApiPort", port);
+    auto directory = [&](const std::u16string& path) {
+        publish(path, std::make_shared<Object>(ObjType::Directory));
+    };
+    for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
+                                  u"\\RPC Control", u"\\SECURITY", u"\\Sessions"}) {
+        directory(path);
+    }
+    publish(u"\\KnownDlls\\KnownDllPath", std::make_shared<SymbolicLink>(u"C:\\Windows\\System32"));
+
+    for (const auto& [id, session] : ss.sessions.entries) {
+        const auto prefix = session_prefix(id);
+        if (id) directory(prefix);
+        const auto base = prefix + u"\\BaseNamedObjects";
+        directory(base);
+        directory(prefix + u"\\AppContainerNamedObjects");
+        directory(prefix + u"\\Windows");
+        publish(base + u"\\Global", std::make_shared<SymbolicLink>(u"\\BaseNamedObjects"));
+        publish(base + u"\\Local", std::make_shared<SymbolicLink>(base));
+
+        auto section = std::make_shared<ServerSection>();
+        section->fd = csr_create_section(base);
+        section->attrs = SEC_COMMIT;
+        section->prot = PAGE_READONLY;
+        section->size = csr_section_size;
+        section->nt_path = csr_section_name(prefix);
+        publish(section->nt_path, section);
+        auto port = std::make_shared<Port>();
+        port->csr = true;
+        publish(prefix + u"\\Windows\\ApiPort", port);
+    }
 
     // Built-in services are ready at bootstrap. SCM clients should attempt
     // the service connection immediately (unavailable services still fail).
@@ -109,28 +119,11 @@ void Server::init_namespace() {
         if (dev < 0) return;
         auto event = std::make_shared<Event>();
         event->sync_fd = ntsync::create_event(dev, true, true);
-        if (event->sync_fd >= 0) {
-            event->permanent = true;
-            ss.add_object(event);
-            std::shared_ptr<Object> existing;
-            k.ns().insert(path, event, existing);
-        }
+        if (event->sync_fd >= 0) publish(path, event);
     };
     ready_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED");
     ready_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX");
     ready_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done");
-    auto add_link = [&](const char16_t* path, const char16_t* target) {
-        std::shared_ptr<Object> existing;
-        auto link = std::make_shared<SymbolicLink>(target);
-        link->permanent = true;
-        ss.add_object(link);
-        k.ns().insert(path, link, existing);
-    };
-    add_link(u"\\KnownDlls\\KnownDllPath", u"C:\\Windows\\System32");
-    add_link(u"\\Sessions\\1\\BaseNamedObjects\\Global", u"\\BaseNamedObjects");
-    add_link(u"\\Sessions\\1\\BaseNamedObjects\\Local", u"\\Sessions\\1\\BaseNamedObjects");
-    add_link(u"\\BaseNamedObjects\\Global", u"\\BaseNamedObjects");
-    add_link(u"\\BaseNamedObjects\\Local", u"\\Sessions\\1\\BaseNamedObjects");
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {

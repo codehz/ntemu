@@ -3,7 +3,7 @@
 // ntdll and kernelbase connect every Win32 process to csrss: they open the session's
 // SharedSection, connect to ApiPort with NtConnectPort, map the shared section read-only and
 // send API messages with NtAlpcSendWaitReceivePort. The kernel server builds the immutable
-// Session image; the client handles messages and maps replies in its own address space.
+// per-session image; the client handles messages and maps replies in its own address space.
 #include "csr.hpp"
 
 #include <fcntl.h>
@@ -75,7 +75,7 @@ struct CsrShared {
 
 }  // namespace
 
-int csr_create_section() {
+int csr_create_section(const std::u16string& base_dir) {
     CsrShared ss;
     int fd = syscall(SYS_memfd_create, "csr-shared", MFD_CLOEXEC | MFD_NOEXEC_SEAL | MFD_ALLOW_SEALING);
     if (fd < 0 || ftruncate(fd, kSharedSize) != 0) {
@@ -99,7 +99,7 @@ int csr_create_section() {
     u8* b = ss.host + base;
     ss.ustr(base + 0x00, u"C:\\Windows");
     ss.ustr(base + 0x10, u"C:\\Windows\\system32");
-    ss.ustr(base + 0x20, u"\\Sessions\\1\\BaseNamedObjects");
+    ss.ustr(base + 0x20, base_dir);
     *reinterpret_cast<u16*>(b + 0x30) = 10;
     *reinterpret_cast<u16*>(b + 0x32) = 0;
     *reinterpret_cast<u16*>(b + 0x34) = static_cast<u16>(g_config.build);
@@ -133,7 +133,8 @@ NTSTATUS connect_user(u64 info, u32 size) {
     static u64 user_view = 0;
     std::lock_guard guard(lock);
     if (!user_view) {
-        auto si = client().open_section(csr_section_name, OBJ_CASE_INSENSITIVE);
+        auto name = csr_section_name(session_prefix(process().session_id));
+        auto si = client().open_section(name, OBJ_CASE_INSENSITIVE);
         if (!ok(si.status)) return si.status;
         auto section = std::make_shared<SectionImage>();
         section->server_obj = si.objid;
