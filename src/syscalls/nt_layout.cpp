@@ -53,14 +53,6 @@ NTSYS(NtUserActivateKeyboardLayout) {
     return hkl <= 1 || hkl == us ? us : fail(6);
 }
 
-NTSYS(NtUserSystemParametersInfo) {
-    // USER32 consults the input language even if no keyboard DLL is installed.
-    if (c.arg32(0) != 0x59) return fail(50); // SPI_GETDEFAULTINPUTLANG
-    if (!AddressSpace::get().writable(c.arg(2), sizeof(us))) return fail(998);
-    std::memcpy(gp<void>(c.arg(2)), &us, sizeof(us));
-    return 1;
-}
-
 NTSYS(NtUserLoadKeyboardLayoutEx) {
     // USER32 passes the resolved KLID as a counted string in argument six.
     auto& vm = AddressSpace::get();

@@ -1,0 +1,101 @@
+#include <cstring>
+#include <iterator>
+#include "boot.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
+#include "system_colors.hpp"
+#include "vm.hpp"
+
+namespace nt {
+namespace {
+struct LogFont {
+    i32 height, width, escapement, orientation, weight;
+    u8 italic, underline, strike, charset, output, clip, quality, pitch;
+    char16_t face[32];
+};
+struct NonClientMetrics {
+    u32 size;
+    i32 border, scroll_width, scroll_height, caption_width, caption_height;
+    LogFont caption;
+    i32 small_width, small_height;
+    LogFont small;
+    i32 menu_width, menu_height;
+    LogFont menu, status, message;
+    i32 padding;
+};
+struct IconMetrics {
+    u32 size;
+    i32 horizontal, vertical, wrap;
+    LogFont font;
+};
+static_assert(sizeof(LogFont) == 92 && sizeof(NonClientMetrics) == 504 && sizeof(IconMetrics) == 108);
+
+u64 fail(u32 error) {
+    *gp<u32>(t_self->teb + 0x68) = error;
+    return 0;
+}
+
+template<class T>
+u64 output(u64 address, const T& value, size_t bytes = sizeof(T)) {
+    if (!AddressSpace::get().writable(address, bytes)) return fail(998);
+    std::memcpy(gp<void>(address), &value, bytes);
+    return 1;
+}
+
+u64 parameters(Call& c, u32 dpi) {
+    auto action = c.arg32(0);
+    auto size = c.arg32(1);
+    auto ptr = c.arg(2);
+    switch (action) {
+    case 0x59: return output(ptr, u64{0x04090409}); // SPI_GETDEFAULTINPUTLANG, even without a keyboard DLL
+    case 0x05: return output(ptr, 1); // border
+    case 0x0a: return output(ptr, 31); // keyboard speed
+    case 0x16: return output(ptr, 1); // keyboard delay
+    case 0x26: return output(ptr, 1); // drag full windows
+    case 0x68: case 0x6c: return output(ptr, 3); // wheel lines / characters
+    case 0x6a: return output(ptr, 400); // menu show delay
+    case 0x30: case 0x1f: case 0x29: case 0x2d: break;
+    default: return fail(50);
+    }
+    if (!dpi || action == 0x30) {
+        auto primary = client().window(WindowRequest{WindowOp::Monitor});
+        if (primary.error) return fail(primary.error);
+        if (action == 0x30) { // SPI_GETWORKAREA: no reserved taskbar on the emulated desktop
+            const auto& w = primary.window;
+            return output(ptr, WindowRect{w.x, w.y, i32(u32(w.x) + w.width), i32(u32(w.y) + w.height)});
+        }
+        dpi = static_cast<u32>(primary.value);
+    }
+    LogFont font{};
+    font.height = -i32((12ull * dpi + 48) / 96);
+    font.weight = 400;
+    font.charset = 1;
+    std::memcpy(font.face, u"Segoe UI", sizeof(u"Segoe UI"));
+    if (action == 0x1f) return output(ptr, font);
+    constexpr auto legacy = offsetof(NonClientMetrics, padding);
+    if (action == 0x29 ? (size != sizeof(NonClientMetrics) && size != legacy) : size != sizeof(IconMetrics))
+        return fail(87);
+    if (!AddressSpace::get().readable(ptr, sizeof(u32))) return fail(998);
+    u32 cb;
+    std::memcpy(&cb, gp<void>(ptr), sizeof(cb));
+    if (cb != size) return fail(87);
+    auto px = [dpi](u32 slot) { return dpi_metrics[slot].scale(dpi); };
+    if (action == 0x2d) return output(ptr, IconMetrics{size, px(18), px(19), 1, font});
+    NonClientMetrics metrics{size, 1, px(0), px(1), px(12), px(13), font,
+                             px(23), px(24), font, px(25), px(26), font, font, font, px(29)};
+    if (size == legacy) metrics.border += metrics.padding;
+    return output(ptr, metrics, size);
+}
+
+NTSYS(NtUserSystemParametersInfo) { return parameters(c, 0); }
+NTSYS(NtUserSystemParametersInfoForDpi) {
+    auto dpi = c.arg32(4);
+    return dpi && dpi <= 0xffff ? parameters(c, dpi) : fail(87);
+}
+NTSYS(NtUserScaleSystemMetricForDPIWithoutCache) {
+    auto slot = c.arg32(0), dpi = c.arg32(1);
+    if (slot >= std::size(dpi_metrics) || !dpi || dpi > 0xffff) return fail(87);
+    return dpi_metrics[slot].scale(dpi);
+}
+} // namespace
+} // namespace nt

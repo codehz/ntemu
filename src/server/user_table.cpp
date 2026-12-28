@@ -1,6 +1,8 @@
 #include "user_table.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include "system_colors.hpp"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -22,6 +24,33 @@ constexpr u64 window_offset(u32 index) {
 
 constexpr u32 server_proc = 0x40000;
 
+void init_metrics(UserShared& view, u16 dpi) {
+    auto& sm = view.metrics;
+    // USER32!GetSystemMetricsForDpi: row zero is the primary DPI, rows
+    // 1..17 cover 96..480 in steps of 24. Each row has 30 signed ints.
+    static_assert(offsetof(UserShared, reserved8ec) == 0x8ec && std::size(dpi_metrics) == 30);
+    std::memcpy(view.reserved1b54 + 2, &dpi, sizeof(dpi));
+    for (u32 row = 0; row < 18; ++row) {
+        i32 values[30];
+        for (u32 i = 0; i < std::size(values); ++i) {
+            auto metric = dpi_metrics[i];
+            values[i] = metric.scale(row ? 72 + row * 24 : dpi);
+            if (!row) sm[metric.index] = values[i];
+        }
+        std::memcpy(view.reserved8ec + row * sizeof(values), values, sizeof(values));
+    }
+    sm[5] = sm[6] = 1; // border
+    sm[7] = sm[8] = 3; // fixed frame
+    sm[19] = sm[81] = 1; // mouse present, same display format
+    sm[34] = sm[28];
+    sm[35] = sm[29];
+    sm[36] = sm[37] = sm[68] = sm[69] = 4; // double-click and drag distances
+    sm[43] = 3; // mouse buttons
+    sm[45] = sm[46] = 2; // edge
+    sm[47] = sm[57] = 160;
+    sm[48] = sm[58] = sm[4] + 2 * sm[8];
+}
+
 [[noreturn]] void mapping_failed() {
     logf("fatal: cannot initialize USER shared memory");
     _exit(70);
@@ -41,6 +70,14 @@ UserTable::UserTable() {
     close(writable);
     view_ = static_cast<UserShared*>(host);
     view_->handle_count = UserShared::capacity;
+    // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
+    static_assert(std::size(system_colors) == 31);
+    std::memcpy(static_cast<u8*>(host) + 0x11d8, system_colors, sizeof(system_colors));
+    for (u64 i = 0; i < std::size(system_colors); ++i) {
+        u64 brush = 0x900020 + i;
+        std::memcpy(static_cast<u8*>(host) + 0x1258 + i * sizeof(brush), &brush, sizeof(brush));
+    }
+    view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
     init_class_atoms(reinterpret_cast<u64>(view_));
     // IsWindowVisible walks +0x30 until a desktop fnid, even for top-level
     // windows. GWLP_HWNDPARENT substitutes +0x40 for a desktop parent.
@@ -86,6 +123,7 @@ void UserTable::set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 
         d.bounds = m.bounds;
         view_->metrics[0] = width;
         view_->metrics[1] = height;
+        init_metrics(*view_, m.dpi);
         ++view_->dpi_serial;
     } else {
         view_->monitors[index - 1].next = m.self;

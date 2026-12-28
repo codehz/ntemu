@@ -1,0 +1,26 @@
+#pragma once
+#include "nt.hpp"
+
+namespace nt {
+// COLORREF (00BBGGRR), indexed by COLOR_*; shared with GDI stock brushes.
+inline constexpr u32 system_colors[] = {
+    0xc8c8c8, 0x000000, 0xd1b499, 0xdbcdbf, 0xf0f0f0, 0xffffff, 0x646464,
+    0x000000, 0x000000, 0x000000, 0xb4b4b4, 0xfcf7f4, 0xababab, 0xd77800,
+    0xffffff, 0xf0f0f0, 0xa0a0a0, 0x6d6d6d, 0x000000, 0x000000, 0xffffff,
+    0x696969, 0xe3e3e3, 0x000000, 0xe1ffff, 0x000000, 0xcc6600, 0xead1b9,
+    0xf2e4d7, 0xd77800, 0xf0f0f0,
+};
+
+// USER32's compact DPI cache index -> SM_* index and logical pixels at 96 DPI.
+struct SystemMetric {
+    u32 index;
+    i32 pixels;
+    constexpr i32 scale(u32 dpi) const { return i32((pixels * u64(dpi) + 48) / 96); }
+};
+inline constexpr SystemMetric dpi_metrics[] = {
+    {2,17}, {3,17}, {4,30}, {9,17}, {10,17}, {11,32}, {12,32}, {13,32}, {14,32},
+    {15,20}, {20,17}, {21,17}, {30,42}, {31,29}, {32,4}, {33,4}, {28,136}, {29,46},
+    {38,75}, {39,75}, {49,16}, {50,16}, {51,22}, {52,26}, {53,21}, {54,19}, {55,19},
+    {71,15}, {72,15}, {92,4},
+};
+} // namespace nt

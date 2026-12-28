@@ -9,6 +9,7 @@
 #include <utility>
 #include "boot.hpp"
 #include "frame_geometry.hpp"
+#include "system_colors.hpp"
 #include "kernel_client.hpp"
 #include "surface.hpp"
 #include "syscall.hpp"
@@ -100,7 +101,7 @@ u32 publish(u32 index, u32 unique, GdiObject o) {
     u64 encoded = o.dc ? reinterpret_cast<u64>(o.dc->attr) ^ table : 0;
     if (o.region) encoded = reinterpret_cast<u64>(o.region) ^ table;
     objects.emplace(h, std::move(o));
-    gp<Entry>(table)[index] = {0, index < 32 ? 0u : u32(process().pid), u16(unique), u8(unique & 31), 0, encoded};
+    gp<Entry>(table)[index] = {0, (unique & 128) ? 0u : u32(process().pid), u16(unique), u8(unique & 31), 0, encoded};
     return h;
 }
 
@@ -176,6 +177,12 @@ u64 init_gdi() {
         if (type == bitmap) o.bits.resize(1);
         stock[id] = publish(id + 1, type | 128, std::move(o));
         gp<u64>(table + metadata + 0xb0)[id] = stock[id];
+    }
+    // GetSysColorBrush reads these handles directly from session SERVERINFO.
+    for (u32 i = 0; i < std::size(system_colors); ++i) {
+        GdiObject o;
+        o.color = system_colors[i];
+        publish(32 + i, brush | 128, std::move(o));
     }
     return table;
 }
