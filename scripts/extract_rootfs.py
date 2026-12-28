@@ -2,7 +2,7 @@
 """Extracts the minimal Windows root that ntemu needs from a Windows 11 x64 ISO.
 
 usage: scripts/extract_rootfs.py [--iso PATH] [--wim PATH] [--index 3] [--dest rootfs]
-                                 [--add 'Windows/System32/foo.dll' ...]
+                                 [--cli] [--gui] [--add 'Windows/System32/foo.dll' ...]
 
 The Windows ISO is not part of this repository and no Windows file is. The script extracts
 `sources/install.wim` from the ISO with 7z when needed, then pulls the files ntemu uses out of
@@ -60,6 +60,28 @@ CLI = [f"Windows/System32/{name}" for name in (
     "zh-CN/wininet.dll.mui", "zh-CN/iertutil.dll.mui", "zh-CN/winhttp.dll.mui",
 )] + ["Windows/SystemResources/wininet.dll.mun"]
 
+# Classic desktop applications, their resources and the native common controls.
+GUI = [f"Windows/System32/{name}" for name in (
+    "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
+    "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll",
+    "msctf.dll", "kbdus.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
+    "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
+    "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",
+    "ntmarta.dll", "netapi32.dll", "wkscli.dll", "samcli.dll", "dsparse.dll",
+    "winsta.dll", "cfgmgr32.dll", "clbcatq.dll", "powrprof.dll",
+    "zh-CN/getuname.dll.mui",
+    "zh-CN/winver.exe.mui", "zh-CN/notepad.exe.mui", "zh-CN/charmap.exe.mui",
+    "zh-CN/user32.dll.mui", "zh-CN/comctl32.dll.mui", "zh-CN/comdlg32.dll.mui",
+    "zh-CN/shell32.dll.mui", "zh-CN/uxtheme.dll.mui",
+)] + [
+    "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",
+    "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
+    "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
+    "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",
+] + [f"Windows/Fonts/{name}" for name in (
+    "segoeui.ttf", "segoeuib.ttf", "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc",
+)]
+
 # Directories the default environment points at.
 DIRS = [
     "Users/user/Desktop", "Users/user/Documents", "Users/user/Downloads",
@@ -81,6 +103,7 @@ def parse_args(root):
     ap.add_argument("--dest", default=os.path.join(root, "rootfs"))
     ap.add_argument("--add", action="append", default=[], help="extra file path or glob")
     ap.add_argument("--cli", action="store_true", help="include make compat tools and dependencies (zh-CN)")
+    ap.add_argument("--gui", action="store_true", help="include --cli and desktop applications, fonts and resources (zh-CN)")
     return ap.parse_args()
 
 
@@ -130,7 +153,8 @@ def main():
     # Listing is needed for exact case: WIM paths are case-sensitive (KernelBase.dll, HOSTNAME.EXE).
     cache = os.path.join(root, ".work", f"wim{args.index}.list")
     all_paths = image_paths(wim, args.index, cache)
-    wanted, missing = select_paths(all_paths, CORE + (CLI if args.cli else []) + args.add)
+    requested = CORE + (CLI if args.cli or args.gui else []) + (GUI if args.gui else [])
+    wanted, missing = select_paths(all_paths, requested + args.add)
     if missing:
         print("warning: not in the image:", ", ".join(missing), file=sys.stderr)
 

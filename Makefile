@@ -150,6 +150,15 @@ build/tests/%.exe: tests/guest/%.c tests/guest/win.h
 
 tests: $(TEST_EXES)
 
+build/gui_classes.exe: tools/gui_classes.c tests/guest/win.h tests/guest/user_window.h
+	@mkdir -p build
+	$(TEST_CLANG_WIN) -Itests/guest $< -o build/gui_classes.obj
+	$(LLD_WIN) build/gui_classes.obj /usr/lib/wine/x86_64-windows/libuser32.a /out:$@
+
+.PHONY: gui-baseline
+gui-baseline: all build/gui_classes.exe
+	python3 tests/gui_baseline.py
+
 test: all $(TEST_EXES)
 	@sh tests/run.sh ./build/ntemu build/tests
 
