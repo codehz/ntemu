@@ -34,6 +34,8 @@
 
 P9.4 字体基线：默认 rootfs 包含 Segoe UI 常规、粗体、中文和符号字体及 `TextShaping.dll`。`user_font`、`user_enumfont`、`user_glyph` 和原生控件测试在 headless 下运行，不替代桌面应用的视觉验收。
 
+GDI 灰度文字统一对中英文和标点使用自动微调，保留抗锯齿。Xvfb 192 DPI 下检查原版中文注册表编辑器路径栏的 `HKEY_CLASSES_ROOT` 和列表中的“(默认)”；不使用 ClearType，不保证与 Windows 的笔画粗细完全一致。
+
 ## M1：基础桌面交互
 
 ### P9.7 对话框与模态交互（基础交互通过，视觉验收未完成）

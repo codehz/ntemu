@@ -16,12 +16,15 @@ namespace nt {
 namespace {
 using namespace gdi_detail;
 
+// Keep Cairo output and device glyph metrics on the same grid.
+constexpr FT_Int32 device_hint = FT_LOAD_FORCE_AUTOHINT;
+
 // Both measurement and drawing realize the same logical font on a Cairo image DC.
 TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
     auto face = upcase(std::u16string(f.face));
     bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
     if (auto ft = font_face(f.face, f.weight, f.italic)) {
-        auto font = cairo_ft_font_face_create_for_ft_face(ft, 0);
+        auto font = cairo_ft_font_face_create_for_ft_face(ft, device_hint);
         cairo_set_font_face(cr, font);
         cairo_font_face_destroy(font);
         fixed = FT_IS_FIXED_WIDTH(ft);
@@ -105,11 +108,11 @@ int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32
             u32 glyph = indexed ? ch : font_glyph(primary, ch);
             auto fallback = !indexed && !glyph ? font_face(f.face, f.weight, f.italic, ch) : nullptr;
             if (fallback) {
+                glyph = font_glyph(fallback, ch);
                 cairo_save(cr);
-                auto face = cairo_ft_font_face_create_for_ft_face(fallback, 0);
+                auto face = cairo_ft_font_face_create_for_ft_face(fallback, device_hint);
                 cairo_set_font_face(cr, face);
                 cairo_font_face_destroy(face);
-                glyph = font_glyph(fallback, ch);
             }
             cairo_glyph_t g{glyph, x + width, y};
             cairo_glyph_extents(cr, &g, 1, &ext);
@@ -209,7 +212,7 @@ bool char_widths(Call& c, bool abc) {
         auto id = indexed ? ch : font_glyph(face, ch);
         // Uniscribe caches indexed ABCs as floats but lays out device glyphs.
         // Use the same hinted advances as GetCharABCWidthsI and text output.
-        if (FT_Load_Glyph(face, id, integer || indexed ? FT_LOAD_DEFAULT : FT_LOAD_NO_HINTING)) return false;
+        if (FT_Load_Glyph(face, id, integer || indexed ? device_hint : FT_LOAD_NO_HINTING)) return false;
         auto& m = face->glyph->metrics;
         if (abc) {
             emit(m.horiBearingX);
@@ -234,7 +237,8 @@ NTSYS(NtGdiGetGlyphOutline) {
     if (!face) return invalid;
     u32 id = flags & 0x80 ? c.arg32(1) : font_glyph(face, c.arg32(1));
     FT_Set_Transform(face, &transform, nullptr);
-    auto error = FT_Load_Glyph(face, id, FT_LOAD_NO_BITMAP | ((flags & 0x100) ? FT_LOAD_NO_HINTING : 0));
+    auto hint = flags & 0x100 ? FT_LOAD_NO_HINTING : device_hint;
+    auto error = FT_Load_Glyph(face, id, FT_LOAD_NO_BITMAP | hint);
     FT_Set_Transform(face, nullptr, nullptr);
     auto g = face->glyph;
     if (error || FT_Render_Glyph(g, format == 1 ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL)) return invalid;
