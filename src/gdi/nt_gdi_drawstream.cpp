@@ -70,6 +70,32 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& src, Grid g) {
     if (reversed) std::swap(l,r);
     if (l >= r || t >= b || r-l > INT32_MAX || b-t > INT32_MAX) return;
     i64 w = g.right-g.sx, h = g.bottom-g.sy;
+    // UxTheme draws a nine-grid background and a centered glyph in two
+    // successive streams. Match the state strips, not particular atlas sizes.
+    auto& dc = out.d;
+    int states = std::exchange(dc.theme_states, 0);
+    if (src.dib && src.dib->session && dc.target && dc.dpi > 96 && !reversed &&
+        src.width == w && src.height % h == 0 && src.height > h && g.sy % h == 0) {
+        if (!(g.flags & direct) && (g.l || g.r || g.t || g.b)) {
+            dc.theme_grid = {l,t,r,b};
+            dc.theme_states = src.height / h;
+        } else if (states == src.height / h && g.flags == (direct | alpha) &&
+                   r-l == w && b-t == h && clip.l == l && clip.t == t && clip.r == r && clip.b == b) {
+            auto cell = dc.theme_grid;
+            auto width = cell.r-cell.l, height = cell.b-cell.t;
+            i64 gw = (w*dc.dpi + 48)/96, gh = (h*dc.dpi + 48)/96;
+            if (gw <= width && gh <= height && l == cell.l + (width-w)/2 && t == cell.t + (height-h)/2) {
+                l = cell.l + (width-gw)/2;
+                t = cell.t + (height-gh)/2;
+                r = l + gw;
+                b = t + gh;
+                // Scale the glyph's own stream clip, never the DC clip.
+                clip = dc.clip.intersect({l,t,r,b});
+                g.flags &= ~direct;
+                g.l = g.r = g.t = g.b = 0;
+            }
+        }
+    }
     if (g.flags & direct) {
         if (reversed) {
             l = std::max(l,r-w);

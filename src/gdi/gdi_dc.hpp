@@ -66,6 +66,9 @@ struct DC {
     u64 hwnd = 0;
     i64 screen_x = 0, screen_y = 0;
     u32 dpi = 96;
+    // The next UxTheme stream can overlay a native-size glyph on this grid.
+    Box theme_grid{};
+    int theme_states = 0;
 };
 
 DC* lookup_dc(u64 h);

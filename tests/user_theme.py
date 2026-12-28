@@ -47,6 +47,7 @@ with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
         line = process.stdout.readline()
         if line != 'Aero ready\n':
             raise RuntimeError(f'theme publisher failed: {line}')
+        print(run(consumer + ['--immersive']), end='')
         with sp.Popen(consumer + ['--first'], env=env, text=True, stdout=sp.PIPE) as first:
             try:
                 second = run(consumer + ['--second'])

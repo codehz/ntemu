@@ -187,6 +187,18 @@ void mainCRTStartup(void) {
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!lstrcmpA(arg, "--watch")) watch();
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
+    if (!lstrcmpA(arg, "--immersive")) {
+        HANDLE ux = GetModuleHandleA("uxtheme.dll");
+        DWORD (*lookup)(const WORD*) = GetProcAddress(ux, (const char*)96);
+        DWORD (*color)(DWORD, DWORD, BOOL, DWORD) = GetProcAddress(ux, "GetImmersiveColorFromColorSetEx");
+        CHECK(lookup && color);
+        DWORD light = lookup(L"ImmersiveSystemAccentLight1"), dark = lookup(L"ImmersiveSystemAccentDark1");
+        CHECK(light == 3 && dark == 5 && lookup(L"ImmersiveSystemAccent") == 4);
+        DWORD white = lookup(L"ImmersiveSystemTextDarkTheme");
+        CHECK(white != 0xffffffff && (color(100, white, 1, 0) & 0xffffff) == 0xffffff);
+        test_out("immersive colors ok\n");
+        ExitProcess(0);
+    }
     if (!lstrcmpA(arg, "--native-dark")) {
         CHECK(IsThemeActive() && IsAppThemed());
         HANDLE button = OpenThemeData(0, L"DarkMode_DarkTheme::Button");

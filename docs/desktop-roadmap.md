@@ -143,6 +143,8 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX8 动态强调色**：`nttheme.exe` 监听模拟 HKCU `Software\Microsoft\Windows\DWM\AccentColor`（DWORD，AABBGGRR）。文本选区和系统菜单高亮跟随强调色，文字按亮度选择黑白；删除值恢复当前模式默认色。高对比度保留专用黄底黑字，退出后使用最新强调色。Xvfb 在 96/192 DPI 检查记事本选区和查找窗口禁用按钮文字。未改写 `.msstyles` 中固定颜色的图像资源。
 
+**UX8 沉浸式颜色与高 DPI**：模拟 HKCU `Software\Microsoft\Windows\CurrentVersion\Explorer\Accent` 下有完整的 32 字节 `AccentPalette` 时，使用原版 UxTheme 的 `ImmersiveSystemAccentDark1`（浅色应用）和 `ImmersiveSystemAccentLight1`（深色应用）选择选区资源，缺失时沿用 DWM 强调色。高对比度仍使用专用配色。Xvfb 在 96/192 DPI 验证选区切换及 Aero 标题按钮和滚动条箭头的居中图符，不改写主题文件。
+
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 
 未指定字体的对话框按中文版 Windows 11 的默认单位布局（96 DPI 下 8×16），消息框使用微软雅黑 UI，编辑框保留字符外伸余量。`user_dialog` 检查默认按钮尺寸及消息框交互，`user_metrics` 检查系统字体选择、焦点框及插入符宽度。非 96 DPI 的布局按比例推算，System 位图字体仍用替代字体绘制。

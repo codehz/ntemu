@@ -80,6 +80,36 @@ static DWORD registry_accent(void) {
     return valid ? value & 0xffffff : 0xffffffff;
 }
 
+// The pinned UxTheme maps SystemAccentLight3..Dark3 to palette slots
+// 1..7. Ask the DLL for the name and color, but check the current registry
+// snapshot: a palette-only edit can leave its process cache stale.
+static DWORD immersive_accent(DWORD mode) {
+    HANDLE key;
+    DWORD palette[8], type, size = sizeof(palette);
+    if (RegOpenKeyExW(HKCU, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", 0, 1, &key))
+        return registry_accent();
+    BOOL valid = !RegQueryValueExW(key, L"AccentPalette", 0, &type, (BYTE*)palette, &size) &&
+                 type == 3 && size == sizeof(palette);
+    RegCloseKey(key);
+    if (!valid) return registry_accent();
+
+    HANDLE ux = GetModuleHandleA("uxtheme.dll");
+    DWORD (*lookup)(const WORD*) = GetProcAddress(ux, (const char*)96);
+    DWORD (*preference)(BOOL, BOOL) = GetProcAddress(ux, "GetImmersiveUserColorSetPreference");
+    DWORD (*color)(DWORD, DWORD, BOOL, DWORD) = GetProcAddress(ux, "GetImmersiveColorFromColorSetEx");
+    if (!lookup || !preference || !color) return registry_accent();
+    BOOL dark = mode == DARK || mode == DARK_APPS;
+    DWORD id = lookup(dark ? L"ImmersiveSystemAccentLight1" : L"ImmersiveSystemAccentDark1");
+    if (id < 1 || id > 7) return registry_accent();
+    DWORD set = preference(1, 0);
+    DWORD value = color(set, id, 1, 0);
+    // A cached set may still reference the previous accent. Only accept
+    // opaque entries that belong to the current palette generation.
+    if ((value >> 24) != 0xff) return registry_accent();
+    if (((palette[id - 1] ^ value) & 0xffffff) != 0) return palette[id - 1] & 0xffffff;
+    return value & 0xffffff;
+}
+
 static DWORD registry_mode(void) {
     HANDLE key;
     if (!RegOpenKeyExW(HKCU, contrast, 0, 1, &key)) {
@@ -198,9 +228,10 @@ void mainCRTStartup(void) {
     HANDLE changed = requests[COMMAND_COUNT] = CreateEventA(0, 0, 0, 0);
     BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
     DWORD observed = registry_mode();
-    DWORD accent = registry_accent();
+    DWORD mode = startup_mode(observed);
+    DWORD accent = immersive_accent(mode);
     activate();
-    if (!set_mode(0x10000, startup_mode(observed), 0, 0)) test_fail("nttheme: color mode failed\n", 1);
+    if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
     if (!set_mode(0x10001, accent, 0, 0)) test_fail("nttheme: accent failed\n", 1);
     test_out("Aero ready\n");
     for (;;) {
@@ -215,22 +246,23 @@ void mainCRTStartup(void) {
             activate();
             test_out("Aero ready\n");
         } else {
-            DWORD mode;
+            BOOL apply = 1;
             if (command == COMMAND_COUNT || command == RELOAD) {
                 if (command == COMMAND_COUNT) watching = watch(root, changed);
-                mode = registry_mode();
-                DWORD next = registry_accent();
-                if (accent != next) {
-                    if (!set_mode(0x10001, next, 0, 0)) test_fail("nttheme: accent failed\n", 1);
-                    accent = next;
-                    if (command == COMMAND_COUNT && mode == observed) test_out("Accent ready\n");
-                }
-                // Unrelated HKCU writes must not undo a session override.
-                if (command == COMMAND_COUNT && mode == observed) continue;
-                observed = mode;
+                DWORD profile = registry_mode();
+                apply = command == RELOAD || profile != observed;
+                if (apply) mode = profile;
+                observed = profile;
             } else {
                 mode = command == SET_LIGHT ? LIGHT : command == SET_DARK ? DARK : CONTRAST;
             }
+            DWORD next = immersive_accent(mode);
+            if (accent != next) {
+                if (!set_mode(0x10001, next, 0, 0)) test_fail("nttheme: accent failed\n", 1);
+                accent = next;
+                if (!apply) test_out("Accent ready\n");
+            }
+            if (!apply) continue;
             if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
             test_out(mode == CONTRAST ? "High contrast ready\n" :
                      mode == DARK || mode == DARK_APPS ? "Dark ready\n" : "Light ready\n");
