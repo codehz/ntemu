@@ -431,6 +431,7 @@ struct KernelState {
         auto& session = sessions.entries.at(ps.proc->session_id);
         for (auto& [tid, thread] : ps.threads) session.windows.release_thread(*session.user_table, tid);
         session.user_table->release_process(ps.proc->pid);
+        session.atoms().release_process(ps.proc->pid);
         for (auto& [tid, thread] : ps.threads) {
             thread->desktop.reset();
             session.queues.erase(tid);

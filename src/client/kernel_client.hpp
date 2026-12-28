@@ -159,6 +159,8 @@ struct DirEntry {
 class KernelClient {
 public:
     NTSTATUS add_atom(std::u16string_view name, u16& id, bool pin = false);
+    NTSTATUS add_class_atom(std::u16string_view name, u16& id);
+    NTSTATUS delete_class_atom(u16 id);
     NTSTATUS find_atom(std::u16string_view name, u16& id);
     NTSTATUS register_window_message(std::u16string_view name, u16& id);
     NTSTATUS delete_atom(u16 id);

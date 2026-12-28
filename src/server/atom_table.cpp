@@ -85,7 +85,18 @@ NTSTATUS AtomTable::release(u16 id, bool property) {
     return st::SUCCESS;
 }
 
-void AtomTable::request(proto::BufIn& in, proto::BufOut& out) {
+void AtomTable::release_process(u64 pid) {
+    auto it = classes_.find(pid);
+    if (it == classes_.end()) return;
+    for (auto [id, count] : it->second) {
+        auto& entry = entries_.at(id);
+        entry.properties -= count - 1;
+        release_property(id);
+    }
+    classes_.erase(it);
+}
+
+void AtomTable::request(u64 pid, proto::BufIn& in, proto::BufOut& out) {
     using enum proto::AtomOp;
     auto op = static_cast<proto::AtomOp>(in.r32());
     auto value = in.r32();
@@ -93,6 +104,24 @@ void AtomTable::request(proto::BufIn& in, proto::BufOut& out) {
     if (!in.ok || in.at != in.n || value > 0xffff) return out.w32(st::INVALID_PARAMETER);
     u16 id = value;
     switch (op) {
+        case AddClass: {
+            if (id) return out.w32(st::INVALID_PARAMETER);
+            auto status = resolve(name, id, Property);
+            if (ok(status) && id >= 0xc000) {
+                ++classes_[pid][id];
+                retain_property(id);
+            }
+            out.w32(status);
+            if (ok(status)) out.w32(id);
+            return;
+        }
+        case DeleteClass: {
+            auto it = classes_.find(pid);
+            if (it == classes_.end() || !it->second.contains(id)) return out.w32(st::INVALID_HANDLE);
+            if (!--it->second.at(id)) it->second.erase(id);
+            release_property(id);
+            return out.w32(st::SUCCESS);
+        }
         case Add:
         case Pin:
         case Find:

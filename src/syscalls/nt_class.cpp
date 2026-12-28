@@ -120,10 +120,10 @@ NTSYS(NtUserRegisterClassExWOW) {
     u16 atom = static_cast<u16>(id.atom);
     if (atom) {
         if (atom >= 0xc000 || !ok(client().query_atom(atom, name))) return fail(87);
-    } else if (!ok(client().add_atom(name, atom))) return fail(8);
+    } else if (!ok(client().add_class_atom(name, atom))) return fail(8);
     Key key{atom, scope, scope == Scope::Local ? wc.instance : 0};
     if (classes.contains(key)) {
-        if (atom >= 0xc000) client().delete_atom(atom);
+        if (atom >= 0xc000) client().delete_class_atom(atom);
         return fail(1410); // ERROR_CLASS_ALREADY_EXISTS
     }
     LOG_TRACE("[class] register %s atom=%x fnid=%x proc=%llx extra=%u", narrow(name).c_str(), atom,
@@ -165,7 +165,7 @@ NTSYS(NtUserUnregisterClass) {
     if (it->second.use_count() != 1) return fail(1412); // ERROR_CLASS_HAS_WINDOWS
     const auto& wc = *it->second;
     *gp<MenuNames>(c.arg(2)) = {wc.menu_ansi, wc.menu_wide};
-    if (wc.atom >= 0xc000) client().delete_atom(static_cast<u16>(wc.atom));
+    if (wc.atom >= 0xc000) client().delete_class_atom(static_cast<u16>(wc.atom));
     classes.erase(it);
     return 1;
 }

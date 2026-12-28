@@ -93,18 +93,6 @@ NTSYS(NtUserFindWindowEx) {
     return reply.error ? fail(reply.error) : reply.value;
 }
 
-// RemovePropW resolves strings with GlobalFindAtomW before calling win32u.
-NTSYS(NtFindAtom) {
-    auto bytes = c.arg32(1);
-    if (!bytes || bytes > 510 || bytes % 2) return st::INVALID_PARAMETER;
-    auto& vm = AddressSpace::get();
-    if (!vm.readable(c.arg(0), bytes) || !vm.writable(c.arg(2), sizeof(u16))) return st::ACCESS_VIOLATION;
-    u16 id;
-    auto status = client().find_atom({gp<char16_t>(c.arg(0)), bytes / 2u}, id);
-    if (ok(status)) *gp<u16>(c.arg(2)) = id;
-    return status;
-}
-
 u64 property(Call& c, WindowOp op, bool named = false) {
     if (!c.arg(0)) return fail(1400);
     auto req = request(op, c.arg(0));

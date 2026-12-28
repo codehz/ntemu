@@ -316,10 +316,19 @@ NTSTATUS KernelClient::atom_request(proto::AtomOp op, std::u16string_view name, 
         *result = in.rstr();
         if (refs) *refs = usage;
         if (pinned) *pinned = flags != 0;
-    } else if (op != proto::AtomOp::Delete) {
+    } else if (op != proto::AtomOp::Delete && op != proto::AtomOp::DeleteClass) {
         id = in.r32();
     }
     return in.ok && in.at == in.n ? st::SUCCESS : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::add_class_atom(std::u16string_view name, u16& id) {
+    id = 0;
+    return atom_request(proto::AtomOp::AddClass, name, id);
+}
+
+NTSTATUS KernelClient::delete_class_atom(u16 id) {
+    return atom_request(proto::AtomOp::DeleteClass, {}, id);
 }
 
 NTSTATUS KernelClient::add_atom(std::u16string_view name, u16& id, bool pin) {
