@@ -151,6 +151,8 @@ NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
 
 剪贴板默认只在同一模拟会话的 Windows 进程间共享。启动新 server 前设置 `NTEMU_X11_CLIPBOARD=1`（X11/XWayland）或 `NTEMU_WAYLAND_CLIPBOARD=1`（原生 Wayland），可双向共享 Unicode 文本（含终止符最多 29,500 个 UTF-16 码元）。启用后，guest 可以读取及替换宿主剪贴板文本。原生 Wayland 使用标准数据设备，需要窗口获得键盘焦点，复制时需要有效输入序列号。
 
+输入法沿用宿主已有配置。原生 Wayland 用 `NTEMU_WAYLAND_IME=1` 启用 text-input-v3；X11/XWayland 用 `NTEMU_X11_XIM=1` 启用 XIM（构建时需 `xcb-imdkit`）。宿主负责选词，提交的文本送到 guest 焦点窗口，不切换 Windows HKL。未启用时仍由 XKB 转换按键。
+
 `NTEMU_DISPLAY=auto`（默认）优先连接现有 `$DISPLAY`，其次为原生 Wayland；也可指定 `x11`、`wayland` 或 `headless`。显示环境由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。X11 默认 `NTEMU_X11_WINDOW_MODE=hybrid`，主窗口与对话框由宿主管理，菜单、下拉列表和提示使用 override-redirect。`managed` 和 `unmanaged` 可强制切换策略，后者通常没有任务栏或 Alt+Tab 集成。原生 Wayland 的窗口位置由合成器决定。
 
 X11 后端按 `Xft.dpi` 将 96 DPI 应用的窗口、绘图和输入统一缩放。可用 `NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时使用 `NTEMU_X11_DPI=96`。该比例在启动时确定，整个 X 屏幕共用。

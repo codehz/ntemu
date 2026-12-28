@@ -44,7 +44,7 @@ struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
     XDpi dpi{c, screen};
-    XInput input{c, dpi};
+    XInput input;
     XOutputs outputs{c, screen, dpi};
     const i32& origin_x = outputs.origin_x;
     const i32& origin_y = outputs.origin_y;
@@ -59,7 +59,8 @@ struct XHost {
 #ifdef HAVE_XCB_PRESENT
     u8 present_opcode{};
 #endif
-    XHost(xcb_connection_t* connection, xcb_screen_t* root) : c(connection), screen(root) {
+    XHost(xcb_connection_t* connection, xcb_screen_t* root, int index)
+        : c(connection), screen(root), input(c, dpi, index) {
 #ifdef HAVE_XCB_PRESENT
         auto ext = xcb_get_extension_data(c, &xcb_present_id);
         if (ext && ext->present) {
@@ -240,7 +241,13 @@ struct XHost {
             property(w.xid, "_NET_WM_WINDOW_OPACITY", XCB_ATOM_CARDINAL,
                      {(p.layer_flags & 2) ? p.alpha * 0x01010101u : ~0u});
         w.surface.color_key(p);
+#ifdef HAVE_XIM
+        auto caret = w.state.caret;
+#endif
         w.state = p;
+#ifdef HAVE_XIM
+        w.state.caret = caret; // Only Pixels carries the surface-local caret.
+#endif
         outputs.scale(p);
         if (create) xcb_map_window(c, w.xid);
         if (owner_changed) transient(w);
@@ -291,9 +298,16 @@ struct XHost {
         if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
-        if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height)
+        if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height) {
+#ifdef HAVE_XIM
+            input.xim.caret(w.xid, w.state, p.caret);
+#endif
             w.surface.update(c, w.xid, depth, p, fd, dpi);
+        }
         if (p.kind == DisplayPacket::Hide) {
+#ifdef HAVE_XIM
+            input.xim.leave(w.xid);
+#endif
             input.capture(w.xid, w.state, false);
             handles.erase(w.xid);
             xcb_destroy_window(c, w.xid);
@@ -302,6 +316,9 @@ struct XHost {
     }
 
     void event(xcb_generic_event_t* e) {
+#ifdef HAVE_XIM
+        if (input.xim.filter(e)) return;
+#endif
         if (clipboard.event(e)) return;
         auto type = e->response_type & 127;
 #ifdef HAVE_XCB_PRESENT
@@ -432,10 +449,10 @@ int run_x11() {
     int status = -1;
     if (!xcb_connection_has_error(c)) {
         auto screen = xcb_setup_roots_iterator(xcb_get_setup(c));
-        while (index-- && screen.rem) xcb_screen_next(&screen);
+        for (int i = 0; i < index && screen.rem; ++i) xcb_screen_next(&screen);
         if (screen.rem && (screen.data->root_depth == 24 || screen.data->root_depth == 32)) {
             nt::report_x11(0, 0, 0, 0, 0, "connected");
-            status = nt::XHost(c, screen.data).run();
+            status = nt::XHost(c, screen.data, index).run();
         }
     }
     xcb_disconnect(c);

@@ -219,6 +219,10 @@ private:
     }
 
 public:
+    void commit(wl_surface* surface, u32 unit) {
+        if (surface == focus) message(surface, 0x102, unit, 1);
+    }
+
     std::function<void(const DisplayPacket&)> send;
     std::function<u64(wl_surface*, u32&)> lookup;
 

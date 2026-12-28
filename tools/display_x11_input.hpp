@@ -2,6 +2,7 @@
 #include "display_x11_dpi.hpp"
 #include "display.hpp"
 #include "display_keyboard.hpp"
+#include "display_xim.hpp"
 #include <cstdlib>
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon-x11.h>
@@ -94,7 +95,24 @@ public:
     static constexpr u32 mask = pointer_mask | XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE |
         XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
 
-    XInput(xcb_connection_t* c, const XDpi& scale) : conn(c), dpi(scale) {
+#ifdef HAVE_XIM
+    Xim xim;
+#endif
+    XInput(xcb_connection_t* c, const XDpi& scale, [[maybe_unused]] int screen) : conn(c), dpi(scale)
+#ifdef HAVE_XIM
+        , xim(c, screen, scale)
+#endif
+    {
+#ifdef HAVE_XIM
+        // Returned keys must bypass XIM on the second pass.
+        xim.unfiltered = [this](const DisplayPacket& win, const xcb_key_press_event_t& e) {
+            DisplayPacket p{};
+            p.kind = DisplayPacket::Message;
+            p.hwnd = win.hwnd;
+            p.projection = win.projection;
+            key(p, e, (e.response_type & 127) == XCB_KEY_PRESS);
+        };
+#endif
         if (!xkb_x11_setup_xkb_extension(c, XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION,
                                          XKB_X11_SETUP_XKB_EXTENSION_NO_FLAGS, nullptr, nullptr, &base, nullptr)) return;
         context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -148,14 +166,23 @@ public:
         p.projection = win.projection;
         switch (type) {
             case XCB_KEY_PRESS:
-            case XCB_KEY_RELEASE:
-                key(p, *reinterpret_cast<const xcb_key_press_event_t*>(raw), type == XCB_KEY_PRESS);
+            case XCB_KEY_RELEASE: {
+                auto& e = *reinterpret_cast<const xcb_key_press_event_t*>(raw);
+#ifdef HAVE_XIM
+                if (xim.forward(e, type == XCB_KEY_PRESS)) return true;
+#endif
+                key(p, e, type == XCB_KEY_PRESS);
                 return true;
+            }
             case XCB_FOCUS_IN:
             case XCB_FOCUS_OUT: {
                 auto& e = *reinterpret_cast<const xcb_focus_in_event_t*>(raw);
                 if (e.mode == XCB_NOTIFY_MODE_GRAB || e.mode == XCB_NOTIFY_MODE_UNGRAB ||
                     e.detail == XCB_NOTIFY_DETAIL_INFERIOR) return true;
+#ifdef HAVE_XIM
+                if (type == XCB_FOCUS_IN) xim.enter(e.event, win);
+                else xim.leave(e.event);
+#endif
                 if (type == XCB_FOCUS_OUT) {
                     translation.reset();
                     extra_buttons = 0;
@@ -186,6 +213,9 @@ public:
             case XCB_DESTROY_NOTIFY: {
                 auto xid = type == XCB_UNMAP_NOTIFY ? reinterpret_cast<const xcb_unmap_notify_event_t*>(raw)->window
                                                     : reinterpret_cast<const xcb_destroy_notify_event_t*>(raw)->window;
+#ifdef HAVE_XIM
+                xim.leave(xid);
+#endif
                 if (grabbed == xid) {
                     grabbed = 0; // X automatically releases a grab on an unviewable window.
                     extra_buttons = 0;

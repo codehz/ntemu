@@ -18,7 +18,7 @@ WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon '
 ifeq ($(WAYLAND),yes)
 WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 WL_XML := stable/xdg-shell/xdg-shell stable/viewporter/viewporter staging/fractional-scale/fractional-scale-v1 \
-          unstable/xdg-output/xdg-output-unstable-v1
+          unstable/xdg-output/xdg-output-unstable-v1 unstable/text-input/text-input-unstable-v3
 ifneq ($(wildcard $(WP)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml),)
 WL_XML += staging/xdg-toplevel-icon/xdg-toplevel-icon-v1
 endif
@@ -42,6 +42,9 @@ X11 := $(shell pkg-config --exists $(X11_PKGS) && echo yes)
 ifeq ($(X11),yes)
 DISPLAY_SRC += tools/display_x11.cpp
 DISPLAY_FLAGS += -DHAVE_X11 $(shell pkg-config --cflags --libs $(X11_PKGS))
+ifneq ($(shell pkg-config --exists xcb-imdkit && echo yes),)
+DISPLAY_FLAGS += -DHAVE_XIM $(shell pkg-config --cflags --libs xcb-imdkit)
+endif
 ifneq ($(shell pkg-config --exists xcb-xfixes && echo yes),)
 DISPLAY_FLAGS += -DHAVE_XCB_XFIXES $(shell pkg-config --cflags --libs xcb-xfixes)
 endif

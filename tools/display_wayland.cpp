@@ -8,6 +8,7 @@
 #include "display_outputs.hpp"
 #include "display_roles.hpp"
 #include "display_wayland_clipboard.hpp"
+#include "display_text_input.hpp"
 
 namespace nt {
 namespace {
@@ -26,6 +27,7 @@ struct Host {
     wl_surface* cursor{};
     DisplayInput input;
     WaylandClipboard clipboard;
+    DisplayTextInput text_input;
     DisplayIdentity identity;
     DisplayOutputs outputs;
     std::map<u64, Window> windows;
@@ -44,9 +46,12 @@ struct Host {
         } else if (!strcmp(type, wl_seat_interface.name)) {
             input.bind(registry, id, version);
             clipboard.attach(input.current_seat());
+            text_input.attach(input.current_seat());
         } else if (!strcmp(type, wl_data_device_manager_interface.name)) {
             clipboard.bind(registry, id, version, input.current_seat());
         } else {
+            if (auto ime = getenv("NTEMU_WAYLAND_IME"); ime && !strcmp(ime, "1"))
+                text_input.bind(registry, id, type);
             outputs.bind(registry, id, type, version);
             identity.bind(registry, id, type);
         }
@@ -55,6 +60,7 @@ struct Host {
     void remove(u32 id) {
         input.remove(id);
         clipboard.remove(id, input.current_seat());
+        text_input.attach(input.current_seat());
         auto it = outputs.screens.find(id);
         if (it == outputs.screens.end()) return;
         for (auto& [hwnd, win] : windows) win.scale.entered.erase(it->second.output);
@@ -73,6 +79,7 @@ struct Host {
             [](void* data, wl_registry*, u32 id) { static_cast<Host*>(data)->remove(id); }
         };
         input.send = display_send;
+        text_input.send = [this](wl_surface* surface, u32 unit) { input.commit(surface, unit); };
         input.lookup = [this](wl_surface* s, u32& scale) -> u64 {
             scale = 120; // Wayland pointer coordinates already use guest logical units.
             for (auto& [hwnd, win] : windows) if (win.surface == s) return hwnd;
@@ -104,6 +111,7 @@ struct Host {
             if (child == windows.end()) break;
             hide(child->first);
         }
+        text_input.forget(it->second.surface);
         input.forget(it->second.surface);
         windows.erase(it);
     }
@@ -143,6 +151,7 @@ struct Host {
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
+                if (p.caret_mask) text_input.caret(win.surface, p.caret);
                 if (fd >= 0) win.buffers.update(p, fd);
                 else if (win.top && (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize))
                     input.drag(win.top, p);
@@ -203,6 +212,7 @@ struct Host {
 
     ~Host() {
         while (!windows.empty()) hide(windows.begin()->first);
+        text_input.shutdown();
         clipboard.shutdown();
         input.shutdown();
         if (cursor) wl_surface_destroy(cursor);

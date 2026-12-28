@@ -47,6 +47,8 @@ Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换�
 
 **原生 Wayland 实测**：在 KDE Wayland 开启 `NTEMU_WAYLAND_CLIPBOARD=1`，记事本粘贴宿主文本 `Wayland 中文🌐` 并保存，追加小写 x 后全选复制。宿主回读与 UTF-8 文件一致；地球符号显示为缺字方框，数据往返未丢失。
 
+**宿主输入法实测**：沿用设备已有的 Fcitx5 `wowtype`，不修改系统配置。原生 Wayland（`NTEMU_WAYLAND_IME=1`）和 XWayland（`NTEMU_X11_XIM=1`）均在原版记事本中输入 `nihao`，候选窗显示在插入位置下方，空格选词后保存的内容恰为 `你好`。仅接收宿主提交的文字，不覆盖 guest 内联预编辑、上下文删除或 Windows IMM/TSF。
+
 两种后端的宿主共享均默认关闭，仅共享 Unicode 文本，含终止符最多 29,500 个 UTF-16 码元。自定义位图插入光标、完整输入法、实际 XWayland 高 DPI 和人工视觉体验未验收。
 
 ### P9.9 编辑与选择控件（部分基础）
