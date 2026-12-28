@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <numbers>
 #include "menu_position.hpp"
 #include "menu_layout.hpp"
 #include <cairo/cairo.h>
@@ -33,7 +34,7 @@ WindowReply window(u64 hwnd, WindowOp op = WindowOp::Lookup) {
 
 struct Item {
     u32 id;
-    bool enabled, checked, separator;
+    bool enabled, checked, radio, separator;
     u64 submenu;
     MenuLabel label;
     int caption, shortcut, text_height;
@@ -63,7 +64,7 @@ std::vector<Item> entries(u64 handle, u32 dpi) {
         bool separator = v.type & 0x800;
         auto sub = v.submenu ? reinterpret_cast<const UserMenu*>(base + v.submenu)->handle : 0;
         auto text = reinterpret_cast<const char16_t*>(base + v.text);
-        result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), separator, sub,
+        result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), bool(v.type & 0x200), separator, sub,
                           MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width),
                           frame_px(v.text_height, dpi), dpi});
     }
@@ -293,7 +294,9 @@ struct Popup {
                 parts.push_back({14, state, left, y, right, y + h}); // MENU_POPUPITEM
                 if (item.checked) {
                     parts.push_back({12, item.enabled ? 2 : 1, left, y, left + px(20), y + h});
-                    parts.push_back({11, item.enabled ? 1 : 2, left, y, left + px(20), y + h});
+                    // MENU_POPUPCHECK: checkmark (1/2) or radio bullet (3/4).
+                    int mark = (item.radio ? 3 : 1) + !item.enabled;
+                    parts.push_back({11, mark, left, y, left + px(20), y + h});
                 }
                 if (item.submenu) parts.push_back({16, item.enabled ? 1 : 2, right - px(menu_arrow), y, right, y + h});
             }
@@ -309,7 +312,10 @@ struct Popup {
             if (item.shortcut) runs.push_back({item.label.shortcut, right - px(menu_arrow + item.shortcut),
                                                top, system_colors[ink]});
             color(cr, ink);
-            if (item.checked) {
+            if (item.checked && item.radio) {
+                cairo_arc(cr, left + px(10), mid, px(3), 0, 2 * std::numbers::pi);
+                cairo_fill(cr);
+            } else if (item.checked) {
                 cairo_move_to(cr, left + px(6), mid);
                 cairo_line_to(cr, left + px(9), mid + px(3));
                 cairo_line_to(cr, left + px(15), mid - px(4));
@@ -541,11 +547,20 @@ void keyboard(Tracking& t, u32 key) {
         int i = key == 35 || key == 36 ? -1 : p.selected;
         select(t, step_item(p.items, i, key == 38 || key == 35 ? -1 : 1), false);
     } else if (key == 13 || key == 32) t.action = Tracking::Accept;
-    else for (int j = 0; j < int(p.items.size()); ++j) {
-        if (!p.items[j].enabled || !p.items[j].matches(key)) continue;
-        select(t, j, false);
-        t.action = Tracking::Accept;
-        break;
+    else {
+        // A unique mnemonic invokes immediately. Shared mnemonics move
+        // the highlight cyclically; Enter confirms the highlighted command.
+        int match = -1, n = p.items.size();
+        for (int step = 1; step <= n; ++step) {
+            int j = (p.selected + step) % n;
+            if (!p.items[j].enabled || !p.items[j].matches(key)) continue;
+            if (match >= 0) return select(t, match, false);
+            match = j;
+        }
+        if (match >= 0) {
+            select(t, match, false);
+            t.action = Tracking::Accept;
+        }
     }
 }
 
@@ -578,6 +593,10 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
         auto& p = t.levels[depth - 1];
         int i = p.hit(sx, sy);
         if (i < 0) continue;
+        if (p.items[i].separator) {
+            t.pop_to(depth);
+            return select(t, -1, true);
+        }
         if (depth < t.levels.size()) {
             if (i == p.selected) return; // crossing the trigger into its child
             t.pop_to(depth);
