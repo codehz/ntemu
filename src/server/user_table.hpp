@@ -71,6 +71,9 @@ struct UserShared {
     // DispatchMessageW calls +0x78 without checking the owning process.
     // Foreign callers must instead see the server-procedure flag.
     UserWindow foreign[capacity];
+    static constexpr u32 def_max = 0x81;
+    u8 def_messages[def_max / 8 + 1];
+    u8 client_messages[1];
 };
 
 namespace server {

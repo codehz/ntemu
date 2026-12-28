@@ -225,6 +225,8 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
     out.w32(r.msg.message);
     out.w64(r.msg.wparam);
     out.w64(r.msg.lparam);
+    out.w64(r.msg.hwnd);
+    out.w64(r.msg.cookie);
     std::vector<u8> response;
     call(Op::UserQueue, out.b, response, -1, wait_fd);
     proto::BufIn in(response);
@@ -232,8 +234,9 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
     reply.status = in.r32();
     if (ok(reply.status)) {
         reply.result = in.r32();
-        if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek))
-            reply.msg = {in.r32(), in.r32(), in.r64(), in.r64()};
+        if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
+                             r.op == QueueOp::Send || r.op == QueueOp::PollSend))
+            reply.msg = {in.r32(), in.r32(), in.r64(), in.r64(), in.r64(), in.r64()};
     }
     if (!in.ok) reply.status = st::UNSUCCESSFUL;
     return reply;

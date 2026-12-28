@@ -192,6 +192,11 @@ NTSTATUS connect_user(u64 info, u32 size) {
     *gp<u64>(info + 8) = user_view;
     *gp<u64>(info + 16) = user_view + offsetof(UserShared, entries);
     *gp<u32>(info + 24) = sizeof(UserEntry);
+    // SHAREDINFO +0x218/+0x228: inclusive maximum and byte bitmap.
+    // Even an empty client mask needs a readable byte for WM_NULL.
+    *gp<u32>(info + 0x220) = UserShared::def_max;
+    *gp<u64>(info + 0x228) = user_view + offsetof(UserShared, def_messages);
+    *gp<u64>(info + 0x238) = user_view + offsetof(UserShared, client_messages);
     return st::SUCCESS;
 }
 

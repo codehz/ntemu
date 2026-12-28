@@ -11,11 +11,12 @@ namespace nt {
 
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
-enum class QueueOp : u32 { Post, Quit, Peek, Get, Arm, Status, StatusReadonly };
+enum class QueueOp : u32 { Post, Quit, Peek, Get, Arm, Status, StatusReadonly, Send, PollSend, ReplySend };
 
 struct PostedMessage {
     u32 message = 0, time = 0;
     u64 wparam = 0, lparam = 0;
+    u64 hwnd = 0, cookie = 0;
 };
 
 struct QueueRequest {

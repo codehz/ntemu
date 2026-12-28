@@ -48,6 +48,9 @@ UserTable::UserTable() {
     messages.self = window_offset(UserShared::capacity);
     messages.handle = ~2ull; // HWND_MESSAGE
     messages.parent = desktop.self;
+    // DefWindowProc forwards text, WM_CLOSE and WM_NCCREATE to win32k.
+    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x10, 0x81})
+        view_->def_messages[msg / 8] |= 1u << (msg % 8);
     // CharToOemA translates in place; ANSI and OEM are both CP936.
     auto* ansi_to_oem = static_cast<u8*>(host) + 0x664;
     for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);

@@ -1,6 +1,8 @@
 #include "boot.hpp"
 #include "callback.hpp"
 #include "vm.hpp"
+#include "kernel_client.hpp"
+#include "window_call.hpp"
 
 namespace nt {
 namespace {
@@ -28,7 +30,19 @@ NTSYS(NtUserDispatchMessage) {
     if (!AddressSpace::get().readable(c.arg(0), 0x30)) return 0;
     DwordMessage packet{};
     std::memcpy(&packet, gp<void>(c.arg(0)), 0x20);
-    if (packet.hwnd || packet.message != wm_timer || !packet.lparam) return 0;
+    if (packet.hwnd) {
+        WindowRequest req{};
+        req.op = WindowOp::Lookup;
+        req.window.hwnd = packet.hwnd;
+        auto target = client().window(req);
+        if (target.error || target.window.tid != t_self->tid) {
+            *gp<u32>(t_self->teb + 0x68) = target.error ? target.error : 1400;
+            return 0;
+        }
+        if (packet.message != wm_timer || !packet.lparam)
+            return call_window_proc(c, target.window, packet.message, packet.wparam, packet.lparam,
+                                    [](Call&, u64 result) { return result; });
+    } else if (packet.message != wm_timer || !packet.lparam) return 0;
     packet.procedure = packet.lparam;
     packet.lparam = static_cast<u32>(perf_counter_100ns() / 10000);
     dispatch_user_callback(c, 2, &packet, sizeof(packet), message_result);

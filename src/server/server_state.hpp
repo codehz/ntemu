@@ -408,6 +408,8 @@ struct NtSession {
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
 };
 
+void ensure_window_queue(NtSession& session, u64 tid);
+
 struct SessionManager {
     static constexpr u32 services = 0, console = 1;
     std::map<u32, NtSession> entries{{services, {services, u"Services"}}, {console, {console, u"Console"}}};
