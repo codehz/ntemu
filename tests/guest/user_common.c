@@ -203,6 +203,17 @@ void mainCRTStartup(void) {
         CHECK(SetWindowTheme(button, L"", L"") == 0 && !GetWindowTheme(button));
         CHECK(SetWindowTheme(button, 0, 0) == 0 && GetWindowTheme(button));
         CHECK(DestroyWindow(button));
+        HWND scroll = control(parent, L"ScrollBar", 1, 4);
+        CHECK(GetWindowTheme(scroll));
+        SendMessageW(scroll, 0xe2, 0, 200); // SBM_SETRANGE
+        SendMessageW(scroll, 0xe0, 75, 1); // SBM_SETPOS
+        CHECK(SendMessageW(scroll, 0xe1, 0, 0) == 75);
+        CHECK(DestroyWindow(scroll));
+        HWND listbox = control(parent, L"ListBox", 0x200000, 5);
+        CHECK(SendMessageW(listbox, 0x180, 0, (LONG_PTR)L"Aero") == 0);
+        CHECK(SendMessageW(listbox, 0x186, 0, 0) == 0);
+        CHECK(SendMessageW(listbox, 0x188, 0, 0) == 0);
+        CHECK(DestroyWindow(listbox));
     } else {
         CHECK(!IsThemeActive());
         CHECK(!OpenThemeData(parent, L"ListView") && !GetWindowTheme(parent));

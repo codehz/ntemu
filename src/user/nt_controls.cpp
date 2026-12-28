@@ -7,6 +7,7 @@
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
+#include "image.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 #include "window.hpp"
@@ -92,6 +93,24 @@ struct DrawScrollPacket {
 };
 static_assert(sizeof(DrawScrollPacket) == 24);
 
+// USER32 callback 137 paints only the classic bar. The v6 assembly exports
+// the corresponding theme painter, using HWND rather than a desktop WND.
+struct ScrollExports {
+    u64 draw, detach;
+};
+
+ScrollExports scroll_exports() {
+    if (common_controls_path().empty() || !(user_view()->flags & 0x10)) return {};
+    auto& vm = AddressSpace::get();
+    for (const auto& section : vm.sections()) {
+        if (!section->image || section->nt_path != common_controls_path() ||
+            vm.section_at(section->mapped_base) != section) continue;
+        return {pe_export(section->mapped_base, "DrawScrollBar"),
+                pe_export(section->mapped_base, "DetachScrollBars")};
+    }
+    return {};
+}
+
 u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     if (!axes) return done ? done(c, result) : result;
     WindowRequest request{WindowOp::Lookup};
@@ -106,6 +125,7 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     int x = vertical ? right : f.left, y = vertical ? f.top : bottom;
     int thickness = frame_px(scroll_thickness, w.dpi);
     int r = vertical ? x + thickness : right, b = vertical ? bottom : y + thickness;
+    UserWindow::Rect bounds{x, y, r, b};
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
             if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom, thickness);
@@ -117,6 +137,26 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
                 else x += thickness, r -= thickness;
             }
             clip_dc(dc, x, y, r, b);
+            auto api = scroll_exports();
+            auto rsp = c.rsp();
+            auto rect = align_down(rsp - sizeof(bounds), 16);
+            if (api.draw && api.detach && AddressSpace::get().writable(rect, sizeof(bounds))) {
+                *gp<UserWindow::Rect>(rect) = bounds;
+                c.reg(REG_RSP) = rect;
+                auto entry = w;
+                entry.proc = api.draw;
+                // DrawScrollBar seeds its private range from GetScrollInfo.
+                // The system bar remains owned and tracked by USER32, so
+                // release the temporary control state before the next change.
+                return call_window_proc(c, entry, dc, rect, vertical, [=](Call& next, u64) mutable {
+                    next.reg(REG_RSP) = rsp;
+                    release_dc(dc);
+                    entry.proc = api.detach;
+                    return call_window_proc(next, entry, 0, 0, 0, [=](Call& last, u64) {
+                        return draw_axis(last, hwnd, axes, result, done);
+                    });
+                });
+            }
             DrawScrollPacket packet{hwnd, dc, vertical, 0};
             auto finish = [=](Call& next, NTSTATUS, u64, u32) {
                 release_dc(dc);

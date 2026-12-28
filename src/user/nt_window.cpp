@@ -139,6 +139,8 @@ const char16_t* redirected_control(u32 atom) {
         case 0xc000: return u"Button";
         case 0xc001: return u"Edit";
         case 0xc002: return u"Static";
+        case 0xc003: return u"ListBox";
+        case 0xc004: return u"ScrollBar";
         case 0xc005: return u"ComboBox";
         default: return nullptr;
     }
