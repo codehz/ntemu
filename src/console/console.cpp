@@ -581,7 +581,7 @@ NTSTATUS console_read(File& f, u64 buf, u32 len, u64& done) {
     proto::BufIn r(rsp);
     NTSTATUS s = static_cast<NTSTATUS>(r.r32());
     u32 n = r.r32();
-    if (!nt::ok(s)) return s;
+    if (s != st::SUCCESS) return s;
     if (n > len) n = len;
     if (n > 0) std::memcpy(gp<void>(buf), r.p + r.at, n);
     done = n;

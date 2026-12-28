@@ -113,6 +113,8 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
     for (u32 i = 0; i < nout_extra && in.ok; ++i) m.out_sizes.push_back(in.r32());
 
     State& st = state();
+    std::unique_lock reader(st.reader, std::defer_lock);
+    if (m.api == 0x01000005) reader.lock();
     std::unique_lock lk(st.mu, std::defer_lock);
     if (m.api != 0x02000001 && m.api != 0x03000029) lk.lock();
     NTSTATUS status = st::SUCCESS;
@@ -138,26 +140,26 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             else st.out_mode = m.get32(0);
             break;
         case 0x01000003:  // GetNumberOfConsoleInputEvents
-            if (!st.keys.empty() && st.pending_bytes.empty()) input_ready(st, false);
-            m.set32(0, static_cast<u32>(st.keys.size() / 2));
+            m.set32(0, static_cast<u32>(st.keys.size()));
             break;
         case 0x01000004: {  // GetConsoleInput {NumRecords, Flags, Unicode}
             u16 flags = m.get16(4);
             bool unicode = m.desc.size() > 6 && static_cast<u8>(m.desc[6]) != 0;
             bool nowait = (flags & 2) != 0;
             bool peek = (flags & 1) != 0;
-            if (!input_ready(st, !nowait)) {
+            if (!nowait) st.input.wait(lk, [&] { return !st.keys.empty() || st.input_closed; });
+            if (st.keys.empty()) {
                 m.set32(0, 0);
                 break;
             }
             u32 cap = m.out_sizes.empty() ? 0 : m.out_sizes[0] / 20;
             std::string buf;
             u32 n = 0;
-            while (n < cap && !st.keys.empty()) {
-                put_record(buf, st.keys.front(), unicode, st.in_cp);
-                if (!peek) st.keys.pop_front();
+            while (n < cap && n < st.keys.size()) {
+                put_record(buf, st.keys[n], unicode, st.in_cp);
                 ++n;
             }
+            if (!peek) st.keys.erase(st.keys.begin(), st.keys.begin() + n);
             m.set32(0, n);
             add_out(buf);
             info = buf.size();
@@ -167,26 +169,25 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             bool unicode = !m.desc.empty() && static_cast<u8>(m.desc[0]) != 0;
             u32 cap = m.out_sizes.empty() ? 0 : m.out_sizes[0];
             std::u16string text;
-            if (!st.pending_line.empty()) {
-                text = st.pending_line;
-            } else if (st.in_mode & ENABLE_LINE_INPUT) {
-                text = read_console_line(st, cap, unicode);
-                text += u"\r\n";
-            } else {
-                read_console_raw(st, text, cap / (unicode ? 2 : 1));
+            if (cap) status = read_console(st, lk, text);
+            if (status != st::SUCCESS || !cap) {
+                m.set32(16, 0);
+                break;
             }
-            size_t take = text.size();
+            size_t take = std::min<size_t>(text.size(), cap / (unicode ? 2 : 1));
             std::string bytes;
-            for (;;) {
-                bytes = unicode ? std::string(reinterpret_cast<const char*>(text.data()), text.size() * 2)
-                                : utf16_to_bytes(st.in_cp, text);
-                if (bytes.size() <= cap || take == 0) break;
-                --take;
+            if (unicode) bytes.assign(reinterpret_cast<const char*>(text.data()), take * 2);
+            else {
+                bytes = utf16_to_bytes(st.in_cp, text.substr(0, take));
+                while (bytes.size() > cap) {
+                    take -= (bytes.size() - cap + 3) / 4;
+                    bytes = utf16_to_bytes(st.in_cp, text.substr(0, take));
+                }
             }
             st.pending_line = text.substr(take);
-            add_out(bytes.substr(0, std::min<size_t>(bytes.size(), cap)));
-            m.set32(16, static_cast<u32>(std::min<size_t>(bytes.size(), cap)));
-            info = std::min<size_t>(bytes.size(), cap);
+            m.set32(16, bytes.size());
+            info = bytes.size();
+            outdata.push_back(std::move(bytes));
             break;
         }
         case 0x01000006: {  // WriteConsole {NumBytes, Unicode} + input data
@@ -247,14 +248,7 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
                 status = st::INVALID_PARAMETER;
                 break;
             }
-            if (!event && group) break; // Ctrl+C cannot target a process group.
-            std::lock_guard guard(members_mu);
-            u8 code = event;
-            for (auto& member : members) {
-                if (group && group != member.group) continue;
-                if (::send(member.fd, &code, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1)
-                    status = st::UNSUCCESSFUL;
-            }
+            status = send_control(event, group);
             break;
         }
         case 0x02000002:  // SetActiveScreenBuffer
@@ -657,31 +651,15 @@ void handle_client(int fd) {
             u32 kind = in.r32(), len = in.r32();
             (void)kind;
             State& st = state();
-            std::lock_guard lk(st.mu);
-            u16 tmp[4096];
-            u32 want = std::min<u32>(len, 4096 * 2);
-            std::u16string u16;
-            if (st.in_mode & ENABLE_LINE_INPUT) {
-                u16.clear();
-                if (!st.pending_line.empty()) u16 = st.pending_line;
-                else {
-                    u16 = read_console_line(st, want, false);
-                    u16 += u"\r\n";
-                }
-                std::string bytes = utf16_to_bytes(st.in_cp, u16);
-                u16.clear();
-                std::string outb = bytes.substr(0, std::min<size_t>(bytes.size(), len));
-                (void)tmp;
-                o.w32(0);
-                o.w32(static_cast<u32>(outb.size()));
-                if (!outb.empty()) o.raw(outb.data(), outb.size());
-            } else {
-                read_console_raw(st, u16, std::min<u32>(len, 4096));
-                std::string outb = utf16_to_bytes(st.in_cp, u16);
-                o.w32(0);
-                o.w32(static_cast<u32>(outb.size()));
-                if (!outb.empty()) o.raw(outb.data(), outb.size());
-            }
+            std::lock_guard reader(st.reader);
+            std::unique_lock lk(st.mu);
+            std::u16string text;
+            auto status = len ? read_console(st, lk, text) : st::SUCCESS;
+            std::string bytes = utf16_to_bytes(st.in_cp, text);
+            size_t count = std::min<size_t>(bytes.size(), len);
+            o.w32(status);
+            o.w32(count);
+            if (count) o.raw(bytes.data(), count);
         } else if (op == conproto::RawWrite) {
             u32 kind = in.r32();
             (void)kind;
@@ -727,6 +705,17 @@ void handle_client(int fd) {
 
 }  // namespace
 
+NTSTATUS send_control(u8 event, u32 group) {
+    if (!event && group) return st::SUCCESS; // Ctrl+C cannot target a group.
+    std::lock_guard guard(members_mu);
+    NTSTATUS status = st::SUCCESS;
+    for (auto& member : members) {
+        if (group && group != member.group) continue;
+        if (::send(member.fd, &event, 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) status = st::UNSUCCESSFUL;
+    }
+    return status;
+}
+
 }  // namespace nt::console_host
 
 namespace nt {
@@ -754,24 +743,32 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
         host_shutdown();
         return 1;
     }
+    auto& st = state();
+    st.input_closed = !st.raw_set;
     for (;;) {
         {
             std::lock_guard guard(members_mu);
             if (ever_attached && members.empty()) break;
         }
-        pollfd p{lfd, POLLIN, 0};
-        int pr = ::poll(&p, 1, 200);
+        pollfd p[] = {{lfd, POLLIN, 0}, {st.raw_set && !st.input_closed ? st.in_fd : -1, POLLIN, 0}};
+        int pr = ::poll(p, 2, 200);
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pr == 0) continue;
+        if (p[1].revents) pump_input(st);
+        if (!(p[0].revents & POLLIN)) continue;
         int fd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
         if (fd < 0) {
             if (errno == EINTR) continue;
             break;
         }
         std::thread(handle_client, fd).detach();
+    }
+    {
+        std::lock_guard guard(st.mu);
+        st.input_closed = true;
+        st.input.notify_all();
     }
     ::close(lfd);
     ::unlink(sock_path);

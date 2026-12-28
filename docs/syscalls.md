@@ -113,7 +113,9 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 `AttachConsole` 支持 `ATTACH_PARENT_PROCESS` 或同实例的活动 NT PID。`FreeConsole` 释放当前附着，`AllocConsole` 分配独立隐藏控制台，不启动原版 `conhost.exe`。已附着时不能重复分配或附着。
 
-`GenerateConsoleCtrlEvent` 支持同一控制台内广播 Ctrl+C、Ctrl+Break，以及按 `CREATE_NEW_PROCESS_GROUP` 组 ID 定向发送 Ctrl+Break。非零组 ID 不投递 Ctrl+C。处理器在独立 Windows 线程上运行；`SetConsoleCtrlHandler` 的忽略标志和默认处理由原版 KernelBase 处理。此处不包括 Linux 终端信号转发。
+`GenerateConsoleCtrlEvent` 支持同一控制台内广播 Ctrl+C、Ctrl+Break，以及按 `CREATE_NEW_PROCESS_GROUP` 组 ID 定向发送 Ctrl+Break。非零组 ID 不投递 Ctrl+C。处理器在独立 Windows 线程上运行；`SetConsoleCtrlHandler` 的忽略标志和默认处理由原版 KernelBase 处理。
+
+终端输入启用 `ENABLE_PROCESSED_INPUT` 时，即使没有挂起的读取，Ctrl+C 也会广播控制事件。正在等待输入的 `ReadConsoleW` 丢弃未完成行，成功返回零字符并设置 `ERROR_OPERATION_ABORTED`。关闭处理模式后 Ctrl+C 作为字符 `0x03` 读取。此行为针对终端输入字节，不转发外部 `kill -INT`。
 
 每个实例的 Session 1 持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
 

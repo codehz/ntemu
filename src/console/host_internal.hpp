@@ -3,6 +3,7 @@
 #include "console.hpp"
 #include <termios.h>
 #include <algorithm>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <vector>
@@ -28,6 +29,10 @@ struct KeyEvent {
 
 struct State {
     std::mutex mu;
+    std::mutex reader;
+    std::condition_variable input;
+    u64 interrupt = 0;
+    bool input_closed = false;
     int in_fd = 0, out_fd = 1;
     bool in_tty = false, out_tty = false;
     bool saved_ok = false;
@@ -65,8 +70,8 @@ void flush_paint(State& st);
 void newline(State& st);
 void write_text(State& st, const std::u16string& text);
 bool tty_ready(int timeout_ms);
-bool input_ready(State& st, bool wait, int timeout_ms = 100);
-std::u16string read_console_line(State& st, u32 cap_bytes, bool unicode);
-void read_console_raw(State& st, std::u16string& out, u32 cap);
+void pump_input(State& st);
+NTSTATUS read_console(State& st, std::unique_lock<std::mutex>& lock, std::u16string& text);
+NTSTATUS send_control(u8 event, u32 group);
 
 }  // namespace nt::console_host

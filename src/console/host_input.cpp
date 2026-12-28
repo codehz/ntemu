@@ -14,8 +14,7 @@ bool tty_ready(int timeout_ms) {
     return ::poll(&p, 1, timeout_ms) > 0;
 }
 
-bool fill_bytes(State& st, bool wait) {
-    if (!wait && !tty_ready(0)) return false;
+static bool fill_bytes(State& st) {
     char buf[256];
     for (;;) {
         ssize_t n = ::read(st.in_fd, buf, sizeof(buf));
@@ -40,10 +39,7 @@ void parse_keys(State& st) {
         u8 ch = static_cast<u8>(b[i]);
         if (ch == 0x1B) {
             if (i + 1 >= b.size()) {
-                if (tty_ready(20)) {
-                    fill_bytes(st, true);
-                    continue;
-                }
+                if (tty_ready(20)) break; // poll loop will collect the rest
                 push_key(st, 0x1B, 0x1B, 0);
                 ++i;
                 continue;
@@ -113,45 +109,49 @@ void parse_keys(State& st) {
     b.erase(0, i);
 }
 
-bool input_ready(State& st, bool wait, int timeout_ms) {
-    if (!st.pending_bytes.empty()) {
-        parse_keys(st);
-        if (!st.keys.empty()) return true;
+// The console host poll loop is the sole tty reader. Process Ctrl+C even
+// when the foreground program is waiting for something other than input.
+void pump_input(State& st) {
+    std::lock_guard guard(st.mu);
+    if (!fill_bytes(st)) st.input_closed = true;
+    if (st.in_mode & ENABLE_PROCESSED_INPUT) {
+        size_t at;
+        while ((at = st.pending_bytes.find('\x03')) != std::string::npos) {
+            st.pending_bytes.erase(0, at + 1);
+            st.keys.clear();
+            st.pending_line.clear();
+            ++st.interrupt;
+            if (st.in_mode & ENABLE_ECHO_INPUT) write_text(st, u"^C\r\n");
+            send_control(0, 0);
+        }
     }
-    if (!st.in_tty) return false;
-    if (!wait) {
-        if (!tty_ready(0)) return false;
-    } else if (!tty_ready(timeout_ms)) return false;
-    if (!fill_bytes(st, true)) return false;
     parse_keys(st);
-    return !st.keys.empty();
+    st.input.notify_all();
 }
 
-// Keeps ReadConsole's line-editing state across calls in the same console host.
-std::u16string read_console_line(State& st, u32 cap_bytes, bool unicode) {
-    if (!st.pending_line.empty() || !st.keys.empty()) {
-        // A previously read line or queued input events take precedence.
+NTSTATUS read_console(State& st, std::unique_lock<std::mutex>& lock, std::u16string& line) {
+    if (!st.pending_line.empty()) {
+        line.swap(st.pending_line);
+        return st::SUCCESS;
     }
-    std::u16string line;
+    const auto epoch = st.interrupt;
     bool echo = (st.in_mode & ENABLE_ECHO_INPUT) != 0;
-    bool processed = (st.in_mode & ENABLE_PROCESSED_INPUT) != 0;
+    bool cooked = (st.in_mode & ENABLE_LINE_INPUT) != 0;
     for (;;) {
-        int c = -2;
-        if (!st.keys.empty()) {
-            KeyEvent k = st.keys.front();
-            st.keys.pop_front();
-            if (!k.down) continue;
-            if (k.ch == u'\r' || k.vk == 0x0D) c = '\r';
-            else if (k.ch == u'\b' || k.vk == 0x08) c = '\b';
-            else if (k.ch) c = k.ch;
-            else continue;
-        } else if (!st.pending_bytes.empty()) {
-            parse_keys(st);
-            continue;
-        } else {
-            if (!fill_bytes(st, true)) return line;
-            parse_keys(st);
-            continue;
+        st.input.wait(lock, [&] { return !st.keys.empty() || st.input_closed || epoch != st.interrupt; });
+        if (epoch != st.interrupt) {
+            line.clear();
+            return st::ALERTED;
+        }
+        if (st.keys.empty()) return st::END_OF_FILE;
+        KeyEvent k = st.keys.front();
+        st.keys.pop_front();
+        if (!k.down || !k.ch) continue;
+        char16_t c = k.ch;
+        if (!cooked) {
+            line += c;
+            if (echo) write_text(st, line);
+            return st::SUCCESS;
         }
         if (c == '\r' || c == '\n') {
             if (echo) {
@@ -160,10 +160,8 @@ std::u16string read_console_line(State& st, u32 cap_bytes, bool unicode) {
                 newline(st);
                 flush_paint(st);
             }
-            if (line.empty() && unicode) {
-                // no-op
-            }
-            return line;
+            line += u"\r\n";
+            return st::SUCCESS;
         }
         if (c == '\b' || c == 0x7f) {
             if (!line.empty()) {
@@ -177,41 +175,11 @@ std::u16string read_console_line(State& st, u32 cap_bytes, bool unicode) {
             }
             continue;
         }
-        if (c == 3 && processed) {
-            // Ctrl+C: abandon the line and return an empty line.
-            if (echo) write_text(st, u"^C\r\n");
-            return u"";
-        }
-        char16_t uc = static_cast<char16_t>(c);
         if (c == 27) continue;
-        line += uc;
-        if (echo) write_text(st, std::u16string(1, uc));
+        line += c;
+        if (echo) write_text(st, std::u16string(1, c));
     }
-    (void)cap_bytes;
 }
 
-void read_console_raw(State& st, std::u16string& out, u32 cap) {
-    out.clear();
-    while (out.size() < cap) {
-        int c = -1;
-        if (!st.keys.empty()) {
-            KeyEvent k = st.keys.front();
-            st.keys.pop_front();
-            if (!k.down) continue;
-            if (k.ch) c = k.ch;
-            else continue;
-        } else if (!st.pending_bytes.empty()) {
-            parse_keys(st);
-            continue;
-        } else {
-            if (!fill_bytes(st, true)) break;
-            parse_keys(st);
-            continue;
-        }
-        out += static_cast<char16_t>(c);
-        if (st.in_mode & ENABLE_ECHO_INPUT) write_text(st, std::u16string(1, static_cast<char16_t>(c)));
-        break;
-    }
-}
 
 }  // namespace nt::console_host
