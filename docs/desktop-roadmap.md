@@ -113,6 +113,8 @@ Regedit 可从旧布局的窄树窗格拖动分隔条，拖动时显示可擦除
 
 Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标使用 Windows 原版资源。旧 rootfs 除 `SystemResources/imageres.dll.mun` 外还需补齐 `System32/imageres.dll`。`user_icons` 覆盖彩色图标创建、位图副本释放、缩放绘制和重复销毁，`user_blit` 覆盖 4 位和 8 位调色板位图。Xvfb 与 KDE XWayland 检查两侧图标，未逐项人工验收所有值类型。
 
+32 位图标的半透明边缘按覆盖率与背景混合，避免浅色背景上出现粉绿杂边。`user_icons` 无头回读白底上的透明、半透明像素，并检查单独绘制图像时保留原始颜色。
+
 Regedit 在 `HKCU\Console` 下拖动 11 行列表的列分界时，连续移动不再逐点积压；松手保留最终列宽。Xvfb 检查快速拖动和落点，KDE XWayland 200% 检查表头与内容对齐，不代表已验收所有刷新率下的流畅度。
 
 Regedit 树窗格内容超出可见范围时显示窗口滚动条，支持点击箭头、翻页和拖动滑块；折叠后内容放得下时收回滚动条。`user_scroll` 覆盖双轴同时显示和隐藏后客户区恢复，Xvfb 与 KDE XWayland 检查原版树窗格。主题外观未验收。

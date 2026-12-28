@@ -458,6 +458,15 @@ NTSYS(NtUserGetIconInfo) {
     return 1;
 }
 
+// RT_ICON stores straight BGRA. Keep it intact for GetIconInfo and DI_IMAGE;
+// only the AC_SRC_ALPHA blend consumes premultiplied color channels.
+constexpr u32 premultiply_icon(u32 p) {
+    u32 alpha = p >> 24;
+    if (alpha == 255 || !alpha) return alpha ? p : 0;
+    auto channel = [alpha](u8 c) { return (c * alpha + 127) / 255; };
+    return (alpha << 24) | (channel(p >> 16) << 16) | (channel(p >> 8) << 8) | channel(p);
+}
+
 NTSYS(NtUserDrawIconEx) {
     auto guard = lock_gdi();
     auto it = icons.find(c.arg(3));
@@ -479,7 +488,7 @@ NTSYS(NtUserDrawIconEx) {
             auto k = row + sample_axis(i,dst.l,dst.r,0,icon.width);
             auto& pixel = *out.at(i,j);
             auto p = icon.color[k];
-            if (flags == 3 && icon.alpha) pixel = source_over(p,pixel,0x01ff0000);
+            if (flags == 3 && icon.alpha) pixel = source_over(premultiply_icon(p),pixel,0x01ff0000);
             else if (flags == 3) pixel = (pixel & icon.mask[k]) ^ p;
             else pixel = flags == 1 ? icon.mask[k] : p;
         }

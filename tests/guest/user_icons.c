@@ -56,6 +56,19 @@ void mainCRTStartup(void) {
     CHECK(GetPixel(dc, 0, 0) == 0xff && GetPixel(dc, 3, 0) == 0xff00);
     CHECK(GetPixel(dc, 0, 3) == 0xff0000 && GetPixel(dc, 3, 3) == 0xffffff);
     CHECK(DestroyIcon(icon) && !DestroyIcon(icon));
+
+    // Overlay the white quadrant with straight-alpha edges. The mask is
+    // black even for the transparent pixel and must not affect DI_NORMAL.
+    resource[10] = 0x40ff0000;
+    resource[11] = 0x804080c0;
+    resource[12] = 0x00ff00ff;
+    resource[13] = 0x8000ffff;
+    icon = CreateIconFromResourceEx(resource, sizeof(resource), 1, 0x30000, 2, 2, 0);
+    CHECK(icon && DrawIconEx(dc, 2, 2, icon, 2, 2, 0, 0, 3));
+    CHECK(GetPixel(dc, 2, 2) == 0xffffff && GetPixel(dc, 3, 2) == 0xffff7f);
+    CHECK(GetPixel(dc, 2, 3) == 0xbfbfff && GetPixel(dc, 3, 3) == 0xdfbf9f);
+    CHECK(DrawIconEx(dc, 0, 0, icon, 2, 2, 0, 0, 2));
+    CHECK(GetPixel(dc, 1, 1) == 0xc08040 && DestroyIcon(icon));
     CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap) && DeleteDC(dc));
     test_out("user_icons ok\n");
     ExitProcess(0);
