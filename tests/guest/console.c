@@ -8,6 +8,22 @@ __declspec(dllimport) DWORD GetConsoleOutputCP(void);
 __declspec(dllimport) BOOL SetConsoleOutputCP(DWORD);
 __declspec(dllimport) BOOL GetConsoleMode(HANDLE, DWORD*);
 __declspec(dllimport) DWORD GetCurrentProcessId(void);
+__declspec(dllimport) DWORD GetConsoleProcessList(DWORD*, DWORD);
+
+static void members(DWORD count) {
+    DWORD ids[3] = {0, 0, 0x76543210};
+    if (count == 2) {
+        CHECK(GetConsoleProcessList(ids, 1) == 2);
+        CHECK(!ids[1]);
+    }
+    CHECK(GetConsoleProcessList(ids, 2) == count);
+    CHECK(ids[2] == 0x76543210);
+    if (count == 1) CHECK(ids[0] == GetCurrentProcessId());
+    if (count == 2) {
+        CHECK(ids[0] && ids[1] && ids[0] != ids[1]);
+        CHECK(ids[0] == GetCurrentProcessId() || ids[1] == GetCurrentProcessId());
+    }
+}
 
 static HANDLE start(const WORD* role, DWORD flags, HANDLE output) {
     char path[600], cmd[600];
@@ -66,20 +82,24 @@ void mainCRTStartup(void) {
         switch (role[0]) {
         case 'i':
             CHECK(GetConsoleOutputCP() == 65001);
+            members(2);
             CHECK(SetConsoleOutputCP(936));
             break;
         case 'n':
             CHECK(GetConsoleOutputCP() == 936);
+            members(1);
             CHECK(GetConsoleMode(out, &mode));
             CHECK(GetConsoleMode(GetStdHandle((DWORD)-10), &mode));
             break;
         case 'd':
             CHECK(!GetConsoleOutputCP());
+            members(0);
             CHECK(!out && !GetStdHandle((DWORD)-10) && !GetStdHandle((DWORD)-12));
             break;
         case 'r':
         case 's':
             CHECK(GetConsoleOutputCP() == (role[0] == 'r' ? 936 : 0));
+            members(role[0] == 'r' ? 1 : 0);
             CHECK(!GetStdHandle((DWORD)-10));
             CHECK(WriteFile(out, "o", 1, &n, 0) && n == 1);
             CHECK(WriteFile(GetStdHandle((DWORD)-12), "e", 1, &n, 0) && n == 1);
@@ -91,9 +111,11 @@ void mainCRTStartup(void) {
             break;
         case 'g':
             CHECK(GetConsoleOutputCP() == 65001);
+            members(2);
             CHECK(SetEvent(gate('R', 0)));
             CHECK(WaitForSingleObject(gate('G', 0), 5000) == WAIT_OBJECT_0);
             CHECK(GetConsoleOutputCP() == 65001);
+            members(1);
             CHECK(SetConsoleOutputCP(936) && GetConsoleOutputCP() == 936);
             CHECK(SetEvent(gate('D', 0)));
             break;
@@ -102,7 +124,9 @@ void mainCRTStartup(void) {
         ExitProcess(0);
     }
     CHECK(SetConsoleOutputCP(65001));
+    members(1);
     finish(start(L"i", 0, 0));
+    members(1);
     CHECK(GetConsoleOutputCP() == 936);
     CHECK(SetConsoleOutputCP(65001));
     finish(start(L"n", HIDDEN, 0));

@@ -14,7 +14,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -38,6 +37,12 @@ State& state() {
 namespace {
 
 // ---- console API dispatch ------------------------------------------------------------------
+
+// Only process keepalives register, not per-thread I/O sockets. Membership
+// must not wait for the screen lock while another client blocks on input.
+std::mutex members_mu;
+std::vector<u32> members;
+bool ever_attached = false;
 
 struct Msg {
     u32 con = 0, api = 0;
@@ -501,6 +506,18 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             emit_raw("\x1b]0;" + utf16_to_bytes(65001, st.title) + "\x07");
             break;
         }
+        case 0x03000029: {  // GetConsoleProcessList
+            if (m.desc.size() != sizeof(u32) || m.out_sizes.size() != 1) {
+                status = st::INVALID_PARAMETER;
+                break;
+            }
+            std::lock_guard guard(members_mu);
+            m.set32(0, members.size());
+            size_t bytes = members.size() * sizeof(u32);
+            if (bytes && bytes <= m.out_sizes[0])
+                outdata.emplace_back(reinterpret_cast<const char*>(members.data()), bytes);
+            break;
+        }
         case 0x0300001f: {  // GetConsoleWindow (no desktop here)
             add_out(std::string(8, '\0'));
             break;
@@ -593,20 +610,21 @@ void host_shutdown() {
     set_raw_terminal(st, false);
 }
 
-void handle_client(int fd, std::atomic<int>& attached, std::atomic<bool>& ever_attached) {
-    bool here = false;
+void handle_client(int fd) {
+    u32 pid = 0;
     u32 op = 0;
     std::vector<u8> body;
     while (conproto::recv_frame(fd, op, body)) {
         proto::BufIn in(body);
         proto::BufOut o;
         if (op == conproto::Attach) {
-            (void)in.r64();
-            if (!here) {
-                here = true;
-                attached.fetch_add(1);
-                ever_attached.store(true);
-            }
+            auto id = in.r64();
+            std::lock_guard guard(members_mu);
+            if (!in.ok || !id || id > UINT32_MAX || pid ||
+                std::find(members.begin(), members.end(), id) != members.end()) break;
+            pid = static_cast<u32>(id);
+            members.push_back(pid);
+            ever_attached = true;
             o.w32(0);
         } else if (op == conproto::GetServerPid) {
             o.w32(0);
@@ -676,8 +694,11 @@ void handle_client(int fd, std::atomic<int>& attached, std::atomic<bool>& ever_a
         }
         if (!conproto::send_frame(fd, op, o.b)) break;
     }
+    if (pid) {
+        std::lock_guard guard(members_mu);
+        std::erase(members, pid);
+    }
     ::close(fd);
-    if (here) attached.fetch_sub(1);
 }
 
 }  // namespace
@@ -709,10 +730,11 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
         host_shutdown();
         return 1;
     }
-    std::atomic<int> attached{0};
-    std::atomic<bool> ever_attached{false};
     for (;;) {
-        if (ever_attached.load() && attached.load() == 0) break;
+        {
+            std::lock_guard guard(members_mu);
+            if (ever_attached && members.empty()) break;
+        }
         pollfd p{lfd, POLLIN, 0};
         int pr = ::poll(&p, 1, 200);
         if (pr < 0) {
@@ -725,7 +747,7 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
             if (errno == EINTR) continue;
             break;
         }
-        std::thread(handle_client, fd, std::ref(attached), std::ref(ever_attached)).detach();
+        std::thread(handle_client, fd).detach();
     }
     ::close(lfd);
     ::unlink(sock_path);

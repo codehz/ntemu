@@ -109,6 +109,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### CSR / ALPC
 
+`GetConsoleProcessList` 枚举当前控制台附着的 NT 进程 ID，缓冲区不足时返回所需元素数。继承控制台的子进程与父进程互相可见，新建或隐藏控制台独立枚举；分离进程没有控制台列表。
+
 每个实例的 Session 1 持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。

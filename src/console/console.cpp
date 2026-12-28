@@ -74,7 +74,7 @@ int connect_console(const std::string& path) {
 
 bool attach_fd(int fd) {
     proto::BufOut o;
-    o.w64(static_cast<u64>(::getpid()));
+    o.w64(process().pid);
     if (!conproto::send_frame(fd, conproto::Attach, o.b)) return false;
     u32 op = 0;
     std::vector<u8> rsp;
@@ -89,10 +89,6 @@ int thread_console_fd() {
     if (g_console_sock.empty()) return -1;
     int fd = connect_console(g_console_sock);
     if (fd < 0) return -1;
-    if (!attach_fd(fd)) {
-        ::close(fd);
-        return -1;
-    }
     t_console.fd = fd;
     return fd;
 }
@@ -157,6 +153,10 @@ void console_attach(const std::string& sock) {
 void console_detach() {
     t_console.reset();
     if (g_console_keep >= 0) {
+        // Wait for membership removal before normal exit signals the process.
+        ::shutdown(g_console_keep, SHUT_WR);
+        pollfd p{g_console_keep, POLLIN, 0};
+        ::poll(&p, 1, 1000);
         ::close(g_console_keep);
         g_console_keep = -1;
     }
@@ -411,6 +411,7 @@ NTSTATUS console_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 outp, u32 out_
         }
         u64 desc_out = nout ? buf(nin).first : 0;
         u64 desc_out_len = nout ? buf(nin).second : 0;
+        o.w32(nout ? nout - 1 : 0);
         for (u32 i = 1; i < nout; ++i) {
             auto [p, n] = buf(nin + i);
             o.w32(n);
