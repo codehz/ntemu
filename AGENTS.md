@@ -12,7 +12,7 @@ ntemu runs unmodified x86_64 Windows PE programs and Microsoft DLLs directly in 
 
 ## Key Directories
 
-- `src/syscalls/nt_*.cpp`: group NT handlers by subsystem.
+- `src/*/nt_*.cpp`: keep NT handlers in their owning subsystem (executive, io, ipc, memory, registry, user or gdi).
 - `src/memory/`: PE mapping and relocation in `image.cpp`; Windows allocation and protection semantics in `vm.cpp`.
 - `src/fs/`: resolve NT paths case-insensitively. `C:` maps to the Windows root; `Z:` exposes the host filesystem.
 - For RPC changes, update `src/common/protocol.hpp`, `src/client/kernel_client.cpp` and `src/server/server.cpp` together. Preserve existing operation numbers and match field order on both sides.

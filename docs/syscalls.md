@@ -1,6 +1,6 @@
 # NT 系统调用覆盖情况
 
-下表按 `src/syscalls/*.cpp` 的 `NTSYS(...)` 注册名分组，与 Windows 11 x64 Build 26300 的 ntdll 导出对照。
+下表按 `src/*/nt_*.cpp` 的 `NTSYS(...)` 注册名分组，与 Windows 11 x64 Build 26300 的 ntdll 导出对照。
 源码注册名、DLL 导出和实际绑定的服务是三个不同集合。例如，源码有 `NtQueryValueKeyEx`，但该镜像的 ntdll 没有此导出。
 
 - 用 `./build/ntemu --log 1 tools/hello.exe` 查看当前镜像的 `[syscall] ntdll.dll` 统计。`src/runtime/syscall.cpp` 只统计可识别服务号的 `Nt*` stub，再按名称匹配 handler。

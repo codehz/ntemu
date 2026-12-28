@@ -105,7 +105,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 - `src/server/server.cpp`：自动启动的 kernel server（`--server` 内部模式）及 poll 事件循环。
   `session.cpp`、`server_core.cpp` 管理会话和共享状态，`handle_*.cpp` 按资源类型处理 RPC，`registry_worker.cpp` 处理注册表请求。
 - `src/client/kernel_client.cpp`、`src/client/rpc_*.cpp`、`src/common/protocol.cpp`：每线程连接、各类请求编解码及 Unix `SOCK_SEQPACKET` 传输（`SCM_RIGHTS` 传递 fd）。
-- `src/syscalls/nt_*.cpp`：按子系统组织的 NT 系统调用入口。
+- `src/*/nt_*.cpp`：NT 入口按职责归入 `executive/`、`io/`、`ipc/`、`memory/`、`registry/`、`user/` 和 `gdi/`。
 - `src/devices/`：AFD、NSI 和 TLS 设备模拟。
 - `src/net/`：宿主代理配置和 PAC 自动代理策略。
 - `src/services/`：CSR SharedSection 与 ApiPort、进程内 RPC 端口和 Windows 服务模拟。

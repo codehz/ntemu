@@ -19,7 +19,7 @@
 
 | 当前入口 | 已有能力 | 需要改变的行为 |
 |---|---|---|
-| [nt_ipc.cpp](../src/syscalls/nt_ipc.cpp) `alpc_connect`、`exchange` | 普通端口可经 `client().ipc` 跨进程通信 | 内置名称优先被截获；普通路径拒绝 `RequiredServerSid` 等要求，部分信息类只交给本地端口 |
+| [nt_ipc.cpp](../src/ipc/nt_ipc.cpp) `alpc_connect`、`exchange` | 普通端口可经 `client().ipc` 跨进程通信 | 内置名称优先被截获；普通路径拒绝 `RequiredServerSid` 等要求，部分信息类只交给本地端口 |
 | 原 `local_rpc.cpp` 的 `LocalRpcPort` | NDR32 bind、请求分发、回复队列、IOCP 通知、安全上下文 | 按函数指针特判异步能力；调用者线程执行 handler 后才投递通知；LSA 逻辑与传输混合 |
 | [scm_rpc.cpp](../src/services/scm_rpc.cpp) `scm_rpc` | 打开管理器、打开服务、关闭、查询状态 | 只认识 `WinHttpAutoProxySvc`，context 表按调用进程保存，运行状态固定，PID 来自调用者 |
 | [epm_rpc.cpp](../src/services/epm_rpc.cpp) | 返回 WinHTTP 的本地端点 tower | 静态映射与实际监听端口的生命周期无关 |
@@ -57,7 +57,7 @@ flowchart TD
 
 ### 模块与接口约束
 
-- `src/syscalls/nt_ipc.cpp` 保留 NT ABI 和地址空间处理。建议在 `src/ipc/` 提取不依赖 `Call`、`gp<>` 的 listen、accept、receive、reply 操作，复用 `KernelClient` 和既有 IPC 动作。
+- `src/ipc/nt_ipc.cpp` 保留 NT ABI 和地址空间处理。建议在 `src/ipc/` 提取不依赖 `Call`、`gp<>` 的 listen、accept、receive、reply 操作，复用 `KernelClient` 和既有 IPC 动作。
 - `src/rpc/` 负责 LRPC bind、request、response、fault、NDR32 和 context rundown。服务注册项描述 endpoint、interface UUID/version、transfer syntax 和 dispatch。一个端点可以发布多个接口，一个宿主可以承载多个服务。
 - `src/services/` 保留各服务编解码，增加宿主入口和 SCM 状态管理。调用上下文传入可信调用者身份、association、请求标识、opnum、输入范围、输出上限和取消状态；服务不读取调用者的虚拟地址。输入只在约定生命周期内借用，跨线程排队时移交消息所有权。
 - `src/server/` 管理引导进程的预留、attach、退出和回收，不解析 NDR。新增内部操作时同步修改 `src/common/protocol.hpp`、`src/client/kernel_client.cpp`、`src/server/server.cpp` 及对应分发文件；保留既有操作编号，核对字段顺序、长度和 fd 所有权。内部 kernel 协议与 Windows RPC wire format 分开演进。
@@ -86,7 +86,7 @@ flowchart TD
 
 ### P2：启动具有 NT 身份的原生宿主
 
-参考 [进程创建](../src/syscalls/nt_create_process.cpp) 的 `spawn_child_host`、[服务端进程处理](../src/server/handle_process.cpp) 的 `CreateProcess`、`AttachProcess`、`SetProcessReady` 和 [程序入口](../src/main.cpp) 的 `--child`。复用对象分配、启动凭据、退出监视和失败清理，不复用面向普通应用的父进程继承策略。
+参考 [进程创建](../src/executive/nt_create_process.cpp) 的 `spawn_child_host`、[服务端进程处理](../src/server/handle_process.cpp) 的 `CreateProcess`、`AttachProcess`、`SetProcessReady` 和 [程序入口](../src/main.cpp) 的 `--child`。复用对象分配、启动凭据、退出监视和失败清理，不复用面向普通应用的父进程继承策略。
 
 1. 增加内部系统进程启动路径，例如 `ntemu --system-process services`。只允许 server 预留的宿主类型与实例匹配后 attach。宿主独立建表，不继承触发请求者的 Job、控制台、标准句柄或任意 fd。原生入口初始化必要的 client、线程和路径上下文，不进入 PE loader。
 2. 为首次连接设计按需引导：普通端口查找未命中且名称属于已配置的引导端点时，由 server 合并并发启动请求，异步等待端点发布；其他名称保留普通查找结果。引导表只包含启动归属，不保存接口 UUID、opnum 或业务 handler。宿主自身初始化不得递归等待同一引导请求。

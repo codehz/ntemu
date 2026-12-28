@@ -4,7 +4,7 @@ LDLIBS ?= -luring -lssl -lcrypto -lidn2
 LDLIBS += -lexpat
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host syscalls
+INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host executive io ipc user gdi
 INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
@@ -410,7 +410,7 @@ registry-persistence-host: build/tests/cm_store build/tests/cm_manager build/tes
 registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
-build/tests/menu_position: tests/menu_position.cpp src/syscalls/menu_position.hpp src/server/user_table.hpp
+build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/server/user_table.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 
