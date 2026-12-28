@@ -170,6 +170,8 @@ public:
     int user_shared_fd();
     u32 create_menu(bool popup);
     bool destroy_menu(u64 handle);
+    u32 system_icon(u32 type, u32 id);
+    bool destroy_cursor(u64 handle);
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     WindowReply window(const WindowRequest& request);
     int window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x = 0, i32 y = 0);

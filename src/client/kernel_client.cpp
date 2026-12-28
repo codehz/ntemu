@@ -188,6 +188,25 @@ bool KernelClient::destroy_menu(u64 handle) {
     return ok(in.r32()) && in.ok;
 }
 
+u32 KernelClient::system_icon(u32 type, u32 id) {
+    BufOut out;
+    out.w32(type);
+    out.w32(id);
+    std::vector<u8> response;
+    call(Op::SystemIcon, out.b, response);
+    BufIn in(response);
+    return ok(in.r32()) ? in.r32() : 0;
+}
+
+bool KernelClient::destroy_cursor(u64 handle) {
+    BufOut out;
+    out.w64(handle);
+    std::vector<u8> response;
+    call(Op::DestroyCursor, out.b, response);
+    BufIn in(response);
+    return ok(in.r32()) && in.ok;
+}
+
 WindowReply KernelClient::window(const WindowRequest& request) {
     BufOut out;
     out.w32(static_cast<u32>(request.op));

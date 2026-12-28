@@ -140,6 +140,7 @@ build/tests/user_atoms.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a 
     /usr/lib/wine/x86_64-windows/libntdll.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 GUI_TESTS := user_position user_gdi user_paint user_monitor user_seamless user_shape
 GUI_TESTS += user_metrics
+GUI_TESTS += user_icons
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_shape.exe: tests/guest/user_window.h
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_send.exe: \

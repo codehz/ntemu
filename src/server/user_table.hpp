@@ -78,6 +78,7 @@ struct UserShared {
     static constexpr u32 capacity = 0x10000;
     static constexpr u32 window_type = 1;
     static constexpr u32 menu_type = 2;
+    static constexpr u32 cursor_type = 3; // HICON and HCURSOR
     static constexpr u32 monitor_type = 12;
     static constexpr u32 monitor_limit = 64;
     static constexpr u32 first_monitor = capacity - monitor_limit;
@@ -106,6 +107,10 @@ struct UserShared {
         UserWindow::Rect bounds;
     } display;
     UserMonitor monitors[monitor_limit];
+    struct SystemIcon {
+        u64 handle;
+        u32 type, id;
+    } icons[32];
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 
@@ -134,6 +139,35 @@ public:
         return w.handle == hwnd && w.update_region;
     }
     u32 create_menu(u64 pid, bool popup);
+    // USER32 requests zero dimensions for shared system images, even for
+    // LoadImage at an explicit size. Cache by resource type and ordinal.
+    u32 system_icon(u32 type, u32 id) {
+        if (type == 1) {
+            // IDC_ARROW..UPARROW, SIZE..NO, HAND..HELP, PIN, PERSON.
+            if (!((id >= 32512 && id <= 32516) || (id >= 32640 && id <= 32648) ||
+                  (id >= 32649 && id <= 32651) || id == 32671 || id == 32672)) return 0;
+        } else if (type != 3 || id < 32512 || id > 32518) {
+            return 0;
+        }
+        for (auto& icon : view_->icons) {
+            if (icon.type == type && icon.id == id) return static_cast<u32>(icon.handle);
+            if (icon.handle) continue;
+            u32 handle = allocate();
+            if (!handle) return 0;
+            icon = {handle, type, id};
+            auto& entry = view_->entries[u16(handle)];
+            entry.owner = 0;
+            entry.offset = offsetof(UserShared, icons) + (&icon - view_->icons) * sizeof(icon);
+            __atomic_store_n(&entry.state, (handle & 0xffff0000u) | UserShared::cursor_type, __ATOMIC_RELEASE);
+            return handle;
+        }
+        return 0;
+    }
+    bool destroy_cursor(u64 handle) const {
+        // Public DestroyIcon/DestroyCursor succeeds without removing shared
+        // system objects. Their owner is the session, not the loading process.
+        return offset(handle, UserShared::cursor_type) && !view_->entries[u16(handle)].owner;
+    }
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
     void set_dialog(u64 hwnd, u64 pointer) {
