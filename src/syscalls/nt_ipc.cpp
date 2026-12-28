@@ -377,8 +377,9 @@ NTSTATUS exchange(Exchange args) {
         if (args.asynchronous && (header.type & 0xff) == 3) io.action = IpcAction::Send;
         if (io.action == IpcAction::Reply) io.id = header.id;
         if (io.action == IpcAction::Request && args.asynchronous) io.flags = 1;
-        s = ipc_capture(port.get(), args.send_attrs, io);
-        if (!ok(s)) return s;
+        bool released = false;
+        s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
+        if (!ok(s) || released) return s;
         s = client().ipc(io, fd);
         if (s == st::PENDING) {
             receive = IpcAction::Collect;

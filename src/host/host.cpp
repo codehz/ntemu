@@ -8,6 +8,7 @@
 #include "log.hpp"
 #include <poll.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 namespace nt {
@@ -23,10 +24,35 @@ struct Connection {
     ~Connection() { if (fd >= 0) ::close(fd); }
 };
 
+// Large LRPC responses carry the stub in an ALPC data view. Only this thread
+// is attached to the broker, including for replies prepared by proxy workers.
+u64 large_reply(Ipc& io) {
+    const u32 bytes = io.data.size() - 64;
+    u64 size = align_up(bytes, kPage);
+    int fd = ::memfd_create("lrpc", MFD_CLOEXEC);
+    if (fd < 0) return 0;
+    if (::ftruncate(fd, size) || ::pwrite(fd, io.data.data() + 64, bytes, 0) != bytes) {
+        ::close(fd);
+        return 0;
+    }
+    auto section = client().create_section({}, false, 0, true, SEC_COMMIT, PAGE_READWRITE, size, {}, {}, fd);
+    ::close(fd);
+    if (!ok(section.status)) return 0;
+    io.size = size;
+    return section.objid;
+}
+
 void respond(Ipc& io) {
+    u64 section = 0;
+    if (io.data.size() > lrpc::inline_limit) {
+        section = large_reply(io);
+        io.view = section;
+        lrpc::finish_view(io.data, section != 0);
+    }
     int fd;
     io.action = IpcAction::Reply;
     client().ipc(io, fd);
+    if (section) client().release_object(section);
 }
 } // namespace
 
@@ -77,7 +103,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                     io.handle = io.view = 0;
                     int fd;
                     if (ok(client().ipc(io, fd)) && io.flags)
-                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, pid, registrations));
+                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, registrations));
                 } else if (s != st::PENDING) return 70;
             }
             pollset.push_back(w);

@@ -113,6 +113,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 `NtAlpcConnectPortEx` 对服务端安全描述符仅支持一条无条件允许 `READ_CONTROL | PORT_CONNECT` 的 ACE。按监听进程身份或已发布端点的服务 SID 匹配；DNSAPI 要求的 Dnscache SID 不授予同宿主的 EPM。普通 `NtAlpcConnectPort` 的 RequiredServerSid 仍只匹配进程身份。
 
+SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenServiceW`、`QueryServiceConfigW`、`QueryServiceStatus[Ex]` 和 `EnumServicesStatus[Ex]W` 的本地查询。配置存在不表示已启动：仅已发布的内置服务端点报告运行和实际宿主 PID。打开 `WinHttpAutoProxySvc` 仍会按需启动代理宿主；枚举不会启动服务。
+
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`

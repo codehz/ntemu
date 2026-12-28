@@ -166,7 +166,12 @@ static void observe(const char* role) {
             Sleep(1000);
             text(" old=");
             Status retry;
-            query(service, &retry, sizeof(retry));
+            if (query(service, &retry, sizeof(retry))) {
+                text(" retry_state=");
+                number(retry.state);
+                text(" retry_pid=");
+                number(retry.pid);
+            }
         }
         CloseServiceHandle(service);
     } else text(" short=- needed=- full=- needed=-");

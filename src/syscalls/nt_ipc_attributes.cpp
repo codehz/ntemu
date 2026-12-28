@@ -3,6 +3,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 
@@ -67,7 +68,7 @@ struct Section {
     std::shared_ptr<SectionImage> image;
     u64 size;
 };
-struct View : Section { u64 handle; };
+struct View : Section { u64 handle; u32 message_id; };
 struct Resources {
     std::map<u64, Section> sections;
     std::map<u64, View> views;
@@ -125,7 +126,7 @@ NTSTATUS create_section(u64 source, u64 size, Section& section) {
 }
 
 // Called under resource_mu. The VM retains the backing fd independently of the handle.
-NTSTATUS map_view(u64 port, const Section& section, DataView& view) {
+NTSTATUS map_view(u64 port, const Section& section, DataView& view, u32 message_id = 0) {
     const auto& image = section.image;
     if (!view.size) view.size = section.size;
     if (!view.size || view.size > section.size || view.size > image->size || image->image)
@@ -135,7 +136,7 @@ NTSTATUS map_view(u64 port, const Section& section, DataView& view) {
                                                image->fd, 0, true, image);
     if (!ok(status)) return status;
     view.base = base;
-    resources[port].views[base] = View{{image, view.size}, view.section};
+    resources[port].views[base] = View{{image, view.size}, view.section, message_id};
     return st::SUCCESS;
 }
 }  // namespace
@@ -226,7 +227,7 @@ NTSYS(NtAlpcDeleteSectionView) {
     return mapped ? vm.unmap_view(base) : st::INVALID_PARAMETER;
 }
 
-NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io) {
+NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     Attributes a;
     auto status = a.parse(attrs, true);
     if (!ok(status)) return status;
@@ -258,6 +259,23 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io) {
         if (it == resources.end()) return st::INVALID_HANDLE;
         auto& sections = it->second.sections;
         auto& views = it->second.views;
+        // RPCRT4 acknowledges a received view using the original message ID,
+        // without queuing another request to the peer.
+        if (released && a.valid == kView && view.flags == 0x10000 && !view.section && !view.base && !view.size) {
+            u32 id;
+            std::memcpy(&id, io.data.data() + offsetof(PortMessage, id), sizeof(id));
+            if (!id) return st::INVALID_PARAMETER;
+            auto found = std::find_if(views.begin(), views.end(), [id](const auto& entry) {
+                return entry.second.message_id == id;
+            });
+            if (found == views.end()) return st::INVALID_HANDLE;
+            auto& vm = AddressSpace::get();
+            auto base = found->first;
+            if (vm.section_at(base) != found->second.image) return st::INVALID_PARAMETER;
+            views.erase(found);
+            *released = true;
+            return vm.unmap_view(base);
+        }
         auto mapped = views.find(view.base);
         if (mapped == views.end() || !sections.contains(view.section) || mapped->second.handle != view.section ||
             mapped->second.image != image || AddressSpace::get().section_at(view.base) != image)
@@ -288,7 +306,7 @@ NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message) {
         else {
             DataView view{0, 0, 0, 0, io.size};
             std::lock_guard lock(resource_mu);
-            status = map_view(port_id, {image, io.size}, view);
+            status = map_view(port_id, {image, io.size}, view, io.id);
             if (ok(status)) {
                 *a.view = view;
                 a.valid |= kView;

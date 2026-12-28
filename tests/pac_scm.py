@@ -2,6 +2,7 @@
 import http.server
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import threading
@@ -51,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
         active = workers(url)
         assert active, 'missing ntpac child'
         result = subprocess.check_output(command + ['build/tests/scm_observe.exe'], env=env, timeout=6, text=True)
-        assert result.count('full=ok needed=0 type=32 state=4') == 3, result
+        assert len(re.findall(r'full=ok needed=0 type=(?:16|32) state=4 service_pid=[1-9]\d*', result)) == 3, result
         assert client.poll() is None and active == workers(url), 'PAC finished before SCM'
         print('SCM status queries completed while PAC download held')
     finally:

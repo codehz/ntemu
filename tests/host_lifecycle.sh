@@ -86,12 +86,13 @@ def hosts():
     return result
 
 
-def demanded(keys, scm_pid, epm):
-    scm = ('System', scm_pid)
-    network = [key for key in keys if key[0] == 'NetworkService']
-    check(scm in keys and len(network) == 1 and len({k for k, _ in keys}) == len(keys),
-          f'SCM={scm_pid} EPM={epm} hosts={keys}')
-    return scm
+def demanded(keys, service_pid, epm=None):
+    system = [key for key in keys if key[0] == 'System']
+    check(len(system) == 1 and ('LocalService', service_pid) in keys and
+          (not epm or any(k == 'NetworkService' for k, _ in keys)) and
+          len({k for k, _ in keys}) == len({pid for _, pid in keys}) == len(keys),
+          f'service_pid={service_pid} EPM={epm} hosts={keys}')
+    return system[0]
 
 
 def ids(kind, sock=a):
@@ -226,15 +227,20 @@ def startup():
 
 def runtime():
     first, epm = observation()
-    scm = demanded(set(hosts()), first, epm)
+    before = hosts()
+    scm = demanded(before, first, epm)
     job = holding()
     server = one('server')
     kill(scm)
     output = finish(job)
-    new = observe()
+    new, epm = observation()
+    after = hosts()
+    replacement = demanded(after, new, epm)
+    local = ('LocalService', first)
     old = re.search(r'old=err:([1-9]\d*).*service_pid=([1-9]\d*)', output)
-    check(old and old[2] == first != new and server == one('server'), f'{output}; next={new}')
-    return f'old=err:{old[1]} service_pid={old[2]}->{new}'
+    check(old and old[2] == first == new and replacement != scm and
+          before[local] == after[local] and server == one('server'), f'{output}; hosts={before}->{after}')
+    return f'old=err:{old[1]} System={scm[1]}->{replacement[1]} service_pid={new}'
 
 
 def split():
@@ -248,9 +254,8 @@ def split():
         return match[2]
 
     first = scm_query()
-    system = ('System', first)
     initial = hosts()
-    check(system in initial, f'expected System pid={first}, hosts={initial}')
+    system = demanded(initial, first)
 
     def resolve():
         pidfile = Path(tmp) / 'resolver.pid'
@@ -273,13 +278,14 @@ def split():
     kill(old)
     output = finish(held)
     guests.add(re.search(r' pid=(\d+)', output)[1])
-    check(' old=ok ' in output and f'service_pid={first}' in output.split(), output)
+    check(' old=ok ' in output and f'service_pid={first}' in output.split() and
+          f'retry_pid={first}' in output.split(), output)
     check(scm_query() == first and hosts().get(system) == initial[system], f'SCM changed: {hosts()}')
     check(not any(k == 'NetworkService' for k, _ in hosts()), 'mapper restarted before lookup')
     new = resolve()
-    pids = {first, old[1], new[1]}
-    check(len(pids) == 3 and pids.isdisjoint(guests), f'System={first} EPM={old}->{new} guests={guests}')
-    return f'System={first} old=ok NetworkService={old[1]}->{new[1]}'
+    pids = {system[1], first, old[1], new[1]}
+    check(len(pids) == 4 and pids.isdisjoint(guests), f'hosts={initial} EPM={old}->{new} guests={guests}')
+    return f'System={system[1]} service_pid={first} old=ok NetworkService={old[1]}->{new[1]}'
 
 
 class Skip(Exception):
@@ -316,15 +322,22 @@ def wsplit():
             first, binding = observation()
             before = hosts()
             system = demanded(set(before), first, binding)
+            check(local[0][1] == first, f'PAC host={local} service_pid={first}')
             network, = [key for key in before if key[0] == 'NetworkService']
             held = holding()
             kill(local[0])
             result = finish(held)
-            check(' old=ok ' in result and f'service_pid={first}' in result.split(), result)
+            check(' old=ok ' in result and f'service_pid={first}' in result.split() and
+                  ' retry_state=1 retry_pid=0 ' in result, result)
             after = hosts()
-            check(all(after.get(key) == before[key] for key in (system, network)) and local[0] not in after,
-                  f'hosts={before}->{after}')
-            return f'LocalService={local[0][1]} killed System={first} old=ok NetworkService={network[1]}'
+            check(all(after.get(key) == before[key] for key in (system, network)) and
+                  not any(k == 'LocalService' for k, _ in after), f'hosts={before}->{after}')
+            new, binding = observation()
+            restarted = hosts()
+            check(demanded(restarted, new, binding) == system and new != first and
+                  all(restarted.get(key) == before[key] for key in (system, network)),
+                  f'hosts={before}->{restarted}')
+            return f'LocalService={first}->{new} System={system[1]} old=ok NetworkService={network[1]}'
         finally:
             server.shutdown()
 

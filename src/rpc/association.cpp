@@ -1,9 +1,6 @@
 #include "association.hpp"
 #include "host.hpp"
 #include "kernel_client.hpp"
-#include <algorithm>
-#include <poll.h>
-#include <unistd.h>
 #include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
@@ -34,6 +31,16 @@ void fault(std::vector<u8>& message, u32 error) {
     finish(message, 4, req ? req->call_id : 0);
     put(message, 56, error);
 }
+void finish_view(std::vector<u8>& message, bool mapped) {
+    u32 call, bytes = message.size() - 64;
+    std::memcpy(&call, message.data() + call_id_offset, sizeof(call));
+    message.assign(mapped ? 72 : 64, 0);
+    finish(message, mapped ? 3 : 4, call);
+    if (mapped) {
+        put(message, 48, 4); // ViewPresent
+        put(message, 64, bytes);
+    } else put(message, 56, 14); // ERROR_OUTOFMEMORY
+}
 void Association::dispatch(std::vector<u8>& message) {
     if (auto bind = parse_bind(message)) {
         bound = accepts(*bind, listeners[endpoint].interface);
@@ -43,10 +50,11 @@ void Association::dispatch(std::vector<u8>& message) {
     }
     auto req = parse_request(message);
     if (!req || !bound) return fault(message, req ? 1717 : 1783);
-    std::vector<u8> response(56 * 1024);
+    auto service = endpoints[endpoint].service;
+    bool enumeration = service == ServiceKind::Scm && (req->opnum == 14 || req->opnum == 42);
+    std::vector<u8> response(enumeration ? 64 + 256 * 1024 + 24 : 56 * 1024);
     auto payload = std::span(response).subspan(64);
     u32 written = 0;
-    auto service = endpoints[endpoint].service;
     NTSTATUS s = st::NOT_SUPPORTED;
     switch (service) {
     case ServiceKind::Scm:
@@ -67,25 +75,10 @@ void Association::dispatch(std::vector<u8>& message) {
         s = winhttp_rpc(req->opnum, req->input, payload, written);
         break;
     }
-    // The only service supported by SCM is WinHttpAutoProxySvc. A successful
-    // open creates demand for its listener before clients ask EPM for a tower.
-    if (service == ServiceKind::Scm && req->opnum == 16 && ok(s) && written == 24 &&
-        std::all_of(payload.begin() + 20, payload.begin() + 24, [](u8 b) { return !b; })) {
-        u64 generation = 0;
-        int fd;
-        auto status = client().bootstrap(winhttp_endpoint, generation, fd);
-        if (status == st::PENDING) {
-            pollfd ready{fd, POLLIN, 0};
-            int n = ::poll(&ready, 1, 11000);
-            ::close(fd);
-            if (n <= 0) return fault(message, 1722);
-            status = client().bootstrap(winhttp_endpoint, generation, fd);
-        }
-        if (status != st::SUCCESS) return fault(message, 1722);
-    }
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);
     response.resize(64 + written);
-    finish(response, 3, req->call_id);
+    if (response.size() <= inline_limit) finish(response, 3, req->call_id);
+    else put(response, call_id_offset, req->call_id); // The attached host thread builds the view.
     message.swap(response);
 }
 } // namespace nt::lrpc
