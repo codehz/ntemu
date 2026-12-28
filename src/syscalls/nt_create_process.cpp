@@ -376,6 +376,7 @@ NTSYS(NtCreateUserProcess) {
     }
     auto p = std::make_shared<Process>();
     p->pid = ci.pid;
+    p->session_id = ci.session_id;
     p->parent_pid = process().pid;
     p->image_path = image;
     p->command_line = cmdline;

@@ -110,7 +110,7 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
         *gp<u64>(p + 0x50) = pi.pid;
         *gp<u64>(p + 0x58) = pi.parent_pid;
         *gp<u32>(p + 0x60) = pi.pid == process().pid ? static_cast<u32>(handles().size()) : 0;
-        *gp<u32>(p + 0x64) = 1;                          // SessionId
+        *gp<u32>(p + 0x64) = pi.session_id;
         for (u32 k = 0; k < e.nthreads; ++k) {
             u64 t = p + 0x100 + u64(k) * per_thread;
             u64 tid = k < pi.threads.size() ? pi.threads[k] : 0;

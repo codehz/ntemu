@@ -1,7 +1,7 @@
 #include "server_internal.hpp"
 
 namespace nt::server {
-void Session::terminate_job(ServerJob& job, u32 status) {
+void KernelState::terminate_job(ServerJob& job, u32 status) {
     for (u64 pid : job.members) {
         auto& ps = *procs.at(pid);
         if (ps.exited) continue;

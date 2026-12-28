@@ -392,7 +392,20 @@ struct ServerTimer : Object {
     Clock::duration period{};
 };
 
-struct Session {
+struct NtSession {
+    u32 id;
+    std::u16string name;
+};
+
+struct SessionManager {
+    static constexpr u32 services = 0, console = 1;
+    std::map<u32, NtSession> entries{{services, {services, u"Services"}}, {console, {console, u"Console"}}};
+    u32 active_console_id = console;
+};
+
+// Machine-wide resources, shared by all NT sessions in this instance.
+struct KernelState {
+    SessionManager sessions;
     int endpoint_event = -1;
     void invalidate_endpoints();
     void mark_exited(ProcState& ps) {

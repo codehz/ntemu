@@ -55,6 +55,7 @@ NTSYS(NtQueryInformationProcess) {
                 } pbi{exit_status, 0, p->peb, (1ull << g_config.cpus) - 1, 8, 0, p->pid, p->parent_pid};
                 return put_fixed(buf, len, ret, pbi);
             }
+            case 0x18: return put_fixed<u32>(buf, len, ret, p->session_id);
             case 0x1A: return put_fixed<u64>(buf, len, ret, 0);  // ProcessWow64Information
             case 0x1B: return put_ustring_info(buf, len, ret, device_path(p->image_path));  // ProcessImageFileName
             case 0x2B: {  // ProcessImageFileNameWin32
@@ -113,7 +114,7 @@ NTSYS(NtQueryInformationProcess) {
             dm.DriveType[25] = 3;
             return put_fixed(buf, len, ret, dm);
         }
-        case 0x18: return put_fixed<u32>(buf, len, ret, 1);  // ProcessSessionInformation
+        case 0x18: return put_fixed<u32>(buf, len, ret, p.session_id);  // ProcessSessionInformation
         case 0x1A: return put_fixed<u64>(buf, len, ret, 0);  // ProcessWow64Information
         case 0x1B: return put_ustring_info(buf, len, ret, device_path(p.image_path));  // ProcessImageFileName
         case 0x1D: return put_fixed<u32>(buf, len, ret, 0);  // ProcessBreakOnTermination
@@ -246,6 +247,7 @@ NTSYS(NtOpenProcess) {
     }
     auto p = std::make_shared<Process>();
     p->pid = pi.pid;
+    p->session_id = pi.session_id;
     p->parent_pid = pi.parent_pid;
     p->image_path = pi.image_path;
     p->create_time = pi.create_time;

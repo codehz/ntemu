@@ -64,6 +64,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     v[1] = p->parent_pid;
                     v[2] = p->create_time;
                     v[3] = p->host_pid;
+                    v[4] = p->session_id;
                     u1 = p->image_path;
                     break;
                 }

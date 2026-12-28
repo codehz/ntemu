@@ -74,6 +74,7 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info) {
         case ObjType::Process: {
             auto p = std::make_shared<Process>();
             p->pid = di.v[0];
+            p->session_id = di.v[4];
             p->parent_pid = di.v[1];
             p->create_time = di.v[2];
             p->host_pid = di.v[3];

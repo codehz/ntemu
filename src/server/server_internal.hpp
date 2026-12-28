@@ -13,9 +13,9 @@
 namespace nt::server {
 
 struct Server {
-    RegistryWorker registry;  // Outlives Session and the last key's watch cancellation.
+    RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
-    Session ss;
+    KernelState ss;
     struct Reservation {
         u32 published = 0;
         u64 pid = 0, generation = 0;
@@ -57,7 +57,7 @@ struct Server {
     // private soak session owns the file; never truncate an existing path.
     Server();
 
-    void sample_retention(u64 pid, const Session::ExitIo& io);
+    void sample_retention(u64 pid, const KernelState::ExitIo& io);
 
     ~Server() {
         if (stats) std::fclose(stats);

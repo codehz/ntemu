@@ -13,7 +13,7 @@ Server::Server() {
     }
 }
 
-void Server::sample_retention(u64 pid, const Session::ExitIo& io) {
+void Server::sample_retention(u64 pid, const KernelState::ExitIo& io) {
     size_t permanent = 0, surviving = 0;
     for (const auto& [id, obj] : ss.objects) {
         permanent += obj->permanent;
@@ -349,7 +349,7 @@ void Server::cleanup_process(ProcState& ps) {
     // Release mappings, locks and pipes before waking process waiters.
     // Dropping the implicit reference may erase ps itself.
     auto proc = ps.proc;
-    Session::ExitIo io;
+    KernelState::ExitIo io;
     ss.release_all(pid, stats ? &io : nullptr);
     if (stats) sample_retention(pid, io);
     signal_exit(*proc);

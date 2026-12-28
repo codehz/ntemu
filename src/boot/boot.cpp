@@ -83,7 +83,7 @@ static void keep_time() {
     }
 }
 
-static void setup_kusd() {
+static void setup_kusd(u32 active_console_id) {
     int fd = static_cast<int>(syscall(SYS_memfd_create, "kusd", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
     if (fd < 0 || ftruncate(fd, kPage) != 0) {
         logf("fatal: cannot create shared page for KUSER_SHARED_DATA");
@@ -122,7 +122,7 @@ static void setup_kusd() {
         k[kusd::ProcessorFeatures + f] = 1;
     *reinterpret_cast<u32*>(k + kusd::SuiteMask) = 0x110;
     *reinterpret_cast<u16*>(k + kusd::CyclesPerYield) = 10;
-    *reinterpret_cast<u32*>(k + kusd::ActiveConsoleId) = 1;
+    *reinterpret_cast<u32*>(k + kusd::ActiveConsoleId) = active_console_id;
     k[0x2F0] |= 0x40; // SharedDataFlags: KernelBase uses the ConDrv console broker.
     *reinterpret_cast<u32*>(k + kusd::NumberOfPhysicalPages) =
         static_cast<u32>(sysconf(_SC_PHYS_PAGES) * (sysconf(_SC_PAGESIZE) / 4096));
@@ -448,6 +448,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     }
     auto proc_ptr = std::make_shared<Process>();
     proc_ptr->pid = ids.pid;
+    proc_ptr->session_id = ids.session_id;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
     proc_ptr->create_time = create_time;
@@ -463,7 +464,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     set_process_ref(proc_ptr);
     auto& proc = *proc_ptr;
 
-    setup_kusd();
+    setup_kusd(ids.active_console_id);
 
     // ntdll first: it tells us the system call numbers of this Windows build.
     NTSTATUS s;
@@ -538,7 +539,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     *gp<u32>(p + peb::ImageSubsystemMajorVersion) = g_exe->img.subsystem_major ? g_exe->img.subsystem_major : 6;
     *gp<u32>(p + peb::ImageSubsystemMinorVersion) = g_exe->img.subsystem_minor;
     *gp<u64>(p + peb::ActiveProcessAffinityMask) = (1ull << g_config.cpus) - 1;
-    *gp<u32>(p + peb::SessionId) = 1;
+    *gp<u32>(p + peb::SessionId) = proc.session_id;
     *gp<u16>(p + peb::ActiveCodePage) = static_cast<u16>(g_config.acp);
     *gp<u16>(p + peb::OemCodePage) = static_cast<u16>(g_config.oemcp);
 
@@ -793,6 +794,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ProcIds ids;
     ids.status = st::SUCCESS;
     ids.pid = ap.pid;
+    ids.session_id = ap.session_id;
+    ids.active_console_id = ap.active_console_id;
     ids.tid = ap.tid;
     ids.proc_obj = ap.proc_obj;
     ids.thread_obj = ap.thread_obj;

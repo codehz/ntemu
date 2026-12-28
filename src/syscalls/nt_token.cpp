@@ -38,6 +38,8 @@ static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; //
 static std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
         auto t = std::make_shared<Token>();
+        // Native service hosts also request a registry subject without a guest TEB.
+        if (auto owner = process_ref()) t->session_id = owner->session_id;
         t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
         std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
         return t;
@@ -255,7 +257,7 @@ NTSYS(NtQueryInformationToken) {
             static_assert(sizeof(st) == 0x38);
             return put_fixed(buf, len, ret, st);
         }
-        case 12: return put_fixed<u32>(buf, len, ret, 1);  // TokenSessionId
+        case 12: return put_fixed<u32>(buf, len, ret, tok->session_id);  // TokenSessionId
         case 18: return put_fixed<u32>(buf, len, ret, 1);  // TokenElevationTypeDefault
         case 20: return put_fixed<u32>(buf, len, ret, 0);  // TokenElevation
         case 21: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions

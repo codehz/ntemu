@@ -22,11 +22,13 @@ struct EndpointState {
 };
 
 struct ProcIds {
+    u32 session_id = 0, active_console_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
 };
 
 struct ProcessInfo {
+    u32 session_id = 0;
     NTSTATUS status = 0;
     u64 objid = 0, pid = 0, parent_pid = 0, create_time = 0, host_pid = 0;
     std::u16string image_path, command_line;
@@ -42,12 +44,14 @@ struct InheritedHandle {
 };
 
 struct CreateProcessInfo {
+    u32 session_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0, create_time = 0;
     int ready_fd = -1;
 };
 
 struct AttachProcessInfo {
+    u32 session_id = 0, active_console_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
     u64 parent_pid = 0, create_time = 0;

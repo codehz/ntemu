@@ -31,7 +31,7 @@ bool peer_is(const Conn& conn, pid_t pid) {
 }  // namespace
 
 // All snapshots taken between transitions share one poll-only latch.
-void Session::invalidate_endpoints() {
+void KernelState::invalidate_endpoints() {
     if (endpoint_event < 0) return;
     while (::eventfd_write(endpoint_event, 1) < 0 && errno == EINTR) {}
     ::close(endpoint_event);
@@ -61,6 +61,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (!ok(s) || existing) return s;
     auto ps = make_proc_state();
     auto p = ps->proc = std::make_shared<Process>();
+    p->session_id = ss.sessions.active_console_id;
     auto t = std::make_shared<Thread>();
     p->sync_fd = make_wait_fd();
     t->sync_fd = make_wait_fd();
@@ -179,6 +180,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto p = std::make_shared<Process>();
+            p->session_id = ss.sessions.active_console_id;
             p->pid = k.alloc_process_id();
             p->parent_pid = 0;
             p->host_pid = host_pid;
@@ -232,6 +234,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(proc_obj);
             o.w64(thread_obj);
             o.w64(auth);
+            o.w32(p->session_id);
+            o.w32(ss.sessions.active_console_id);
             reply(conn, o);
             break;
         }
@@ -265,6 +269,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(ps.proc_obj);
             o.w64(pid);
             o.w64(ps.parent_pid);
+            o.w32(ps.proc->session_id);
             o.w64(ps.create_time);
             o.wstr(ps.proc->image_path);
             o.w64(ps.proc->host_pid);
@@ -440,6 +445,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             for (ProcState* ps : live) {
                 o.w64(ps->proc->pid);
                 o.w64(ps->parent_pid);
+                o.w32(ps->proc->session_id);
                 o.w64(ps->create_time);
                 o.wstr(ps->proc->image_path);
                 std::vector<u64> tids;
@@ -577,6 +583,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto p = std::make_shared<Process>();
+            p->session_id = parent->second->proc->session_id;
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
             p->image_path = image;
@@ -665,6 +672,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(thread_obj);
             o.w64(auth);
             o.w64(p->create_time);
+            o.w32(p->session_id);
             reply(conn, o, notification);
             break;
         }
@@ -841,6 +849,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(thread_obj);
             o.w64(ps.auth);
             o.w64(ps.parent_pid);
+            o.w32(ps.proc->session_id);
+            o.w32(ss.sessions.active_console_id);
             o.w64(ps.create_time);
             o.wstr(ps.proc->image_path);
             o.wstr(ps.proc->command_line);

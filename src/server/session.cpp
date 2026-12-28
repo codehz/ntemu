@@ -3,7 +3,7 @@
 namespace nt::server {
 
 
-Clock::time_point Session::expire_timers(Clock::time_point now) {
+Clock::time_point KernelState::expire_timers(Clock::time_point now) {
     auto next = Clock::time_point::max();
     for (auto it = timers.begin(); it != timers.end();) {
         auto& t = *it->second;
@@ -27,7 +27,7 @@ Clock::time_point Session::expire_timers(Clock::time_point now) {
     return next;
 }
 
-u64 Session::add_object(const std::shared_ptr<Object>& obj) {
+u64 KernelState::add_object(const std::shared_ptr<Object>& obj) {
     u64 id = next_obj++;
     obj->server_obj = id;
     objects[id] = obj;
@@ -35,33 +35,33 @@ u64 Session::add_object(const std::shared_ptr<Object>& obj) {
     return id;
 }
 
-u64 Session::id_of(Object* obj) const {
+u64 KernelState::id_of(Object* obj) const {
     auto it = obj_ids.find(obj);
     return it == obj_ids.end() ? 0 : it->second;
 }
 
-std::shared_ptr<Object> Session::find_object(u64 id) const {
+std::shared_ptr<Object> KernelState::find_object(u64 id) const {
     auto it = objects.find(id);
     return it == objects.end() ? nullptr : it->second;
 }
 
-bool Session::holds_ref(u64 pid, u64 objid) const {
+bool KernelState::holds_ref(u64 pid, u64 objid) const {
     auto pit = user_refs.find(pid);
     if (pit == user_refs.end()) return false;
     auto oit = pit->second.find(objid);
     return oit != pit->second.end() && oit->second > 0;
 }
 
-void Session::acquire(u64 pid, u64 objid) {
+void KernelState::acquire(u64 pid, u64 objid) {
     ++user_refs[pid][objid];
     ++total_refs[objid];
 }
 
-void Session::acquire_if(u64 pid, u64 objid, bool on) {
+void KernelState::acquire_if(u64 pid, u64 objid, bool on) {
     if (on) acquire(pid, objid);
 }
 
-void Session::drop_if_unused(u64 objid) {
+void KernelState::drop_if_unused(u64 objid) {
     auto tit = total_refs.find(objid);
     if (tit != total_refs.end()) {
         if (tit->second > 0) return;
@@ -136,14 +136,14 @@ void Session::drop_if_unused(u64 objid) {
     if (parent) drop_if_unused(parent);
 }
 
-void Session::release_locks(u64 pid, u64 id) {
+void KernelState::release_locks(u64 pid, u64 id) {
     auto obj = find_object(id);
     if (!obj || obj->type != ObjType::File) return;
     auto group = file_groups.find(std::static_pointer_cast<ServerFile>(obj)->key);
     if (group != file_groups.end()) group->second.discard_ranges(pid, id);
 }
 
-void Session::release(u64 pid, u64 objid) {
+void KernelState::release(u64 pid, u64 objid) {
     auto pit = user_refs.find(pid);
     if (pit != user_refs.end()) {
         auto oit = pit->second.find(objid);
@@ -161,7 +161,7 @@ void Session::release(u64 pid, u64 objid) {
     if (tit->second == 0) drop_if_unused(objid);
 }
 
-void Session::release_all(u64 pid, ExitIo* io) {
+void KernelState::release_all(u64 pid, ExitIo* io) {
     auto pit = user_refs.find(pid);
     if (pit == user_refs.end()) return;
     std::vector<std::pair<u64, u32>> held(pit->second.begin(), pit->second.end());

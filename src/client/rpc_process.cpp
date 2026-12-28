@@ -29,6 +29,8 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     ids.proc_obj = in.r64();
     ids.thread_obj = in.r64();
     ids.auth = in.r64();
+    ids.session_id = in.r32();
+    ids.active_console_id = in.r32();
     return ids;
 }
 
@@ -53,6 +55,7 @@ ProcessInfo KernelClient::open_process(u64 pid) {
     pi.objid = in.r64();
     pi.pid = in.r64();
     pi.parent_pid = in.r64();
+    pi.session_id = in.r32();
     pi.create_time = in.r64();
     pi.image_path = in.rstr();
     pi.host_pid = in.r64();
@@ -119,6 +122,7 @@ std::vector<ProcessInfo> KernelClient::list_processes() {
         pi.status = st::SUCCESS;
         pi.pid = in.r64();
         pi.parent_pid = in.r64();
+        pi.session_id = in.r32();
         pi.create_time = in.r64();
         pi.image_path = in.rstr();
         u32 nt = in.r32();
@@ -286,6 +290,7 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     ci.thread_obj = in.r64();
     ci.auth = in.r64();
     ci.create_time = in.r64();
+    ci.session_id = in.r32();
     ci.ready_fd = rfd;
     return ci;
 }
@@ -399,6 +404,8 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     ai.thread_obj = in.r64();
     ai.auth = in.r64();
     ai.parent_pid = in.r64();
+    ai.session_id = in.r32();
+    ai.active_console_id = in.r32();
     ai.create_time = in.r64();
     ai.image_path = in.rstr();
     ai.cmdline = in.rstr();

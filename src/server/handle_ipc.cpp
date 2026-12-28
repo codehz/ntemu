@@ -23,11 +23,11 @@ struct Signal {
 // Queue pins are independent of the sender's handle table. Materialize only
 // after checking receiver capacity, including for synchronous replies.
 struct Packet {
-    Session& ss;
+    KernelState& ss;
     Ipc msg;
     bool notify = false;
     u64 from = 0;
-    explicit Packet(Session& s) : ss(s) {}
+    explicit Packet(KernelState& s) : ss(s) {}
     ~Packet() {
         if (msg.handle) ss.release(0, msg.handle);
         if (msg.view) ss.release(0, msg.view);
@@ -101,7 +101,7 @@ struct Transaction {
 };
 } // namespace
 
-struct Session::Endpoint {
+struct KernelState::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
@@ -123,7 +123,7 @@ struct Session::Endpoint {
         queue.push_back(std::move(msg));
         ready.wake();
     }
-    void stop(Session& ss) {
+    void stop(KernelState& ss) {
         closed = true;
         ready.wake();
         if (completion) ss.release(0, completion);
@@ -134,7 +134,7 @@ struct Session::Endpoint {
     }
 };
 
-void Session::disconnect_port(Port& port) {
+void KernelState::disconnect_port(Port& port) {
     auto node = ipc_ports.extract(port.server_obj);
     if (!node) return;
     auto& ep = *node.mapped();
@@ -149,7 +149,7 @@ void Session::disconnect_port(Port& port) {
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
-    auto create = [&](bool listener) -> Session::Endpoint& {
+    auto create = [&](bool listener) -> KernelState::Endpoint& {
         auto obj = std::make_shared<Port>();
         io.port = ss.add_object(obj);
         ss.acquire(c.pid, io.port);
@@ -157,7 +157,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             std::shared_ptr<Object> old;
             k.ns().insert(io.name, obj, old);
         }
-        auto ep = std::make_shared<Session::Endpoint>();
+        auto ep = std::make_shared<KernelState::Endpoint>();
         ep->owner = c.pid;
         ep->listener = listener;
         ports.emplace(io.port, ep);
@@ -270,7 +270,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         return st::SUCCESS;
     }
     if (io.action == A::Receive || io.action == A::Listen) {
-        auto receive = [&](Session::Endpoint& source) {
+        auto receive = [&](KernelState::Endpoint& source) {
             auto s = source.queue.front()->deliver(c, io);
             io.context = source.context;
             if (ok(s)) source.queue.pop_front();
