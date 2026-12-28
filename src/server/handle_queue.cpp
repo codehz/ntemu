@@ -290,6 +290,20 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
     q.validate(hwnd);
     q.timers.destroy(hwnd);
     if (!q.timers.ready()) q.changed &= ~qs_timer;
+    // A callback already executing can destroy its own HWND and still return
+    // a result. Only abandon sends that have not entered the window proc.
+    std::erase_if(q.pending, [&](const auto& entry) {
+        const auto& [cookie, call] = entry;
+        if (call.msg.hwnd != hwnd) return false;
+        if (auto sender = call.sender.lock()) {
+            sender->outgoing.at(cookie).receiver.reset();
+            if (sender->waiting == cookie) sender->wake();
+        }
+        return true;
+    });
+    if (q.pending.empty()) q.changed &= ~sent;
+    std::erase_if(q.input, [hwnd](const auto& m) { return m.hwnd == hwnd; });
+    q.changed &= ~input_bits | q.present();
 }
 
 void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {

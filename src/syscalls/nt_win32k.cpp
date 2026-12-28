@@ -23,14 +23,32 @@ u64 attach_user_thread() {
 }
 
 thread_local u32 message_time;
-thread_local unsigned send_depth;
+
+constexpr u32 ismex_send = 1, ismex_replied = 8;
+struct SentCall {
+    u64 cookie;
+    u32 flags;
+};
+thread_local SentCall active_send;
+
+bool reply_sent(u64 result) {
+    if (active_send.flags != ismex_send) return false;
+    QueueRequest reply{QueueOp::ReplySend};
+    reply.msg.cookie = active_send.cookie;
+    reply.msg.wparam = result;
+    if (!ok(client().user_queue(reply).status)) return false;
+    active_send.flags |= ismex_replied;
+    return true;
+}
+
+NTSYS(NtUserReplyMessage) { return reply_sent(c.arg(0)); }
 
 NTSYS(NtUserGetThreadState) {
     switch (c.arg32(0)) {
         case 0: return input_state(0);
         case 1: return input_state(2);
         case 2: return input_state(1);
-        case 8: return send_depth != 0; // InSendMessage[Ex]
+        case 8: return active_send.flags; // InSendMessage[Ex]
         case 9: return message_time;
         case 0x0e: return attach_user_thread();
         default: return 0;
@@ -68,15 +86,13 @@ u64 poll_send(Call& c, u64 cookie, bool status_only);
 // continuation resumes the interrupted operation, never returning a sent MSG.
 u64 dispatch_sent(Call& c, const PostedMessage& msg, u64 waiting, bool blocking, bool status_only = false) {
     auto target = lookup(msg.hwnd);
-    ++send_depth;
-    auto complete = [cookie = msg.cookie, waiting, blocking, status_only](Call& call, u64 result) {
-        --send_depth;
-        QueueRequest reply{QueueOp::ReplySend};
-        reply.msg.cookie = cookie;
-        reply.msg.wparam = result;
-        client().user_queue(reply);
+    // The callback continuation owns the previous frame, including any early reply.
+    auto complete = [previous = active_send, waiting, blocking, status_only](Call& call, u64 result) {
+        reply_sent(result);
+        active_send = previous;
         return waiting ? poll_send(call, waiting, status_only) : receive(call, blocking);
     };
+    active_send = {msg.cookie, ismex_send};
     if (target.error || target.window.tid != t_self->tid) return complete(c, 0);
     return call_window_proc(c, target.window, msg.message, msg.wparam, msg.lparam, complete);
 }
