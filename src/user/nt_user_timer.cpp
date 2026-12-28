@@ -16,21 +16,28 @@ u64 timer_request(const QueueRequest& request) {
     return 0;
 }
 
-NTSYS(NtUserSetTimer) {
+u64 set_timer(Call& c, bool system) {
     QueueRequest request{QueueOp::SetTimer};
+    request.flags = system;
     request.msg.hwnd = c.arg(0);
     request.msg.wparam = c.arg(1);
     request.first = c.arg32(2);
-    request.msg.lparam = c.arg(3);
+    if (!system) request.msg.lparam = c.arg(3);
     return timer_request(request);
 }
 
-NTSYS(NtUserKillTimer) {
+u64 kill_timer(Call& c, bool system) {
     QueueRequest request{QueueOp::KillTimer};
+    request.flags = system;
     request.msg.hwnd = c.arg(0);
     request.msg.wparam = c.arg(1);
     return timer_request(request);
 }
+
+NTSYS(NtUserSetTimer) { return set_timer(c, false); }
+NTSYS(NtUserKillTimer) { return kill_timer(c, false); }
+NTSYS(NtUserSetSystemTimer) { return set_timer(c, true); }
+NTSYS(NtUserKillSystemTimer) { return kill_timer(c, true); }
 
 }  // namespace
 }  // namespace nt

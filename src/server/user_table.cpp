@@ -70,6 +70,8 @@ UserTable::UserTable() {
     close(writable);
     view_ = static_cast<UserShared*>(host);
     view_->handle_count = UserShared::capacity;
+    // USER32 repeats scroll commands at one eighth of the double-click time.
+    *reinterpret_cast<u32*>(static_cast<u8*>(host) + 0x1370) = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
     static_assert(std::size(system_colors) == 31);
     std::memcpy(static_cast<u8*>(host) + 0x11d8, system_colors, sizeof(system_colors));
@@ -108,7 +110,7 @@ UserTable::UserTable() {
     messages.handle = ~2ull; // HWND_MESSAGE
     messages.parent = desktop.self;
     // Messages handled by the win32k side of DefWindowProc.
-    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x14, 0x55, 0x7b, 0x81, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa3,
+    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x14, 0x1f, 0x55, 0x7b, 0x81, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa3,
                     0xa5, 0x100, 0x101, 0x104, 0x105, 0x106, 0x112, 0x132, 0x133, 0x134, 0x135, 0x136,
                     0x137, 0x138, 0x205, 0x20a, 0x20e})
         view_->def_messages[msg / 8] |= 1u << (msg % 8);

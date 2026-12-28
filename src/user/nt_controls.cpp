@@ -54,12 +54,34 @@ struct ScrollInfo {
 // SB_HORZ/SB_VERT are window state. SB_CTL instead goes through the
 // built-in USER32 ScrollBar procedure (SBM_SETSCROLLINFO / GETSCROLLINFO).
 struct WindowBar {
-    i32 min = 0, max = 100, pos = 0, track = 0;
+    i32 min = 0, max = 100, pos = 0;
     u32 page = 0;
-    bool tracking = false;
     i32 last() const { return i64(max) - std::max(1u, page) + 1; }
 };
 thread_local std::unordered_map<u64, WindowBar> bars;
+
+// Win11 x64 USER32 publishes its modal tracking record through TEB+0x918.
+// The full position survives capture release through SB_THUMBPOSITION.
+thread_local u64 tracking;
+thread_local u64 tracking_window;
+struct ScrollTracking {
+    u32 flags, pad;
+    u64 window;
+    u8 reserved[0x28];
+    u32 command;
+    u8 reserved3c[0x14];
+    i32 committed, pending;
+};
+static_assert(offsetof(ScrollTracking, pending) == 0x54);
+
+const ScrollTracking* active_track(u64 hwnd) {
+    auto view = user_view();
+    if (!view || tracking_window != hwnd || !tracking ||
+        !AddressSpace::get().readable(tracking, sizeof(ScrollTracking))) return nullptr;
+    auto state = gp<ScrollTracking>(tracking);
+    return state->window == reinterpret_cast<u64>(&view->windows[u16(hwnd)]) && !(state->flags & 4)
+        ? state : nullptr;
+}
 
 // Win11 x64 KernelCallbackTable[137]: draw one window scrollbar. Keep
 // the window DC alive across guest syscalls, but never hold the GDI lock.
@@ -85,6 +107,13 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
             if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom);
+            // During a line/page notification USER32 owns the button faces.
+            // Repaint the thumb without raising a held button on SetScrollInfo.
+            auto state = active_track(hwnd);
+            if (state && bool(state->flags & 2) == vertical && state->command < 4) {
+                if (vertical) y += scroll_thickness, b -= scroll_thickness;
+                else x += scroll_thickness, r -= scroll_thickness;
+            }
             clip_dc(dc, x, y, r, b);
             DrawScrollPacket packet{hwnd, dc, vertical, 0};
             auto finish = [=](Call& next, NTSTATUS, u64, u32) {
@@ -152,7 +181,15 @@ u64 scroll_info(Call& c, bool set) {
         if (si.mask & 1) si.min = bar.min, si.max = bar.max;
         if (si.mask & 2) si.page = bar.page;
         if (si.mask & 4) si.pos = bar.pos;
-        if ((si.mask & 16) && si.size == 28) si.track = bar.tracking ? bar.track : bar.pos;
+        if ((si.mask & 16) && si.size == 28) {
+            auto state = active_track(reply.window.hwnd);
+            si.track = bar.pos;
+            if (state && ((state->flags >> 1) & 1) == c.arg32(1)) {
+                // USER32 updates committed only after SB_THUMBTRACK returns.
+                if (state->command == 4) si.track = state->pending;
+                else if (!user_view()->capture) si.track = state->committed;
+            }
+        }
         return 1;
     }
     if (si.mask & 1) bar.min = si.min, bar.max = std::max(si.min, si.max);
@@ -185,31 +222,26 @@ u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion 
     return draw_axis(c, w.hwnd, w.style & (horizontal_scroll | vertical_scroll), result, std::move(done));
 }
 
-bool scroll_layout(const WindowInfo& w, bool vertical, ScrollLayout& s) {
-    if (!(w.style & (vertical ? vertical_scroll : horizontal_scroll))) return false;
-    auto f = frame_insets(w);
-    int length = vertical ? w.height - f.top - f.bottom : w.width - f.left - f.right;
-    if (length <= 0) return false;
-    auto& bar = bars[w.hwnd * 2 + vertical];
-    int arrow = std::min(scroll_thickness, length / 2), track = length - 2 * arrow;
-    i64 range = i64(bar.max) - bar.min + 1;
-    int size = bar.page ? int(i64(track) * bar.page / range) : scroll_thickness;
-    size = std::min(track, std::max(8, size));
-    int pos = std::clamp(bar.tracking ? bar.track : bar.pos, bar.min, bar.last());
-    int thumb = arrow;
-    i64 span = i64(bar.last()) - bar.min;
-    if (span > 0)
-        thumb += ((i64(pos) - bar.min) * (track - size) + span / 2) / span;
-    else size = track;
-    s = {vertical ? w.width - f.right : f.left, vertical ? f.top : w.height - f.bottom,
-         length, scroll_thickness, arrow, thumb, size, bar.min, bar.last(), pos};
-    return true;
+u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {
+    const u32 axis = hit == 7 ? vertical_scroll : horizontal_scroll;
+    if (tracking_window || tracking || w.tid != t_self->tid || !(w.style & axis) || (w.style & 0x08000000)) return 0;
+    auto& bar = bars[w.hwnd * 2 + (hit == 7)];
+    if (bar.last() <= bar.min) return 0;
+    // The normal nonclient path takes screen coordinates and HT[HV]SCROLL.
+    struct Packet { u64 hwnd, point; u32 hit, mode; } packet{w.hwnd, point, hit, 0};
+    auto finish = [hwnd = w.hwnd, axis](Call& next, NTSTATUS, u64, u32) -> u64 {
+        tracking_window = 0;
+        return draw_axis(next, hwnd, axis, 0, {});
+    };
+    if (ok(dispatch_user_callback(c, 139, &packet, sizeof(packet), finish))) tracking_window = w.hwnd;
+    return 0;
 }
 
-void track_scroll(u64 hwnd, bool vertical, i32 pos, bool active) {
-    auto& bar = bars[hwnd * 2 + vertical];
-    bar.tracking = active;
-    bar.track = pos;
+u64 cancel_scrollbar(Call& c, u64 hwnd) {
+    if (!active_track(hwnd) || user_view()->capture != hwnd) return 0;
+    struct Packet { u64 hwnd; u32 cancel, pad; } packet{hwnd, 1, 0};
+    dispatch_user_callback(c, 135, &packet, sizeof(packet), [](Call&, NTSTATUS, u64, u32) -> u64 { return 0; });
+    return 0;
 }
 } // namespace nt
 
@@ -217,7 +249,6 @@ void nt::attach_control_state() {
     // Win11 USER32 dereferences this pointer even when painting an idle
     // ScrollBar. Its modal loop publishes a tracking context in the slot
     // for nested SIF_TRACKPOS queries; don't reset it on callback reentry.
-    static thread_local u64 tracking;
     *gp<u64>(t_self->teb + 0x918) = reinterpret_cast<u64>(&tracking);
 }
 

@@ -190,9 +190,8 @@ NTSYS(NtUserBitBltSysBmp) {
     if (scroll_image(image)) {
         u32 direction = (image - arrow_base) / 4, state = (image - arrow_base) % 4;
         bool vertical = direction < 2, back = direction == 0 || direction == 3;
-        bool pushed = pressed_arrow(d->hwnd, vertical) == (back ? ScrollArrow::Back : ScrollArrow::Forward);
         auto [x, y] = Raster(*d).map(i32(c.arg32(1)), i32(c.arg32(2)));
-        draw_arrow(*d, x, y, side, vertical, back, pushed || state == 1, state == 3);
+        draw_arrow(*d, x, y, side, vertical, back, state == 1, state == 3);
         return 1;
     }
     Canvas out(*d);
@@ -300,22 +299,6 @@ bool erase_background(u64 dc, u64 background) {
     // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
     if (background <= std::size(system_colors)) background = ((brush | 128) << 16) | (31 + background);
     return pattern(*d, d->clip, 0x00f00021, background);
-}
-
-// While capture is handled by the host, redraw just the affected OEM button.
-void paint_scroll_arrow(const WindowInfo& w, bool vertical, ScrollArrow arrow) {
-    ScrollLayout s{};
-    if (!scroll_layout(w, vertical, s) || !s.arrow) return;
-    auto dc = acquire_dc(w.hwnd, true);
-    if (!dc) return;
-    auto guard = lock_gdi();
-    if (auto d = lookup_dc(dc)) {
-        bool back = arrow == ScrollArrow::Back;
-        int offset = back ? 0 : s.length - s.arrow;
-        draw_arrow(*d, s.x + (vertical ? 0 : offset), s.y + (vertical ? offset : 0), s.arrow,
-                   vertical, back, pressed_arrow(w.hwnd, vertical) == arrow, s.max <= s.min);
-    }
-    remove_object(u32(dc));
 }
 
 void paint_scroll_corner(u64 dc, int x, int y) {

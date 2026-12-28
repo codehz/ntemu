@@ -123,6 +123,7 @@ void paint_frame(const WindowInfo& w, bool active) {
 
 u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
     switch (message) {
+        case 0x1f: return cancel_scrollbar(c, w.hwnd); // WM_CANCELMODE
         case 0x83: calc_client(w, lp); break;
         case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16));
         case 0x85:
@@ -133,6 +134,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             paint_frame(w, wp != 0);
             return paint_scrollbars(c, w, 1);
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
+            if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
             if (wp >= 10 && wp <= 17) return notify(c, w, 0x112, 0xf001 + wp - 10, lp);
@@ -141,6 +143,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if (wp != 9) break;
             [[fallthrough]];
         case 0xa3: // HTMAXBUTTON or caption double-click
+            if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if ((wp == 2 || wp == 9) && (w.style & 0x10000))
                 return notify(c, w, 0x112, w.style & 0x1000000 ? 0xf120 : 0xf030, lp);
             break;

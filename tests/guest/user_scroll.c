@@ -29,6 +29,11 @@ __declspec(dllimport) BOOL ClientToScreen(HANDLE, int*);
 static HANDLE vertical, horizontal;
 static int tracks, ends, commits, lines;
 static BOOL interactive;
+static int held_lines, checks, nc_down;
+static DWORD raised, down;
+__declspec(dllimport) BOOL SetCursorPos(int, int);
+__declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, unsigned, void*);
+__declspec(dllimport) BOOL KillTimer(HANDLE, ULONG_PTR);
 
 static ScrollInfo info(HANDLE bar) {
     ScrollInfo si = {sizeof(si), 23};
@@ -37,6 +42,21 @@ static ScrollInfo info(HANDLE bar) {
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0xa1) ++nc_down;
+    if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
+    if (msg == 0x8001) {
+        CHECK(GetCapture() == hwnd);
+        HANDLE dc = GetWindowDC(hwnd);
+        DWORD pixel = GetPixel(dc, 191, 0);
+        CHECK(ReleaseDC(hwnd, dc));
+        if (!checks) {
+            down = pixel;
+            CHECK(down != raised && down != 0xffffffff);
+        }
+        CHECK(pixel == (wp ? down : raised));
+        ++checks;
+        return 0;
+    }
     if (msg == 0x20a || msg == 0x20e) {
         static int remainder[2];
         int axis = msg == 0x20e;
@@ -55,18 +75,28 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     }
     if (msg == 0x114 || msg == 0x115) {
         if (!lp) {
-            ScrollInfo si = {sizeof(si), 20};
-            CHECK(GetScrollInfo(hwnd, 1, &si));
+            ScrollInfo si = {sizeof(si), 22}; // SIF_PAGE | SIF_POS | SIF_TRACKPOS
+            int axis = msg == 0x115;
+            CHECK(GetScrollInfo(hwnd, axis, &si));
             switch ((WORD)wp) {
-                case 0: --si.pos; break;
+                case 0:
+                    --si.pos;
+                    if (held_lines && ++held_lines == 4) CHECK(PostMessageW(hwnd, 0x202, 0, (8 << 16) | 191));
+                    break;
                 case 1: ++si.pos; break;
+                case 2: si.pos -= si.page; break;
+                case 3: si.pos += si.page; break;
                 case 4: ++commits; si.pos = si.track; break;
-                case 5: ++tracks; si.pos = si.track; break;
+                case 5:
+                    CHECK(GetCapture() == hwnd && (WORD)si.track == (WORD)(wp >> 16));
+                    ++tracks;
+                    si.pos = si.track;
+                    break;
                 case 8: ++ends; return 0;
                 default: return 0;
             }
             si.mask = 4;
-            SetScrollInfo(hwnd, 1, &si, 1);
+            SetScrollInfo(hwnd, axis, &si, 1);
             return 0;
         }
         HANDLE bar = (HANDLE)lp;
@@ -160,16 +190,23 @@ static void check_paint(HANDLE bar) {
 }
 
 static void mouse(HANDLE pane, DWORD msg, int x, int y) {
+    CHECK(PostMessageW(pane, msg, msg == 0x200, (DWORD)y << 16 | (WORD)x));
+}
+
+// The native NC handler pumps the posted moves, checks and release itself.
+static void press(HANDLE pane, int hit, int x, int y) {
     int pt[2] = {x, y};
-    if (msg == 0xa1) CHECK(ClientToScreen(pane, pt));
-    CHECK(PostMessageW(pane, msg, msg == 0xa1 ? 7 : msg == 0x200, (DWORD)pt[1] << 16 | (WORD)pt[0]));
-    CHECK(PostMessageW(pane, 0x8001, 0, 0));
-    MSG m;
-    while (1) {
-        CHECK(GetMessageW(&m, 0, 0, 0) > 0);
-        if (m.msg == 0x8001) break;
-        DispatchMessageW(&m);
-    }
+    CHECK(ClientToScreen(pane, pt));
+    BYTE keys[256];
+    CHECK(GetKeyboardState(keys));
+    BYTE saved = keys[1];
+    keys[1] = 128;
+    CHECK(SetKeyboardState(keys));
+    int before = nc_down;
+    SendMessageW(pane, 0xa1, hit, (DWORD)pt[1] << 16 | (WORD)pt[0]);
+    keys[1] = saved;
+    CHECK(SetKeyboardState(keys));
+    CHECK(nc_down == before + 1 && !GetCapture());
 }
 
 static HANDLE long_list(HANDLE frame) {
@@ -191,12 +228,11 @@ static void embedded(HANDLE pane) {
     CHECK(window && SetPixel(window, 182, 121, 0x135724) == 0x135724);
     DWORD middle = GetPixel(window, 191, 121);
     CHECK(middle != 0xffffffff && middle != GetPixel(window, 191, 60));
-    mouse(pane, 0xa1, 191, 121);
     mouse(pane, 0x200, 191, 22);
-    CHECK(GetScrollPos(pane, 1) == 500);
     mouse(pane, 0x200, 191, 21);
-    CHECK(GetScrollPos(pane, 1) == 0);
     mouse(pane, 0x202, 191, 0);
+    press(pane, 7, 191, 121);
+    CHECK(tracks >= 3);
     CHECK(GetScrollPos(pane, 1) == 0 && !GetCapture());
     CHECK(GetPixel(window, 191, 121) != middle && GetPixel(window, 191, 21) == middle);
     CHECK(GetPixel(window, 182, 121) == 0x135724 && ReleaseDC(pane, window));
@@ -207,25 +243,50 @@ static void embedded(HANDLE pane) {
     CHECK(window && GetPixel(window, 91, 233) == middle && GetPixel(window, 40, 233) != middle);
     CHECK(GetPixel(window, 191, 21) == middle && GetPixel(window, 191, 60) != middle);
     CHECK(GetPixel(window, 191, 233) == middle && ReleaseDC(pane, window));
+    mouse(pane, 0x200, 0, 233);
+    mouse(pane, 0x202, 0, 233);
+    press(pane, 6, 91, 233);
+    CHECK(GetScrollPos(pane, 0) == 0 && GetScrollPos(pane, 1) == 0);
     CHECK(ShowScrollBar(pane, 0, 0));
-    mouse(pane, 0xa1, 191, 21);
+    mouse(pane, 0x200, 191, 240);
     mouse(pane, 0x202, 191, 240);
-    CHECK(GetScrollPos(pane, 1) == 100001 && commits == 2 && ends == 2);
+    press(pane, 7, 191, 21);
+    CHECK(GetScrollPos(pane, 1) == 100001 && commits == 3 && ends == 3);
 
     HANDLE dc = GetWindowDC(pane);
     CHECK(dc);
-    DWORD raised = GetPixel(dc, 191, 0);
+    raised = GetPixel(dc, 191, 0);
     CHECK(raised != 0xffffffff);
-    mouse(pane, 0xa1, 191, 8);
-    DWORD down = GetPixel(dc, 191, 0);
-    CHECK(down != raised && down != 0xffffffff && GetScrollPos(pane, 1) == 100000);
+    CHECK(PostMessageW(pane, 0x8001, 1, 0));
     mouse(pane, 0x200, 170, 8);
-    CHECK(GetPixel(dc, 191, 0) == raised);
+    CHECK(PostMessageW(pane, 0x8001, 0, 0));
     mouse(pane, 0x200, 191, 8);
-    CHECK(GetPixel(dc, 191, 0) == down);
+    CHECK(PostMessageW(pane, 0x8001, 1, 0));
     mouse(pane, 0x202, 191, 8);
+    press(pane, 7, 191, 8);
+    CHECK(checks == 3 && GetScrollPos(pane, 1) < 100001);
     CHECK(GetPixel(dc, 191, 0) == raised && !GetCapture());
     CHECK(ReleaseDC(pane, dc));
+
+    int pos = GetScrollPos(pane, 1);
+    mouse(pane, 0x202, 191, 60);
+    press(pane, 7, 191, 60);
+    CHECK(GetScrollPos(pane, 1) == pos - 20);
+    int before = ends;
+    CHECK(PostMessageW(pane, 0x1f, 0, 0)); // WM_CANCELMODE
+    press(pane, 7, 191, 8);
+    CHECK(ends == before + 1);
+
+    // Same-ID application watchdog must survive the system repeat timer.
+    int pt[2] = {191, 8};
+    CHECK(ClientToScreen(pane, pt) && SetCursorPos(pt[0], pt[1]));
+    CHECK(SetTimer(pane, 0xfffe, 2500, 0) == 0xfffe);
+    held_lines = 1;
+    pos = GetScrollPos(pane, 1);
+    press(pane, 7, 191, 8);
+    CHECK(held_lines == 4 && GetScrollPos(pane, 1) == pos - 3);
+    CHECK(KillTimer(pane, 0xfffe));
+    held_lines = 0;
 }
 
 static void window_bars(HANDLE frame) {
