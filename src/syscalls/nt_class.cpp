@@ -1,5 +1,9 @@
+#include <array>
+#include <cstring>
 #include <map>
 #include <mutex>
+#include "kernel_client.hpp"
+#include "log.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "window_class.hpp"
@@ -38,42 +42,53 @@ bool read_id(u64 address, ClassId& id) {
     return true;
 }
 
-// Use the same l_intl.nls uppercase deltas as the guest's RtlUpcaseUnicodeChar.
-std::u16string fold(std::u16string_view name) {
-    const auto* table = gp<u16>(*gp<u64>(process().peb + 0xb0)) + 2;
-    std::u16string key(name);
-    for (char16_t& ch : key) {
-        auto block = table[ch >> 8];
-        auto row = table[block + ((ch >> 4) & 15)];
-        ch = static_cast<char16_t>(ch + table[row + (ch & 15)]);
-    }
-    return key;
+// ClientThreadSetup passes the three RtlRetrieveNtUserPfn arrays. Their
+// byte counts come from USER32's RtlInitializeNtUserPfn call (RVA 6b924).
+struct ClientProcs {
+    std::array<u64, 24> ansi, wide;
+    std::array<u64, 18> worker;
+    u64 module;
+};
+ClientProcs procs{};
+std::mutex class_mutex;
+
+NTSYS(NtUserInitializeClientPfnArrays) {
+    ClientProcs p;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(0), sizeof(p.ansi)) || !vm.readable(c.arg(1), sizeof(p.wide)) ||
+        !vm.readable(c.arg(2), sizeof(p.worker))) return st::ACCESS_VIOLATION;
+    std::memcpy(p.ansi.data(), gp<void>(c.arg(0)), sizeof(p.ansi));
+    std::memcpy(p.wide.data(), gp<void>(c.arg(1)), sizeof(p.wide));
+    std::memcpy(p.worker.data(), gp<void>(c.arg(2)), sizeof(p.worker));
+    p.module = c.arg(3);
+    std::lock_guard lock(class_mutex);
+    procs = p;
+    return st::SUCCESS;
 }
 
-// The atom belongs to the name; different modules can register it separately.
-std::mutex class_mutex;
-std::map<std::u16string, u32> atoms;
-using Key = std::pair<u32, u64>;
+// Local classes shadow application globals, then USER32's lazy classes.
+enum class Scope { Local, Global, System };
+struct Key {
+    u32 atom;
+    Scope scope;
+    u64 instance;
+    auto operator<=>(const Key&) const = default;
+};
 std::map<Key, std::shared_ptr<WindowClass>> classes;
 
-u32 allocate_atom() {
-    static u32 next = 0xc000;
-    if (atoms.size() == 0x4000) return 0;
-    for (;;) {
-        u32 atom = next++;
-        if (next == 0x10000) next = 0xc000;
-        auto it = classes.lower_bound({atom, 0});
-        if (it == classes.end() || it->first.first != atom) return atom;
-    }
-}
-
-auto lookup(ClassId id, u64 instance) {
+auto lookup(ClassId id, u64 instance, bool remove = false) {
     if (!id.atom) {
-        auto it = atoms.find(fold(id.name));
-        if (it == atoms.end()) return classes.end();
-        id.atom = it->second;
+        u16 atom;
+        if (!ok(client().find_atom(id.name, atom))) return classes.end();
+        id.atom = atom;
     }
-    return classes.find({id.atom, instance ? instance : process().image_base});
+    if (!instance && remove) instance = process().image_base;
+    auto it = classes.find({id.atom, Scope::Local, instance});
+    if (it != classes.end()) return it;
+    it = classes.find({id.atom, Scope::Global, 0});
+    if (remove) return it != classes.end() && it->second->instance == instance ? it : classes.end();
+    if (it != classes.end()) return it;
+    return classes.find({id.atom, Scope::System, 0});
 }
 
 u64 fail(u32 error) {
@@ -88,20 +103,34 @@ NTSYS(NtUserRegisterClassExWOW) {
     auto wc = *gp<GuestClass>(c.arg(0));
     auto menu = *gp<MenuNames>(c.arg(3));
     ClassId id;
-    if (wc.size != sizeof(wc) || !wc.proc || wc.class_extra > INT32_MAX || wc.window_extra > INT32_MAX ||
-        !read_id(c.arg(1), id) || id.atom) return fail(87);
+    // The fifth argument is a WORD. USER32 registers #32770 by integer ID,
+    // not a string, and supplies a relocated WNDPROC even without client setup.
+    u16 fnid = static_cast<u16>(c.arg32(4));
+    if (wc.size != sizeof(wc) || wc.class_extra > INT32_MAX || wc.window_extra > INT32_MAX ||
+        !read_id(c.arg(1), id)) return fail(87);
     if (!wc.instance) wc.instance = process().image_base;
-    auto name = fold(id.name);
     std::lock_guard lock(class_mutex);
-    auto it = atoms.find(name);
-    u32 atom = it == atoms.end() ? allocate_atom() : it->second;
-    if (!atom) return fail(8);
-    Key key{atom, wc.instance};
-    if (classes.contains(key)) return fail(1410); // ERROR_CLASS_ALREADY_EXISTS
-    if (it == atoms.end()) atoms.emplace(std::move(name), atom);
+    bool system = fnid >= 0x29a && fnid <= 0x2aa;
+    if (system && procs.module && procs.module != wc.instance) return fail(87);
+    if (system && !wc.proc) wc.proc = procs.wide[fnid - 0x29a];
+    if (!wc.proc) return fail(87);
+    constexpr u32 cs_globalclass = 0x4000;
+    Scope scope = system ? Scope::System : (wc.style & cs_globalclass) ? Scope::Global : Scope::Local;
+    std::u16string name(id.name);
+    u16 atom = static_cast<u16>(id.atom);
+    if (atom) {
+        if (atom >= 0xc000 || !ok(client().query_atom(atom, name))) return fail(87);
+    } else if (!ok(client().add_atom(name, atom))) return fail(8);
+    Key key{atom, scope, scope == Scope::Local ? wc.instance : 0};
+    if (classes.contains(key)) {
+        if (atom >= 0xc000) client().delete_atom(atom);
+        return fail(1410); // ERROR_CLASS_ALREADY_EXISTS
+    }
+    LOG_TRACE("[class] register %s atom=%x fnid=%x proc=%llx extra=%u", narrow(name).c_str(), atom,
+              fnid, (unsigned long long)wc.proc, wc.window_extra);
     classes.emplace(key, std::make_shared<WindowClass>(WindowClass{
-        wc.proc, wc.instance, atom, wc.style, std::u16string(id.name), wc.class_extra, wc.window_extra,
-        wc.icon, wc.cursor, wc.background, wc.small_icon, menu.ansi, menu.wide}));
+        wc.proc, wc.instance, atom, wc.style, std::move(name), wc.class_extra, wc.window_extra,
+        wc.icon, wc.cursor, wc.background, wc.small_icon, menu.ansi, menu.wide, fnid}));
     return atom;
 }
 
@@ -115,7 +144,12 @@ NTSYS(NtUserGetClassInfoEx) {
     if (it == classes.end()) return fail(1411); // ERROR_CLASS_DOES_NOT_EXIST
     const auto& wc = *it->second;
     // USER32 fills lpszClassName from the original API argument and lpszMenuName from R9.
-    *gp<GuestClass>(c.arg(2)) = {sizeof(GuestClass), wc.style, wc.proc, wc.class_extra, wc.extra_bytes,
+    u64 proc = wc.proc;
+    if (c.flag(4) && it->first.scope == Scope::System) {
+        auto ansi = procs.ansi[wc.fnid - 0x29a];
+        if (ansi) proc = ansi;
+    }
+    *gp<GuestClass>(c.arg(2)) = {sizeof(GuestClass), wc.style, proc, wc.class_extra, wc.extra_bytes,
                                 wc.instance, wc.icon, wc.cursor, wc.background, 0, 0, wc.small_icon};
     *gp<u64>(c.arg(3)) = c.flag(4) ? wc.menu_ansi : wc.menu_wide;
     return wc.atom;
@@ -126,14 +160,12 @@ NTSYS(NtUserUnregisterClass) {
     if (!read_id(c.arg(0), id)) return fail(1411);
     if (!AddressSpace::get().writable(c.arg(2), sizeof(MenuNames))) return fail(998);
     std::lock_guard lock(class_mutex);
-    auto it = lookup(id, c.arg(1));
+    auto it = lookup(id, c.arg(1), true);
     if (it == classes.end()) return fail(1411);
     if (it->second.use_count() != 1) return fail(1412); // ERROR_CLASS_HAS_WINDOWS
     const auto& wc = *it->second;
     *gp<MenuNames>(c.arg(2)) = {wc.menu_ansi, wc.menu_wide};
-    auto first = classes.lower_bound({wc.atom, 0});
-    if (first == it && (std::next(it) == classes.end() || std::next(it)->first.first != wc.atom))
-        atoms.erase(fold(wc.name));
+    if (wc.atom >= 0xc000) client().delete_atom(static_cast<u16>(wc.atom));
     classes.erase(it);
     return 1;
 }
@@ -142,7 +174,7 @@ NTSYS(NtUserUnregisterClass) {
 
 std::shared_ptr<WindowClass> find_window_class(std::u16string_view name, u32 atom, u64 instance) {
     std::lock_guard lock(class_mutex);
-    auto it = lookup({name, atom}, instance);
+    auto it = lookup({name, atom}, instance ? instance : process().image_base);
     return it == classes.end() ? nullptr : it->second;
 }
 

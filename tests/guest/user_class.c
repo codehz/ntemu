@@ -55,6 +55,18 @@ void mainCRTStartup(void) {
     CHECK(remove_class(name, other));
     CHECK(!remove_class(id, other) && GetLastError() == 1411);
     CHECK(add(&wc) && remove_class(alias, other));
+    wc.style = 0x4000; // CS_GLOBALCLASS is visible from another module.
+    CHECK(add(&wc) && query(app, alias, &info) && info.instance == other);
+    CHECK(!remove_class(alias, app) && remove_class(alias, other));
+    static const WORD *controls[] = {L"Button", L"Edit", L"Static", L"ListBox", L"ScrollBar", L"ComboBox"};
+    for (unsigned i = 0; i < sizeof(controls) / sizeof(*controls); ++i) {
+        CHECK(query(0, controls[i], &info) && info.proc && info.window_extra >= 8);
+        Proc system_proc = info.proc;
+        CHECK(query(app, controls[i], &info) && info.proc == system_proc);
+    }
+    CHECK(query(0, L"#32770", &info) && info.proc);
+    Proc dialog = info.proc;
+    CHECK(query(0, (const WORD*)32770, &info) && info.proc == dialog);
     test_out("user_class ok\n");
     ExitProcess(0);
 }

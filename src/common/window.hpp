@@ -7,7 +7,7 @@ namespace nt {
 enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,
-    SetLayered, SetRegion
+    SetLayered, SetRegion, SetDialog
 };
 
 constexpr u32 kMaxWindowRects = 64;
@@ -16,6 +16,8 @@ struct WindowRect { i32 left, top, right, bottom; };
 struct WindowInfo {
     u64 hwnd = 0, parent = 0, owner = 0, pid = 0, tid = 0, instance = 0, proc = 0, menu = 0, userdata = 0;
     u32 atom = 0, style = 0, exstyle = 0;
+    u32 fnid = 0, class_style = 0;
+    u64 class_instance = 0;
     i32 x = 0, y = 0, width = 0, height = 0;
     std::u16string class_name, title;
     u32 layer_flags = 0, color_key = 0, alpha = 255;

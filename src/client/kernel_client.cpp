@@ -291,6 +291,65 @@ NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     return status;
 }
 
+NTSTATUS KernelClient::atom_request(proto::AtomOp op, std::u16string_view name, u16& id,
+                                    std::u16string* result, u16* refs, bool* pinned, std::vector<u16>* ids) {
+    if (name.size() > 255) return st::INVALID_PARAMETER;
+    proto::BufOut out;
+    out.w32(static_cast<u32>(op));
+    out.w32(id);
+    out.w32(name.size());
+    if (!name.empty()) out.raw(name.data(), name.size() * 2);
+    std::vector<u8> response;
+    call(Op::Atom, out.b, response);
+    proto::BufIn in(response);
+    auto status = in.r32();
+    if (!in.ok) return st::UNSUCCESSFUL;
+    if (status != st::SUCCESS) return status;
+    if (ids) {
+        auto count = in.r32();
+        if (count > 0x4000 || in.n - in.at != count * 2) return st::UNSUCCESSFUL;
+        ids->resize(count);
+        if (count) std::memcpy(ids->data(), in.p + in.at, count * 2);
+        in.at += count * 2;
+    } else if (result) {
+        auto usage = in.r32(), flags = in.r32();
+        *result = in.rstr();
+        if (refs) *refs = usage;
+        if (pinned) *pinned = flags != 0;
+    } else if (op != proto::AtomOp::Delete) {
+        id = in.r32();
+    }
+    return in.ok && in.at == in.n ? st::SUCCESS : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::add_atom(std::u16string_view name, u16& id, bool pin) {
+    id = 0;
+    return atom_request(pin ? proto::AtomOp::Pin : proto::AtomOp::Add, name, id);
+}
+
+NTSTATUS KernelClient::find_atom(std::u16string_view name, u16& id) {
+    id = 0;
+    return atom_request(proto::AtomOp::Find, name, id);
+}
+
+NTSTATUS KernelClient::register_window_message(std::u16string_view name, u16& id) {
+    id = 0;
+    return atom_request(proto::AtomOp::RegisterMessage, name, id);
+}
+
+NTSTATUS KernelClient::delete_atom(u16 id) {
+    return atom_request(proto::AtomOp::Delete, {}, id);
+}
+
+NTSTATUS KernelClient::query_atom(u16 id, std::u16string& name, u16* refs, bool* pinned) {
+    return atom_request(proto::AtomOp::Query, {}, id, &name, refs, pinned);
+}
+
+NTSTATUS KernelClient::list_atoms(std::vector<u16>& ids) {
+    u16 id = 0;
+    return atom_request(proto::AtomOp::List, {}, id, nullptr, nullptr, nullptr, &ids);
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

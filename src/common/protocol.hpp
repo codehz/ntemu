@@ -134,7 +134,10 @@ enum class Op : u32 {
     DestroyMenu = 101,
     Window = 102,
     Surface = 103,
+    Atom = 104, // AtomOp, u32 id, name -> status, then id / refs,pinned,name / count,ids
 };
+
+enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
 struct BufOut {

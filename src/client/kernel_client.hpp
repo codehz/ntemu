@@ -158,6 +158,12 @@ struct DirEntry {
 
 class KernelClient {
 public:
+    NTSTATUS add_atom(std::u16string_view name, u16& id, bool pin = false);
+    NTSTATUS find_atom(std::u16string_view name, u16& id);
+    NTSTATUS register_window_message(std::u16string_view name, u16& id);
+    NTSTATUS delete_atom(u16 id);
+    NTSTATUS query_atom(u16 id, std::u16string& name, u16* refs = nullptr, bool* pinned = nullptr);
+    NTSTATUS list_atoms(std::vector<u16>& ids);
     UserReply user_object(UserOp op, u64 id = 0, u32 access = 0, std::u16string_view name = {}, u64 thread = 0);
     int user_shared_fd();
     u32 create_menu(bool popup);
@@ -268,6 +274,9 @@ public:
     NTSTATUS remote_query(u64 proc_obj, u64 addr, MemInfo& out);
 
 private:
+    NTSTATUS atom_request(proto::AtomOp op, std::u16string_view name, u16& id,
+                          std::u16string* result = nullptr, u16* refs = nullptr,
+                          bool* pinned = nullptr, std::vector<u16>* ids = nullptr);
     NameInfo name_request(proto::Op op, const proto::BufOut& request);
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
     void connect_server();

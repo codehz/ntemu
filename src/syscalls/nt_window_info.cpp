@@ -5,6 +5,7 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "window.hpp"
+#include "window_call.hpp"
 #include "frame_geometry.hpp"
 
 namespace nt {
@@ -92,19 +93,16 @@ NTSYS(NtUserFindWindowEx) {
     return reply.error ? fail(reply.error) : reply.value;
 }
 
-// RemovePropW resolves strings via GlobalFindAtomW before calling win32u.
-// Ask the same session property table that allocated the atom in SetProp2.
+// RemovePropW resolves strings with GlobalFindAtomW before calling win32u.
 NTSYS(NtFindAtom) {
+    auto bytes = c.arg32(1);
+    if (!bytes || bytes > 510 || bytes % 2) return st::INVALID_PARAMETER;
     auto& vm = AddressSpace::get();
-    u32 bytes = c.arg32(1);
-    if (!bytes || bytes > 510 || (bytes & 1)) return st::INVALID_PARAMETER;
     if (!vm.readable(c.arg(0), bytes) || !vm.writable(c.arg(2), sizeof(u16))) return st::ACCESS_VIOLATION;
-    auto req = request(WindowOp::GetProp);
-    req.name.assign(gp<char16_t>(c.arg(0)), bytes / 2);
-    auto reply = client().window(req);
-    if (reply.error || !reply.value) return st::OBJECT_NAME_NOT_FOUND;
-    *gp<u16>(c.arg(2)) = reply.value;
-    return st::SUCCESS;
+    u16 id;
+    auto status = client().find_atom({gp<char16_t>(c.arg(0)), bytes / 2u}, id);
+    if (ok(status)) *gp<u16>(c.arg(2)) = id;
+    return status;
 }
 
 u64 property(Call& c, WindowOp op, bool named = false) {
@@ -138,6 +136,8 @@ u64 window_long(Call& c, WindowOp op, u32 width) {
     if (op == WindowOp::SetLong) req.value = width == 4 ? c.arg32(2) : c.arg(2);
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
+    if (op == WindowOp::SetLong && req.index >= 0)
+        publish_control_bytes(req.window.hwnd, req.index, width, req.value);
     return width == 4 ? static_cast<u32>(reply.value) : reply.value;
 }
 

@@ -5,6 +5,7 @@
 #include "callback.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
+#include "log.hpp"
 
 namespace nt {
 namespace {
@@ -12,7 +13,15 @@ constexpr u32 wm_create = 1, wm_nccreate = 0x81;
 
 // Keep registration alive through the last callback, including destruction
 // initiated from inside WM_CREATE. Only the owner thread runs the procedure.
-thread_local std::map<u64, std::shared_ptr<WindowClass>> live_classes;
+struct LiveWindow {
+    std::shared_ptr<WindowClass> cls;
+    u64 extra = 0;
+    ~LiveWindow() {
+        u64 size = 0;
+        if (extra) AddressSpace::get().free(extra, size, MEM_RELEASE);
+    }
+};
+thread_local std::map<u64, LiveWindow> live_classes;
 
 u64 fail(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -113,10 +122,16 @@ NTSYS(NtUserCreateWindowEx) {
     if (!read_string(c.arg(3), w.title, title_ptr, 28000)) return fail(87);
     w.instance = c.arg(11);
     auto cls = find_window_class(w.class_name, atom, w.instance);
-    if (!cls) return fail(1407);
+    if (!cls) {
+        LOG_TRACE("[window] unknown class '%s' atom=%x", narrow(w.class_name).c_str(), atom);
+        return fail(1407);
+    }
     w.class_name = cls->name;
     w.atom = cls->atom;
     w.proc = cls->proc;
+    w.fnid = cls->fnid;
+    w.class_style = cls->style;
+    w.class_instance = cls->instance;
     w.exstyle = c.arg32(0);
     w.style = c.arg32(4);
     w.x = c.arg32(5);
@@ -131,10 +146,22 @@ NTSYS(NtUserCreateWindowEx) {
     if (!AddressSpace::get().writable(cs, sizeof(CreateStruct))) return fail(1001);
     *gp<CreateStruct>(cs) = {c.arg(12), w.instance, w.menu, w.parent, w.height, w.width, w.y, w.x,
                              w.style, 0, title_ptr, class_ptr, w.exstyle, 0};
+    // USER32 reads tagWND+0x128 during WM_NCCREATE and retains these
+    // writable, process-local bytes through WM_NCDESTROY.
+    LiveWindow pending;
+    if (cls->fnid && cls->extra_bytes) {
+        u64 bytes = cls->extra_bytes;
+        if (bytes > 4096 || !ok(AddressSpace::get().allocate(pending.extra, bytes, MEM_RESERVE | MEM_COMMIT,
+                                                            PAGE_READWRITE))) return fail(8);
+        request.value = pending.extra;
+    }
     auto result = client().window(request);
     if (result.error) return fail(result.error);
     const u64 hwnd = result.window.hwnd;
-    live_classes.emplace(hwnd, std::move(cls));
+    auto& live = live_classes[hwnd];
+    live.cls = std::move(cls);
+    live.extra = pending.extra;
+    pending.extra = 0;
     c.reg(REG_RSP) = cs;
     return call_window_proc(c, result.window, wm_nccreate, 0, cs, [hwnd, cs, rsp](Call& c, u64 accepted) -> u64 {
         if (accepted && live_classes.contains(hwnd)) {
@@ -159,7 +186,28 @@ NTSYS(NtUserCreateWindowEx) {
         return live_classes.contains(hwnd) ? retire(c, hwnd, false, 0) : 0;
     });
 }
+
+NTSYS(NtUserSetDialogPointer) {
+    auto it = live_classes.find(c.arg(0));
+    if (it == live_classes.end() || !it->second.extra || it->second.cls->extra_bytes < 30) return fail(1400);
+    if (!AddressSpace::get().writable(it->second.extra + 8, sizeof(u64))) return fail(998);
+    WindowRequest req{WindowOp::SetDialog};
+    req.window.hwnd = c.arg(0);
+    req.value = c.arg(1);
+    auto reply = client().window(req);
+    if (reply.error) return fail(reply.error);
+    *gp<u64>(it->second.extra + 8) = req.value;
+    return 1;
+}
+
 }  // namespace
+
+void publish_control_bytes(u64 hwnd, u32 offset, u32 size, u64 value) {
+    auto it = live_classes.find(hwnd);
+    if (it == live_classes.end() || !it->second.extra || u64(offset) + size > it->second.cls->extra_bytes) return;
+    auto addr = it->second.extra + offset;
+    if (AddressSpace::get().writable(addr, size)) std::memcpy(gp<void>(addr), &value, size);
+}
 
 u64 destroy_window(Call& c, u64 hwnd) {
     if (!live_classes.contains(hwnd)) {

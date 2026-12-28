@@ -405,6 +405,7 @@ struct NtSession {
     std::map<std::u16string, std::weak_ptr<Object>> stations{};
     std::shared_ptr<UserTable> user_table = std::make_shared<UserTable>();
     WindowStore windows{};
+    AtomTable& atoms() { return windows.atoms; }
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
 };
 

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "log.hpp"
+#include "class_atoms.hpp"
 #include "window.hpp"
 #include "frame_geometry.hpp"
 
@@ -40,6 +41,7 @@ UserTable::UserTable() {
     close(writable);
     view_ = static_cast<UserShared*>(host);
     view_->handle_count = UserShared::capacity;
+    init_class_atoms(reinterpret_cast<u64>(view_));
     // IsWindowVisible walks +0x30 until a desktop fnid, even for top-level
     // windows. GWLP_HWNDPARENT substitutes +0x40 for a desktop parent.
     auto& desktop = view_->windows[0];
@@ -198,7 +200,7 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     w.instance = info.instance;
     w.userdata = info.userdata;
     w.proc = info.proc;
-    w.state = info.proc ? 0 : server_proc;
+    w.state = (w.dialog ? 0x10000 : 0) | (info.proc ? 0 : server_proc);
     w.id = info.menu;
     w.menu = (info.style & 0xc0000000u) == 0x40000000u ? 0 : offset(info.menu, UserShared::menu_type);
     const auto& origin = window_at(parent).client;
@@ -224,7 +226,7 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     foreign.client = w.client;
 }
 
-u32 UserTable::create_window(const WindowInfo& info, u32 extra) {
+u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra) {
     if (!info.pid || !info.tid || info.pid > 0xffffffffu || info.tid > 0xffffffffu) return 0;
     u32 handle = allocate();
     if (!handle) return 0;
@@ -239,15 +241,19 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra) {
     w.dpi = view_->monitors[0].dpi;
     w.dpi_context = 0x12; // per-monitor aware, no coordinate virtualization
     w.extra = extra;
+    w.fnid = static_cast<u16>(info.fnid);
     w.cls = offsetof(UserShared, classes) + index * sizeof(UserWindowClass);
     auto& foreign = view_->foreign[index];
     foreign = w;
     foreign.self = offsetof(UserShared, foreign) + index * sizeof(UserWindow);
     foreign.state = server_proc;
+    w.client_extra = client_extra;
     auto& cls = view_->classes[index];
     cls.atom = static_cast<u16>(info.atom);
     cls.window_extra = extra;
-    cls.instance = info.instance;
+    cls.fnid = w.fnid;
+    cls.style = info.class_style;
+    cls.instance = info.class_instance;
     cls.proc = info.proc;
     populate(w, info);
     // GetWindowThreadProcessId compares this with GetCurrentThreadId. It

@@ -37,6 +37,7 @@ void WindowStore::destroy(UserTable& table, u64 hwnd) {
             siblings(w.parent).erase(node.position);
             if (w.owner) nodes_.at(w.owner).owned.erase(node.owner_position);
             table.destroy_window(w.pid, w.hwnd);
+            for (const auto& prop : node.properties) atoms.release_property(prop.first);
             nodes_.erase(it);
             path.pop_back();
         }
@@ -104,7 +105,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             w.parent = 0;
         }
         if (!valid_parent(w.parent) || (w.owner && !lookup(w.owner))) return failure(invalid_window);
-        w.hwnd = table.create_window(w, req.flags);
+        w.hwnd = table.create_window(w, req.flags, req.value);
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];
         node.info = w;
@@ -165,14 +166,15 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return reply;
     }
 
-    if (req.op == GetProp && !in.hwnd) {
-        auto it = atoms_.find(upcase(req.name));
-        if (it != atoms_.end()) reply.value = it->second;
-        return reply;
-    }
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == SetDialog) {
+        if (pid != w.pid || tid != w.tid || node->extra.size() < 30) return failure(denied);
+        table.set_dialog(w.hwnd, req.value);
+        reply.value = 1;
+        return reply;
+    }
     if (req.op == Destroy) {
         if (pid != w.pid || tid != w.tid) return failure(denied);
         destroy(table, w.hwnd);
@@ -180,26 +182,24 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return reply;
     }
     if (req.op == GetProp || req.op == SetProp || req.op == RemoveProp) {
-        if (!in.atom && req.name.empty()) return failure(invalid_parameter);
-        u32 key = in.atom;
-        if (!key) {
-            auto name = upcase(req.name);
-            auto atom = atoms_.find(name);
-            if (atom != atoms_.end()) key = atom->second;
-            else {
-                if (req.op != SetProp) return reply;
-                if (atoms_.size() == 0x4000) return failure(8);
-                key = 0xc000 + atoms_.size();
-                atoms_.emplace(std::move(name), key);
-            }
-        }
+        if (in.atom > 0xffff) return failure(invalid_parameter);
+        u16 key = in.atom;
         auto& props = node->properties;
+        if (!key) {
+            auto status = atoms.resolve(req.name, key, req.op == SetProp ? AtomTable::Property : AtomTable::Find);
+            if (status == st::OBJECT_NAME_NOT_FOUND) return reply;
+            if (!ok(status)) return failure(status == st::NO_MEMORY ? 8 : invalid_parameter);
+        }
         if (req.op == SetProp) {
-            props.insert_or_assign(std::move(key), req.value);
+            if (!props.contains(key)) atoms.retain_property(key);
+            props.insert_or_assign(key, req.value);
             reply.value = 1;
         } else if (auto it = props.find(key); it != props.end()) {
             reply.value = it->second;
-            if (req.op == RemoveProp) props.erase(it);
+            if (req.op == RemoveProp) {
+                atoms.release_property(key);
+                props.erase(it);
+            }
         }
         return reply;
     }

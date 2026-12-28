@@ -7,6 +7,15 @@ namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
     switch (op) {
+        case Op::Atom: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto it = ss.procs.find(conn.pid);
+            if (it == ss.procs.end() || it->second->exited) return reply_status(conn, st::INVALID_CID);
+            auto& session = ss.sessions.entries.at(it->second->proc->session_id);
+            BufOut out;
+            session.atoms().request(in, out);
+            return reply(conn, out);
+        }
         case Op::IpcControl: {
             if (in_fd >= 0) ::close(in_fd);
             Ipc io;

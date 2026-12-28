@@ -40,17 +40,21 @@ struct UserWindow {
     u32 extra;
     u8 reservedcc[0xc];
     u64 userdata;
-    u8 reservede0[0xc];
+    u64 dialog;
+    u32 reservede8;
     u32 band;
     u8 reservedf0[0x2c];
     u16 dpi, effective_dpi;
     u32 dpi_context;
-    u8 reserved124[0x1c];
+    u32 reserved124;
+    u64 client_extra;
+    u8 reserved130[0x10];
     u64 id;
     u32 tid, pid;
 };
 static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc) == 0x78 &&
               offsetof(UserWindow, shape) == 0xa8 &&
+              offsetof(UserWindow, dialog) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);
 
@@ -131,7 +135,13 @@ public:
     }
     u32 create_menu(u64 pid, bool popup);
     bool destroy_menu(u64 pid, u64 handle);
-    u32 create_window(const WindowInfo& info, u32 extra = 0);
+    u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
+    void set_dialog(u64 hwnd, u64 pointer) {
+        auto& w = view_->windows[u16(hwnd)];
+        w.dialog = pointer;
+        if (pointer) w.state |= 0x10000;
+        else w.state &= ~0x10000u;
+    }
     void update_window(const WindowInfo& info);
     void reorder_window(u64 hwnd, u64 previous);
     UserWindow::Rect screen_rect(u64 hwnd);

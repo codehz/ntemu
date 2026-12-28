@@ -3,6 +3,7 @@
 #include <map>
 #include <memory>
 #include "window.hpp"
+#include "atom_table.hpp"
 
 namespace nt {
 struct Object;
@@ -12,6 +13,7 @@ class UserTable;
 
 class WindowStore {
 public:
+    AtomTable atoms;
     WindowReply request(const WindowRequest&, UserTable&, u64 pid, u64 tid,
                         const std::shared_ptr<Object>& desktop);
     void release_thread(UserTable&, u64 tid);
@@ -31,7 +33,6 @@ private:
         std::vector<u8> extra;
     };
     std::map<u64, Node> nodes_;
-    std::map<std::u16string, u32> atoms_;
     Order roots_, messages_;
     Order& siblings(u64 parent);
     void destroy(UserTable&, u64 hwnd);
