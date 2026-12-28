@@ -1,0 +1,195 @@
+#include <algorithm>
+#include <cstring>
+#include "gdi_objects.hpp"
+#include "gdi_raster.hpp"
+#include "log.hpp"
+#include "raster_clip.hpp"
+#include "raster_effects.hpp"
+#include "stretch.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+namespace nt {
+namespace {
+using namespace gdi_detail;
+
+// GdiDrawStream uses DWORD handles even in a 64-bit process.
+constexpr u32 tile = 2, alpha = 4, keyed = 8, mirror = 16, direct = 32;
+struct Grid {
+    u32 opcode;
+    i32 x0, y0, x1, y1;
+    i32 sx, sy, right, bottom;
+    u32 flags;
+    i32 l, r, t, b;
+    u32 key;
+
+    bool valid(const GraphicObject& src) const {
+        if ((flags & ~0x7fu) || (flags & (alpha|keyed)) == (alpha|keyed) ||
+            sx < 0 || sy < 0 || right > src.width || bottom > src.height ||
+            right <= sx || bottom <= sy) return false;
+        return (flags & direct) || (l >= 0 && r >= 0 && t >= 0 && b >= 0 &&
+               i64(l)+r <= right-sx && i64(t)+b <= bottom-sy);
+    }
+};
+static_assert(sizeof(Grid) == 60);
+
+struct GridAxis {
+    i64 dst, src, first, last, left, right;
+    bool repeat, vertical;
+
+    GridAxis(i64 d, i64 s, i64 a, i64 b, u32 flags, bool y)
+        : dst(d), src(s), first(a), last(b), left(a), right(b), repeat(flags & tile), vertical(y) {
+        // EngNineGrid removes the middle if either rectangle has no room
+        // for it. Split the entire destination proportionally, rounding down.
+        if (d <= a+b || s == a+b) {
+            left = d*a/(a+b);
+            right = d-left;
+        }
+    }
+
+    i64 sample(i64 p) const {
+        i64 end = dst-right;
+        if (p < left) return scale(p,left,first);
+        if (p >= end) return src-last + scale(p-end,right,last);
+        i64 size = src-first-last;
+        return first + (repeat ? (p-left)%size : scale(p-left,end-left,size));
+    }
+
+    i64 scale(i64 p, i64 d, i64 s) const {
+        if (d == s) return p;
+        // The engine advances stretched scanlines from the bottom, so
+        // vertical ties choose the upper pixel, horizontal ties the right.
+        return vertical ? s-1-sample_axis(d-1-p,0,d,0,s) : sample_axis(p,0,d,0,s);
+    }
+};
+
+void draw_grid(Raster& out, Box clip, const GraphicObject& src, Grid g) {
+    auto [l,t] = out.map(g.x0,g.y0);
+    auto [r,b] = out.map(g.x1,g.y1);
+    bool reversed = r < l;
+    if (reversed) std::swap(l,r);
+    if (l >= r || t >= b || r-l > INT32_MAX || b-t > INT32_MAX) return;
+    i64 w = g.right-g.sx, h = g.bottom-g.sy;
+    if (g.flags & direct) {
+        if (reversed) {
+            l = std::max(l,r-w);
+            t = std::max(t,b-h);
+        } else {
+            r = std::min(r,l+w);
+            b = std::min(b,t+h);
+        }
+        g.l = g.r = g.t = g.b = 0;
+    }
+    Box area = clip.intersect({l,t,r,b});
+    if (area.empty()) return;
+    GridAxis horizontal(r-l,w,g.l,g.r,g.flags,false);
+    GridAxis vertical(b-t,h,g.t,g.b,g.flags,true);
+    const u32* pixels = src.dib ? src.dib->pixels : src.bits.data();
+    i64 stride = src.dib ? src.dib->stride : src.width;
+    pixels += g.sy*stride + g.sx;
+    // Distinct DIB handles can map the same section.
+    std::vector<u32> saved;
+    auto target = out.d.target ? nullptr : lookup_bitmap(out.d.image);
+    if (src.dib && target && target->dib && src.dib->backing == target->dib->backing) {
+        saved.resize(w*h);
+        for (i64 y = 0; y < h; ++y) std::copy_n(pixels+y*stride,w,saved.data()+y*w);
+        pixels = saved.data();
+        stride = w;
+    }
+    ScanClip region{out.d.mapping.clip ? &*out.d.mapping.clip : nullptr};
+    u32 key = swap_rb(g.key);
+    for (i64 y = area.t; y < area.b; ++y) {
+        auto row = pixels + stride*((g.flags & direct) ? y-t : vertical.sample(y-t));
+        region.row(y,area.l,area.r,false,[&](i64 start, i64 stop) {
+            for (i64 x = start; x < stop; ++x) {
+                i64 dx = reversed && (g.flags & mirror) ? r-1-x : x-l;
+                u32 pixel = row[(g.flags & direct) ? dx : horizontal.sample(dx)];
+                if ((g.flags & keyed) && transparent_key(pixel,key)) continue;
+                auto& dest = *out.at(x,y);
+                dest = (g.flags & alpha) ? source_over(pixel,dest,0x01ff0000) : pixel;
+            }
+        });
+    }
+    out.damage(area);
+}
+
+Grid read_grid(const u8* data) {
+    Grid g;
+    std::memcpy(&g,data,sizeof(g));
+    return g;
+}
+}  // namespace
+
+// Raster operations complete synchronously under the shared GDI lock.
+NTSYS(NtGdiFlush) {
+    auto guard = gdi_detail::lock_gdi();
+    return 1;
+}
+
+NTSYS(NtGdiDrawStream) {
+    using namespace gdi_detail;
+    u32 size = c.arg32(1);
+    if (size < 4 || size > 0x2710000 || !AddressSpace::get().readable(c.arg(2),size)) return 0;
+    u8 small[256];
+    std::unique_ptr<u8[]> large;
+    if (size > sizeof(small)) large = std::make_unique_for_overwrite<u8[]>(size);
+    u8* data = large ? large.get() : small;
+    std::memcpy(data,gp<const u8>(c.arg(2)),size);
+    auto word = [&](u32 pos) {
+        u32 value;
+        std::memcpy(&value,data+pos,4);
+        return value;
+    };
+    if (word(0) != 0x44727753) return 0;
+    auto guard = lock_gdi();
+    DC* dc = nullptr;
+    GraphicObject* src = nullptr;
+    Box clip{};
+    // win32kfull queues consecutive op9 records until a binding changes
+    // or exact end of stream. A malformed run is never partially drawn.
+    u32 pending = 0;
+    bool blend = false;
+    for (u32 pos = 4;;) {
+        if (pos != size && size-pos < 4) return 1;
+        u32 op = pos == size ? 0 : word(pos);
+        if (pending && (op == 0 || op == 1)) {
+            auto target = dc->target ? nullptr : lookup_bitmap(dc->image);
+            if ((!dc->target && !target) || (blend && target && target->monochrome) || clip.empty()) return 0;
+            Raster out(*dc);
+            Box bounds = clip.intersect(dc->clip);
+            if (!bounds.empty()) {
+                for (u32 i = pending; i < pos; i += sizeof(Grid))
+                    draw_grid(out,bounds,*src,read_grid(data+i));
+            }
+            pending = 0;
+            blend = false;
+        }
+        if (pos == size) return 1;
+        if (op == 0) {
+            if (size-pos < 24 || u64(i64(i32(word(pos+4)))) != c.arg(0)) return 0;
+            dc = lookup_dc(c.arg(0));
+            if (!dc) return 0;
+            auto m = device_matrix(*dc);
+            if (m.xy || m.yx) return 0;
+            clip = mapped_box(m,{i32(word(pos+8)),i32(word(pos+12)),
+                                 i32(word(pos+16)),i32(word(pos+20))});
+            pos += 24;
+        } else if (op == 1) {
+            if (!dc || size-pos < 8) return 0;
+            src = lookup_bitmap(word(pos+4));
+            if (!src || src->monochrome || (!dc->target && src == lookup_bitmap(dc->image))) return 0;
+            pos += 8;
+        } else if (op == 9) {
+            if (!src || size-pos < sizeof(Grid)) return 0;
+            Grid g = read_grid(data+pos);
+            if (!g.valid(*src)) return 0;
+            LOG_TRACE("[drawstream] src=%dx%d rect=%d,%d,%d,%d dst=%d,%d,%d,%d flags=%x margins=%d,%d,%d,%d key=%x",
+                      src->width,src->height,g.sx,g.sy,g.right,g.bottom,g.x0,g.y0,g.x1,g.y1,
+                      g.flags,g.l,g.r,g.t,g.b,g.key);
+            if (!pending) pending = pos;
+            if (g.flags & alpha) blend = true;
+            pos += sizeof(Grid);
+        } else return 0;
+    }
+}
+}  // namespace nt

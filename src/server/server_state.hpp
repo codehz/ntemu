@@ -407,6 +407,15 @@ struct NtSession {
     WindowStore windows{};
     AtomTable& atoms() { return windows.atoms; }
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
+    struct BitmapEntry {
+        u32 handle;
+        u64 producer;
+        SessionBitmap info;
+        std::shared_ptr<ServerSection> section;
+    };
+    std::map<u16, BitmapEntry> bitmaps{};
+    u32 next_bitmap = 0x4000; // first generation 1; low 14 bits select the reserved slot
+    u64 theme_publisher = 0;
 };
 
 void ensure_window_queue(NtSession& session, u64 tid);
@@ -432,6 +441,11 @@ struct KernelState {
         ps.window_station.reset();
         ps.default_desktop.reset();
         auto& session = sessions.entries.at(ps.proc->session_id);
+        std::erase_if(session.bitmaps, [&](const auto& pair) { return pair.second.producer == ps.proc->pid; });
+        if (session.theme_publisher == ps.proc->pid) {
+            session.theme_publisher = 0;
+            session.user_table->set_theme_hook(false);
+        }
         for (auto& [tid, thread] : ps.threads) session.windows.release_thread(*session.user_table, tid);
         session.user_table->release_process(ps.proc->pid);
         session.atoms().release_process(ps.proc->pid);

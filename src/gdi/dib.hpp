@@ -30,11 +30,20 @@ struct DibDescription {
 };
 static_assert(sizeof(BitmapInfoHeader) == 40 && sizeof(BitmapDescription) == 32 && sizeof(DibDescription) == 104);
 
+// Session DIBs have no guest bits output. One host view covers all offsets
+// in the section, including after the caller closes its section handle.
+struct SessionView {
+    u64 id, size;
+    void* data;
+    ~SessionView() { munmap(data, size); }
+};
+
 // Keep a separate host view so guest protection changes cannot invalidate
 // the storage used by Cairo. The guest receives a normal NT mapped view.
 struct DibStorage {
     DibDescription desc{};
     std::shared_ptr<SectionImage> backing;
+    std::shared_ptr<SessionView> session;
     u64 base = 0, length = 0;
     void* mapping = MAP_FAILED;
     u32* pixels = nullptr;

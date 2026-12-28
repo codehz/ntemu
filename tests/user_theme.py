@@ -1,0 +1,61 @@
+"""Exercise the original v6 controls and UxTheme in one isolated server."""
+import os
+import select
+import subprocess as sp
+import uuid
+from pathlib import Path
+
+
+env = dict(os.environ, NTEMU_SERVER=str(Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'),
+           NTEMU_X11_DPI='96')
+env.setdefault('NTEMU_DISPLAY', 'headless')
+base = ['build/ntemu', '--log', '0']
+publisher = base + ['build/nttheme.exe']
+consumer = base + ['build/tests/user_theme.exe']
+
+
+def run(cmd):
+    result = sp.run(cmd, env=env, text=True, stdout=sp.PIPE, timeout=40)
+    if result.returncode:
+        raise RuntimeError(f'{cmd}: exit {result.returncode}: {result.stdout}')
+    return result.stdout
+
+
+# Windows 26300.10251 GdiDrawStream replay of the original Aero 13x66 atlas,
+# margins 6/6/5/5, flags 5, 96 DPI. Includes alpha and all background pixels.
+reference = ('f2b02d1334062792', '6eeb8c7d5a460269', 'c27d4a0a9b891470',
+             '4f5d993016142ba6', '446d1f9054dcd901')
+expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1)) + 'user_theme ok\n'
+
+if run(consumer + ['--classic']) != 'user_theme classic ok\n':
+    raise RuntimeError('expected classic initial state')
+with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
+    try:
+        if not select.select([process.stdout], [], [], 30)[0]:
+            raise TimeoutError('theme publisher')
+        line = process.stdout.readline()
+        if line != 'Aero ready\n':
+            raise RuntimeError(f'theme publisher failed: {line}')
+        with sp.Popen(consumer + ['--first'], env=env, text=True, stdout=sp.PIPE) as first:
+            try:
+                second = run(consumer + ['--second'])
+                output = first.communicate(timeout=40)[0]
+                if first.returncode or output != expected or second != expected:
+                    raise RuntimeError(f'Windows replay mismatch: {output!r} vs {second!r}')
+                print(output, end='')
+            finally:
+                if first.poll() is None:
+                    first.kill()
+        run(publisher + ['--stop'])
+        if process.wait(timeout=10):
+            raise RuntimeError('publisher shutdown failed')
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+classic = run(consumer + ['--classic'])
+if classic != 'user_theme classic ok\n':
+    raise RuntimeError(f'classic fallback failed: {classic!r}')
+print(classic, end='')
+for control in ('user_common', 'user_common6'):
+    print(run(base + [f'build/tests/{control}.exe']), end='')

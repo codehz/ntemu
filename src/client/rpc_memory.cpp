@@ -62,6 +62,53 @@ SectionInfo KernelClient::open_section(const std::u16string& name, u32 flags) {
     return parse_section(in, rfd);
 }
 
+NTSTATUS KernelClient::register_theme_hook() {
+    std::vector<u8> rsp;
+    call(Op::RegisterThemeHook, {}, rsp);
+    return BufIn(rsp).r32();
+}
+
+NTSTATUS KernelClient::publish_session_bitmap(const SessionBitmap& info, u32& handle) {
+    BufOut o;
+    put_bitmap(o, info);
+    std::vector<u8> rsp;
+    call(Op::PublishSessionBitmap, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS status = in.r32();
+    if (ok(status)) handle = in.r32();
+    return status;
+}
+
+NTSTATUS KernelClient::fetch_session_bitmap(u32 handle, SessionBitmap& info) {
+    BufOut o;
+    o.w32(handle);
+    std::vector<u8> rsp;
+    call(Op::FetchSessionBitmap, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS status = in.r32();
+    if (ok(status)) info = get_bitmap(in);
+    return status;
+}
+
+SectionInfo KernelClient::open_section(u64 section_id, u32 bitmap) {
+    BufOut o;
+    o.w32(bitmap);
+    o.w64(section_id);
+    std::vector<u8> rsp;
+    int fd = -1;
+    call(Op::FetchSessionBitmap, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    return parse_section(in, fd);
+}
+
+NTSTATUS KernelClient::clear_session_bitmap(u32 handle) {
+    BufOut o;
+    o.w32(handle);
+    std::vector<u8> rsp;
+    call(Op::ClearSessionBitmap, o.b, rsp);
+    return BufIn(rsp).r32();
+}
+
 NTSTATUS KernelClient::extend_section(u64 objid, u64 size) {
     BufOut o;
     o.w64(objid);

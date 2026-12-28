@@ -1,0 +1,135 @@
+#include "user_window.h"
+
+typedef struct {
+    DWORD size;
+    int width, height;
+    WORD planes, bpp;
+    DWORD compression, image_size;
+    int xppm, yppm;
+    DWORD used, important;
+} Info;
+
+typedef struct { int left, top, right, bottom; } Bounds;
+
+#define API __declspec(dllimport)
+API char* GetCommandLineA(void);
+API int lstrcmpA(const char*, const char*);
+API int lstrcmpiW(const WORD*, const WORD*);
+API BOOL IsThemeActive(void);
+API BOOL IsAppThemed(void);
+API long GetCurrentThemeName(WORD*, int, WORD*, int, WORD*, int);
+API HANDLE OpenThemeData(HANDLE, const WORD*);
+API BOOL IsThemePartDefined(HANDLE, int, int);
+API long GetThemeColor(HANDLE, int, int, int, DWORD*);
+API long GetThemeEnumValue(HANDLE, int, int, int, int*);
+API long DrawThemeBackground(HANDLE, HANDLE, int, int, const Bounds*, const Bounds*);
+API long CloseThemeData(HANDLE);
+API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateDIBSection(HANDLE, const Info*, unsigned, void**, HANDLE, DWORD);
+API HANDLE SelectObject(HANDLE, HANDLE);
+API BOOL GdiFlush(void);
+API BOOL DeleteObject(HANDLE);
+API BOOL DeleteDC(HANDLE);
+
+enum { BP_PUSHBUTTON = 1, TMT_TEXTCOLOR = 3803, TMT_BGTYPE = 4001,
+       BT_IMAGEFILE = 0, WIDTH = 80, HEIGHT = 24 };
+
+static HANDLE open_button(void) {
+    WORD path[260], color[64], size[64];
+    CHECK(IsThemeActive());
+    CHECK(IsAppThemed());
+    CHECK(GetCurrentThemeName(path, 260, color, 64, size, 64) == 0);
+    const WORD* file = path;
+    for (const WORD* p = path; *p; ++p)
+        if (*p == '\\' || *p == '/') file = p + 1;
+    CHECK(!lstrcmpiW(file, L"Aero.msstyles"));
+    CHECK(!lstrcmpiW(color, L"NormalColor") && !lstrcmpiW(size, L"NormalSize"));
+    HANDLE theme = OpenThemeData(0, L"Button");
+    CHECK(theme);
+    int type = -1;
+    CHECK(GetThemeEnumValue(theme, BP_PUSHBUTTON, 1, TMT_BGTYPE, &type) == 0);
+    CHECK(type == BT_IMAGEFILE);
+    CHECK(IsThemePartDefined(theme, BP_PUSHBUTTON, 0));
+    return theme;
+}
+
+static ULONG_PTR digest(const DWORD* pixels, int state) {
+    const BYTE* bytes = (const BYTE*)pixels;
+    ULONG_PTR hash = 14695981039346656037ULL;
+    for (unsigned i = 0; i < WIDTH * HEIGHT * sizeof(DWORD); ++i)
+        hash = (hash ^ bytes[i]) * 1099511628211ULL;
+    char line[] = "state=0 fnv1a64=0000000000000000\n";
+    line[6] = '0' + state;
+    for (int i = 0; i < 16; ++i)
+        line[16 + i] = "0123456789abcdef"[(hash >> (60 - 4 * i)) & 15];
+    test_out(line);
+    return hash;
+}
+
+static void draw_buttons(HANDLE theme) {
+    const Info info = {sizeof(Info), WIDTH, -HEIGHT, 1, 32, 0, 0, 0, 0, 0, 0};
+    const Bounds rect = {0, 0, WIDTH, HEIGHT};
+    HANDLE dc = CreateCompatibleDC(0);
+    CHECK(dc);
+    void* bits = 0;
+    HANDLE bitmap = CreateDIBSection(dc, &info, 0, &bits, 0, 0);
+    CHECK(bitmap && bits);
+    HANDLE old = SelectObject(dc, bitmap);
+    CHECK(old);
+    DWORD* pixels = bits;
+    ULONG_PTR hashes[5];
+    // PBS_NORMAL, HOT, PRESSED, DISABLED, DEFAULTED.
+    for (int state = 1; state <= 5; ++state) {
+        DWORD text = 0xffffffff;
+        CHECK(GetThemeColor(theme, BP_PUSHBUTTON, state, TMT_TEXTCOLOR, &text) == 0);
+        CHECK(text <= 0xffffff);
+        for (int i = 0; i < WIDTH * HEIGHT; ++i) pixels[i] = 0xffd0d0d0;
+        CHECK(DrawThemeBackground(theme, dc, BP_PUSHBUTTON, state, &rect, 0) == 0);
+        CHECK(GdiFlush());
+        hashes[state - 1] = digest(pixels, state);
+        DWORD center = pixels[HEIGHT / 2 * WIDTH + WIDTH / 2] & 0xffffff;
+        CHECK(center != 0xd0d0d0);
+        CHECK((pixels[WIDTH / 2] & 0xffffff) != center);
+    }
+    CHECK(hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]);
+    CHECK(SelectObject(dc, old) == bitmap);
+    CHECK(DeleteObject(bitmap) && DeleteDC(dc));
+}
+
+void mainCRTStartup(void) {
+    const char* arg = GetCommandLineA();
+    BOOL quoted = 0;
+    while (*arg && (quoted || (*arg != ' ' && *arg != '\t'))) {
+        if (*arg == '"') quoted = !quoted;
+        ++arg;
+    }
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!lstrcmpA(arg, "--classic")) {
+        CHECK(!IsThemeActive() && !IsAppThemed());
+        CHECK(!OpenThemeData(0, L"Button"));
+        test_out("user_theme classic ok\n");
+        ExitProcess(0);
+    }
+    BOOL first = !lstrcmpA(arg, "--first"), second = !lstrcmpA(arg, "--second");
+    CHECK(!*arg || first || second);
+    HANDLE theme = open_button();
+    HANDLE ready = 0, done = 0;
+    if (first || second) {
+        // Both roles create both events, so launch order does not matter.
+        ready = CreateEventA(0, 0, 0, "Local\\ntemu.user_theme.ready");
+        done = CreateEventA(0, 0, 0, "Local\\ntemu.user_theme.done");
+        CHECK(ready && done);
+        if (first) CHECK(SetEvent(ready));
+        else CHECK(WaitForSingleObject(ready, 30000) == 0);
+    }
+    draw_buttons(theme);
+    if (first || second) {
+        // Keep the first HTHEME live throughout the second process's draws.
+        if (second) CHECK(SetEvent(done));
+        else CHECK(WaitForSingleObject(done, 30000) == 0);
+        CHECK(CloseHandle(ready) && CloseHandle(done));
+    }
+    CHECK(CloseThemeData(theme) == 0);
+    test_out("user_theme ok\n");
+    ExitProcess(0);
+}

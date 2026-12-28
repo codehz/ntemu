@@ -288,6 +288,69 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             send_section_reply(conn, st::SUCCESS, id, *sec, false);
             break;
         }
+        case Op::RegisterThemeHook:
+        case Op::PublishSessionBitmap:
+        case Op::FetchSessionBitmap:
+        case Op::ClearSessionBitmap: {
+            close_in_fd();
+            auto proc = ss.procs.find(conn.pid);
+            if (proc == ss.procs.end() || proc->second->exited) return reply_status(conn, st::INVALID_HANDLE);
+            auto& session = ss.sessions.entries.at(proc->second->proc->session_id);
+            auto& table = session.bitmaps;
+            if (op == Op::RegisterThemeHook) {
+                if (session.theme_publisher || std::none_of(table.begin(), table.end(), [&](const auto& entry) {
+                        return entry.second.producer == conn.pid;
+                    })) return reply_status(conn, st::ACCESS_DENIED);
+                session.theme_publisher = conn.pid;
+                session.user_table->set_theme_hook(true);
+                return reply_status(conn, st::SUCCESS);
+            }
+            BufOut out;
+            if (op == Op::PublishSessionBitmap) {
+                auto b = proto::get_bitmap(in);
+                if (!in.ok || b.width <= 0 || !b.height || b.bpp != 32 || (b.offset & 3))
+                    return reply_status(conn, st::INVALID_PARAMETER);
+                auto obj = lookup_held(conn, b.section_id, ObjType::Section, s);
+                if (!obj) return reply_status(conn, s);
+                auto sec = std::static_pointer_cast<ServerSection>(obj);
+                u64 stride = ((u64(b.width) * b.bpp + 31) / 32) * 4;
+                u64 rows = b.height < 0 ? -i64(b.height) : b.height;
+                if (sec->image || sec->fd < 0 || b.offset > sec->size || rows > (sec->size - b.offset) / stride)
+                    return reply_status(conn, st::INVALID_PARAMETER);
+                if (table.size() == 0x4000) return reply_status(conn, st::NO_MEMORY);
+                u32 serial;
+                u16 index;
+                do {
+                    serial = session.next_bitmap++;
+                    index = 0xc000 | (serial & 0x3fff);
+                } while (table.contains(index));
+                u32 handle = ((serial >> 14) << 24) | 0x00850000 | index;
+                table.emplace(index, NtSession::BitmapEntry{handle, conn.pid, b, std::move(sec)});
+                out.w32(st::SUCCESS);
+                out.w32(handle);
+                return reply(conn, out);
+            }
+            u32 handle = in.r32();
+            auto it = table.find(static_cast<u16>(handle));
+            if (!in.ok || it == table.end() || it->second.handle != handle)
+                return reply_status(conn, st::INVALID_HANDLE);
+            auto& entry = it->second;
+            if (op == Op::ClearSessionBitmap) {
+                if (entry.producer != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+                table.erase(it);
+                return reply_status(conn, st::SUCCESS);
+            }
+            // Metadata fetches never duplicate descriptors. A cache miss supplies the expected
+            // object ID as well, so a stale handle cannot open a replacement section.
+            if (in.at != in.n) {
+                u64 id = in.r64();
+                if (!in.ok || id != entry.info.section_id) return reply_status(conn, st::INVALID_HANDLE);
+                return send_section_reply(conn, st::SUCCESS, id, *entry.section, true);
+            }
+            out.w32(st::SUCCESS);
+            put_bitmap(out, entry.info);
+            return reply(conn, out);
+        }
         case Op::OpenSection: {
             std::u16string name = in.rstr();
             u32 flags = in.r32();

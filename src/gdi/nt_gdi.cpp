@@ -42,12 +42,15 @@ struct Entry {
 };
 static_assert(sizeof(Entry) == 24);
 constexpr u32 slots = 65536;
+constexpr u32 session_start = 0xc000;
 constexpr u64 metadata = slots * sizeof(Entry);
 u64 table;
 u8 generations[slots];
 u32 cursor = 32;
 std::vector<Attr*> free_attrs;
 std::unordered_map<u32, GdiObject> objects;
+// Earlier lookups in the same call may still reference a replaced slot.
+std::vector<decltype(objects)::node_type> retired;
 
 u64 allocate(u64 bytes) {
     u64 p = 0;
@@ -61,7 +64,11 @@ GdiObject* find(u64 h, u32 type) {
 }
 }  // namespace
 
-std::lock_guard<std::mutex> lock_gdi() { return std::lock_guard(lock); }
+std::lock_guard<std::mutex> lock_gdi() {
+    lock.lock();
+    retired.clear();
+    return std::lock_guard(lock, std::adopt_lock);
+}
 u32 stock_object(u32 id) { return id < std::size(stock) ? stock[id] : 0; }
 
 DC* lookup_dc(u64 h) {
@@ -99,9 +106,9 @@ u32 publish(u32 index, u32 unique, GdiObject o) {
 
 u32 create(u32 type, GdiObject o) {
     if (!table) return 0;
-    for (unsigned n = 32; n < slots; ++n) {
+    for (unsigned n = 32; n < session_start; ++n) {
         u32 index = cursor++;
-        if (cursor == slots) cursor = 32;
+        if (cursor == session_start) cursor = 32;
         if (gp<Entry>(table)[index].type) continue;
         u32 generation = ++generations[index];
         if (type == region_type) generation &= 127; // Reserve bit 31 for WND shapes.
@@ -110,11 +117,185 @@ u32 create(u32 type, GdiObject o) {
     return 0;
 }
 
+// Accessed under the GDI lock. Only live bitmaps retain the section view.
+std::unordered_map<u64, std::weak_ptr<SessionView>> session_views;
+
+std::shared_ptr<SessionView> session_view(const SessionBitmap& info, u32 handle,
+                                          const SectionImage* section) {
+    auto it = session_views.find(info.section_id);
+    if (it != session_views.end()) {
+        if (auto view = it->second.lock()) return view;
+    }
+    std::erase_if(session_views, [](const auto& item) { return item.second.expired(); });
+    int fd;
+    u64 size;
+    u32 prot;
+    if (section) {
+        fd = section->fd;
+        size = section->size;
+        prot = section->prot;
+    } else {
+        auto si = client().open_section(info.section_id, handle);
+        if (!ok(si.status) || si.fd < 0) return {};
+        fd = si.fd;
+        size = si.size;
+        prot = si.prot;
+    }
+    struct stat sb{};
+    void* data = MAP_FAILED;
+    if (!fstat(fd, &sb) && sb.st_size > 0 && size <= u64(sb.st_size)) {
+        // A consumer may select a public bitmap but cannot modify the publisher's atlas.
+        int flags = section && (prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ? MAP_SHARED : MAP_PRIVATE;
+        data = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, fd, 0);
+    }
+    if (!section) close(fd);
+    if (data == MAP_FAILED) return {};
+    auto view = std::make_shared<SessionView>();
+    view->id = info.section_id;
+    view->size = size;
+    view->data = data;
+    session_views[view->id] = view;
+    return view;
+}
+
+bool session_image(GraphicObject& image, const SessionBitmap& info, u32 handle,
+                   const SectionImage* section = nullptr) {
+    if (!info.section_id || info.bpp != 32 || info.offset > UINT32_MAX || (info.offset & 3) ||
+        info.width <= 0 || info.width > 32767 || !info.height || info.height < -32767 || info.height > 32767)
+        return false;
+    i32 height = std::abs(info.height);
+    if (i64(info.width) * height > 67108864) return false;
+    u32 bytes = info.width * height * 4;
+    auto view = session_view(info, handle, section);
+    if (!view || info.offset + bytes > view->size) return false;
+    image.width = info.width;
+    image.height = height;
+    image.dib = std::make_unique<DibStorage>();
+    auto& dib = *image.dib;
+    dib.session = std::move(view);
+    dib.desc.offset = u32(info.offset);
+    dib.desc.bitmap = {0, info.width, height, info.width * 4, 1, 32, 0, 0};
+    dib.desc.header = {40, info.width, info.height, 1, 32, 3, bytes, 0, 0, 0, 0};
+    dib.desc.masks[0] = 0xff0000;
+    dib.desc.masks[1] = 0xff00;
+    dib.desc.masks[2] = 0xff;
+    dib.pixels = static_cast<u32*>(dib.session->data) + info.offset / 4;
+    dib.stride = info.width;
+    if (info.height > 0) {
+        dib.pixels += (height - 1) * info.width;
+        dib.stride = -info.width;
+    }
+    return true;
+}
+
+// GDI32FULL builds the same first six arguments as NtGdiCreateDIBSection,
+// but no output pointer. UXTHEME passes BI_BITFIELDS with XRGB masks.
+NTSYS(NtGdiCreateSessionMappedDIBSection) {
+    u64 ptr = c.arg(3);
+    u32 size = c.arg32(5);
+    if (c.arg32(4) || size < 40 || !AddressSpace::get().readable(ptr, 40)) return 0;
+    BitmapInfoHeader h;
+    std::memcpy(&h, gp<void>(ptr), sizeof(h));
+    if (h.size < 40 || h.size > size || h.planes != 1) return 0;
+    if (h.compression == 3) {
+        constexpr u32 masks[] = {0xff0000, 0xff00, 0xff};
+        if (size < 52 || !AddressSpace::get().readable(ptr, 52) ||
+            std::memcmp(gp<void>(ptr + 40), masks, sizeof(masks))) return 0;
+    } else if (h.compression) return 0;
+    NTSTATUS status;
+    auto section = ref_as<SectionImage>(c.arg(1), ObjType::Section, status);
+    if (!section || section->image || section->fd < 0) return 0;
+    auto guard = lock_gdi();
+    if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
+    SessionBitmap info{section->server_obj, c.arg32(2), h.width, h.height, h.depth};
+    GraphicObject o;
+    if (!session_image(o, info, 0, section.get())) return 0;
+    o.dib->backing = section;
+    o.dib->desc.section = c.arg(1);
+    return create_graphic(bitmap, std::move(o));
+}
+
+bool bitmap_selected(u32 h) {
+    for (auto& [id, obj] : objects) {
+        if (!obj.dc) continue;
+        if (obj.dc->image == h) return true;
+        for (const auto& saved : obj.dc->saved) if (saved.image == h) return true;
+    }
+    return false;
+}
+
+void install_session(u32 handle, GdiObject o) {
+    u16 index = u16(handle);
+    auto& entry = gp<Entry>(table)[index];
+    if (entry.type) {
+        u32 previous = (u32(entry.unique) << 16) | index;
+        if (!bitmap_selected(previous)) retired.push_back(objects.extract(previous));
+    }
+    publish(index, handle >> 16, std::move(o));
+}
+
+NTSYS(NtGdiSetBitmapAttributes) {
+    auto guard = lock_gdi();
+    u32 h = c.arg32(0);
+    auto o = find(h, bitmap);
+    if (!o || c.arg32(1) > 1) return 0;
+    if (!c.arg32(1) || (h & 0x800000)) return h;
+    auto& dib = o->graphic.dib;
+    if (!dib || !dib->session || bitmap_selected(h)) return 0;
+    auto& header = dib->desc.header;
+    SessionBitmap info{dib->session->id, dib->desc.offset, header.width, header.height, header.depth};
+    u32 handle;
+    if (!ok(client().publish_session_bitmap(info, handle))) return 0;
+    install_session(handle, std::move(*o));
+    objects.erase(h);
+    gp<Entry>(table)[u16(h)] = {};
+    return handle;
+}
+
+NTSYS(NtGdiClearBitmapAttributes) {
+    auto guard = lock_gdi();
+    u32 h = c.arg32(0);
+    auto image = lookup_bitmap(h);
+    if (!image || c.arg32(1) > 1) return 0;
+    if (!c.arg32(1) || !(h & 0x800000)) return h;
+    if (!image->dib || !image->dib->session || !image->dib->backing || bitmap_selected(h)) return 0;
+    u32 local = create(bitmap, {});
+    if (!local) return 0;
+    if (!ok(client().clear_session_bitmap(h))) {
+        objects.erase(local);
+        gp<Entry>(table)[u16(local)] = {};
+        return 0;
+    }
+    objects.at(local).graphic = std::move(*image);
+    objects.erase(h);
+    gp<Entry>(table)[u16(h)] = {};
+    return local;
+}
+
 }  // namespace
 
 GraphicObject* lookup_bitmap(u64 h) {
     auto o = find(h, bitmap);
-    return o ? &o->graphic : nullptr;
+    if (!table || u16(h) < session_start || u8(h >> 16) != (bitmap | 128))
+        return o ? &o->graphic : nullptr;
+    // Owners clear synchronously. Imported entries can be revoked remotely;
+    // validate the generation without transferring a descriptor on hits.
+    if (o && o->graphic.dib->backing) return &o->graphic;
+    SessionBitmap info;
+    if (!ok(client().fetch_session_bitmap(u32(h), info))) {
+        if (o) {
+            if (bitmap_selected(u32(h))) return &o->graphic;
+            auto& entry = gp<Entry>(table)[u16(h)];
+            if (entry.unique == u16(h >> 16)) entry = {};
+            retired.push_back(objects.extract(u32(h)));
+        }
+        return nullptr;
+    }
+    if (o) return &o->graphic;
+    GdiObject obj;
+    if (!session_image(obj.graphic, info, u32(h))) return nullptr;
+    install_session(u32(h), std::move(obj));
+    return &objects.at(u32(h)).graphic;
 }
 
 const GraphicObject* lookup_paint(u64 h, u32 type) {

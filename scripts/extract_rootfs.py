@@ -61,6 +61,13 @@ FILES = [
 )] + [
     "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",
     "Windows/Branding/Basebrd/basebrd.dll", "Windows/Branding/Basebrd/zh-CN/basebrd.dll.mui",
+    "Windows/Resources/Themes/aero.theme",
+    "Windows/Resources/Themes/aero/aero.msstyles",
+    "Windows/Resources/Themes/aero/*/aero.msstyles.mui",
+    "Windows/Resources/Themes/aero/aerolite.msstyles",
+    "Windows/Resources/Themes/aero/*/aerolite.msstyles.mui",
+    "Windows/Resources/Themes/aero/Shell/NormalColor/shellstyle.dll",
+    "Windows/Resources/Themes/aero/Shell/NormalColor/*/shellstyle.dll.mui",
     "Windows/SystemResources/wininet.dll.mun",
     "Windows/SystemResources/comdlg32.dll.mun",
     "Windows/SystemResources/propsys.dll.mun",

@@ -9,6 +9,12 @@
 
 namespace nt {
 
+struct SessionBitmap {
+    u64 section_id, offset;
+    i32 width, height;
+    u32 bpp;
+};
+
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
 enum class QueueOp : u32 {
@@ -140,6 +146,10 @@ enum class Op : u32 {
     SystemIcon = 105, // RT_CURSOR / RT_ICON, resource id -> status, USER handle
     DestroyCursor = 106, // u64 HCURSOR or HICON -> status
     CreateCursor = 108, // no payload -> status, u32 private HCURSOR or HICON
+    PublishSessionBitmap = 109,
+    FetchSessionBitmap = 110,
+    ClearSessionBitmap = 111,
+    RegisterThemeHook = 112,
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };
@@ -177,6 +187,18 @@ struct BufIn {
     std::string rbytes();
     u64 take(size_t len, u64 def);
 };
+
+inline void put_bitmap(BufOut& out, const SessionBitmap& b) {
+    out.w64(b.section_id);
+    out.w64(b.offset);
+    out.wi32(b.width);
+    out.wi32(b.height);
+    out.w32(b.bpp);
+}
+
+inline SessionBitmap get_bitmap(BufIn& in) {
+    return {in.r64(), in.r64(), in.ri32(), in.ri32(), in.r32()};
+}
 
 // Message = fixed header {u32 body_size, u32 op} followed by the body, sent as one
 // SOCK_SEQPACKET datagram, with at most one file descriptor in ancillary data.

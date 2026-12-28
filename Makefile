@@ -189,8 +189,19 @@ build/tests/user_common6.exe: tests/guest/user_common.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_common6.obj
 	$(LLD_WIN) build/tests/user_common6.obj /out:$@
+build/nttheme.exe: tools/nttheme.c tests/guest/win.h
+	@mkdir -p build
+	$(TEST_CLANG_WIN) $< -o build/nttheme.obj
+	$(LLD_WIN) build/nttheme.obj /usr/lib/wine/x86_64-windows/libntdll.a /out:$@
+
+.PHONY: user-theme
+user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe
+	python3 tests/user_theme.py
+
+GUI_TESTS += user_theme
+build/tests/user_theme.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuxtheme.a
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): tests/guest/user_window.h
-build/tests/user_control.exe build/tests/user_common6.exe: LLD_WIN += /manifest:embed \
+build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \
     "/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_shape.exe: tests/guest/user_window.h

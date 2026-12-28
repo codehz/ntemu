@@ -231,6 +231,10 @@ public:
     UserTable(const UserTable&) = delete;
     UserTable& operator=(const UserTable&) = delete;
     int fd() const { return fd_; }
+    void set_theme_hook(bool active) {
+        if (active) view_->flags |= 0x10;
+        else view_->flags &= ~u64(0x10);
+    }
     void set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 dpi);
     void set_dpi(u64 hwnd, u32 dpi, u32 monitor);
     void invalidate_keys() {

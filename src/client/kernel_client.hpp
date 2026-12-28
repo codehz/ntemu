@@ -235,6 +235,12 @@ public:
     SectionInfo create_section(const std::u16string& name, bool image, u32 flags, bool acquire, u32 attrs, u32 prot,
                                u64 size, const std::u16string& nt_path, const std::u16string& host_path, int fd);
     SectionInfo open_section(const std::u16string& name, u32 flags);
+    NTSTATUS publish_session_bitmap(const SessionBitmap& info, u32& handle);
+    NTSTATUS fetch_session_bitmap(u32 handle, SessionBitmap& info);
+    NTSTATUS clear_session_bitmap(u32 handle);
+    NTSTATUS register_theme_hook();
+    // Only on a bitmap mapping cache miss. Transfers an fd, not a server handle reference.
+    SectionInfo open_section(u64 section_id, u32 bitmap);
     NTSTATUS extend_section(u64 objid, u64 size);
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
