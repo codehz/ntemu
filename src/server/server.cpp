@@ -110,6 +110,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 v.unchecked = in.r64();
                 v.data = in.r64();
                 v.bitmap = in.r64();
+                v.caption_width = in.r32();
+                v.shortcut_width = in.r32();
                 auto text = in.rstr();
                 if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
                 out.w32(st::SUCCESS);

@@ -183,7 +183,7 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             auto reply = client().window(req);
             if (reply.error) return fail(reply.error);
             auto current = lookup(window.hwnd);
-            if (!current.error) paint_frame(current.window);
+            if (!current.error) return paint_frame(c, current.window, true, [](Call&, u64) { return 1; });
             return 1;
         }
         default: return frame_proc(c, window, message, wp, lp);

@@ -96,12 +96,12 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 }
 }  // namespace
 
-void paint_frame(const WindowInfo& w, bool active) {
+u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done) {
     auto m = frame_metrics(w.style, w.exstyle);
     if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
-    if (w.parent || (!m.border && !m.caption && !has_menu(w))) return;
+    if (w.parent || (!m.border && !m.caption && !has_menu(w))) return done(c, 0);
     auto s = surface(w.hwnd);
-    if (!s) return;
+    if (!s) return done(c, 0);
     auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
         CAIRO_FORMAT_RGB24, s->width, s->height, s->width * 4);
     auto cr = cairo_create(image);
@@ -114,11 +114,12 @@ void paint_frame(const WindowInfo& w, bool active) {
     cairo_rectangle(cr, 0, 0, b, s->height);
     cairo_rectangle(cr, s->width - b, 0, b, s->height);
     cairo_fill(cr);
-    if (has_menu(w)) draw_menu(cr, w);
     if (m.caption) draw_caption(cr, w, m, s->width);
     cairo_destroy(cr);
     cairo_surface_destroy(image);
+    if (has_menu(w)) return draw_menu(c, w, std::move(s), std::move(done));
     present(*s, 0, 0, s->width, s->height);
+    return done(c, 0);
 }
 
 u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
@@ -127,12 +128,11 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
         case 0x83: calc_client(w, lp); break;
         case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16));
         case 0x85:
-            paint_frame(w);
-            return paint_scrollbars(c, w, 0);
         case 0x86:
-            if (lp == UINT64_MAX) return 1;
-            paint_frame(w, wp != 0);
-            return paint_scrollbars(c, w, 1);
+            if (message == 0x86 && lp == UINT64_MAX) return 1;
+            return paint_frame(c, w, message == 0x85 || wp, [w, message](Call& next, u64) {
+                return paint_scrollbars(next, w, message == 0x86);
+            });
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
             if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));

@@ -4,6 +4,7 @@
 #include "font_catalog.hpp"
 #include "gdi_font.hpp"
 #include "gdi_raster.hpp"
+#include "menu_gdi.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -88,7 +89,8 @@ struct FontMeasure {
 // advances per code unit for GetTextExtentExPointW. Cairo's toy API has no shaping.
 int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32* advances = nullptr,
                     i32* fit = nullptr, i32 limit = 0, bool draw = false, double x = 0, double y = 0,
-                    bool indexed = false, const i32* spacing = nullptr, bool paired = false) {
+                    bool indexed = false, const i32* spacing = nullptr, bool paired = false,
+                    int underline = -1) {
     auto primary = font_face(f.face, f.weight, f.italic);
     double width = 0;
     if (fit) *fit = 0;
@@ -122,6 +124,10 @@ int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32
                 cairo_move_to(cr, x + width, y);
                 cairo_show_text(cr, utf8);
             }
+        }
+        if (draw && u32(underline) >= start && u32(underline) < i) {
+            cairo_rectangle(cr, x + width, y + 1, ext.x_advance, 1);
+            cairo_fill(cr);
         }
         if (spacing) {
             for (u32 j = start; j < i; ++j) {
@@ -463,4 +469,32 @@ NTSYS(NtGdiExtTextOutW) {
     return out.finish(d->clip);
 }
 }  // namespace
+
+int menu_text_width(std::u16string_view text) {
+    if (text.empty()) return 0;
+    auto guard = lock_gdi();
+    constexpr auto font = menu_font(96);
+    FontMeasure measure(font);
+    return text_run(measure.cr, font, text.data(), text.size());
+}
+
+void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline) {
+    if (text.empty()) return;
+    auto guard = lock_gdi();
+    constexpr auto font = menu_font(96);
+    cairo_save(cr);
+    // The current path is not part of Cairo's saved graphics state.
+    auto path = cairo_has_current_point(cr) ? cairo_copy_path(cr) : nullptr;
+    cairo_new_path(cr);
+    auto metric = realize_font(cr, font);
+    color_source(cr, color);
+    text_run(cr, font, text.data(), text.size(), nullptr, nullptr, 0, true, x, double(y) + metric.ascent,
+             false, nullptr, false, underline);
+    cairo_new_path(cr);
+    if (path) {
+        cairo_append_path(cr, path);
+        cairo_path_destroy(path);
+    }
+    cairo_restore(cr);
+}
 }  // namespace nt

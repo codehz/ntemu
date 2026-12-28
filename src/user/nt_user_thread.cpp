@@ -1,4 +1,5 @@
 #include "boot.hpp"
+#include "callback.hpp"
 #include "csr.hpp"
 #include "syscall.hpp"
 #include "gdi/gdi.hpp"
@@ -27,7 +28,15 @@ NTSYS(NtUserGetThreadState) {
         case 2: return input_state(1);
         case 8: return sent_message_flags(); // InSendMessage[Ex]
         case 9: return last_message_time();
-        case 0x0e: return attach_user_thread();
+        case 0x0e: {
+            bool first = !*gp<u64>(t_self->teb + 0x78);
+            auto info = attach_user_thread();
+            // __ClientThreadSetup runs GdiProcessSetup and registers LPK.
+            // Publish Win32ThreadInfo first so nested USER calls see it.
+            if (first && info && ok(dispatch_user_callback(c, 84, nullptr, 0,
+                [info](Call&, NTSTATUS, u64, u32) { return info; }))) return 0;
+            return info;
+        }
         default: return 0;
     }
 }

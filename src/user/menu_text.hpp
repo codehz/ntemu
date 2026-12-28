@@ -1,0 +1,22 @@
+#pragma once
+#include "window_call.hpp"
+#include "surface.hpp"
+#include <vector>
+
+namespace nt {
+struct MenuLabel {
+    std::u16string caption, shortcut;
+    int mnemonic = -1;
+    explicit MenuLabel(std::u16string_view raw);
+    bool operator==(const MenuLabel&) const = default;
+};
+struct MenuRun {
+    std::u16string text;
+    int x, y;
+    u32 color;
+    int underline = -1;
+};
+using MenuMeasured = std::function<u64(Call&, int, int)>;
+u64 measure_menu(Call&, MenuLabel label, MenuMeasured done);
+u64 paint_menu_text(Call&, std::shared_ptr<Surface>, bool frame, std::vector<MenuRun>, WindowCompletion done);
+} // namespace nt

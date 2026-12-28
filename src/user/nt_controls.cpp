@@ -62,7 +62,7 @@ thread_local std::unordered_map<u64, WindowBar> bars;
 
 // Win11 x64 USER32 publishes its modal tracking record through TEB+0x918.
 // The full position survives capture release through SB_THUMBPOSITION.
-thread_local u64 tracking;
+u64 scroll_tracking() { return *gp<u64>(t_self->teb + 0x920); }
 thread_local u64 tracking_window;
 struct ScrollTracking {
     u32 flags, pad;
@@ -76,6 +76,7 @@ static_assert(offsetof(ScrollTracking, pending) == 0x54);
 
 const ScrollTracking* active_track(u64 hwnd) {
     auto view = user_view();
+    auto tracking = scroll_tracking();
     if (!view || tracking_window != hwnd || !tracking ||
         !AddressSpace::get().readable(tracking, sizeof(ScrollTracking))) return nullptr;
     auto state = gp<ScrollTracking>(tracking);
@@ -224,7 +225,8 @@ u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion 
 
 u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {
     const u32 axis = hit == 7 ? vertical_scroll : horizontal_scroll;
-    if (tracking_window || tracking || w.tid != t_self->tid || !(w.style & axis) || (w.style & 0x08000000)) return 0;
+    if (tracking_window || scroll_tracking() || w.tid != t_self->tid || !(w.style & axis) ||
+        (w.style & 0x08000000)) return 0;
     auto& bar = bars[w.hwnd * 2 + (hit == 7)];
     if (bar.last() <= bar.min) return 0;
     // The normal nonclient path takes screen coordinates and HT[HV]SCROLL.
@@ -249,7 +251,8 @@ void nt::attach_control_state() {
     // Win11 USER32 dereferences this pointer even when painting an idle
     // ScrollBar. Its modal loop publishes a tracking context in the slot
     // for nested SIF_TRACKPOS queries; don't reset it on callback reentry.
-    *gp<u64>(t_self->teb + 0x918) = reinterpret_cast<u64>(&tracking);
+    // Match __ClientThreadSetup, including threads attached before callback 84.
+    *gp<u64>(t_self->teb + 0x918) = t_self->teb + 0x920;
 }
 
 void nt::release_control_state(u64 hwnd) {

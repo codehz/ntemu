@@ -58,7 +58,7 @@ struct DC {
     u32 image;
     i64 x, y;
     Box clip;
-    bool paint = false;
+    enum class Submit { Immediate, EndPaint, MenuOwner } submit = Submit::Immediate;
     bool screen = false;
     u32 selected = 0; // GDI32 writes DC_ATTR.font before NtGdiSelectFont.
     Mapping mapping{};

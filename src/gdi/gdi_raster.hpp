@@ -28,9 +28,14 @@ struct Raster {
     u32* at(i64 x, i64 y) const { return bits + (y+d.y)*stride + x+d.x; }
     void damage(Box b) const {
         b = b.intersect(d.clip);
-        if (d.target && !d.paint && !b.empty()) present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
+        if (d.target && d.submit == DC::Submit::Immediate && !b.empty())
+            present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
     }
 };
+
+inline void color_source(cairo_t* cr, u32 rgb) {
+    cairo_set_source_rgb(cr,(rgb & 255)/255.,(rgb >> 8 & 255)/255.,(rgb >> 16 & 255)/255.);
+}
 
 struct Canvas : Raster {
     cairo_t* cr;
@@ -50,9 +55,7 @@ struct Canvas : Raster {
         cairo_set_antialias(cr,CAIRO_ANTIALIAS_NONE);
     }
     ~Canvas() { cairo_destroy(cr); }
-    void source(u32 rgb) {
-        cairo_set_source_rgb(cr,(rgb & 255)/255.,(rgb >> 8 & 255)/255.,(rgb >> 16 & 255)/255.);
-    }
+    void source(u32 rgb) { color_source(cr, rgb); }
     bool finish(Box b) {
         cairo_surface_flush(cairo_get_target(cr));
         if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) return false;

@@ -9,6 +9,7 @@
 #include "gdi_font.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_region.hpp"
+#include "menu_gdi.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "system_colors.hpp"
@@ -18,6 +19,7 @@ namespace nt {
 namespace gdi_detail {
 namespace {
 constexpr u32 dc_type = 1, region_type = 4;
+constexpr u32 menu_font_slot = message_font_slot + dpi_rows;
 struct GdiObject {
     GraphicObject graphic;
     RegionObject shape;
@@ -253,6 +255,9 @@ u64 init_gdi() {
         o.font = std::make_unique<LogFont>(message_font(row_dpi(row, 96)));
         publish(message_font_slot + row, font_type | 128, std::move(o));
     }
+    GdiObject menu;
+    menu.font = std::make_unique<LogFont>(menu_font(96));
+    publish(menu_font_slot, font_type | 128, std::move(menu));
     return table;
 }
 
@@ -306,21 +311,44 @@ u64 acquire_dc(u64 hwnd, bool window) {
     return 0;
 }
 
+u32 acquire_menu_dc(u64 hwnd, bool frame) {
+    auto h = acquire_dc(hwnd, frame);
+    auto guard = lock_gdi();
+    auto d = lookup_dc(h);
+    if (!d) return 0;
+    d->submit = DC::Submit::MenuOwner;
+    d->attr->font = d->selected = stock_font_handle(menu_font_slot);
+    d->attr->bk_mode = d->attr->opaque = 1; // TRANSPARENT
+    return u32(h);
+}
+
+void menu_dc_color(u32 h, u32 color) {
+    auto guard = lock_gdi();
+    if (auto d = lookup_dc(h); d && d->submit == DC::Submit::MenuOwner)
+        d->attr->text = d->attr->raw_text = color;
+}
+
+void release_menu_dc(u32 h) {
+    auto guard = lock_gdi();
+    if (auto d = lookup_dc(h); d && d->submit == DC::Submit::MenuOwner) remove_object(h);
+}
+
 void clip_dc(u64 h, int l, int t, int r, int b) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(h)) {
         d->clip = d->clip.intersect({l,t,r,b});
-        d->paint = true;
+        if (d->submit == DC::Submit::Immediate) d->submit = DC::Submit::EndPaint;
     }
 }
 
 bool release_dc(u64 h) {
     auto guard = lock_gdi();
     auto d = lookup_dc(h);
-    if (!d || (!d->target && !d->screen)) return false;
+    if (!d || d->submit == DC::Submit::MenuOwner || (!d->target && !d->screen)) return false;
     // Publish the paint transaction once, after erase and all GDI operations.
     auto b = d->clip;
-    if (d->paint && !b.empty()) present(*d->target, b.l+d->x, b.t+d->y, b.r-b.l, b.b-b.t);
+    if (d->submit == DC::Submit::EndPaint && !b.empty())
+        present(*d->target, b.l+d->x, b.t+d->y, b.r-b.l, b.b-b.t);
     return remove_object(u32(h));
 }
 

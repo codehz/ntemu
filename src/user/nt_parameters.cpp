@@ -64,11 +64,7 @@ u64 parameters(Call& c, u32 dpi) {
         }
         dpi = static_cast<u32>(primary.value);
     }
-    LogFont font{};
-    font.height = -i32((12ull * dpi + 48) / 96);
-    font.weight = 400;
-    font.charset = 1;
-    std::memcpy(font.face, u"Segoe UI", sizeof(u"Segoe UI"));
+    auto font = menu_font(dpi);
     if (action == 0x1f) return output(ptr, font);
     constexpr auto legacy = offsetof(NonClientMetrics, padding);
     if (action == 0x29 ? (size != sizeof(NonClientMetrics) && size != legacy) : size != sizeof(IconMetrics))

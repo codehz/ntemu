@@ -6,6 +6,8 @@
 #include <cairo/cairo.h>
 #include <unistd.h>
 #include "menu.hpp"
+#include "menu_text.hpp"
+#include "system_colors.hpp"
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
@@ -32,16 +34,14 @@ struct Item {
     u32 id;
     bool enabled, checked, separator;
     u64 submenu;
-    std::u16string label;
-    int width() const { return menu_tab_width(label.size()); }
+    MenuLabel label;
+    int caption, shortcut;
+    int width() const { return menu_tab_width(caption); }
+    int height() const { return menu_row_height(separator); }
     bool operator==(const Item&) const = default;
     bool matches(u32 key) const {
-        for (size_t i = 0; i + 1 < label.size(); ++i) {
-            if (label[i] != u'&' || label[++i] == u'&') continue;
-            auto upper = [](u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32 : ch; };
-            return upper(label[i]) == upper(key);
-        }
-        return false;
+        auto upper = [](u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32 : ch; };
+        return label.mnemonic >= 0 && upper(label.caption[label.mnemonic]) == upper(key);
     }
 };
 
@@ -61,7 +61,7 @@ std::vector<Item> entries(u64 handle) {
         auto sub = v.submenu ? reinterpret_cast<const UserMenu*>(base + v.submenu)->handle : 0;
         auto text = reinterpret_cast<const char16_t*>(base + v.text);
         result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), separator, sub,
-                          std::u16string(text, v.length)});
+                          MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width)});
     }
     return result;
 }
@@ -137,8 +137,17 @@ NTSYS(NtUserThunkedMenuItemInfo) {
         info.mask |= 0x100;
     }
     u32 flags = info.mask | (c.flag(2) ? 0x400 : 0);
-    auto result = client().change_menu(c.arg(0), c.flag(3), c.arg32(1), flags, v, text);
-    return result == UINT32_MAX ? fail(1456) : 1;
+    if (text.size() >= 256) return fail(1456);
+    MenuLabel label(text);
+    auto submit = [handle = c.arg(0), insert = c.flag(3), pos = c.arg32(1), flags, v,
+                   text = std::move(text)](Call&, int caption, int shortcut) mutable -> u64 {
+        v.caption_width = caption;
+        v.shortcut_width = shortcut;
+        auto result = client().change_menu(handle, insert, pos, flags, v, text);
+        return result == UINT32_MAX ? fail(1456) : 1;
+    };
+    if (label.caption.empty() && label.shortcut.empty()) return submit(c, 0, 0);
+    return measure_menu(c, std::move(label), std::move(submit));
 }
 
 u64 change(Call& c, u32 action) {
@@ -163,76 +172,107 @@ NTSYS(NtUserSetMenu) {
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     target.window.menu = req.value;
-    paint_frame(target.window);
-    return 1;
+    return paint_frame(c, target.window, true, [](Call&, u64) { return 1; });
 }
 NTSYS(NtUserDrawMenuBar) {
     auto target = window(c.arg(0));
     if (target.error) return fail(target.error);
-    paint_frame(target.window);
-    return 1;
+    return paint_frame(c, target.window, true, [](Call&, u64) { return 1; });
 }
 
-void label(cairo_t* cr, const Item& item, int x, int y) {
-    double shade = item.enabled ? .08 : .55;
-    cairo_set_source_rgb(cr, shade, shade, shade);
-    cairo_set_font_size(cr, 13);
-    std::u16string text;
-    for (size_t i = 0; i < item.label.size(); ++i) {
-        if (item.label[i] == u'&' && ++i == item.label.size()) break;
-        text += item.label[i];
+void color(cairo_t* cr, int index) {
+    auto rgb = system_colors[index];
+    cairo_set_source_rgb(cr, (rgb & 255) / 255., ((rgb >> 8) & 255) / 255., (rgb >> 16) / 255.);
+}
+
+struct Canvas {
+    cairo_t* cr;
+    explicit Canvas(Surface& s) {
+        auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s.pixels),
+            CAIRO_FORMAT_RGB24, s.width, s.height, s.width * 4);
+        cr = cairo_create(image);
+        cairo_surface_destroy(image);
     }
-    std::replace(text.begin(), text.end(), u'\t', u' ');
-    cairo_move_to(cr, x, y + 16);
-    cairo_show_text(cr, narrow(text).c_str());
-}
+    ~Canvas() { cairo_destroy(cr); }
+};
 
-constexpr int row = menu_row;
 struct Popup {
     u64 menu = 0, popup = 0;
-    int x, y, width = menu_popup_min_width, selected = -1;
+    int x, y, width = 0, selected = -1;
+    bool dirty = false;
     std::vector<Item> items;
 
+    int measured_width() const {
+        MenuColumns columns;
+        for (auto& item : items) columns.include(item.caption, item.shortcut);
+        return columns.width();
+    }
+    int top(int index) const {
+        int y = 0;
+        for (int i = 0; i < index; ++i) y += items[i].height();
+        return y;
+    }
     int hit(int sx, int sy) const {
-        if (sx < x || sx >= x + width || sy < y || sy >= y + row * int(items.size())) return -1;
-        return (sy - y) / row;
+        if (sx < x || sx >= x + width || sy < y) return -1;
+        int dy = sy - y;
+        for (int i = 0; i < int(items.size()); ++i)
+            if ((dy -= items[i].height()) < 0) return i;
+        return -1;
     }
 
-    void draw() {
+    u64 draw(Call& c, bool cues, WindowCompletion done) {
+        dirty = false;
         auto s = surface(popup);
-        if (!s) return;
-        auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
-            CAIRO_FORMAT_RGB24, s->width, s->height, s->width * 4);
-        auto cr = cairo_create(image);
-        cairo_set_source_rgb(cr, .98, .98, .98);
+        if (!s) return done(c, 0);
+        Canvas canvas(*s);
+        auto cr = canvas.cr;
+        color(cr, 4); // COLOR_MENU
         cairo_paint(cr);
+        std::vector<MenuRun> runs;
+        int y = 0;
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
-            int y = i * row;
+            int h = item.height(), mid = y + h / 2;
             if (item.separator) {
-                cairo_set_source_rgb(cr, .8, .8, .8);
-                cairo_rectangle(cr, 24, y + 11, width - 32, 1);
+                color(cr, 16);
+                cairo_rectangle(cr, 3, mid, width - 6, 1);
                 cairo_fill(cr);
+                color(cr, 20);
+                cairo_rectangle(cr, 3, mid + 1, width - 6, 1);
+                cairo_fill(cr);
+                y += h;
                 continue;
             }
             if (selected == i) {
-                cairo_set_source_rgb(cr, .76, .87, .99);
-                cairo_rectangle(cr, 2, y, width - 4, row);
+                color(cr, 29);
+                cairo_rectangle(cr, 2, y, width - 4, h);
                 cairo_fill(cr);
             }
-            label(cr, item, 24, y);
+            int ink = !item.enabled ? 17 : selected == i ? 14 : 7;
+            runs.push_back({item.label.caption, menu_gutter, mid - 7, system_colors[ink],
+                            cues ? item.label.mnemonic : -1});
+            if (item.shortcut) runs.push_back({item.label.shortcut, width - menu_arrow - item.shortcut,
+                                               mid - 7, system_colors[ink]});
+            color(cr, ink);
             if (item.checked) {
-                cairo_move_to(cr, 6, y + 16);
-                cairo_show_text(cr, "✓");
+                cairo_move_to(cr, 6, mid);
+                cairo_line_to(cr, 9, mid + 3);
+                cairo_line_to(cr, 15, mid - 4);
+                cairo_stroke(cr);
             }
             if (item.submenu) {
-                cairo_move_to(cr, width - 16, y + 16);
-                cairo_show_text(cr, ">");
+                cairo_move_to(cr, width - 11, mid - 4);
+                cairo_line_to(cr, width - 7, mid);
+                cairo_line_to(cr, width - 11, mid + 4);
+                cairo_fill(cr);
             }
+            y += h;
         }
-        cairo_destroy(cr);
-        cairo_surface_destroy(image);
-        present(*s, 0, 0, s->width, s->height);
+        color(cr, 16);
+        cairo_set_line_width(cr, 1);
+        cairo_rectangle(cr, .5, .5, width - 1, s->height - 1);
+        cairo_stroke(cr);
+        return paint_menu_text(c, s, false, std::move(runs), std::move(done));
     }
 };
 
@@ -242,6 +282,7 @@ struct Tracking {
     u64 root;
     u32 flags;
     bool context, cancelled = false, closing = false, refresh = false;
+    bool bar_dirty = false, cues = false;
     u32 command = 0;
     int tab = -1, x, y;
     std::vector<Item> tabs;
@@ -291,7 +332,7 @@ struct Tracking {
     void choose_tab(int i, bool expand, bool mouse) {
         pop_to(0);
         tab = i;
-        paint_frame(owner);
+        bar_dirty = true;
         selection(root, tab, tabs[tab], mouse);
         action = expand ? OpenTab : Idle;
     }
@@ -301,7 +342,7 @@ struct Tracking {
         pop_to(0);
         if (tab >= 0) {
             tab = -1;
-            if (!window(owner.hwnd).error) paint_frame(owner);
+            bar_dirty = !window(owner.hwnd).error;
         }
         notify(0x11f, 0xffff0000, 0);
         notify(0x212, context, 0);
@@ -326,9 +367,10 @@ NTSYS(NtUserGetMenuItemRect) {
         for (auto& p : tracking->levels) {
             if (p.menu != handle || !p.popup) continue;
             rect.left = p.x;
-            rect.top = p.y + i32(index) * row;
+            if (index >= p.items.size()) return fail(1456);
+            rect.top = p.y + p.top(index);
             rect.right = rect.left + p.width;
-            rect.bottom = rect.top + row;
+            rect.bottom = rect.top + p.items[index].height();
             break;
         }
     }
@@ -360,8 +402,8 @@ bool show(Tracking& t) {
     auto& p = t.levels.back();
     p.items = entries(p.menu);
     if (p.items.empty()) return false;
-    for (auto& item : p.items) p.width = std::max(p.width, item.width() + menu_popup_padding);
-    int height = row * p.items.size();
+    p.width = p.measured_width();
+    int height = p.top(p.items.size());
     int parent_width = t.levels.size() > 1 ? t.levels[t.levels.size() - 2].width : 0;
     place_menu(p.x, p.y, p.width, height, t.flags, parent_width);
     WindowRequest req{WindowOp::Create};
@@ -394,7 +436,7 @@ void select(Tracking& t, int i, bool mouse) {
     if (p.selected == i) return;
     t.hover = {};
     p.selected = i;
-    p.draw();
+    p.dirty = true;
     if (i < 0) return;
     auto& item = p.items[i];
     t.selection(p.menu, i, item, mouse);
@@ -403,6 +445,11 @@ void select(Tracking& t, int i, bool mouse) {
 }
 
 void keyboard(Tracking& t, u32 key) {
+    if (!t.cues) {
+        t.cues = true;
+        t.bar_dirty = !t.context;
+        for (auto& level : t.levels) level.dirty = true;
+    }
     t.hover = {};
     if (key == 18 || key == 121) return t.close();
     if (key == 27 || (key == 37 && t.levels.size() > 1)) {
@@ -504,13 +551,32 @@ u64 pump(Call& c, Track t) {
                     if (!p.popup) continue;
                     auto items = entries(p.menu);
                     if (items == p.items) continue;
+                    int old_height = p.top(p.items.size());
                     p.items = std::move(items);
+                    int height = p.top(p.items.size()), width = p.measured_width();
+                    if (!height) { t->cancelled = true; break; }
+                    if (height != old_height || width != p.width) {
+                        auto current = window(p.popup);
+                        if (current.error) { t->cancelled = true; break; }
+                        WindowRequest resize{WindowOp::Position};
+                        resize.window = current.window;
+                        resize.window.width = p.width = width;
+                        resize.window.height = height;
+                        resize.flags = 0x16; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                        if (client().window(resize).error) { t->cancelled = true; break; }
+                    }
                     if (p.selected >= int(p.items.size())) p.selected = -1;
-                    p.draw();
+                    p.dirty = true;
                 }
             }
         }
         if (!t->closing && (t->cancelled || !valid_menu(t->root))) t->close();
+        if (t->bar_dirty) {
+            t->bar_dirty = false;
+            return paint_frame(c, t->owner, true, resume);
+        }
+        for (auto& level : t->levels)
+            if (level.dirty) return level.draw(c, t->cues, resume);
         if (!t->notices.empty()) {
             auto n = t->notices.front();
             t->notices.pop_front();
@@ -553,7 +619,7 @@ u64 pump(Call& c, Track t) {
             if (i < 0 || !p.items[i].enabled) continue;
             auto& item = p.items[i];
             if (!item.submenu) t->close(item.id);
-            else t->open(item.submenu, i, p.x + p.width, p.y + row * i);
+            else t->open(item.submenu, i, p.x + p.width, p.y + p.top(i));
             continue;
         }
         int fd = -1;
@@ -587,7 +653,7 @@ u64 pump(Call& c, Track t) {
             paint.msg.hwnd = m.hwnd;
             auto damage = client().user_queue(paint);
             if (!ok(damage.status)) t->close();
-            else if (damage.result) level->draw();
+            else if (damage.result) level->dirty = true;
         } else if (m.message == 0x1f || m.message == 0xa1 ||
                    (m.message == 0x215 && level && level == &t->levels.front())) t->close();
         else if (m.hwnd && !level && !(m.message >= 0x100 && m.message <= 0x109)) {
@@ -598,13 +664,15 @@ u64 pump(Call& c, Track t) {
     }
 }
 
-u64 start(Call& c, const WindowInfo& owner, u64 root, int x, int y, u32 flags, int tab = -1, bool expand = true) {
+u64 start(Call& c, const WindowInfo& owner, u64 root, int x, int y, u32 flags, int tab = -1,
+          bool expand = true, bool cues = false) {
     if (tracking) return fail(1446);
     auto t = std::make_shared<Tracking>();
     tracking = t;
     t->owner = owner;
     t->root = root;
     t->context = tab < 0;
+    t->cues = cues;
     t->flags = flags;
     t->x = x;
     t->y = y;
@@ -636,26 +704,32 @@ bool valid_menu(u64 handle) {
     return handle && shared && shared->menus[u16(handle)].handle == handle;
 }
 
-void draw_menu(cairo_t* cr, const WindowInfo& w) {
+u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done) {
     auto f = frame_insets(w);
     int x = f.left, y = f.top - menu_height;
-    cairo_save(cr);
+    Canvas canvas(*s);
+    auto cr = canvas.cr;
     cairo_rectangle(cr, x, y, w.width - f.left - f.right, menu_height);
     cairo_clip(cr);
-    cairo_set_source_rgb(cr, .96, .96, .96);
+    color(cr, 30);
     cairo_paint(cr);
     int index = 0;
+    bool active = tracking && tracking->owner.hwnd == w.hwnd;
+    std::vector<MenuRun> runs;
     for (auto& item : entries(w.menu)) {
-        if (tracking && tracking->owner.hwnd == w.hwnd && tracking->tab == index) {
-            cairo_set_source_rgb(cr, .76, .87, .99);
+        bool selected = active && tracking->tab == index;
+        ++index;
+        if (selected) {
+            color(cr, 29);
             cairo_rectangle(cr, x, y, item.width(), menu_height);
             cairo_fill(cr);
         }
-        ++index;
-        label(cr, item, x + 8, y);
+        runs.push_back({std::move(item.label.caption), x + 8, y + menu_height / 2 - 7,
+                        system_colors[!item.enabled ? 17 : selected ? 14 : 7],
+                        active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();
     }
-    cairo_restore(cr);
+    return paint_menu_text(c, s, true, std::move(runs), std::move(done));
 }
 
 u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {
@@ -665,7 +739,7 @@ u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {
     for (auto& item : entries(w.menu)) {
         bool bar = key == menu_bar_key;
         if (item.enabled && (bar || (key ? item.matches(key) : x >= left && x < left + item.width())))
-            return start(c, w, w.menu, w.x + f.left, w.y + f.top, 0, index, !bar);
+            return start(c, w, w.menu, w.x + f.left, w.y + f.top, 0, index, !bar, key != 0);
         left += item.width();
         ++index;
     }

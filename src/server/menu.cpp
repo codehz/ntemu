@@ -10,7 +10,8 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     auto valid = [&](u64 h) {
         return h && view_->entries[u16(h)].owner == pid && offset(h, UserShared::menu_type);
     };
-    if (!valid(handle) || text.size() >= 256) return UINT32_MAX;
+    if (!valid(handle) || text.size() >= 256 || v.caption_width > 65535 || v.shortcut_width > 65535)
+        return UINT32_MAX;
     auto base = reinterpret_cast<u8*>(view_);
     auto menu = [&](u64 at) { return reinterpret_cast<UserMenu*>(base + at); };
     auto m = &view_->menus[u16(handle)];
@@ -94,17 +95,18 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     // Publish menu-relative rectangles with the same metrics used for drawing.
     auto layout = [&] {
         bool popup = m->flags & 1;
-        int width = menu_popup_min_width;
+        MenuColumns columns;
         if (popup) for (u32 i = 0; i < m->count; ++i)
-            width = std::max(width, menu_tab_width(items[i].length) + menu_popup_padding);
-        int x = 0;
+            columns.include(items[i].caption_width, items[i].shortcut_width);
+        int x = 0, y = 0;
         for (u32 i = 0; i < m->count; ++i) {
             auto& entry = items[i];
             entry.x = x;
-            entry.y = popup ? i * menu_row : 0;
-            entry.width = popup ? width : menu_tab_width(entry.length);
-            entry.height = popup ? menu_row : menu_height;
-            if (!popup) x += entry.width;
+            entry.y = y;
+            entry.width = popup ? columns.width() : menu_tab_width(entry.caption_width);
+            entry.height = popup ? menu_row_height(entry.type & 0x800) : menu_height;
+            if (popup) y += entry.height;
+            else x += entry.width;
         }
     };
     if (action == 4 || action == 5) {
@@ -149,10 +151,12 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         label[text.size()] = 0;
         item.text = reinterpret_cast<u8*>(label) - base;
         item.length = text.size();
+        item.caption_width = v.caption_width;
+        item.shortcut_width = v.shortcut_width;
     }
     if (flags & 0x80) item.bitmap = v.bitmap;
     if (insert) ++m->count;
-    if (insert || (flags & 0x50)) layout();
+    if (insert || (flags & 0x150)) layout();
     return 1;
 }
 }  // namespace nt::server

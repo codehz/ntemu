@@ -186,6 +186,8 @@ u32 KernelClient::change_menu(u64 handle, u32 action, u32 pos, u32 flags, const 
     out.w64(handle);
     for (auto word : {action, pos, flags, v.type, v.state, v.id}) out.w32(word);
     for (auto word : {v.submenu, v.checked, v.unchecked, v.data, v.bitmap}) out.w64(word);
+    out.w32(v.caption_width);
+    out.w32(v.shortcut_width);
     out.wstr(text);
     std::vector<u8> response;
     call(Op::ChangeMenu, out.b, response);

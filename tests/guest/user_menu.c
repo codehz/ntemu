@@ -32,6 +32,7 @@ __declspec(dllimport) BOOL EndMenu(void);
 
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, long*);
+__declspec(dllimport) BOOL ClientToScreen(HANDLE, long*);
 __declspec(dllimport) HANDLE GetCapture(void);
 __declspec(dllimport) HANDLE SetCapture(HANDLE);
 __declspec(dllimport) BOOL ReleaseCapture(void);
@@ -47,6 +48,22 @@ static DWORD hover_start;
 static int interactive, sequence, checked, hover;
 static unsigned command, initialized;
 static int timed_out;
+static HANDLE measuring;
+static long measured_width;
+
+static LONG_PTR point(long x, long y) {
+    return (WORD)x | ((LONG_PTR)(WORD)y << 16);
+}
+
+static long middle(long a, long b) { return a + (b - a) / 2; }
+
+static void popup_rect(HANDLE menu, DWORD index, long* r) {
+    CHECK(GetMenuItemRect(0, menu, index, r));
+    CHECK(r[0] < r[2] && r[1] < r[3]);
+}
+
+enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup };
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == WM_NCCREATE) return 1;
     if (msg == 0x7b && hwnd != child) {
@@ -66,11 +83,39 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         if (hover && (HANDLE)wp == hover_menu) {
             CHECK(GetTickCount() - hover_start >= 350);
             CHECK(captured && GetCapture() == captured && IsWindow(captured));
-            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 175));
-            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 190));
-            CHECK(PostMessageW(captured, 0x205, 0, (36 << 16) | 190));
+            // WM_INITMENUPOPUP precedes layout. Query the child on the next dispatch.
+            CHECK(PostMessageW(hwnd, CrossIntoChild, 0, 0));
             hover = 2;
         }
+    }
+    if (msg == CrossIntoChild) {
+        long parent[4], trigger[4], item[4];
+        HANDLE edit = GetSubMenu(GetMenu(hwnd), 1);
+        popup_rect(edit, 0, parent);
+        popup_rect(edit, 1, trigger);
+        popup_rect(hover_menu, 0, item);
+        CHECK(item[1] == trigger[1] && item[0] == trigger[2]);
+        LONG_PTR edge = point(trigger[2] - 1 - parent[0], middle(trigger[1], trigger[3]) - parent[1]);
+        LONG_PTR inside = point(middle(item[0], item[2]) - parent[0], middle(item[1], item[3]) - parent[1]);
+        CHECK(PostMessageW(captured, 0x200, 0, edge));
+        CHECK(PostMessageW(captured, 0x200, 0, inside));
+        CHECK(PostMessageW(captured, 0x205, 0, inside));
+        return 0;
+    }
+    if (msg == ClickExit) {
+        long item[4], origin[2] = {0};
+        popup_rect(GetSubMenu(GetMenu(hwnd), 0), 3, item);
+        CHECK(ClientToScreen(hwnd, origin));
+        // First scanline after the disabled row, last column inside the popup.
+        CHECK(PostMessageW(hwnd, 0x202, 0, point(item[2] - 1 - origin[0], item[1] - origin[1])));
+        return 0;
+    }
+    if (msg == MeasurePopup) {
+        long item[4];
+        popup_rect(measuring, 0, item);
+        measured_width = item[2] - item[0];
+        CHECK(EndMenu());
+        return 0;
     }
     if (dynamic) {
         if (msg == 0x211) { CHECK(wp && !sequence); sequence = 1; }
@@ -89,16 +134,27 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         captured = GetCapture();
         CHECK(captured && captured != hwnd);
         if (wp == 43) {
+            long first[4], zoom[4];
+            HANDLE edit = GetSubMenu(GetMenu(hwnd), 1);
+            popup_rect(edit, 0, first);
+            popup_rect(edit, 1, zoom);
             hover_start = GetTickCount();
-            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 20));
+            CHECK(PostMessageW(captured, 0x200, 0, point(middle(zoom[0], zoom[2]) - first[0],
+                                                       middle(zoom[1], zoom[3]) - first[1])));
         } else CHECK(SetCapture(hwnd) == captured);
     }
     if (msg == 0x113 && wp == 42) {
         CHECK(KillTimer(hwnd, wp));
-        long first[4], second[4];
+        long rows[4][4], invalid[4];
         HANDLE file = GetSubMenu(GetMenu(hwnd), 0);
-        CHECK(GetMenuItemRect(0, file, 0, first) && GetMenuItemRect(0, file, 1, second));
-        CHECK(first[0] == 30 && first[1] == 50 && first[3] == second[1] && first[2] == second[2]);
+        for (int i = 0; i < 4; ++i) {
+            popup_rect(file, i, rows[i]);
+            CHECK(rows[i][0] == 30 && rows[i][2] == rows[0][2]);
+            CHECK(rows[i][1] == (i ? rows[i - 1][3] : 50));
+        }
+        long separator = rows[1][3] - rows[1][1];
+        CHECK(separator < rows[0][3] - rows[0][1] && separator < rows[2][3] - rows[2][1]);
+        CHECK(!GetMenuItemRect(0, file, 4, invalid));
         timed_out = 1;
         CHECK(EndMenu());
     }
@@ -115,6 +171,17 @@ __declspec(dllimport) DWORD GetLastError(void);
 
 typedef HANDLE (*Create)(void);
 typedef int (*Query)(HANDLE);
+
+static long popup_width(HANDLE hwnd, HANDLE menu, const WORD* text) {
+    CHECK(AppendMenuW(menu, 0, 301, text));
+    measuring = menu;
+    measured_width = 0;
+    CHECK(PostMessageW(hwnd, MeasurePopup, 0, 0));
+    CHECK(!TrackPopupMenuEx(menu, 0x100, 30, 50, hwnd, 0));
+    CHECK(measured_width > 0 && RemoveMenu(menu, 301, 0));
+    measuring = 0;
+    return measured_width;
+}
 
 void mainCRTStartup(void) {
     HANDLE user = LoadLibraryW(L"user32.dll");
@@ -199,6 +266,17 @@ void mainCRTStartup(void) {
     CHECK(SetTimer(hwnd, 42, 20, 0));
     CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, hwnd, 0));
     CHECK(timed_out);
+    // Compare visible text, not UTF-16 length or the popup's minimum width.
+    HANDLE probe = popup();
+    CHECK(probe);
+#define MENU_PREFIX L"中文菜单测量中文菜单测量中文菜单测量中文菜单测量"
+    long plain = popup_width(hwnd, probe, MENU_PREFIX L"Open");
+    long escaped = popup_width(hwnd, probe, MENU_PREFIX L"&&Open");
+    CHECK(plain == popup_width(hwnd, probe, MENU_PREFIX L"&Open"));
+    CHECK(escaped > plain && escaped == popup_width(hwnd, probe, MENU_PREFIX L"&&&Open"));
+    CHECK(plain > popup_width(hwnd, probe, L"iiiiiiiiiiiiiiiiiiiiiiiiOpen"));
+#undef MENU_PREFIX
+    CHECK(destroy(probe));
     HANDLE edit = GetSubMenu(bar, 1);
     CHECK(PostMessageW(hwnd, 0x100, 'Z', 0) && PostMessageW(hwnd, 0x100, 'I', 0));
     CHECK(TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0) == 202);
@@ -219,8 +297,8 @@ void mainCRTStartup(void) {
     DispatchMessageW(msg);
     CHECK(command == 103);
     command = 0;
-    CHECK(PostMessageW(hwnd, 0x202, 0, (80 << 16) | 12));
-    DefWindowProcW(hwnd, 0xa1, 5, (40 << 16) | 18);
+    CHECK(PostMessageW(hwnd, ClickExit, 0, 0));
+    DefWindowProcW(hwnd, 0xa1, 5, point(first[2] - 1, middle(first[1], first[3])));
     CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));
     DispatchMessageW(msg);
     CHECK(command == 103);
@@ -247,7 +325,9 @@ void mainCRTStartup(void) {
     CHECK(GetCapture() == hwnd && !IsWindow(captured) && ReleaseCapture());
     child = create_window(L"MenuTest", L"child", hwnd);
     DefWindowProcW(child, 0x205, 0, (20 << 16) | 10);
-    CHECK(context_target == child && context_point == ((75 << 16) | 13));
+    long origin[2] = {0};
+    CHECK(ClientToScreen(child, origin));
+    CHECK(context_target == child && context_point == point(origin[0] + 10, origin[1] + 20));
     DefWindowProcW(child, 0x101, 0x5d, 0);
     CHECK(context_point == -1);
     BYTE keys[256] = {0};
