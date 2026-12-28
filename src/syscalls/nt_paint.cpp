@@ -16,6 +16,7 @@ struct PaintStruct {
 };
 static_assert(sizeof(PaintStruct) == 72 && offsetof(PaintStruct, rect) == 12);
 constexpr u32 invalidate = 1, erase = 4, validate = 8, update_now = 0x100;
+thread_local u64 serial;
 
 u64 fail(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -106,6 +107,7 @@ u64 begin(Call& c, u64 hwnd, u64 ptr) {
         return fail(1400);
     }
     ps.rect = unpack(reply.msg);
+    ++serial;
     clip_dc(ps.dc, ps.rect.left, ps.rect.top, ps.rect.right, ps.rect.bottom);
     if (!reply.msg.message) return finish_begin(ptr, ps);
     return call_window_proc(c, target.window, 0x14, ps.dc, 0, [ptr, ps](Call&, u64 erased) mutable {
@@ -135,5 +137,6 @@ NTSYS(NtUserGetDCEx) {
 NTSYS(NtUserReleaseDC) { return release_dc(c.arg(0)); }
 }  // namespace
 
+u64 paint_serial() { return serial; }
 u64 default_paint(Call& c, u64 hwnd) { return begin(c, hwnd, 0); }
 }  // namespace nt

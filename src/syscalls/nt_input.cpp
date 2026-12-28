@@ -60,7 +60,14 @@ NTSYS(NtUserSetFocus) {
         if (target.window.tid != t_self->tid) return fail(5);
         if (target.window.style & 0x08000000) return fail(87);
     }
-    u64 old = change(Focus, next);
+    WindowRequest request{WindowOp::Input};
+    request.index = Focus;
+    request.flags = 1;
+    request.window.hwnd = next;
+    auto result = client().window(request);
+    if (result.error) return fail(result.error);
+    refresh();
+    u64 old = result.value;
     if (old == next) return old;
     auto gained = [old, next](Call& call, u64) {
         // WM_KILLFOCUS may redirect focus or destroy the new window.
@@ -144,6 +151,7 @@ NTSYS(NtUserTranslateMessage) {
 }  // namespace
 
 u64 input_state(u32 index) { return query(index).value; }
+void refresh_input() { refresh(); }
 
 u32 accelerator_modifiers() {
     if (modifiers) return modifiers & 28;

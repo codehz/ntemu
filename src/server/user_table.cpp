@@ -79,6 +79,18 @@ UserTable::UserTable() {
     }
     view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
     init_class_atoms(reinterpret_cast<u64>(view_));
+    // Win11 USER32 builds its MessageBox template from SERVERINFO.
+    // The default language uses the inline caption; explicit languages
+    // load the corresponding USER32 string resource (800 + index).
+    struct Button { char16_t text[16]; u32 id, resource; };
+    static_assert(sizeof(Button) == 0x28);
+    constexpr Button buttons[] = {
+        {u"确定", 1, 800}, {u"取消", 2, 801}, {u"中止(&A)", 3, 802},
+        {u"重试(&R)", 4, 803}, {u"忽略(&I)", 5, 804}, {u"是(&Y)", 6, 805},
+        {u"否(&N)", 7, 806}, {u"关闭(&C)", 8, 807}, {u"帮助(&H)", 9, 808},
+        {u"重试(&T)", 10, 809}, {u"继续(&C)", 11, 810},
+    };
+    std::memcpy(static_cast<u8*>(host) + 0x3a4, buttons, sizeof(buttons));
     // Let USER32's native control workers dispatch system messages below WM_USER.
     std::memset(view_->control_messages, 0xff, sizeof(view_->control_messages));
     // IsWindowVisible walks +0x30 until a desktop fnid, even for top-level
@@ -254,7 +266,7 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     }
     w.userdata = info.userdata;
     w.proc = info.proc;
-    w.state = (w.dialog ? 0x10000 : 0) | (info.proc ? 0 : server_proc);
+    w.state = (w.state & 0x10000) | (info.proc ? 0 : server_proc);
     w.id = info.menu;
     w.menu = (info.style & 0xc0000000u) == 0x40000000u ? 0 : offset(info.menu, UserShared::menu_type);
     const auto& origin = window_at(parent).client;

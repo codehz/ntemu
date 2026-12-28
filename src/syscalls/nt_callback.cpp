@@ -39,6 +39,21 @@ NTSYS(NtUserDispatchMessage) {
             *gp<u32>(t_self->teb + 0x68) = target.error ? target.error : 1400;
             return 0;
         }
+        if (packet.message == 0x0f && target.window.atom == 0x8002) {
+            // A dialog procedure may return without calling BeginPaint.
+            // Let DefWindowProc erase the original damage in that case,
+            // but leave invalidations made during painting for the next frame.
+            auto hwnd = packet.hwnd;
+            auto serial = paint_serial();
+            return call_window_proc(c, target.window, packet.message, packet.wparam, packet.lparam,
+                [hwnd, serial](Call& next, u64 result) {
+                    if (serial != paint_serial()) return result;
+                    QueueRequest region{QueueOp::UpdateRegion};
+                    region.msg.hwnd = hwnd;
+                    if (!client().user_queue(region).result) return result;
+                    return default_paint(next, hwnd);
+                });
+        }
         if (packet.message != wm_timer || !packet.lparam)
             return call_window_proc(c, target.window, packet.message, packet.wparam, packet.lparam,
                                     [](Call&, u64 result) { return result; });

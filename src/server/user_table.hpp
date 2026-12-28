@@ -55,7 +55,7 @@ struct UserWindow {
     u32 extra;
     u8 reservedcc[0xc];
     u64 userdata;
-    u64 dialog;
+    u64 activation_context; // Dialog data lives in client_extra + 8, not the callback activation context.
     u32 reservede8;
     u32 band;
     u8 reservedf0[0x2c];
@@ -69,7 +69,7 @@ struct UserWindow {
 };
 static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc) == 0x78 &&
               offsetof(UserWindow, shape) == 0xa8 &&
-              offsetof(UserWindow, dialog) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
+              offsetof(UserWindow, activation_context) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);
 
@@ -196,7 +196,6 @@ public:
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
     void set_dialog(u64 hwnd, u64 pointer) {
         auto& w = view_->windows[u16(hwnd)];
-        w.dialog = pointer;
         if (pointer) w.state |= 0x10000;
         else w.state &= ~0x10000u;
     }

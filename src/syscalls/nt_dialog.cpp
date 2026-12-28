@@ -25,6 +25,7 @@ u64 change_enabled(Call& c, u64 hwnd, bool enable) {
     req.value = reply.window.style ^ disabled;
     auto update = client().window(req);
     if (update.error) return fail(update.error);
+    refresh_input();
     return call_window_proc(c, reply.window, 0x0a, enable, 0,
                             [was_disabled](Call&, u64) { return was_disabled; });
 }

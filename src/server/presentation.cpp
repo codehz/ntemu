@@ -51,11 +51,16 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
         }
         return result;
     }
+    bool affects_input = r.op == WindowOp::Position || r.op == WindowOp::SetParent ||
+                         (r.op == WindowOp::SetLong && (r.index == -16 || r.index == -8));
+    auto before = affects_input ? s.windows.get(hwnd) : nullptr;
+    bool was_disabled = before && (before->style & 0x08000000);
     result = s.windows.request(r, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
     if (!result.error && r.op == WindowOp::Destroy) forget_window_messages(s, conn.tid, hwnd);
     if (!result.error && (r.op == WindowOp::Position || r.op == WindowOp::SetText ||
                           r.op == WindowOp::SetLayered || r.op == WindowOp::SetRegion ||
                           r.op == WindowOp::SetParent || r.op == WindowOp::SetLong)) {
+        if (affects_input) reconcile_input(srv, s, conn, hwnd, was_disabled);
         auto it = views.find(hwnd);
         if (it != views.end() && it->second.ready) update(srv, s, *s.windows.get(hwnd), it->second);
         if (r.op == WindowOp::Position && !(r.flags & 4) && it != views.end() && it->second.mapped) {

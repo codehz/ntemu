@@ -19,6 +19,8 @@ private:
         bool ready = false, visible = false, mapped = false;
         u64 projection = 0, revision = 0;
         u64 tid = 0, generation = 0;
+        u64 saved_focus = 0;
+        bool saved_active = false;
         int fd = -1;
         i32 width = 0, height = 0;
         bool resizing = false;
@@ -51,6 +53,7 @@ private:
     void update(Server&, NtSession&, const WindowInfo&, View&, bool from_host = false);
     void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);
     WindowReply input(Server&, NtSession&, Conn&, const WindowRequest&);
+    void reconcile_input(Server&, NtSession&, Conn&, u64 hwnd, bool was_disabled);
     WindowReply monitor(NtSession&, const WindowRequest&);
     void event(NtSession&, const DisplayPacket&);
     void lost(NtSession&, u64 hwnd);

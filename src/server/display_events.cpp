@@ -17,6 +17,17 @@ u64 root(const WindowStore& windows, u64 hwnd) {
     return 0;
 }
 
+// A modal popup owns its input independently of the disabled owner.
+// Only WS_CHILD descendants inherit the input restriction.
+bool enabled(const WindowStore& windows, u64 hwnd) {
+    while (auto* w = windows.get(hwnd)) {
+        if (w->style & 0x08000000) return false;
+        if (!w->parent) return true;
+        hwnd = w->parent;
+    }
+    return false;
+}
+
 u32 point(i64 x, i64 y) {
     return u16(x) | (u32(u16(y)) << 16);
 }
@@ -47,6 +58,51 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
 }
 }  // namespace
 
+void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hwnd, bool was_disabled) {
+    auto& windows = s.windows;
+    bool disabled = windows.get(hwnd)->style & 0x08000000;
+    auto view = views.find(hwnd);
+    if (view != views.end() && disabled != was_disabled) {
+        auto& v = view->second;
+        if (disabled) {
+            v.saved_focus = root(windows, focus) == hwnd ? focus : 0;
+            v.saved_active = active == hwnd;
+        } else {
+            // Do not steal focus back from an unrelated application.
+            auto owned = [&](u64 target) {
+                auto w = windows.get(root(windows, target));
+                return !w || w->owner == hwnd || w->hwnd == hwnd;
+            };
+            if (v.saved_active && owned(active) && enabled(windows, hwnd) && active != hwnd) {
+                if (active) post(s, active, 6, 0, hwnd);
+                post(s, hwnd, 6, 1, active);
+                active = hwnd;
+            }
+            if (v.saved_focus && owned(focus) && root(windows, v.saved_focus) == hwnd &&
+                enabled(windows, v.saved_focus) && focus != v.saved_focus) {
+                if (focus) post(s, focus, 8, v.saved_focus);
+                post(s, v.saved_focus, 7, focus);
+                focus = v.saved_focus;
+            }
+            v.saved_focus = 0;
+            v.saved_active = false;
+        }
+    }
+    if (focus && !enabled(windows, focus)) {
+        post(s, focus, 8);
+        focus = 0;
+    }
+    if (active && !enabled(windows, active)) {
+        post(s, active, 6);
+        active = 0;
+    }
+    if (capture && !enabled(windows, capture)) {
+        WindowRequest release{WindowOp::Input};
+        release.index = release.flags = 1;
+        input(srv, s, conn, release);
+    }
+}
+
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     if (req.index >= ClipOpen) return clip(session, conn, req);
@@ -59,6 +115,10 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         auto next = req.window.hwnd;
         if (next && !session.windows.on_desktop(next, desktop)) {
             reply.error = 1400; // ERROR_INVALID_WINDOW_HANDLE
+            return reply;
+        }
+        if (next && !enabled(session.windows, next)) {
+            reply.error = 87;
             return reply;
         }
         if (slot == next) return reply;
@@ -193,7 +253,7 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     }
     if (p.kind != DisplayPacket::Message || !session.windows.on_desktop(p.hwnd, session.input_desktop)) return;
     auto msg = p.message;
-    if ((w->style & 0x08000000) && (msg == 7 || (msg >= 0x100 && msg <= 0x20e))) return;
+    if ((msg == 7 || msg == 0x10 || (msg >= 0x100 && msg <= 0x20e)) && !enabled(session.windows, p.hwnd)) return;
     if (msg == 7) {
         if (active != p.hwnd) {
             if (active) post(session, active, 6, 0, p.hwnd);
