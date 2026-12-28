@@ -13,6 +13,8 @@ typedef struct {
 #define COPY 0xcc0020
 #define BLIT_ARGS HANDLE, int, int, int, int, HANDLE, int, int, int, int, DWORD
 API BOOL StretchBlt(BLIT_ARGS);
+API BOOL MaskBlt(HANDLE, int, int, int, int, HANDLE, int, int, HANDLE, int, int, DWORD);
+API HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
 API BOOL GdiAlphaBlend(BLIT_ARGS);
 API BOOL GdiTransparentBlt(BLIT_ARGS);
 API HANDLE CreateDIBSection(HANDLE, const Info*, unsigned, void**, HANDLE, DWORD);
@@ -40,6 +42,14 @@ void mainCRTStartup(void) {
     s[1] = 0xff345678;
     s[4] = 0x112233;
     s[5] = 0xaabbcc;
+    WORD bits = 0x40;
+    HANDLE mask = CreateBitmap(3, 1, 1, 1, &bits);
+    CHECK(mask && MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 1, 0, 0xaacc0020));
+    CHECK(GdiFlush() && d[4] == s[0] && !d[5]);
+    CHECK(MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 1, 0, 0xccaa0029));
+    CHECK(GdiFlush() && d[4] == s[0] && d[5] == s[1]);
+    CHECK(!MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 2, 0, 0xaacc0020));
+    CHECK(DeleteObject(mask));
     CHECK(StretchBlt(dst, -1, 0, 4, 2, src, 0, 0, 2, 2, COPY));
     CHECK(GdiFlush() && d[4] == s[0] && d[5] == s[1] && d[6] == s[1] && !d[7]);
     CHECK(d[0] == s[4] && d[1] == s[5]);

@@ -111,9 +111,13 @@ Regedit 可从 `HKLM\SOFTWARE\Classes` 和 `HKEY_CLASSES_ROOT` 继续展开子�
 
 范围限进程默认清单与经典主题回退，未验收动态激活上下文切换、完整主题外观或人工视觉体验。滚动采用受影响区域重绘，未覆盖移动子窗。
 
-### P9.13 第三方应用（部分基础）
+### P9.13 第三方应用（Xvfb 压缩包往返与三项回归通过）
 
 7-Zip 浏览、解压与新建压缩包；PuTTY 配置连接与终端交互；保留 CMake GUI Configure / Generate 回归，同时覆盖 Regedit 和记事本工作流。
+
+**Xvfb**：`NTEMU_ROOT="$PWD/build/gui-root" python3 tests/sevenzip_gui.py /path/to/7zFM.exe` 使用 Windows 7-Zip 25.01，保留同目录的 7z.dll 与 7zG.exe。进入 ZIP 的 nested 目录，F5 解压到 Z: 测试目录，返回文件夹并点击“添加”，在子进程中创建 7z。解压文件和宿主 `7z` 从新包读取的成员均与原始 65,537 字节一致。工具栏可见按钮轮廓，`user_blit` 覆盖单色掩码两种复制方向、偏移和越界；未验收完整配色与所有光栅操作。
+
+`tests/cmake_gui.py` 勾选 `SHOW_DETAILS` 后 Configure、Generate 均输出 ON，Ninja 文件包含 `desktop_result`。Regedit 将独立 GUI root 下 `HKCU\X184Test\Marker` 从 `start` 改为 `xvfb184`，新 guest 和重开的窗口均读到新值。`tests/notepad_gui.py` 保存 `desktop` 后在新实例中重开，磁盘内容一致。
 
 ### P9.14 稳定性与性能（持续）
 

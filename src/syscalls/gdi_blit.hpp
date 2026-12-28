@@ -18,7 +18,12 @@ i64 sample_axis(i64 p, i64 d, i64 end, i64 s, i64 last) {
     return s < last ? s+offset : s-offset;
 }
 
-enum class Transfer { copy, stretch, alpha, key };
+enum class Transfer { copy, stretch, alpha, key, masked };
+
+struct BlitMask {
+    const GdiObject* image = nullptr;
+    i64 x = 0, y = 0;
+};
 
 // AC_SRC_ALPHA supplies premultiplied BGRA, not straight RGB. Constant
 // alpha scales both the premultiplied channels and the coverage.
@@ -36,7 +41,7 @@ u32 source_over(u32 src, u32 dst, u32 blend) {
 
 template<class Read>
 bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
-              Transfer mode, u32 param) {
+              Transfer mode, u32 param, BlitMask mask = {}) {
     if (src.l == src.r || src.t == src.b) return false;
     Box b = blit_bounds(dst).intersect(out.d.clip);
     if (b.empty()) return true;
@@ -57,6 +62,12 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
             if (!out.visible(x,y)) continue;
             i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
             if (sx < valid.l || sx >= valid.r) continue;
+            if (mode == Transfer::masked) {
+                // ROP4: set mask bits use the foreground ROP, clear bits the background.
+                auto index = (mask.y + y-dst.t)*mask.image->width + mask.x + x-dst.l;
+                unsigned shift = mask.image->bits[index] ? 16 : 24;
+                if (((param >> shift) & 255) == 0xaa) continue;
+            }
             u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
             if (mode == Transfer::key && (p & white) == param) continue;
             u32& dest = *out.at(x,y);
@@ -72,9 +83,15 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto dst = lookup_dc(c.arg(0));
     if (!dst) return false;
     Box d = blit_box(c);
-    bool copy = mode == Transfer::copy;
-    u32 param = c.arg32(copy ? 8 : 10);
-    if (copy || mode == Transfer::stretch) {
+    bool copy = mode == Transfer::copy || mode == Transfer::masked;
+    BlitMask mask;
+    u32 param = c.arg32(mode == Transfer::masked ? 11 : copy ? 8 : 10);
+    if (mode == Transfer::masked) {
+        mask = {find(c.arg(8),bitmap), i32(c.arg32(9)), i32(c.arg32(10))};
+        auto supported = [](u8 rop) { return rop == 0xcc || rop == 0xaa; };
+        if (!mask.image || !mask.image->monochrome || mask.image->dib ||
+            mask.x < 0 || mask.y < 0 || !supported(param >> 16) || !supported(param >> 24)) return false;
+    } else if (copy || mode == Transfer::stretch) {
         u32 rop = param & 0x3fffffff;
         if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush);
     } else if (mode == Transfer::key) param = swap_rb(param);
@@ -88,6 +105,8 @@ bool dc_transfer(Call& c, Transfer mode) {
     Raster in(*src), out(*dst);
     d = map_blit(out,d);
     s = map_blit(in,s);
+    if (mask.image && (d.empty() || mask.x+d.r-d.l > mask.image->width ||
+                       mask.y+d.b-d.t > mask.image->height || mask.image->bits.data() == out.bits)) return false;
     Box extent{0,0,in.width,in.height};
     extent = extent.shift(-src->x,-src->y);
     bool overlap = in.bits == out.bits && !blit_bounds(s).shift(src->x-dst->x,src->y-dst->y)
@@ -97,7 +116,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto source = find(src->image, bitmap);
     auto target = find(dst->image, bitmap);
     bool expand = source && source->monochrome && (!target || !target->monochrome);
-    if (!expand && !dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
+    if (!mask.image && !expand && !dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
@@ -113,10 +132,11 @@ bool dc_transfer(Call& c, Transfer mode) {
     return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
         auto p = *in.at(sx,sy);
         return expand ? swap_rb(p ? dst->attr->background : dst->attr->text) : p;
-    },overlap,mode,param);
+    },overlap,mode,param,mask);
 }
 
 NTSYS(NtGdiBitBlt) { return dc_transfer(c,Transfer::copy); }
+NTSYS(NtGdiMaskBlt) { return dc_transfer(c,Transfer::masked); }
 NTSYS(NtGdiStretchBlt) { return dc_transfer(c,Transfer::stretch); }
 NTSYS(NtGdiAlphaBlend) { return dc_transfer(c,Transfer::alpha); }
 NTSYS(NtGdiTransparentBlt) { return dc_transfer(c,Transfer::key); }
