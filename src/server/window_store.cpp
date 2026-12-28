@@ -1,0 +1,267 @@
+#include "window_store.hpp"
+#include "user_table.hpp"
+#include <algorithm>
+#include <cstring>
+#include <set>
+
+namespace nt::server {
+namespace {
+constexpr u64 message = ~2ull;
+constexpr u32 invalid_window = 1400, denied = 5, invalid_parameter = 87, invalid_index = 1413;
+constexpr u32 child = 0x40000000, popup = 0x80000000;
+
+WindowReply failure(u32 error) {
+    WindowReply reply;
+    reply.error = error;
+    return reply;
+}
+}  // namespace
+
+WindowStore::Order& WindowStore::siblings(u64 parent) {
+    if (!parent) return roots_;
+    if (parent == message) return messages_;
+    return nodes_.at(parent).children;
+}
+
+// Postorder without consuming host stack for client-controlled tree depth.
+void WindowStore::destroy(UserTable& table, u64 hwnd) {
+    std::vector<u64> path{hwnd};
+    while (!path.empty()) {
+        auto it = nodes_.find(path.back());
+        auto& node = it->second;
+        if (!node.children.empty()) path.push_back(node.children.front());
+        else if (!node.owned.empty()) path.push_back(node.owned.front());
+        else {
+            const auto& w = node.info;
+            siblings(w.parent).erase(node.position);
+            if (w.owner) nodes_.at(w.owner).owned.erase(node.owner_position);
+            table.destroy_window(w.pid, w.hwnd);
+            nodes_.erase(it);
+            path.pop_back();
+        }
+    }
+}
+
+void WindowStore::release_thread(UserTable& table, u64 tid) {
+    for (auto it = nodes_.begin(); it != nodes_.end();) {
+        if (it->second.info.tid != tid) {
+            ++it;
+            continue;
+        }
+        // Destruction can also invalidate the next iterator.
+        auto hwnd = it->first;
+        destroy(table, hwnd);
+        it = nodes_.upper_bound(hwnd);
+    }
+}
+
+bool WindowStore::owns_windows(u64 tid) const {
+    return std::any_of(nodes_.begin(), nodes_.end(), [tid](const auto& entry) {
+        return entry.second.info.tid == tid;
+    });
+}
+
+WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64 pid, u64 tid,
+                                 const std::shared_ptr<Object>& desktop) {
+    using enum WindowOp;
+    const auto& in = req.window;
+    WindowReply reply;
+    auto lookup = [&](u64 handle) -> Node* {
+        auto it = nodes_.find(handle);
+        if (it == nodes_.end() || it->second.desktop != desktop) return nullptr;
+        return &it->second;
+    };
+    auto valid_parent = [&](u64 handle) {
+        return !handle || handle == message || lookup(handle);
+    };
+
+    if (req.op == Create) {
+        if (req.flags > 4096) return failure(invalid_parameter);
+        auto& w = reply.window;
+        w = in;
+        w.pid = pid;
+        w.tid = tid;
+        w.hwnd = 0;
+        if ((w.style & (child | popup)) == child) {
+            if (!w.parent) return failure(1406); // ERROR_TLW_WITH_WSCHILD
+            w.owner = 0;
+        } else if (w.parent && w.parent != message) {
+            w.owner = w.parent;
+            w.parent = 0;
+        }
+        if (!valid_parent(w.parent) || (w.owner && !lookup(w.owner))) return failure(invalid_window);
+        w.hwnd = table.create_window(w, req.flags);
+        if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
+        auto& node = nodes_[w.hwnd];
+        node.info = w;
+        node.desktop = desktop;
+        node.extra.resize(req.flags);
+        auto& order = siblings(w.parent);
+        node.position = order.insert(order.begin(), w.hwnd);
+        if (w.owner) {
+            auto& owned = nodes_.at(w.owner).owned;
+            node.owner_position = owned.insert(owned.begin(), w.hwnd);
+        }
+        reply.value = w.hwnd;
+        return reply;
+    }
+
+    if (req.op == Enumerate || req.op == Children || req.op == Find) {
+        const u64 parent = req.op == Children ? in.hwnd : in.parent;
+        if (!valid_parent(parent)) return failure(invalid_window);
+        auto& order = siblings(parent);
+        if (req.op == Find) {
+            auto start = order.begin();
+            if (req.value) {
+                auto* after = lookup(req.value);
+                if (!after || after->info.parent != parent) return failure(invalid_window);
+                start = std::next(after->position);
+            }
+            const auto name = upcase(in.class_name), title = upcase(in.title);
+            for (; start != order.end(); ++start) {
+                const auto* node = lookup(*start);
+                if (!node) continue;
+                const auto& w = node->info;
+                if (in.atom && in.atom != w.atom) continue;
+                if (!name.empty() && name != upcase(w.class_name)) continue;
+                if (((req.flags & 1) || !title.empty()) && title != upcase(w.title)) continue;
+                reply.value = w.hwnd;
+                reply.window = w;
+                break;
+            }
+            return reply;
+        }
+        const bool recursive = req.op == Enumerate && (req.flags & 1);
+        auto append = [&](const Order& list) {
+            std::vector<u64> pending(list.rbegin(), list.rend());
+            while (!pending.empty()) {
+                auto* node = lookup(pending.back());
+                pending.pop_back();
+                if (!node) continue;
+                if (req.op == Children || !in.tid || in.tid == node->info.tid)
+                    reply.handles.push_back(node->info.hwnd);
+                if (recursive) pending.insert(pending.end(), node->children.rbegin(), node->children.rend());
+            }
+        };
+        append(order);
+        if (!parent && req.op == Enumerate && (req.flags & 2)) append(messages_);
+        return reply;
+    }
+
+    if (req.op == GetProp && !in.hwnd) {
+        auto it = atoms_.find(upcase(req.name));
+        if (it != atoms_.end()) reply.value = it->second;
+        return reply;
+    }
+    auto* node = lookup(in.hwnd);
+    if (!node) return failure(invalid_window);
+    auto& w = node->info;
+    if (req.op == Destroy) {
+        if (pid != w.pid || tid != w.tid) return failure(denied);
+        destroy(table, w.hwnd);
+        reply.value = 1;
+        return reply;
+    }
+    if (req.op == GetProp || req.op == SetProp || req.op == RemoveProp) {
+        if (!in.atom && req.name.empty()) return failure(invalid_parameter);
+        u32 key = in.atom;
+        if (!key) {
+            auto name = upcase(req.name);
+            auto atom = atoms_.find(name);
+            if (atom != atoms_.end()) key = atom->second;
+            else {
+                if (req.op != SetProp) return reply;
+                if (atoms_.size() == 0x4000) return failure(8);
+                key = 0xc000 + atoms_.size();
+                atoms_.emplace(std::move(name), key);
+            }
+        }
+        auto& props = node->properties;
+        if (req.op == SetProp) {
+            props.insert_or_assign(std::move(key), req.value);
+            reply.value = 1;
+        } else if (auto it = props.find(key); it != props.end()) {
+            reply.value = it->second;
+            if (req.op == RemoveProp) props.erase(it);
+        }
+        return reply;
+    }
+
+    // Reparenting can connect otherwise independent parent and owner chains.
+    auto relink = [&](u64 target, bool owner) -> u32 {
+        if (owner ? (target && !lookup(target)) : !valid_parent(target)) return invalid_window;
+        std::vector<u64> pending{target};
+        std::set<u64> seen;
+        while (!pending.empty()) {
+            auto id = pending.back();
+            pending.pop_back();
+            if (!id || id == message) continue;
+            if (id == w.hwnd) return invalid_parameter;
+            if (!seen.insert(id).second) continue;
+            const auto& ancestor = nodes_.at(id).info;
+            pending.push_back(ancestor.parent);
+            pending.push_back(ancestor.owner);
+        }
+        if (owner) {
+            if (w.owner) nodes_.at(w.owner).owned.erase(node->owner_position);
+            w.owner = target;
+            if (target) {
+                auto& owned = nodes_.at(target).owned;
+                node->owner_position = owned.insert(owned.begin(), w.hwnd);
+            }
+        } else {
+            siblings(w.parent).erase(node->position);
+            w.parent = target;
+            auto& order = siblings(target);
+            node->position = order.insert(order.begin(), w.hwnd);
+        }
+        return 0;
+    };
+
+    if (req.op == SetParent) {
+        reply.value = w.parent;
+        if (auto error = relink(in.parent, false)) return failure(error);
+    } else if (req.op == SetText) {
+        w.title = in.title;
+        reply.value = 1;
+    } else if (req.op == GetLong || req.op == SetLong) {
+        const bool set = req.op == SetLong;
+        if (req.flags != 4 && req.flags != 8) return failure(invalid_parameter);
+        if (pid != w.pid && (set || req.index == -4)) return failure(denied);
+        const u64 value = req.flags == 4 ? u32(req.value) : req.value;
+        auto access = [&](auto& field) {
+            reply.value = field;
+            if (set) field = value;
+        };
+        switch (req.index) {
+        case -4: access(w.proc); break;
+        case -6: access(w.instance); break;
+        case -8:
+            reply.value = w.parent ? w.parent : w.owner;
+            if (set) {
+                if (auto error = relink(value, !w.parent)) return failure(error);
+            }
+            break;
+        case -12: access(w.menu); break;
+        case -16: access(w.style); break;
+        case -20: access(w.exstyle); break;
+        case -21: access(w.userdata); break;
+        default:
+            if (req.index < 0 || size_t(req.index) + req.flags > node->extra.size())
+                return failure(invalid_index);
+            auto* bytes = node->extra.data() + req.index;
+            std::memcpy(&reply.value, bytes, req.flags);
+            if (set) std::memcpy(bytes, &value, req.flags);
+            break;
+        }
+        if (req.flags == 4) reply.value = u32(reply.value);
+        if (!set) return reply;
+    } else if (req.op != Lookup) {
+        return failure(invalid_parameter);
+    }
+    if (req.op != Lookup) table.update_window(w);
+    reply.window = w;
+    return reply;
+}
+
+}  // namespace nt::server

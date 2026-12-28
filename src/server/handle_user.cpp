@@ -185,6 +185,8 @@ void Server::handle_user(Conn& conn, BufIn& in) {
                 obj = held(ObjType::Desktop);
                 if (!obj) return reply_status(conn, status);
                 if (station_of(obj) != ps.window_station) return reply_status(conn, st::ACCESS_DENIED);
+                if (obj != thread.desktop && session.windows.owns_windows(tid))
+                    return reply_status(conn, st::DEVICE_BUSY);
                 thread.desktop = obj;
             } else {
                 if (!owner->window_station) {

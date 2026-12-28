@@ -25,6 +25,7 @@ u64 user_error(NTSTATUS status) {
         case 0xc0000235: return fail(5);
         case st::INVALID_HANDLE:
         case st::OBJECT_TYPE_MISMATCH: return fail(6);
+        case st::DEVICE_BUSY: return fail(170);
         case st::INVALID_CID: return fail(1444);
         case st::OBJECT_NAME_INVALID: return fail(123);
         case st::OBJECT_NAME_COLLISION: return fail(183);

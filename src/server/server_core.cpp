@@ -281,8 +281,10 @@ void Server::set_gate_state(ProcState& ps, u64 tid, bool suspended) {
 }
 
 bool Server::mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
+    auto& session = ss.sessions.entries.at(ps.proc->session_id);
+    session.windows.release_thread(*session.user_table, th->tid);
     th->desktop.reset();
-    ss.sessions.entries.at(ps.proc->session_id).queues.erase(th->tid);
+    session.queues.erase(th->tid);
     if (!th->exited) {
         if (th->terminating) status = th->termination_status;
         th->exited = true;

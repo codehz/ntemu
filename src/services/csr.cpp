@@ -151,9 +151,18 @@ NTSYS(NtUserMapDesktopObject) {
     u16 index = static_cast<u16>(c.arg32(0));
     auto state = __atomic_load_n(&shared->entries[index].state, __ATOMIC_ACQUIRE);
     u32 generation = (c.arg32(0) >> 16) & 0x7fff;
-    if ((state & 0xffff) != UserShared::menu_type ||
-        (generation != 0x7fff && generation != (state >> 16))) return 0;
-    return reinterpret_cast<u64>(&shared->menus[index]);
+    if (generation != 0x7fff && generation != (state >> 16)) return 0;
+    switch (state & 0xffff) {
+        case UserShared::menu_type:
+            return reinterpret_cast<u64>(&shared->menus[index]);
+        case UserShared::window_type: {
+            auto& window = shared->windows[index];
+            bool local = window.pid == *gp<u64>(t_self->teb + 0x40);
+            return reinterpret_cast<u64>(local ? &window : &shared->foreign[index]);
+        }
+        default:
+            return 0;
+    }
 }
 
 u64 create_menu(bool popup) {

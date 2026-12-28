@@ -128,6 +128,7 @@ enum class Op : u32 {
     UserShared = 99,
     CreateMenu = 100,
     DestroyMenu = 101,
+    Window = 102,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

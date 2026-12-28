@@ -1,4 +1,5 @@
 #include "kernel_client.hpp"
+#include "window_wire.hpp"
 
 #include <sys/socket.h>
 #include <sys/mman.h>
@@ -185,6 +186,33 @@ bool KernelClient::destroy_menu(u64 handle) {
     call(Op::DestroyMenu, out.b, response);
     proto::BufIn in(response);
     return ok(in.r32()) && in.ok;
+}
+
+WindowReply KernelClient::window(const WindowRequest& request) {
+    BufOut out;
+    out.w32(static_cast<u32>(request.op));
+    proto::write_window(out, request.window);
+    out.w64(request.value);
+    out.wi32(request.index);
+    out.w32(request.flags);
+    out.wstr(request.name);
+    WindowReply reply;
+    if (out.b.size() > proto::kMaxMessage) {
+        reply.error = 87;
+        return reply;
+    }
+    std::vector<u8> response;
+    call(Op::Window, out.b, response);
+    BufIn in(response);
+    reply.error = in.r32();
+    if (in.ok && !reply.error) {
+        reply.window = proto::read_window(in);
+        reply.value = in.r64();
+        auto count = in.r32();
+        while (count-- && in.ok) reply.handles.push_back(in.r64());
+    }
+    if (!in.ok) reply.error = 31;
+    return reply;
 }
 
 QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {

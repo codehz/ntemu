@@ -38,6 +38,7 @@
 #include "log.hpp"
 #include "protocol.hpp"
 #include "user_table.hpp"
+#include "window_store.hpp"
 
 namespace nt::server {
 
@@ -403,6 +404,7 @@ struct NtSession {
     std::shared_ptr<Object> input_desktop{};
     std::map<std::u16string, std::weak_ptr<Object>> stations{};
     std::shared_ptr<UserTable> user_table = std::make_shared<UserTable>();
+    WindowStore windows{};
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
 };
 
@@ -422,6 +424,7 @@ struct KernelState {
         ps.window_station.reset();
         ps.default_desktop.reset();
         auto& session = sessions.entries.at(ps.proc->session_id);
+        for (auto& [tid, thread] : ps.threads) session.windows.release_thread(*session.user_table, tid);
         session.user_table->release_process(ps.proc->pid);
         for (auto& [tid, thread] : ps.threads) {
             thread->desktop.reset();

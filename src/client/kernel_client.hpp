@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "nt.hpp"
+#include "window.hpp"
 #include "vm.hpp"
 #include "protocol.hpp"
 
@@ -162,6 +163,7 @@ public:
     u32 create_menu(bool popup);
     bool destroy_menu(u64 handle);
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
+    WindowReply window(const WindowRequest& request);
     ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);
