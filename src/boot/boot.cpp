@@ -573,7 +573,13 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     // Console policy: a top-level process uses its terminal, or gets a hidden console if it is
     // a console program without one. A child was given its console socket by its parent.
     if (spec.console_decided) {
-        if (!spec.console_sock.empty()) console_attach(spec.console_sock);
+        if (!spec.console_sock.empty()) {
+            console_attach(spec.console_sock);
+            if (!console_attached()) {
+                logf("fatal: cannot attach child console");
+                _exit(70);
+            }
+        }
     } else {
         bool console_tty = isatty(0) || isatty(1) || isatty(2);
         bool want_console = console_tty || g_exe->img.subsystem == 3;
@@ -610,15 +616,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         return f;
     };
     auto insert_std = [&](int fd, u64 want) -> u64 {
-        if (want == 1 || want == 2) {
-            if (console_attached()) {
-                bool input = want == 1;
-                return handles().insert(std_file(fd, true, input), 0x12019F, 0);
-            }
-            // Console allocation failed: fall back to the host descriptors.
-        } else if (want != 0) {
-            if (auto existing = handles().get(want)) return want;
-        }
+        if (want == ~0ull) return 0;
+        if (want == 1 || want == 2)
+            return handles().insert(std_file(fd, true, want == 1), 0x12019F, 0);
+        if (want && handles().get(want)) return want;
         return handles().insert(std_file(fd, false, fd == 0), 0x12019F, 0);
     };
     u64 hin = insert_std(0, spec.std_handle[0]);

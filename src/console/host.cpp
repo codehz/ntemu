@@ -604,8 +604,8 @@ void handle_client(int fd, std::atomic<int>& attached, std::atomic<bool>& ever_a
             (void)in.r64();
             if (!here) {
                 here = true;
-                ever_attached.store(true);
                 attached.fetch_add(1);
+                ever_attached.store(true);
             }
             o.w32(0);
         } else if (op == conproto::GetServerPid) {

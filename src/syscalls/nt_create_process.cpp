@@ -294,19 +294,20 @@ NTSYS(NtCreateUserProcess) {
             std_want[2] = 2;
         } else {
             LOG_INFO("[console] cannot start console host for child: %s", err.c_str());
+            return st::INSUFFICIENT_RESOURCES;
         }
     } else if (inherit_console && console_attached()) {
         // Inherit the parent's console.
         child_console_sock = console_socket();
     }
-    // STARTF_USESTDHANDLES arrives as explicit child process params. Handles with value 0
-    // or -1 mean "no explicit standard handle" when the child is on a named console device.
-    if (child_std[0] && child_std[0] != ~0ull) std_want[0] = child_std[0];
-    if (child_std[1] && child_std[1] != ~0ull) std_want[1] = child_std[1];
-    if (child_std[2] && child_std[2] != ~0ull) std_want[2] = child_std[2];
-    // Without explicit handles, a child that inherits the console keeps console standard
-    // handles when its parent had them, and inheritable file/pipe handles otherwise.
-    if (inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
+    // A detached child has no implicit streams. STARTF_USESTDHANDLES can
+    // redirect any subset, including intentionally leaving a stream NULL.
+    bool explicit_std = AddressSpace::get().readable(pp, 0xA8) && (*gp<u32>(pp + 0xA4) & 0x100);
+    for (int i = 0; i < 3; ++i) {
+        if (child_std[i] && child_std[i] != ~0ull) std_want[i] = child_std[i];
+        else if (child_console == kConsoleDetached || explicit_std) std_want[i] = ~0ull;
+    }
+    if (!explicit_std && inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
         u64 parent_pp = process().peb ? *gp<u64>(process().peb + 0x20) : 0;
         if (parent_pp && AddressSpace::get().readable(parent_pp, 0x40)) {
             constexpr u32 kStdOff[3] = {0x20, 0x28, 0x30};

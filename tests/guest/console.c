@@ -1,0 +1,129 @@
+#include "win.h"
+
+#define CHECK(x) do { if (!(x)) test_fail("console: " #x "\n", __LINE__); } while (0)
+#define HIDDEN 0x08000000u
+#define NEW_CONSOLE 0x10u
+#define DETACHED 8u
+__declspec(dllimport) DWORD GetConsoleOutputCP(void);
+__declspec(dllimport) BOOL SetConsoleOutputCP(DWORD);
+__declspec(dllimport) BOOL GetConsoleMode(HANDLE, DWORD*);
+__declspec(dllimport) DWORD GetCurrentProcessId(void);
+
+static HANDLE start(const WORD* role, DWORD flags, HANDLE output) {
+    char path[600], cmd[600];
+    struct STARTUPINFOA si = {sizeof(si)};
+    struct PROCESS_INFORMATION pi;
+    test_sibling(path, sizeof(path), "console.exe");
+    test_copy(cmd, path);
+    CHECK(SetEnvironmentVariableW(L"CONSOLE_ROLE", role));
+    if (output) {
+        si.dwFlags = 0x100; // STARTF_USESTDHANDLES, deliberately leave stdin NULL
+        si.hStdOutput = si.hStdError = output;
+    }
+    CHECK(CreateProcessA(path, cmd, 0, 0, output != 0, flags, 0, 0, &si, &pi));
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+static void finish(HANDLE process) {
+    DWORD code;
+    CHECK(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0);
+    CHECK(GetExitCodeProcess(process, &code));
+    CloseHandle(process);
+    if (code) test_fail("console child failed\n", code);
+}
+
+static void redirected(DWORD flags, const WORD* role) {
+    struct { DWORD size; void* sd; BOOL inherit; } sa = {sizeof(sa), 0, 1};
+    HANDLE rd, wr;
+    CHECK(CreatePipe(&rd, &wr, &sa, 0));
+    HANDLE child = start(role, flags, wr);
+    CloseHandle(wr);
+    finish(child);
+    char bytes[2];
+    DWORD n;
+    CHECK(ReadFile(rd, bytes, 2, &n, 0) && n == 2 && bytes[0] == 'o' && bytes[1] == 'e');
+    CloseHandle(rd);
+}
+
+// Supervisor owns the events, but never attaches to the intermediate parent's console.
+static HANDLE gate(char id, BOOL create) {
+    char name[] = "console-X-00000000";
+    WORD tag[9];
+    CHECK(GetEnvironmentVariableW(L"CONSOLE_TAG", tag, 9) == 8);
+    name[8] = id;
+    for (int i = 0; i < 8; ++i) name[10 + i] = (char)tag[i];
+    HANDLE h = create ? CreateEventA(0, 1, 0, name) : OpenEventA(EVENT_ALL_ACCESS, 0, name);
+    CHECK(h);
+    return h;
+}
+
+void mainCRTStartup(void) {
+    WORD role[2];
+    DWORD mode, n;
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (GetEnvironmentVariableW(L"CONSOLE_ROLE", role, 2) == 1) {
+        switch (role[0]) {
+        case 'i':
+            CHECK(GetConsoleOutputCP() == 65001);
+            CHECK(SetConsoleOutputCP(936));
+            break;
+        case 'n':
+            CHECK(GetConsoleOutputCP() == 936);
+            CHECK(GetConsoleMode(out, &mode));
+            CHECK(GetConsoleMode(GetStdHandle((DWORD)-10), &mode));
+            break;
+        case 'd':
+            CHECK(!GetConsoleOutputCP());
+            CHECK(!out && !GetStdHandle((DWORD)-10) && !GetStdHandle((DWORD)-12));
+            break;
+        case 'r':
+        case 's':
+            CHECK(GetConsoleOutputCP() == (role[0] == 'r' ? 936 : 0));
+            CHECK(!GetStdHandle((DWORD)-10));
+            CHECK(WriteFile(out, "o", 1, &n, 0) && n == 1);
+            CHECK(WriteFile(GetStdHandle((DWORD)-12), "e", 1, &n, 0) && n == 1);
+            break;
+        case 'p':
+            CHECK(SetConsoleOutputCP(65001));
+            CloseHandle(start(L"g", 0, 0));
+            CHECK(WaitForSingleObject(gate('R', 0), 3000) == WAIT_OBJECT_0);
+            break;
+        case 'g':
+            CHECK(GetConsoleOutputCP() == 65001);
+            CHECK(SetEvent(gate('R', 0)));
+            CHECK(WaitForSingleObject(gate('G', 0), 5000) == WAIT_OBJECT_0);
+            CHECK(GetConsoleOutputCP() == 65001);
+            CHECK(SetConsoleOutputCP(936) && GetConsoleOutputCP() == 936);
+            CHECK(SetEvent(gate('D', 0)));
+            break;
+        default: ExitProcess(99);
+        }
+        ExitProcess(0);
+    }
+    CHECK(SetConsoleOutputCP(65001));
+    finish(start(L"i", 0, 0));
+    CHECK(GetConsoleOutputCP() == 936);
+    CHECK(SetConsoleOutputCP(65001));
+    finish(start(L"n", HIDDEN, 0));
+    finish(start(L"n", NEW_CONSOLE, 0));
+    finish(start(L"d", DETACHED, 0));
+    redirected(HIDDEN, L"r");
+    redirected(DETACHED, L"s");
+    CHECK(GetConsoleOutputCP() == 65001);
+    CHECK(SetConsoleOutputCP(936));
+
+    DWORD pid = GetCurrentProcessId();
+    WORD tag[9] = {0};
+    for (int i = 0; i < 8; ++i) tag[i] = L"0123456789abcdef"[(pid >> (4 * i)) & 15];
+    CHECK(SetEnvironmentVariableW(L"CONSOLE_TAG", tag));
+    HANDLE ready = gate('R', 1), go = gate('G', 1), done = gate('D', 1);
+    finish(start(L"p", HIDDEN, 0));
+    CHECK(SetEvent(go));
+    CHECK(WaitForSingleObject(done, 5000) == WAIT_OBJECT_0);
+    CloseHandle(ready);
+    CloseHandle(go);
+    CloseHandle(done);
+    test_out("console ok\n");
+    ExitProcess(0);
+}

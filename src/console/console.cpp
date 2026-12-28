@@ -80,7 +80,8 @@ bool attach_fd(int fd) {
     std::vector<u8> rsp;
     if (!conproto::recv_frame(fd, op, rsp)) return false;
     proto::BufIn in(rsp);
-    return ok(static_cast<NTSTATUS>(in.r32()));
+    auto status = in.r32();
+    return op == conproto::Attach && in.ok && ok(status);
 }
 
 int thread_console_fd() {
@@ -143,10 +144,14 @@ bool console_attached() { return !g_console_sock.empty(); }
 void console_attach(const std::string& sock) {
     if (sock.empty() || g_console_sock == sock) return;
     console_detach();
-    g_console_sock = sock;
     int fd = connect_console(sock);
-    if (fd >= 0 && attach_fd(fd)) g_console_keep = fd;
-    else if (fd >= 0) ::close(fd);
+    if (fd < 0) return;
+    if (!attach_fd(fd)) {
+        ::close(fd);
+        return;
+    }
+    g_console_keep = fd;
+    g_console_sock = sock;
 }
 
 void console_detach() {
@@ -315,7 +320,6 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
     }
     handled = true;
     if (!console_attached()) {
-        // No console: CONOUT$/CONERR$ keep the host's descriptors; CONIN$ reads stdin.
         LOG_TRACE("[console] open %s without an attached console", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
     }
