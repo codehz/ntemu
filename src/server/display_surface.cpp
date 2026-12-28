@@ -14,13 +14,23 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         if (v.generation != generation || v.fd < 0 || x < 0 || y < 0 || width <= 0 || height <= 0 ||
             width > v.width - x || height > v.height - y) return srv.reply_status(conn, 87);
         if (v.mapped) {
-            // WM_NCPAINT can finish before the first client paint. Keep the
-            // previous image until the resize paint burst has had one frame.
+            // A resize starts with nonclient paint on an empty backing store.
+            // Wait for the invalidated client and its children, not a wall clock.
             if (v.resizing) {
-                v.resize_dirty = true;
-                if (v.publish_at == Clock::time_point{})
-                    v.publish_at = Clock::now() + std::chrono::milliseconds(16);
-                return srv.reply_status(conn, 0);
+                if (s.user_table->dirty(hwnd)) return srv.reply_status(conn, 0);
+                WindowRequest children{WindowOp::Enumerate};
+                children.window.parent = hwnd;
+                children.flags = 1;
+                auto descendants = s.windows.request(children, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
+                for (auto id : descendants.handles) {
+                    auto child = s.windows.get(id);
+                    if (child && child->tid == w->tid && (child->style & 0x10000000) && s.user_table->dirty(id))
+                        return srv.reply_status(conn, 0);
+                }
+                v.resizing = false;
+                x = y = 0;
+                width = v.width;
+                height = v.height;
             }
             DisplayPacket p{};
             p.kind = DisplayPacket::Pixels;

@@ -62,6 +62,7 @@ struct DC {
     u32 image;
     i64 x, y;
     Box clip;
+    bool paint = false;
 };
 struct RegionAttr {
     u32 flags, complexity;
@@ -211,13 +212,20 @@ u64 acquire_dc(u64 hwnd, bool window) {
 
 void clip_dc(u64 h, int l, int t, int r, int b) {
     std::lock_guard guard(lock);
-    if (auto d = lookup_dc(h)) d->clip = d->clip.intersect({l,t,r,b});
+    if (auto d = lookup_dc(h)) {
+        d->clip = d->clip.intersect({l,t,r,b});
+        d->paint = true;
+    }
 }
 
 bool release_dc(u64 h) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(h);
-    return d && d->target && remove_object(u32(h));
+    if (!d || !d->target) return false;
+    // Publish the paint transaction once, after erase and all GDI operations.
+    auto b = d->clip;
+    if (d->paint && !b.empty()) present(*d->target, b.l+d->x, b.t+d->y, b.r-b.l, b.b-b.t);
+    return remove_object(u32(h));
 }
 
 namespace {
@@ -603,7 +611,7 @@ struct Raster {
     u32* at(i64 x, i64 y) const { return bits + (y+d.y)*width + x+d.x; }
     void damage(Box b) const {
         b = b.intersect(d.clip);
-        if (d.target && !b.empty()) present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
+        if (d.target && !d.paint && !b.empty()) present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
     }
 };
 

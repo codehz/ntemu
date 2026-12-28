@@ -2,6 +2,9 @@
 #include "display_x11_dpi.hpp"
 
 #include "display.hpp"
+#ifdef HAVE_XCB_PRESENT
+#include <xcb/present.h>
+#endif
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +32,13 @@ class XSurface {
     const u32* source{};
     u32* image{};
     std::vector<u32> tile;
+#ifdef HAVE_XCB_PRESENT
+    xcb_present_event_t subscription{};
+    xcb_pixmap_t pixmap{};
+    u32 serial{};
+    bool in_flight = false;
+    int left{}, top{}, right{}, bottom{};
+#endif
     u32 key = ~0u;
     u32 pixel(u32 raw) const { return (raw & 0xffffff) == key ? 0 : raw | 0xff000000u; }
 
@@ -45,6 +55,12 @@ class XSurface {
     }
 
     void clear() {
+#ifdef HAVE_XCB_PRESENT
+        // Present retains the old pixmap until completion, even after FreePixmap.
+        if (pixmap) xcb_free_pixmap(connection, pixmap);
+        pixmap = 0;
+        right = bottom = 0;
+#endif
         detach();
         if (gc) xcb_free_gc(connection, gc);
         gc = 0;
@@ -79,10 +95,10 @@ class XSurface {
         if (success(connection, xcb_shm_attach_fd_checked(connection, id, fd, 1))) segment = id;
     }
 
-    void put(int x, int y, int w, int h) {
+    void upload(xcb_drawable_t target, int x, int y, int w, int h) {
         if (segment) {
             // The checked round trip fences server reads before we reuse the staging image.
-            auto cookie = xcb_shm_put_image_checked(connection, drawable, gc, width, height,
+            auto cookie = xcb_shm_put_image_checked(connection, target, gc, width, height,
                 x, y, w, h, x, y, depth, XCB_IMAGE_FORMAT_Z_PIXMAP, 0, segment, 0);
             if (success(connection, cookie)) return;
             detach();
@@ -102,7 +118,7 @@ class XSurface {
                         memcpy(tile.data() + i * columns, pixels + i * width, columns * sizeof(u32));
                     pixels = tile.data();
                 }
-                xcb_put_image(connection, XCB_IMAGE_FORMAT_Z_PIXMAP, drawable, gc, columns, rows,
+                xcb_put_image(connection, XCB_IMAGE_FORMAT_Z_PIXMAP, target, gc, columns, rows,
                               left, top, 0, depth, columns * rows * sizeof(u32), reinterpret_cast<const u8*>(pixels));
                 top += rows;
             }
@@ -126,6 +142,59 @@ public:
     XSurface() = default;
     XSurface(const XSurface&) = delete;
     XSurface& operator=(const XSurface&) = delete;
+#ifdef HAVE_XCB_PRESENT
+    void subscribe(xcb_connection_t* c, xcb_window_t window) {
+        auto id = xcb_generate_id(c);
+        if (success(c, xcb_present_select_input_checked(c, id, window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY)))
+            subscription = id;
+    }
+
+    void complete(const xcb_present_complete_notify_event_t& event) {
+        if (event.event != subscription || event.serial != serial || !in_flight) return;
+        in_flight = false;
+        if (right) submit();
+    }
+
+    void submit() {
+        // Only the staging image changes while the server owns the pixmap.
+        // COPY makes completion a safe reuse point. Target MSC 0 without
+        // ASYNC asks the server for the next available presentation cycle.
+        if (!pixmap) {
+            auto id = xcb_generate_id(connection);
+            if (success(connection, xcb_create_pixmap_checked(connection, depth, id, drawable, width, height)))
+                pixmap = id;
+            left = top = 0;
+            right = width;
+            bottom = height;
+        }
+        if (pixmap) {
+            upload(pixmap, left, top, right - left, bottom - top);
+            auto cookie = xcb_present_pixmap_checked(connection, drawable, pixmap, ++serial, XCB_NONE, XCB_NONE,
+                0, 0, XCB_NONE, XCB_NONE, XCB_NONE, XCB_PRESENT_OPTION_COPY, 0, 0, 0, 0, nullptr);
+            in_flight = success(connection, cookie);
+        }
+        right = bottom = 0;
+        if (!in_flight) {
+            subscription = 0;
+            upload(drawable, 0, 0, width, height);
+        }
+    }
+#endif
+
+    void put(int x, int y, int w, int h) {
+#ifdef HAVE_XCB_PRESENT
+        if (subscription) {
+            left = right ? std::min(left, x) : x;
+            top = bottom ? std::min(top, y) : y;
+            right = std::max(right, x + w);
+            bottom = std::max(bottom, y + h);
+            if (!in_flight) submit();
+            return;
+        }
+#endif
+        upload(drawable, x, y, w, h);
+    }
+
     ~XSurface() { clear(); }
 
     void color_key(const DisplayPacket& p) {

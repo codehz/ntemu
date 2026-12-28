@@ -125,6 +125,10 @@ public:
         // USER32 checks WND+0x88 before entering GetUpdateRect / UpdateWindow.
         view_->windows[index].update_region = view_->foreign[index].update_region = dirty;
     }
+    bool dirty(u64 hwnd) const {
+        const auto& w = view_->windows[u16(hwnd)];
+        return w.handle == hwnd && w.update_region;
+    }
     u32 create_menu(u64 pid, bool popup);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra = 0);

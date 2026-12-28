@@ -40,6 +40,9 @@ X11 := $(shell pkg-config --exists $(X11_PKGS) && echo yes)
 ifeq ($(X11),yes)
 DISPLAY_SRC += tools/display_x11.cpp
 DISPLAY_FLAGS += -DHAVE_X11 $(shell pkg-config --cflags --libs $(X11_PKGS))
+ifneq ($(shell pkg-config --exists xcb-present && echo yes),)
+DISPLAY_FLAGS += -DHAVE_XCB_PRESENT $(shell pkg-config --cflags --libs xcb-present)
+endif
 endif
 ifneq ($(DISPLAY_SRC),)
 build/ntemu: | build/ntdisplay

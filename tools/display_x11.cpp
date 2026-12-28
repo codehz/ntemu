@@ -35,7 +35,18 @@ struct XHost {
     u8 depth = screen->root_depth;
     xcb_visualid_t visual = screen->root_visual;
     xcb_colormap_t colormap = screen->default_colormap;
+#ifdef HAVE_XCB_PRESENT
+    u8 present_opcode{};
+#endif
     XHost(xcb_connection_t* connection, xcb_screen_t* root) : c(connection), screen(root) {
+#ifdef HAVE_XCB_PRESENT
+        auto ext = xcb_get_extension_data(c, &xcb_present_id);
+        if (ext && ext->present) {
+            auto version = xcb_present_query_version_reply(c, xcb_present_query_version(c, 1, 0), nullptr);
+            if (version && version->major_version >= 1) present_opcode = ext->major_opcode;
+            free(version);
+        }
+#endif
         for (auto d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
             if (d.data->depth != 32) continue;
             for (auto v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v)) {
@@ -167,6 +178,9 @@ struct XHost {
                               dpi.host(p.width), dpi.host(p.height),
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY |
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
+#ifdef HAVE_XCB_PRESENT
+            if (present_opcode) w.surface.subscribe(c, w.xid);
+#endif
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
         }
         if (create || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
@@ -267,6 +281,18 @@ struct XHost {
 
     void event(xcb_generic_event_t* e) {
         auto type = e->response_type & 127;
+#ifdef HAVE_XCB_PRESENT
+        if (type == XCB_GE_GENERIC && present_opcode) {
+            auto ge = reinterpret_cast<xcb_ge_generic_event_t*>(e);
+            if (ge->extension == present_opcode && ge->event_type == XCB_PRESENT_COMPLETE_NOTIFY &&
+                sizeof(*ge) + size_t(ge->length) * 4 >= sizeof(xcb_present_complete_notify_event_t)) {
+                auto& done = *reinterpret_cast<xcb_present_complete_notify_event_t*>(e);
+                auto it = handles.find(done.window);
+                if (it != handles.end()) windows.at(it->second).surface.complete(done);
+            }
+            return;
+        }
+#endif
         if (!type) {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);

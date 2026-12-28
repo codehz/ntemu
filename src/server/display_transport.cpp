@@ -187,22 +187,6 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             it = views.erase(it);
             continue;
         }
-        if (view.resize_dirty) {
-            if (Clock::now() < view.publish_at) wake = std::min(wake, view.publish_at);
-            else {
-                view.publish_at = {};
-                view.resizing = false;
-                view.resize_dirty = false;
-                if (view.mapped) {
-                    DisplayPacket p{};
-                    p.kind = DisplayPacket::Pixels;
-                    p.hwnd = hwnd;
-                    p.wp = p.width = view.width;
-                    p.lp = p.height = view.height;
-                    send(srv, p);
-                }
-            }
-        }
         if (view.visible && !view.mapped && projectable(srv, s, *w)) {
             if (socket >= 0 || (!child && Clock::now() >= retry)) update(srv, s, *w, view);
             if (!view.mapped && !child) wake = std::min(wake, retry);

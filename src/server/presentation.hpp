@@ -21,8 +21,7 @@ private:
         u64 tid = 0, generation = 0;
         int fd = -1;
         i32 width = 0, height = 0;
-        bool resizing = false, resize_dirty = false;
-        Clock::time_point publish_at{};
+        bool resizing = false;
         ~View() { if (fd >= 0) ::close(fd); }
     };
     std::map<u64, View> views;
