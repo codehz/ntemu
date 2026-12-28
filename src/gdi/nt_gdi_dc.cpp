@@ -1,4 +1,9 @@
-// Private to nt_gdi.cpp. All DC and region operations hold the object lock.
+#include "gdi_raster.hpp"
+#include <cmath>
+
+namespace nt {
+namespace gdi_detail {
+namespace {
 NTSYS(NtGdiSaveDC) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
@@ -38,6 +43,7 @@ void adjust_isotropic(Attr& a) {
     if (x > y) a.vw = extent(y,a.ww,a.vw);
     else if (x < y) a.vh = extent(x,a.wh,a.vh);
 }
+}  // namespace
 
 cairo_matrix_t device_matrix(const DC& d) {
     auto& a = *d.attr;
@@ -68,6 +74,7 @@ Box mapped_box(const cairo_matrix_t& m, Box b) {
     return result;
 }
 
+namespace {
 NTSYS(NtGdiGetAndSetDCDword) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
@@ -180,6 +187,7 @@ NTSYS(NtGdiGetTransform) {
     *gp<Xform>(c.arg(2)) = {float(m.xx),float(m.yx),float(m.xy),float(m.yy),float(m.x0),float(m.y0)};
     return 1;
 }
+}  // namespace
 
 bool dc_visible(const DC& d, i64 x, i64 y) {
     if (x < d.clip.l || x >= d.clip.r || y < d.clip.t || y >= d.clip.b) return false;
@@ -189,6 +197,7 @@ bool dc_visible(const DC& d, i64 x, i64 y) {
     return false;
 }
 
+namespace {
 NTSYS(NtGdiPtVisible) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
@@ -326,3 +335,6 @@ NTSYS(NtGdiGetDCPoint) {
     *gp<DcPoint>(c.arg(2)) = {i32(d->screen_x), i32(d->screen_y)};
     return 1;
 }
+}  // namespace
+}  // namespace gdi_detail
+}  // namespace nt
