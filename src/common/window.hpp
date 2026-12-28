@@ -13,7 +13,7 @@ enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,
     SetLayered, SetRegion, SetDialog, CreateCaret, DestroyCaret, ShowCaret, HideCaret,
-    SetCaretPos, GetCaretPos, SetCaretBlink, GetCaretBlink
+    SetCaretPos, GetCaretPos, SetCaretBlink, GetCaretBlink, SetScroll
 };
 
 constexpr u32 kMaxWindowRects = 64;

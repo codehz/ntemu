@@ -320,12 +320,12 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         keys[6] = p.wp & 64 ? 0x80 : 0;
         auto* held = session.windows.on_desktop(capture, session.input_desktop) ? session.windows.get(capture) : nullptr;
         if (held) w = held;
+        // Wheel messages follow the hovered child without changing keyboard focus.
+        int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
         if (msg == 0x20a || msg == 0x20e) {
-            auto dest = !held && root(session.windows, focus) == p.hwnd ? focus : w->hwnd;
-            post(session, dest, msg, p.wp, point(cursor_x, cursor_y));
+            post(session, w->hwnd, msg, p.wp, point(cursor_x, cursor_y));
             return;
         }
-        int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
         if (hit == 1) {
             auto rect = session.user_table->screen_rect(w->hwnd);
             auto frame = frame_insets(*w);

@@ -96,7 +96,8 @@ NTSYS(NtUserShowScrollBar) {
 
 u64 scroll_info(Call& c, bool set) {
     auto& vm = AddressSpace::get();
-    u64 ptr = c.arg(2);
+    // SBGetParms gets the shared axis as arg 2 and the output SCROLLINFO as arg 3.
+    u64 ptr = c.arg(set ? 2 : 3);
     if (c.arg32(1) > 1 || !vm.readable(ptr, 24)) return 0;
     auto& si = *gp<ScrollInfo>(ptr);
     if ((si.size != 24 && si.size != 28) || (!set && !vm.writable(ptr, si.size))) return 0;
@@ -118,6 +119,13 @@ u64 scroll_info(Call& c, bool set) {
     bar.page = std::min<i64>(bar.page, i64(bar.max) - bar.min + 1);
     bar.pos = std::clamp(bar.pos, bar.min, bar.last());
     auto& w = reply.window;
+    WindowRequest publish{WindowOp::SetScroll};
+    publish.window.hwnd = w.hwnd;
+    publish.index = c.arg32(1);
+    publish.window.x = bar.min;
+    publish.window.y = bar.max;
+    publish.value = bar.page | (u64(u32(bar.pos)) << 32);
+    if (client().window(publish).error) return 0;
     u32 flag = c.arg32(1) ? vertical_scroll : horizontal_scroll;
     if (si.mask & 3) {
         bool show = bar.last() > bar.min || (si.mask & 8);
@@ -127,7 +135,7 @@ u64 scroll_info(Call& c, bool set) {
     return bar.pos;
 }
 NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
-NTSYS(NtUserGetScrollInfo) { return scroll_info(c, false); }
+NTSYS(NtUserSBGetParms) { return scroll_info(c, false); }
 } // namespace
 
 bool scroll_layout(const WindowInfo& w, bool vertical, ScrollLayout& s) {

@@ -241,6 +241,13 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return reply;
     }
 
+    if (req.op == SetScroll) {
+        if (pid != w.pid || tid != w.tid) return failure(denied);
+        if (req.index < 0 || req.index > 1) return failure(invalid_parameter);
+        table.set_scroll(w.hwnd, req.index, {in.x, in.y, u32(req.value), i32(req.value >> 32)});
+        return reply;
+    }
+
     // Reparenting can connect otherwise independent parent and owner chains.
     auto relink = [&](u64 target, bool owner) -> u32 {
         if (owner ? (target && !lookup(target)) : !valid_parent(target)) return invalid_window;

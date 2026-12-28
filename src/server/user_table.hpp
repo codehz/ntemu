@@ -46,7 +46,7 @@ struct UserWindow {
     u64 parent, child, owner, next, previous;
     struct Rect { i32 left, top, right, bottom; } window, client;
     u64 proc, cls;
-    u64 update_region, reserved90;
+    u64 update_region, scroll;
     u64 menu;
     u64 reserveda0, shape;
     u64 reservedb0;
@@ -72,6 +72,14 @@ static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc)
               offsetof(UserWindow, activation_context) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);
+
+// Win11 USER32 reads window scrollbar ranges and positions directly, via
+// the desktop-relative pointer at tagWND+0x90 (GetScrollPos +0x9883f).
+struct UserScroll {
+    u32 flags;
+    struct Axis { i32 min, max; u32 page; i32 pos; } axes[2];
+};
+static_assert(offsetof(UserWindow, scroll) == 0x90 && offsetof(UserScroll, axes[1].pos) == 0x20);
 
 struct UserWindowClass {
     u16 reserved, atom, fnid, flags;
@@ -109,6 +117,7 @@ struct UserShared {
     UserMenu menus[capacity];
     // Slot zero and the final extra slot anchor top-level and message lists.
     UserWindow windows[capacity + 1];
+    UserScroll scrolls[capacity];
     UserWindowClass classes[capacity];
     // DispatchMessageW calls +0x78 without checking the owning process.
     // Foreign callers must instead see the server-procedure flag.
@@ -199,6 +208,15 @@ public:
         else w.state &= ~0x10000u;
     }
     void update_window(const WindowInfo& info);
+    void set_scroll(u64 hwnd, int axis, UserScroll::Axis state) {
+        auto index = u16(hwnd);
+        auto& w = view_->windows[index];
+        auto& scroll = view_->scrolls[index];
+        if (!w.scroll) scroll = {0, {{0, 100, 0, 0}, {0, 100, 0, 0}}};
+        scroll.axes[axis] = state;
+        w.scroll = offsetof(UserShared, scrolls) + index * sizeof(UserScroll);
+        view_->foreign[index].scroll = w.scroll;
+    }
     void reorder_window(u64 hwnd, u64 previous);
     UserWindow::Rect screen_rect(u64 hwnd);
     bool destroy_window(u64 pid, u64 hwnd);
