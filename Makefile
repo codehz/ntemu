@@ -62,6 +62,10 @@ build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp)
 endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
+build/engcopybits: tools/engcopybits.cpp src/memory/image.cpp $(HDRS)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -ffunction-sections -Wl,--gc-sections $(filter %.cpp,$^) -o $@
+
 build/ntpac: tools/pac.cpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape $(if $(GIO_FLAGS),-DHAVE_GIO $(GIO_FLAGS))

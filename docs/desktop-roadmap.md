@@ -9,6 +9,8 @@
 - P1–P6：会话、命名空间、窗口站、桌面、USER 对象、消息队列及基础绘制。跨进程共享状态归 server 管理。
 - P7–P8：参考 RAIL 解耦桌面与宿主显示。顶层窗口独立投影，不创建承载整个 NT 桌面的宿主窗口。子控件保留在 NT 窗口树。XWayland 支持 DPI、输入和窗口管理，按 Present 完成事件调度，不固定刷新率。
 - P9 使用真实 rootfs、专项 guest 和原版应用交叉验证。`make gui-baseline` 用于定位启动差异；窗口可见、像素呈现和业务成功分别判断。
+- 独立 headless 实验：`make build/engcopybits` 后用 `build/engcopybits <可信的 win32kfull.sys 路径>` 检查 26100.9444 的 32bpp 内存位图复制、行填充和重叠区域，以及 `EngBitBlt` 的 256 种纯色画刷 ROP3 和 4 种单色掩码 ROP4。不接入 guest GDI，不代表窗口显示验收。
+- 同一探针逐像素检查 `EngTransparentBlt` 色键、`EngAlphaBlend` 预乘合成、`EngGradientFill` 水平矩形渐变和 `EngStretchBlt` 2 倍放大，覆盖目标区域外和行尾保护像素。
 
 ## 已建立的能力
 

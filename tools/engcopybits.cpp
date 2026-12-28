@@ -1,0 +1,338 @@
+// Standalone Linux x86-64 probe. Executes trusted Windows code, not sandboxed.
+#include "image.hpp"
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+namespace nt {
+namespace {
+struct Point { int x, y; };
+struct Rect { int left, top, right, bottom; };
+struct SurfObj {
+    u64 dhsurf, hsurf, dhpdev, hdev;
+    Point size;
+    u32 bytes;
+    void *bits, *scan0;
+    int delta;
+    u32 unique, format;
+    u16 type, flags;
+};
+struct Surface {
+    u64 header[3];
+    SurfObj obj;
+    // The 32bpp blend path reads the palette from SURFACE+0x80.
+    u8 reserved[0x80-0x18-sizeof(SurfObj)];
+    void* palette;
+    u8 private_state[0x278-0x88];
+    void* alternate_target; // Null selects direct bitmap writes in EngBitBlt.
+};
+static_assert(offsetof(Surface,obj) == 0x18 && offsetof(SurfObj,format) == 0x48);
+static_assert(offsetof(Surface,alternate_target) == 0x278);
+using Copy = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, void*, void*, Rect*, Point*);
+struct Brush { u32 color; void* realized; };
+using Blt = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, SurfObj*, void*, void*, Rect*,
+                                          Point*, Point*, Brush*, Point*, u32);
+struct Vertex { int x, y; u16 red, green, blue, alpha; };
+struct Blend { u8 op, flags, opacity, format; void* reserved[2]; void* translation; };
+using Transparent = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, void*, void*, Rect*, Rect*, u32, u32);
+using Alpha = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, void*, void*, Rect*, Rect*, Blend*);
+using Gradient = int (__attribute__((ms_abi)) *)(SurfObj*, void*, void*, Vertex*, u32, u32*, u32, Rect*, Point*, u32);
+using Stretch = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, SurfObj*, void*, void*, void*, Point*, Rect*, Rect*, Point*, u32);
+struct Engine { Copy copy; Blt blt; Transparent transparent; Alpha alpha; Gradient gradient; Stretch stretch; };
+
+// The default XLATEOBJ at Gre::Base::Globals()+0x11c8 needs XO_TRIVIAL.
+struct Session {
+    u8 prefix[0x11c8];
+    u32 unique;
+    u16 flags = 1, src_type, dst_type;
+    u32 entries;
+    void* table;
+    void* private_tables[3];
+    void* source_palette;
+    void* target_palette;
+};
+static Session session{};
+static unsigned syncs, globals, thread_queries;
+void* __attribute__((ms_abi)) current_win32_thread() {
+    ++thread_queries;
+    return nullptr; // No GUI thread attached to this host process.
+}
+void __attribute__((ms_abi)) destroy_surface(Surface** temporary) {
+    // These operations must not allocate temporary device surfaces.
+    if (*temporary) std::abort();
+}
+NTSTATUS __attribute__((ms_abi)) query_feature(u32, u32, u64*, void*) {
+    return st::NOT_FOUND; // Use the image's default feature configuration.
+}
+// Single-threaded probe: the stretch engine owns one scratch region at a time.
+static void** guarded_region;
+void __attribute__((ms_abi)) init_region(void** obj, u32 bytes) {
+    *obj = std::calloc(1,bytes);
+    if (!*obj) std::abort();
+}
+void __attribute__((ms_abi)) push_region(void** obj) {
+    if (guarded_region) std::abort();
+    guarded_region = obj;
+}
+void __attribute__((ms_abi)) pop_region(void** obj) {
+    if (guarded_region != obj) std::abort();
+    guarded_region = nullptr;
+}
+void __attribute__((ms_abi)) delete_region(void** obj) {
+    if (guarded_region == obj) std::abort();
+    std::free(*obj);
+    *obj = nullptr;
+}
+void* __attribute__((ms_abi)) alloc_tmp(size_t bytes) { return std::malloc(bytes); }
+void __attribute__((ms_abi)) free_tmp(void* buffer) { std::free(buffer); }
+void* __attribute__((ms_abi)) session_state() {
+    // EngStretchBlt reads the two mode flags at +0x1284 and +0x1288.
+    static u32 modes[0x128c/4]{};
+    static struct { u8 prefix[0x60]; u32* modes; } state{{},modes};
+    return &state;
+}
+Session* __attribute__((ms_abi)) get_session() {
+    ++globals;
+    return &session;
+}
+void __attribute__((ms_abi)) sync_bitmap(void*, SurfObj* obj, Rect*, u32) {
+    // CPU-owned memory has no pending device operations.
+    if (obj->type || obj->dhpdev) std::abort();
+    ++syncs;
+}
+[[noreturn]] void fail(const char* why) {
+    std::fprintf(stderr,"win32k probe: %s\n",why);
+    std::exit(1);
+}
+
+Engine load(const char* file) {
+    int fd = open(file,O_RDONLY);
+    if (fd < 0) fail("cannot open image");
+    ImageInfo img;
+    if (!ok(read_image_info(fd,img)) || img.machine != IMAGE_FILE_MACHINE_AMD64 || img.checksum != 0x438a9e)
+        fail("expected win32kfull.sys 10.0.26100.9444 x64");
+    auto base = reinterpret_cast<u8*>(img.image_base);
+    if (mmap(base,img.size_of_image,PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,-1,0) != base) fail("preferred base unavailable");
+    for (auto& s : img.sections) {
+        if (u64(s.va)+s.raw_size > img.size_of_image ||
+            pread(fd,base+s.va,s.raw_size,s.raw_off) != s.raw_size) fail("bad section");
+    }
+    if (pread(fd,base,img.size_of_headers,0) != img.size_of_headers) fail("bad header");
+    close(fd);
+    // No DriverEntry or guest VM. Only bind imports used by memory bitmaps.
+    auto word = [&](u32 rva) { u32 v; std::memcpy(&v,base+rva,4); return v; };
+    u32 imports = word(word(0x3c)+24+0x70+8);
+    for (u32 d = imports; word(d); d += 20) {
+        auto names = reinterpret_cast<const u64*>(base+word(d));
+        auto slots = reinterpret_cast<u64*>(base+word(d+16));
+        for (; *names; ++names, ++slots) {
+            *slots = 0;
+            if (*names >> 63) continue;
+            auto name = reinterpret_cast<const char*>(base+*names+2);
+            if (!std::strcmp(name,"?vSync@PDEVOBJ@@QEAAXPEAU_SURFOBJ@@PEAU_RECTL@@K@Z"))
+                *slots = reinterpret_cast<u64>(sync_bitmap);
+            if (!std::strcmp(name,"?Globals@Base@Gre@@YAAEAUSESSION_GLOBALS@12@XZ"))
+                *slots = reinterpret_cast<u64>(get_session);
+            if (!std::strcmp(name,"PsGetCurrentThreadWin32Thread"))
+                *slots = reinterpret_cast<u64>(current_win32_thread);
+            if (!std::strcmp(name,"RtlQueryFeatureConfiguration"))
+                *slots = reinterpret_cast<u64>(query_feature);
+            if (!std::strcmp(name,"??1SURFMEM@@QEAA@XZ"))
+                *slots = reinterpret_cast<u64>(destroy_surface);
+            if (!std::strcmp(name,"AllocFreeTmpBuffer")) *slots = reinterpret_cast<u64>(alloc_tmp);
+            if (!std::strcmp(name,"FreeTmpBuffer")) *slots = reinterpret_cast<u64>(free_tmp);
+            if (!std::strcmp(name,"W32GetSessionState")) *slots = reinterpret_cast<u64>(session_state);
+            if (!std::strcmp(name,"?vInitialize@RGNMEMOBJ@@QEAAXK@Z")) *slots = reinterpret_cast<u64>(init_region);
+            if (!std::strcmp(name,"?vPushThreadGuardedObject@RGNMEMOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(push_region);
+            if (!std::strcmp(name,"?vPopThreadGuardedObject@RGNMEMOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(pop_region);
+            if (!std::strcmp(name,"?vDeleteRGNOBJ@RGNOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(delete_region);
+        }
+    }
+    for (auto& s : img.sections) {
+        int prot = PROT_READ | ((s.chars & (1u << 29)) ? PROT_EXEC : (s.chars >> 31) ? PROT_WRITE : 0);
+        if (mprotect(base+s.va,s.vsize,prot)) fail("section protection failed");
+    }
+    auto copy = reinterpret_cast<Copy>(pe_export(img.image_base,"EngCopyBits"));
+    auto blt = reinterpret_cast<Blt>(pe_export(img.image_base,"EngBitBlt"));
+    auto transparent = reinterpret_cast<Transparent>(pe_export(img.image_base,"EngTransparentBlt"));
+    auto alpha = reinterpret_cast<Alpha>(pe_export(img.image_base,"EngAlphaBlend"));
+    auto gradient = reinterpret_cast<Gradient>(pe_export(img.image_base,"EngGradientFill"));
+    auto stretch = reinterpret_cast<Stretch>(pe_export(img.image_base,"EngStretchBlt"));
+    if (!copy || !blt || !transparent || !alpha || !gradient || !stretch) fail("export not found");
+    return {copy,blt,transparent,alpha,gradient,stretch};
+}
+
+constexpr int width = 37, height = 19, pitch = 40;
+using Pixels = std::array<u32,pitch*height>;
+Surface bitmap(Pixels& data) {
+    Surface s{};
+    static u32 masks[] = {0xff0000,0xff00,0xff};
+    struct Palette {
+        u64 header[3];
+        u32 flags;
+        u8 reserved[0x70-0x1c];
+        u32* channels;
+    };
+    static_assert(offsetof(Palette,channels) == 0x70);
+    static Palette bgr{{},8,{},masks}; // PAL_BGR: 0x00RRGGBB
+    s.palette = &bgr;
+    s.obj.hsurf = reinterpret_cast<u64>(data.data()); // Distinguish disjoint storage from self-blits.
+    s.obj.size = {width,height};
+    s.obj.bytes = sizeof(data);
+    s.obj.bits = s.obj.scan0 = data.data();
+    s.obj.delta = pitch*4;
+    s.obj.format = 6; // BMF_32BPP
+    s.obj.flags = 1; // BMF_TOPDOWN
+    return s;
+}
+void check(Copy copy, const char* name, Rect dst, Point src, bool overlap) {
+    Pixels input, output;
+    for (unsigned i=0; i<input.size(); ++i) input[i] = 0x9e3779b9u*(i+1);
+    output.fill(0xdeadbeef);
+    if (overlap) output = input;
+    auto before = input, expected = output;
+    for (int y=dst.top; y<dst.bottom; ++y)
+        for (int x=dst.left; x<dst.right; ++x)
+            expected[y*pitch+x] = input[(src.y+y-dst.top)*pitch+src.x+x-dst.left];
+    auto in = bitmap(input), out = bitmap(output);
+    if (!copy(&out.obj,overlap ? &out.obj : &in.obj,nullptr,nullptr,&dst,&src)) fail(name);
+    if (input != before || output != expected) fail(name);
+    std::printf("PASS %s\n",name);
+}
+
+// ROP3 bit index = (pattern << 2) | (source << 1) | destination.
+u32 reference(u8 rop, u32 p, u32 s, u32 d) {
+    u32 result = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        if (rop & (1u << i)) result |= (i & 4 ? p : ~p) & (i & 2 ? s : ~s) & (i & 1 ? d : ~d);
+    return result;
+}
+
+void check_blt(Blt blt, u32 rop4) {
+    Pixels input, output;
+    for (unsigned i = 0; i < input.size(); ++i) {
+        input[i] = 0x9e3779b9u*(i+1);
+        output[i] = 0x85ebca6bu*(i+13);
+    }
+    auto in = bitmap(input), out = bitmap(output);
+    constexpr int mask_pitch = ((width+31)/32)*4;
+    alignas(4) std::array<u8,mask_pitch*height> bits;
+    for (unsigned i = 0; i < bits.size(); ++i) bits[i] = 0x53+i*37;
+    Surface mask{};
+    mask.obj.size = {width,height};
+    mask.obj.bytes = bits.size();
+    mask.obj.bits = mask.obj.scan0 = bits.data();
+    mask.obj.delta = mask_pitch;
+    mask.obj.format = 1; // BMF_1BPP, MSB first
+    mask.obj.flags = 1;
+    Rect dst{3,4,32,16};
+    Point src{7,1}, origin{}, offset{5,2};
+    Brush brush{0x005ac396,nullptr};
+    bool masked = (rop4 >> 8) != (rop4 & 255);
+    auto before = input, expected = output;
+    auto original_mask = bits;
+    for (int y = dst.top; y < dst.bottom; ++y) {
+        for (int x = dst.left; x < dst.right; ++x) {
+            int mx = offset.x+x-dst.left, my = offset.y+y-dst.top;
+            bool fg = bits[my*mask_pitch+mx/8] & (0x80 >> (mx%8));
+            u32 pixel = input[(src.y+y-dst.top)*pitch+src.x+x-dst.left];
+            auto& d = expected[y*pitch+x];
+            d = reference(fg ? rop4 : rop4 >> 8,brush.color,pixel,d);
+        }
+    }
+    if (!blt(&out.obj,&in.obj,masked ? &mask.obj : nullptr,nullptr,nullptr,&dst,&src,
+             masked ? &offset : nullptr,&brush,&origin,rop4)) {
+        std::fprintf(stderr,"EngBitBlt %04x returned FALSE\n",rop4);
+        std::exit(1);
+    }
+    if (input != before || bits != original_mask) fail("EngBitBlt changed input");
+    for (unsigned i = 0; i < output.size(); ++i) {
+        if (output[i] == expected[i]) continue;
+        std::fprintf(stderr,"EngBitBlt %04x (%u,%u): got %08x expected %08x\n",
+                     rop4,i%pitch,i/pitch,output[i],expected[i]);
+        std::exit(1);
+    }
+}
+
+struct Transfer {
+    Pixels input{}, output{};
+    Surface in = bitmap(input), out = bitmap(output);
+    Rect src{2,1,18,9}, dst{5,3,21,11};
+    Point origin{};
+
+    template<class Draw, class Expected>
+    void verify(const char* name, Draw draw, Expected pixel) {
+        auto before = input, expected = output;
+        for (int y = dst.top; y < dst.bottom; ++y)
+            for (int x = dst.left; x < dst.right; ++x)
+                expected[y*pitch+x] = pixel(x-dst.left,y-dst.top);
+        if (!draw()) fail(name);
+        if (input != before) fail("source changed");
+        for (unsigned i = 0; i < output.size(); ++i) {
+            if (output[i] == expected[i]) continue;
+            std::fprintf(stderr,"%s (%u,%u): got %08x expected %08x\n",name,i%pitch,i/pitch,output[i],expected[i]);
+            std::exit(1);
+        }
+        std::printf("PASS %s\n",name);
+    }
+    u32 source(int x, int y) const { return input[(src.top+y)*pitch+src.left+x]; }
+};
+
+void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stretch stretch) {
+    Transfer t;
+    constexpr u32 key = 0x325476, background = 0x00112233;
+    t.output.fill(background);
+    for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i%3 ? i*701 : key;
+    t.verify("EngTransparentBlt",[&] {
+        return transparent(&t.out.obj,&t.in.obj,nullptr,nullptr,&t.dst,&t.src,key,0);
+    },[&](int x, int y) { auto p = t.source(x,y); return p == key ? background : p; });
+
+    session.source_palette = t.in.palette;
+    session.target_palette = t.out.palette;
+    Blend blend{0,0,255,1,{},&session.unique}; // AC_SRC_OVER, AC_SRC_ALPHA
+    t.output.fill(0xff00ff00);
+    for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = (i%4)*85*0x01010000u;
+    t.verify("EngAlphaBlend",[&] {
+        return alpha(&t.out.obj,&t.in.obj,nullptr,&session.unique,&t.dst,&t.src,&blend);
+    },[&](int x, int y) {
+        u32 a = t.source(x,y) >> 24;
+        return 0xff000000 | (a << 16) | ((255-a) << 8);
+    });
+
+    Vertex vertices[] = {{5,3,0,0,0,0},{21,11,0xc000,0x8000,0x4000,0}};
+    u32 mesh[] = {0,1};
+    t.output.fill(background);
+    t.verify("EngGradientFill",[&] {
+        return gradient(&t.out.obj,nullptr,&session.unique,vertices,2,mesh,1,&t.dst,&t.origin,0);
+    },[](int x, int) { return x*0x0c0804u; });
+
+    t.output.fill(background);
+    for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*701;
+    t.src = {2,1,10,5};
+    t.verify("EngStretchBlt 2x",[&] {
+        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
+    },[&](int x, int y) { return t.source(x/2,y/2); });
+}
+}  // namespace
+}  // namespace nt
+
+int main(int argc, char** argv) {
+    using namespace nt;
+    if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys>");
+    auto [copy,blt,transparent,alpha,gradient,stretch] = load(argv[1]);
+    check(copy,"full",{0,0,width,height},{0,0},false);
+    check(copy,"offset",{3,4,27,16},{7,1},false);
+    check(copy,"overlap down",{3,4,27,16},{1,1},true);
+    check(copy,"overlap right",{5,1,31,17},{1,1},true);
+    for (unsigned rop = 0; rop < 256; ++rop) check_blt(blt,rop*0x101);
+    std::puts("PASS EngBitBlt 256 ROP3 (solid brush)");
+    for (unsigned rop4 : {0xaacc,0xccaa,0x8866,0xf0cc}) check_blt(blt,rop4);
+    std::puts("PASS EngBitBlt 4 masked ROP4");
+    check_effects(transparent,alpha,gradient,stretch);
+    std::printf("vSync=%u Globals=%u thread_queries=%u\n",syncs,globals,thread_queries);
+}
