@@ -70,7 +70,7 @@ u32 source_over(u32 src, u32 dst, u32 blend) {
 
 template<class Read>
 bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
-              Transfer mode, u32 param, BlitMask mask = {}) {
+              Transfer mode, u32 param, RasterOp op, BlitMask mask = {}) {
     if (src.l == src.r || src.t == src.b) return false;
     Box b = blit_bounds(dst).intersect(out.d.clip);
     if (b.empty()) return true;
@@ -91,16 +91,16 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
             if (!out.visible(x,y)) continue;
             i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
             if (sx < valid.l || sx >= valid.r) continue;
-            if (mode == Transfer::masked) {
-                // ROP4: set mask bits use the foreground ROP, clear bits the background.
+            bool set = true;
+            if (mask.image) {
                 auto index = (mask.y + y-dst.t)*mask.image->width + mask.x + x-dst.l;
-                unsigned shift = mask.image->bits[index] ? 16 : 24;
-                if (((param >> shift) & 255) == 0xaa) continue;
+                set = mask.image->bits[index] != 0;
             }
             u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
             if (mode == Transfer::key && (p & white) == param) continue;
             u32& dest = *out.at(x,y);
-            dest = mode == Transfer::alpha ? source_over(p,dest,param) : p;
+            dest = mode == Transfer::alpha ? source_over(p,dest,param) :
+                   op.apply(x-out.d.attr->brush_x,y-out.d.attr->brush_y,p,dest,set);
         }
     }
     out.damage(b);
@@ -115,27 +115,33 @@ bool dc_transfer(Call& c, Transfer mode) {
     bool copy = mode == Transfer::copy || mode == Transfer::masked;
     BlitMask mask;
     u32 param = c.arg32(mode == Transfer::masked ? 11 : copy ? 8 : 10);
+    RasterOp op{0xcc,0xcc};
     if (mode == Transfer::masked) {
         mask = {lookup_bitmap(c.arg(8)), i32(c.arg32(9)), i32(c.arg32(10))};
-        auto supported = [](u8 rop) { return rop == 0xcc || rop == 0xaa; };
+        op = {u8(param >> 16),u8(param >> 24)};
         if (!mask.image || !mask.image->monochrome || mask.image->dib ||
-            mask.x < 0 || mask.y < 0 || !supported(param >> 16) || !supported(param >> 24)) return false;
+            mask.x < 0 || mask.y < 0) return false;
     } else if (copy || mode == Transfer::stretch) {
-        u32 rop = param & 0x3fffffff;
-        if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush);
+        op = {u8(param >> 16),u8(param >> 16)};
+        if (!op.needs_source()) return pattern(*dst,blit_bounds(d),param,dst->attr->brush);
     } else if (mode == Transfer::key) param = swap_rb(param);
     // Win11 COMCTL32 sets bit 7 of BlendFlags on image-list source-over draws.
     else if (param & 0xfe007fff) return false;
+    if (!realize_brush(op,*dst,dst->attr->brush)) return false;
+    Raster out(*dst);
+    d = map_blit(out,d);
+    if (mask.image && (d.empty() || mask.x+d.r-d.l > mask.image->width ||
+                       mask.y+d.b-d.t > mask.image->height || mask.image->bits.data() == out.bits)) return false;
+    if (!op.needs_source())
+        return transfer(out,d,d,d,[](i64,i64) { return 0u; },false,mode,param,op,mask);
     auto src = lookup_dc(c.arg(5));
     if (!src) return false;
     i64 x = i32(c.arg32(6)), y = i32(c.arg32(7));
-    Box s{x,y,x+(copy ? d.r-d.l : i32(c.arg32(8))),y+(copy ? d.b-d.t : i32(c.arg32(9)))};
+    Box logical = blit_box(c);
+    Box s{x,y,x+(copy ? logical.r-logical.l : i32(c.arg32(8))),y+(copy ? logical.b-logical.t : i32(c.arg32(9)))};
     if ((mode == Transfer::alpha || mode == Transfer::key) && (s.empty() || d.empty())) return false;
-    Raster in(*src), out(*dst);
-    d = map_blit(out,d);
+    Raster in(*src);
     s = map_blit(in,s);
-    if (mask.image && (d.empty() || mask.x+d.r-d.l > mask.image->width ||
-                       mask.y+d.b-d.t > mask.image->height || mask.image->bits.data() == out.bits)) return false;
     Box extent{0,0,in.width,in.height};
     extent = extent.shift(-src->x,-src->y);
     bool overlap = in.bits == out.bits && !blit_bounds(s).shift(src->x-dst->x,src->y-dst->y)
@@ -145,7 +151,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto source = lookup_bitmap(src->image);
     auto target = lookup_bitmap(dst->image);
     bool expand = source && source->monochrome && (!target || !target->monochrome);
-    if (!mask.image && !expand && !dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
+    if (!mask.image && !expand && !dst->mapping.clip && op.foreground == 0xcc && (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
@@ -161,7 +167,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
         auto p = *in.at(sx,sy);
         return expand ? swap_rb(p ? dst->attr->background : dst->attr->text) : p;
-    },overlap,mode,param,mask);
+    },overlap,mode,param,op,mask);
 }
 
 NTSYS(NtGdiBitBlt) { return dc_transfer(c,Transfer::copy); }
@@ -258,10 +264,10 @@ int dib_transfer(Call& c, bool stretch) {
     i64 x = i32(c.arg32(5)), y = i32(c.arg32(6));
     i64 w = stretch ? i32(c.arg32(7)) : d.r-d.l;
     i64 h = stretch ? i32(c.arg32(8)) : d.b-d.t;
-    if (stretch) {
-        u32 rop = c.arg32(12) & 0x3fffffff;
-        if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush) ? std::abs(h) : 0;
-    }
+    u32 rop = stretch ? c.arg32(12) : 0xcc0020;
+    RasterOp op{u8(rop >> 16),u8(rop >> 16)};
+    if (!op.needs_source()) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush) ? std::abs(h) : 0;
+    if (!realize_brush(op,*dst,dst->attr->brush)) return 0;
     DibInput dib;
     // Set passes image bytes before header bytes; Stretch reverses them.
     if (!dib.init(c.arg(10),c.arg32(13),c.arg(9),c.arg32(stretch ? 14 : 12),
@@ -277,7 +283,7 @@ int dib_transfer(Call& c, bool stretch) {
     d = map_blit(out,d);
     auto image = lookup_bitmap(dst->image);
     bool alias = image && image->dib && AddressSpace::get().section_at(c.arg(9)) == image->dib->backing;
-    if (!transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return dib.pixel(sx,sy); },alias,Transfer::stretch,0)) return 0;
+    if (!transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return dib.pixel(sx,sy); },alias,Transfer::stretch,0,op)) return 0;
     auto copied = blit_bounds(s).intersect(extent);
     return copied.empty() ? 0 : copied.b-copied.t;
 }

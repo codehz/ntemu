@@ -28,9 +28,11 @@ struct Attr {
     u64 font;
     i32 raw_x, wx, wy, ww, wh, vx, vy, vw, vh;
     u32 transform_flags;
-    u8 tail[1024-0x158];
+    i32 brush_x, brush_y;
+    u8 tail[1024-0x160];
 };
 static_assert(offsetof(Attr, font) == 0x128);
+static_assert(offsetof(Attr, brush_x) == 0x158);
 static_assert(sizeof(Attr) == 1024 && offsetof(Attr, transform_flags) == 0x154);
 
 struct Box {

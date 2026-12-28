@@ -9,10 +9,10 @@
 - P1–P6：会话、命名空间、窗口站、桌面、USER 对象、消息队列及基础绘制。跨进程共享状态归 server 管理。
 - P7–P8：参考 RAIL 解耦桌面与宿主显示。顶层窗口独立投影，不创建承载整个 NT 桌面的宿主窗口。子控件保留在 NT 窗口树。XWayland 支持 DPI、输入和窗口管理，按 Present 完成事件调度，不固定刷新率。
 - P9 使用真实 rootfs、专项 guest 和原版应用交叉验证。`make gui-baseline` 用于定位启动差异；窗口可见、像素呈现和业务成功分别判断。
-- 独立 headless 实验：`make build/engcopybits` 后用 `build/engcopybits <可信的 win32kfull.sys 路径>` 检查 26100.9444 的 32bpp 内存位图复制、行填充和重叠区域，以及 `EngBitBlt` 的 256 种纯色画刷 ROP3 和 4 种单色掩码 ROP4。不接入 guest GDI，不代表窗口显示验收。
+- 独立 headless 差分：`make build/engcopybits` 后用 `build/engcopybits --local` 穷举 ROP4 真值表；传入可信的 26100.9444 `win32kfull.sys` 路径则另测 32bpp 复制、重叠、行填充，并用 `EngBitBlt` 分别对照纯色和偏移图案画刷的 256 种 ROP3 与 65,280 种不同前背景组合。仅工具加载 SYS，不代表窗口显示验收。
 - 同一探针逐像素检查 `EngTransparentBlt` 色键、`EngAlphaBlend` 预乘合成、`EngGradientFill` 水平矩形渐变和 `EngStretchBlt` 2 倍放大，覆盖目标区域外和行尾保护像素。
 - 原生裁剪实验：向 `EngCopyBits` 和 `EngBitBlt` 传入矩形或含水平、垂直空隙的多带区域，核对复制与 XOR。另测带行填充的 24bpp 复制、垂直渐变、非整数放缩和双线程独立位图；不等同于共享 DC 并发或完整 Region 管理。
-- 另测带非零画刷原点的 8×8 图案 `PATCOPY` 和水平镜像 2 倍放大。画刷直接提供已实现的像素图案，不覆盖从 GDI 句柄创建画刷的过程。
+- 32bpp guest 光栅操作：`user_blit` 回读底向上 DIB 图案快照、画刷原点、MERGECOPY、掩码 XOR/PATCOPY 和重叠 XOR；`user_gdi` 覆盖单色图案反色。差分覆盖像素算法，不等同于穷举所有 guest DC、裁剪和位深组合。另测原生水平镜像 2 倍放大。
 - 原生 ABI 探针：`XLATEOBJ_cGetPalette` 分别读取 RGB565 源和 RGB888 目标掩码；`CLIPOBJ` 四方向分批枚举同一区域，并按原图核对四方向裁剪重叠复制。
 - `EngCopyBits` 跨位深探针：RGB565、RGB555、BGR24 分别与 XRGB8888 双向转换，1/4/8bpp 按预设颜色表展开到 XRGB8888。核对奇数宽度、源目标偏移和行填充。
 - 反向量化：用 26100.9444 的私有例程为 RGB 立方体八个顶点生成 32³ 项逆表，逐项核对，再验证 XRGB8888 → 8bpp 索引输出。不覆盖自动选色或调色板缓存管理。

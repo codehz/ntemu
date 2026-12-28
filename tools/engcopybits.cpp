@@ -1,5 +1,6 @@
 // Standalone Linux x86-64 probe. Executes trusted Windows code, not sandboxed.
 #include "image.hpp"
+#include "gdi/rop.hpp"
 #include <array>
 #include <atomic>
 #include <thread>
@@ -274,15 +275,20 @@ void check(Copy copy, const char* name, Rect dst, Point src, bool overlap) {
     std::printf("PASS %s\n",name);
 }
 
-// ROP3 bit index = (pattern << 2) | (source << 1) | destination.
-u32 reference(u8 rop, u32 p, u32 s, u32 d) {
-    u32 result = 0;
-    for (unsigned i = 0; i < 8; ++i)
-        if (rop & (1u << i)) result |= (i & 4 ? p : ~p) & (i & 2 ? s : ~s) & (i & 1 ? d : ~d);
-    return result;
+// Pack all eight P:S:D inputs into one byte, independent of the native ABI.
+void check_truth_tables() {
+    for (unsigned code = 0; code <= 0xffff; ++code) {
+        gdi_detail::RasterOp op{u8(code),u8(code >> 8)};
+        op.brush.solid = 0xf0f0f0f0;
+        for (bool set : {false,true}) {
+            auto value = op.apply(0,0,0xcccccccc,0xaaaaaaaa,set);
+            if (value != ((code >> (set ? 0 : 8)) & 255)*0x01010101u) fail("ROP4 truth table");
+        }
+    }
+    std::puts("PASS 65536 ROP4 truth tables");
 }
 
-void check_blt(Blt blt, u32 rop4) {
+void check_blt(Blt blt, u32 rop4, bool tiled) {
     Pixels input, output;
     for (unsigned i = 0; i < input.size(); ++i) {
         input[i] = 0x9e3779b9u*(i+1);
@@ -300,8 +306,23 @@ void check_blt(Blt blt, u32 rop4) {
     mask.obj.format = 1; // BMF_1BPP, MSB first
     mask.obj.flags = 1;
     Rect dst{3,4,32,16};
-    Point src{7,1}, origin{}, offset{5,2};
-    Brush brush{0x005ac396,nullptr};
+    Point src{7,1}, origin{6,7}, offset{5,2};
+    std::array<u32,64> tile;
+    for (unsigned i = 0; i < tile.size(); ++i) tile[i] = 0x10203u*(i+1);
+    auto original_tile = tile;
+    struct Pattern {
+        u32 header[4];
+        int width, period, height, stride;
+        u32* pixels;
+    } pattern{{},8,8,8,32,tile.data()};
+    struct EngineBrush {
+        Brush public_part;
+        u64 reserved[2];
+        Pattern* pattern;
+    } brush{{tiled ? 0xffffffffu : 0x005ac396u,nullptr},{},&pattern};
+    static_assert(offsetof(EngineBrush,pattern) == 0x20);
+    gdi_detail::RasterOp op{u8(rop4),u8(rop4 >> 8)};
+    op.brush = {brush.public_part.color,tiled ? tile.data() : nullptr,8,8};
     bool masked = (rop4 >> 8) != (rop4 & 255);
     auto before = input, expected = output;
     auto original_mask = bits;
@@ -311,19 +332,19 @@ void check_blt(Blt blt, u32 rop4) {
             bool fg = bits[my*mask_pitch+mx/8] & (0x80 >> (mx%8));
             u32 pixel = input[(src.y+y-dst.top)*pitch+src.x+x-dst.left];
             auto& d = expected[y*pitch+x];
-            d = reference(fg ? rop4 : rop4 >> 8,brush.color,pixel,d);
+            d = op.apply(x-origin.x,y-origin.y,pixel,d,fg);
         }
     }
     if (!blt(&out.obj,&in.obj,masked ? &mask.obj : nullptr,nullptr,nullptr,&dst,&src,
-             masked ? &offset : nullptr,&brush,&origin,rop4)) {
-        std::fprintf(stderr,"EngBitBlt %04x returned FALSE\n",rop4);
+             masked ? &offset : nullptr,&brush.public_part,&origin,rop4)) {
+        std::fprintf(stderr,"EngBitBlt %04x tiled=%d returned FALSE\n",rop4,tiled);
         std::exit(1);
     }
-    if (input != before || bits != original_mask) fail("EngBitBlt changed input");
+    if (input != before || bits != original_mask || tile != original_tile) fail("EngBitBlt changed input");
     for (unsigned i = 0; i < output.size(); ++i) {
         if (output[i] == expected[i]) continue;
-        std::fprintf(stderr,"EngBitBlt %04x (%u,%u): got %08x expected %08x\n",
-                     rop4,i%pitch,i/pitch,output[i],expected[i]);
+        std::fprintf(stderr,"EngBitBlt %04x tiled=%d (%u,%u): native %08x local %08x\n",
+                     rop4,tiled,i%pitch,i/pitch,output[i],expected[i]);
         std::exit(1);
     }
 }
@@ -565,29 +586,6 @@ void check_clip(Copy copy, Blt blt, EnumStart start, EnumNext next) {
     }
 }
 
-void check_pattern(Blt blt) {
-    Transfer t;
-    t.dst = {5,3,34,17};
-    t.origin = {2,1};
-    std::array<u32,64> tile;
-    for (unsigned i = 0; i < tile.size(); ++i) tile[i] = 0x10203u*(i+1);
-    struct Pattern {
-        u32 header[4];
-        int width, period, height, stride;
-        u32* pixels;
-    } pattern{{},8,8,8,32,tile.data()};
-    struct EngineBrush {
-        Brush public_part;
-        u64 reserved[2];
-        Pattern* pattern;
-    } brush{{0xffffffff,nullptr},{},&pattern};
-    static_assert(offsetof(EngineBrush,pattern) == 0x20);
-    t.verify("PATCOPY 8x8 shifted brush",[&] {
-        return blt(&t.out.obj,nullptr,nullptr,nullptr,nullptr,&t.dst,nullptr,nullptr,
-                   &brush.public_part,&t.origin,0xf0f0);
-    },[&](int x, int y) { return tile[((y+2)%8)*8+(x+3)%8]; });
-}
-
 void check_packed(Copy copy) {
     Transfer t;
     t.in.obj.format = t.out.obj.format = 5; // BMF_24BPP, padded scanlines
@@ -662,22 +660,23 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
 
 int main(int argc, char** argv) {
     using namespace nt;
-    if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys>");
+    check_truth_tables();
+    if (argc == 2 && !std::strcmp(argv[1],"--local")) return 0;
+    if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys | --local>");
     auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next,build_inverse] = load(argv[1]);
     check_palettes(palette);
     check(copy,"full",{0,0,width,height},{0,0},false);
     check(copy,"offset",{3,4,27,16},{7,1},false);
     check(copy,"overlap down",{3,4,27,16},{1,1},true);
     check(copy,"overlap right",{5,1,31,17},{1,1},true);
-    for (unsigned rop = 0; rop < 256; ++rop) check_blt(blt,rop*0x101);
-    std::puts("PASS EngBitBlt 256 ROP3 (solid brush)");
-    for (unsigned rop4 : {0xaacc,0xccaa,0x8866,0xf0cc}) check_blt(blt,rop4);
-    std::puts("PASS EngBitBlt 4 masked ROP4");
+    for (bool tiled : {false,true}) {
+        for (unsigned code = 0; code <= 0xffff; ++code) check_blt(blt,code,tiled);
+        std::printf("PASS EngBitBlt 256 ROP3 + 65280 masked ROP4 (%s)\n",tiled ? "shifted tile" : "solid");
+    }
     check_effects(transparent,alpha,gradient,stretch);
     check_clip(copy,blt,start,next);
     check_packed(copy);
     check_conversions(copy,build_inverse);
-    check_pattern(blt);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
     std::thread other(worker);
     worker();

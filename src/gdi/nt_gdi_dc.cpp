@@ -332,6 +332,19 @@ NTSYS(NtGdiGetRandomRgn) {
     return 1;
 }
 
+NTSYS(NtGdiSetBrushOrg) {
+    auto guard = lock_gdi();
+    auto d = lookup_dc(c.arg(0));
+    if (!d) return 0;
+    if (c.arg(3)) {
+        if (!AddressSpace::get().writable(c.arg(3),sizeof(DcPoint))) return 0;
+        *gp<DcPoint>(c.arg(3)) = {d->attr->brush_x,d->attr->brush_y};
+    }
+    d->attr->brush_x = i32(c.arg32(1));
+    d->attr->brush_y = i32(c.arg32(2));
+    return 1;
+}
+
 NTSYS(NtGdiGetDCPoint) {
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));

@@ -2,6 +2,7 @@
 
 #include <utility>
 #include "gdi_dc.hpp"
+#include "rop.hpp"
 
 namespace nt {
 struct Call;
@@ -12,6 +13,7 @@ Box mapped_box(const cairo_matrix_t& m, Box b);
 bool dc_visible(const DC& d, i64 x, i64 y);
 Box blit_box(Call& c);
 bool pattern(DC& d, Box b, u32 rop, u64 h);
+bool realize_brush(RasterOp& op, DC& d, u64 h);
 
 // COLORREF and XRGB8888 have opposite red/blue channel order.
 inline u32 swap_rb(u32 rgb) { return __builtin_bswap32(rgb) >> 8; }

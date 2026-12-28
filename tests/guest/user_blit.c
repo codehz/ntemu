@@ -13,6 +13,10 @@ typedef struct {
 #define COPY 0xcc0020
 #define BLIT_ARGS HANDLE, int, int, int, int, HANDLE, int, int, int, int, DWORD
 API BOOL StretchBlt(BLIT_ARGS);
+API BOOL BitBlt(HANDLE, int, int, int, int, HANDLE, int, int, DWORD);
+API BOOL PatBlt(HANDLE, int, int, int, int, DWORD);
+API BOOL SetBrushOrgEx(HANDLE, int, int, int*);
+API HANDLE CreatePatternBrush(HANDLE);
 API BOOL MaskBlt(HANDLE, int, int, int, int, HANDLE, int, int, HANDLE, int, int, DWORD);
 API HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
 API BOOL GdiAlphaBlend(BLIT_ARGS);
@@ -49,6 +53,21 @@ void mainCRTStartup(void) {
     CHECK(MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 1, 0, 0xccaa0029));
     CHECK(GdiFlush() && d[4] == s[0] && d[5] == s[1]);
     CHECK(!MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 2, 0, 0xaacc0020));
+    // A bottom-up DIB brush is a snapshot, not a live view of the destination.
+    HANDLE tile = CreatePatternBrush(bottom);
+    HANDLE old_brush = SelectObject(dst, tile);
+    int origin[2];
+    CHECK(tile && old_brush && SetBrushOrgEx(dst, 1, 0, origin));
+    CHECK(!origin[0] && !origin[1]);
+    CHECK(PatBlt(dst, 0, 0, 3, 1, 0xf00021) && GdiFlush());
+    CHECK(!d[4] && d[5] == s[0] && d[6] == s[1]);
+    CHECK(BitBlt(dst, 1, 0, 2, 1, src, 0, 0, 0xc000ca) && GdiFlush()); // MERGECOPY
+    CHECK(d[5] == s[0] && d[6] == s[1]);
+    CHECK(MaskBlt(dst, 0, 0, 2, 1, src, 0, 0, mask, 1, 0, 0xf0660046) && GdiFlush());
+    CHECK(d[4] == s[0] && d[5] == s[0]);
+    CHECK(BitBlt(dst, 1, 0, 2, 1, dst, 0, 0, 0x660046) && GdiFlush());
+    CHECK(!d[5] && d[6] == (s[0] ^ s[1]));
+    CHECK(SelectObject(dst, old_brush) == tile && DeleteObject(tile));
     CHECK(DeleteObject(mask));
     CHECK(StretchBlt(dst, -1, 0, 4, 2, src, 0, 0, 2, 2, COPY));
     CHECK(GdiFlush() && d[4] == s[0] && d[5] == s[1] && d[6] == s[1] && !d[7]);

@@ -45,40 +45,35 @@ u32 color(DC& d, u64 h, u32 type) {
 }
 }  // namespace
 
+bool realize_brush(RasterOp& op, DC& d, u64 h) {
+    if (!op.needs_pattern()) return true;
+    auto value = color(d,h,brush);
+    if (value == invalid) return false;
+    op.brush.solid = swap_rb(value);
+    auto tile = lookup_paint(h,brush);
+    if (tile && !tile->bits.empty()) {
+        op.brush = {0,tile->bits.data(),tile->width,tile->height,tile->monochrome,
+                    swap_rb(d.attr->text),swap_rb(d.attr->background)};
+    }
+    return true;
+}
+
 bool pattern(DC& d, Box b, u32 rop, u64 h) {
     Raster out(d);
     b = mapped_box(out.transform,b).intersect(d.clip);
     if (b.empty()) return true;
-    u32 value;
-    auto tile = lookup_paint(h, brush);
-    switch (rop) {
-        case 0x005a0049: // PATINVERT
-        case 0x00f00021: // PATCOPY
-            value = color(d,h,brush);
-            if (value == invalid) return h == stock_object(5);
-            break;
-        case 0x00550009: value = white; tile = nullptr; break; // DSTINVERT (pressed track)
-        case 0x00000042: value = 0; tile = nullptr; break;
-        case 0x00ff0062: value = white; tile = nullptr; break;
-        default: return false;
-    }
+    u8 code = rop >> 16;
+    RasterOp op{code,code};
+    if (op.needs_source()) return false;
+    if (!realize_brush(op,d,h)) return h == stock_object(5);
     auto fill = [&](Box v) {
         if (v.empty()) return;
-        bool invert = rop == 0x005a0049 || rop == 0x00550009;
+        bool constant = !op.brush.pixels && (code == 0xf0 || code == 0 || code == 0xff);
         for (i64 y = v.t; y < v.b; ++y) {
             auto pixel = out.at(v.l, y);
-            if (!tile || tile->bits.empty()) {
-                if (!invert) std::fill_n(pixel, v.r - v.l, swap_rb(value));
-                else for (i64 x = v.l; x < v.r; ++x) *pixel++ ^= swap_rb(value);
-                continue;
-            }
-            auto row = tile->bits.data() + (y % tile->height) * tile->width;
-            for (i64 x = v.l; x < v.r; ++x, ++pixel) {
-                auto p = row[x % tile->width];
-                if (tile->monochrome) p = swap_rb(p ? d.attr->background : d.attr->text);
-                if (invert) *pixel ^= p & white;
-                else *pixel = p;
-            }
+            if (constant) std::fill_n(pixel,v.r-v.l,op.apply(0,0,0,0));
+            else for (i64 x = v.l; x < v.r; ++x, ++pixel)
+                *pixel = op.apply(x-d.attr->brush_x,y-d.attr->brush_y,0,*pixel);
         }
     };
     if (d.mapping.clip) {

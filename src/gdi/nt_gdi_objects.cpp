@@ -101,13 +101,17 @@ NTSYS(NtGdiCreateSolidBrush) {
 NTSYS(NtGdiCreatePatternBrushInternal) {
     auto guard = lock_gdi();
     auto source = lookup_bitmap(c.arg(0));
-    if (!source || source->bits.empty()) return 0;
-    // A pattern brush outlives the source DDB.
+    if (!source || (!source->dib && source->bits.empty())) return 0;
+    // Snapshot in top-down order: the brush outlives the bitmap selection.
     GraphicObject o;
     o.width = source->width;
     o.height = source->height;
     o.monochrome = source->monochrome;
-    o.bits = source->bits;
+    if (source->dib) {
+        o.bits.resize(size_t(o.width)*o.height);
+        for (int y = 0; y < o.height; ++y)
+            std::copy_n(source->dib->pixels + y*source->dib->stride,o.width,o.bits.data() + y*o.width);
+    } else o.bits = source->bits;
     return create_graphic(brush, std::move(o));
 }
 NTSYS(NtGdiCreatePen) {
