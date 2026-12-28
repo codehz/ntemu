@@ -10,9 +10,28 @@
 #include <cstdlib>
 #include <map>
 #include <string>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 namespace nt {
 namespace {
+// Optional local diagnostics. Report actual X events, never map requests.
+void report_map(u32 xid, int x, int y, int width, int height) {
+    const char* path = std::getenv("NTEMU_X11_OBSERVER");
+    sockaddr_un addr{};
+    if (!path || !*path || std::strlen(path) >= sizeof(addr.sun_path)) return;
+    addr.sun_family = AF_UNIX;
+    std::strcpy(addr.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return;
+    char data[128];
+    int n = std::snprintf(data, sizeof(data), "%d %u %d %d %d %d", getpid(), xid, x, y, width, height);
+    sendto(fd, data, n, MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    close(fd);
+}
+
 struct XWindow {
     xcb_window_t xid{};
     bool unmanaged{};
@@ -345,6 +364,7 @@ struct XHost {
             auto pos = xcb_translate_coordinates_reply(c, translate, nullptr);
             auto size = xcb_get_geometry_reply(c, geometry, nullptr);
             if (pos && size) {
+                if (type == XCB_MAP_NOTIFY) report_map(id, pos->dst_x, pos->dst_y, size->width, size->height);
                 auto p = w.state;
                 p.kind = DisplayPacket::Configure;
                 p.flags = 1;
@@ -405,8 +425,10 @@ int run_x11() {
     if (!xcb_connection_has_error(c)) {
         auto screen = xcb_setup_roots_iterator(xcb_get_setup(c));
         while (index-- && screen.rem) xcb_screen_next(&screen);
-        if (screen.rem && (screen.data->root_depth == 24 || screen.data->root_depth == 32))
+        if (screen.rem && (screen.data->root_depth == 24 || screen.data->root_depth == 32)) {
+            nt::report_map(0, 0, 0, 0, 0); // Connection established; no window implied.
             status = nt::XHost(c, screen.data).run();
+        }
     }
     xcb_disconnect(c);
     return status;

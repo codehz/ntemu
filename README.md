@@ -143,6 +143,8 @@ NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
 
 `--gui` 包含 `--cli`、桌面程序、字体、常用控件及本地化资源。诊断在 headless 模式下用独立 server socket 查询系统类并启动 winver、记事本、字符映射表和注册表编辑器；若已有 Windows CMake 3.31.8，也启动 cmake-gui。`build/gui-baseline/` 保存标准输出、调用日志和 `summary.json`。每个程序最多观察 3 秒，超时或退出都不表示界面可用；未实现调用只记录首次告警。目标成功表示探针完成且系统样本齐全，不要求应用成功启动。
 
+在 X11/XWayland 桌面可运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/gui_baseline.py --display x11`，按程序记录显示宿主收到的 `MapNotify` 及窗口几何。`mapped` 统计映射事件，不代表内容绘制正确。构建 `make build/tests/user_seamless.exe` 后可附加 `--control` 运行三秒可见对照，未观察到对照窗口则诊断失败。当前 Windows API 枚举一个美式布局（KLID `00000409`），不改变 Linux 的键盘设置，实际按键转换仍使用宿主 XKB。
+
 `NTEMU_DISPLAY=auto`（默认）优先连接现有 `$DISPLAY`，其次为原生 Wayland；也可指定 `x11`、`wayland` 或 `headless`。显示环境由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。X11 默认 `NTEMU_X11_WINDOW_MODE=hybrid`，主窗口与对话框由宿主管理，菜单、下拉列表和提示使用 override-redirect。`managed` 和 `unmanaged` 可强制切换策略，后者通常没有任务栏或 Alt+Tab 集成。原生 Wayland 的窗口位置由合成器决定。
 
 X11 后端按 `Xft.dpi` 将 96 DPI 应用的窗口、绘图和输入统一缩放。可用 `NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时使用 `NTEMU_X11_DPI=96`。该比例在启动时确定，整个 X 屏幕共用。

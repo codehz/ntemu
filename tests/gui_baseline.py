@@ -1,4 +1,6 @@
-"""Collect headless GUI startup evidence. A syscall attempt is not a UI milestone."""
+"""Collect GUI startup evidence. A syscall attempt is not a UI milestone."""
+import argparse
+import socket
 import json
 import os
 from pathlib import Path
@@ -22,7 +24,7 @@ CALL = re.compile(r'\[sys\] (Nt\w+)(\(| .*?is not implemented)')
 EXIT = re.compile(r'\[process\] exit status (0x[0-9a-fA-F]+)')
 
 
-def collect(name, image, socket):
+def collect(name, image, endpoint, display):
     log = OUT / f'{name}.log'
     stdout = OUT / f'{name}.out'
     if not image.is_file():
@@ -31,14 +33,30 @@ def collect(name, image, socket):
         guest = 'C:\\' + str(image.relative_to(ROOT)).replace('/', '\\')
     except ValueError:
         guest = str(image)
-    env = dict(os.environ, NTEMU_SERVER=socket, NTEMU_DISPLAY='headless')
-    with log.open('wb') as trace, stdout.open('wb') as output:
+    env = dict(os.environ, NTEMU_SERVER=endpoint, NTEMU_DISPLAY=display)
+    args = ['build/ntemu', '--root', str(ROOT), '--log', '2', guest]
+    if name == 'display-control':
+        args.append('--interactive')
+    evidence = {'connected': False, 'windows': []}
+    with log.open('wb') as trace, stdout.open('wb') as output, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
+        if display == 'x11':
+            env['NTEMU_X11_OBSERVER'] = endpoint + '.maps'
+            events.bind(env['NTEMU_X11_OBSERVER'])
+            events.setblocking(False)
         try:
-            proc = subprocess.run(['build/ntemu', '--root', str(ROOT), '--log', '2', guest],
-                                  env=env, stdout=output, stderr=trace, timeout=3)
+            proc = subprocess.run(args, env=env, stdout=output, stderr=trace, timeout=3)
             result = f'exit {proc.returncode}'
         except subprocess.TimeoutExpired:
             result = 'timeout'
+        if display == 'x11':
+            while True:
+                try:
+                    pid, xid, x, y, width, height = map(int, events.recv(128).split())
+                except BlockingIOError:
+                    break
+                evidence['connected'] = True
+                if xid:
+                    evidence['windows'].append(dict(pid=pid, xid=xid, x=x, y=y, width=width, height=height))
     missing = []
     calls = {}
     status = last = None
@@ -54,22 +72,49 @@ def collect(name, image, socket):
             if call.startswith(('NtUser', 'NtGdi')):
                 last = call
                 calls[call] = calls.get(call, 0) + 1
-    return {'result': result, 'image': guest, 'status': status, 'last_gui': last,
-            'gui_trace_counts': calls, 'unimplemented': missing}
+    row = {'result': result, 'image': guest, 'status': status, 'last_gui': last,
+           'gui_trace_counts': calls, 'unimplemented': missing}
+    if name == 'classes':
+        row['completed'] = result == 'exit 0' and 'gui_classes done' in stdout.read_text()
+    if display == 'x11':
+        row['x11'] = evidence
+        # Count the complete trace before bounding the retained artifacts.
+        row['truncated'] = []
+        for path in (log, stdout):
+            if path.stat().st_size > 4 * 1024 * 1024:
+                os.truncate(path, 4 * 1024 * 1024)
+                row['truncated'].append(path.name)
+    return row
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--display', choices=('headless', 'x11'), default='headless',
+                        help='x11 records native MapNotify events for each isolated display host')
+    parser.add_argument('--control', action='store_true', help='include the seamless display probe for three seconds')
+    args = parser.parse_args()
+    if args.control:
+        if args.display != 'x11':
+            parser.error('--control requires --display x11')
+        APPS['display-control'] = Path('build/tests/user_seamless.exe')
     OUT.mkdir(parents=True, exist_ok=True)
     rows = {}
     with tempfile.TemporaryDirectory(prefix='ntemu-gui-') as tmp:
         for name, image in APPS.items():
-            row = rows[name] = collect(name, image, f'{tmp}/{name}.sock')
+            row = rows[name] = collect(name, image, f'{tmp}/{name}.sock', args.display)
+            row['display'] = args.display
+            extra = ''
+            if 'x11' in row:
+                evidence = row['x11']
+                extra = f" x11_connected={evidence['connected']} mapped={len(evidence['windows'])}"
             print(f"{name:12} {row['result']:12} status={row.get('status') or '-'} "
-                  f"last_gui={row.get('last_gui') or '-'}")
+                  f"last_gui={row.get('last_gui') or '-'}{extra}")
             if name == 'classes' and row['result'] != 'missing':
                 print((OUT / 'classes.out').read_text(errors='replace'), end='')
     (OUT / 'summary.json').write_text(json.dumps(rows, indent=2) + '\n')
-    if rows['classes']['result'] != 'exit 0' or 'gui_classes done' not in (OUT / 'classes.out').read_text():
+    if args.control and not rows['display-control'].get('x11', {}).get('windows'):
+        raise SystemExit('no MapNotify for seamless control; check DISPLAY and build/tests/user_seamless.exe')
+    if not rows['classes'].get('completed'):
         raise SystemExit('class probe did not complete; see build/gui-baseline/classes.log')
     if any(rows[name]['result'] == 'missing' for name in ('winver', 'notepad', 'charmap', 'regedit')):
         raise SystemExit('missing desktop images; extract the --gui profile first')
