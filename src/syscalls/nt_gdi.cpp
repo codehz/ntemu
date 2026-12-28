@@ -5,6 +5,7 @@
 #include <array>
 #include <cairo/cairo.h>
 #include <cmath>
+#include <optional>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -30,16 +31,23 @@ struct Entry {
     u64 encoded;
 };
 struct Attr {
-    u8 reserved[0xa0];
+    u8 reserved[0x68];
+    i32 mapping;
+    u8 padding[0x34];
     u64 brush, pen;
     u32 background, raw_background, text, raw_text, fill, raw_fill, stroke, raw_stroke;
-    u8 modes[5], opaque, pad[2];
+    i32 graphics;
+    u8 modes[1], opaque, pad[2];
     i32 x, y;
     u32 bk_mode;
     u8 other[0x44];
     u64 font;
+    i32 raw_x, wx, wy, ww, wh, vx, vy, vw, vh;
+    u32 transform_flags;
+    u8 tail[1024-0x158];
 };
 static_assert(sizeof(Entry) == 24 && offsetof(Attr, font) == 0x128);
+static_assert(sizeof(Attr) == 1024 && offsetof(Attr, transform_flags) == 0x154);
 constexpr u32 dc_type = 1, bitmap = 5, font_type = 10, brush = 16, pen = 48;
 constexpr u32 white = 0xffffff, invalid = 0xffffffff;
 constexpr u32 slots = 65536;
@@ -59,6 +67,16 @@ struct Box {
     }
     Box shift(i64 x, i64 y) const { return {l+x,t+y,r+x,b+y}; }
 };
+using Region = std::vector<WindowRect>;
+struct Mapping {
+    cairo_matrix_t world{1,0,0,1,0,0};
+    std::optional<Region> clip;
+};
+struct SavedDC {
+    Attr attr;
+    u32 image, selected;
+    Mapping mapping;
+};
 struct DC {
     Attr* attr;
     std::shared_ptr<Surface> target;
@@ -68,6 +86,8 @@ struct DC {
     bool paint = false;
     bool screen = false;
     u32 selected = 0; // GDI32 writes DC_ATTR.font before NtGdiSelectFont.
+    Mapping mapping{};
+    std::vector<SavedDC> saved{};
 };
 struct RegionAttr {
     u32 flags, complexity;
@@ -137,6 +157,8 @@ bool remove_object(u32 h) {
             if (!o.dc) continue;
             auto a = o.dc->attr;
             if (a->brush == h || a->pen == h || a->font == h || o.dc->image == h) return false;
+            for (const auto& s : o.dc->saved)
+                if (s.attr.brush == h || s.attr.pen == h || s.attr.font == h || s.image == h || s.selected == h) return false;
         }
     }
     gp<Entry>(table)[u16(h)] = {};
@@ -159,6 +181,9 @@ u32 new_dc(DC d) {
     a.font = d.selected = stock[13];
     a.background = a.raw_background = a.fill = a.raw_fill = white;
     a.bk_mode = a.opaque = 2;
+    a.graphics = a.mapping = a.ww = a.wh = a.vw = a.vh = 1;
+    // Force GDI32 to request TransformPoints rather than use stale cached matrices.
+    a.transform_flags = 0xe010;
     GdiObject obj;
     obj.dc = std::make_unique<DC>(std::move(d));
     auto h = create(dc_type, std::move(obj));
@@ -251,7 +276,6 @@ bool release_dc(u64 h) {
 }
 
 namespace {
-using Region = std::vector<WindowRect>;
 
 u64 shape_error(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -429,6 +453,29 @@ NTSYS(NtGdiPtInRegion) {
     });
 }
 
+bool combine_regions(Region& dest, const Region& a, const Region& b, u32 mode) {
+    auto convert = [](const Region& src) {
+        auto r = cairo_region_create();
+        for (auto v : src) {
+            cairo_rectangle_int_t rect{v.left, v.top, v.right-v.left, v.bottom-v.top};
+            cairo_region_union_rectangle(r, &rect);
+        }
+        return std::unique_ptr<cairo_region_t, decltype(&cairo_region_destroy)>(r, cairo_region_destroy);
+    };
+    auto lhs = convert(a), rhs = convert(b);
+    constexpr auto ops = std::array{cairo_region_intersect, cairo_region_union, cairo_region_xor, cairo_region_subtract};
+    if (ops[mode-1](lhs.get(), rhs.get()) != CAIRO_STATUS_SUCCESS) return false;
+    int count = cairo_region_num_rectangles(lhs.get());
+    if (count > int(kMaxWindowRects)) return false;
+    dest.resize(count);
+    for (int i = 0; i < count; ++i) {
+        cairo_rectangle_int_t v;
+        cairo_region_get_rectangle(lhs.get(), i, &v);
+        dest[i] = {v.x, v.y, v.x+v.width, v.y+v.height};
+    }
+    return true;
+}
+
 NTSYS(NtGdiCombineRgn) {
     std::lock_guard guard(lock);
     auto dest = find(c.arg(0), region_type);
@@ -444,28 +491,12 @@ NTSYS(NtGdiCombineRgn) {
     if (mode < 1 || mode > 4) return shape_error(87);
     auto b = source_region(c.arg32(2), second);
     if (!b) return shape_error(6);
-    auto convert = [](const Region& src) {
-        auto r = cairo_region_create();
-        for (auto v : src) {
-            cairo_rectangle_int_t rect{v.left, v.top, v.right-v.left, v.bottom-v.top};
-            cairo_region_union_rectangle(r, &rect);
-        }
-        return std::unique_ptr<cairo_region_t, decltype(&cairo_region_destroy)>(r, cairo_region_destroy);
-    };
-    auto lhs = convert(*a), rhs = convert(*b);
-    constexpr auto ops = std::array{cairo_region_intersect, cairo_region_union, cairo_region_xor, cairo_region_subtract};
-    if (ops[mode-1](lhs.get(), rhs.get()) != CAIRO_STATUS_SUCCESS) return shape_error(8);
-    int count = cairo_region_num_rectangles(lhs.get());
-    if (count > int(kMaxWindowRects)) return shape_error(8);
-    dest->rects.resize(count);
-    for (int i = 0; i < count; ++i) {
-        cairo_rectangle_int_t v;
-        cairo_region_get_rectangle(lhs.get(), i, &v);
-        dest->rects[i] = {v.x, v.y, v.x+v.width, v.y+v.height};
-    }
+    if (!combine_regions(dest->rects,*a,*b,mode)) return shape_error(8);
     publish_region(*dest);
     return complexity(dest->rects);
 }
+
+#include "gdi_dc.hpp"
 
 NTSYS(NtUserSetWindowRgn) {
     WindowRequest req{WindowOp::SetRegion};
@@ -593,8 +624,11 @@ NTSYS(NtGdiSelectBitmap) {
     auto o = find(h, bitmap);
     if (!d || d->target || d->screen || !o) return 0;
     if (h != stock[21]) {
-        for (auto& [id, obj] : objects)
-            if (obj.dc && obj.dc.get() != d && obj.dc->image == h) return 0;
+        for (auto& [id, obj] : objects) {
+            if (!obj.dc || obj.dc.get() == d) continue;
+            if (obj.dc->image == h) return 0;
+            for (const auto& s : obj.dc->saved) if (s.image == h) return 0;
+        }
     }
     d->clip = {0,0,o->width,o->height};
     return std::exchange(d->image, h);
@@ -767,6 +801,9 @@ NTSYS(NtGdiDeleteObjectApp) {
 u32 swap_rb(u32 rgb) { return __builtin_bswap32(rgb) >> 8; }
 struct Raster {
     DC& d;
+    cairo_matrix_t transform = device_matrix(d);
+    std::pair<i64,i64> map(i64 x, i64 y) const { return mapped(transform,x,y); }
+    bool visible(i64 x, i64 y) const { return dc_visible(d,x,y); }
     u32* bits;
     int width, height, stride;
     explicit Raster(DC& dc) : d(dc) {
@@ -792,17 +829,19 @@ struct Raster {
 NTSYS(NtGdiGetPixel) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
-    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
-    if (!d || d->clip.intersect({x,y,x+1,y+1}).empty()) return invalid;
-    return swap_rb(*Raster(*d).at(x,y));
+    if (!d) return invalid;
+    Raster in(*d);
+    auto [x,y] = in.map(i32(c.arg32(1)), i32(c.arg32(2)));
+    return in.visible(x,y) ? swap_rb(*in.at(x,y)) : invalid;
 }
 NTSYS(NtGdiSetPixel) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
-    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
-    Box b{x,y,x+1,y+1};
-    if (!d || d->clip.intersect(b).empty()) return invalid;
+    if (!d) return invalid;
     Raster out(*d);
+    auto [x,y] = out.map(i32(c.arg32(1)), i32(c.arg32(2)));
+    if (!out.visible(x,y)) return invalid;
+    Box b{x,y,x+1,y+1};
     *out.at(x,y) = swap_rb(c.arg32(3));
     out.damage(b);
     return c.arg32(3) & white;
@@ -816,7 +855,8 @@ u32 color(DC& d, u64 h, u32 type) {
 }
 
 bool pattern(DC& d, Box b, u32 rop, u64 h) {
-    b = b.intersect(d.clip);
+    Raster out(d);
+    b = mapped_box(out.transform,b).intersect(d.clip);
     if (b.empty()) return true;
     u32 value;
     switch (rop) {
@@ -828,8 +868,12 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
         case 0x00ff0062: value = white; break;
         default: return false;
     }
-    Raster out(d);
-    for (i64 y = b.t; y < b.b; ++y) std::fill_n(out.at(b.l,y), b.r-b.l, swap_rb(value));
+    auto fill = [&](Box v) {
+        if (!v.empty()) for (i64 y = v.t; y < v.b; ++y) std::fill_n(out.at(v.l,y), v.r-v.l, swap_rb(value));
+    };
+    if (d.mapping.clip) {
+        for (auto r : *d.mapping.clip) fill(b.intersect({r.left,r.top,r.right,r.bottom}));
+    } else fill(b);
     out.damage(b);
     return true;
 }
@@ -868,6 +912,10 @@ struct Canvas : Raster {
         auto b = d.clip;
         cairo_rectangle(cr,b.l,b.t,b.r-b.l,b.b-b.t);
         cairo_clip(cr);
+        if (d.mapping.clip) {
+            for (auto r : *d.mapping.clip) cairo_rectangle(cr,r.left,r.top,r.right-r.left,r.bottom-r.top);
+            cairo_clip(cr);
+        }
         cairo_set_antialias(cr,CAIRO_ANTIALIAS_NONE);
     }
     ~Canvas() { cairo_destroy(cr); }
@@ -894,6 +942,12 @@ bool primitive(Call& c, Primitive kind) {
     i64 b = line ? std::exchange(a.y,y) : i32(c.arg32(4));
     if (d->clip.empty()) return true;
     Canvas out(*d);
+    bool rotated = out.transform.xy || out.transform.yx;
+    if (rotated) cairo_transform(out.cr,&out.transform);
+    else {
+        std::tie(x,y) = out.map(x,y);
+        std::tie(r,b) = out.map(r,b);
+    }
     auto cr = out.cr;
     auto p = find(a.pen,pen);
     auto edge = color(*d,a.pen,pen);
@@ -929,6 +983,7 @@ bool primitive(Call& c, Primitive kind) {
         cairo_set_line_width(cr,w);
         cairo_stroke(cr);
     }
+    if (rotated) return out.finish(d->clip);
     return out.finish({std::min(x,r)-w,std::min(y,b)-w,std::max(x,r)+w+1,std::max(y,b)+w+1});
 }
 NTSYS(NtGdiRectangle) { return primitive(c,Primitive::Rectangle); }
@@ -944,6 +999,7 @@ NTSYS(NtGdiExtTextOutW) {
     if (count && !AddressSpace::get().readable(c.arg(5),count*2)) return 0;
     if (d->clip.empty()) return 1;
     Canvas out(*d);
+    cairo_transform(out.cr,&out.transform);
     auto cr = out.cr;
     auto& a = *d->attr;
     if ((flags & 6) && c.arg(4)) {

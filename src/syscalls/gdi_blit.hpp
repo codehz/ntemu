@@ -1,6 +1,10 @@
 // Included in nt_gdi.cpp's anonymous namespace. Keep oriented endpoints
 // until sampling: clipping either edge must not change the scale or phase.
-Box map_blit(const Raster&, Box b) { return b; }
+Box map_blit(const Raster& raster, Box b) {
+    auto [l,t] = raster.map(b.l,b.t);
+    auto [r,bottom] = raster.map(b.r,b.b);
+    return {l,t,r,bottom};
+}
 
 Box blit_bounds(Box b) {
     if (b.l > b.r) { std::swap(b.l,b.r); ++b.l; ++b.r; }
@@ -10,7 +14,7 @@ Box blit_bounds(Box b) {
 
 i64 sample_axis(i64 p, i64 d, i64 end, i64 s, i64 last) {
     i64 i = d < end ? p-d : d-p;
-    i64 offset = i * std::abs(last-s) / std::abs(end-d);
+    i64 offset = u64(i) * std::abs(last-s) / std::abs(end-d);
     return s < last ? s+offset : s-offset;
 }
 
@@ -50,6 +54,7 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
         i64 sy = sample_axis(y,dst.t,dst.b,src.t,src.b);
         if (sy < valid.t || sy >= valid.b) continue;
         for (i64 x = b.l; x < b.r; ++x) {
+            if (!out.visible(x,y)) continue;
             i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
             if (sx < valid.l || sx >= valid.r) continue;
             u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
@@ -88,7 +93,8 @@ bool dc_transfer(Call& c, Transfer mode) {
                                           .intersect(blit_bounds(d)).empty();
     if (mode == Transfer::alpha && (overlap || s.l < extent.l || s.r > extent.r ||
                                     s.t < extent.t || s.b > extent.b)) return false;
-    if ((copy || mode == Transfer::stretch) && !d.empty() && d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
+    if (!dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
+        d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
         if (b.empty()) return true;
@@ -156,8 +162,8 @@ int dib_transfer(Call& c, bool stretch) {
         if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush) ? std::abs(h) : 0;
     }
     DibInput dib;
-    int size_arg = stretch ? 13 : 12;
-    if (!dib.init(c.arg(10),c.arg32(size_arg),c.arg(9),c.arg32(size_arg+1),
+    // Set passes image bytes before header bytes; Stretch reverses them.
+    if (!dib.init(c.arg(10),c.arg32(13),c.arg(9),c.arg32(stretch ? 14 : 12),
                   stretch ? 0 : c.arg32(7),stretch ? invalid : c.arg32(8))) return 0;
     i64 top = dib.first;
     if (dib.h.height > 0) {
