@@ -64,9 +64,13 @@ void* __attribute__((ms_abi)) current_win32_thread() {
     ++thread_queries;
     return nullptr; // No GUI thread attached to this host process.
 }
+struct DibInfo { u32 format; Point size; };
+static thread_local Surface* active_dib;
+int __attribute__((ms_abi)) create_dib(Surface**, const DibInfo*, void*, void*, u32, void*, u64, int, int, int, int);
 void __attribute__((ms_abi)) destroy_surface(Surface** temporary) {
-    // These operations must not allocate temporary device surfaces.
-    if (*temporary) std::abort();
+    if (!*temporary) return;
+    if (*temporary != active_dib) std::abort();
+    *temporary = active_dib = nullptr;
 }
 NTSTATUS __attribute__((ms_abi)) query_feature(u32, u32, u64*, void*) {
     return st::NOT_FOUND; // Use the image's default feature configuration.
@@ -147,6 +151,8 @@ Engine load(const char* file) {
                 *slots = reinterpret_cast<u64>(query_feature);
             if (!std::strcmp(name,"??1SURFMEM@@QEAA@XZ"))
                 *slots = reinterpret_cast<u64>(destroy_surface);
+            if (!std::strcmp(name,"?bCreateDIB@SURFMEM@@QEAAHPEAU_DEVBITMAPINFO@@PEAX1K1_KHHHH@Z"))
+                *slots = reinterpret_cast<u64>(create_dib);
             if (!std::strcmp(name,"AllocFreeTmpBuffer")) *slots = reinterpret_cast<u64>(alloc_tmp);
             if (!std::strcmp(name,"FreeTmpBuffer")) *slots = reinterpret_cast<u64>(free_tmp);
             if (!std::strcmp(name,"W32GetSessionState")) *slots = reinterpret_cast<u64>(session_state);
@@ -195,6 +201,22 @@ Surface bitmap(Pixels& data) {
     s.obj.flags = 1; // BMF_TOPDOWN
     return s;
 }
+
+// Mirroring copies the source into a private DIB before reversing pixels.
+int __attribute__((ms_abi)) create_dib(Surface** result, const DibInfo* info, void* bits, void*, u32,
+                                     void*, u64, int, int, int, int) {
+    if (bits || active_dib || info->format != 6 || info->size.x <= 0 || info->size.x > width ||
+        info->size.y <= 0 || info->size.y > height) return 0;
+    static thread_local Pixels pixels;
+    static thread_local Surface staging;
+    staging = bitmap(pixels);
+    staging.obj.size = info->size;
+    staging.obj.delta = info->size.x*4;
+    staging.obj.bytes = staging.obj.delta*info->size.y;
+    *result = active_dib = &staging;
+    return 1;
+}
+
 void check(Copy copy, const char* name, Rect dst, Point src, bool overlap) {
     Pixels input, output;
     for (unsigned i=0; i<input.size(); ++i) input[i] = 0x9e3779b9u*(i+1);
@@ -336,6 +358,29 @@ void check_clip(Copy copy, Blt blt) {
     }
 }
 
+void check_pattern(Blt blt) {
+    Transfer t;
+    t.dst = {5,3,34,17};
+    t.origin = {2,1};
+    std::array<u32,64> tile;
+    for (unsigned i = 0; i < tile.size(); ++i) tile[i] = 0x10203u*(i+1);
+    struct Pattern {
+        u32 header[4];
+        int width, period, height, stride;
+        u32* pixels;
+    } pattern{{},8,8,8,32,tile.data()};
+    struct EngineBrush {
+        Brush public_part;
+        u64 reserved[2];
+        Pattern* pattern;
+    } brush{{0xffffffff,nullptr},{},&pattern};
+    static_assert(offsetof(EngineBrush,pattern) == 0x20);
+    t.verify("PATCOPY 8x8 shifted brush",[&] {
+        return blt(&t.out.obj,nullptr,nullptr,nullptr,nullptr,&t.dst,nullptr,nullptr,
+                   &brush.public_part,&t.origin,0xf0f0);
+    },[&](int x, int y) { return tile[((y+2)%8)*8+(x+3)%8]; });
+}
+
 void check_packed(Copy copy) {
     Transfer t;
     t.in.obj.format = t.out.obj.format = 5; // BMF_24BPP, padded scanlines
@@ -389,6 +434,11 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
     t.verify("EngStretchBlt 2x",[&] {
         return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
     },[&](int x, int y) { return t.source(x/2,y/2); });
+    Rect mirror{t.dst.right,t.dst.top,t.dst.left,t.dst.bottom};
+    t.output.fill(background);
+    t.verify("horizontal mirror 2x",[&] {
+        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&mirror,&t.src,nullptr,3);
+    },[&](int x, int y) { return t.source(7-x/2,y/2); });
     for (int n : {7,25}) {
         t.src = {2,1,2+n,9};
         t.output.fill(background);
@@ -397,6 +447,7 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
         },[&](int x, int y) { return t.source((2*x+1)*n/32,y); });
     }
     if (guarded_region) fail("unreleased stretch region");
+    if (active_dib) fail("unreleased stretch DIB");
 }
 }  // namespace
 }  // namespace nt
@@ -416,6 +467,7 @@ int main(int argc, char** argv) {
     check_effects(transparent,alpha,gradient,stretch);
     check_clip(copy,blt);
     check_packed(copy);
+    check_pattern(blt);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
     std::thread other(worker);
     worker();
