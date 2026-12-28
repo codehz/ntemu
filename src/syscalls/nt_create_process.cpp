@@ -274,11 +274,10 @@ NTSYS(NtCreateUserProcess) {
     std::string child_console_sock;
     u64 std_want[3] = {0, 0, 0};
     if (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow) {
-        // Create a console host for the child. A windowed request tries a Linux terminal first and
-        // falls back to a hidden console when there is no display/emulator.
+        // Session 0 children get hidden consoles even for CREATE_NEW_CONSOLE.
         std::string sock = console_alloc_socket_path();
         std::string err;
-        bool want_window = child_console == kConsoleAlloc;
+        bool want_window = child_console == kConsoleAlloc && process().session_id != 0;
         bool started = false;
         if (want_window) {
             started = console_spawn_host(sock, false, true, err);

@@ -61,7 +61,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (!ok(s) || existing) return s;
     auto ps = make_proc_state();
     auto p = ps->proc = std::make_shared<Process>();
-    p->session_id = ss.sessions.active_console_id;
+    p->session_id = SessionManager::services;
     auto t = std::make_shared<Thread>();
     p->sync_fd = make_wait_fd();
     t->sync_fd = make_wait_fd();
@@ -583,7 +583,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto p = std::make_shared<Process>();
-            p->session_id = parent->second->proc->session_id;
+            p->session_id = service ? SessionManager::services : parent->second->proc->session_id;
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
             p->image_path = image;

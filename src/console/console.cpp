@@ -83,6 +83,7 @@ bool attach_fd(int fd) {
     proto::BufOut o;
     o.w64(process().pid);
     o.w32(process().console_group);
+    o.w32(process().session_id);
     if (!conproto::send_frame(fd, conproto::Attach, o.b)) return false;
     u32 op = 0;
     std::vector<u8> rsp;
@@ -381,7 +382,8 @@ static NTSTATUS connect_ea(u64 ea, u32 length) {
     if (!std::memcmp(gp<void>(entry + 8), "attach", 7) && size == 8) {
         u64 pid;
         std::memcpy(&pid, gp<void>(entry + 15), sizeof(pid));
-        if (pid == ~0ull) pid = process().parent_pid;
+        // ATTACH_PARENT_PROCESS is a DWORD carried in a pointer-sized EA.
+        if (pid == ~0ull || pid == UINT32_MAX) pid = process().parent_pid;
         auto status = client().get_console(pid, sock);
         if (!ok(status)) return status;
     } else if (!std::memcmp(gp<void>(entry + 8), "broker", 7) && size == 0x208) {

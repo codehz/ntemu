@@ -6,6 +6,13 @@ typedef struct { DWORD type, state, controls, exit, specific, checkpoint, hint; 
 typedef struct { Status status; DWORD pid, flags; } ProcessStatus;
 typedef struct { DWORD type, start, error; WORD *image, *group; DWORD tag; WORD *deps, *account, *display; } Config;
 API DWORD GetLastError(void);
+API DWORD GetCurrentProcessId(void);
+API BOOL ProcessIdToSessionId(DWORD, DWORD*);
+API DWORD WTSGetActiveConsoleSessionId(void);
+API BOOL OpenProcessToken(HANDLE, DWORD, HANDLE*);
+API BOOL GetTokenInformation(HANDLE, DWORD, void*, DWORD, DWORD*);
+ULONG_PTR __readgsqword(DWORD);
+#pragma intrinsic(__readgsqword)
 API char* GetCommandLineA(void);
 API HANDLE OpenSCManagerW(WORD*, WORD*, DWORD);
 API HANDLE CreateServiceW(HANDLE, WORD*, WORD*, DWORD, DWORD, DWORD, DWORD, WORD*, WORD*, DWORD*, WORD*, WORD*, WORD*);
@@ -34,6 +41,54 @@ static __declspec(noreturn) void fail(const char* what, DWORD code) {
     test_out(": ");
     test_out(p);
     test_fail("\n", 1);
+}
+
+static void check_sessions(DWORD service_pid) {
+    BYTE* peb = (BYTE*)__readgsqword(0x60);
+    DWORD session = *(DWORD*)(peb + 0x2c0);
+    if (session != 1) fail("console PEB session", session);
+    typedef DWORD (*Query)(HANDLE, DWORD, void*, DWORD, DWORD*);
+    Query query = (Query)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess");
+    session = ~0u;
+    CHECK(query && !query(GetCurrentProcess(), 24, &session, sizeof(session), 0));
+    if (session != 1) fail("ProcessSessionInformation", session);
+    session = WTSGetActiveConsoleSessionId();
+    if (session != 1) fail("active console session", session);
+    HANDLE token;
+    DWORD size;
+    CHECK(OpenProcessToken(GetCurrentProcess(), 8 /* TOKEN_QUERY */, &token));
+    session = ~0u;
+    CHECK(GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size));
+    if (size != sizeof(session) || session != 1) fail("console token session", session);
+    CHECK(CloseHandle(token));
+    DWORD pid = GetCurrentProcessId();
+    if (pid == service_pid) fail("service reported client PID", pid);
+    session = ~0u;
+    CHECK(ProcessIdToSessionId(pid, &session));
+    if (session != 1) fail("current process session", session);
+    CHECK(ProcessIdToSessionId(service_pid, &session));
+    if (session != 0) fail("remote service session", session);
+}
+
+static void check_events(void) {
+    HANDLE global = OpenEventA(EVENT_ALL_ACCESS, 0, "Global\\NtemuServiceShared");
+    CHECK(global);
+    CHECK(WaitForSingleObject(global, 0) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(global));
+
+    // A live, signaled service-local event must not prevent a fresh console-local creation.
+    if (OpenEventA(EVENT_ALL_ACCESS, 0, "Local\\NtemuServicePrivate") || GetLastError() != 2)
+        fail("service Local event visible or unexpected open error", GetLastError());
+    HANDLE local = CreateEventA(0, 1, 0, "Local\\NtemuServicePrivate");
+    CHECK(local);
+    CHECK(WaitForSingleObject(local, 0) == WAIT_TIMEOUT);
+    HANDLE plain = OpenEventA(EVENT_ALL_ACCESS, 0, "NtemuServicePrivate");
+    CHECK(plain);
+    CHECK(WaitForSingleObject(plain, 0) == WAIT_TIMEOUT);
+    CHECK(SetEvent(local));
+    CHECK(WaitForSingleObject(plain, 0) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(plain));
+    CHECK(CloseHandle(local));
 }
 
 static DWORD await_state(HANDLE service, DWORD target) {
@@ -130,7 +185,8 @@ void mainCRTStartup(void) {
     check_display(service, display);
 
     CHECK(StartServiceW(service, 0, 0));
-    await_state(service, RUNNING);
+    check_sessions(await_state(service, RUNNING));
+    check_events();
     if (mode == 'L') {
         gate("C:\\observed");
         CHECK(CloseServiceHandle(service));

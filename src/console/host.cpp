@@ -44,6 +44,7 @@ std::mutex members_mu;
 struct Member { u32 pid, group; int fd; };
 std::vector<Member> members;
 bool ever_attached = false;
+u32 console_session = 0;  // Fixed by the first attachment under members_mu.
 
 struct Msg {
     u32 con = 0, api = 0;
@@ -635,13 +636,20 @@ void handle_client(int fd) {
         if (op == conproto::Attach) {
             auto id = in.r64();
             auto group = in.r32();
+            auto session = in.r32();
             std::lock_guard guard(members_mu);
             if (!in.ok || !id || id > UINT32_MAX || pid ||
                 std::any_of(members.begin(), members.end(), [id](auto& m) { return m.pid == id; })) break;
+            if (ever_attached && session != console_session) {
+                o.w32(nt::st::ACCESS_DENIED);
+                conproto::send_frame(fd, op, o.b);
+                break;
+            }
             o.w32(0);
             if (!conproto::send_frame(fd, op, o.b)) break;
             pid = static_cast<u32>(id);
             members.push_back({pid, group, fd});
+            console_session = session;
             ever_attached = true;
             continue;
         } else if (op == conproto::GetServerPid) {

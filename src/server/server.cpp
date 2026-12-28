@@ -45,6 +45,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::INVALID_CID);
             const auto& ps = *target->second;
             if (!ps.system_kind.empty() || services.contains(pid)) return reply_status(conn, st::ACCESS_DENIED);
+            if (ps.proc->session_id != caller->second->proc->session_id) return reply_status(conn, st::ACCESS_DENIED);
             if (ps.live_console.empty()) return reply_status(conn, st::INVALID_HANDLE);
             BufOut out;
             out.w32(st::SUCCESS);

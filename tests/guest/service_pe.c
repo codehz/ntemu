@@ -5,6 +5,13 @@ typedef struct { WORD *name; void (__stdcall *main)(DWORD, WORD**); } Entry;
 typedef struct { DWORD type, state, controls, exit, specific, checkpoint, hint; } Status;
 typedef DWORD (__stdcall *Handler)(DWORD, DWORD, void*, void*);
 API DWORD GetLastError(void);
+API DWORD GetCurrentProcessId(void);
+API BOOL ProcessIdToSessionId(DWORD, DWORD*);
+API DWORD WTSGetActiveConsoleSessionId(void);
+API BOOL OpenProcessToken(HANDLE, DWORD, HANDLE*);
+API BOOL GetTokenInformation(HANDLE, DWORD, void*, DWORD, DWORD*);
+ULONG_PTR __readgsqword(DWORD);
+#pragma intrinsic(__readgsqword)
 API BOOL StartServiceCtrlDispatcherW(Entry*);
 API HANDLE RegisterServiceCtrlHandlerExW(WORD*, Handler, void*);
 API BOOL SetServiceStatus(HANDLE, Status*);
@@ -35,6 +42,26 @@ static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) 
     return 0;
 }
 
+static void check_session(void) {
+    BYTE* peb = (BYTE*)__readgsqword(0x60);
+    if (*(DWORD*)(peb + 0x2c0) != 0) test_fail("service_pe: PEB session not zero\n", 1);
+    typedef DWORD (*Query)(HANDLE, DWORD, void*, DWORD, DWORD*);
+    Query query = (Query)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess");
+    DWORD session = ~0u, size;
+    if (!query || query(GetCurrentProcess(), 24, &session, sizeof(session), 0) || session)
+        test_fail("service_pe: ProcessSessionInformation failed\n", 1);
+    session = ~0u;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session != 0)
+        test_fail("service_pe: current process session not zero\n", 1);
+    if (WTSGetActiveConsoleSessionId() != 1) test_fail("service_pe: active console not one\n", 1);
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), 8, &token)) test_fail("service_pe: TOKEN_QUERY failed\n", 1);
+    session = ~0u;
+    if (!GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size) ||
+        size != sizeof(session) || session != 0) test_fail("service_pe: token session not zero\n", 1);
+    if (!CloseHandle(token)) test_fail("service_pe: close token failed\n", 1);
+}
+
 static void __stdcall service_main(DWORD argc, WORD** argv) {
     (void)argc;
     (void)argv;
@@ -43,9 +70,16 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     registration = RegisterServiceCtrlHandlerExW(name, control, event);
     if (!registration) test_fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
+    check_session();
+    // Publish both events before RUNNING and keep them alive through the client's probes.
+    HANDLE global = CreateEventA(0, 1, 1, "Global\\NtemuServiceShared");
+    HANDLE local = CreateEventA(0, 1, 1, "Local\\NtemuServicePrivate");
+    if (!global || !local) test_fail("service_pe: create named events failed\n", 1);
     report(RUNNING, 0, "service_pe: RUNNING failed\n");
     DWORD result = WaitForSingleObject(event, 60000);
     DWORD error = result == 0xffffffff ? GetLastError() : result;
+    CloseHandle(local);
+    CloseHandle(global);
     CloseHandle(event);
     if (error) test_out("service_pe: stop event wait failed or timed out\n");
     report(STOPPED, error, "service_pe: STOPPED failed\n");
