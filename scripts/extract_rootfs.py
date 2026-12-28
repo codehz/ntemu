@@ -48,6 +48,8 @@ FILES = [
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
     "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
+    "IconCodecService.dll", "WindowsCodecsExt.dll", "PhotoMetadataHandler.dll",
+    "thumbcache.dll", "zh-CN/thumbcache.dll.mui",
     "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
     "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",

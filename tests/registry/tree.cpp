@@ -72,7 +72,10 @@ int main() {
     CHECK(software.hive_root && open_key(tree, software.id, u"").id == software.id);
     auto version = open_key(tree, software.id, u"Microsoft\\Windows NT\\CurrentVersion");
     CHECK(version.path == software.path + u"\\Microsoft\\Windows NT\\CurrentVersion");
-    values(tree, version.id, u"systemroot", u"X:\\Windows");
+    values(tree, version.id, u"systemroot", u"C:\\Windows");
+    auto thumbnails = open_key(tree, software.id,
+        u"Classes\\CLSID\\{50EF4544-AC9F-4A8E-B21B-8A26180DB13F}\\InprocServer32");
+    values(tree, thumbnails.id, u"", u"C:\\Windows\\System32\\thumbcache.dll");
 
     auto system = open_key(tree, 0, u"\\REGISTRY\\MACHINE\\SYSTEM");
     auto alias = open_key(tree, system.id, u"CurrentControlSet", kOpenLink);

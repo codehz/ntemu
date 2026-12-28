@@ -159,7 +159,9 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX8 通用文件对话框**：在有内容的 Windows 目录检查文件夹名、日期、类型和工具栏背景。`user_file_dialog` 独立验证原版“打开”和“另存为”取消时返回 FALSE、扩展错误为 0 且所有者重新启用。当前经典记事本在查询扩展错误之前就会自行显示 `FileDialog` 提示，不拦截应用提示。
 
-**UX8 目录浏览**：Xvfb 与 Sway headless 在 300% 下检查原版工具栏彩色图标、中文列标题、列表行文件夹图标和双击进入文件夹。已有 rootfs 需补提取 `Windows/System32/zh-CN/propsys.dll.mui`。原版工具栏仍使用 16×16 资源；完整 Shell 命名空间、远程 COM 与实体桌面未验收。
+**UX8 目录浏览**：Xvfb 与 Sway headless 在 300% 下检查原版工具栏彩色图标、中文列标题、列表行文件夹图标和双击进入文件夹。已有 rootfs 需补提取 `Windows/System32/zh-CN/propsys.dll.mui`。完整 Shell 命名空间、远程 COM 与实体桌面未验收。
+
+**UX8 文件预览**：Xvfb 与 Sway headless 在 300% 下用原版“打开”对话框检查工具栏、文本和程序图标，以及大图视图中的 JPEG、BMP、PNG 内容缩略图。已有 rootfs 需按提取清单补齐 `thumbcache.dll`、图标和图像编解码组件。未验收视频及第三方预览处理程序。
 
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 

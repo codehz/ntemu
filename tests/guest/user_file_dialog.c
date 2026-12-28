@@ -28,6 +28,12 @@ __declspec(dllimport) BOOL PostMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) HANDLE GetParent(HANDLE);
 __declspec(dllimport) BOOL IsWindowEnabled(HANDLE);
 __declspec(dllimport) BOOL InitCommonControlsEx(const DWORD*);
+__declspec(dllimport) HANDLE FindWindowExW(HANDLE, HANDLE, const WORD*, const WORD*);
+__declspec(dllimport) LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL ImageList_GetIconSize(HANDLE, int*, int*);
+__declspec(dllimport) int ImageList_GetImageCount(HANDLE);
+__declspec(dllimport) DWORD GetDpiForWindow(HANDLE);
+__declspec(dllimport) BOOL SetProcessDPIAware(void);
 
 static HANDLE owner, dialog;
 static LONG_PTR __stdcall cancel(HANDLE child, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
@@ -35,6 +41,14 @@ static LONG_PTR __stdcall cancel(HANDLE child, unsigned msg, ULONG_PTR wp, LONG_
     if (msg == 0x4e && ((DWORD*)lp)[4] == (DWORD)-601) { // WM_NOTIFY, CDN_INITDONE
         dialog = GetParent(child);
         CHECK(dialog && !IsWindowEnabled(owner));
+        HANDLE bar = FindWindowExW(dialog, 0, L"ToolbarWindow32", 0);
+        CHECK(bar);
+        HANDLE images = (HANDLE)SendMessageW(bar, 0x431, 0, 0); // TB_GETIMAGELIST
+        int width, height;
+        DWORD dpi = GetDpiForWindow(bar);
+        int size = dpi >= 144 ? (16 * dpi + 48) / 96 : 16;
+        CHECK(images && ImageList_GetIconSize(images, &width, &height));
+        CHECK(width == size && height == size && ImageList_GetImageCount(images) >= 17);
         CHECK(PostMessageW(dialog, 0x111, 2, 0)); // WM_COMMAND, IDCANCEL
     }
     return 0;
@@ -42,6 +56,7 @@ static LONG_PTR __stdcall cancel(HANDLE child, unsigned msg, ULONG_PTR wp, LONG_
 
 void mainCRTStartup(void) {
     static WORD path[260];
+    SetProcessDPIAware();
     const DWORD controls[2] = {sizeof(controls), 0x42ff}; // Win95, UserEx and standard classes
     CHECK(InitCommonControlsEx(controls));
     owner = create_window(L"Static", L"Owner", 0);

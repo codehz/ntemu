@@ -77,6 +77,7 @@ private:
     NTSTATUS node(u64 id, const Delta*& out) const;
     NTSTATUS child(u64 id, NameView name, u64& result) const;
     NTSTATUS resolve(u64 root, NameView path, u32 options, u64& id, unsigned depth = 0) const;
+    RegValue base_value(u64 id, HiveValue&& native) const;
     NTSTATUS value(u64 id, NameView name, RegValue& result) const;
     bool proxy_configured() const;
     NTSTATUS info(u64 id, RegKeyInfo& out, bool full = false);

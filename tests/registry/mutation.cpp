@@ -103,5 +103,30 @@ int main() {
     commit(request(Command::DeleteValue, alias, u"symboliclinkvalue"), alias, 4);
     CHECK(tree.read(request(Command::Open, first, link.name), reply) != st::SUCCESS);
     CHECK(read(request(Command::Open, first, link.name, kOpenLink)) == alias);
+
+    // Shadow an actual SOFTWARE value: the key still has a base hive ID.
+    auto version = read(request(Command::Open, software, u"Microsoft\\Windows NT\\CurrentVersion"));
+    auto shadow = request(Command::SetValue, version, u"SystemRoot");
+    constexpr char16_t guest[] = u"X:\\Windows\\Guest";
+    auto data = reinterpret_cast<const u8*>(guest);
+    shadow.data.assign(data, data + sizeof(guest));
+    for (u32 type : {1u, 2u}) {
+        shadow.type = type;
+        commit(shadow, version, 4);
+        read(request(Command::QueryValue, version, shadow.name));
+        CHECK(reply.values.front().type == type && reply.values.front().data == shadow.data);
+        read(request(Command::QueryKey, version));
+        const auto count = reply.key.values;
+        auto enumerate = request(Command::EnumValue, version);
+        unsigned matches = 0;
+        for (; enumerate.index < count; ++enumerate.index) {
+            read(enumerate);
+            const auto& v = reply.values.front();
+            if (v.name != shadow.name) continue;
+            CHECK(v.type == type && v.data == shadow.data);
+            ++matches;
+        }
+        CHECK(matches == 1);
+    }
     return 0;
 }

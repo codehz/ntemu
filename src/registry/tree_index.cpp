@@ -85,7 +85,7 @@ NTSTATUS Tree::enum_value(u64 id, u32 i, RegValue& result) {
         HiveValue v;
         status = hive(id)->value(static_cast<u32>(id), slot, v);
         if (status != st::SUCCESS) return status;
-        result = {0, std::move(v.name), v.type, {v.data.begin(), v.data.end()}};
+        result = base_value(id, std::move(v));
     }
     return st::SUCCESS;
 }

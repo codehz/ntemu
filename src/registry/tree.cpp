@@ -482,6 +482,24 @@ NTSTATUS Tree::resolve(u64 root, NameView path, u32 options, u64& id, unsigned d
     return st::SUCCESS;
 }
 
+RegValue Tree::base_value(u64 id, HiveValue&& native) const {
+    RegValue result{0, std::move(native.name), native.type, {native.data.begin(), native.data.end()}};
+    // Offline SOFTWARE embeds the image drive. Only adjust the returned UTF-16 copy.
+    constexpr u32 regSz = 1, regExpandSz = 2;
+    constexpr NameView root = u"X:\\Windows";
+    auto& data = result.data;
+    if ((id >> 32) != static_cast<u32>(HiveId::Software) ||
+        (result.type != regSz && result.type != regExpandSz) ||
+        data.size() % 2 || data.size() < root.size() * 2) return result;
+
+    auto unit = [&](size_t i) { return char16_t(data[2 * i] | (data[2 * i + 1] << 8)); };
+    for (size_t i = 0; i < root.size(); ++i)
+        if (names_.upper(unit(i)) != names_.upper(root[i])) return result;
+    if (data.size() == root.size() * 2 || unit(root.size()) == 0 || unit(root.size()) == u'\\')
+        data[0] = 'C';
+    return result;
+}
+
 NTSTATUS Tree::value(u64 id, NameView name, RegValue& result) const {
     const Delta* key;
     auto status = node(id, key);
@@ -500,7 +518,7 @@ NTSTATUS Tree::value(u64 id, NameView name, RegValue& result) const {
     HiveValue native;
     status = view->find_value(static_cast<u32>(id), name, native);
     if (!ok(status)) return status;
-    result = {0, std::move(native.name), native.type, {native.data.begin(), native.data.end()}};
+    result = base_value(id, std::move(native));
     return st::SUCCESS;
 }
 
