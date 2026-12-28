@@ -293,9 +293,9 @@ path 为空，不能返回 `STATUS_INVALID_PARAMETER`。
 ## CSR SharedSection / ApiPort 替身
 
 来源：PocketNT `kernel/src/nt/csr.cpp`（[链接](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/csr.cpp)）。
-ntemu 的 `src/services/csr.cpp` 做了单进程最小版：
+ntemu 在 kernel server 初始化 Session 命名空间时发布以下对象，由 `src/services/csr.cpp` 提供静态布局和客户端 ABI：
 
-- 匿名 `SectionImage`：`memfd` 0x10000 字节，`SEC_COMMIT`，`PAGE_READWRITE`，宿主有可写别名。
+- `SharedSection`：每实例一份 0x10000 字节的 `memfd`，`SEC_COMMIT`、`PAGE_READONLY`。填充后撤销可写映射并封印写入和大小变化；USER32 与按名称打开的视图共用该文件。
 - 命名对象：
   - `\Sessions\1\Windows\SharedSection`（section）
   - `\Sessions\1\Windows\ApiPort`（Port，csr = true）
@@ -319,7 +319,7 @@ ntemu 的 `src/services/csr.cpp` 做了单进程最小版：
   `TotalLength=+0x02`、`Type=+0x04`、`ApiNumber=+0x30`、`ReturnValue=+0x34`、`Data=+0x40`；
   当前处理的 CSR API：`0x00000000` ClientConnect（为 USER32 返回可读的服务器共享数据，
   支持控制台程序加载 USER32，不提供窗口或桌面服务）、`0x0001001E`
-  SxsCreateActivationContext（复用 `PEB->ActivationContextData`，缺失时返回 `STATUS_RESOURCE_NAME_NOT_FOUND`）、其它返回成功并记日志。
+  SxsCreateActivationContext（复用 `PEB->ActivationContextData`，缺失时返回 `STATUS_RESOURCE_NAME_NOT_FOUND`）。`process.exe` 中 KERNELBASE 在 `NtCreateUserProcess` 后发送 `1:29`（总长 `0x258`），需确认成功，否则会终止刚创建的子进程。未识别的 API 编号返回 `STATUS_NOT_SUPPORTED`。
   回包时把 `Type` 设为 `kLpcReply=2`，`ReturnValue` 写结果。
 
 ## Rootfs / 镜像提取

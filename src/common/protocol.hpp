@@ -35,7 +35,7 @@ enum class Op : u32 {
     CreateSection = 24,
     OpenSection = 25,
     ExtendSection = 26,
-    CreatePort = 27,
+    // 27 retired: the Session owns the CSR port.
     ProcessStatus = 28,
     OpenFile = 29,
     SetFileDelete = 30,

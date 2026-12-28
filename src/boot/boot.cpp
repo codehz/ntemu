@@ -385,8 +385,6 @@ static std::vector<std::u16string> default_environment() {
 
 
 
-void csr_init();
-
 static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
     for (const auto& ih : inherited) {
         if (ih.kind == 2) {
@@ -464,7 +462,6 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     auto& proc = *proc_ptr;
 
     setup_kusd();
-    csr_init();
 
     // ntdll first: it tells us the system call numbers of this Windows build.
     NTSTATUS s;

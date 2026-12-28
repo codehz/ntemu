@@ -1,0 +1,71 @@
+"""Check CSR SharedSection identity across live clients and independent servers."""
+from contextlib import ExitStack, contextmanager
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+ntemu, fixture = sys.argv[1:] or ("./build/ntemu", "build/tests/csr.exe")
+
+def backing(proc):
+    # Split VMAs can still refer to a single memfd. Compare device and inode,
+    # not the common memfd name or the guest virtual address.
+    identities = set()
+    with open(f"/proc/{proc.pid}/maps", "rb") as maps:
+        for line in maps:
+            fields = line.split()
+            if fields[5:6] == [b"/memfd:csr-shared"]:
+                if b'w' in fields[1]:
+                    raise RuntimeError(f"guest {proc.pid}: writable CSR mapping")
+                identities.add((fields[3], int(fields[4])))
+    if len(identities) != 1 or not next(iter(identities))[1]:
+        raise RuntimeError(f"guest {proc.pid}: expected one CSR backing, got {identities}")
+    return identities.pop()
+
+
+@contextmanager
+def guest(socket):
+    with subprocess.Popen(
+        [ntemu, "--log", "0", fixture, "hold"],
+        env=dict(os.environ, NTEMU_SERVER=str(socket)),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 20
+            marker = b"csr ready\n"
+            received = b""
+            while len(received) < len(marker):
+                remaining = max(0, deadline - time.monotonic())
+                if not select.select([proc.stdout], [], [], remaining)[0]:
+                    raise RuntimeError(f"guest {proc.pid}: readiness timeout after {received!r}")
+                chunk = os.read(proc.stdout.fileno(), len(marker) - len(received))
+                received += chunk
+                if not chunk or not marker.startswith(received):
+                    raise RuntimeError(f"guest {proc.pid}: expected {marker!r}, got {received!r}")
+            yield proc
+            proc.stdin.write(b"x")
+            proc.stdin.flush()
+            if proc.wait(timeout=20):
+                raise RuntimeError(f"guest {proc.pid}: exit {proc.returncode}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+with tempfile.TemporaryDirectory() as tmp, ExitStack() as peers:
+    server = Path(tmp) / "a.sock"
+    # Keep the second client alive past the first client's exit.
+    with guest(server) as first:
+        original = backing(first)
+        second = peers.enter_context(guest(server))
+        if backing(second) != original:
+            raise RuntimeError("same-server clients mapped different CSR backings")
+    with guest(server) as third, guest(Path(tmp) / "b.sock") as other:
+        if backing(second) != original or backing(third) != original:
+            raise RuntimeError("CSR backing changed after the first client exited")
+        if backing(other) == original:
+            raise RuntimeError("independent servers shared a CSR backing")
+print("PASS CSR session backing identity and isolation")

@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "key_security.hpp"
+#include "csr.hpp"
 
 namespace nt::server {
 
@@ -84,6 +85,23 @@ void Server::init_namespace() {
         ss.add_object(d);
         k.ns().insert(path, d, existing);
     }
+    auto publish = [&](const char16_t* path, const std::shared_ptr<Object>& obj) {
+        obj->permanent = true;
+        ss.add_object(obj);
+        std::shared_ptr<Object> existing;
+        if (!k.ns().insert(path, obj, existing)) _exit(70);
+    };
+    auto section = std::make_shared<ServerSection>();
+    section->fd = csr_create_section();
+    section->attrs = SEC_COMMIT;
+    section->prot = PAGE_READONLY;
+    section->size = csr_section_size;
+    section->nt_path = csr_section_name;
+    publish(csr_section_name, section);
+    auto port = std::make_shared<Port>();
+    port->csr = true;
+    publish(u"\\Sessions\\1\\Windows\\ApiPort", port);
+
     // Built-in services are ready at bootstrap. SCM clients should attempt
     // the service connection immediately (unavailable services still fail).
     auto ready_event = [&](const char16_t* path) {

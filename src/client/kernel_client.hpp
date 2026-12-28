@@ -216,7 +216,6 @@ public:
     NTSTATUS set_thread_suspended(u64 objid, bool suspended, bool* prev);
     void disconnect();
     NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc, int* gate_fd = nullptr);
-    NameInfo create_port(const std::u16string& name, bool csr, u32 flags, bool acquire);
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                      const std::u16string& cwd, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,

@@ -109,6 +109,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 ### CSR / ALPC
 
+每个实例的 Session 1 持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
+
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 
 `LSASSPIRPC` 与 SCM 共用 LocalSystem 宿主。`GetUserNameExW` 按调用进程身份返回名称，不使用宿主身份。SSPI 目录中的名称和说明位于调用进程的一块私有内存中，释放 RPC 消息后仍然有效，使用 `LsaFreeReturnBuffer` 一次释放。此端点不提供完整 LSASS 认证。

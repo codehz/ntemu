@@ -521,8 +521,12 @@ NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
 NTSYS(NtConnectPort) {
     // (PortHandle, PortName, SecurityQos, ClientView, ServerView, MaxMessageLength,
     //  ConnectionInformation, ConnectionInformationLength)
-    csr_init();
-    std::u16string path = read_ustr(c.arg(1));
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(1), sizeof(UnicodeString))) return st::ACCESS_VIOLATION;
+    auto name = *gp<UnicodeString>(c.arg(1));
+    if ((name.Length & 1) || name.Length > name.MaximumLength) return st::INVALID_PARAMETER;
+    if (!vm.readable(name.Buffer, name.Length)) return st::ACCESS_VIOLATION;
+    std::u16string path(gp<char16_t>(name.Buffer), name.Length / 2);
     auto ni = client().lookup_name(path);
     if (!nt::ok(ni.status)) {
         LOG_INFO("[port] %s not found", narrow(path).c_str());
@@ -543,7 +547,7 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
-    if (port->csr) return csr_send(c.arg(2), c.arg(4));
+    if (port->csr) return csr_send(c.arg(2), c.arg(4), c.arg(5));
     auto flags = c.arg32(1);
     bool reply = flags & kReply;
     bool sync = flags & kSyncRequest;

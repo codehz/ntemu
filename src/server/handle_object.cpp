@@ -164,15 +164,12 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::LookupName:
         case Op::CreateDirectory:
-        case Op::CreateLink:
-        case Op::CreatePort: {
+        case Op::CreateLink: {
             close_in_fd();
             auto name = in.rstr();
             u32 flags = in.r32();
             bool lookup = op == Op::LookupName;
             bool follow = lookup ? in.r8() != 0 : op != Op::CreateLink;
-            bool csr = op == Op::CreatePort && in.r8();
-            bool acquire = op != Op::CreatePort || in.r8();
             std::u16string target;
             if (op == Op::CreateLink) target = in.rstr();
             if (!in.ok || !conn.pid || (op == Op::CreateLink && target.empty())) {
@@ -191,8 +188,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             bool create = !obj;
             if (!lookup) {
-                ObjType kind = op == Op::CreateDirectory ? ObjType::Directory :
-                               op == Op::CreateLink ? ObjType::SymbolicLink : ObjType::Port;
+                ObjType kind = op == Op::CreateDirectory ? ObjType::Directory : ObjType::SymbolicLink;
                 if (obj) {
                     if (obj->type != kind || !(flags & OBJ_OPENIF)) {
                         reply_status(conn, obj->type != kind ? st::OBJECT_TYPE_MISMATCH : st::OBJECT_NAME_COLLISION);
@@ -201,13 +197,8 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     s = st::OBJECT_NAME_EXISTS;
                 } else if (kind == ObjType::Directory) {
                     obj = std::make_shared<Object>(kind);
-                } else if (kind == ObjType::SymbolicLink) {
-                    obj = std::make_shared<SymbolicLink>(std::move(target));
                 } else {
-                    auto port = std::make_shared<Port>();
-                    port->csr = csr;
-                    port->permanent = csr;
-                    obj = std::move(port);
+                    obj = std::make_shared<SymbolicLink>(std::move(target));
                 }
             }
             const auto* link = obj->type == ObjType::SymbolicLink ? static_cast<SymbolicLink*>(obj.get()) : nullptr;
@@ -225,7 +216,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             u64 id = ss.id_of(obj.get());
             if (!id) id = ss.add_object(obj);
-            ss.acquire_if(conn.pid, id, acquire);
+            ss.acquire(conn.pid, id);
             BufOut o;
             o.w32(s);
             o.w64(id);

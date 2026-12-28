@@ -190,15 +190,6 @@ std::vector<DirEntry> KernelClient::list_directory(u64 objid, NTSTATUS& status) 
     return out;
 }
 
-NameInfo KernelClient::create_port(const std::u16string& name, bool csr, u32 flags, bool acquire) {
-    BufOut o;
-    o.wstr(name);
-    o.w32(flags);
-    o.w8(csr);
-    o.w8(acquire);
-    return name_request(Op::CreatePort, o);
-}
-
 DescribeInfo KernelClient::describe_object(u64 objid) {
     BufOut o;
     o.w64(objid);

@@ -279,9 +279,6 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             sec->nt_path = nt_path;
             sec->host_path = host_path;
             sec->fd = fd;
-            auto up = upcase(name);
-            bool session_obj = !name.empty() && up.rfind(u"\\SESSIONS\\1\\WINDOWS\\", 0) == 0;
-            if (session_obj) sec->permanent = true;
             u64 id = ss.add_object(sec);
             if (!name.empty()) {
                 std::shared_ptr<Object> old;

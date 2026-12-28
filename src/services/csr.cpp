@@ -2,8 +2,8 @@
 //
 // ntdll and kernelbase connect every Win32 process to csrss: they open the session's
 // SharedSection, connect to ApiPort with NtConnectPort, map the shared section read-only and
-// send API messages with NtAlpcSendWaitReceivePort. We have no server process, so the shared
-// section is built here and the port answers in place.
+// send API messages with NtAlpcSendWaitReceivePort. The kernel server builds the immutable
+// Session image; the client handles messages and maps replies in its own address space.
 #include "csr.hpp"
 
 #include <fcntl.h>
@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 #include <cstring>
-#include <vector>
+#include <mutex>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -29,7 +29,9 @@
 namespace nt {
 
 namespace {
-constexpr u64 kSharedSize = 0x10000;
+constexpr u64 kSharedSize = csr_section_size;
+constexpr u64 kUserOffset = 0x2000;
+constexpr u16 kMaxMessage = 0x3B8;
 constexpr u64 kServerBase = 0x7FF000000000ull;  // where the shared section is "in the server"
 constexpr u64 kCsrProcessId = 0x1F0;
 
@@ -46,14 +48,9 @@ constexpr u64 Data = 0x40;         // API-specific body
 constexpr u16 kLpcReply = 2;
 
 struct CsrShared {
-    std::shared_ptr<SectionImage> section;
-    std::shared_ptr<Port> port;
     u8* host = nullptr;  // our writable alias
     u64 guest = 0;       // the server's address of the section
     u64 used = 0;
-    u64 static_server_data = 0;  // guest address of the PVOID[] indexed by server dll
-    u64 user_view = 0;  // client mapping of the window server data
-    u64 user_data = 0;
 
     u64 alloc(u64 n, u64 align = 8) {
         used = align_up(used, align);
@@ -76,35 +73,25 @@ struct CsrShared {
     }
 };
 
-CsrShared& shared() {
-    static CsrShared ss;
-    static bool once = false;
-    if (once) return ss;
-    once = true;
-    auto sec = std::make_shared<SectionImage>();
-    sec->image = false;
-    sec->size = kSharedSize;
-    sec->prot = PAGE_READWRITE;
-    sec->attrs = SEC_COMMIT;
-    sec->fd = static_cast<int>(syscall(SYS_memfd_create, "csr-shared", MFD_CLOEXEC | MFD_NOEXEC_SEAL));
-    if (sec->fd < 0 || ftruncate(sec->fd, kSharedSize) != 0) {
+}  // namespace
+
+int csr_create_section() {
+    CsrShared ss;
+    int fd = syscall(SYS_memfd_create, "csr-shared", MFD_CLOEXEC | MFD_NOEXEC_SEAL | MFD_ALLOW_SEALING);
+    if (fd < 0 || ftruncate(fd, kSharedSize) != 0) {
         logf("fatal: cannot create the CSR shared section");
         _exit(70);
     }
-    sec->owns_fd = true;
-    void* host = mmap(nullptr, kSharedSize, PROT_READ | PROT_WRITE, MAP_SHARED, sec->fd, 0);
+    void* host = mmap(nullptr, kSharedSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (host == MAP_FAILED) {
         logf("fatal: cannot map the CSR shared section");
         _exit(70);
     }
-    ss.section = sec;
     ss.host = static_cast<u8*>(host);
-    std::memset(ss.host, 0, kSharedSize);
     ss.guest = kServerBase;
 
     // PVOID ReadOnlyStaticServerData[16], one per server dll; 1 is basesrv.
     u64 table = ss.alloc(16 * 8);
-    ss.static_server_data = ss.guest + table;
 
     // BASE_STATIC_SERVER_DATA.
     constexpr u64 kBaseSize = 0x1000;
@@ -122,54 +109,55 @@ CsrShared& shared() {
     // kernelbase relocates the block's string pointers by Self minus where the block says it is.
     *reinterpret_cast<u64*>(b + 0x9E8) = ss.guest + base;
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
-    ss.user_data = ss.alloc(0x8000, kPage);
+    if (ss.alloc(0x8000, kPage) != kUserOffset) _exit(70);
     // CharToOemA translates in place through SERVERINFO. The guest uses CP936
     // for both ANSI and OEM, so even DBCS lead and trail bytes are unchanged.
-    auto* ansi_to_oem = ss.host + ss.user_data + 0x664;
+    auto* ansi_to_oem = ss.host + kUserOffset + 0x664;
     for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
 
-    auto si = client().create_section(u"\\Sessions\\1\\Windows\\SharedSection", false, OBJ_OPENIF | OBJ_CASE_INSENSITIVE, false, sec->attrs,
-                                      sec->prot, sec->size, u"\\Sessions\\1\\Windows\\SharedSection", u"", sec->fd);
-    if (!nt::ok(si.status)) {
-        logf("fatal: cannot register CSR shared section (0x%x)", si.status);
+    if (munmap(host, kSharedSize) || fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) {
+        logf("fatal: cannot seal CSR shared section");
         _exit(70);
     }
-    if (si.fd >= 0) ::close(si.fd);
-    sec->server_obj = si.objid;
-    ss.port = std::make_shared<Port>();
-    ss.port->csr = true;
-    auto pi = client().create_port(u"\\Sessions\\1\\Windows\\ApiPort", true, OBJ_OPENIF | OBJ_CASE_INSENSITIVE, false);
-    if (!nt::ok(pi.status)) {
-        logf("fatal: cannot register CSR ApiPort (0x%x)", pi.status);
-        _exit(70);
-    }
-    ss.port->server_obj = pi.objid;
-    return ss;
+    return fd;
 }
 
+namespace {
 // Win11 x64 USERCONNECT: version fields followed by SHAREDINFO at +8.
 // USER32 reads SERVERINFO even in a console process with no desktop objects.
 NTSTATUS connect_user(u64 info, u32 size) {
     if (size != 0x248) return st::INFO_LENGTH_MISMATCH;
     auto& vm = AddressSpace::get();
     if (!vm.writable(info, size)) return st::ACCESS_VIOLATION;
-    auto& ss = shared();
-    if (!ss.user_view) {
-        NTSTATUS s = vm.map_view(ss.user_view, kSharedSize, MEM_MAPPED, PAGE_READONLY,
-                                 ss.section->fd, 0, true, ss.section);
+    static std::mutex lock;
+    static u64 user_view = 0;
+    std::lock_guard guard(lock);
+    if (!user_view) {
+        auto si = client().open_section(csr_section_name, OBJ_CASE_INSENSITIVE);
+        if (!ok(si.status)) return si.status;
+        auto section = std::make_shared<SectionImage>();
+        section->server_obj = si.objid;
+        section->fd = si.fd;
+        section->owns_fd = true;
+        section->size = si.size;
+        section->attrs = si.attrs;
+        section->prot = si.prot;
+        section->nt_path = si.nt_path;
+        auto s = vm.map_view(user_view, kSharedSize, MEM_MAPPED, PAGE_READONLY, si.fd, 0, true, section);
+        client().release_object(si.objid);
         if (!ok(s)) return s;
     }
     std::memset(gp<void>(info + 8), 0, size - 8);
-    *gp<u64>(info + 8) = ss.user_view + ss.user_data;
+    *gp<u64>(info + 8) = user_view + kUserOffset;
     return st::SUCCESS;
 }
 
-NTSTATUS handle_csr_api(u64 m) {
-    u32 api = *gp<u32>(m + msg::ApiNumber);
+NTSTATUS handle_csr_api(u64 m, u32 api, u16 total) {
     u32 dll = api >> 16, number = api & 0xFFFF;
-    LOG_TRACE("[csr] api %u:%u", dll, number);
+    LOG_TRACE("[csr] api %u:%u total=%x", dll, number, total);
     switch (api) {
         case 0x00000000: {  // ClientConnect: {ServerDllIndex, ConnectionInfo, ConnectionInfoSize}
+            if (total < msg::Data + 20) return st::INFO_LENGTH_MISMATCH;
             u64 data = m + msg::Data;
             u32 index = *gp<u32>(data);
             u64 info = *gp<u64>(data + 8);
@@ -178,7 +166,12 @@ NTSTATUS handle_csr_api(u64 m) {
             if (index == 3) return connect_user(info, size);
             return st::SUCCESS;
         }
+        case 0x0001001D:
+            // KERNELBASE notifies basesrv after NtCreateUserProcess. The server
+            // already owns the suspended child; no second registration needed.
+            return st::SUCCESS;
         case 0x0001001E: {  // basesrv SxsCreateActivationContext: output activation context pointer
+            if (total < msg::Data + 0xC0) return st::INFO_LENGTH_MISMATCH;
             // A successful null result makes CreateActCtxWWorker abort DLL
             // loading with STATUS_INVALID_PARAMETER instead of using the
             // loader's normal missing-manifest path.
@@ -191,22 +184,32 @@ NTSTATUS handle_csr_api(u64 m) {
         }
         default:
             LOG_INFO("[csr] api %u:%u not handled", dll, number);
-            return st::SUCCESS;
+            return st::NOT_SUPPORTED;
     }
 }
 
 }  // namespace
 
-void csr_init() { shared(); }
-
-NTSTATUS csr_send(u64 send, u64 recv) {
+NTSTATUS csr_send(u64 send, u64 recv, u64 length) {
     if (!send) return st::INVALID_PARAMETER;
-    NTSTATUS result = handle_csr_api(send);
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(send, 0x28)) return st::ACCESS_VIOLATION;
+    u16 total = *gp<u16>(send + msg::TotalLength);
+    u16 data = *gp<u16>(send + msg::DataLength);
+    if (total < msg::Data || total > kMaxMessage || data != total - 0x28) return st::INVALID_PARAMETER;
+    if (!vm.readable(send, total)) return st::ACCESS_VIOLATION;
     if (recv) {
-        if (recv != send) {
-            u16 total = *gp<u16>(send + msg::TotalLength);
-            std::memmove(gp<void>(recv), gp<void>(send), total);
+        if (!vm.writable(length, sizeof(u64))) return st::ACCESS_VIOLATION;
+        if (*gp<u64>(length) < total) {
+            *gp<u64>(length) = total;
+            return st::BUFFER_TOO_SMALL;
         }
+        if (!vm.writable(recv, total)) return st::ACCESS_VIOLATION;
+    }
+    NTSTATUS result = handle_csr_api(send, *gp<u32>(send + msg::ApiNumber), total);
+    if (recv) {
+        if (recv != send) std::memmove(gp<void>(recv), gp<void>(send), total);
+        *gp<u64>(length) = total;
         *gp<u16>(recv + msg::Type) = kLpcReply;
         *gp<u32>(recv + msg::ReturnValue) = result;
     }
@@ -214,7 +217,19 @@ NTSTATUS csr_send(u64 send, u64 recv) {
 }
 
 NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info, u64 length) {
-    auto& ss = shared();
+    auto& vm = AddressSpace::get();
+    auto fail = [&](NTSTATUS s) {
+        client().release_object(object_id);
+        return s;
+    };
+    if (!vm.writable(out, sizeof(u64)) || (view && !vm.writable(view, 0x30)) ||
+        (sv && !vm.writable(sv, 0x18)) || (mml && !vm.writable(mml, sizeof(u32))) ||
+        (length && !vm.writable(length, sizeof(u32)))) return fail(st::ACCESS_VIOLATION);
+    u32 len = length ? *gp<u32>(length) : 0;
+    if (info && (len < 0x30 || len > kMaxMessage)) return fail(st::INFO_LENGTH_MISMATCH);
+    if (info && !vm.writable(info, len)) return fail(st::ACCESS_VIOLATION);
+    if ((view && *gp<u32>(view) != 0x30) || (sv && *gp<u32>(sv) != 0x18))
+        return fail(st::INFO_LENGTH_MISMATCH);
     auto port = std::make_shared<Port>();
     port->csr = true;
     port->server_obj = object_id;
@@ -222,18 +237,14 @@ NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info
     if (view) {
         NTSTATUS s;
         auto sec = ref_as<SectionImage>(*gp<u64>(view + 0x08), ObjType::Section, s);
-        if (!sec) {
-            client().release_object(port->server_obj);
-            return s;
-        }
+        if (!sec) return fail(s);
+        if (sec->image || *gp<u32>(view + 0x10)) return fail(st::NOT_SUPPORTED);
         u64 size = *gp<u64>(view + 0x18);
         if (!size) size = sec->size;
+        if (size > sec->size) return fail(st::INVALID_PARAMETER);
         u64 base = 0;
-        s = AddressSpace::get().map_view(base, size, MEM_MAPPED, PAGE_READWRITE, sec->fd, 0, true, sec, 0);
-        if (!nt::ok(s)) {
-            client().release_object(port->server_obj);
-            return s;
-        }
+        s = vm.map_view(base, size, MEM_MAPPED, PAGE_READWRITE, sec->fd, 0, true, sec, 0);
+        if (!ok(s)) return fail(s);
         *gp<u64>(view + 0x18) = size;
         *gp<u64>(view + 0x20) = base;
         *gp<u64>(view + 0x28) = base;
@@ -242,18 +253,14 @@ NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info
         *gp<u64>(sv + 0x08) = 0;
         *gp<u64>(sv + 0x10) = 0;
     }
-    if (mml) *gp<u32>(mml) = 0x3B8;
+    if (mml) *gp<u32>(mml) = kMaxMessage;
     // CSR_API_CONNECTINFO {SharedSectionBase, SharedStaticServerData, SharedSectionHeap, DebugFlags,
     //                      SizeOfPebData, SizeOfTebData, NumberOfServerDllNames, ServerProcessId}
     if (info) {
-        u32 len = length ? *gp<u32>(length) : 0;
         std::memset(gp<void>(info), 0, len);
-        if (len >= 0x30) {
-            *gp<u64>(info + 0x00) = ss.guest;
-            *gp<u64>(info + 0x08) = ss.static_server_data;
-            *gp<u64>(info + 0x10) = 0;
-            *gp<u64>(info + 0x28) = kCsrProcessId;
-        }
+        *gp<u64>(info + 0x00) = kServerBase;
+        *gp<u64>(info + 0x08) = kServerBase; // static server table at offset zero
+        *gp<u64>(info + 0x28) = kCsrProcessId;
     }
     *gp<u64>(out) = handles().insert(port, 0x1F0001, 0);
     return st::SUCCESS;
