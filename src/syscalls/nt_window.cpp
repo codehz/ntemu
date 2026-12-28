@@ -5,6 +5,8 @@
 #include "callback.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
+#include "image.hpp"
+#include "class_atoms.hpp"
 #include "log.hpp"
 
 namespace nt {
@@ -112,7 +114,7 @@ u64 retire(Call& c, u64 hwnd, bool created, u64 result) {
     return advance(c, state);
 }
 
-NTSYS(NtUserCreateWindowEx) {
+u64 create_window(Call& c, bool resolve) {
     WindowRequest request{WindowOp::Create};
     auto& w = request.window;
     u64 class_ptr = c.arg(1), title_ptr = 0;
@@ -123,6 +125,37 @@ NTSYS(NtUserCreateWindowEx) {
     w.instance = c.arg(11);
     auto cls = find_window_class(w.class_name, atom, w.instance);
     if (!cls) {
+        // Without a full activation-context class section USER32 cannot
+        // request lazy registration. Ask the bound assembly itself, on the
+        // guest thread, then repeat lookup against the registered class.
+        if (resolve && !w.class_name.empty() && !common_controls_path().empty()) {
+            // Let USER32 retry its built-in classes before involving SxS.
+            u16 known;
+            if (ok(client().find_atom(w.class_name, known))) {
+                for (const auto& builtin : class_atoms)
+                    if (known == builtin.atom) return fail(1407);
+            }
+            auto& vm = AddressSpace::get();
+            for (const auto& section : vm.sections()) {
+                if (!section->image || section->nt_path != common_controls_path() ||
+                    vm.section_at(section->mapped_base) != section) continue;
+                WindowInfo entry{};
+                entry.proc = pe_export(section->mapped_base, "RegisterClassNameW");
+                if (!entry.proc) break;
+                entry.tid = t_self->tid;
+                entry.pid = process().pid;
+                auto rsp = c.rsp();
+                auto bytes = (w.class_name.size() + 1) * sizeof(char16_t);
+                entry.hwnd = align_down(rsp - bytes, 16); // first x64 argument: LPCWSTR
+                if (!vm.writable(entry.hwnd, bytes)) return fail(1001);
+                std::memcpy(gp<void>(entry.hwnd), w.class_name.c_str(), bytes);
+                c.reg(REG_RSP) = entry.hwnd;
+                return call_window_proc(c, entry, 0, 0, 0, [rsp](Call& c, u64) {
+                    c.reg(REG_RSP) = rsp;
+                    return create_window(c, false);
+                });
+            }
+        }
         LOG_TRACE("[window] unknown class '%s' atom=%x", narrow(w.class_name).c_str(), atom);
         return fail(1407);
     }
@@ -163,6 +196,8 @@ NTSYS(NtUserCreateWindowEx) {
     live.cls = std::move(cls);
     live.extra = pending.extra;
     pending.extra = 0;
+    LOG_TRACE("[window] creating %llx class=%s parent=%llx", (unsigned long long)hwnd,
+              narrow(w.class_name).c_str(), (unsigned long long)w.parent);
     c.reg(REG_RSP) = cs;
     return call_window_proc(c, result.window, wm_nccreate, 0, cs, [hwnd, cs, rsp](Call& c, u64 accepted) -> u64 {
         if (accepted && live_classes.contains(hwnd)) {
@@ -177,16 +212,21 @@ NTSYS(NtUserCreateWindowEx) {
                         WindowRequest ready{WindowOp::Ready};
                         ready.window.hwnd = hwnd;
                         client().window(ready);
+                        LOG_TRACE("[window] ready %llx", (unsigned long long)hwnd);
                         return hwnd;
                     }
+                    LOG_TRACE("[window] rejected %llx WM_CREATE", (unsigned long long)hwnd);
                     return retire(c, hwnd, true, 0);
                 });
             }
         }
+        LOG_TRACE("[window] rejected %llx WM_NCCREATE", (unsigned long long)hwnd);
         c.reg(REG_RSP) = rsp;
         return live_classes.contains(hwnd) ? retire(c, hwnd, false, 0) : 0;
     });
 }
+
+NTSYS(NtUserCreateWindowEx) { return create_window(c, true); }
 
 NTSYS(NtUserSetDialogPointer) {
     auto it = live_classes.find(c.arg(0));

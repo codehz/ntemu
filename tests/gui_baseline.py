@@ -64,8 +64,11 @@ def collect(name, image, endpoint, display):
     missing = []
     calls = {}
     status = last = None
+    creation = []
     with log.open(errors='replace') as trace:
         for line in trace:
+            if line.startswith('[window] ') and len(creation) < 128:
+                creation.append(line[9:].strip())
             if match := EXIT.search(line):
                 status = match[1]
             if not (match := CALL.search(line)):
@@ -77,7 +80,7 @@ def collect(name, image, endpoint, display):
                 last = call
                 calls[call] = calls.get(call, 0) + 1
     row = {'result': result, 'image': guest, 'status': status, 'last_gui': last,
-           'gui_trace_counts': calls, 'unimplemented': missing}
+           'gui_trace_counts': calls, 'unimplemented': missing, 'window_creation': creation}
     # Qt can paint its own glyphs into a DIB, without calling ExtTextOut.
     # Keep attempted stages separate from missing calls and presentation.
     row['font_trace'] = {key: value for key, value in calls.items()

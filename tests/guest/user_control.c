@@ -56,6 +56,11 @@ void mainCRTStartup(void) {
 
     HANDLE controls = LoadLibraryW(L"comctl32.dll");
     CHECK(controls);
+    // No ICC_BAR_CLASSES: v6 must register its status bar on demand.
+    HANDLE bar = CreateWindowExW(0, L"msctls_statusbar32", 0, WS_CHILD,
+                                 0, 0, 320, 20, parent, 0, instance, 0);
+    CHECK(bar && SendMessageW(bar, 0x406, 0, 0) == 1); // SB_GETPARTS
+    CHECK(DestroyWindow(bar));
     struct Init { DWORD size, classes; } init = {sizeof(init), 1}; // ICC_LISTVIEW_CLASSES
     BOOL (*initialize)(const struct Init*) = GetProcAddress(controls, "InitCommonControlsEx");
     CHECK(initialize && initialize(&init));
