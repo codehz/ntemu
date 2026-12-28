@@ -23,6 +23,10 @@ constexpr u32 rop3(u8 r, u32 p, u32 s, u32 d) {
     return (half(r) & ~p) | (half(r>>4) & p);
 }
 
+// Cairo RGB24 may set the unused high byte even for black glyphs. Only
+// the RGB channels contribute to a monochrome DDB's single bit.
+constexpr bool mono_bit(u32 pixel) { return (pixel & 0xffffff) != 0; }
+
 struct RasterBrush {
     u32 solid = 0;
     const u32* pixels = nullptr;
@@ -37,7 +41,7 @@ struct RasterBrush {
         if (x < 0) x += width;
         if (y < 0) y += height;
         u32 v = pixels[y*width+x];
-        return mono ? (v ? background : text) : v;
+        return mono ? (mono_bit(v) ? background : text) : v;
     }
 };
 

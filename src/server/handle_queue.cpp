@@ -384,17 +384,31 @@ bool NtSession::switch_theme(bool active, int profile) {
         pwrite(theme_control->fd, &first, 2, 0) != 2) return false;
     theme_generation = change;
     theme_active = active;
-    if (colors) user_table->set_colors(mode, system_dark);
+    if (colors) user_table->set_colors(mode, system_dark, accent);
     user_table->set_theme_hook(active);
+    notify_theme(colors, true);
+    return true;
+}
+
+void NtSession::set_accent(u32 value) {
+    if (accent == value) return;
+    accent = value;
+    auto mode = user_table->color_mode();
+    if (mode == ColorMode::HighContrast) return;
+    user_table->set_colors(mode, user_table->system_dark(), accent);
+    notify_theme(true, false);
+}
+
+void NtSession::notify_theme(bool colors, bool theme) {
     WindowRequest all{WindowOp::Enumerate};
     all.flags = 1; // descendants too, but not message-only windows
     for (auto hwnd : windows.request(all, *user_table, 0, 0, input_desktop).handles) {
         const auto* w = windows.get(hwnd);
         if (colors) {
-            post_display_message(*this, w->tid, {0x15, 0, 0, 0, hwnd}); // WM_SYSCOLORCHANGE
+            post_display_message(*this, w->tid, {0x15, 0, 0, 0, hwnd, u64(theme)}); // WM_SYSCOLORCHANGE
             post_display_message(*this, w->tid, {0x1a, 0, 0, 0, hwnd}); // WM_SETTINGCHANGE
         }
-        post_display_message(*this, w->tid, {0x31a, 0, 0, 0, hwnd});
+        if (theme) post_display_message(*this, w->tid, {0x31a, 0, 0, 0, hwnd});
         if (!(w->style & 0x10000000)) continue;
         post_display_message(*this, w->tid, {0x85, 0, 1, 0, hwnd});
         auto frame = frame_insets(*w);
@@ -403,7 +417,6 @@ bool NtSession::switch_theme(bool active, int profile) {
         if (width > 0 && height > 0)
             post_display_message(*this, w->tid, {paint, 0, u64(width), u64(height), hwnd});
     }
-    return true;
 }
 
 void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {

@@ -48,6 +48,9 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x10000: // nttheme private command; server checks publisher identity
         if (size > 4 || ptr) return fail(87);
         return ok(client().set_theme_hook(2 + size)) ? 1 : fail(5);
+    case 0x10001: // nttheme accent; CLR_INVALID restores the profile default
+        if ((size > 0xffffff && size != UINT32_MAX) || ptr) return fail(87);
+        return ok(client().set_theme_hook(7, size)) ? 1 : fail(5);
     case 0x42: { // SPI_GETHIGHCONTRAST, x64 HIGHCONTRASTW
         struct HighContrast { u32 size, flags; u64 scheme; };
         if (size != sizeof(HighContrast)) return fail(87);

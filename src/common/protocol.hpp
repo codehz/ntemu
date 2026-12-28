@@ -149,7 +149,7 @@ enum class Op : u32 {
     PublishSessionBitmap = 109,
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
-    RegisterThemeHook = 112, // u8: 0/1 hook off/on, 2..6 publisher personalization profiles
+    RegisterThemeHook = 112, // u8: 0/1 hook off/on, 2..6 profiles, 7 + u32 accent COLORREF or CLR_INVALID
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

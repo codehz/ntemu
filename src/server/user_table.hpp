@@ -237,7 +237,7 @@ public:
     int fd() const { return fd_; }
     ColorMode color_mode() const { return view_->color_mode; }
     bool system_dark() const { return view_->system_dark; }
-    void set_colors(ColorMode mode, bool system_dark);
+    void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

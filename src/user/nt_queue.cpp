@@ -4,8 +4,6 @@
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "theme_paint.hpp"
-#include "csr.hpp"
-#include "user_table.hpp"
 
 namespace nt {
 void input_message(PostedMessage& msg);
@@ -99,7 +97,7 @@ u64 receive(Call& c, bool blocking) {
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
             message_time = m.time;
             message_pos = u16(m.x) | (u32(m.y) << 16);
-            if (removed && m.message == 0x15 && m.hwnd && user_view() && user_view()->color_generation > 1) {
+            if (removed && m.message == 0x15 && m.hwnd && m.cookie) {
                 auto target = lookup(m.hwnd);
                 if (!target.error && target.window.tid == t_self->tid)
                     return theme_control(c, target.window, [](Call&, u64) -> u64 { return 1; });

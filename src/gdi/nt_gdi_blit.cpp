@@ -80,7 +80,7 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
                 bool set = true;
                 if (mask.image) {
                     auto index = (mask.y + y-dst.t)*mask.image->width + mask.x + x-dst.l;
-                    set = mask.image->bits[index] != 0;
+                    set = mono_bit(mask.image->bits[index]);
                 }
                 u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
                 if (mode == Transfer::key) {
@@ -155,7 +155,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     }
     return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
         auto p = *in.at(sx,sy);
-        return expand ? swap_rb(p ? dst->attr->background : dst->attr->text) : p;
+        return expand ? swap_rb(mono_bit(p) ? dst->attr->background : dst->attr->text) : p;
     },overlap || shared,mode,param,op,mask);
 }
 

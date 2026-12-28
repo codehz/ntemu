@@ -1,6 +1,7 @@
 #include "user_table.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include "system_colors.hpp"
@@ -65,13 +66,24 @@ void init_metrics(UserShared& view, u16 dpi) {
 }
 }  // namespace
 
-void UserTable::set_colors(ColorMode mode, bool system_dark) {
+void UserTable::set_colors(ColorMode mode, bool system_dark, u32 accent) {
     const auto& colors = mode == ColorMode::Dark ? dark_colors :
                          mode == ColorMode::HighContrast ? contrast_colors : default_colors;
     std::copy_n(colors, std::size(view_->colors), view_->colors);
+    if (accent != UINT32_MAX && mode != ColorMode::HighContrast) {
+        auto& palette = view_->colors;
+        palette[13] = palette[29] = accent; // COLOR_HIGHLIGHT, COLOR_MENUHILIGHT
+        // Select black or white ink using relative sRGB luminance.
+        auto linear = [](u32 component) {
+            double v = (component & 255) / 255.;
+            return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4);
+        };
+        double l = .2126 * linear(accent) + .7152 * linear(accent >> 8) + .0722 * linear(accent >> 16);
+        palette[14] = l > .179 ? 0 : 0xffffff;
+    }
+    if (!view_->color_generation || view_->color_mode != mode) ++view_->color_generation;
     view_->color_mode = mode;
     view_->system_dark = system_dark;
-    ++view_->color_generation;
 }
 
 UserTable::UserTable() {

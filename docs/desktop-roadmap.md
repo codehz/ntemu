@@ -141,6 +141,8 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 深色窗口使用原版 UxTheme 沉浸式偏好、Explorer 树和列表、DarkTheme 控件及 `DarkMode::Menu` 弹窗。`make user-theme` 检查原版按钮、窗口授权、应用覆盖、同窗口通知和既有画刷的像素变化。Xvfb 在 96/192 DPI 验证运行中的记事本切换，区别于实体桌面验收。
 
+**UX8 动态强调色**：`nttheme.exe` 监听模拟 HKCU `Software\Microsoft\Windows\DWM\AccentColor`（DWORD，AABBGGRR）。文本选区和系统菜单高亮跟随强调色，文字按亮度选择黑白；删除值恢复当前模式默认色。高对比度保留专用黄底黑字，退出后使用最新强调色。Xvfb 在 96/192 DPI 检查记事本选区和查找窗口禁用按钮文字。未改写 `.msstyles` 中固定颜色的图像资源。
+
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 
 未指定字体的对话框按中文版 Windows 11 的默认单位布局（96 DPI 下 8×16），消息框使用微软雅黑 UI，编辑框保留字符外伸余量。`user_dialog` 检查默认按钮尺寸及消息框交互，`user_metrics` 检查系统字体选择、焦点框及插入符宽度。非 96 DPI 的布局按比例推算，System 位图字体仍用替代字体绘制。

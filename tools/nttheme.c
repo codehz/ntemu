@@ -69,6 +69,17 @@ static BOOL high_contrast(HANDLE key) {
     return n && (flags.text[n - 1] & 1);
 }
 
+// DWM AccentColor stores AABBGGRR. Keep black distinct from a missing value.
+static DWORD registry_accent(void) {
+    HANDLE key;
+    DWORD value, type, size = sizeof(value);
+    if (RegOpenKeyExW(HKCU, L"Software\\Microsoft\\Windows\\DWM", 0, 1, &key)) return 0xffffffff;
+    BOOL valid = !RegQueryValueExW(key, L"AccentColor", 0, &type, (BYTE*)&value, &size) &&
+                 type == 4 && size == sizeof(value);
+    RegCloseKey(key);
+    return valid ? value & 0xffffff : 0xffffffff;
+}
+
 static DWORD registry_mode(void) {
     HANDLE key;
     if (!RegOpenKeyExW(HKCU, contrast, 0, 1, &key)) {
@@ -187,8 +198,10 @@ void mainCRTStartup(void) {
     HANDLE changed = requests[COMMAND_COUNT] = CreateEventA(0, 0, 0, 0);
     BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
     DWORD observed = registry_mode();
+    DWORD accent = registry_accent();
     activate();
     if (!set_mode(0x10000, startup_mode(observed), 0, 0)) test_fail("nttheme: color mode failed\n", 1);
+    if (!set_mode(0x10001, accent, 0, 0)) test_fail("nttheme: accent failed\n", 1);
     test_out("Aero ready\n");
     for (;;) {
         DWORD count = COMMAND_COUNT + watching;
@@ -206,6 +219,12 @@ void mainCRTStartup(void) {
             if (command == COMMAND_COUNT || command == RELOAD) {
                 if (command == COMMAND_COUNT) watching = watch(root, changed);
                 mode = registry_mode();
+                DWORD next = registry_accent();
+                if (accent != next) {
+                    if (!set_mode(0x10001, next, 0, 0)) test_fail("nttheme: accent failed\n", 1);
+                    accent = next;
+                    if (command == COMMAND_COUNT && mode == observed) test_out("Accent ready\n");
+                }
                 // Unrelated HKCU writes must not undo a session override.
                 if (command == COMMAND_COUNT && mode == observed) continue;
                 observed = mode;

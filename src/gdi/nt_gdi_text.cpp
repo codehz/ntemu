@@ -3,6 +3,7 @@
 #include <string_view>
 #include "font_catalog.hpp"
 #include "gdi_font.hpp"
+#include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
 #include "menu_gdi.hpp"
 #include "syscall.hpp"
@@ -455,6 +456,15 @@ NTSYS(NtGdiExtTextOutW) {
     if (count) {
         auto f = selected_font(d);
         if (!f) return 0;
+        // Shape antialiasing does not affect Cairo's font options. A 1-bpp
+        // DrawState mask cannot represent partially covered glyph pixels.
+        if (auto image = d->target ? nullptr : lookup_bitmap(d->image); image && image->monochrome) {
+            auto options = cairo_font_options_create();
+            cairo_get_font_options(cr, options);
+            cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_NONE);
+            cairo_set_font_options(cr, options);
+            cairo_font_options_destroy(options);
+        }
         auto text = gp<char16_t>(c.arg(5));
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
         auto font = realize_font(cr, *f, d->dpi);

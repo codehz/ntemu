@@ -34,6 +34,7 @@ API DWORD GetSysColor(int);
 API HANDLE GetSysColorBrush(int);
 API BOOL SystemParametersInfoW(unsigned, unsigned, void*, unsigned);
 API int FillRect(HANDLE, const Bounds*, HANDLE);
+API BOOL DrawStateW(HANDLE, HANDLE, void*, LONG_PTR, ULONG_PTR, int, int, int, int, unsigned);
 
 enum { BP_PUSHBUTTON = 1, TMT_TEXTCOLOR = 3803, TMT_BGTYPE = 4001,
        BT_IMAGEFILE = 0, WIDTH = 80, HEIGHT = 24 };
@@ -211,6 +212,25 @@ void mainCRTStartup(void) {
         CHECK(FillRect(dc, &right, GetSysColorBrush(14)) && GdiFlush());
         CHECK((pixels[0] & 0xffffff) == (contrast ? 0xffff00 : 0x005099));
         CHECK((pixels[1] & 0xffffff) == (contrast ? 0 : 0xffffff));
+        if (contrast) {
+            // DrawState renders disabled text through a monochrome mask. Both
+            // ends of the label must survive expansion, not just its underline.
+            Info label = {sizeof(label), 120, -32, 1, 32};
+            DWORD* bits = 0;
+            HANDLE image = CreateDIBSection(dc, &label, 0, (void**)&bits, 0, 0);
+            CHECK(image && bits && SelectObject(dc, image) == bitmap);
+            test_zero(bits, 120 * 32 * 4);
+            CHECK(DrawStateW(dc, 0, 0, (LONG_PTR)L"查找下一个(&F)", 9, 0, 0, 120, 32, 0x22));
+            CHECK(GdiFlush());
+            unsigned ink = 0, count = 0;
+            for (int i = 0; i < 120 * 32; ++i) {
+                if (!(bits[i] & 0xffffff)) continue;
+                ink |= 1u << ((i % 120) / 16);
+                ++count;
+            }
+            CHECK((ink & 15) == 15 && count > 80 && count < 1200);
+            CHECK(SelectObject(dc, bitmap) == image && DeleteObject(image));
+        }
         CHECK(DeleteDC(dc) && DeleteObject(bitmap));
         test_out("palette ok\n");
         ExitProcess(0);

@@ -300,7 +300,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& table = session.bitmaps;
             if (op == Op::RegisterThemeHook) {
                 u8 command = in.r8();
-                if (!in.ok || command > 6) return reply_status(conn, st::INVALID_PARAMETER);
+                if (!in.ok || command > 7) return reply_status(conn, st::INVALID_PARAMETER);
                 bool active = command == 1;
                 if (!session.theme_publisher && active) {
                     if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
@@ -335,6 +335,13 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                     session.theme_generation = 0;
                 }
                 if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+                if (command == 7) {
+                    auto accent = in.r32();
+                    if (!in.ok || (accent > 0xffffff && accent != UINT32_MAX))
+                        return reply_status(conn, st::INVALID_PARAMETER);
+                    session.set_accent(accent);
+                    return reply_status(conn, st::SUCCESS);
+                }
                 if (command >= 2) active = command != 4;
                 else if (session.user_table->color_mode() == ColorMode::HighContrast) active = false;
                 return reply_status(conn, session.switch_theme(active, int(command) - 2) ? st::SUCCESS : st::UNSUCCESSFUL);
