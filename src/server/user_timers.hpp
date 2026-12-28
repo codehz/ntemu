@@ -76,15 +76,13 @@ public:
         return std::any_of(timers.begin(), timers.end(), [](const Timer& t) { return t.due; });
     }
 
-    bool take(const QueueRequest& r, PostedMessage& msg) {
+    bool take(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
         const auto categories = r.flags >> 16;
         if (categories && !(categories & qs_timer)) return false;
         if ((r.first || r.last) && (wm_timer < r.first || wm_timer > r.last)) return false;
         Timer* oldest = nullptr;
         for (auto& t : timers) {
-            if (!t.due) continue;
-            const auto hwnd = r.msg.hwnd;
-            if (hwnd && (hwnd == UINT64_MAX ? t.msg.hwnd != 0 : t.msg.hwnd != hwnd)) continue;
+            if (!t.due || !accepts(t.msg.hwnd)) continue;
             if (!oldest || t.deadline < oldest->deadline) oldest = &t;
         }
         if (!oldest) return false;

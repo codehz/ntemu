@@ -23,6 +23,7 @@ __declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) DWORD MsgWaitForMultipleObjectsEx(DWORD, const HANDLE*, DWORD, DWORD, DWORD);
 __declspec(dllimport) DWORD GetQueueStatus(unsigned);
+__declspec(dllimport) BOOL PostMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 
 static const WORD name[] = L"NtemuTimer";
 static HANDLE window;
@@ -74,6 +75,17 @@ void mainCRTStartup(void) {
 
     register_class(name, proc);
     window = create_window(name, name, 0);
+    HANDLE child = create_window(name, name, window);
+    CHECK(PostMessageW(child, 0x100, 65, 0)); // Posted keys are not hardware input.
+    CHECK(!PeekMessageW(&m, 0, 0, 0, (1 << 16) | 1));
+    CHECK(!PeekMessageW(&m, THREAD_ONLY, 0, 0, 1));
+    CHECK(PeekMessageW(&m, window, 0, 0, (8 << 16) | 1) && m.hwnd == child && m.wp == 65);
+    CHECK(SetTimer(child, 9, 10, 0) == 9);
+    CHECK(wait_timer(2000, 0) == WAIT_OBJECT_0);
+    CHECK(PostMessageW(window, 0x8000, 0, 0));
+    CHECK(PeekMessageW(&m, window, 0, 0, 1) && m.message == 0x8000);
+    CHECK(PeekMessageW(&m, window, 0, 0, (QS_TIMER << 16) | 1) && m.hwnd == child && m.wp == 9);
+    CHECK(DestroyWindow(child));
     CHECK(SetTimer(window, WINDOW_ID, 60000, tick) == WINDOW_ID);
     CHECK(SetTimer(window, WINDOW_ID, 30, 0) == WINDOW_ID);
     CHECK(wait_timer(2000, 0) == WAIT_OBJECT_0);

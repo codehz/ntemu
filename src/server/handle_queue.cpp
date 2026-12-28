@@ -87,6 +87,14 @@ bool matches(u32 msg, u32 first, u32 last) {
 
 // The server serializes the empty check and arming. Only the owner can drain
 // or rearm; its client waits on the borrowed event outside the server loop.
+constexpr u32 input_bits = 7; // QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON
+u32 input_category(u32 message) {
+    if (message >= 0x100 && message <= 0x109) return 1;
+    if (message == 0x200) return 2;
+    if (message >= 0x201 && message <= 0x20e) return 4;
+    return 0;
+}
+
 struct MessageQueue {
     // A send stays on both queues through callback completion. Weak links
     // let either thread exit even when sends form a cycle.
@@ -102,6 +110,7 @@ struct MessageQueue {
     std::map<u64, Outgoing> outgoing;
     u64 waiting = 0;
     std::deque<PostedMessage> messages;
+    std::deque<PostedMessage> input;
     std::optional<PostedMessage> quitting;
     std::map<u64, Damage> dirty;
     UserTimers timers;
@@ -131,7 +140,9 @@ struct MessageQueue {
     }
 
     u32 present() const {
-        return (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent) |
+        u32 bits = 0;
+        for (auto& m : input) bits |= input_category(m.message);
+        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent) |
                (dirty.empty() ? 0 : qs_paint) | (timers.ready() ? qs_timer : 0);
     }
 
@@ -166,12 +177,13 @@ struct MessageQueue {
         return true;
     }
 
-    void post(PostedMessage msg, bool synthetic) {
+    void post(PostedMessage msg, bool synthetic, u32 category = post_bits) {
         msg.time = static_cast<u32>(interrupt_time_100ns() / 10000);
         if (synthetic) quitting = msg;
+        else if (category & input_bits) input.push_back(msg);
         else messages.push_back(msg);
-        changed |= post_bits;
-        if ((mask & post_bits) && matches(msg.message, first, last)) wake();
+        changed |= category;
+        if ((mask & category) && matches(msg.message, first, last)) wake();
     }
 
     bool arm(int dev, u32 bits, bool ready, u32 lo = 0, u32 hi = 0) {
@@ -184,22 +196,45 @@ struct MessageQueue {
         return (ready ? ntsync::event_set(event) : ntsync::event_reset(event)) == 0;
     }
 
-    bool take(const QueueRequest& r, PostedMessage& msg) {
+    bool take(const QueueRequest& r, PostedMessage& msg, const WindowStore& windows) {
+        auto accepts = [&](u64 hwnd) {
+            if (!r.msg.hwnd) return true;
+            if (r.msg.hwnd == UINT64_MAX) return !hwnd;
+            while (hwnd) {
+                if (hwnd == r.msg.hwnd) return true;
+                auto w = windows.get(hwnd);
+                if (!w) break;
+                hwnd = w->parent;
+            }
+            return false;
+        };
         const auto categories = r.flags >> 16;
         if (!categories || (categories & post_bits)) {
-            if (take_posted(r, msg)) return true;
+            if (take_posted(r, msg, accepts)) return true;
         }
-        if (take_paint(r, msg)) return true;
+        const auto wanted = categories ? categories & input_bits : input_bits;
+        if (wanted) {
+            changed &= ~wanted;
+            auto it = std::find_if(input.begin(), input.end(), [&](const auto& m) {
+                return (wanted & input_category(m.message)) && matches(m.message, r.first, r.last) && accepts(m.hwnd);
+            });
+            if (it != input.end()) {
+                msg = *it;
+                if (r.op == QueueOp::Get || (r.flags & 1)) input.erase(it);
+                return true;
+            }
+        }
+        if (take_paint(r, msg, accepts)) return true;
         if (categories && !(categories & qs_timer)) return false;
         if (!matches(timer, r.first, r.last)) return false;
         changed &= ~qs_timer;
-        return timers.take(r, msg);
+        return timers.take(r, msg, accepts);
     }
 
-    bool take_paint(const QueueRequest& r, PostedMessage& msg) {
+    bool take_paint(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
         const auto categories = r.flags >> 16;
         if ((categories && !(categories & qs_paint)) || !matches(paint, r.first, r.last)) return false;
-        auto it = r.msg.hwnd ? dirty.find(r.msg.hwnd) : dirty.begin();
+        auto it = std::find_if(dirty.begin(), dirty.end(), [&](auto& d) { return accepts(d.first); });
         if (it == dirty.end()) return false;
         changed &= ~qs_paint;
         msg = {paint, static_cast<u32>(interrupt_time_100ns() / 10000), 0, 0, it->first};
@@ -211,14 +246,12 @@ struct MessageQueue {
         return true;
     }
 
-    bool take_posted(const QueueRequest& r, PostedMessage& msg) {
+    bool take_posted(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
         changed &= ~posted;
         if (!r.first && !r.last) changed &= ~all_posted;
         bool remove = r.op == QueueOp::Get || (r.flags & 1);
         auto it = std::find_if(messages.begin(), messages.end(), [&](const auto& m) {
-            const u64 hwnd = r.msg.hwnd;
-            return matches(m.message, r.first, r.last) &&
-                   (!hwnd || (hwnd == UINT64_MAX ? !m.hwnd : hwnd == m.hwnd));
+            return matches(m.message, r.first, r.last) && (m.message == quit || accepts(m.hwnd));
         });
         if (it != messages.end()) {
             msg = *it;
@@ -267,6 +300,8 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
         queue.validate(msg.hwnd);
         queue.redraw(msg.hwnd, {0, 0, i32(msg.wparam), i32(msg.lparam)}, 5);
         session.user_table->set_dirty(msg.hwnd, queue.dirty.contains(msg.hwnd));
+    } else if (auto category = input_category(msg.message)) {
+        if (queue.input.size() < queue_limit) queue.post(msg, false, category);
     } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
 }
 
@@ -424,9 +459,10 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
         case QueueOp::Peek:
         case QueueOp::Get:
             if ((!(r.flags >> 16) || ((r.flags >> 16) & sent)) && queue.take_sent(msg)) result = 2;
-            else result = queue.take(r, msg);
+            else result = queue.take(r, msg, session.windows);
             if (!result && r.op == QueueOp::Get) {
-                if (!queue.arm(ntsync_device(), post_bits | sent | qs_paint | qs_timer, false, r.first, r.last))
+                if (!queue.arm(ntsync_device(), post_bits | sent | input_bits | qs_paint | qs_timer, false,
+                               r.first, r.last))
                     return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 fd = queue.event;
             }
