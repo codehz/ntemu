@@ -20,14 +20,14 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
 异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、Expat、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
-软件绘图需要 Cairo 和 FreeType 2（通过 `pkg-config` 查找）。`--cli` 包含无界面控件回归所需的 `TextShaping.dll` 和 Segoe UI 常规、粗体字体；旧根目录可重新运行 `python3 scripts/extract_rootfs.py --cli` 补齐。`--gui` 另含中文和符号等字体。构建按开发包自动启用独立显示后端：X11/XWayland 需要 xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon、xkbcommon-x11；原生 Wayland 需要 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。`make WAYLAND= X11=` 可跳过显示宿主。
+软件绘图需要 Cairo 和 FreeType 2（通过 `pkg-config` 查找）。构建按开发包自动启用独立显示后端：X11/XWayland 需要 xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon、xkbcommon-x11；原生 Wayland 需要 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。`make WAYLAND= X11=` 可跳过显示宿主。
 安装 `xcb-present` 开发包后，支持 Present 的 X11/XWayland 会按宿主刷新节奏提交画面，不需要指定刷新率。
 
 ```bash
-# 1. 提取 rootfs 和 CLI、网络测试依赖（需要 7z / wimlib-imagex）
-python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso --cli
+# 1. 提取命令行、网络和桌面程序共用的 rootfs（需要 7z / wimlib-imagex）
+python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 # 已有 .work/sources/install.wim 时优先使用它，不再读取 ISO。
-# 可用 --wim PATH --index 3 指定 WIM 和版本；仅运行 make check 时可省略 --cli。
+# 可用 --wim PATH --index 3 指定 WIM 和版本。更新旧 rootfs 时重新运行同一命令。
 
 # 2. 编译模拟器和测试程序（需要 liburing 开发包）
 make -j$(nproc)
@@ -58,11 +58,11 @@ make python-concurrency  # 线程、多进程、共享内存、文件和 SQLite 
 NTEMU_PYTHON=.work/python314/python.exe make python-net
 NTEMU_PYTHON=.work/python315/python.exe make python-net
 
-# 8. Windows LLVM-MinGW 20250613 和 Ninja 1.13.1（需要上面的 --cli 文件集）
+# 8. Windows LLVM-MinGW 20250613 和 Ninja 1.13.1
 # 如需隔离已有注册表状态，可从缓存 WIM 提取到新目录：
 # export NTEMU_ROOT=$(mktemp -d "$PWD/.work/llvm-root.XXXXXX")
 # export NTEMU_SERVER="$NTEMU_ROOT/server.sock"
-# python3 scripts/extract_rootfs.py --cli --dest "$NTEMU_ROOT"
+# python3 scripts/extract_rootfs.py --dest "$NTEMU_ROOT"
 scripts/fetch_toolchain.sh  # curl 下载，sha256sum 校验，7z 解压；复用 .work/downloads 缓存
 make llvm-compat           # Windows Clang 编译 hello.c，LLD 链接，运行并检查输出
 make ninja-toolchain       # Windows Ninja -j2、Clang 默认链接 UCRT、头文件增量构建、编译失败与恢复
@@ -137,17 +137,16 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 真实桌面程序启动诊断（Windows 11 x64 中文镜像）：
 
 ```bash
-python3 scripts/extract_rootfs.py --gui --dest build/gui-root
-NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
+make gui-baseline
 ```
 
-`--gui` 包含 `--cli`、桌面程序、字体、常用控件及本地化资源。诊断在 headless 模式下用独立 server socket 查询系统类并启动 winver、记事本、字符映射表和注册表编辑器；若已有 Windows CMake 3.31.8，也启动 cmake-gui。`build/gui-baseline/` 保存标准输出、调用日志和 `summary.json`。每个程序最多观察 3 秒，超时或退出都不表示界面可用；未实现调用只记录首次告警。目标成功表示探针完成且系统样本齐全，不要求应用成功启动。
+诊断在 headless 模式下用独立 server socket 查询系统类并启动 winver、记事本、字符映射表和注册表编辑器；若已有 Windows CMake 3.31.8，也启动 cmake-gui。`build/gui-baseline/` 保存标准输出、调用日志和 `summary.json`。每个程序最多观察 3 秒，超时或退出都不表示界面可用；未实现调用只记录首次告警。目标成功表示探针完成且系统样本齐全，不要求应用成功启动。
 
-在 X11/XWayland 桌面可运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/gui_baseline.py --display x11`。`mapped` 统计映射事件，`presented` 统计收到非跳过 Present 完成事件的窗口数（需 XCB Present），两者均不代表界面内容正确。构建 `make build/tests/user_seamless.exe` 后可附加 `--control` 运行三秒可见对照，未观察到对照窗口则诊断失败。当前 Windows API 枚举一个美式布局（KLID `00000409`），不改变 Linux 的键盘设置，实际按键转换仍使用宿主 XKB。
+在 X11/XWayland 桌面可运行 `python3 tests/gui_baseline.py --display x11`。`mapped` 统计映射事件，`presented` 统计收到非跳过 Present 完成事件的窗口数（需 XCB Present），两者均不代表界面内容正确。构建 `make build/tests/user_seamless.exe` 后可附加 `--control` 运行三秒可见对照，未观察到对照窗口则诊断失败。当前 Windows API 枚举一个美式布局（KLID `00000409`），不改变 Linux 的键盘设置，实际按键转换仍使用宿主 XKB。
 
-交互验证：准备上述 Windows CMake 和 `.work/ninja/ninja.exe`，运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/cmake_gui.py`。脚本创建独立的无编译器项目，先用命令行初始化 Ninja 缓存，再追加生成规则。在 GUI 搜索 `show`，勾选 `SHOW_DETAILS`，依次按 Configure、Generate 并关闭窗口。脚本检查两个阶段输出及新增的 Ninja 目标，项目保留在 `build/gui-*/`。
+交互验证：准备上述 Windows CMake 和 `.work/ninja/ninja.exe`，运行 `python3 tests/cmake_gui.py`。脚本创建独立的无编译器项目，先用命令行初始化 Ninja 缓存，再追加生成规则。在 GUI 搜索 `show`，勾选 `SHOW_DETAILS`，依次按 Configure、Generate 并关闭窗口。脚本检查两个阶段输出及新增的 Ninja 目标，项目保留在 `build/gui-*/`。
 
-记事本验证：运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/notepad_gui.py`，在打开的测试文件里按 Ctrl+A，输入 `desktop`，按 Ctrl+S 后关闭。脚本检查保存内容并在另一个独立实例中重新打开文件，确认文字后再次关闭。测试文件保留在 `build/notepad-*/`。
+记事本验证：运行 `python3 tests/notepad_gui.py`，在打开的测试文件里按 Ctrl+A，输入 `desktop`，按 Ctrl+S 后关闭。脚本检查保存内容并在另一个独立实例中重新打开文件，确认文字后再次关闭。测试文件保留在 `build/notepad-*/`。
 
 剪贴板默认只在同一模拟会话的 Windows 进程间共享。启动新 server 前设置 `NTEMU_X11_CLIPBOARD=1`（X11/XWayland）或 `NTEMU_WAYLAND_CLIPBOARD=1`（原生 Wayland），可双向共享 Unicode 文本（含终止符最多 29,500 个 UTF-16 码元）。启用后，guest 可以读取及替换宿主剪贴板文本。原生 Wayland 使用标准数据设备，需要窗口获得键盘焦点，复制时需要有效输入序列号。
 
@@ -157,10 +156,10 @@ NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
 
 X11 后端按 `Xft.dpi` 将 96 DPI 应用的窗口、绘图和输入统一缩放。可用 `NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时使用 `NTEMU_X11_DPI=96`。该比例在启动时确定，整个 X 屏幕共用。
 
-- 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
+- 网络：默认 rootfs 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
-  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。更新已有 rootfs 时需重新运行 `--cli` 提取。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
+  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
   两个 Windows HTTP 目标还验证同步和异步定长分段 POST、异步并发 GET、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。WinHTTP 另验证由调用方显式分帧的 HTTP/1.1 chunked 上传。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
   `python3 tests/windows_http.py --uploads-only [--https]` 验证两个客户端在接收端暂停读取时的 8 MiB 异步上传、数据完整性、挂起写入取消和发送超时。
   `make windows-proxy` 验证当前用户代理、绕过列表、DNS WPAD 发现及 `WinHttpGetProxyForUrl` 的显式 PAC URL。分发时将 `ntpac` 放在 `ntemu` 旁；脚本下载不使用代理，支持 HTTP/HTTPS。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。

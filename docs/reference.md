@@ -334,13 +334,14 @@ ntemu 在 kernel server 初始化 Session 命名空间时发布以下对象，�
   提取前应先 `wimlib-imagex dir WIM INDEX` 并做大小写不敏感映射（见 `scripts/extract_rootfs.py`）。
 - `wimlib-imagex extract WIM INDEX 'Windows/System32/ntdll.dll' ... --dest-dir=rootfs
   --preserve-dir-structure --no-acls --no-attributes`；路径相对且不带前导 `/`。
-- `scripts/extract_rootfs.py` 默认优先使用已有的 `.work/sources/install.wim`；缺少 WIM 时需明确传入 `--iso`。基础文件集（`CORE`）：
+- `scripts/extract_rootfs.py` 默认优先使用已有的 `.work/sources/install.wim`；缺少 WIM 时需明确传入 `--iso`。默认提取的文件包括：
   - `Windows/System32/config/` 下的 `SYSTEM`、`SOFTWARE`、`SAM`、`SECURITY`、`DEFAULT` 和 `Users/Default/NTUSER.DAT`
   - `ntdll.dll`、`kernel32.dll`、`KernelBase.dll`、`apisetschema.dll`
   - `ucrtbase.dll`、`msvcrt.dll`、`kernel.appcore.dll`（真实 `cmd.exe` 需要）
   - NLS：`C_936.NLS`、`C_1252.NLS`、`l_intl.nls`、`locale.nls` 和 `Windows/Globalization/Sorting/SortDefault.nls`
   - `cmd.exe`、`conhost.exe`（ntemu 使用内置 console host）
-- `--cli` 额外提取 `findstr.exe`、`where.exe`、`sort.exe`、中文资源、Winsock、WinHTTP、WinINet、curl 和 Python 测试所需的系统依赖，不含 Python 本身。
+  -  `findstr.exe`、`where.exe`、`sort.exe`、中文资源、Winsock、WinHTTP、WinINet、curl 和 Python 测试所需的系统依赖，不含 Python 本身。
+  - 桌面程序、常用控件及其 WinSxS 清单、字体、文本排版和本地化资源。
 - 目录：`Users/user/{Desktop,Documents,Downloads,AppData/Local/Temp,AppData/Roaming}`、
   `Users/Public`、`Temp`、`ProgramData`、`Program Files`、`Program Files (x86)`。
 - `C:` 映射 rootfs 根；`Z:` 映射宿主机 `/`。宿主路径可执行为 `Z:\...`。

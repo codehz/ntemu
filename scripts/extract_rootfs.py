@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Extracts the minimal Windows root that ntemu needs from a Windows 11 x64 ISO.
+"""Extract the Windows files used by ntemu from a Windows 11 x64 ISO.
 
 usage: scripts/extract_rootfs.py [--iso PATH] [--wim PATH] [--index 3] [--dest rootfs]
-                                 [--cli] [--gui] [--add 'Windows/System32/foo.dll' ...]
+                                 [--add 'Windows/System32/foo.dll' ...]
 
 The Windows ISO is not part of this repository and no Windows file is. The script extracts
 `sources/install.wim` from the ISO with 7z when needed, then pulls the files ntemu uses out of
@@ -14,30 +14,15 @@ import os
 import subprocess
 import sys
 
-CORE = [
-    "Windows/System32/ntdll.dll",
-    "Windows/System32/config/SYSTEM",
-    "Windows/System32/config/SOFTWARE",
-    "Windows/System32/config/SAM",
-    "Windows/System32/config/SECURITY",
-    "Windows/System32/config/DEFAULT",
+FILES = [
     "Users/Default/NTUSER.DAT",
-    "Windows/System32/kernel32.dll",
-    "Windows/System32/KernelBase.dll",
-    "Windows/System32/apisetschema.dll",
-    "Windows/System32/ucrtbase.dll",
-    "Windows/System32/msvcrt.dll",
-    "Windows/System32/kernel.appcore.dll",
-    "Windows/System32/C_936.NLS",
-    "Windows/System32/C_1252.NLS",
-    "Windows/System32/l_intl.nls",
-    "Windows/System32/locale.nls",
     "Windows/Globalization/Sorting/SortDefault.nls",
-    "Windows/System32/cmd.exe",
-    "Windows/System32/cmdext.dll",  # CmdBatNotificationStub for batch scripts
-    "Windows/System32/conhost.exe",
-]
-CLI = [f"Windows/System32/{name}" for name in (
+] + [f"Windows/System32/{name}" for name in (
+    "config/SYSTEM", "config/SOFTWARE", "config/SAM", "config/SECURITY", "config/DEFAULT",
+    "ntdll.dll", "kernel32.dll", "KernelBase.dll", "apisetschema.dll",
+    "ucrtbase.dll", "msvcrt.dll", "kernel.appcore.dll",
+    "C_936.NLS", "C_1252.NLS", "l_intl.nls", "locale.nls",
+    "cmd.exe", "cmdext.dll", "conhost.exe",
     "findstr.exe", "where.exe", "sort.exe",
     "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
     "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",
@@ -59,17 +44,14 @@ CLI = [f"Windows/System32/{name}" for name in (
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
     "zh-CN/KernelBase.dll.mui",
     "zh-CN/wininet.dll.mui", "zh-CN/iertutil.dll.mui", "zh-CN/winhttp.dll.mui",
-)] + ["Windows/SystemResources/wininet.dll.mun", "Windows/Fonts/segoeui.ttf", "Windows/Fonts/segoeuib.ttf"]
-
-# Classic desktop applications, their resources and the native common controls.
-GUI = [f"Windows/System32/{name}" for name in (
+    # Classic desktop applications, their resources and the native common controls.
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
     "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
     "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",
-    "ntmarta.dll", "netapi32.dll", "wkscli.dll", "samcli.dll", "dsparse.dll",
+    "ntmarta.dll", "netapi32.dll", "wkscli.dll", "samcli.dll",
     "winsta.dll", "cfgmgr32.dll", "clbcatq.dll", "powrprof.dll",
     "zh-CN/getuname.dll.mui",
     "zh-CN/winver.exe.mui", "zh-CN/notepad.exe.mui", "zh-CN/charmap.exe.mui",
@@ -79,14 +61,14 @@ GUI = [f"Windows/System32/{name}" for name in (
 )] + [
     "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",
     "Windows/Branding/Basebrd/basebrd.dll", "Windows/Branding/Basebrd/zh-CN/basebrd.dll.mui",
+    "Windows/SystemResources/wininet.dll.mun",
     "Windows/SystemResources/comdlg32.dll.mun",
     "Windows/SystemResources/propsys.dll.mun",
     "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",
 ] + [f"Windows/Fonts/{name}" for name in (
-    "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc",
-    "marlett.ttf",
+    "segoeui.ttf", "segoeuib.ttf", "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc", "marlett.ttf",
 )]
 
 # Directories the default environment points at.
@@ -109,8 +91,6 @@ def parse_args(root):
     ap.add_argument("--index", type=int, default=3, help="WIM image index (3 = Windows 11 Pro)")
     ap.add_argument("--dest", default=os.path.join(root, "rootfs"))
     ap.add_argument("--add", action="append", default=[], help="extra file path or glob")
-    ap.add_argument("--cli", action="store_true", help="include make compat tools and dependencies (zh-CN)")
-    ap.add_argument("--gui", action="store_true", help="include --cli and desktop applications, fonts and resources (zh-CN)")
     return ap.parse_args()
 
 
@@ -160,8 +140,7 @@ def main():
     # Listing is needed for exact case: WIM paths are case-sensitive (KernelBase.dll, HOSTNAME.EXE).
     cache = os.path.join(root, ".work", f"wim{args.index}.list")
     all_paths = image_paths(wim, args.index, cache)
-    requested = CORE + (CLI if args.cli or args.gui else []) + (GUI if args.gui else [])
-    wanted, missing = select_paths(all_paths, requested + args.add)
+    wanted, missing = select_paths(all_paths, FILES + args.add)
     if missing:
         print("warning: not in the image:", ", ".join(missing), file=sys.stderr)
 

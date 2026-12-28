@@ -132,7 +132,7 @@ def main():
     if not rows['classes'].get('completed'):
         raise SystemExit('class probe did not complete; see build/gui-baseline/classes.log')
     if any(rows[name]['result'] == 'missing' for name in ('winver', 'notepad', 'charmap', 'regedit')):
-        raise SystemExit('missing desktop images; extract the --gui profile first')
+        raise SystemExit('missing desktop images; run scripts/extract_rootfs.py to update the rootfs')
 
 
 if __name__ == '__main__':

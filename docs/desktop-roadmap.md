@@ -8,13 +8,13 @@
 
 - P1–P6：会话、命名空间、窗口站、桌面、USER 对象、消息队列及基础绘制。跨进程共享状态归 server 管理。
 - P7–P8：参考 RAIL 解耦桌面与宿主显示。顶层窗口独立投影，不创建承载整个 NT 桌面的宿主窗口。子控件保留在 NT 窗口树。XWayland 支持 DPI、输入和窗口管理，按 Present 完成事件调度，不固定刷新率。
-- P9 使用真实 GUI root、专项 guest 和原版应用交叉验证。`make gui-baseline` 用于定位启动差异；窗口可见、像素呈现和业务成功分别判断。
+- P9 使用真实 rootfs、专项 guest 和原版应用交叉验证。`make gui-baseline` 用于定位启动差异；窗口可见、像素呈现和业务成功分别判断。
 
 ## 已建立的能力
 
 | 阶段 | 已验证范围 |
 |---|---|
-| P9.0 | GUI root、系统类和真实 PE 启动基线 |
+| P9.0 | rootfs、系统类和真实 PE 启动基线 |
 | P9.1 | USER32 系统类、FNID、共享 ABI、部分 WinSxS 激活 |
 | P9.2 | 消息过滤、计时器、回调重入、基础 US 键盘布局 |
 | P9.3 | 系统颜色与指标、光标、图标、字体度量及 DIB 基础 |
@@ -22,7 +22,7 @@
 | P9.5 | 提前接入对话框、原版 Edit、焦点、guest 间剪贴板和菜单；记事本保存与重开。已修复弹出菜单重复绘制、级联菜单丢失父窗 |
 | P9.6 | Static、Button、复选框和单选组的显示、点击、通知与子类化；`user_controls`、`user_position` |
 
-P9.4 字体基线：`--cli` 提供 Segoe UI 常规、粗体和 `TextShaping.dll`，供 headless 下的 `user_font`、`user_enumfont`、`user_glyph` 和原生控件测试使用。中文、符号字体和桌面应用的视觉验收仍需 `--gui`。
+P9.4 字体基线：默认 rootfs 包含 Segoe UI 常规、粗体、中文和符号字体及 `TextShaping.dll`。`user_font`、`user_enumfont`、`user_glyph` 和原生控件测试在 headless 下运行，不替代桌面应用的视觉验收。
 
 ## M1：基础桌面交互
 
@@ -39,7 +39,7 @@ P9.4 字体基线：`--cli` 提供 Segoe UI 常规、粗体和 `TextShaping.dll`
 
 `user_dialog` 在 headless 下覆盖标准及扩展模板、默认按钮、Tab / Shift+Tab、方向键切换单选按钮、两层模态焦点与激活恢复、释放捕获和已禁用 owner。原版 `MessageBoxW(MB_OKCANCEL)` 通过 Enter、Esc 和投递鼠标按下/释放分别返回 IDOK、IDCANCEL、IDOK。默认按钮文字按当前中文环境提供，其他语言未验收。
 
-原版 `winver.exe` 在 Xvfb 中显示版本、版权、许可链接和确定按钮，点击确定后退出码为 0。静态文本和链接使用对话框底色，控件可由同线程父窗口指定颜色。`--gui` 包含原版 Basebrd 和中文资源；当前镜像的顶部品牌横幅仍未显示，未确认与 UxTheme 有关，不用替代图片补画。实际 XWayland 高 DPI 尚未验收。
+原版 `winver.exe` 在 Xvfb 中显示版本、版权、许可链接和确定按钮，点击确定后退出码为 0。静态文本和链接使用对话框底色，控件可由同线程父窗口指定颜色。默认提取清单包含原版 Basebrd 和中文资源；当前镜像的顶部品牌横幅仍未显示，未确认与 UxTheme 有关，不用替代图片补画。实际 XWayland 高 DPI 尚未验收。
 
 ### P9.8 输入、插入光标与剪贴板（Xvfb、原生 Wayland 与 XWayland 基础交互通过）
 
@@ -63,7 +63,7 @@ Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换�
 
 `user_controls` 还验证 ListBox 子类转发、Owner Draw 测量和两项像素回读，以及在 `LBN_SELCHANGE` 内销毁控件时 `WM_DESTROY`、`WM_NCDESTROY` 的顺序。
 
-`user_scroll` 覆盖负下限、页大小与位置钳制、横纵拖动、捕获和释放、跟踪位置、键盘和双轴滚轮。`user_combo` 验证可编辑组合框的文本、选择同步、下拉、方向键确认和关闭通知。两者的 `--interactive` 模式可在实际桌面复验：拖动滑块并滚轮，或编辑后展开列表选 Beta，按 Esc 结束。`--gui` 提取 Marlett 字体用于控件箭头。
+`user_scroll` 覆盖负下限、页大小与位置钳制、横纵拖动、捕获和释放、跟踪位置、键盘和双轴滚轮。`user_combo` 验证可编辑组合框的文本、选择同步、下拉、方向键确认和关闭通知。两者的 `--interactive` 模式可在实际桌面复验：拖动滑块并滚轮，或编辑后展开列表选 Beta，按 Esc 结束。默认提取 Marlett 字体用于控件箭头。
 
 实际 KDE XWayland 200% 缩放验收：横纵滑块拖动和滚轮均改变位置，组合框鼠标选项后下拉列表关闭并更新编辑框。未将这些结果外推到所有主题和 DPI。
 
@@ -79,7 +79,7 @@ Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换�
 
 ### P9.11 经典记事本（编辑与文件往返通过）
 
-使用 `--gui` 提取的原版记事本和 Windows 文件对话框，不使用宿主文件选择器。Xvfb 从空白输入英文、粘贴中文，验证全选、复制、粘贴和撤销；转到第 3 行插入 `x`，查找 `def` 并替换为 `yes`。另存至 Documents，关闭后用新实例的“文件 → 打开”进入该目录，输入不含扩展名的文件名，默认文本过滤器补齐 `.txt`。回读 `abc中文`、`yes`、`xg` 三行，与磁盘 UTF-8（无 BOM、CRLF）一致。修改后 Alt+F4 出现未保存提示，Esc 保留改动。
+使用默认提取的原版记事本和 Windows 文件对话框，不使用宿主文件选择器。Xvfb 从空白输入英文、粘贴中文，验证全选、复制、粘贴和撤销；转到第 3 行插入 `x`，查找 `def` 并替换为 `yes`。另存至 Documents，关闭后用新实例的“文件 → 打开”进入该目录，输入不含扩展名的文件名，默认文本过滤器补齐 `.txt`。回读 `abc中文`、`yes`、`xg` 三行，与磁盘 UTF-8（无 BOM、CRLF）一致。修改后 Alt+F4 出现未保存提示，Esc 保留改动。
 
 KDE XWayland 200% 缩放下，从菜单打开上述文件，追加 `q`，同一进程再次调出“另存为”保存副本并正常退出。已验证文件名输入和确认路径；目录列表及部分工具栏、组合框初始绘制仍有空白或黑块，未验收鼠标浏览全部 Shell 命名空间、独立 IFileDialog 客户端或用户人工视觉体验。
 
@@ -91,7 +91,7 @@ KDE XWayland 200% 缩放下，从菜单打开上述文件，追加 `q`，同一�
 
 `user_common`、`user_common6` 在 Xvfb 分别验证默认 COMCTL32 v5 和嵌入清单激活的 WinSxS v6，检查 DLL 主版本、类初始化与创建、ImageList 增删、TreeView 展开和 Unicode 选择通知、ListView/Header 列宽与行选择。两版还覆盖 Toolbar 按钮状态、StatusBar 分区文本、Tooltip 文本更新、TabControl 选择、ProgressBar 与 TrackBar 范围，以及无活动主题时的系统颜色回退。
 
-**Xvfb**：在独立 GUI root 副本清除旧的 Regedit 布局，预置 `HKCU\P912Test` 下的 `Marker` 字符串。原版 Regedit 展开当前用户树、切换键并刷新列表，拖动首列加宽 54 像素，在“编辑字符串”中将 `start` 改为 `xvfb912`。退出后独立 guest 回读一致，重开恢复窗口大小、列宽和选中项。`user_position`、`user_paint`、`user_glyph` 回归覆盖窗口布局、滚动重绘、DC 所属窗口和字形映射。
+**Xvfb**：在独立 rootfs 副本清除旧的 Regedit 布局，预置 `HKCU\P912Test` 下的 `Marker` 字符串。原版 Regedit 展开当前用户树、切换键并刷新列表，拖动首列加宽 54 像素，在“编辑字符串”中将 `start` 改为 `xvfb912`。退出后独立 guest 回读一致，重开恢复窗口大小、列宽和选中项。`user_position`、`user_paint`、`user_glyph` 回归覆盖窗口布局、滚动重绘、DC 所属窗口和字形映射。
 
 **实际 KDE XWayland（3840×2160，200%）**：折叠再展开当前用户树，在 Control Panel 与测试键间切换，拖宽首列，打开属性并改为 `desk912`。点击确定后列表同步，关闭退出码为 0，独立 guest 回读一致。
 
@@ -101,7 +101,7 @@ Xvfb 和实际 KDE XWayland 200% 缩放下，Regedit 地址栏、树和列表恢
 
 Regedit 可从旧布局的窄树窗格拖动分隔条，拖动时显示可擦除的预览线，松开后按新宽度重绘，并清除原列表表头在分隔条处的残影。`user_queue` 验证消息排队后鼠标移动不改变原坐标，`user_gdi` 验证图案反色两次还原原像素。
 
-Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标使用 Windows 原版资源。旧 GUI root 除 `SystemResources/imageres.dll.mun` 外还需补齐 `System32/imageres.dll`。`user_icons` 覆盖彩色图标创建、位图副本释放、缩放绘制和重复销毁，`user_blit` 覆盖 4 位和 8 位调色板位图。Xvfb 与 KDE XWayland 检查两侧图标，未逐项人工验收所有值类型。
+Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标使用 Windows 原版资源。旧 rootfs 除 `SystemResources/imageres.dll.mun` 外还需补齐 `System32/imageres.dll`。`user_icons` 覆盖彩色图标创建、位图副本释放、缩放绘制和重复销毁，`user_blit` 覆盖 4 位和 8 位调色板位图。Xvfb 与 KDE XWayland 检查两侧图标，未逐项人工验收所有值类型。
 
 Regedit 在 `HKCU\Console` 下拖动 11 行列表的列分界时，连续移动不再逐点积压；松手保留最终列宽。Xvfb 检查快速拖动和落点，KDE XWayland 200% 检查表头与内容对齐，不代表已验收所有刷新率下的流畅度。
 
@@ -115,13 +115,13 @@ Regedit 可从 `HKLM\SOFTWARE\Classes` 和 `HKEY_CLASSES_ROOT` 继续展开子�
 
 ### P9.13 第三方应用（五项基础工作流通过）
 
-**PuTTY 0.85**：`NTEMU_ROOT="$PWD/build/gui-root" python3 tests/putty_gui.py /path/to/putty.exe`。在配置页选择 Raw 并填写回环地址和脚本打印的端口。Xvfb 与 KDE XWayland 分别在终端读到 `6173` 和 `1796`，按提示输入并回车，宿主收到正确数字和行结束符，程序正常退出。`winsock` 覆盖同时订阅读取与接受连接时的通知，`user_control` 覆盖 ANSI 控件标题和限长文本回读。未验证 SSH 登录、完整 ANSI 代码页或原生 Wayland 输入。
+**PuTTY 0.85**：`python3 tests/putty_gui.py /path/to/putty.exe`。在配置页选择 Raw 并填写回环地址和脚本打印的端口。Xvfb 与 KDE XWayland 分别在终端读到 `6173` 和 `1796`，按提示输入并回车，宿主收到正确数字和行结束符，程序正常退出。`winsock` 覆盖同时订阅读取与接受连接时的通知，`user_control` 覆盖 ANSI 控件标题和限长文本回读。未验证 SSH 登录、完整 ANSI 代码页或原生 Wayland 输入。
 
-**Xvfb**：`NTEMU_ROOT="$PWD/build/gui-root" python3 tests/sevenzip_gui.py /path/to/7zFM.exe` 使用 Windows 7-Zip 25.01，保留同目录的 7z.dll 与 7zG.exe。进入 ZIP 的 nested 目录，F5 解压到 Z: 测试目录，返回文件夹并点击“添加”，在子进程中创建 7z。解压文件和宿主 `7z` 从新包读取的成员均与原始 65,537 字节一致。工具栏可见按钮轮廓，`user_blit` 覆盖单色掩码两种复制方向、偏移和越界；未验收完整配色与所有光栅操作。
+**Xvfb**：`python3 tests/sevenzip_gui.py /path/to/7zFM.exe` 使用 Windows 7-Zip 25.01，保留同目录的 7z.dll 与 7zG.exe。进入 ZIP 的 nested 目录，F5 解压到 Z: 测试目录，返回文件夹并点击“添加”，在子进程中创建 7z。解压文件和宿主 `7z` 从新包读取的成员均与原始 65,537 字节一致。工具栏可见按钮轮廓，`user_blit` 覆盖单色掩码两种复制方向、偏移和越界；未验收完整配色与所有光栅操作。
 
-**7-Zip 数字右边缘**：`make build/gui_digits.exe` 后在 GUI root 运行该探针（Esc 退出）。用 8 pt `MS Shell Dlg` 对比 `00:00:00` 至 `00:00:09` 的左对齐、右对齐无裁剪、右对齐有裁剪和 `SS_RIGHT`。Xvfb 96/192 DPI（guest 96 DPI，宿主 1×/2×）检查末位笔画，不放宽控件边界。
+**7-Zip 数字右边缘**：`make build/gui_digits.exe` 后在 rootfs 运行该探针（Esc 退出）。用 8 pt `MS Shell Dlg` 对比 `00:00:00` 至 `00:00:09` 的左对齐、右对齐无裁剪、右对齐有裁剪和 `SS_RIGHT`。Xvfb 96/192 DPI（guest 96 DPI，宿主 1×/2×）检查末位笔画，不放宽控件边界。
 
-`tests/cmake_gui.py` 勾选 `SHOW_DETAILS` 后 Configure、Generate 均输出 ON，Ninja 文件包含 `desktop_result`。Regedit 将独立 GUI root 下 `HKCU\X184Test\Marker` 从 `start` 改为 `xvfb184`，新 guest 和重开的窗口均读到新值。`tests/notepad_gui.py` 保存 `desktop` 后在新实例中重开，磁盘内容一致。
+`tests/cmake_gui.py` 勾选 `SHOW_DETAILS` 后 Configure、Generate 均输出 ON，Ninja 文件包含 `desktop_result`。Regedit 将独立 rootfs 下 `HKCU\X184Test\Marker` 从 `start` 改为 `xvfb184`，新 guest 和重开的窗口均读到新值。`tests/notepad_gui.py` 保存 `desktop` 后在新实例中重开，磁盘内容一致。
 
 **实际 KDE XWayland（3840×2160，200%）**：7zFM 浏览 ZIP 并解压，另行启动 `7zG.exe a -ad` 在“添加到压缩包”对话框确认创建 7z，两份数据校验通过。未复现 Xvfb 中从主窗工具栏直接启动子进程的完整操作。CMake GUI 两个阶段输出及 Ninja 目标检查通过；记事本保存、重开 `desktop`；Regedit 将隔离 HKCU 测试键的 `Marker` 从 `start` 改为 `desk913`，退出后新 guest 回读一致。以上为宿主自动操作，非人工视觉验收。
 

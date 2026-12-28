@@ -21,7 +21,7 @@
 
 **IOCP 退出统计。** `owners` 只统计仍持有引用的 guest 进程，不包括服务端内部引用。`io-exit`、`shared-io`、`consumers`、`batches` 的 `build/soak-<场景>.server.tsv` 末行均为 `procs=0`、`owners=0`、`surviving_ports=0`。重跑[压力测试](../tests/python_soak.py)会覆盖同名报告。
 
-**旧 rootfs 升级。** 若运行 `.cmd` 时 stderr 报找不到 `ext-ms-win-cmd-util-l1-1-0.dll:CmdBatNotificationStub`，请从同一 Windows 镜像补齐 `Windows/System32/cmdext.dll`。新版提取脚本默认包含该文件；已有缓存 WIM 时可运行 `python3 scripts/extract_rootfs.py --cli`。
+**旧 rootfs 升级。** 若运行 `.cmd` 时 stderr 报找不到 `ext-ms-win-cmd-util-l1-1-0.dll:CmdBatNotificationStub`，请从同一 Windows 镜像补齐 `Windows/System32/cmdext.dll`。新版提取脚本默认包含该文件；已有缓存 WIM 时可运行 `python3 scripts/extract_rootfs.py`。
 
 ## 已知限制
 
@@ -54,7 +54,7 @@
 
 ## 按症状选择回归
 
-先按 [README](../README.md#快速开始) 准备 `--cli` 文件集。Python 目标另需 Windows Python，可用 `NTEMU_PYTHON` 指定 `python.exe`。`make test` 不包含其余套件；跨阶段排查可先运行 `make test`，再运行 `make -k compat python-concurrency registry-cold check`。
+先按 [README](../README.md#快速开始) 准备 rootfs。Python 目标另需 Windows Python，可用 `NTEMU_PYTHON` 指定 `python.exe`。`make test` 不包含其余套件；跨阶段排查可先运行 `make test`，再运行 `make -k compat python-concurrency registry-cold check`。
 
 `make test` 中可按失败的[用例名](../tests/run.sh)定位：
 
@@ -66,7 +66,7 @@
 | --- | --- |
 | `make check` | 检查 `hello.exe` 输出 `hello world`、`hello_exit.exe` 退出码为 42。即使指定了其他 root，也仅在默认路径 `rootfs/Windows/System32/cmd.exe` 存在时检查 CMD 回显 |
 | `make compat` | 需要 `cmd.exe` 和 `cmdext.dll`。检查目录、环境继承、子进程退出码及批处理嵌套调用（文件内容正确、stdout/stderr 为空、退出码 7）。缺少 `findstr.exe`、`where.exe` 或 `sort.exe` 时分别跳过 `pipe`、`path` 或多行 `sort` |
-| `make node-compat` / `make ninja-compat` | 先用新版 `--cli` 文件集补齐 Node 所需的 DLL。另备 Windows x64 程序，分别用 `NTEMU_NODE`、`NTEMU_NINJA` 指定宿主上的 EXE 路径，默认 `.work/node/node.exe`、`.work/ninja/ninja.exe`。两项目标独立运行，不包含在 `make compat` 中 |
+| `make node-compat` / `make ninja-compat` | 另备 Windows x64 程序，分别用 `NTEMU_NODE`、`NTEMU_NINJA` 指定宿主上的 EXE 路径，默认 `.work/node/node.exe`、`.work/ninja/ninja.exe`。两项目标独立运行，不包含在 `make compat` 中 |
 | `make test` | 除上述用例外，还检查进程、同步、命名空间、LPC/ALPC、IOCP、线程池、管道、Winsock 和 localhost 解析 |
 | `make registry-host` / `make registry-mutation-host` / `make registry-persistence-host` | 分别检查名称、hive、树和信息布局，键修改，以及日志、快照与恢复 |
 | `make registry-cold` | 在临时 root 用四个独立 socket 并发读取 SYSTEM（要求 ACP 936）。随后跨 server 读写，检查其他客户端仍活跃时原 owner 不退出；全部退出后重启，持久值应保留、易失键应消失 |

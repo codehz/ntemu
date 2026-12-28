@@ -71,23 +71,17 @@ run user_gdi "user_gdi ok"
 run user_metrics "user_metrics ok"
 run user_icons "user_icons ok"
 run user_font "user_font ok"
-if [ -f "${NTEMU_ROOT:-rootfs}/Windows/Fonts/segoeui.ttf" ]; then
-    run user_enumfont "user_enumfont ok"
-    run user_glyph "user_glyph ok"
-fi
+run user_enumfont "user_enumfont ok"
+run user_glyph "user_glyph ok"
 run user_dib "user_dib ok"
 run user_blit "user_blit ok"
 run user_dc "user_dc ok"
 run user_controls "user_controls ok"
 run user_combo "user_combo ok"
 run user_scroll "user_scroll ok"
-if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
-    run user_control "user_control ok"
-    run user_common "user_common ok"
-    if [ -d "${NTEMU_ROOT:-rootfs}/Windows/WinSxS/Manifests" ]; then
-        run user_common6 "user_common ok"
-    fi
-fi
+run user_control "user_control ok"
+run user_common "user_common ok"
+run user_common6 "user_common ok"
 run user_dialog "user_dialog ok"
 run user_paint "user_paint ok"
 run user_monitor "user_monitor ok"
