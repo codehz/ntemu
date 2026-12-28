@@ -8,6 +8,36 @@
 #include "window_call.hpp"
 
 namespace nt {
+// A saved outer rectangle can be smaller than its own nonclient frame.
+// Recover before WM_CREATE so controls lay out against a usable client area.
+u32 resolve_initial_bounds(WindowInfo& w) {
+    bool overlapped = !(w.style & 0xc0000000u);
+    bool default_size = w.width == INT32_MIN;
+    if (overlapped && (w.style & 0xc40000) == 0xc40000) { // caption and sizing frame
+        auto frame = frame_insets(w);
+        default_size |= w.width <= frame.left + frame.right || w.height <= frame.top + frame.bottom;
+    }
+    if (w.x != INT32_MIN && !default_size) return 0;
+    WindowInfo area;
+    if (overlapped) {
+        WindowRequest req{WindowOp::Monitor};
+        req.window.hwnd = w.hwnd;
+        auto monitor = client().window(req);
+        if (monitor.error) return monitor.error;
+        area = std::move(monitor.window);
+    }
+    // CW_USEDEFAULT applies to coordinate pairs.
+    if (w.x == INT32_MIN) {
+        w.x = area.x + area.width / 8;
+        w.y = area.y + area.height / 8;
+    }
+    if (default_size) {
+        w.width = area.width - area.width / 4;
+        w.height = area.height - area.height / 4;
+    }
+    return 0;
+}
+
 namespace {
 constexpr u32 visible = 0x10000000, minimized = 0x20000000, maximized = 0x01000000;
 constexpr u32 no_size = 1, no_move = 2, no_order = 4, no_redraw = 8, no_activate = 16,
@@ -225,7 +255,17 @@ NTSYS(NtUserSetWindowPlacement) {
     i64 width = i64(r.right) - r.left, height = i64(r.bottom) - r.top;
     if (width < 0 || height < 0 || width > INT32_MAX || height > INT32_MAX) return fail(87);
     auto hwnd = current.window.hwnd;
-    WindowPos pos{hwnd, 0, r.left, r.top, i32(width), i32(height), no_order};
+    WindowInfo normal{};
+    normal.hwnd = hwnd;
+    normal.style = current.window.style & ~(minimized | maximized);
+    normal.exstyle = current.window.exstyle;
+    normal.menu = current.window.menu;
+    normal.x = r.left;
+    normal.y = r.top;
+    normal.width = i32(width);
+    normal.height = i32(height);
+    if (auto error = resolve_initial_bounds(normal)) return fail(error);
+    WindowPos pos{hwnd, 0, normal.x, normal.y, normal.width, normal.height, no_order};
     int command = placement.show;
     // Placement returns success, not the previous visibility like ShowWindow.
     auto success = [](Call&, u64) -> u64 { return 1; };

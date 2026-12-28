@@ -4,7 +4,7 @@
 #include "window_call.hpp"
 #include "window_class.hpp"
 #include "menu.hpp"
-#include "frame_geometry.hpp"
+#include "position.hpp"
 #include "callback.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
@@ -205,23 +205,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
         return ok(status) ? 0 : fail(1814);
     }
     if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
-    // CW_USEDEFAULT applies to coordinate pairs, before WM_NCCREATE.
-    if (w.x == INT32_MIN || w.width == INT32_MIN) {
-        WindowInfo area;
-        if (!(w.style & 0xc0000000)) { // overlapped windows only
-            auto monitor = client().window(WindowRequest{WindowOp::Monitor});
-            if (monitor.error) return fail(monitor.error);
-            area = std::move(monitor.window);
-        }
-        if (w.x == INT32_MIN) {
-            w.x = area.x + area.width / 8;
-            w.y = area.y + area.height / 8;
-        }
-        if (w.width == INT32_MIN) {
-            w.width = area.width - area.width / 4;
-            w.height = area.height - area.height / 4;
-        }
-    }
+    if (auto error = resolve_initial_bounds(w)) return fail(error);
     request.flags = cls->extra_bytes;
     const auto rsp = c.rsp();
     u64 cs = align_down(rsp - sizeof(CreateStruct), 16);

@@ -55,6 +55,17 @@ void mainCRTStartup(void) {
     CHECK(!ShowWindow(parent, 10) && sizes == 1);
     CHECK(last_size == ((unsigned)initial.bottom << 16 | (unsigned)initial.right));
     CHECK(DestroyWindow(parent));
+    // A stale saved rectangle can be passed at creation and again on show.
+    parent = CreateWindowExW(0, name, L"Restore", 0xcf0000, 0, 0, 5, 5, 0, 0, instance, 0);
+    CHECK(parent && GetClientRect(parent, &initial) && initial.right > 0 && initial.bottom > 0);
+    Placement saved = {.length = sizeof(saved), .show = 1};
+    CHECK(SetWindowPlacement(parent, &saved) && IsWindowVisible(parent));
+    CHECK(GetClientRect(parent, &initial) && initial.right > 0 && initial.bottom > 0);
+    CHECK(GetWindowPlacement(parent, &saved) && saved.normal.right > saved.normal.left);
+    saved.normal = (Rect){23, 17, 623, 417};
+    CHECK(SetWindowPlacement(parent, &saved) && GetWindowRect(parent, &initial));
+    CHECK(initial.left == 23 && initial.top == 17 && initial.right == 623 && initial.bottom == 417);
+    CHECK(DestroyWindow(parent));
     shown = sizes = 0;
     parent = create_window(name, L"Position", 0);
     HANDLE child = create_window(name, L"Child", parent);
