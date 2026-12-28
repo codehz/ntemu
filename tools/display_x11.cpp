@@ -1,3 +1,4 @@
+#include "display_x11_dpi.hpp"
 #include "display_x11_outputs.hpp"
 #include <xcb/shape.h>
 #include "display_x11_input.hpp"
@@ -22,8 +23,9 @@ struct XWindow {
 struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
-    XInput input{c};
-    XOutputs outputs{c, screen};
+    XDpi dpi{c, screen};
+    XInput input{c, dpi};
+    XOutputs outputs{c, screen, dpi};
     const i32& origin_x = outputs.origin_x;
     const i32& origin_y = outputs.origin_y;
     std::map<u64, XWindow> windows;
@@ -82,7 +84,7 @@ struct XHost {
         property(w.xid, "WM_HINTS", XCB_ATOM_WM_HINTS,
                  {1, u32(!(p.exstyle & 0x08000000) && !temporary(p.role)), 0, 0, 0, 0, 0, 0, 0});
         property(w.xid, "WM_NORMAL_HINTS", XCB_ATOM_WM_SIZE_HINTS,
-                 {1, u32(p.x) + origin_x, u32(p.y) + origin_y, u32(p.width), u32(p.height),
+                 {1, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y, u32(dpi.host(p.width)), u32(dpi.host(p.height)),
                   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
         auto owner = windows.find(p.owner);
         if (owner != windows.end()) property(w.xid, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, {owner->second.xid});
@@ -139,7 +141,8 @@ struct XHost {
             auto r = p.region[i];
             int x = std::max(0, r.left), y = std::max(0, r.top);
             int right = std::min(p.width, r.right), bottom = std::min(p.height, r.bottom);
-            if (right > x && bottom > y) rects[n++] = {i16(x), i16(y), u16(right-x), u16(bottom-y)};
+            if (right > x && bottom > y) rects[n++] = {i16(dpi.host(x)), i16(dpi.host(y)),
+                u16(dpi.host(right) - dpi.host(x)), u16(dpi.host(bottom) - dpi.host(y))};
         }
         if (p.shaped) xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
                                           w.xid, 0, 0, n, rects);
@@ -150,7 +153,7 @@ struct XHost {
     }
 
     void show(const DisplayPacket& p) {
-        if (p.width <= 0 || p.height <= 0 || p.width > 32768 || p.height > 32768) return;
+        if (p.width <= 0 || p.height <= 0 || dpi.host(p.width) > 32768 || dpi.host(p.height) > 32768) return;
         auto& w = windows[p.hwnd];
         bool create = !w.xid;
         if (create) {
@@ -158,7 +161,8 @@ struct XHost {
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
             u32 attrs[] = {0, 0, w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask, colormap};
-            xcb_create_window(c, depth, w.xid, screen->root, u32(p.x) + origin_x, u32(p.y) + origin_y, p.width, p.height,
+            xcb_create_window(c, depth, w.xid, screen->root, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y,
+                              dpi.host(p.width), dpi.host(p.height),
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL |
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
@@ -170,7 +174,8 @@ struct XHost {
         if (!create && !(p.flags & 2)) {
             bool move = p.x != w.state.x || p.y != w.state.y;
             bool size = p.width != w.state.width || p.height != w.state.height;
-            u32 values[] = {u32(p.x) + u32(origin_x), u32(p.y) + u32(origin_y), u32(p.width), u32(p.height)};
+            u32 values[] = {u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y,
+                            u32(dpi.host(p.width)), u32(dpi.host(p.height))};
             if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
         }
         auto changed = w.state.style ^ p.style;
@@ -231,9 +236,9 @@ struct XHost {
         }
         if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
         if (p.kind == DisplayPacket::Warp)
-            xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(p.x) + origin_x, u32(p.y) + origin_y);
+            xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
         if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height)
-            w.surface.update(c, w.xid, depth, p, fd);
+            w.surface.update(c, w.xid, depth, p, fd, dpi);
         if (p.kind == DisplayPacket::Hide) {
             input.capture(w.xid, w.state, false);
             handles.erase(w.xid);
@@ -256,8 +261,8 @@ struct XHost {
                 auto p = w.state;
                 p.kind = DisplayPacket::Configure;
                 p.flags = 1;
-                p.x = pos->dst_x - origin_x;
-                p.y = pos->dst_y - origin_y;
+                p.x = dpi.guest(pos->dst_x - origin_x);
+                p.y = dpi.guest(pos->dst_y - origin_y);
                 free(pos);
                 display_send(p);
                 outputs.scale(p);
@@ -299,10 +304,10 @@ struct XHost {
                 auto p = w.state;
                 p.kind = DisplayPacket::Configure;
                 p.flags = 1;
-                p.x = pos->dst_x - origin_x;
-                p.y = pos->dst_y - origin_y;
-                p.width = size->width;
-                p.height = size->height;
+                p.x = dpi.guest(pos->dst_x - origin_x);
+                p.y = dpi.guest(pos->dst_y - origin_y);
+                p.width = std::max(1, dpi.guest(size->width));
+                p.height = std::max(1, dpi.guest(size->height));
                 display_send(p);
             }
             free(pos);

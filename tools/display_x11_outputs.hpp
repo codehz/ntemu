@@ -1,4 +1,5 @@
 #pragma once
+#include "display_x11_dpi.hpp"
 #include "display.hpp"
 #include <xcb/xcb.h>
 #include <xcb/randr.h>
@@ -11,7 +12,8 @@ struct XOutputs {
     // Add to guest desktop coordinates to obtain X root coordinates.
     i32 origin_x{}, origin_y{};
 
-    XOutputs(xcb_connection_t* connection, xcb_screen_t* screen) : c(connection), root(screen) {
+    const XDpi& dpi;
+    XOutputs(xcb_connection_t* connection, xcb_screen_t* screen, const XDpi& scale) : dpi(scale), c(connection), root(screen) {
         auto* ext = xcb_get_extension_data(c, &xcb_randr_id);
         if (ext && ext->present) {
             auto* v = xcb_randr_query_version_reply(c, xcb_randr_query_version(c, 1, 5), nullptr);
@@ -112,8 +114,12 @@ private:
         i32 x = next.front().x, y = next.front().y;
         for (auto& o : next) {
             if (&o != &next.front()) o.id |= u64(1) << 32;
-            o.x -= x;
-            o.y -= y;
+            int right = dpi.guest(o.x + o.width - x), bottom = dpi.guest(o.y + o.height - y);
+            o.x = dpi.guest(o.x - x);
+            o.y = dpi.guest(o.y - y);
+            o.width = right - o.x;
+            o.height = bottom - o.y;
+            if (dpi.dpi != 96) o.scale = 120;
         }
         std::sort(next.begin(), next.end(), [](const Output& a, const Output& b) { return a.id < b.id; });
         if (next == active && x == origin_x && y == origin_y) return false;

@@ -1,4 +1,5 @@
 #pragma once
+#include "display_x11_dpi.hpp"
 #include "display.hpp"
 #include <array>
 #include <cstdlib>
@@ -14,6 +15,7 @@ class XInput {
     static constexpr u32 pointer_mask = XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
         XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_ENTER_WINDOW | XCB_EVENT_MASK_LEAVE_WINDOW;
     xcb_connection_t* conn;
+    const XDpi& dpi;
     xkb_context* context = nullptr;
     xkb_state* state = nullptr;
     uint8_t base = 0;
@@ -126,10 +128,10 @@ class XInput {
     template<class Event>
     void pointer(DisplayPacket& p, const Event& e, int type, i32 ox, i32 oy) {
         p.flags |= 1;
-        p.root_x = e.root_x - ox;
-        p.root_y = e.root_y - oy;
-        p.x = e.event_x;
-        p.y = e.event_y;
+        p.x = dpi.sample(e.event_x);
+        p.y = dpi.sample(e.event_y);
+        p.root_x = dpi.guest(e.root_x - e.event_x - ox) + p.x;
+        p.root_y = dpi.guest(e.root_y - e.event_y - oy) + p.y;
         p.lp = (p.x & 0xffff) | (u32(p.y) << 16);
         u32 buttons = extra_buttons | (e.state & XCB_BUTTON_MASK_1 ? 1 : 0) |
             (e.state & XCB_BUTTON_MASK_2 ? 16 : 0) | (e.state & XCB_BUTTON_MASK_3 ? 2 : 0) |
@@ -170,7 +172,7 @@ public:
     static constexpr u32 mask = pointer_mask | XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE |
         XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
 
-    explicit XInput(xcb_connection_t* c) : conn(c) {
+    XInput(xcb_connection_t* c, const XDpi& scale) : conn(c), dpi(scale) {
         if (!xkb_x11_setup_xkb_extension(c, XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION,
                                          XKB_X11_SETUP_XKB_EXTENSION_NO_FLAGS, nullptr, nullptr, &base, nullptr)) return;
         context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);

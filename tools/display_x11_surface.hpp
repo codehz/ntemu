@@ -1,4 +1,5 @@
 #pragma once
+#include "display_x11_dpi.hpp"
 
 #include "display.hpp"
 #include <algorithm>
@@ -20,6 +21,8 @@ class XSurface {
     xcb_shm_seg_t segment{};
     u8 depth{};
     int width{}, height{};
+    int source_width{}, source_height{};
+    const XDpi* scale{};
     u64 generation{};
     dev_t device{};
     ino_t inode{};
@@ -46,7 +49,7 @@ class XSurface {
         if (gc) xcb_free_gc(connection, gc);
         gc = 0;
         size_t bytes = size_t(width) * height * sizeof(u32);
-        if (source) munmap(const_cast<u32*>(source), bytes);
+        if (source) munmap(const_cast<u32*>(source), size_t(source_width) * source_height * sizeof(u32));
         if (image) munmap(image, bytes);
         source = image = nullptr;
     }
@@ -131,12 +134,21 @@ public:
         if (key == next) return;
         key = next;
         if (depth == 32 && image) {
-            for (int i = 0; i < width * height; ++i) image[i] = pixel(source[i]);
+            snapshot(0, 0, width, height);
             put(0, 0, width, height);
         }
     }
 
-    void update(xcb_connection_t* c, xcb_drawable_t target, u8 bits, const DisplayPacket& p, int fd) {
+    void snapshot(int x, int y, int w, int h) {
+        for (int row = y; row < y + h; ++row) {
+            auto src = source + scale->sample(row) * source_width;
+            auto dst = image + row * width;
+            if (depth == 24 && scale->dpi == 96) memcpy(dst + x, src + x, w * sizeof(u32));
+            else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale->sample(i)]);
+        }
+    }
+
+    void update(xcb_connection_t* c, xcb_drawable_t target, u8 bits, const DisplayPacket& p, int fd, const XDpi& dpi) {
         if (!c || !target || (bits != 24 && bits != 32) || p.width <= 0 || p.height <= 0 ||
             p.width > 32768 || p.height > 32768 || u64(p.width) * p.height > (1ull << 26)) return;
         int x = p.x, y = p.y;
@@ -147,7 +159,10 @@ public:
         size_t bytes = size_t(p.width) * p.height * sizeof(u32);
         struct stat info{};
         if (fstat(fd, &info) || info.st_size < off_t(bytes)) return;
-        bool resize = changed || !image || width != p.width || height != p.height;
+        auto columns = dpi.host(p.width), rows = dpi.host(p.height);
+        if (columns > 32768 || rows > 32768 || u64(columns) * rows > (1ull << 26)) return;
+        size_t staging = size_t(columns) * rows * sizeof(u32);
+        bool resize = changed || !image || width != columns || height != rows;
         if (resize || generation != p.generation || device != info.st_dev || inode != info.st_ino) {
             auto mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
             if (mapping == MAP_FAILED) return;
@@ -162,11 +177,14 @@ public:
                 drawable = target;
                 depth = bits;
                 gc = id;
-                width = p.width;
-                height = p.height;
-                attach(bytes);
+                scale = &dpi;
+                source_width = p.width;
+                source_height = p.height;
+                width = columns;
+                height = rows;
+                attach(staging);
                 if (!image) {
-                    auto storage = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    auto storage = mmap(nullptr, staging, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                     if (storage == MAP_FAILED) {
                         munmap(mapping, bytes);
                         clear();
@@ -180,17 +198,18 @@ public:
             inode = info.st_ino;
             generation = p.generation;
             x = y = 0;
-            w = width;
-            h = height;
+            w = p.width;
+            h = p.height;
         }
 
-        // Snapshot only committed damage. Expose must not reveal later guest writes.
-        for (int row = y; row < y + int(h); ++row) {
-            int offset = row * width + x;
-            if (depth == 24) memcpy(image + offset, source + offset, w * sizeof(u32));
-            else for (int i = offset; i < offset + int(w); ++i) image[i] = pixel(source[i]);
-        }
-        put(x, y, w, h);
+        // Invert floor(dst * 96 / dpi) with ceil at both damage edges.
+        auto edge = [&](int n) { return (n * dpi.dpi + 95) / 96; };
+        int right = std::min(width, edge(x + int(w))), bottom = std::min(height, edge(y + int(h)));
+        x = edge(x);
+        y = edge(y);
+        if (x >= right || y >= bottom) return;
+        snapshot(x, y, right - x, bottom - y);
+        put(x, y, right - x, bottom - y);
     }
 
     void expose(int x, int y, int w, int h) {
