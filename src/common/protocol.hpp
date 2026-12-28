@@ -139,6 +139,7 @@ enum class Op : u32 {
     Atom = 104, // AtomOp, u32 id, name -> status, then id / refs,pinned,name / count,ids
     SystemIcon = 105, // RT_CURSOR / RT_ICON, resource id -> status, USER handle
     DestroyCursor = 106, // u64 HCURSOR or HICON -> status
+    CreateCursor = 108, // no payload -> status, u32 private HCURSOR or HICON
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

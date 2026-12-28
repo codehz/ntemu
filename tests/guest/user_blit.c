@@ -54,6 +54,9 @@ void mainCRTStartup(void) {
     d[4] = d[5] = 0xff0000ff;
     CHECK(GdiAlphaBlend(dst, 0, 0, 1, 1, src, 0, 0, 1, 1, 0x01ff0000));
     CHECK(GdiFlush() && d[4] == 0xff80007f);
+    d[4] = 0xff0000ff;
+    CHECK(GdiAlphaBlend(dst, 0, 0, 1, 1, src, 0, 0, 1, 1, 0x01ff8000));
+    CHECK(GdiFlush() && d[4] == 0xff80007f);
     s[0] = 0x00ff0000;
     CHECK(GdiAlphaBlend(dst, 1, 0, 1, 1, src, 0, 0, 1, 1, 0x00800000));
     CHECK(GdiFlush() && d[5] == 0xff80007f);

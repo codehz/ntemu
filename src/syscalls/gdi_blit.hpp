@@ -78,7 +78,8 @@ bool dc_transfer(Call& c, Transfer mode) {
         u32 rop = param & 0x3fffffff;
         if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush);
     } else if (mode == Transfer::key) param = swap_rb(param);
-    else if (param & 0xfe00ffff) return false;
+    // Win11 COMCTL32 sets bit 7 of BlendFlags on image-list source-over draws.
+    else if (param & 0xfe007fff) return false;
     auto src = lookup_dc(c.arg(5));
     if (!src) return false;
     i64 x = i32(c.arg32(6)), y = i32(c.arg32(7));
@@ -125,7 +126,7 @@ struct DibInput {
         std::memcpy(&h,gp<void>(info),sizeof(h));
         if (h.size < sizeof(h) || h.size > info_size || h.planes != 1 ||
             h.width <= 0 || h.width > 32767 || !h.height || h.height < -32767 || h.height > 32767 ||
-            (h.depth != 24 && h.depth != 32)) return false;
+            (h.depth != 1 && h.depth != 24 && h.depth != 32)) return false;
         if (h.compression == 3 && h.depth == 32) {
             constexpr u32 rgb[] = {0xff0000,0xff00,0xff};
             if (info_size < 52 || !vm.readable(info,52) || std::memcmp(gp<void>(info+40),rgb,12)) return false;
@@ -134,7 +135,7 @@ struct DibInput {
         if (start >= u32(height) || !lines) return false;
         first = start;
         count = std::min(lines,u32(height)-start);
-        stride = (h.width*(h.depth/8)+3) & ~3;
+        stride = ((h.width*h.depth+31)/32)*4;
         u64 bytes = u64(count)*stride;
         if (bytes > data_size || !vm.readable(data,bytes)) return false;
         bits = gp<u8>(data);
@@ -143,11 +144,37 @@ struct DibInput {
 
     u32 pixel(i64 x, i64 y) const {
         i64 line = h.height > 0 ? height-1-y : y;
+        if (h.depth == 1) return bits[(line-first)*stride+x/8] & (0x80 >> (x%8)) ? white : 0;
         u32 value = 0;
         std::memcpy(&value,bits+(line-first)*stride + x*(h.depth/8),h.depth/8);
         return value;
     }
 };
+
+NTSYS(NtGdiCreateDIBitmapInternal) {
+    std::lock_guard guard(lock);
+    if ((c.arg(0) && !lookup_dc(c.arg(0))) || c.arg32(6)) return 0;
+    i32 width = c.arg32(1), height = c.arg32(2);
+    if (!(c.arg32(3) & 4)) { // CBM_INIT, distinct from CBM_CREATEDIB (2)
+        if (!(c.arg32(3) & 2)) return make_bitmap(width, height, 0);
+        if (!AddressSpace::get().readable(c.arg(5), sizeof(BitmapInfoHeader))) return 0;
+        auto h = *gp<BitmapInfoHeader>(c.arg(5));
+        if (h.planes != 1 || (h.depth != 1 && h.depth != 24 && h.depth != 32)) return 0;
+        auto handle = make_bitmap(width, height, 0);
+        if (handle) find(handle, bitmap)->monochrome = h.depth == 1;
+        return handle;
+    }
+    DibInput dib;
+    if (!dib.init(c.arg(5), c.arg32(7), c.arg(4), c.arg32(8), 0, invalid) ||
+        width != dib.h.width || height != dib.height) return 0;
+    auto handle = make_bitmap(width, height, 0);
+    if (!handle) return 0;
+    auto image = find(handle, bitmap);
+    image->monochrome = dib.h.depth == 1;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) image->bits[y*width+x] = dib.pixel(x,y);
+    return handle;
+}
 
 int dib_transfer(Call& c, bool stretch) {
     std::lock_guard guard(lock);

@@ -72,6 +72,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::DestroyMenu:
         case Op::ChangeMenu:
         case Op::SystemIcon:
+        case Op::CreateCursor:
         case Op::DestroyCursor:
         case Op::UserQueue: {
             if (in_fd >= 0) ::close(in_fd);
@@ -115,10 +116,10 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 out.w32(table.change_menu(conn.pid, handle, action, item, flags, v, text));
                 return reply(conn, out);
             }
-            if (op == Op::CreateMenu) {
-                auto popup = in.r32();
+            if (op == Op::CreateMenu || op == Op::CreateCursor) {
+                bool popup = op == Op::CreateMenu && in.r32() != 0;
                 if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
-                auto handle = table.create_menu(conn.pid, popup != 0);
+                auto handle = op == Op::CreateMenu ? table.create_menu(conn.pid, popup) : table.create_cursor(conn.pid);
                 if (!handle) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 out.w32(st::SUCCESS);
                 out.w32(handle);
@@ -127,7 +128,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto handle = in.r64();
             if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
             if (op == Op::DestroyCursor)
-                return reply_status(conn, table.destroy_cursor(handle) ? st::SUCCESS : st::INVALID_HANDLE);
+                return reply_status(conn, table.destroy_cursor(conn.pid, handle) ? st::SUCCESS : st::INVALID_HANDLE);
             return reply_status(conn, table.destroy_menu(conn.pid, handle) ? st::SUCCESS : st::INVALID_HANDLE);
         }
         case Op::UserObject:

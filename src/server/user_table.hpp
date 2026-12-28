@@ -133,6 +133,8 @@ struct UserShared {
     // Sparse section pages, touched only for caption-bearing controls.
     char16_t captions[capacity][256];
     MenuBlock menu_blocks[512];
+    // Private image pixels live in the client; only publish handle identity here.
+    u64 private_cursors[capacity];
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 
@@ -187,11 +189,8 @@ public:
         }
         return 0;
     }
-    bool destroy_cursor(u64 handle) const {
-        // Public DestroyIcon/DestroyCursor succeeds without removing shared
-        // system objects. Their owner is the session, not the loading process.
-        return offset(handle, UserShared::cursor_type) && !view_->entries[u16(handle)].owner;
-    }
+    u32 create_cursor(u64 pid);
+    bool destroy_cursor(u64 pid, u64 handle);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
     void set_dialog(u64 hwnd, u64 pointer) {

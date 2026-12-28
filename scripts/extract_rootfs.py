@@ -63,7 +63,7 @@ CLI = [f"Windows/System32/{name}" for name in (
 # Classic desktop applications, their resources and the native common controls.
 GUI = [f"Windows/System32/{name}" for name in (
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
-    "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll",
+    "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
     "msctf.dll", "usp10.dll", "dwrite.dll", "TextShaping.dll", "windowscodecs.dll",
     "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",

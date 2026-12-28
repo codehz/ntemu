@@ -6,6 +6,16 @@ API HANDLE LoadIconW(HANDLE, const WORD*);
 API HANDLE LoadImageW(HANDLE, const WORD*, unsigned, int, int, unsigned);
 API BOOL DestroyCursor(HANDLE);
 API BOOL DestroyIcon(HANDLE);
+typedef struct { DWORD icon, x, y; HANDLE mask, color; } IconInfo;
+API HANDLE CreateIconFromResourceEx(void*, DWORD, BOOL, DWORD, int, int, unsigned);
+API BOOL GetIconInfo(HANDLE, IconInfo*);
+API BOOL DrawIconEx(HANDLE, int, int, HANDLE, int, int, unsigned, HANDLE, unsigned);
+API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
+API HANDLE SelectObject(HANDLE, HANDLE);
+API BOOL DeleteObject(HANDLE);
+API BOOL DeleteDC(HANDLE);
+API DWORD GetPixel(HANDLE, int, int);
 API HANDLE CreateMenu(void);
 API BOOL DestroyMenu(HANDLE);
 API BOOL IsMenu(HANDLE);
@@ -33,6 +43,20 @@ void mainCRTStartup(void) {
     CHECK(DestroyCursor(arrow) && DestroyIcon(app));
     CHECK(LoadCursorW(0, RES(32512)) == arrow);
     CHECK(LoadIconW(0, RES(32512)) == app);
+    // RT_ICON: bottom-up BGRA, double height includes the AND mask.
+    DWORD resource[] = {40, 2, 4, 0x200001, 0, 16, 0, 0, 0, 0,
+                        0xff0000ff, 0xffffffff, 0xffff0000, 0xff00ff00, 0, 0};
+    HANDLE icon = CreateIconFromResourceEx(resource, sizeof(resource), 1, 0x30000, 2, 2, 0);
+    IconInfo info = {0};
+    CHECK(icon && GetIconInfo(icon, &info) && info.icon);
+    CHECK(DeleteObject(info.mask) && DeleteObject(info.color));
+    HANDLE dc = CreateCompatibleDC(0), bitmap = CreateBitmap(4, 4, 1, 32, 0);
+    HANDLE old = SelectObject(dc, bitmap);
+    CHECK(old && DrawIconEx(dc, 0, 0, icon, 4, 4, 0, 0, 3));
+    CHECK(GetPixel(dc, 0, 0) == 0xff && GetPixel(dc, 3, 0) == 0xff00);
+    CHECK(GetPixel(dc, 0, 3) == 0xff0000 && GetPixel(dc, 3, 3) == 0xffffff);
+    CHECK(DestroyIcon(icon) && !DestroyIcon(icon));
+    CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap) && DeleteDC(dc));
     test_out("user_icons ok\n");
     ExitProcess(0);
 }

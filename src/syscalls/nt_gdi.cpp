@@ -594,6 +594,18 @@ NTSYS(NtGdiCreateCompatibleDC) {
     return new_dc({nullptr, {}, stock[21], 0, 0, {0,0,1,1}});
 }
 
+NTSYS(NtGdiGetDCforBitmap) {
+    std::lock_guard guard(lock);
+    if (!find(c.arg(0), bitmap) || c.arg32(0) == stock[21]) return 0;
+    for (const auto& [id, o] : objects)
+        if (o.dc && o.dc->image == c.arg32(0)) return id;
+    return 0;
+}
+
+NTSYS(NtGdiOpenDCW) {
+    return c.arg(0) || c.arg(1) || c.arg(2) ? 0 : acquire_dc(0, false);
+}
+
 u32 make_bitmap(i32 width, i32 height, u64 data) {
     if (width < 1 || height < 1 || width > 32767 || height > 32767 || i64(width)*height > 67108864) return 0;
     size_t count = size_t(width) * height;
@@ -756,6 +768,10 @@ NTSYS(NtGdiExtGetObjectW) {
         if (!dest) return sizeof(BitmapDescription);
         if (i32(size) < i32(sizeof(BitmapDescription))) return 0;
         BitmapDescription bm{0, image->width, image->height, image->width * 4, 1, 32, 0, 0};
+        if (image->monochrome) {
+            bm.depth = 1;
+            bm.stride = ((image->width + 15) / 16) * 2;
+        }
         const void* data = &bm;
         if (image->dib) data = &image->dib->desc;
         size = image->dib && size >= sizeof(DibDescription) ? sizeof(DibDescription) : sizeof(bm);
@@ -1100,6 +1116,7 @@ NTSYS(NtGdiPolyPatBlt) {
     return 1;
 }
 #include "gdi_blit.hpp"
+#include "gdi_icons.hpp"
 
 struct Canvas : Raster {
     cairo_t* cr;

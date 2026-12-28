@@ -212,6 +212,13 @@ u32 KernelClient::system_icon(u32 type, u32 id) {
     return ok(in.r32()) ? in.r32() : 0;
 }
 
+u32 KernelClient::create_cursor() {
+    std::vector<u8> response;
+    call(Op::CreateCursor, {}, response);
+    BufIn in(response);
+    return ok(in.r32()) ? in.r32() : 0;
+}
+
 bool KernelClient::destroy_cursor(u64 handle) {
     BufOut out;
     out.w64(handle);

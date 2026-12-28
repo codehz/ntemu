@@ -173,6 +173,7 @@ public:
     u32 change_menu(u64 handle, u32 action, u32 pos, u32 flags, const struct UserMenuItem& value,
                     const std::u16string& text);
     u32 system_icon(u32 type, u32 id);
+    u32 create_cursor();
     bool destroy_cursor(u64 handle);
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     WindowReply window(const WindowRequest& request);

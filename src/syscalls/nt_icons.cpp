@@ -32,12 +32,5 @@ NTSYS(NtUserFindExistingCursorIcon) {
     return client().system_icon(key.type, static_cast<u32>(name.Buffer));
 }
 
-NTSYS(NtUserDestroyCursor) {
-    // DestroyCursor and DestroyIcon share the same public entry point.
-    if (c.arg32(1) == 1 && client().destroy_cursor(c.arg(0))) return 1;
-    *gp<u32>(t_self->teb + 0x68) = 1402; // ERROR_INVALID_CURSOR_HANDLE
-    return 0;
-}
-
 }  // namespace
 }  // namespace nt

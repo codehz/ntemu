@@ -188,6 +188,28 @@ u64 UserTable::offset(u64 handle, u32 type) const {
     return entry.offset;
 }
 
+u32 UserTable::create_cursor(u64 pid) {
+    u32 handle = allocate();
+    if (!handle) return 0;
+    u16 index = u16(handle);
+    auto& entry = view_->entries[index];
+    view_->private_cursors[index] = handle;
+    entry.owner = pid;
+    entry.offset = offsetof(UserShared, private_cursors) + index * sizeof(u64);
+    __atomic_store_n(&entry.state, (handle & 0xffff0000u) | UserShared::cursor_type, __ATOMIC_RELEASE);
+    return handle;
+}
+
+bool UserTable::destroy_cursor(u64 pid, u64 handle) {
+    if (!offset(handle, UserShared::cursor_type)) return false;
+    u16 index = u16(handle);
+    auto owner = view_->entries[index].owner;
+    if (!owner) return true; // Stock images stay cached for the session.
+    if (owner != pid) return false;
+    release(index);
+    return true;
+}
+
 u32 UserTable::create_menu(u64 pid, bool popup) {
     u32 handle = allocate();
     if (!handle) return 0;
@@ -347,17 +369,19 @@ bool UserTable::destroy_window(u64 pid, u64 hwnd) {
 
 void UserTable::release(u16 index) {
     auto& entry = view_->entries[index];
-    bool window = (entry.state & 0xff) == UserShared::window_type;
+    auto type = entry.state & 0xff;
     __atomic_store_n(&entry.state, entry.state & 0xffff0000u, __ATOMIC_SEQ_CST);
     entry.owner = 0;
     entry.offset = free_;
     free_ = index;
-    if (window) {
+    if (type == UserShared::window_type) {
         // WindowStore tears down children and owned windows first.
         unlink_window(view_->windows[index]);
         view_->windows[index] = {};
         view_->foreign[index] = {};
         view_->classes[index] = {};
+    } else if (type == UserShared::cursor_type) {
+        view_->private_cursors[index] = 0;
     } else {
         auto items = view_->menus[index].items;
         if (items) used_blocks_[(items - offsetof(UserShared, menu_blocks)) / sizeof(MenuBlock)] = false;
@@ -385,9 +409,10 @@ bool UserTable::destroy_menu(u64 pid, u64 handle) {
 void UserTable::release_process(u64 pid) {
     for (u32 i = 1; i < next_; ++i) {
         auto& entry = view_->entries[i];
-        if ((entry.state & 0xff) == UserShared::window_type) {
+        auto type = entry.state & 0xff;
+        if (type == UserShared::window_type) {
             if (view_->windows[i].pid == pid) release(static_cast<u16>(i));
-        } else if ((entry.state & 0xff) == UserShared::menu_type && entry.owner == pid) {
+        } else if ((type == UserShared::menu_type || type == UserShared::cursor_type) && entry.owner == pid) {
             release(static_cast<u16>(i));
         }
     }
