@@ -17,6 +17,7 @@ private:
     static bool projectable(Server&, NtSession&, const WindowInfo&);
     struct View {
         bool ready = false, visible = false, mapped = false;
+        u64 projection = 0, revision = 0;
         u64 tid = 0, generation = 0;
         int fd = -1;
         i32 width = 0, height = 0;

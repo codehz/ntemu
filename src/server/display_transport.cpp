@@ -55,6 +55,15 @@ void Presentation::disconnect(Server& srv) {
 
 void Presentation::send(Server& srv, DisplayPacket p) {
     if (socket < 0) return;
+    auto& view = views.at(p.hwnd);
+    if (p.kind == DisplayPacket::Show) {
+        if (!view.projection) view.projection = next_generation++;
+        ++view.revision;
+    }
+    p.projection = view.projection;
+    p.revision = view.revision;
+    p.generation = view.generation;
+    if (p.kind == DisplayPacket::Hide) view.projection = 0;
     // A stalled compositor must not block NT waits or grow the control queue forever.
     if (pending.size() >= 1024) return disconnect(srv);
     pending.push_back(p);
@@ -71,7 +80,8 @@ void Presentation::flush(Server& srv) {
         alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
         if (p.kind == DisplayPacket::Pixels) {
             auto it = views.find(p.hwnd);
-            if (it == views.end() || it->second.fd < 0 || it->second.width != p.width || it->second.height != p.height) {
+            if (it == views.end() || it->second.fd < 0 || it->second.generation != p.generation ||
+                it->second.width != p.width || it->second.height != p.height) {
                 pending.pop_front();
                 continue;
             }
@@ -109,6 +119,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         }
         auto it = views.find(p.hwnd);
         if (it == views.end() || !it->second.mapped) continue;
+        if (p.projection && p.projection != it->second.projection) continue;
         auto w = s.windows.get(p.hwnd);
         if (!w) continue;
         if (p.kind != DisplayPacket::Configure) {

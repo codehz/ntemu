@@ -33,9 +33,9 @@ build/wl/$(call wl_name,$(1)).o: $(WP)/$(1).xml Makefile
 endef
 $(foreach p,$(WL_XML),$(eval $(call wl_protocol,$(p))))
 WL_FILES := $(foreach p,$(WL_XML),build/wl/$(call wl_name,$(p)))
-build/ntdisplay: tools/display.cpp $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp \
+build/ntdisplay: tools/display.cpp tools/display_wayland.cpp $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp \
                  $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES))
-	$(CXX) $(CXXFLAGS) -Ibuild/wl -Isrc/common $< $(filter %.o,$^) -o $@ -lwayland-client -lwayland-cursor -lxkbcommon
+	$(CXX) $(CXXFLAGS) -DHAVE_WAYLAND -Ibuild/wl -Isrc/common $(filter %.cpp %.o,$^) -o $@ -lwayland-client -lwayland-cursor -lxkbcommon
 endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
