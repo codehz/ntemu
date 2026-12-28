@@ -1,5 +1,6 @@
 #pragma once
 #include "nt.hpp"
+#include "service_runtime.hpp"
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -20,6 +21,12 @@ struct ScmState {
     u64 nonce;
     u32 next_id = 0;
     u64 caller = 0;
+    struct Deferred {
+        std::shared_ptr<ServiceRuntime::Activation> activation;
+        u32 context_id = 0;
+    };
+    Deferred deferred;
+    void complete(const Deferred& request, std::span<u8> output);
     ScmState();
     ScmState(ScmState&&) noexcept = default;
     ScmState& operator=(ScmState&&) noexcept = default;

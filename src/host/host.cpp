@@ -2,6 +2,7 @@
 #include <future>
 #include <algorithm>
 #include <map>
+#include <utility>
 #include "host.hpp"
 #include "ipc.hpp"
 #include "kernel_client.hpp"
@@ -22,6 +23,8 @@ struct Connection {
     explicit Connection(lrpc::Association a) : association(std::move(a)) {}
     int fd = -1;
     std::optional<Ipc> control;
+    struct StartReply { ScmState::Deferred request; Ipc reply; };
+    std::vector<StartReply> starts;
     std::future<Ipc> pending;
     ~Connection() { if (fd >= 0) ::close(fd); }
 };
@@ -114,6 +117,12 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         bool busy = false;
         for (auto it = peers.begin(); it != peers.end();) {
             auto& peer = it->second;
+            std::erase_if(peer.starts, [&](auto& start) {
+                if (!start.request.activation->error) return false;
+                peer.association.scm.complete(start.request, std::span(start.reply.data).subspan(64));
+                respond(start.reply);
+                return true;
+            });
             if (peer.control && peer.association.complete_control(peer.control->data)) {
                 respond(*peer.control);
                 peer.control.reset();
@@ -150,9 +159,11 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                         });
                         ++active;
                     } else {
-                        if (proxy) lrpc::fault(io.data, 1723);
+                        if (proxy || peer.starts.size() >= 64) lrpc::fault(io.data, 1723);
                         else peer.association.dispatch(io.data);
-                        if (!peer.control && peer.association.waiting) peer.control = std::move(io);
+                        auto& deferred = peer.association.scm.deferred;
+                        if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
+                        else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
                         else respond(io);
                     }
                     busy = true;
@@ -168,8 +179,8 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         for (size_t i = 0; i < count; ++i) busy |= endpoints[i].identity == identity && waits[i].fd < 0;
         if (runtime) {
             if (!runtime->refresh()) return 70;
+            busy |= runtime->monitor(pollset);
             pollset.push_back({runtime->watch_fd(), POLLIN, 0});
-            runtime->monitor(pollset);
         }
         if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
             if (errno != EINTR) return 70;

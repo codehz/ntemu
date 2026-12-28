@@ -2,6 +2,8 @@
 #include "host.hpp"
 #include <array>
 #include <chrono>
+#include <memory>
+#include <optional>
 #include <map>
 #include <poll.h>
 #include <vector>
@@ -21,26 +23,40 @@ public:
     int watch_fd() const { return watch_; }
     bool refresh();
     ServiceStatus status(const std::u16string& name, u32 type) const;
-    u32 start(const ServiceConfig& config, bool demand);
-    struct Process {
+    struct Activation {
+        std::optional<u32> error;
+        u64 generation = 0;
+        int fd = -1;
+        size_t endpoint;
+        std::chrono::steady_clock::time_point deadline;
+        ~Activation();
+    };
+    u32 start(const ServiceConfig& config, bool demand, std::shared_ptr<Activation>& pending);
+    void retain(const std::u16string& name);
+    void release(const std::u16string& name);
+    u32 check_delete(const std::u16string& name);
+    u32 mark_delete(const std::u16string& name);
+    struct Instance {
         std::u16string name;
-        ServiceStatus status{};
+        ServiceStatus status{0, 1};
+        size_t handles = 0;
+        bool deleting = false;
+        u64 generation = 0;
+        std::shared_ptr<Activation> activation;
+        // Dispatcher state belongs only to an attached PE process.
         u32 pid = 0, command = 0;
         u64 dispatcher_nonce = 0;
         int exit_fd = -1;
         bool connected = false, registered = false;
         std::chrono::steady_clock::time_point deadline;
     };
-    Process* find_process(u64 pid);
-    void monitor(std::vector<pollfd>& waits);
+    Instance* find_process(u64 pid);
+    bool monitor(std::vector<pollfd>& waits);
 
 private:
-    struct Record {
-        u64 generation = 0;
-        u32 state = 1, pid = 0, exit_code = 0;
-    };
-    std::array<Record, std::size(endpoints)> records_{};
-    std::map<std::u16string, Process> processes_;
+    void advance(Instance& instance, std::vector<pollfd>& waits);
+    void finish_delete(const std::u16string& key);
+    std::map<std::u16string, Instance> instances_;
     int watch_ = -1;
 };
 ServiceRuntime& service_runtime();

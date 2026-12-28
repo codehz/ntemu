@@ -228,7 +228,7 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!req.take(key) || !req.bytes.empty()) return st::INVALID_PARAMETER;
         if (output.size() < 4) return st::BUFFER_TOO_SMALL;
         error = lookup(true, 0x10000);
-        if (!error) error = mark_service_delete(handle->name);
+        if (!error) error = service_runtime().mark_delete(handle->name);
         put(error);
         return st::SUCCESS;
     case 11: // RChangeServiceConfigW
@@ -265,9 +265,9 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         std::u16string name;
         if (!req.take(key) || !req.name(name) || !req.take(access) || !req.bytes.empty()) return st::INVALID_PARAMETER;
         error = lookup(false, 1);
-        if (!error) error = check_service_delete(name);
+        if (!error) error = service_runtime().check_delete(name);
         if (!error) error = read_service(name, cfg);
-        if (!error && upcase(cfg.name) == proxy_name) error = service_runtime().start(cfg, true);
+        if (!error && upcase(cfg.name) == proxy_name) error = service_runtime().start(cfg, true, deferred.activation);
         break;
     }
     case 0: // RCloseServiceHandle
@@ -291,10 +291,10 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!req.take(key) || !req.take(count) || !req.take(argv)) return st::INVALID_PARAMETER;
         if (output.size() < 4) return st::BUFFER_TOO_SMALL;
         error = lookup(true, 0x10); // SERVICE_START
-        if (!error) error = check_service_delete(handle->name);
+        if (!error) error = service_runtime().check_delete(handle->name);
         if (!error && (count || argv || !req.bytes.empty())) error = 87;
         if (!error) error = read_service(handle->name, cfg);
-        if (!error) error = service_runtime().start(cfg, false);
+        if (!error) error = service_runtime().start(cfg, false, deferred.activation);
         put(error);
         return st::SUCCESS;
     }
@@ -335,9 +335,20 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         do { ++next_id; } while (!next_id || contexts.contains(next_id));
         contexts.try_emplace(next_id, std::move(cfg.name), access, cfg.type);
         result = context(next_id);
+        if (deferred.activation) deferred.context_id = next_id;
     }
     put(result);
     put(error);
     return st::SUCCESS;
+}
+
+void ScmState::complete(const Deferred& request, std::span<u8> output) {
+    auto error = *request.activation->error;
+    if (!error) return;
+    if (request.context_id) {
+        contexts.erase(request.context_id);
+        std::memset(output.data(), 0, sizeof(ScmContext));
+    }
+    std::memcpy(output.data() + output.size() - sizeof(error), &error, sizeof(error));
 }
 } // namespace nt

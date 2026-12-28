@@ -5,15 +5,8 @@
 
 namespace nt {
 namespace {
-constexpr u32 marked = 1072, exists = 1073, duplicate_display = 1078;
+constexpr u32 exists = 1073, duplicate_display = 1078;
 constexpr u32 invalid_parameter = 87, unchanged = ServiceUpdate::unchanged;
-
-// Shared by all associations on the SCM endpoint's dispatch loop.
-struct Lifetime {
-    size_t handles = 0;
-    bool deleting = false;
-};
-std::unordered_map<std::u16string, Lifetime> lifetimes;
 
 u32 check_dependencies(const std::u16string& name, std::u16string_view remaining) {
     while (!remaining.empty()) {
@@ -30,40 +23,15 @@ u32 check_dependencies(const std::u16string& name, std::u16string_view remaining
 
 ScmState::Handle::Handle(std::u16string service, u32 rights, u32 service_type, bool status)
     : name(std::move(service)), access(rights), type(service_type), status_only(status) {
-    if (!name.empty() && !status_only) ++lifetimes[upcase(name)].handles;
+    if (!name.empty() && !status_only) service_runtime().retain(name);
 }
 
 ScmState::Handle::~Handle() {
-    if (name.empty() || status_only) return;
-    auto it = lifetimes.find(upcase(name));
-    if (--it->second.handles) return;
-    if (it->second.deleting) finish_service_delete(name);
-    else lifetimes.erase(it);
-}
-
-void finish_service_delete(const std::u16string& name) {
-    auto it = lifetimes.find(upcase(name));
-    if (it == lifetimes.end() || !it->second.deleting || it->second.handles) return;
-    if (service_runtime().status(name, 0)[1] != 1) return;
-    auto error = remove_service(name);
-    if (!error || error == 1060) lifetimes.erase(it);
-}
-
-u32 check_service_delete(const std::u16string& name) {
-    finish_service_delete(name);
-    auto it = lifetimes.find(upcase(name));
-    return it != lifetimes.end() && it->second.deleting ? marked : 0;
-}
-
-u32 mark_service_delete(const std::u16string& name) {
-    auto& state = lifetimes.at(upcase(name));
-    if (state.deleting) return marked;
-    state.deleting = true;
-    return 0;
+    if (!name.empty() && !status_only) service_runtime().release(name);
 }
 
 u32 configure_service(ServiceConfig& cfg, ServiceUpdate& update, bool create, bool want_tag) {
-    if (auto e = check_service_delete(cfg.name)) return e;
+    if (auto e = service_runtime().check_delete(cfg.name)) return e;
     if (cfg.name.empty() || cfg.name == u"." || cfg.name == u".." || cfg.name.size() > 256 ||
         cfg.name.find_first_of(u"/\\") != cfg.name.npos) return 123;
     if (create && (update.type == unchanged || update.start == unchanged || update.error_control == unchanged))

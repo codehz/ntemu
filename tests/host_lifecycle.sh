@@ -32,6 +32,15 @@ wine=/usr/lib/wine/x86_64-windows
 lld-link /nologo /subsystem:console /entry:entry /nodefaultlib \
     "$wine/libkernel32.a" "$wine/librpcrt4.a" "$wine/libadvapi32.a" \
     "$tmp/entry.obj" "$tmp/epm.obj" /out:"$tmp/epm_resolve.exe"
+# Hold only the test instance's LocalService before it publishes its ports.
+cc -shared -fPIC -x c -o "$tmp/gate.so" - <<'C'
+#include <signal.h>
+#include <string.h>
+__attribute__((constructor)) static void gate(int argc, char** argv, char** env) {
+    if (argc > 2 && !strcmp(argv[1], "--system-process") && !strcmp(argv[2], "LocalService"))
+        raise(SIGSTOP);
+}
+C
 python3 -u - "$tmp" "$base.exe" <<'PY'
 import os, re, signal, subprocess, sys, time
 import http.server, shutil, threading
@@ -131,7 +140,10 @@ def settle():
     raise RuntimeError(f'procs:start=0 procs:end={current[0]} listeners={current[1]} settle timeout')
 
 
-def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary):
+def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
+    env = dict(os.environ, NTEMU_SERVER=sock)
+    if gate:
+        env['LD_PRELOAD'] = tmp + '/gate.so'
     if url:
         args = ['build/tests/autoproxy.exe', url]
     else:
@@ -139,7 +151,7 @@ def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary):
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
         p = subprocess.Popen([executable, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
-                             env=dict(os.environ, NTEMU_SERVER=sock))
+                             env=env)
     children.append((p, log))
     return p, log
 
@@ -223,6 +235,26 @@ def startup():
     check(server == one('server'), 'server restarted')
     finish(anchor)
     return f'host exec denied; {error}; recovered service_pid={new}'
+
+
+def stalled():
+    first = launch('S', gate=True)
+    until(lambda: any(k == 'LocalService' for k, _ in hosts()), 'LocalService exec')
+    local, = [key for key in hosts() if key[0] == 'LocalService']
+    pid = one(local)
+    try:
+        until(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(), 'LocalService gate')
+        second = launch('S')
+        probe = launch(None, stderr=subprocess.DEVNULL)
+        probe[0].wait(timeout=4)
+        check(finish(probe) == 'ncalrpc:[NTSVCS] scm ok', 'independent SCM request failed')
+        check(all(p.poll() is None for p, _ in (first, second)), 'premature activation reply')
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    for job in (first, second):
+        output = finish(job)
+        check(f'service_pid={local[1]}' in output.split(), output)
+    return f'SCM responsive during cold start; shared service_pid={local[1]}'
 
 
 def runtime():
@@ -405,7 +437,7 @@ def peer():
 
 
 initial = counts()
-for case in (concurrent, trigger, startup, runtime, split, wsplit, idle, death, peer, settle):
+for case in (concurrent, trigger, startup, stalled, runtime, split, wsplit, idle, death, peer, settle):
     name = 'no-leftovers' if case == settle else case.__name__
     try:
         check(initial == (0, 0), f'root already active: {initial}')
