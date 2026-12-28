@@ -42,7 +42,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
     "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",
     "C_437.NLS",
-    "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll",
+    "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll", "kbdus.dll",
     "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
@@ -64,7 +64,7 @@ CLI = [f"Windows/System32/{name}" for name in (
 GUI = [f"Windows/System32/{name}" for name in (
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll",
-    "msctf.dll", "kbdus.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
+    "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
     "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",
     "ntmarta.dll", "netapi32.dll", "wkscli.dll", "samcli.dll", "dsparse.dll",
