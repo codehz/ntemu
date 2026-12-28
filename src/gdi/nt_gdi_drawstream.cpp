@@ -67,39 +67,44 @@ struct GridAxis {
 
 // Prefer the nearest native plateau, breaking ties in favor of downsampling.
 // A 19px caption glyph is a better source for 150% (20px) than 23px.
-const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, i64 width) {
+const GraphicObject* select_strip(const GraphicObject& src, unsigned slot, Grid& g, i64 width) {
     auto view = user_view();
-    if (!view || !handle || g.sx || g.right != src.width) return &src;
     int frame = g.bottom - g.sy;
     if (src.height % frame || g.sy % frame) return &src;
     int count = src.height / frame, state = g.sy / frame;
-    for (unsigned slot = 8; slot < UserShared::image_count; slot += 4) {
-        if (view->theme_images[slot] != handle) continue;
+    unsigned base = slot - slot % UserShared::plateaus;
+    bool button = base < UserShared::button_end;
+    {
         // A window can cross outputs after launch. Score metadata first:
         // only import the winning section on demand, not every intermediate
         // plateau. A revoked candidate falls back to the next closest one.
         auto image = &src;
-        unsigned tried = 0;
+        unsigned tried = 1u << (slot - base);
         for (;;) {
-            i64 best = std::abs(width - src.width);
+            auto score = [&](i64 size) {
+                // Prefer downsampling the smallest covering BUTTON strip.
+                if (button && size < width) return i64(INT32_MAX) + width - size;
+                return std::abs(width - size);
+            };
+            i64 best = score(src.width);
             unsigned pick = 0;
             u32 sibling = 0;
-            for (unsigned i = 1; i < 4; ++i) {
+            for (unsigned i = 0; i < UserShared::plateaus; ++i) {
                 if (tried & (1u << i)) continue;
-                u32 h = __atomic_load_n(&view->theme_images[slot+i], __ATOMIC_ACQUIRE);
-                auto size = view->theme_widths[slot+i];
-                if (!h || size <= u32(src.width)) continue;
-                auto distance = std::abs(width - size);
+                u32 h = __atomic_load_n(&view->theme_images[base+i], __ATOMIC_ACQUIRE);
+                auto size = view->theme_widths[base+i];
+                if (!h || !size) continue;
+                auto distance = score(size);
                 if (distance > best) continue;
                 best = distance;
                 pick = i;
                 sibling = h;
             }
-            if (!pick) break;
+            if (!sibling) break;
             tried |= 1u << pick;
             auto candidate = lookup_bitmap(sibling);
             if (!candidate || !candidate->dib || !candidate->dib->session || candidate->height % count ||
-                candidate->width <= src.width || candidate->height <= src.height) continue;
+                (button && candidate->height / count != candidate->width)) continue;
             image = candidate;
             break;
         }
@@ -110,7 +115,15 @@ const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, 
         LOG_TRACE("[theme] glyph slot=%u state=%d source=%dx%d", slot, state+1, image->width, frame);
         return image;
     }
-    return &src;
+}
+
+unsigned image_slot(u32 handle) {
+    auto view = user_view();
+    if (view && handle) {
+        for (unsigned slot = 0; slot < UserShared::image_count; ++slot)
+            if (view->theme_images[slot] == handle) return slot;
+    }
+    return UserShared::image_count;
 }
 
 // Sample premultiplied channels at pixel centers, clamping to this frame
@@ -151,10 +164,25 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
         if (!(g.flags & direct) && (g.l || g.r || g.t || g.b)) {
             dc.theme_grid = {l,t,r,b};
             dc.theme_states = source.height / h;
-        } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b && r-l > w && b-t > h) {
-            // MENU_POPUPSUBMENU is a stretched, non-square state strip.
-            image = glyph_strip(source, handle, g, r-l);
-            glyph = image != &source || w != h;
+        } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b) {
+            unsigned slot = image_slot(handle);
+            if (slot >= UserShared::menu_start && slot < UserShared::image_count) {
+                // Depending on system DPI, UxTheme either centers the native
+                // arrow or emits the whole menu cell. Keep its aspect ratio
+                // and use the target DC's scale in both cases.
+                unsigned base = slot - slot % UserShared::plateaus;
+                auto width = user_view()->theme_widths[base];
+                if (width) {
+                    i64 gw = std::min(r-l, (i64(width)*dc.dpi + 48)/96);
+                    i64 gh = std::min(b-t, (i64(width-1)*dc.dpi + 48)/96);
+                    l += (r-l-gw)/2;
+                    t += (b-t-gh)/2;
+                    r = l+gw;
+                    b = t+gh;
+                    image = select_strip(source, slot, g, gw);
+                    glyph = true;
+                }
+            }
         } else if (states == source.height / h && g.flags == (direct | alpha) &&
                    r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
             bool glyph_clip = clip.l == l && clip.t == t && clip.r == r && clip.b == b;
@@ -171,7 +199,8 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                 if (glyph_clip) clip = dc.clip.intersect({l,t,r,b});
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
-                image = glyph_strip(source, handle, g, gw);
+                unsigned slot = image_slot(handle);
+                if (slot < UserShared::image_count) image = select_strip(source, slot, g, gw);
                 glyph = true;
             }
         }
@@ -242,26 +271,14 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
         return draw_grid(out, clip, src, g, handle);
     auto view = user_view();
     if (!view) return draw_grid(out, clip, src, g);
-    unsigned slot = 0;
-    while (slot < 8 && view->theme_images[slot] != handle) ++slot;
-    if (slot == 8) return draw_grid(out, clip, src, g, handle);
+    unsigned slot = image_slot(handle);
+    if (slot >= UserShared::button_end) return draw_grid(out, clip, src, g, handle);
 
-    int state = g.sy / side, frames = src.height / side;
+    int state = g.sy / side;
     auto image = &src;
-    // Select the smallest original strip covering the requested device size.
-    // A missing sibling leaves the DLL's own choice intact.
-    int base_side = (slot & 1) ? side / 2 : side;
-    unsigned target = (slot & ~1u) | (std::min(i64(g.x1)-g.x0, i64(g.y1)-g.y0) > base_side);
-    if (!(g.flags & direct) && target != slot && view->theme_images[target]) {
-        auto other = lookup_bitmap(view->theme_images[target]);
-        if (other && other->dib && other->dib->session && other->height == other->width * frames &&
-            other->width == base_side * (1 + int(target & 1))) {
-            image = other;
-            side = other->width;
-            g.right = side;
-            g.sy = state * side;
-            g.bottom = g.sy + side;
-        }
+    if (!(g.flags & direct)) {
+        image = select_strip(src, slot, g, std::min(i64(g.x1)-g.x0, i64(g.y1)-g.y0));
+        side = image->width;
     }
     u32 accent = view->theme_accent;
     LOG_TRACE("[theme] button slot=%u state=%d side=%d accent=%x", slot, state+1, side, accent);

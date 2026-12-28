@@ -209,9 +209,9 @@ struct UserShared {
     ColorMode color_mode;
     bool system_dark;
     u32 color_generation;
-    // First eight entries are BUTTON pairs. Remaining families reserve four
-    // increasing DPI plateaus each (ScrollBar, Window and Menu).
-    static constexpr unsigned image_count = 44;
+    // Family order matches nttheme's BUTTON, SCROLLBAR, WINDOW and MENU.
+    static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
+    static constexpr unsigned menu_start = 11 * plateaus, image_count = 13 * plateaus;
     u32 theme_images[image_count];
     u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;

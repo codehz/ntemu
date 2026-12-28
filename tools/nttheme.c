@@ -203,33 +203,33 @@ static void activate(void) {
     if (!reg || !reg(&hook)) test_fail("nttheme: USER hook failed\n", 1);
 }
 
-// Borrow UxTheme's state strips. Properties 3..6 are the available image
-// plateaus in this Aero build. Not every class supplies every plateau.
+// The pinned UxTheme exposes seven image properties per family. Holes
+// are legal: keep the slot stable even when the resource is absent.
 static void publish_images(Parameters set) {
-    static unsigned long long published;
+    static const DWORD properties[] = {3, 4, 5, 6, 7, 22, 23};
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
     HANDLE (*open)(HANDLE, const WORD*, DWORD) = GetProcAddress(ux, "OpenThemeDataForDpi");
     long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
     long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
     if (!open || !bitmap || !close) return;
-    static const struct { const WORD* name; DWORD part, slot, count; } families[] = {
-        {L"Button", 2, 0, 2}, {L"Button", 3, 2, 2},
-        {L"DarkMode_DarkTheme::Button", 2, 4, 2}, {L"DarkMode_DarkTheme::Button", 3, 6, 2},
-        {L"ScrollBar", 1, 8, 3}, {L"DarkMode_DarkTheme::ScrollBar", 1, 12, 3},
-        {L"Window", 15, 16, 4}, {L"Window", 17, 20, 4}, {L"Window", 18, 24, 4},
-        {L"Window", 21, 28, 4}, {L"Window", 23, 32, 4},
-        {L"Menu", 16, 36, 2}, {L"DarkMode::Menu", 16, 40, 2},
+    static const struct { const WORD* name; DWORD part; } families[] = {
+        {L"Button", 2}, {L"Button", 3},
+        {L"DarkMode_DarkTheme::Button", 2}, {L"DarkMode_DarkTheme::Button", 3},
+        {L"ScrollBar", 1}, {L"DarkMode_DarkTheme::ScrollBar", 1},
+        {L"Window", 15}, {L"Window", 17}, {L"Window", 18}, {L"Window", 21}, {L"Window", 23},
+        {L"Menu", 16}, {L"DarkMode::Menu", 16},
     };
+    enum { slots = sizeof(properties)/sizeof(properties[0]) };
+    static BYTE published[sizeof(families)/sizeof(families[0])][slots];
     for (unsigned i = 0; i < sizeof(families)/sizeof(families[0]); ++i) {
         HANDLE theme = open(0, families[i].name, 96);
         if (!theme) continue;
-        for (DWORD scale = 0; scale < families[i].count; ++scale) {
-            DWORD slot = families[i].slot + scale;
-            if (published & (1ull << slot)) continue;
+        for (DWORD scale = 0; scale < slots; ++scale) {
+            if (published[i][scale]) continue;
             HANDLE image = 0;
-            if (bitmap(theme, families[i].part, 1, 3 + scale, 1, &image) || !image) continue;
-            if (!set(0x10002, slot, image, 0)) test_fail("nttheme: theme resource rejected\n", 1);
-            published |= 1ull << slot;
+            if (bitmap(theme, families[i].part, 1, properties[scale], 1, &image) || !image) continue;
+            if (!set(0x10002, i*slots + scale, image, 0)) test_fail("nttheme: theme resource rejected\n", 1);
+            published[i][scale] = 1;
         }
         close(theme);
     }
