@@ -1284,6 +1284,49 @@ NTSYS(NtUserWindowFromDC) {
     return d ? d->hwnd : 0;
 }
 
+bool erase_background(u64 dc, u64 background) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(dc);
+    if (!d || !background) return false;
+    // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
+    if (background <= std::size(system_colors)) background = ((brush | 128) << 16) | (31 + background);
+    return pattern(*d, d->clip, 0x00f00021, background);
+}
+
+void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle) {
+    // A child has no surface of its own. Its window DC includes the frame
+    // and is clipped to the client area of every ancestor.
+    auto dc = acquire_dc(hwnd, true);
+    if (!dc) return;
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(dc);
+    if (!d) return;
+    Raster out(*d);
+    auto fill = [&](Box box, unsigned index) {
+        auto b = d->clip.intersect(box);
+        if (b.empty()) return;
+        auto pixel = swap_rb(system_colors[index]);
+        for (auto y = b.t; y < b.b; ++y) std::fill_n(out.at(b.l, y), b.r - b.l, pixel);
+    };
+    for (int i = 0; i < border && 2*i < std::min(width, height); ++i) {
+        int right = width - i, bottom = height - i;
+        unsigned dark = 6, light = 6; // COLOR_WINDOWFRAME
+        if ((exstyle & 0x200) && i >= border - 2) { // WS_EX_CLIENTEDGE
+            dark = i == border - 2 ? 16 : 21;
+            light = i == border - 2 ? 20 : 15;
+        } else if (exstyle & 0x20000) { // WS_EX_STATICEDGE
+            dark = 16;
+            light = 20;
+        }
+        fill({i, i, right, i+1}, dark);
+        fill({i, i+1, i+1, bottom}, dark);
+        fill({i+1, bottom-1, right, bottom}, light);
+        fill({right-1, i+1, right, bottom-1}, light);
+    }
+    out.damage(d->clip);
+    remove_object(u32(dc));
+}
+
 u64 default_control_brush(u64 dc, u32 message) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(dc);

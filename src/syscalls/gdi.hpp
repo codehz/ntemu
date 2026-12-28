@@ -8,4 +8,6 @@ void clip_dc(u64 dc, int left, int top, int right, int bottom);
 bool release_dc(u64 dc);
 bool set_update_region(u64 handle, i32 left, i32 top, i32 right, i32 bottom);
 u64 default_control_brush(u64 dc, u32 message);
+bool erase_background(u64 dc, u64 brush);
+void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle);
 }  // namespace nt

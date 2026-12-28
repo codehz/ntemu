@@ -26,6 +26,9 @@ API BOOL TextOutW(HANDLE, int, int, const WORD*, int);
 API BOOL BitBlt(HANDLE, int, int, int, int, HANDLE, int, int, DWORD);
 API BOOL PatBlt(HANDLE, int, int, int, int, DWORD);
 API int FillRect(HANDLE, const int*, HANDLE);
+API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API DWORD GetSysColor(int);
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     return message == WM_NCCREATE;
@@ -79,6 +82,19 @@ void mainCRTStartup(void) {
     CHECK(child && sub && SetPixel(sub, 2, 1, 0x332211) == 0x332211);
     CHECK(GetPixel(dc, 5, 8) == 0x332211 && GetPixel(sub, 8, 0) == 0xffffffff);
     CHECK(ReleaseDC(child, sub) && DestroyWindow(child));
+    WNDCLASSEXW edge = {.cbSize = sizeof(edge), .lpfnWndProc = DefWindowProcW, .hInstance = instance,
+                        .hbrBackground = (HANDLE)16, .lpszClassName = L"ClientEdge"};
+    CHECK(RegisterClassExW(&edge));
+    child = CreateWindowExW(0x200, edge.lpszClassName, L"", WS_CHILD, 3, 7, 20, 16, hwnd, 0, instance, 0);
+    sub = GetDC(child);
+    CHECK(child && sub && SendMessageW(child, 0x14, (ULONG_PTR)sub, 0));
+    CHECK(GetPixel(dc, 5, 9) == GetSysColor(15));
+    CHECK(SetPixel(sub, 0, 0, 0x332211) == 0x332211);
+    SendMessageW(child, 0x85, 1, 0);
+    CHECK(GetPixel(dc, 3, 12) == GetSysColor(16) && GetPixel(dc, 4, 12) == GetSysColor(21));
+    CHECK(GetPixel(dc, 22, 12) == GetSysColor(20) && GetPixel(dc, 21, 12) == GetSysColor(15));
+    CHECK(GetPixel(dc, 5, 9) == 0x332211);
+    CHECK(ReleaseDC(child, sub) && DestroyWindow(child) && UnregisterClassW(edge.lpszClassName, instance));
     CHECK(SelectObject(mem, old_image) == image && DeleteObject(image));
     CHECK(SelectObject(mem, old_pen) == pen && DeleteObject(pen));
     CHECK(SelectObject(mem, old_brush) == GetStockObject(18) && DeleteObject(brush));

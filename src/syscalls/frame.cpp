@@ -4,6 +4,7 @@
 #include "frame.hpp"
 #include "menu.hpp"
 #include "frame_geometry.hpp"
+#include "gdi.hpp"
 #include "kernel_client.hpp"
 #include "position.hpp"
 #include "surface.hpp"
@@ -97,6 +98,7 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 void paint_frame(const WindowInfo& w, bool active) {
     auto m = frame_metrics(w.style, w.exstyle);
     if (!m.border && !m.caption && !has_menu(w)) return;
+    if (w.parent) return paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
     auto s = surface(w.hwnd);
     if (!s) return;
     auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),

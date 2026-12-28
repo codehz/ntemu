@@ -396,6 +396,12 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                     i64 x = i64(child->x) + frame.left, y = i64(child->y) + frame.top;
                     auto local = [](i64 delta, int extent) { return i32(std::clamp<i64>(delta, 0, std::max(0, extent))); };
                     int width = child->width - frame.left - frame.right, height = child->height - frame.top - frame.bottom;
+                    // Parent painting can overwrite a child's nonclient pixels
+                    // even when its client rectangle is outside the damage.
+                    if (frame.left && b.left < i64(child->x) + child->width && b.right > child->x &&
+                        b.top < i64(child->y) + child->height && b.bottom > child->y &&
+                        (b.left < x || b.top < y || b.right > x + width || b.bottom > y + height))
+                        post_display_message(session, child->tid, {0x85, 0, 1, 0, id});
                     DamageRect area{local(b.left - x, width), local(b.top - y, height),
                                     local(b.right - x, width), local(b.bottom - y, height)};
                     if (area.empty()) continue;
