@@ -2,6 +2,7 @@
 #include <tuple>
 #include <tuple>
 #include "csr.hpp"
+#include "frame_geometry.hpp"
 #include "gdi.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
@@ -92,9 +93,8 @@ Box blit_box(Call& c) {
 
 namespace {
 u32 control_brush(DC& d, u32 message) {
-    // WM_CTLCOLOREDIT and WM_CTLCOLORLISTBOX use COLOR_WINDOW;
-    // the other classic controls share COLOR_BTNFACE with the dialog.
-    u32 index = message == 0x133 || message == 0x134 ? 5 : 15;
+    // WM_CTLCOLORSCROLLBAR must contrast with the COLOR_BTNFACE thumb.
+    u32 index = message == 0x137 ? 0 : (message == 0x133 || message == 0x134) ? 5 : 15;
     auto& a = *d.attr;
     a.background = a.raw_background = system_colors[index];
     a.text = a.raw_text = system_colors[8]; // COLOR_WINDOWTEXT
@@ -133,7 +133,39 @@ NTSYS(NtGdiPolyPatBlt) {
 // precedes the strips; composite the circle directly over its background.
 constexpr u32 radio_mask = 0x47, check_base = 0x48, radio_base = 0x4d, mixed_base = 0x52;
 
+// Win11 OEM arrow strips: up, down, right, left; four states per direction.
+constexpr u32 arrow_base = 0x2e;
+bool scroll_image(u32 image) { return image >= arrow_base && image < arrow_base + 16; }
+
+void draw_arrow(DC& d, i64 x, i64 y, int length, bool vertical, bool back, bool pushed, bool disabled) {
+    Raster out(d);
+    int width = vertical ? scroll_thickness : length;
+    int height = vertical ? length : scroll_thickness;
+    Box box{x, y, x + width, y + height};
+    auto bounds = box.intersect(d.clip);
+    int radius = std::min(width, height) / 4;
+    for (auto j = bounds.t; j < bounds.b; ++j) {
+        for (auto i = bounds.l; i < bounds.r; ++i) {
+            if (!out.visible(i, j)) continue;
+            int dx = i - x, dy = j - y;
+            int light = std::min(dx, dy), dark = std::min(width - 1 - dx, height - 1 - dy);
+            int color = 15; // COLOR_BTNFACE
+            if (!light || !dark) color = pushed ? 16 : !dark ? 21 : 20;
+            else if (!pushed && dark == 1) color = 16;
+            else {
+                int along = (vertical ? dy : dx) - pushed, across = (vertical ? dx : dy) - pushed;
+                int depth = (back ? along : length - 1 - along) - (length - radius - 1) / 2;
+                if (depth <= radius && std::abs(across - scroll_thickness / 2) <= depth)
+                    color = disabled ? 17 : 18;
+            }
+            *out.at(i, j) = swap_rb(system_colors[color]);
+        }
+    }
+    out.damage(bounds);
+}
+
 int indicator_size(u32 image) {
+    if (scroll_image(image)) return scroll_thickness;
     if (image < radio_mask || image >= mixed_base + 5) return 0;
     auto view = user_view();
     return view ? view->metrics[71] : 0; // SM_CXMENUCHECK
@@ -155,6 +187,14 @@ NTSYS(NtUserBitBltSysBmp) {
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
     if (d->clip.empty()) return 1;
+    if (scroll_image(image)) {
+        u32 direction = (image - arrow_base) / 4, state = (image - arrow_base) % 4;
+        bool vertical = direction < 2, back = direction == 0 || direction == 3;
+        bool pushed = pressed_arrow(d->hwnd, vertical) == (back ? ScrollArrow::Back : ScrollArrow::Forward);
+        auto [x, y] = Raster(*d).map(i32(c.arg32(1)), i32(c.arg32(2)));
+        draw_arrow(*d, x, y, side, vertical, back, pushed || state == 1, state == 3);
+        return 1;
+    }
     Canvas out(*d);
     auto [x, y] = out.map(i32(c.arg32(1)), i32(c.arg32(2)));
     auto cr = out.cr;
@@ -262,76 +302,28 @@ bool erase_background(u64 dc, u64 background) {
     return pattern(*d, d->clip, 0x00f00021, background);
 }
 
-void paint_scrollbars(const WindowInfo& w) {
-    ScrollLayout h{}, v{};
-    bool horizontal = scroll_layout(w, false, h);
-    bool vertical = scroll_layout(w, true, v);
-    if (!horizontal && !vertical) return;
-
+// While capture is handled by the host, redraw just the affected OEM button.
+void paint_scroll_arrow(const WindowInfo& w, bool vertical, ScrollArrow arrow) {
+    ScrollLayout s{};
+    if (!scroll_layout(w, vertical, s) || !s.arrow) return;
     auto dc = acquire_dc(w.hwnd, true);
     if (!dc) return;
     auto guard = lock_gdi();
-    auto d = lookup_dc(dc);
-    if (!d) return;
-    Raster out(*d);
-    // Compare final colors, not intermediate fills: moving a thumb should
-    // neither publish the other bar nor damage the client between them.
-    auto draw = [&](Box bounds, auto color) {
-        auto b = bounds.intersect(d->clip);
-        if (b.empty()) return;
-        Box dirty{b.r, b.b, b.l, b.t};
-        for (auto y = b.t; y < b.b; ++y) {
-            auto row = out.at(b.l, y);
-            for (auto x = b.l; x < b.r; ++x) {
-                auto pixel = swap_rb(system_colors[color(int(x - bounds.l), int(y - bounds.t))]);
-                auto& dest = row[x - b.l];
-                if ((dest & 0xffffff) == pixel) continue;
-                dest = pixel;
-                dirty.l = std::min(dirty.l, x);
-                dirty.r = std::max(dirty.r, x + 1);
-                dirty.t = std::min(dirty.t, y);
-                dirty.b = y + 1;
-            }
-        }
-        out.damage(dirty);
-    };
-    auto bar = [&](const ScrollLayout& s, bool vert) {
-        int width = vert ? s.thickness : s.length;
-        int height = vert ? s.length : s.thickness;
-        auto pressed = pressed_arrow(w.hwnd, vert);
-        draw({s.x, s.y, s.x + width, s.y + height}, [&](int x, int y) {
-            int along = vert ? y : x, across = vert ? x : y;
-            bool first = along < s.arrow, last = along >= s.length - s.arrow;
-            if (!first && !last && (along < s.thumb || along >= s.thumb + s.size))
-                return 0; // COLOR_SCROLLBAR
-            int len = first || last ? s.arrow : s.size;
-            int offset = along - (first ? 0 : last ? s.length - s.arrow : s.thumb);
-            bool pushed = (first && pressed == ScrollArrow::Back) || (last && pressed == ScrollArrow::Forward);
-            int light = std::min(offset, across);
-            int dark = std::min(len - 1 - offset, s.thickness - 1 - across);
-            if (pushed) {
-                if (!light || !dark) return 16; // Flat inset edge, glyph shifted down and right.
-                --offset;
-                --across;
-            } else {
-                if (!dark) return 21; // COLOR_3DDKSHADOW
-                if (!light) return 20; // COLOR_3DHIGHLIGHT
-                if (dark == 1) return 16; // COLOR_3DSHADOW
-            }
-            if (first || last) {
-                int radius = std::min(len, s.thickness) / 4;
-                int depth = (first ? offset : len - 1 - offset) - (len - radius - 1) / 2;
-                if (depth <= radius && std::abs(across - s.thickness / 2) <= depth)
-                    return s.max > s.min && !(w.style & 0x08000000) ? 18 : 17;
-            }
-            return 15; // COLOR_BTNFACE
-        });
-    };
-    if (horizontal) bar(h, false);
-    if (vertical) bar(v, true);
-    if (horizontal && vertical)
-        draw({v.x, h.y, v.x + v.thickness, h.y + h.thickness}, [](int, int) { return 15; });
+    if (auto d = lookup_dc(dc)) {
+        bool back = arrow == ScrollArrow::Back;
+        int offset = back ? 0 : s.length - s.arrow;
+        draw_arrow(*d, s.x + (vertical ? 0 : offset), s.y + (vertical ? offset : 0), s.arrow,
+                   vertical, back, pressed_arrow(w.hwnd, vertical) == arrow, s.max <= s.min);
+    }
     remove_object(u32(dc));
+}
+
+void paint_scroll_corner(u64 dc, int x, int y) {
+    auto guard = lock_gdi();
+    if (auto d = lookup_dc(dc)) {
+        Box box{x, y, x + scroll_thickness, y + scroll_thickness};
+        pattern(*d, box, 0x00f00021, ((brush | 128) << 16) | (32 + 15)); // COLOR_BTNFACE
+    }
 }
 
 void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle) {

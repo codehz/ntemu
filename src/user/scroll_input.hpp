@@ -41,7 +41,7 @@ bool scroll_mouse(const PostedMessage& m) {
             if (press.pushed) {
                 press.pushed = false;
                 auto target = messages::lookup(press.hwnd);
-                if (!target.error) paint_scrollbars(target.window);
+                if (!target.error) paint_scroll_arrow(target.window, press.vertical, press.arrow);
             }
             press = {};
         }
@@ -83,7 +83,7 @@ int scroll_request(const WindowInfo& w, const PostedMessage& m, bool vertical) {
         auto arrow = arrow_at(m, vertical, bar, axis);
         press = {w.hwnd, vertical, false, axis - bar.thumb, axis, bar.pos, arrow, arrow != ScrollArrow::None};
         if (press.pushed) {
-            paint_scrollbars(w);
+            paint_scroll_arrow(w, vertical, arrow);
             return arrow == ScrollArrow::Back ? line_back : line_forward;
         }
         if (axis < bar.thumb) return page_back;
@@ -100,7 +100,7 @@ int scroll_request(const WindowInfo& w, const PostedMessage& m, bool vertical) {
                       arrow_at(m, vertical, bar, scroll_axis(m, vertical, bar)) == press.arrow;
         if (pushed != press.pushed) {
             press.pushed = pushed;
-            paint_scrollbars(w);
+            paint_scroll_arrow(w, vertical, press.arrow);
         }
         return release ? int(end_scroll) : -1;
     }

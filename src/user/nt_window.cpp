@@ -6,6 +6,8 @@
 #include "menu.hpp"
 #include "position.hpp"
 #include "callback.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "image.hpp"
@@ -229,15 +231,18 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     // controls without a USER32 fnid. Publish the client mapping before
     // WM_NCCREATE and keep it alive through WM_NCDESTROY.
     LiveWindow pending;
-    if (cls->extra_bytes) {
-        u64 bytes = cls->extra_bytes;
-        if (bytes > 4096 || !ok(AddressSpace::get().allocate(pending.extra, bytes, MEM_RESERVE | MEM_COMMIT,
-                                                            PAGE_READWRITE))) return fail(8);
-        request.value = pending.extra;
-    }
+    if (cls->extra_bytes > 4096) return fail(8);
+    const auto extra_size = window_extra_size(cls->extra_bytes);
+    u64 bytes = extra_size;
+    if (!ok(AddressSpace::get().allocate(pending.extra, bytes, MEM_RESERVE | MEM_COMMIT,
+                                         PAGE_READWRITE))) return fail(8);
+    request.value = pending.extra;
     auto result = client().window(request);
     if (result.error) return fail(result.error);
     const u64 hwnd = result.window.hwnd;
+    // The callback uses a client pointer, unlike GetScrollPos's desktop offset.
+    auto internal = gp<WindowExtraInternal>(pending.extra + extra_size - sizeof(WindowExtraInternal));
+    internal->scroll = reinterpret_cast<u64>(&user_view()->scrolls[u16(hwnd)]);
     auto& live = live_classes[hwnd];
     live.cls = std::move(cls);
     live.extra = pending.extra;

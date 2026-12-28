@@ -183,8 +183,14 @@ static HANDLE long_list(HANDLE frame) {
     return pane;
 }
 
+__declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
+
 static void embedded(HANDLE pane) {
     tracks = commits = ends = 0;
+    HANDLE window = GetWindowDC(pane);
+    CHECK(window && SetPixel(window, 182, 121, 0x135724) == 0x135724);
+    DWORD middle = GetPixel(window, 191, 121);
+    CHECK(middle != 0xffffffff && middle != GetPixel(window, 191, 60));
     mouse(pane, 0xa1, 191, 121);
     mouse(pane, 0x200, 191, 22);
     CHECK(GetScrollPos(pane, 1) == 500);
@@ -192,6 +198,16 @@ static void embedded(HANDLE pane) {
     CHECK(GetScrollPos(pane, 1) == 0);
     mouse(pane, 0x202, 191, 0);
     CHECK(GetScrollPos(pane, 1) == 0 && !GetCapture());
+    CHECK(GetPixel(window, 191, 121) != middle && GetPixel(window, 191, 21) == middle);
+    CHECK(GetPixel(window, 182, 121) == 0x135724 && ReleaseDC(pane, window));
+    ScrollInfo horizontal_info = {sizeof(horizontal_info), 7, 0, 99, 20, 40};
+    CHECK(SetScrollInfo(pane, 0, &horizontal_info, 1) == 40);
+    CHECK(SendMessageW(pane, 0x85, 1, 0) == 0); // WM_NCPAINT redraws both axes.
+    window = GetWindowDC(pane);
+    CHECK(window && GetPixel(window, 91, 233) == middle && GetPixel(window, 40, 233) != middle);
+    CHECK(GetPixel(window, 191, 21) == middle && GetPixel(window, 191, 60) != middle);
+    CHECK(GetPixel(window, 191, 233) == middle && ReleaseDC(pane, window));
+    CHECK(ShowScrollBar(pane, 0, 0));
     mouse(pane, 0xa1, 191, 21);
     mouse(pane, 0x202, 191, 240);
     CHECK(GetScrollPos(pane, 1) == 100001 && commits == 2 && ends == 2);

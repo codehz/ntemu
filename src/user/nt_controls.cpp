@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <unordered_map>
+#include "callback.hpp"
+#include "gdi/gdi.hpp"
 #include "csr.hpp"
 #include "user_table.hpp"
 #include "boot.hpp"
@@ -59,6 +61,43 @@ struct WindowBar {
 };
 thread_local std::unordered_map<u64, WindowBar> bars;
 
+// Win11 x64 KernelCallbackTable[137]: draw one window scrollbar. Keep
+// the window DC alive across guest syscalls, but never hold the GDI lock.
+struct DrawScrollPacket {
+    u64 hwnd, dc;
+    u32 vertical, pad;
+};
+static_assert(sizeof(DrawScrollPacket) == 24);
+
+u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
+    if (!axes) return done ? done(c, result) : result;
+    WindowRequest request{WindowOp::Lookup};
+    request.window.hwnd = hwnd;
+    auto reply = client().window(request);
+    const auto& w = reply.window;
+    if (reply.error || w.tid != t_self->tid) return result;
+    bool vertical = !(axes & horizontal_scroll);
+    axes &= ~(vertical ? vertical_scroll : horizontal_scroll);
+    auto f = frame_insets(w);
+    int right = w.width - f.right, bottom = w.height - f.bottom;
+    int x = vertical ? right : f.left, y = vertical ? f.top : bottom;
+    int r = vertical ? x + scroll_thickness : right, b = vertical ? bottom : y + scroll_thickness;
+    if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
+        if (auto dc = acquire_dc(hwnd, true)) {
+            if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom);
+            clip_dc(dc, x, y, r, b);
+            DrawScrollPacket packet{hwnd, dc, vertical, 0};
+            auto finish = [=](Call& next, NTSTATUS, u64, u32) {
+                release_dc(dc);
+                return draw_axis(next, hwnd, axes, result, done);
+            };
+            if (ok(dispatch_user_callback(c, 137, &packet, sizeof(packet), finish))) return 0;
+            release_dc(dc);
+        }
+    }
+    return draw_axis(c, hwnd, axes, result, std::move(done));
+}
+
 u64 show_bars(Call& c, const WindowInfo& w, u32 mask, bool show, u64 result) {
     u32 style = show ? w.style | mask : w.style & ~mask;
     if (style == w.style) return result;
@@ -76,11 +115,14 @@ u64 show_bars(Call& c, const WindowInfo& w, u32 mask, bool show, u64 result) {
         req.msg.hwnd = w.hwnd;
         req.flags = 5;
         client().user_queue(req);
-        paint_scrollbars(next);
     }
     u32 size = u16(std::max(0, next.width - f.left - f.right)) |
                (u32(std::max(0, next.height - f.top - f.bottom)) << 16);
-    return call_window_proc(c, next, 5, 0, size, [result](Call&, u64) { return result; });
+    auto resize = [next, size](Call& call, u64 value) {
+        return call_window_proc(call, next, 5, 0, size, [value](Call&, u64) { return value; });
+    };
+    if (style & 0x10000000) return paint_scrollbars(c, next, result, resize);
+    return resize(c, result);
 }
 
 NTSYS(NtUserShowScrollBar) {
@@ -131,12 +173,17 @@ u64 scroll_info(Call& c, bool set) {
         bool show = bar.last() > bar.min || (si.mask & 8);
         if (show != bool(w.style & flag)) return show_bars(c, w, flag, show, bar.pos);
     }
-    if (c.arg32(3) && (w.style & flag) && (w.style & 0x10000000)) paint_scrollbars(w);
+    if (c.arg32(3) && (w.style & flag) && (w.style & 0x10000000))
+        return draw_axis(c, w.hwnd, flag, bar.pos, {});
     return bar.pos;
 }
 NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
 NTSYS(NtUserSBGetParms) { return scroll_info(c, false); }
 } // namespace
+
+u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion done) {
+    return draw_axis(c, w.hwnd, w.style & (horizontal_scroll | vertical_scroll), result, std::move(done));
+}
 
 bool scroll_layout(const WindowInfo& w, bool vertical, ScrollLayout& s) {
     if (!(w.style & (vertical ? vertical_scroll : horizontal_scroll))) return false;

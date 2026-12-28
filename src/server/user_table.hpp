@@ -73,6 +73,14 @@ static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc)
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);
 
+// The classic USER32 drawing path reads the final 0x30 bytes of tagWND.cbwndExtra
+// as private client data. Class and application offsets exclude this suffix.
+struct WindowExtraInternal {
+    u64 reserved[4], scroll, reserved28;
+};
+static_assert(sizeof(WindowExtraInternal) == 0x30 && offsetof(WindowExtraInternal, scroll) == 0x20);
+constexpr u32 window_extra_size(u32 bytes) { return ((bytes + 7) & ~7u) + sizeof(WindowExtraInternal); }
+
 // Win11 USER32 reads window scrollbar ranges and positions directly, via
 // the desktop-relative pointer at tagWND+0x90 (GetScrollPos +0x9883f).
 struct UserScroll {

@@ -291,6 +291,10 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     w.userdata = info.userdata;
     w.proc = info.proc;
     w.state = (w.state & 0x10000) | (info.proc ? 0 : server_proc);
+    // USER32's window scrollbar callback tests tagWND.state, not style.
+    if (w.style & vertical_scroll) w.state |= 2;
+    if (w.style & horizontal_scroll) w.state |= 4;
+    if ((w.state & 6) && !w.scroll) set_scroll(info.hwnd, 0, {0, 100, 0, 0});
     w.id = info.menu;
     w.menu = (info.style & 0xc0000000u) == 0x40000000u ? 0 : offset(info.menu, UserShared::menu_type);
     const auto& origin = window_at(parent).client;
@@ -330,7 +334,7 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     w.band = 1;
     w.dpi = view_->monitors[0].dpi;
     w.dpi_context = 0x12; // per-monitor aware, no coordinate virtualization
-    w.extra = extra;
+    w.extra = client_extra ? window_extra_size(extra) : extra;
     w.fnid = static_cast<u16>(info.fnid);
     w.cls = offsetof(UserShared, classes) + index * sizeof(UserWindowClass);
     auto& foreign = view_->foreign[index];

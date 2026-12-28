@@ -99,7 +99,6 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 void paint_frame(const WindowInfo& w, bool active) {
     auto m = frame_metrics(w.style, w.exstyle);
     if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
-    if (w.style & 0x00300000) paint_scrollbars(w); // WS_HSCROLL | WS_VSCROLL
     if (w.parent || (!m.border && !m.caption && !has_menu(w))) return;
     auto s = surface(w.hwnd);
     if (!s) return;
@@ -126,10 +125,13 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
     switch (message) {
         case 0x83: calc_client(w, lp); break;
         case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16));
-        case 0x85: paint_frame(w); break;
+        case 0x85:
+            paint_frame(w);
+            return paint_scrollbars(c, w, 0);
         case 0x86:
-            if (lp != UINT64_MAX) paint_frame(w, wp != 0);
-            return 1;
+            if (lp == UINT64_MAX) return 1;
+            paint_frame(w, wp != 0);
+            return paint_scrollbars(c, w, 1);
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
