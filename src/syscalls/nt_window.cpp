@@ -51,6 +51,57 @@ u64 forget(u64 hwnd) {
     return result.error ? fail(result.error) : 1;
 }
 
+thread_local std::set<u64> destroying;
+
+// Visit children after WM_DESTROY and retire each handle only after its
+// WM_NCDESTROY. Each step resumes on the original syscall's guest stack.
+struct Destruction {
+    enum Phase { Begin, Children, NonClient, Release };
+    struct Step { u64 hwnd; Phase phase; };
+    std::vector<Step> work;
+    u64 result;
+};
+
+u64 advance(Call& c, const std::shared_ptr<Destruction>& state) {
+    while (!state->work.empty()) {
+        auto [hwnd, phase] = state->work.back();
+        state->work.pop_back();
+        if (!live_classes.contains(hwnd)) continue;
+        if (phase == Destruction::Release) {
+            destroying.erase(hwnd);
+            forget(hwnd);
+            continue;
+        }
+        if (phase == Destruction::Children) {
+            state->work.push_back({hwnd, Destruction::NonClient});
+            WindowRequest r{WindowOp::Children};
+            r.window.hwnd = hwnd;
+            auto children = client().window(r).handles;
+            for (auto it = children.rbegin(); it != children.rend(); ++it)
+                state->work.push_back({*it, Destruction::Begin});
+            continue;
+        }
+        if (phase == Destruction::Begin && !destroying.insert(hwnd).second) continue;
+        const bool nc = phase == Destruction::NonClient;
+        state->work.push_back({hwnd, nc ? Destruction::Release : Destruction::Children});
+        WindowRequest r{WindowOp::Lookup};
+        r.window.hwnd = hwnd;
+        auto w = client().window(r);
+        if (w.error) continue;
+        return call_window_proc(c, w.window, nc ? 0x82 : 2, 0, 0,
+                                [state](Call& next, u64) { return advance(next, state); });
+    }
+    return state->result;
+}
+
+u64 retire(Call& c, u64 hwnd, bool created, u64 result) {
+    auto state = std::make_shared<Destruction>();
+    if (!created) destroying.insert(hwnd);
+    state->work.push_back({hwnd, created ? Destruction::Begin : Destruction::Children});
+    state->result = result;
+    return advance(c, state);
+}
+
 NTSYS(NtUserCreateWindowEx) {
     WindowRequest request{WindowOp::Create};
     auto& w = request.window;
@@ -94,21 +145,23 @@ NTSYS(NtUserCreateWindowEx) {
                     c.reg(REG_RSP) = rsp;
                     if (!live_classes.contains(hwnd)) return 0;
                     if (value != UINT64_MAX) return hwnd;
-                    forget(hwnd);
-                    return 0;
+                    return retire(c, hwnd, true, 0);
                 });
             }
         }
         c.reg(REG_RSP) = rsp;
-        if (live_classes.contains(hwnd)) forget(hwnd);
-        return 0;
+        return live_classes.contains(hwnd) ? retire(c, hwnd, false, 0) : 0;
     });
 }
 }  // namespace
 
-u64 destroy_window(Call&, u64 hwnd) {
-    if (!live_classes.contains(hwnd)) return fail(1400);
-    return forget(hwnd);
+u64 destroy_window(Call& c, u64 hwnd) {
+    if (!live_classes.contains(hwnd)) {
+        WindowRequest request{WindowOp::Lookup};
+        request.window.hwnd = hwnd;
+        return fail(client().window(request).error ? 1400 : 5);
+    }
+    return retire(c, hwnd, true, 1);
 }
 
 NTSYS(NtUserDestroyWindow) { return destroy_window(c, c.arg(0)); }
