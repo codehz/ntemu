@@ -19,6 +19,7 @@ API BOOL Ellipse(HANDLE, int, int, int, int);
 API BOOL MoveToEx(HANDLE, int, int, void*);
 API BOOL LineTo(HANDLE, int, int);
 API DWORD GetPixel(HANDLE, int, int);
+API DWORD GetNearestColor(HANDLE, DWORD);
 API DWORD SetPixel(HANDLE, int, int, DWORD);
 API DWORD SetDCBrushColor(HANDLE, DWORD);
 API DWORD SetTextColor(HANDLE, DWORD);
@@ -47,7 +48,9 @@ void mainCRTStartup(void) {
     CHECK(mem && image);
     HANDLE old_image = SelectObject(mem, image);
     CHECK(old_image && GetCurrentObject(mem, 7) == image);
-    HANDLE brush = CreateSolidBrush(0x123456);
+    CHECK(GetNearestColor(0, 0xffffff) == 0xffffffff);
+    CHECK(GetNearestColor(mem, 0xffffff) == 0xffffff);
+    HANDLE brush = CreateSolidBrush(GetNearestColor(mem, 0x123456));
     HANDLE pen = CreatePen(0, 1, 0x00ff00);
     CHECK(brush && pen);
     HANDLE old_brush = SelectObject(mem, brush);

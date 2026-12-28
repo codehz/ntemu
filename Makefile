@@ -177,7 +177,8 @@ GUI_TESTS += user_dib
 GUI_TESTS += user_blit user_gradient
 GUI_TESTS += user_dc
 GUI_TESTS += user_control
-GUI_TESTS += user_dialog
+GUI_TESTS += user_dialog user_file_dialog
+build/tests/user_file_dialog.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libcomdlg32.a /usr/lib/wine/x86_64-windows/libcomctl32.a
 GUI_TESTS += user_controls
 GUI_TESTS += user_combo user_scroll
 GUI_TESTS += user_common user_common6
@@ -202,7 +203,7 @@ user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_co
 GUI_TESTS += user_theme
 build/tests/user_theme.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuxtheme.a
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): tests/guest/user_window.h
-build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \
+build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_file_dialog.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \
     "/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_shape.exe: tests/guest/user_window.h

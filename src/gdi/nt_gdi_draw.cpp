@@ -18,6 +18,11 @@
 namespace nt {
 namespace gdi_detail {
 namespace {
+NTSYS(NtGdiGetNearestColor) {
+    auto guard = lock_gdi();
+    // Our true-color display represents every RGB component exactly.
+    return lookup_dc(c.arg(0)) ? c.arg32(1) & white : invalid;
+}
 NTSYS(NtGdiGetPixel) {
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
@@ -60,9 +65,8 @@ bool realize_brush(RasterOp& op, DC& d, u64 h) {
     return true;
 }
 
-bool pattern(DC& d, Box b, u32 rop, u64 h) {
-    Raster out(d);
-    b = mapped_box(out.transform,b).intersect(d.clip);
+static bool pattern_device(DC& d, Raster& out, Box b, u32 rop, u64 h) {
+    b = b.intersect(d.clip);
     if (b.empty()) return true;
     u8 code = rop >> 16;
     RasterOp op{code,code};
@@ -81,6 +85,18 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
     out.damage(b);
     return true;
 }
+bool pattern(DC& d, Box b, u32 rop, u64 h) {
+    Raster out(d);
+    return pattern_device(d, out, mapped_box(out.transform, b), rop, h);
+}
+
+// A child can ask its parent to erase into a translated buffer DC. The
+// system clip already describes device pixels, not parent logical units.
+static bool fill_background(DC& d, u64 brush_handle) {
+    Raster out(d);
+    return pattern_device(d, out, d.clip, 0x00f00021, brush_handle);
+}
+
 Box blit_box(Call& c) {
     i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
     return {x,y,x+i32(c.arg32(3)),y+i32(c.arg32(4))};
@@ -111,7 +127,7 @@ NTSYS(NtUserFillWindow) {
     if (!d) return 0;
     auto b = c.arg(3);
     if (b < 7) b = control_brush(*d, 0x132 + b);
-    return pattern(*d, d->clip, 0x00f00021, b);
+    return fill_background(*d, b);
 }
 
 NTSYS(NtGdiPatBlt) {
@@ -316,7 +332,7 @@ bool erase_background(u64 dc, u64 background) {
     if (!d || !background) return false;
     // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
     if (background <= std::size(default_colors)) background = ((brush | 128) << 16) | (31 + background);
-    return pattern(*d, d->clip, 0x00f00021, background);
+    return fill_background(*d, background);
 }
 
 void paint_scroll_corner(u64 dc, int x, int y, int thickness) {
