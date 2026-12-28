@@ -15,6 +15,7 @@
 #include "ipc.hpp"
 #include "ipc_attributes.hpp"
 #include "kernel_client.hpp"
+#include "key_security.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -290,8 +291,16 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), *gp<u32>(c.arg(3) + 8));
     if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     Ipc io;
-    if (c.arg(5)) {
-        if (extended) return st::NOT_SUPPORTED; // SECURITY_DESCRIPTOR, not PSID
+    if (extended && c.arg(5)) {
+        // Only a single unconditional READ_CONTROL | PORT_CONNECT grant can be
+        // reduced to a required principal. Never discard additional ACEs.
+        std::vector<u8> sd;
+        auto s = cm::capture_security(c.arg(5), sd);
+        if (!ok(s)) return s;
+        s = cm::single_allow_sid(sd, 0x20001, io.sid);
+        if (!ok(s)) return s;
+        io.server_descriptor = true;
+    } else if (c.arg(5)) {
         auto ptr = c.arg(5);
         auto& vm = AddressSpace::get();
         if (!vm.readable(ptr, 8)) return st::ACCESS_VIOLATION;

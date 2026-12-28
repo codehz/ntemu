@@ -4,6 +4,7 @@ typedef struct { WORD len, cap; WORD* buf; } Unicode;
 __declspec(dllimport) DWORD NtConnectPort(HANDLE*, Unicode*, void*, void*, void*, DWORD*, void*, DWORD*);
 __declspec(dllimport) DWORD NtRequestWaitReplyPort(HANDLE, void*, void*);
 __declspec(dllimport) DWORD NtAlpcConnectPort(HANDLE*, Unicode*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*);
+typedef DWORD (*ConnectEx)(HANDLE*, void*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*);
 static WORD path[] = L"\\RPC Control\\ntsvcs";
 static Unicode name = {sizeof(path)-2, sizeof(path), path};
 static DWORD reply[14336];
@@ -21,7 +22,47 @@ static HANDLE bind_port(void) {
     CHECK(!NtRequestWaitReplyPort(h, msg, reply) && reply[18] == 1);
     return h;
 }
+static void dns_query(void) {
+    ConnectEx NtAlpcConnectPortEx = (ConnectEx)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtAlpcConnectPortEx");
+    CHECK(NtAlpcConnectPortEx);
+    static WORD dns[] = L"\\RPC Control\\DNSResolver";
+    Unicode port = {sizeof(dns)-2, sizeof(dns), dns};
+    struct { DWORD size; HANDLE root; Unicode* name; DWORD flags; void *sd, *qos; } attrs = {
+        sizeof(attrs), 0, &port, 0x40, 0, 0
+    };
+    // DNSAPI asks for a single READ_CONTROL | PORT_CONNECT grant to Dnscache.
+    DWORD sd[] = {0x80040001, 0, 0, 0, 20, 0x300002, 1, 0x280000, 0x20001,
+                  0x601, 0x05000000, 80, 0x333aa847, 0x34726f59, 0x33761ecd, 0x44465ff6, 0x8e5f6dba};
+    HANDLE h;
+    sd[16] ^= 1;
+    CHECK(NtAlpcConnectPortEx(&h, &attrs, 0, 0, 0x20000, sd, 0, 0, 0, 0, 0) == 0xc0000022);
+    sd[16] ^= 1;
+    static WORD epm[] = L"\\RPC Control\\epmapper";
+    Unicode mapper = {sizeof(epm)-2, sizeof(epm), epm};
+    attrs.name = &mapper;
+    CHECK(NtAlpcConnectPortEx(&h, &attrs, 0, 0, 0x20000, sd, 0, 0, 0, 0, 0) == 0xc0000022);
+    attrs.name = &port;
+    CHECK(!NtAlpcConnectPortEx(&h, &attrs, 0, 0, 0x20000, sd, 0, 0, 0, 0, 0));
+    DWORD bind[28] = {72 | (112 << 16)};
+    bind[10] = 1;
+    bind[13] = 0x45776b01;
+    bind[14] = 0x44855956;
+    bind[15] = 0x28f4809f;
+    bind[16] = 0x2901d6f7;
+    bind[17] = 2;
+    bind[18] = 1;
+    CHECK(!NtRequestWaitReplyPort(h, bind, reply) && reply[18] == 1);
+    DWORD query[27] = {68 | (108 << 16)};
+    query[13] = 7;
+    query[15] = 1;
+    CHECK(!NtRequestWaitReplyPort(h, query, reply));
+    DWORD size = reply[0] >> 16;
+    CHECK(reply[10] == 3 && reply[13] == 7 && size >= 156 && size <= sizeof(reply));
+    CHECK(reply[16] && reply[17] == reply[30] && !reply[size / 4 - 1]);
+    CloseHandle(h);
+}
 void mainCRTStartup(void) {
+    dns_query();
     HANDLE trigger;
     CHECK(!NtAlpcConnectPort(&trigger, &name, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0));
     HANDLE a = bind_port(), b = bind_port();

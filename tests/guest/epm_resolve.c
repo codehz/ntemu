@@ -74,18 +74,9 @@ void mainCRTStartup(void) {
     // EPM and DNS share a host. Resolve DNS without first opening it by name.
     CHECK(!RpcBindingFromStringBindingW(input, &binding));
     CHECK(!RpcEpResolveBinding(binding, &dns_client));
-    test_zero(&m, sizeof(m));
-    m.binding = binding;
-    m.interface = &dns_client;
-    m.representation = 0x10;
-    m.method = 1;
-    m.length = 4;
-    CHECK(!I_RpcGetBuffer(&m));
-    *(DWORD*)m.buffer = 0;
-    CHECK(!I_RpcSendReceive(&m));
-    DWORD* network = m.buffer;
-    CHECK(m.length >= 92 && network[0] && network[1] == network[14] && !network[m.length / 4 - 1]);
-    I_RpcFreeBuffer(&m);
+    CHECK(!RpcBindingToStringBindingW(binding, &output));
+    static const WORD expected[] = L"ncalrpc:[DNSRESOLVER]";
+    for (i = 0; i < sizeof(expected) / sizeof(*expected); ++i) CHECK(output[i] == expected[i]);
     test_out(" scm ok\n");
     ExitProcess(0);
 }

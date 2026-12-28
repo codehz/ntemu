@@ -21,6 +21,7 @@ NTSTATUS create_file_security(const std::vector<u8>& parent, const std::vector<u
 inline constexpr NTSTATUS invalid_sd = 0xc0000079;
 bool valid_security(const std::vector<u8>& sd);
 NTSTATUS capture_security(u64 address, std::vector<u8>& out);
+NTSTATUS single_allow_sid(const std::vector<u8>& sd, u32 required, std::vector<u8>& sid);
 NTSTATUS key_access(const std::vector<u8>& sd, u32 desired, u32& granted, Subject subject = {});
 NTSTATUS create_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
                          std::vector<u8>& out, Subject subject = {});

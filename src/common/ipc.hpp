@@ -26,6 +26,7 @@ struct Ipc {
     u32 security_level = ~0u; // absent; never a credential
 
     bool async_connect = false;
+    bool server_descriptor = false;
     u64 msg_context = 0;
 
     std::string sid_text() const {
@@ -59,7 +60,7 @@ struct Ipc {
         out.w32(sid.size());
         if (!sid.empty()) out.raw(sid.data(), sid.size());
         out.w32(security_level);
-        out.w8(async_connect);
+        out.w8(async_connect | (server_descriptor << 1));
         out.w64(msg_context);
     }
 
@@ -86,9 +87,10 @@ struct Ipc {
         sid.assign(in.p + in.at, in.p + in.at + len);
         in.at += len;
         security_level = in.r32();
-        auto notify = in.r8();
-        if (notify > 1) return false;
-        async_connect = notify;
+        auto connect_flags = in.r8();
+        if (connect_flags > 3) return false;
+        async_connect = connect_flags & 1;
+        server_descriptor = connect_flags & 2;
         msg_context = in.r64();
         if (security_level != ~0u && security_level > 3) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);

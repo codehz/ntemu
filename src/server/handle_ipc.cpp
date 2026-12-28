@@ -181,7 +181,20 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto owner = ss.procs.find(listener.owner);
             if (owner == ss.procs.end() || owner->second->exited || owner->second->identity.empty())
                 return st::NOT_SUPPORTED;
-            if (owner->second->identity != io.sid) return st::ACCESS_DENIED;
+            if (owner->second->identity != io.sid) {
+                auto* host = reservation(listener.owner);
+                if (!io.server_descriptor || !host || !host->listening) return st::ACCESS_DENIED;
+                bool matched = false;
+                auto name = upcase(io.name);
+                for (size_t i = 0; i < std::size(endpoints); ++i) {
+                    const auto& ep = endpoints[i];
+                    if (!(host->published & (1u << i)) || name != ep.name) continue;
+                    matched = ep.service_sid.size_bytes() == io.sid.size() &&
+                              !std::memcmp(ep.service_sid.data(), io.sid.data(), io.sid.size());
+                    break;
+                }
+                if (!matched) return st::ACCESS_DENIED;
+            }
         }
         io.id = id();
         auto msg = std::make_unique<Packet>(ss);

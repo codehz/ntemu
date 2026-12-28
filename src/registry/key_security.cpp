@@ -132,6 +132,16 @@ bool valid_security(const Bytes& v) {
     return parse(v, sd);
 }
 
+NTSTATUS single_allow_sid(const Bytes& v, u32 required, Bytes& sid) {
+    SD sd;
+    if (!parse(v, sd)) return invalid_sd;
+    if (!sd.sacl.empty() || sd.dacl.empty() || get<u16>(sd.dacl, 4) != 1) return st::NOT_SUPPORTED;
+    auto ace = sd.dacl.subspan(8);
+    if (ace[0] || ace[1] || get<u32>(ace, 4) != required) return st::NOT_SUPPORTED;
+    sid.assign(ace.begin() + 8, ace.begin() + get<u16>(ace, 2));
+    return st::SUCCESS;
+}
+
 const Bytes& default_file_security() {
     static const Bytes descriptor = [] {
         SD sd;
