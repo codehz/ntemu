@@ -1,3 +1,4 @@
+#include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
 #include "display_backend.hpp"
 #include <xcb/xcb.h>
@@ -19,6 +20,7 @@ struct XWindow {
 struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
+    XInput input{c};
     i32 origin_x = 0, origin_y = 0;
     std::map<u64, XWindow> windows;
     std::map<xcb_window_t, u64> handles;
@@ -69,7 +71,7 @@ struct XHost {
             w.xid = xcb_generate_id(c);
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
-            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY};
+            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XInput::mask};
             xcb_create_window(c, screen->root_depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, attrs);
@@ -94,9 +96,13 @@ struct XHost {
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
         auto& w = it->second;
+        if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
+        if (p.kind == DisplayPacket::Warp)
+            xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(p.x) + origin_x, u32(p.y) + origin_y);
         if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height)
             w.surface.update(c, w.xid, screen->root_depth, p, fd);
         if (p.kind == DisplayPacket::Hide) {
+            input.capture(w.xid, w.state, false);
             handles.erase(w.xid);
             xcb_destroy_window(c, w.xid);
             windows.erase(it);
@@ -110,6 +116,20 @@ struct XHost {
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
             return;
         }
+        xcb_window_t target = 0;
+        if (type >= XCB_KEY_PRESS && type <= XCB_LEAVE_NOTIFY)
+            target = reinterpret_cast<xcb_key_press_event_t*>(e)->event;
+        else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT)
+            target = reinterpret_cast<xcb_focus_in_event_t*>(e)->event;
+        else if (type == XCB_UNMAP_NOTIFY || type == XCB_DESTROY_NOTIFY)
+            target = reinterpret_cast<xcb_unmap_notify_event_t*>(e)->window;
+        auto dest = handles.find(target);
+        if (dest != handles.end()) {
+            auto& w = windows.at(dest->second);
+            if (type == XCB_BUTTON_PRESS && w.unmanaged && !temporary(w.state.role) && !(w.state.exstyle & 0x08000000))
+                xcb_set_input_focus(c, XCB_INPUT_FOCUS_PARENT, target, XCB_CURRENT_TIME);
+            if (input.event(e, w.state, origin_x, origin_y)) return;
+        } else if (input.event(e, {}, 0, 0)) return;
         if (type == XCB_CONFIGURE_NOTIFY || type == XCB_MAP_NOTIFY) {
             auto id = type == XCB_CONFIGURE_NOTIFY ? reinterpret_cast<xcb_configure_notify_event_t*>(e)->window
                                                    : reinterpret_cast<xcb_map_notify_event_t*>(e)->window;

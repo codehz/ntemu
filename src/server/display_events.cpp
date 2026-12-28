@@ -47,7 +47,7 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
 }
 }  // namespace
 
-WindowReply Presentation::input(NtSession& session, Conn& conn, const WindowRequest& req) {
+WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     const bool set = req.flags == 1;
     if (req.index >= 0 && req.index <= 2) {
@@ -68,6 +68,11 @@ WindowReply Presentation::input(NtSession& session, Conn& conn, const WindowRequ
             if (next) post(session, next, 7, old);
         } else if (req.index == 1) {
             session.user_table->set_capture(next);
+            DisplayPacket p{};
+            p.kind = DisplayPacket::Capture;
+            p.hwnd = root(session.windows, next ? next : old);
+            p.wp = next != 0;
+            if (views.contains(p.hwnd) && views.at(p.hwnd).mapped) send(srv, p);
             if (old) post(session, old, 0x215, 0, next);
         } else {
             if (old) post(session, old, 6, 0, next);
@@ -77,6 +82,13 @@ WindowReply Presentation::input(NtSession& session, Conn& conn, const WindowRequ
         if (set) {
             cursor_x = req.window.x;
             cursor_y = req.window.y;
+            DisplayPacket p{};
+            p.kind = DisplayPacket::Warp;
+            p.hwnd = root(session.windows, active);
+            p.x = cursor_x;
+            p.y = cursor_y;
+            if (views.contains(p.hwnd) && views.at(p.hwnd).mapped && session.windows.on_desktop(p.hwnd, conn.thread->desktop))
+                send(srv, p);
         }
         reply.window.x = cursor_x;
         reply.window.y = cursor_y;
@@ -165,6 +177,12 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         }
         return;
     }
+    if (p.kind == DisplayPacket::CaptureLost && root(session.windows, capture) == p.hwnd) {
+        post(session, capture, 0x215);
+        capture = 0;
+        session.user_table->set_capture(0);
+        return;
+    }
     if (p.kind != DisplayPacket::Message || !session.windows.on_desktop(p.hwnd, session.input_desktop)) return;
     auto msg = p.message;
     if (msg == 7) {
@@ -210,8 +228,8 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         return;
     }
     if (msg >= 0x200 && msg <= 0x20e) {
-        cursor_x = i32(i64(w->x) + p.x);
-        cursor_y = i32(i64(w->y) + p.y);
+        cursor_x = (p.flags & 1) ? p.root_x : i32(i64(w->x) + p.x);
+        cursor_y = (p.flags & 1) ? p.root_y : i32(i64(w->y) + p.y);
         keys[1] = p.wp & 1 ? 0x80 : 0;
         keys[2] = p.wp & 2 ? 0x80 : 0;
         keys[4] = p.wp & 16 ? 0x80 : 0;
