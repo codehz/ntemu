@@ -56,6 +56,13 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
                           r.op == WindowOp::SetParent || r.op == WindowOp::SetLong)) {
         auto it = views.find(hwnd);
         if (it != views.end() && it->second.ready) update(srv, s, *s.windows.get(hwnd), it->second);
+        if (r.op == WindowOp::Position && !(r.flags & 4) && it != views.end() && it->second.mapped) {
+            DisplayPacket p{};
+            p.kind = DisplayPacket::Stack;
+            p.hwnd = hwnd;
+            p.wp = r.value;
+            send(srv, p);
+        }
     }
     return result;
 }

@@ -185,6 +185,7 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     }
     if (p.kind != DisplayPacket::Message || !session.windows.on_desktop(p.hwnd, session.input_desktop)) return;
     auto msg = p.message;
+    if ((w->style & 0x08000000) && (msg == 7 || (msg >= 0x100 && msg <= 0x20e))) return;
     if (msg == 7) {
         if (active != p.hwnd) {
             if (active) post(session, active, 6, 0, p.hwnd);

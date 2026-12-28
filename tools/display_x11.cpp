@@ -92,6 +92,18 @@ struct XHost {
         display_send(p);
     }
 
+    void transient(XWindow& w) {
+        auto owner = windows.find(w.state.owner);
+        if (owner == windows.end()) {
+            xcb_delete_property(c, w.xid, XCB_ATOM_WM_TRANSIENT_FOR);
+            return;
+        }
+        property(w.xid, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, {owner->second.xid});
+        if (w.state.role == WindowRole::Dialog)
+            wm(w.xid, "_NET_WM_STATE", {u32(bool(owner->second.state.style & 0x08000000)),
+                                        atom("_NET_WM_STATE_MODAL"), 0, 1});
+    }
+
     void show(const DisplayPacket& p) {
         if (p.width <= 0 || p.height <= 0 || p.width > 32768 || p.height > 32768) return;
         auto& w = windows[p.hwnd];
@@ -117,8 +129,16 @@ struct XHost {
             if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
         }
         auto changed = w.state.style ^ p.style;
+        bool owner_changed = create || p.owner != w.state.owner;
+        auto ex_changed = p.exstyle ^ w.state.exstyle;
         w.state = p;
         if (create) xcb_map_window(c, w.xid);
+        if (owner_changed) transient(w);
+        if (create || (changed & 0x08000000)) {
+            for (auto& [id, child] : windows) if (child.state.owner == p.hwnd) transient(child);
+        }
+        if (!w.unmanaged && (ex_changed & 8))
+            wm(w.xid, "_NET_WM_STATE", {u32(bool(p.exstyle & 8)), atom("_NET_WM_STATE_ABOVE"), 0, 1});
         if (!w.unmanaged && !(p.flags & 2)) {
             if (changed & 0x01000000) wm(w.xid, "_NET_WM_STATE", {u32(bool(p.style & 0x01000000)),
                 atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ"), 1});
@@ -134,6 +154,20 @@ struct XHost {
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
         auto& w = it->second;
+        if (p.kind == DisplayPacket::Stack) {
+            if (p.wp == ~0ull || p.wp == ~1ull || p.wp == 1)
+                wm(w.xid, "_NET_WM_STATE", {u32(p.wp == ~0ull), atom("_NET_WM_STATE_ABOVE"), 0, 1});
+            auto sibling = windows.find(p.wp);
+            if (sibling != windows.end() && sibling->first != p.hwnd) {
+                u32 values[] = {sibling->second.xid, XCB_STACK_MODE_BELOW};
+                if (w.unmanaged && sibling->second.unmanaged)
+                    xcb_configure_window(c, w.xid, XCB_CONFIG_WINDOW_SIBLING | XCB_CONFIG_WINDOW_STACK_MODE, values);
+                else wm(w.xid, "_NET_RESTACK_WINDOW", {1, values[0], values[1]});
+            } else {
+                u32 mode = p.wp == 1 ? XCB_STACK_MODE_BELOW : XCB_STACK_MODE_ABOVE;
+                xcb_configure_window(c, w.xid, XCB_CONFIG_WINDOW_STACK_MODE, &mode);
+            }
+        }
         if (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize) {
             static constexpr u32 directions[] = {8, 1, 5, 8, 7, 0, 6, 8, 3, 2, 4};
             auto pos = xcb_query_pointer_reply(c, xcb_query_pointer(c, w.xid), nullptr);
