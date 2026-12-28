@@ -153,6 +153,8 @@ public:
     ProcIds new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline);
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
+    NTSTATUS set_console(const std::string& sock);
+    NTSTATUS get_console(u64 pid, std::string& sock);
     ThreadInfo open_thread(u64 pid, u64 tid);
     // Returns true if this was the last live thread of its process.
     bool terminate_thread(u64 thread_objid, NTSTATUS status);

@@ -32,11 +32,15 @@ namespace nt {
 
 namespace {
 
+std::recursive_mutex console_mu;
+std::weak_ptr<File> connection;
+u64 generation = 0;
 std::string g_console_sock;
 int g_console_keep = -1;
 std::atomic<u32> g_sock_seq{0};
 struct ConsoleConnection {
     int fd = -1;
+    u64 generation = 0;
     void reset() {
         if (fd >= 0) ::close(fd);
         fd = -1;
@@ -85,11 +89,14 @@ bool attach_fd(int fd) {
 }
 
 int thread_console_fd() {
+    std::lock_guard guard(console_mu);
+    if (t_console.generation != generation) t_console.reset();
     if (t_console.fd >= 0) return t_console.fd;
     if (g_console_sock.empty()) return -1;
     int fd = connect_console(g_console_sock);
     if (fd < 0) return -1;
     t_console.fd = fd;
+    t_console.generation = generation;
     return fd;
 }
 
@@ -134,15 +141,22 @@ std::string unique_socket_path() {
 
 }  // namespace
 
-const std::string& console_socket() { return g_console_sock; }
-bool console_attached() { return !g_console_sock.empty(); }
+std::string console_socket() {
+    std::lock_guard guard(console_mu);
+    return g_console_sock;
+}
+bool console_attached() {
+    std::lock_guard guard(console_mu);
+    return g_console_keep >= 0;
+}
 
 void console_attach(const std::string& sock) {
+    std::lock_guard guard(console_mu);
     if (sock.empty() || g_console_sock == sock) return;
     console_detach();
     int fd = connect_console(sock);
     if (fd < 0) return;
-    if (!attach_fd(fd)) {
+    if (!attach_fd(fd) || !ok(client().set_console(sock))) {
         ::close(fd);
         return;
     }
@@ -151,8 +165,12 @@ void console_attach(const std::string& sock) {
 }
 
 void console_detach() {
+    std::lock_guard guard(console_mu);
+    connection.reset();
+    ++generation;
     t_console.reset();
     if (g_console_keep >= 0) {
+        client().set_console({});
         // Wait for membership removal before normal exit signals the process.
         ::shutdown(g_console_keep, SHUT_WR);
         pollfd p{g_console_keep, POLLIN, 0};
@@ -161,6 +179,11 @@ void console_detach() {
         g_console_keep = -1;
     }
     g_console_sock.clear();
+}
+
+void console_close_connection(File& file) {
+    std::lock_guard guard(console_mu);
+    if (connection.lock().get() == &file) console_detach();
 }
 
 void console_shutdown_process() { console_detach(); }
@@ -303,6 +326,35 @@ std::shared_ptr<File> console_make_file(ConKind kind, const std::string& sock, i
     return f;
 }
 
+// KernelBase supplies a server EA followed by either an NT PID or the
+// desktop name for a new console. The startup Reference\\Connect is relative
+// to an already established attachment and does not need this handshake.
+static NTSTATUS connect_ea(u64 ea, u32 length) {
+    if (!AddressSpace::get().readable(ea, length)) return st::ACCESS_VIOLATION;
+    if (length < 15 || std::memcmp(gp<void>(ea + 5), "\x06\x3c\x05server", 10)) return st::INVALID_PARAMETER;
+    u32 next = *gp<u32>(ea);
+    if (next < 0x54b || next % 4 || next > length - 15) return st::INVALID_PARAMETER;
+    u64 entry = ea + next;
+    u16 size = *gp<u16>(entry + 6);
+    if (*gp<u32>(entry) || *gp<u8>(entry + 5) != 6 || size > length - next - 15)
+        return st::INVALID_PARAMETER;
+    std::string sock;
+    if (!std::memcmp(gp<void>(entry + 8), "attach", 7) && size == 8) {
+        u64 pid;
+        std::memcpy(&pid, gp<void>(entry + 15), sizeof(pid));
+        if (pid == ~0ull) pid = process().parent_pid;
+        auto status = client().get_console(pid, sock);
+        if (!ok(status)) return status;
+    } else if (!std::memcmp(gp<void>(entry + 8), "broker", 7) && size == 0x208) {
+        sock = console_alloc_socket_path();
+        std::string error;
+        if (!console_spawn_host(sock, false, false, error) || !console_wait_host(sock, 3000))
+            return st::INSUFFICIENT_RESOURCES;
+    } else return st::NOT_SUPPORTED;
+    console_attach(sock);
+    return console_attached() ? st::SUCCESS : st::INVALID_HANDLE;
+}
+
 NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 options, u32 disposition,
                       u64 ea, u32 ea_len, std::shared_ptr<File>& out, bool& handled) {
     handled = false;
@@ -319,6 +371,12 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
         if (dev.empty()) return st::SUCCESS;
     }
     handled = true;
+    std::lock_guard guard(console_mu);
+    if (up == u"\\DEVICE\\CONDRV\\CONNECT") {
+        if (console_attached()) return st::ACCESS_DENIED;
+        auto status = connect_ea(ea, ea_len);
+        if (!ok(status)) return status;
+    }
     if (!console_attached()) {
         LOG_TRACE("[console] open %s without an attached console", narrow(path).c_str());
         return st::OBJECT_NAME_NOT_FOUND;
@@ -352,10 +410,11 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
     }
     LOG_TRACE("[console] open %s -> kind %d", narrow(path).c_str(), static_cast<int>(k));
     out = console_make_file(k, g_console_sock);
+    if (k == ConKind::Connect && connection.expired()) connection = out;
     out->nt_path = path;
     out->options = options;
     out->access = access;
-    (void)attrs; (void)disposition; (void)ea; (void)ea_len;
+    (void)attrs; (void)disposition;
     return st::SUCCESS;
 }
 

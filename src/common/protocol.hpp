@@ -97,6 +97,8 @@ enum class Op : u32 {
     WatchEndpoints = 92,
     LaunchService = 93,     // SCM: DOS image -> status, guest pid, exit notification fd
     TerminateService = 94,  // SCM: guest pid -> status
+    SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
+    GetConsole = 96,        // guest pid -> status, socket bytes on success
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

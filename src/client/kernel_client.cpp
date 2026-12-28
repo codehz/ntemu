@@ -139,6 +139,29 @@ void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& re
     call(proto::Op::JobControl, request.b, response);
 }
 
+NTSTATUS KernelClient::set_console(const std::string& sock) {
+    if (sock.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
+    proto::BufOut out;
+    out.wbytes(sock);
+    std::vector<u8> response;
+    call(Op::SetConsole, out.b, response);
+    proto::BufIn in(response);
+    auto status = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
+    sock.clear();
+    proto::BufOut out;
+    out.w64(pid);
+    std::vector<u8> response;
+    call(Op::GetConsole, out.b, response);
+    proto::BufIn in(response);
+    auto status = in.r32();
+    if (in.ok && ok(status)) sock = in.rbytes();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     wait_fd = -1;
     if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;

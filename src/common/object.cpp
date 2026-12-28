@@ -8,6 +8,7 @@
 #include "syscall.hpp"
 #include "kernel_client.hpp"
 #include "ntsync.hpp"
+#include "console.hpp"
 
 namespace nt {
 
@@ -245,6 +246,8 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
             std::lock_guard lk(file.mu);
             file.locally_closed = true;
         }
+        if (file.dev == File::Dev::Console && file.con == static_cast<u8>(ConKind::Connect))
+            console_close_connection(file);
         file.close_io();
     }
     return st::SUCCESS;

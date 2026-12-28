@@ -9,6 +9,9 @@ __declspec(dllimport) BOOL SetConsoleOutputCP(DWORD);
 __declspec(dllimport) BOOL GetConsoleMode(HANDLE, DWORD*);
 __declspec(dllimport) DWORD GetCurrentProcessId(void);
 __declspec(dllimport) DWORD GetConsoleProcessList(DWORD*, DWORD);
+__declspec(dllimport) BOOL FreeConsole(void);
+__declspec(dllimport) BOOL AllocConsole(void);
+__declspec(dllimport) BOOL AttachConsole(DWORD);
 
 static void members(DWORD count) {
     DWORD ids[3] = {0, 0, 0x76543210};
@@ -95,6 +98,24 @@ void mainCRTStartup(void) {
             CHECK(!GetConsoleOutputCP());
             members(0);
             CHECK(!out && !GetStdHandle((DWORD)-10) && !GetStdHandle((DWORD)-12));
+            CHECK(!AttachConsole(GetCurrentProcessId()));
+            CHECK(AttachConsole(~0u));
+            CHECK(GetConsoleOutputCP() == 65001);
+            members(2);
+            DWORD ids[2];
+            CHECK(GetConsoleProcessList(ids, 2) == 2);
+            DWORD parent = ids[0] == GetCurrentProcessId() ? ids[1] : ids[0];
+            CHECK(!AllocConsole() && !AttachConsole(parent));
+            CHECK(FreeConsole() && !GetConsoleOutputCP());
+            CHECK(AllocConsole());
+            members(1);
+            CHECK(GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode));
+            CHECK(SetConsoleOutputCP(936));
+            CHECK(FreeConsole() && FreeConsole());
+            CHECK(AttachConsole(parent));
+            CHECK(GetConsoleOutputCP() == 65001);
+            members(2);
+            CHECK(FreeConsole());
             break;
         case 'r':
         case 's':
@@ -132,6 +153,7 @@ void mainCRTStartup(void) {
     finish(start(L"n", HIDDEN, 0));
     finish(start(L"n", NEW_CONSOLE, 0));
     finish(start(L"d", DETACHED, 0));
+    members(1);
     redirected(HIDDEN, L"r");
     redirected(DETACHED, L"s");
     CHECK(GetConsoleOutputCP() == 65001);

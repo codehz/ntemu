@@ -13,9 +13,10 @@ struct Call;
 enum class ConKind : u8 { None, Reference, Connect, Input, Output, Server, CurrentIn, CurrentOut };
 
 bool console_attached();
-const std::string& console_socket();
+std::string console_socket();
 void console_attach(const std::string& sock);
 void console_detach();
+void console_close_connection(File& file);
 void console_shutdown_process();
 
 std::string console_alloc_socket_path();

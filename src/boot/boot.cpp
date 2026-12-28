@@ -123,6 +123,7 @@ static void setup_kusd() {
     *reinterpret_cast<u32*>(k + kusd::SuiteMask) = 0x110;
     *reinterpret_cast<u16*>(k + kusd::CyclesPerYield) = 10;
     *reinterpret_cast<u32*>(k + kusd::ActiveConsoleId) = 1;
+    k[0x2F0] |= 0x40; // SharedDataFlags: KernelBase uses the ConDrv console broker.
     *reinterpret_cast<u32*>(k + kusd::NumberOfPhysicalPages) =
         static_cast<u32>(sysconf(_SC_PHYS_PAGES) * (sysconf(_SC_PAGESIZE) / 4096));
     *reinterpret_cast<i64*>(k + kusd::QpcFrequency) = 10000000;

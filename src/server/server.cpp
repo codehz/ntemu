@@ -23,6 +23,34 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             return reply(conn, out, status == st::PENDING ? fd : -1);
         }
+        case Op::SetConsole:
+        case Op::GetConsole: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto caller = ss.procs.find(conn.pid);
+            if (caller == ss.procs.end() || caller->second->exited)
+                return reply_status(conn, st::INVALID_CID);
+            if (conn.host_socket || !caller->second->system_kind.empty())
+                return reply_status(conn, st::ACCESS_DENIED);
+            if (op == Op::SetConsole) {
+                auto sock = in.rbytes();
+                if (!in.ok || in.at != in.n || sock.size() > proto::kMaxMessage - 16)
+                    return reply_status(conn, st::INVALID_PARAMETER);
+                caller->second->live_console = std::move(sock);
+                return reply_status(conn, st::SUCCESS);
+            }
+            u64 pid = in.r64();
+            if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+            auto target = ss.procs.find(pid);
+            if (target == ss.procs.end() || target->second->exited)
+                return reply_status(conn, st::INVALID_CID);
+            const auto& ps = *target->second;
+            if (!ps.system_kind.empty() || services.contains(pid)) return reply_status(conn, st::ACCESS_DENIED);
+            if (ps.live_console.empty()) return reply_status(conn, st::INVALID_HANDLE);
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.wbytes(ps.live_console);
+            return reply(conn, out);
+        }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
         case Op::NewProcess:
