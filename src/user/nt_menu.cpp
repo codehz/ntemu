@@ -2,6 +2,7 @@
 #include <chrono>
 #include <deque>
 #include "menu_position.hpp"
+#include "menu_layout.hpp"
 #include <cairo/cairo.h>
 #include <unistd.h>
 #include "menu.hpp"
@@ -32,7 +33,7 @@ struct Item {
     bool enabled, checked, separator;
     u64 submenu;
     std::u16string label;
-    int width() const { return 20 + int(label.size()) * 9; }
+    int width() const { return menu_tab_width(label.size()); }
     bool operator==(const Item&) const = default;
     bool matches(u32 key) const {
         for (size_t i = 0; i + 1 < label.size(); ++i) {
@@ -63,6 +64,40 @@ std::vector<Item> entries(u64 handle) {
                           std::u16string(text, v.length)});
     }
     return result;
+}
+
+struct MenuInfo {
+    u32 size, mask, style, max_height;
+    u64 background;
+    u32 context_help_id, pad;
+    u64 data;
+};
+static_assert(sizeof(MenuInfo) == 40);
+
+u64 set_info(u64 menu, const MenuInfo& info) {
+    // Reuse ChangeMenu's fixed payload; no client pointers cross the wire.
+    UserMenuItem v{};
+    v.type = info.style;
+    v.state = info.max_height;
+    v.bitmap = info.background;
+    v.id = info.context_help_id;
+    v.data = info.data;
+    return client().change_menu(menu, menu_info_action, 0, info.mask, v, {}) == UINT32_MAX ? fail(1401) : 1;
+}
+
+// Win11 GetMenuInfo reads the desktop directly; SetMenuInfo thunks here.
+NTSYS(NtUserThunkedMenuInfo) {
+    if (!AddressSpace::get().readable(c.arg(1), sizeof(MenuInfo))) return fail(998);
+    auto info = *gp<MenuInfo>(c.arg(1));
+    if (info.size != sizeof(info) || (info.mask & ~0x8000001fu)) return fail(87);
+    return set_info(c.arg(0), info);
+}
+
+NTSYS(NtUserSetMenuContextHelpId) {
+    MenuInfo info{};
+    info.mask = 4;
+    info.context_help_id = c.arg32(1);
+    return set_info(c.arg(0), info);
 }
 
 struct ItemInfo {
@@ -152,10 +187,10 @@ void label(cairo_t* cr, const Item& item, int x, int y) {
     cairo_show_text(cr, narrow(text).c_str());
 }
 
-constexpr int row = 24;
+constexpr int row = menu_row;
 struct Popup {
     u64 menu = 0, popup = 0;
-    int x, y, width = 180, selected = -1;
+    int x, y, width = menu_popup_min_width, selected = -1;
     std::vector<Item> items;
 
     int hit(int sx, int sy) const {
@@ -275,6 +310,42 @@ struct Tracking {
 using Track = std::shared_ptr<Tracking>;
 thread_local Track tracking;
 
+NTSYS(NtUserGetMenuItemRect) {
+    u64 handle = c.arg(1);
+    if (!valid_menu(handle)) return fail(1401);
+    auto shared = user_view();
+    auto& menu = shared->menus[u16(handle)];
+    auto index = c.arg32(2);
+    if (index >= menu.count) return fail(1456);
+    auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(shared) + menu.items);
+    auto& item = items[index];
+    WindowRect rect{};
+    // A resource submenu may be created as an ordinary menu. Its active
+    // popup, not its creation flag, determines the screen layout.
+    if (tracking) {
+        for (auto& p : tracking->levels) {
+            if (p.menu != handle || !p.popup) continue;
+            rect.left = p.x;
+            rect.top = p.y + i32(index) * row;
+            rect.right = rect.left + p.width;
+            rect.bottom = rect.top + row;
+            break;
+        }
+    }
+    if (rect.left == rect.right) {
+        auto target = window(c.arg(0));
+        if (target.error || target.window.menu != handle) return fail(1400);
+        auto f = frame_insets(target.window);
+        rect.left = target.window.x + f.left + item.x;
+        rect.top = target.window.y + f.top - menu_height + item.y;
+        rect.right = rect.left + item.width;
+        rect.bottom = rect.top + item.height;
+    }
+    if (!AddressSpace::get().writable(c.arg(3), sizeof(rect))) return fail(998);
+    *gp<WindowRect>(c.arg(3)) = rect;
+    return 1;
+}
+
 int step_item(const std::vector<Item>& items, int i, int step) {
     int n = items.size();
     if (i < 0 && step < 0) i = 0;
@@ -289,7 +360,7 @@ bool show(Tracking& t) {
     auto& p = t.levels.back();
     p.items = entries(p.menu);
     if (p.items.empty()) return false;
-    for (auto& item : p.items) p.width = std::max(p.width, item.width() + 32);
+    for (auto& item : p.items) p.width = std::max(p.width, item.width() + menu_popup_padding);
     int height = row * p.items.size();
     int parent_width = t.levels.size() > 1 ? t.levels[t.levels.size() - 2].width : 0;
     place_menu(p.x, p.y, p.width, height, t.flags, parent_width);

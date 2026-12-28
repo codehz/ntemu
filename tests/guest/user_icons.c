@@ -20,6 +20,10 @@ API DWORD GetPixel(HANDLE, int, int);
 API HANDLE CreateMenu(void);
 API BOOL DestroyMenu(HANDLE);
 API BOOL IsMenu(HANDLE);
+API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API BOOL SetWindowContextHelpId(HANDLE, DWORD);
+API DWORD GetWindowContextHelpId(HANDLE);
 
 #define RES(id) ((const WORD*)(ULONG_PTR)(id))
 
@@ -48,6 +52,21 @@ void mainCRTStartup(void) {
 
     HANDLE menu = CreateMenu();
     CHECK(menu && !DestroyIcon(menu) && IsMenu(menu));
+    register_class(L"IconWindow", DefWindowProcW);
+    HANDLE hwnd = create_window(L"IconWindow", L"", 0);
+    CHECK(!GetWindowContextHelpId(hwnd) && SetWindowContextHelpId(hwnd, 0x80001001));
+    CHECK(GetWindowContextHelpId(hwnd) == 0x80001001);
+    CHECK(!SendMessageW(hwnd, 0x80, 0, (LONG_PTR)warning));
+    CHECK(!SendMessageW(hwnd, 0x80, 1, (LONG_PTR)app));
+    CHECK((HANDLE)SendMessageW(hwnd, 0x7f, 0, 0) == warning);
+    CHECK((HANDLE)SendMessageW(hwnd, 0x7f, 1, 0) == app);
+    CHECK(!SendMessageW(hwnd, 0x80, 0, (LONG_PTR)menu));
+    CHECK((HANDLE)SendMessageW(hwnd, 0x80, 0, 0) == warning);
+    CHECK(!SendMessageW(hwnd, 0x7f, 0, 0));
+    CHECK(DestroyWindow(hwnd));
+    hwnd = create_window(L"IconWindow", L"", 0);
+    CHECK(!GetWindowContextHelpId(hwnd) && !SendMessageW(hwnd, 0x7f, 1, 0));
+    CHECK(DestroyWindow(hwnd));
     CHECK(DestroyMenu(menu));
     CHECK(!DestroyMenu(arrow) && !DestroyCursor((HANDLE)((ULONG_PTR)arrow ^ 0x10000)));
     CHECK(DestroyCursor(arrow) && DestroyIcon(app));

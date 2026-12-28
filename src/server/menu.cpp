@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "user_table.hpp"
+#include "menu_layout.hpp"
 
 namespace nt::server {
 // Each nonempty menu owns one block. Only offsets, never server pointers,
@@ -13,6 +14,22 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     auto base = reinterpret_cast<u8*>(view_);
     auto menu = [&](u64 at) { return reinterpret_cast<UserMenu*>(base + at); };
     auto m = &view_->menus[u16(handle)];
+    if (action == menu_info_action) {
+        auto apply = [&](auto&& self, UserMenu* target) -> void {
+            if (flags & 1) target->max_height = v.state;
+            if (flags & 2) target->background = v.bitmap;
+            if (flags & 4) target->context_help_id = v.id;
+            if (flags & 8) target->data = v.data;
+            if (flags & 16) target->flags = (target->flags & ~menu_style_mask) | (v.type & menu_style_mask);
+            if (!(flags & 0x80000000)) return; // MIM_APPLYTOSUBMENUS
+            auto items = reinterpret_cast<UserMenuItem*>(base + target->items);
+            for (u32 i = 0; i < target->count; ++i)
+                if (items[i].submenu) self(self, menu(items[i].submenu));
+        };
+        apply(apply, m);
+        return 1;
+    }
+    if (action > 5) return UINT32_MAX;
     bool insert = action == 1;
     if (!(flags & 0x400) && pos != UINT32_MAX) {
         // A popup ID is only a fallback: a later command can have the
@@ -49,10 +66,15 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     if (action <= 1 && (flags & 4) && v.submenu) {
         if (!valid(v.submenu)) return UINT32_MAX;
         auto& child = view_->menus[u16(v.submenu)];
-        if (child.parent && (insert || child.self != reinterpret_cast<UserMenuItem*>(base + m->items)[pos].submenu))
+        if (menu_parents_.contains(child.handle) &&
+            (insert || child.self != reinterpret_cast<UserMenuItem*>(base + m->items)[pos].submenu))
             return UINT32_MAX;
-        for (auto p = m; p; p = p->parent ? menu(p->parent) : nullptr)
-            if (p == &child) return UINT32_MAX;
+        for (auto p = m->handle;;) {
+            if (p == child.handle) return UINT32_MAX;
+            auto parent = menu_parents_.find(p);
+            if (parent == menu_parents_.end()) break;
+            p = parent->second;
+        }
     }
     if (!m->items) {
         auto slot = std::find(std::begin(used_blocks_), std::end(used_blocks_), false);
@@ -69,10 +91,26 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         item.state = (item.state & ~mask) | (flags & mask);
         return old;
     }
+    // Publish menu-relative rectangles with the same metrics used for drawing.
+    auto layout = [&] {
+        bool popup = m->flags & 1;
+        int width = menu_popup_min_width;
+        if (popup) for (u32 i = 0; i < m->count; ++i)
+            width = std::max(width, menu_tab_width(items[i].length) + menu_popup_padding);
+        int x = 0;
+        for (u32 i = 0; i < m->count; ++i) {
+            auto& entry = items[i];
+            entry.x = x;
+            entry.y = popup ? i * menu_row : 0;
+            entry.width = popup ? width : menu_tab_width(entry.length);
+            entry.height = popup ? menu_row : menu_height;
+            if (!popup) x += entry.width;
+        }
+    };
     if (action == 4 || action == 5) {
         if (item.submenu) {
             auto child = menu(item.submenu);
-            child->parent = 0;
+            menu_parents_.erase(child->handle);
             if (action == 5) destroy_menu(pid, child->handle);
         }
         std::move(items + pos + 1, items + m->count, items + pos);
@@ -81,6 +119,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
             if (items[i].text) items[i].text -= sizeof(block.labels[i]);
         }
         --m->count;
+        layout();
         return 1;
     }
     if (insert) {
@@ -94,9 +133,9 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     if (flags & 1) item.state = v.state;
     if (flags & 2) item.id = v.id;
     if (flags & 4) {
-        if (item.submenu) menu(item.submenu)->parent = 0;
+        if (item.submenu) menu_parents_.erase(menu(item.submenu)->handle);
         item.submenu = v.submenu ? view_->menus[u16(v.submenu)].self : 0;
-        if (item.submenu) menu(item.submenu)->parent = m->self;
+        if (item.submenu) menu_parents_[v.submenu] = m->handle;
     }
     if (flags & 8) {
         item.checked = v.checked;
@@ -113,6 +152,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     }
     if (flags & 0x80) item.bitmap = v.bitmap;
     if (insert) ++m->count;
+    if (insert || (flags & 0x50)) layout();
     return 1;
 }
 }  // namespace nt::server

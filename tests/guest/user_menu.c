@@ -1,5 +1,17 @@
 #include "user_window.h"
 
+typedef struct {
+    DWORD size, mask, style, height;
+    HANDLE background;
+    DWORD help;
+    ULONG_PTR data;
+} MenuInfo;
+__declspec(dllimport) BOOL SetMenuInfo(HANDLE, const MenuInfo*);
+__declspec(dllimport) HANDLE GetSysColorBrush(int);
+__declspec(dllimport) BOOL GetMenuInfo(HANDLE, MenuInfo*);
+__declspec(dllimport) BOOL SetMenuContextHelpId(HANDLE, DWORD);
+__declspec(dllimport) DWORD GetMenuContextHelpId(HANDLE);
+__declspec(dllimport) BOOL GetMenuItemRect(HANDLE, HANDLE, DWORD, long*);
 __declspec(dllimport) HANDLE LoadMenuW(HANDLE, const WORD*);
 __declspec(dllimport) HANDLE GetMenu(HANDLE);
 __declspec(dllimport) HANDLE GetSubMenu(HANDLE, int);
@@ -83,6 +95,10 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     }
     if (msg == 0x113 && wp == 42) {
         CHECK(KillTimer(hwnd, wp));
+        long first[4], second[4];
+        HANDLE file = GetSubMenu(GetMenu(hwnd), 0);
+        CHECK(GetMenuItemRect(0, file, 0, first) && GetMenuItemRect(0, file, 1, second));
+        CHECK(first[0] == 30 && first[1] == 50 && first[3] == second[1] && first[2] == second[2]);
         timed_out = 1;
         CHECK(EndMenu());
     }
@@ -123,6 +139,21 @@ void mainCRTStartup(void) {
     CHECK(replacement && replacement != a && replacement != b);
     CHECK(!valid(a) && !destroy(a));
     CHECK(valid(replacement) && count(replacement) == 0);
+    HANDLE other = popup();
+    CHECK(other && AppendMenuW(replacement, 0x10, (ULONG_PTR)b, L"Child"));
+    CHECK(!AppendMenuW(other, 0x10, (ULONG_PTR)b, L"Duplicate"));
+    CHECK(!AppendMenuW(b, 0x10, (ULONG_PTR)replacement, L"Cycle"));
+    MenuInfo info = {sizeof(info), 0x8000001f, 0x84000000, 240, GetSysColorBrush(5), 42, 0x123456789abcdef0ULL};
+    CHECK(info.background);
+    CHECK(SetMenuInfo(replacement, &info));
+    CHECK(SetMenuContextHelpId(b, 87) && GetMenuContextHelpId(replacement) == 42);
+    MenuInfo result = {sizeof(result), 31};
+    CHECK(GetMenuInfo(b, &result));
+    CHECK(result.style == info.style && result.height == 240 && result.background == info.background);
+    CHECK(result.help == 87 && result.data == info.data);
+    CHECK(RemoveMenu(replacement, 0, 0x400) && AppendMenuW(other, 0x10, (ULONG_PTR)b, L"Moved"));
+    CHECK(GetMenuContextHelpId(b) == 87 && !destroy(b));
+    CHECK(RemoveMenu(other, 0, 0x400) && destroy(other));
     CHECK(destroy(replacement) && destroy(b));
     CHECK(!valid(replacement) && !valid(b));
     register_class(L"MenuTest", proc);
@@ -159,6 +190,10 @@ void mainCRTStartup(void) {
     CHECK(SetMenu(hwnd, 0) && !GetMenu(hwnd));
     CHECK(GetClientRect(hwnd, detached) && detached[3] > attached[3]);
     CHECK(SetMenu(hwnd, bar) && GetMenu(hwnd) == bar);
+    long first[4], second[4];
+    CHECK(GetMenuItemRect(hwnd, bar, 0, first) && GetMenuItemRect(hwnd, bar, 1, second));
+    CHECK(first[0] < first[2] && first[2] == second[0] && first[1] == second[1]);
+    CHECK(!GetMenuItemRect(hwnd, bar, 2, second));
     // Unlike posted keys, timers run only after the popup's WM_PAINT
     // has been consumed. An unvalidated popup starves this dismissal.
     CHECK(SetTimer(hwnd, 42, 20, 0));

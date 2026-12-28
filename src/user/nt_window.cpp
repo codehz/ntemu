@@ -190,6 +190,13 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     w.fnid = cls->fnid == 0x2a3 ? 0x2a6 : cls->fnid;
     w.class_style = cls->style;
     w.class_instance = cls->instance;
+    w.class_small_icon = cls->small_icon;
+    w.class_large_icon = cls->icon;
+    w.class_cursor = cls->cursor;
+    w.class_background = cls->background;
+    w.class_menu = cls->menu_wide <= 0xffff ? cls->menu_wide : 0;
+    w.class_extra = cls->class_extra;
+    w.window_extra = cls->extra_bytes;
     w.exstyle = c.arg32(0);
     w.style = c.arg32(4);
     w.x = c.arg32(5);
@@ -297,6 +304,19 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
 }
 
 NTSYS(NtUserCreateWindowEx) { return create_window(c, true); }
+
+NTSYS(NtUserGetClassIcoCur) {
+    WindowRequest request{WindowOp::Lookup};
+    request.window.hwnd = c.arg(0);
+    auto result = client().window(request);
+    if (result.error) return fail(result.error);
+    switch (static_cast<i32>(c.arg32(1))) {
+    case -12: return result.window.class_cursor;
+    case -14: return result.window.class_large_icon;
+    case -34: return result.window.class_small_icon;
+    default: return fail(1413); // ERROR_INVALID_INDEX
+    }
+}
 
 NTSYS(NtUserSetDialogPointer) {
     auto it = live_classes.find(c.arg(0));

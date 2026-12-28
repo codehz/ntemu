@@ -4,6 +4,13 @@
 
 __declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
 __declspec(dllimport) DWORD GetLastError(void);
+__declspec(dllimport) HANDLE LoadIconW(HANDLE, const WORD*);
+__declspec(dllimport) HANDLE LoadCursorW(HANDLE, const WORD*);
+__declspec(dllimport) HANDLE CreateWindowExW(DWORD, const WORD*, const WORD*, DWORD, int, int, int, int,
+                                            HANDLE, HANDLE, HANDLE, void*);
+__declspec(dllimport) BOOL DestroyWindow(HANDLE);
+__declspec(dllimport) ULONG_PTR GetClassLongPtrW(HANDLE, int);
+__declspec(dllimport) DWORD GetClassLongW(HANDLE, int);
 
 typedef ULONG_PTR (*Proc)(HANDLE, DWORD, ULONG_PTR, ULONG_PTR);
 typedef struct {
@@ -30,6 +37,10 @@ void mainCRTStartup(void) {
 
     const WORD *name = L"NtEmu\u00c4Class", *alias = L"ntemu\u00e4CLASS";
     Class wc = {sizeof(Class), 3, proc, 4, 16, app, 0, 0, (HANDLE)6, (const WORD*)42, name, 0};
+    wc.icon = LoadIconW(0, (const WORD*)32512);
+    wc.small_icon = LoadIconW(0, (const WORD*)32515);
+    wc.cursor = LoadCursorW(0, (const WORD*)32512);
+    CHECK(wc.icon && wc.small_icon && wc.icon != wc.small_icon && wc.cursor);
     Class info = {.size = sizeof(Class)};
     WORD atom = add(&wc);
     CHECK(atom >= 0xc000);
@@ -40,6 +51,19 @@ void mainCRTStartup(void) {
     CHECK(info.proc == proc && info.instance == app && info.style == 3);
     CHECK(info.class_extra == 4 && info.window_extra == 16);
     CHECK(info.background == wc.background && info.menu == wc.menu && info.name == alias);
+    CHECK(info.icon == wc.icon && info.small_icon == wc.small_icon && info.cursor == wc.cursor);
+    // A child has a control ID, not a loaded copy of the class menu.
+    HANDLE parent = CreateWindowExW(0, L"Static", L"", 0x80000000, 0, 0, 80, 60, 0, 0, app, 0);
+    CHECK(parent);
+    HANDLE child = CreateWindowExW(0, id, L"", 0x40000000, 0, 0, 40, 30, parent, (HANDLE)17, app, 0);
+    CHECK(child);
+    CHECK(GetClassLongPtrW(child, -14) == (ULONG_PTR)wc.icon);
+    CHECK(GetClassLongPtrW(child, -34) == (ULONG_PTR)wc.small_icon);
+    CHECK(GetClassLongPtrW(child, -12) == (ULONG_PTR)wc.cursor);
+    CHECK(GetClassLongPtrW(child, -10) == (ULONG_PTR)wc.background);
+    CHECK(GetClassLongPtrW(child, -8) == (ULONG_PTR)wc.menu);
+    CHECK(GetClassLongW(child, -20) == 4 && GetClassLongW(child, -18) == 16);
+    CHECK(DestroyWindow(child) && DestroyWindow(parent));
     CHECK(query(app, id, &info) && info.name == id && info.proc == proc);
     CHECK(!query(other, id, &info) && GetLastError() == 1411);
     CHECK(!remove_class(name, other) && GetLastError() == 1411);

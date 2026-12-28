@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -24,6 +26,34 @@ WindowRequest request(WindowOp op, u64 hwnd = 0) {
 }
 
 WindowReply lookup(u64 hwnd) { return client().window(request(WindowOp::Lookup, hwnd)); }
+
+NTSYS(NtUserGetWindowContextHelpId) {
+    auto hwnd = c.arg(0);
+    auto view = user_view();
+    if (!view || !hwnd || view->windows[u16(hwnd)].handle != hwnd) return fail(1400);
+    return view->windows[u16(hwnd)].context_help_id;
+}
+
+NTSYS(NtUserSetWindowContextHelpId) {
+    auto req = request(WindowOp::SetHelpId, c.arg(0));
+    req.value = c.arg32(1);
+    auto reply = client().window(req);
+    return reply.error ? fail(reply.error) : reply.value;
+}
+
+NTSYS(NtUserInternalGetWindowIcon) {
+    auto target = lookup(c.arg(0));
+    if (target.error) return fail(target.error);
+    if (c.arg32(1) > 2) return fail(87);
+    auto view = user_view();
+    const auto& w = view->windows[u16(target.window.hwnd)];
+    bool large = c.arg32(1) == 1;
+    auto icon = large ? w.large_icon : w.small_icon;
+    if (!icon) icon = large ? target.window.class_large_icon : target.window.class_small_icon;
+    return icon ? icon : large ? view->default_large_icon : view->default_small_icon;
+}
+
+NTSYS(NtUserGetDoubleClickTime) { return user_view()->double_click_time; }
 
 NTSYS(NtUserGetTopLevelWindow) {
     auto target = lookup(c.arg(0));

@@ -206,6 +206,16 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == SetIcon || req.op == SetHelpId) {
+        if (pid != w.pid) return failure(denied);
+        if (req.op == SetIcon) {
+            if (!table.set_icon(w.hwnd, req.index == 1, req.value, reply.value)) return failure(1402);
+        } else {
+            table.set_help_id(w.hwnd, req.value);
+            reply.value = 1;
+        }
+        return reply;
+    }
     if (req.op == SetDialog) {
         if (pid != w.pid || tid != w.tid || node->extra.size() < 30) return failure(denied);
         table.set_dialog(w.hwnd, req.value);

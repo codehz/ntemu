@@ -47,11 +47,18 @@ static void check_fonts(void) {
     CHECK(shared && *shared);
     BYTE* server = *shared;
     unsigned dpi = *(WORD*)(server + 0x1b56);
+    Font* fallback = (Font*)(server + 0x138c);
+    CHECK(fallback->height == -(int)((12*dpi + 48)/96) && same_text(fallback->face, L"Microsoft YaHei UI"));
+    CHECK(server[0x1b5a] * server[0x1b5b] == *(WORD*)(server + 0x1b54));
+    unsigned lines;
+    CHECK(SystemParametersInfoW(0x68, 0, &lines, 0) && lines == *(DWORD*)(server + 0x137c));
     if (dpi == 96) CHECK(GetDialogBaseUnits() == 0x100008);
     HANDLE dc = GetDC(0);
     CHECK(dc);
     for (unsigned i = 0; i < 18; ++i) {
         BYTE* row = server + 0x13e8 + 0x68*i;
+        unsigned scale = i ? 72 + 24*i : dpi;
+        CHECK((i <= 1 || *(DWORD*)row) && *(DWORD*)(row + 4) == (scale + 48)/96);
         HANDLE message = *(HANDLE*)(row + 8), system = *(HANDLE*)(row + 24);
         CHECK(system == GetStockObject(13));
         Font font;

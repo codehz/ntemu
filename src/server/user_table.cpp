@@ -30,6 +30,7 @@ void init_metrics(UserShared& view, u16 dpi) {
     // 1..17 cover 96..480 in steps of 24. Each row has 30 signed ints.
     static_assert(std::size(dpi_metrics) == std::size(view.scaled_metrics[0]));
     view.primary_dpi = dpi;
+    view.message_logfont = message_font(dpi);
     for (u32 row = 0; row < dpi_rows; ++row) {
         auto& values = view.scaled_metrics[row];
         u32 scale = row_dpi(row, dpi);
@@ -41,7 +42,7 @@ void init_metrics(UserShared& view, u16 dpi) {
         // Keep all plateaus ready: read-only guest mappings cannot fill them.
         // Scale the measured 96-DPI zh-CN cells, not the bitmap stock font.
         auto px = [scale](u32 n) { return i32((n*scale + 48)/96); };
-        view.dpi_info[row] = {0,1,stock_font_handle(message_font_slot + row),px(7),px(17),
+        view.dpi_info[row] = {row > 1, px(1), stock_font_handle(message_font_slot + row), px(7), px(17),
                               stock_font_handle(13 + 1),px(8),px(16),system_text_metric,0};
     }
     sm[5] = sm[6] = 1; // border
@@ -79,34 +80,38 @@ UserTable::UserTable() {
     // Win11 USER32!LookupIconIdFromDirectoryEx reads the display depth
     // directly from SERVERINFO when choosing among equal-sized images.
     view_->display_depth = 32;
+    view_->display_planes = 1;
+    view_->display_bits_pixel = 32;
+    view_->language_id = 0x0804;
+    view_->ui_preferences = 0x8000000c; // Win11 zh-CN default desktop
+    view_->control_timer_delay = 2000;
+    view_->control_timer_interval = 500;
+    view_->wheel_lines = view_->wheel_chars = 3;
+    // LoadImage currently caches shared icons by resource ID, not size.
+    view_->default_small_icon = view_->default_large_icon = system_icon(3, 32512);
     view_->caret_width = default_caret_width;
     view_->edit_left = view_->edit_right = 3; // EDIT character overhang allowances
     // USER32 repeats scroll commands at one eighth of the double-click time.
-    *reinterpret_cast<u32*>(static_cast<u8*>(host) + 0x1370) = 500;
+    view_->double_click_time = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
-    static_assert(std::size(system_colors) == 31);
-    std::memcpy(static_cast<u8*>(host) + 0x11d8, system_colors, sizeof(system_colors));
-    for (u64 i = 0; i < std::size(system_colors); ++i) {
-        u64 brush = 0x900020 + i;
-        std::memcpy(static_cast<u8*>(host) + 0x1258 + i * sizeof(brush), &brush, sizeof(brush));
-    }
+    static_assert(sizeof(system_colors) == sizeof(view_->colors));
+    std::copy_n(system_colors, std::size(system_colors), view_->colors);
+    for (u64 i = 0; i < std::size(system_colors); ++i) view_->color_brushes[i] = 0x900020 + i;
     // USER32 compares the actual handle before deciding whether to draw a track edge.
-    constexpr u64 gray = gray_pattern_brush;
-    std::memcpy(static_cast<u8*>(host) + 0x1350, &gray, sizeof(gray));
+    view_->gray_brush = gray_pattern_brush;
     view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
-    init_class_atoms(reinterpret_cast<u64>(view_));
+    for (auto& entry : class_atoms) view_->class_atoms[entry.index] = entry.atom;
     // Win11 USER32 builds its MessageBox template from SERVERINFO.
     // The default language uses the inline caption; explicit languages
     // load the corresponding USER32 string resource (800 + index).
-    struct Button { char16_t text[16]; u32 id, resource; };
-    static_assert(sizeof(Button) == 0x28);
-    constexpr Button buttons[] = {
+    constexpr UserShared::Button buttons[] = {
         {u"确定", 1, 800}, {u"取消", 2, 801}, {u"中止(&A)", 3, 802},
         {u"重试(&R)", 4, 803}, {u"忽略(&I)", 5, 804}, {u"是(&Y)", 6, 805},
         {u"否(&N)", 7, 806}, {u"关闭(&C)", 8, 807}, {u"帮助(&H)", 9, 808},
         {u"重试(&T)", 10, 809}, {u"继续(&C)", 11, 810},
     };
-    std::memcpy(static_cast<u8*>(host) + 0x3a4, buttons, sizeof(buttons));
+    static_assert(sizeof(buttons) == sizeof(view_->buttons));
+    std::copy_n(buttons, std::size(buttons), view_->buttons);
     // Let USER32's native control workers dispatch system messages below WM_USER.
     std::memset(view_->control_messages, 0xff, sizeof(view_->control_messages));
     // IsWindowVisible walks +0x30 until a desktop fnid, even for top-level
@@ -124,13 +129,12 @@ UserTable::UserTable() {
     messages.handle = ~2ull; // HWND_MESSAGE
     messages.parent = desktop.self;
     // Messages handled by the win32k side of DefWindowProc.
-    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x14, 0x1f, 0x55, 0x7b, 0x81, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa3,
+    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x14, 0x1f, 0x55, 0x7b, 0x7f, 0x80, 0x81, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa3,
                     0xa5, 0x100, 0x101, 0x104, 0x105, 0x106, 0x112, 0x132, 0x133, 0x134, 0x135, 0x136,
                     0x137, 0x138, 0x205, 0x20a, 0x20e})
         view_->def_messages[msg / 8] |= 1u << (msg % 8);
     // CharToOemA translates in place; ANSI and OEM are both CP936.
-    auto* ansi_to_oem = static_cast<u8*>(host) + 0x664;
-    for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
+    for (unsigned i = 0; i < 256; ++i) view_->ansi_to_oem[i] = static_cast<u8>(i);
     set_monitor(0, 0, 0, 1920, 1080, 96);
 }
 
@@ -173,11 +177,13 @@ void UserTable::set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 
     __atomic_store_n(&d.count, index + 1, __ATOMIC_RELEASE);
 }
 
-void UserTable::set_dpi(u64 hwnd, u32 dpi) {
+void UserTable::set_dpi(u64 hwnd, u32 dpi, u32 monitor) {
     auto at = offset(hwnd, UserShared::window_type);
     if (!at) return;
     auto& w = window_at(at);
     w.dpi = static_cast<u16>(dpi);
+    w.monitor = view_->monitors[monitor < view_->display.count ? monitor : 0].handle;
+    view_->foreign[static_cast<u16>(hwnd)].monitor = w.monitor;
     view_->foreign[static_cast<u16>(hwnd)].dpi = w.dpi;
 }
 
@@ -349,6 +355,7 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     w.tid = static_cast<u32>(info.tid);
     w.band = 1;
     w.dpi = view_->monitors[0].dpi;
+    w.monitor = view_->monitors[0].handle;
     w.dpi_context = 0x12; // per-monitor aware, no coordinate virtualization
     w.extra = client_extra ? window_extra_size(extra) : extra;
     w.fnid = static_cast<u16>(info.fnid);
@@ -360,10 +367,14 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     w.client_extra = client_extra;
     auto& cls = view_->classes[index];
     cls.atom = static_cast<u16>(info.atom);
-    cls.window_extra = extra;
+    cls.window_extra = info.window_extra;
+    cls.class_extra = std::min<u32>(info.class_extra, sizeof(cls.class_data));
+    cls.small_icon = info.class_small_icon;
+    cls.background = info.class_background;
+    cls.menu_name = info.class_menu;
     cls.fnid = w.fnid;
     cls.style = info.class_style;
-    cls.instance = info.class_instance;
+    cls.module = info.class_instance;
     cls.proc = info.proc;
     populate(w, info);
     // GetWindowThreadProcessId compares this with GetCurrentThreadId. It
@@ -403,6 +414,7 @@ void UserTable::release(u16 index) {
     } else if (type == UserShared::cursor_type) {
         view_->private_cursors[index] = 0;
     } else {
+        menu_parents_.erase(view_->menus[index].handle);
         auto items = view_->menus[index].items;
         if (items) used_blocks_[(items - offsetof(UserShared, menu_blocks)) / sizeof(MenuBlock)] = false;
         view_->menus[index] = {};
@@ -414,12 +426,12 @@ bool UserTable::destroy_menu(u64 pid, u64 handle) {
     auto& entry = view_->entries[index];
     if (entry.owner != pid || !offset(handle, UserShared::menu_type)) return false;
     auto& m = view_->menus[index];
-    if (m.parent) return false;
+    if (menu_parents_.contains(handle)) return false;
     auto items = reinterpret_cast<UserMenuItem*>(reinterpret_cast<u8*>(view_) + m.items);
     for (u32 i = 0; i < m.count; ++i) {
         if (!items[i].submenu) continue;
         auto sub = reinterpret_cast<UserMenu*>(reinterpret_cast<u8*>(view_) + items[i].submenu);
-        sub->parent = 0;
+        menu_parents_.erase(sub->handle);
         destroy_menu(pid, sub->handle);
     }
     release(index);

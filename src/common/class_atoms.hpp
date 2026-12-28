@@ -21,9 +21,4 @@ inline constexpr ClassAtom class_atoms[] = {
     {16, 0xc010, u"Ghost"}, {18, 32770, u"#32770"}, {20, 0xc014, u"UMenu"},
 };
 
-inline void init_class_atoms(u64 server_info) {
-    auto atoms = reinterpret_cast<u16*>(server_info + 0x364);
-    for (auto& entry : class_atoms) atoms[entry.index] = entry.atom;
-}
-
 } // namespace nt

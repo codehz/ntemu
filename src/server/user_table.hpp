@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_map>
 #include "nt.hpp"
 #include "gdi/gdi_font.hpp"
 
@@ -16,10 +17,15 @@ static_assert(offsetof(UserEntry, state) == 0x18 && sizeof(UserEntry) == 0x20);
 // x64 USER32 reads items directly, rebasing desktop offsets via MENU.self.
 struct UserMenuItem {
     u32 type, state, id, pad;
-    u64 submenu, checked, unchecked, text, length, data;
-    u64 layout[4], bitmap, reserved;
+    u64 submenu, checked, unchecked, text;
+    u32 length, unknown34;
+    u64 data;
+    i32 x, y, width, height; // NtUserGetMenuItemRect uses extents, not right/bottom.
+    u8 unknown50[16];
+    u64 bitmap, unknown68;
 };
-static_assert(sizeof(UserMenuItem) == 0x70);
+static_assert(sizeof(UserMenuItem) == 0x70 && offsetof(UserMenuItem, x) == 0x40 &&
+              offsetof(UserMenuItem, bitmap) == 0x60);
 
 struct MenuBlock {
     UserMenuItem items[128];
@@ -28,11 +34,12 @@ struct MenuBlock {
 
 struct UserMenu {
     u64 handle;
-    u64 self, parent, help, items;
-    u32 flags, count;
-    u8 body[0xd0];
+    u64 self, data, background, items;
+    u32 flags, count, context_help_id, max_height;
+    u8 unknown38[0xc8];
 };
-static_assert(offsetof(UserMenu, count) == 0x2c);
+static_assert(sizeof(UserMenu) == 0x100 && offsetof(UserMenu, count) == 0x2c &&
+              offsetof(UserMenu, context_help_id) == 0x30);
 
 struct WindowInfo;
 
@@ -57,9 +64,14 @@ struct UserWindow {
     u8 reservedcc[0xc];
     u64 userdata;
     u64 activation_context; // Dialog data lives in client_extra + 8, not the callback activation context.
-    u32 reservede8;
+    u32 extended_flags; // bit 0x400 participates in DPI context selection
     u32 band;
-    u8 reservedf0[0x2c];
+    u64 unknownf0;
+    u32 extra_offset; // GetWindowLongPtr subtracts this before indexing client_extra.
+    u32 unknownfc;
+    u64 monitor; // NtUserEnableChildWindowDpiMessage validates this HMONITOR.
+    u64 small_icon, large_icon;
+    u32 context_help_id;
     u16 dpi, effective_dpi;
     u32 dpi_context;
     u32 reserved124;
@@ -69,6 +81,8 @@ struct UserWindow {
     u32 tid, pid;
 };
 static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc) == 0x78 &&
+              offsetof(UserWindow, extra_offset) == 0xf8 && offsetof(UserWindow, small_icon) == 0x108 &&
+              offsetof(UserWindow, context_help_id) == 0x118 && sizeof(UserWindow) == 0x150 &&
               offsetof(UserWindow, shape) == 0xa8 &&
               offsetof(UserWindow, activation_context) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
@@ -92,11 +106,14 @@ static_assert(offsetof(UserWindow, scroll) == 0x90 && offsetof(UserScroll, axes[
 
 struct UserWindowClass {
     u16 reserved, atom, fnid, flags;
-    u32 style, window_extra;
-    u8 reserved10[0x10];
-    u64 proc, instance;
-    u8 reserved30[0x70];
+    u32 style, class_extra;
+    u64 menu_name_a, menu_name_w;
+    u64 proc, menu_name, unknown30, small_icon, module, background;
+    u32 window_extra, window_extra_extension;
+    u8 class_data[0x48]; // ntemu slot capacity, not a Windows limit
 };
+static_assert(sizeof(UserWindowClass) == 0xa0 && offsetof(UserWindowClass, module) == 0x40 &&
+              offsetof(UserWindowClass, class_data) == 0x58);
 
 struct UserMonitor {
     u64 handle, self, next;
@@ -106,10 +123,10 @@ struct UserMonitor {
 };
 static_assert(offsetof(UserMonitor, dpi) == 0x3c && offsetof(UserWindow, dpi) == 0x11c);
 
-// Win11 x64 USER32 secondary DPI cache. +0x00 is zero even on the
-// populated primary row; don't treat it as a validity flag.
+// NtUserEnsureDpiServerInfoForDpi checks initialized only for rows > 1.
 struct DpiServerInfo {
-    u32 reserved, populated;
+    u32 initialized;
+    i32 border_width;
     u64 message_font;
     i32 message_width, message_height;
     u64 system_font;
@@ -128,21 +145,34 @@ struct UserShared {
     static constexpr u32 monitor_limit = 64;
     static constexpr u32 first_monitor = capacity - monitor_limit;
     u64 flags, handle_count; // SERVERINFO.cHandleEntries is the index bound, not live count
-    u8 server_data[0x768 - 16];
+    u8 server_data[0x364 - 16];
+    u16 class_atoms[30];
+    u32 unknown3a0;
+    struct Button { char16_t text[16]; u32 id, resource; } buttons[11];
+    u8 unknown55c[0x664 - 0x55c];
+    u8 ansi_to_oem[256];
+    u32 win_event_mask;
     i32 metrics[97];
     i32 scaled_metrics[dpi_rows][30];
-    u8 reserved115c[0x1384 - 0x115c];
+    u8 unknown115c[0x11d8 - 0x115c];
+    u32 colors[31], padding1254;
+    u64 color_brushes[31], gray_brush, unknown1358, unknown1360;
+    u32 last_input_tick, unknown136c, double_click_time;
+    u32 control_timer_delay, control_timer_interval, wheel_lines, wheel_chars;
     u32 edit_left, edit_right;
-    u8 reserved138c[0x13e8 - 0x138c];
+    LogFont message_logfont;
     DpiServerInfo dpi_info[dpi_rows];
-    u8 reserved1b38[0x1b50 - 0x1b38];
+    u64 default_small_icon, default_large_icon;
+    u32 key_state_serial, async_key_state_serial;
     u32 capture;
     u16 display_depth, primary_dpi;
-    u8 reserved1b58[8];
+    u16 unknown1b58;
+    u8 display_planes, display_bits_pixel;
+    u32 ui_preferences;
     u32 caret_width;
-    u16 reserved1b64;
+    u16 language_id;
     u16 dpi_serial;
-    u8 reserved1b68[0x8000 - 0x1b68];
+    u8 section_gap[0x8000 - 0x1b68]; // ntemu placement, not a native SERVERINFO size
     UserEntry entries[capacity];
     UserMenu menus[capacity];
     // Slot zero and the final extra slot anchor top-level and message lists.
@@ -175,6 +205,13 @@ struct UserShared {
     // Private image pixels live in the client; only publish handle identity here.
     u64 private_cursors[capacity];
 };
+static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
+static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
+static_assert(offsetof(UserShared, colors) == 0x11d8 && offsetof(UserShared, color_brushes) == 0x1258);
+static_assert(offsetof(UserShared, gray_brush) == 0x1350 && offsetof(UserShared, last_input_tick) == 0x1368);
+static_assert(offsetof(UserShared, message_logfont) == 0x138c && offsetof(UserShared, default_small_icon) == 0x1b38);
+static_assert(offsetof(UserShared, key_state_serial) == 0x1b48 && offsetof(UserShared, display_planes) == 0x1b5a);
+static_assert(offsetof(UserShared, dpi_serial) == 0x1b66 && offsetof(UserShared, entries) == 0x8000);
 static_assert(offsetof(UserShared, scaled_metrics) == 0x8ec);
 static_assert(offsetof(UserShared, edit_left) == 0x1384);
 static_assert(offsetof(UserShared, dpi_info) == 0x13e8);
@@ -194,7 +231,27 @@ public:
     UserTable& operator=(const UserTable&) = delete;
     int fd() const { return fd_; }
     void set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 dpi);
-    void set_dpi(u64 hwnd, u32 dpi);
+    void set_dpi(u64 hwnd, u32 dpi, u32 monitor);
+    void invalidate_keys() {
+        // UINT32_MAX is the TEB sentinel for a client with no key cache.
+        if (++view_->key_state_serial == UINT32_MAX) view_->key_state_serial = 0;
+        if (++view_->async_key_state_serial == UINT32_MAX) view_->async_key_state_serial = 0;
+    }
+    void record_input(u32 tick, bool keyboard) {
+        view_->last_input_tick = tick;
+        if (keyboard) invalidate_keys();
+    }
+    void set_help_id(u64 hwnd, u32 id) {
+        view_->windows[u16(hwnd)].context_help_id = view_->foreign[u16(hwnd)].context_help_id = id;
+    }
+    bool set_icon(u64 hwnd, bool large, u64 icon, u64& previous) {
+        if (icon && !offset(icon, UserShared::cursor_type)) return false;
+        auto field = large ? &UserWindow::large_icon : &UserWindow::small_icon;
+        auto& w = view_->windows[u16(hwnd)];
+        previous = w.*field;
+        w.*field = view_->foreign[u16(hwnd)].*field = icon;
+        return true;
+    }
     // USER32!GetCapture skips NtUserGetThreadState when this field is zero.
     void set_capture(u64 hwnd) { view_->capture = static_cast<u32>(hwnd); }
     void set_dirty(u64 hwnd, bool dirty) {
@@ -269,6 +326,7 @@ private:
     int fd_ = -1;
     UserShared* view_ = nullptr;
     bool used_blocks_[512]{};
+    std::unordered_map<u64, u64> menu_parents_; // submenu handle -> parent; never alias dwMenuData
     u32 next_ = 1;
     u16 free_ = 0;
 };

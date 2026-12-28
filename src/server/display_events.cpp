@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "boot.hpp"
 #include "frame_geometry.hpp"
 #include "keyboard.hpp"
 #include <algorithm>
@@ -6,6 +7,11 @@
 
 namespace nt::server {
 namespace {
+u32 input_tick() {
+    // Match KUSER_SHARED_DATA's whole 15.625 ms ticks and GetTickCount multiplier.
+    return static_cast<u32>((interrupt_time_100ns() / 156250) * 125 / 8);
+}
+
 u32 scale_dpi(u32 scale) {
     return scale ? std::clamp<u64>((u64(scale) * 96 + 60) / 120, 1, 65535) : 96;
 }
@@ -167,6 +173,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             std::memcpy(keys, req.window.title.data(), sizeof(keys));
             for (u32 i = 0; i < 3; ++i)
                 keys[16 + i] |= (keys[0xa0 + i * 2] | keys[0xa1 + i * 2]) & 128;
+            session.user_table->invalidate_keys();
         }
         reply.window.title.resize(sizeof(keys) / sizeof(char16_t));
         std::memcpy(reply.window.title.data(), keys, sizeof(keys));
@@ -241,7 +248,8 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         output_for[p.hwnd] = p.owner;
         auto next = scale_dpi(p.scale);
         auto it = dpi.try_emplace(p.hwnd, 96).first;
-        session.user_table->set_dpi(p.hwnd, next);
+        auto output = outputs.find(p.owner);
+        session.user_table->set_dpi(p.hwnd, next, std::distance(outputs.begin(), output));
         if (it->second != next) {
             it->second = next;
             // The receiving guest supplies a process-local suggested RECT.
@@ -280,6 +288,7 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
             post(session, active, 6);
             active = 0;
             for (auto& key : keys) key &= 1;
+            session.user_table->invalidate_keys();
         }
         if (root(session.windows, capture) == p.hwnd) {
             post(session, capture, 0x215);
@@ -289,7 +298,8 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         return;
     }
     if (msg >= 0x100 && msg <= 0x109) {
-        if ((msg == 0x100 || msg == 0x101 || msg == 0x104 || msg == 0x105) && p.wp < sizeof(keys)) {
+        bool key_event = msg == 0x100 || msg == 0x101 || msg == 0x104 || msg == 0x105;
+        if (key_event && p.wp < sizeof(keys)) {
             auto side = keyboard::sided(p.wp, (p.lp >> 16) & 0x1ff);
             auto& key = keys[side];
             if (msg & 1) key &= 1;
@@ -299,6 +309,7 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
             }
             if (side != p.wp) keys[p.wp] = (keys[side] | keys[side ^ 1]) & 128;
         }
+        session.user_table->record_input(input_tick(), key_event);
         // Ctrl-up can arrive before the client reads Ctrl+S. Input has no
         // synchronous send cookie, so carry the modifiers in that slot.
         auto target = root(session.windows, focus) == p.hwnd ? focus : p.hwnd;
@@ -313,11 +324,19 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     if (msg >= 0x200 && msg <= 0x20e) {
         cursor_x = (p.flags & 1) ? p.root_x : i32(i64(w->x) + p.x);
         cursor_y = (p.flags & 1) ? p.root_y : i32(i64(w->y) + p.y);
-        keys[1] = p.wp & 1 ? 0x80 : 0;
-        keys[2] = p.wp & 2 ? 0x80 : 0;
-        keys[4] = p.wp & 16 ? 0x80 : 0;
-        keys[5] = p.wp & 32 ? 0x80 : 0;
-        keys[6] = p.wp & 64 ? 0x80 : 0;
+        // Motion and wheel packets also carry the current button mask.
+        bool changed = false;
+        auto button = [&](u32 vk, u32 mask) {
+            u8 state = p.wp & mask ? 0x80 : 0;
+            changed |= keys[vk] != state;
+            keys[vk] = state;
+        };
+        button(1, 1);
+        button(2, 2);
+        button(4, 16);
+        button(5, 32);
+        button(6, 64);
+        session.user_table->record_input(input_tick(), changed);
         auto* held = session.windows.on_desktop(capture, session.input_desktop) ? session.windows.get(capture) : nullptr;
         if (held) w = held;
         // Wheel messages follow the hovered child without changing keyboard focus.

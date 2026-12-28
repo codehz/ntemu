@@ -1,4 +1,6 @@
 #include "message_internal.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "gdi/gdi.hpp"
@@ -131,6 +133,21 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             if (parent.window.tid != t_self->tid)
                 return message == 0x7b ? send_remote(c, window.parent, message, wp, lp, false) : 0;
             return call_window_proc(c, parent.window, message, wp, lp, [](Call&, u64 value) { return value; });
+        }
+        case 0x7f: { // WM_GETICON returns the window override, not the class fallback.
+            if (wp > 2) return 0;
+            const auto& w = user_view()->windows[u16(window.hwnd)];
+            if (w.handle != window.hwnd) return 0;
+            return wp == 1 ? w.large_icon : w.small_icon;
+        }
+        case 0x80: { // WM_SETICON
+            if (wp > 1) return 0;
+            WindowRequest req{WindowOp::SetIcon};
+            req.window.hwnd = window.hwnd;
+            req.index = wp;
+            req.value = lp;
+            auto reply = client().window(req);
+            return reply.error ? fail(reply.error) : reply.value;
         }
         case 0x081: return 1; // WM_NCCREATE
         case 0x00f: return default_paint(c, window.hwnd);
