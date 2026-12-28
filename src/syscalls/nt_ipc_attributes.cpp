@@ -72,6 +72,8 @@ struct View : Section { u64 handle; u32 message_id; };
 struct Resources {
     std::map<u64, Section> sections;
     std::map<u64, View> views;
+    std::map<u64, std::vector<u8>> reserves;
+    u64 next_reserve = 0;
 };
 std::mutex resource_mu;
 std::map<u64, Resources> resources;
@@ -154,6 +156,33 @@ void ipc_cleanup(u64 port_id) {
     for (auto& [base, view] : released.views)
         if (vm.section_at(base) == view.image) vm.unmap_view(base);
     for (auto& [h, section] : released.sections) close_section(h, section);
+}
+
+NTSYS(NtAlpcCreateResourceReserve) {
+    u64 port;
+    auto status = port_id(c.arg(0), port);
+    if (!ok(status)) return status;
+    auto size = c.arg(2);
+    if (c.arg32(1) || !size || size > 0xffff) return st::INVALID_PARAMETER;
+    if (!AddressSpace::get().writable(c.arg(3), 8)) return st::ACCESS_VIOLATION;
+    std::lock_guard lock(resource_mu);
+    auto& r = resources[port];
+    if (r.reserves.size() >= 64) return st::INSUFFICIENT_RESOURCES;
+    auto id = ++r.next_reserve;
+    r.reserves.try_emplace(id, size);
+    *gp<u64>(c.arg(3)) = id;
+    return st::SUCCESS;
+}
+
+NTSYS(NtAlpcDeleteResourceReserve) {
+    u64 port;
+    auto status = port_id(c.arg(0), port);
+    if (!ok(status)) return status;
+    if (c.arg32(1)) return st::INVALID_PARAMETER;
+    std::lock_guard lock(resource_mu);
+    auto it = resources.find(port);
+    if (it == resources.end() || !it->second.reserves.erase(c.arg(2))) return st::INVALID_HANDLE;
+    return st::SUCCESS;
 }
 
 NTSYS(NtAlpcCreatePortSection) {

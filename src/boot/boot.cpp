@@ -652,12 +652,17 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     const std::u16string& cmdline = spec.cmdline;
     std::vector<std::u16string> env;
     size_t env_chars = 1;
-    if (parent_pid) {
+    const bool inherited_env = parent_pid && !g_config.local_system;
+    if (inherited_env) {
         off_t bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
         if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
         env_chars = bytes / 2;
     } else {
-        env = default_environment();
+        if (g_config.local_system) {
+            env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
+                   u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
+                   u"TMP=C:\\Windows\\Temp", u"USERNAME=SYSTEM", u"windir=C:\\Windows"};
+        } else env = default_environment();
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = host_to_dos(g_exe->host_path);
@@ -688,7 +693,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     *gp<u32>(pp + upp::ShowWindowFlags) = 1;
     pool = align_up(pool, 16);
     u64 envp = pool;
-    if (parent_pid) {
+    if (inherited_env) {
         size_t bytes = env_chars * 2;
         if (::pread(kChildEnvironmentFd, gp<void>(pool), bytes, 0) != static_cast<ssize_t>(bytes)) _exit(70);
         ::close(kChildEnvironmentFd);
@@ -786,6 +791,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ids.proc_obj = ap.proc_obj;
     ids.thread_obj = ap.thread_obj;
     ids.auth = ap.auth;
+    g_config.local_system = ap.local_system;
     BootSpec spec;
     spec.image = ap.image_path;
     spec.cmdline = ap.cmdline;

@@ -31,6 +31,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ListProcesses:
         case Op::ProcessStatus:
         case Op::CreateProcess:
+        case Op::LaunchService:
+        case Op::TerminateService:
         case Op::Bootstrap:
         case Op::RegisterProxy:
         case Op::ReadProxy:
@@ -217,6 +219,11 @@ int run_server(const std::string& socket_path, const std::string& root) {
             running |= host.child != 0;
             draining |= host.draining;
         }
+        srv->monitor_services();
+        if (!srv->services.empty()) {
+            running = true;
+            next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
+        }
         if (!external_keepalive()) {
             if (had_client && !draining) {
                 if (idle_since == Clock::time_point{}) idle_since = now;
@@ -260,6 +267,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
                         for (const auto& [identity, host] : srv->hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
+                        for (const auto& [pid, service] : srv->services)
+                            if (service.child == peer.pid) c->host_socket = true;
                     }
                     c->serial = srv->next_connection++;
                     srv->watch_fd(cfd);

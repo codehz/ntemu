@@ -53,6 +53,7 @@ struct AttachProcessInfo {
     u64 parent_pid = 0, create_time = 0;
     std::u16string image_path, cmdline, cwd;
     bool suspended = false;
+    bool local_system = false;
     std::vector<InheritedHandle> inherited;
     std::string console_sock;
     u64 std_handle[3] = {};
@@ -227,6 +228,9 @@ public:
     u32 live_endpoints();
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
     NTSTATUS watch_endpoints(std::span<EndpointState> states, int& fd);
+    // SCM only. Success means spawned, not attached. Poll fd for exit, then close it.
+    NTSTATUS launch_service(const std::u16string& image, u32& pid, int& fd);
+    NTSTATUS terminate_service(u32 pid);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
     ProcessStateInfo process_state(u64 proc_obj);

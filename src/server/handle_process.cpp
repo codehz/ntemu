@@ -13,6 +13,21 @@ static u64 make_token() {
     return v ? v : 1;
 }
 
+bool service_image(const std::u16string& image) {
+    if (image.size() < 4 || image.size() > 32764 || image[1] != u':' || image[2] != u'\\' ||
+        image.back() == u'\\' || image.back() == u' ') return false;
+    auto drive = image.front();
+    if (!(drive >= u'A' && drive <= u'Z') && !(drive >= u'a' && drive <= u'z')) return false;
+    return image.find_first_of(u"\"<>|?*/:", 2) == image.npos &&
+           std::none_of(image.begin(), image.end(), [](char16_t c) { return c < 32; });
+}
+
+bool peer_is(const Conn& conn, pid_t pid) {
+    ucred peer{};
+    socklen_t len = sizeof(peer);
+    return !::getsockopt(conn.fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) && peer.pid == pid;
+}
+
 }  // namespace
 
 // All snapshots taken between transitions share one poll-only latch.
@@ -104,6 +119,39 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     }
     if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
     return now + std::chrono::milliseconds(50);
+}
+
+bool Server::is_scm(const Conn& conn) {
+    auto scm = hosts.find(Identity::System);
+    auto caller = ss.procs.find(conn.pid);
+    return conn.pid && scm != hosts.end() && scm->second.pid == conn.pid && !scm->second.draining &&
+           caller != ss.procs.end() && !caller->second->exited && peer_is(conn, scm->second.child);
+}
+
+// Keep the fork result independent of ProcState: exec or boot may fail before
+// AttachProcess, and the last connection may close before the child exits.
+void Server::monitor_services() {
+    for (auto it = services.begin(); it != services.end();) {
+        auto& [pid, service] = *it;
+        auto owner = ss.procs.find(service.owner);
+        if (owner == ss.procs.end() || owner->second->exited || !reservation(service.owner))
+            ::kill(service.child, SIGKILL);
+        if (::waitpid(service.child, nullptr, WNOHANG) != service.child) {
+            ++it;
+            continue;
+        }
+        auto proc = ss.procs.find(pid);
+        if (proc != ss.procs.end()) {
+            auto& ps = *proc->second;
+            ps.auth = 0;
+            if (!ps.host_pid && !ps.exited) cleanup_process(ps);
+            else while (ss.procs.count(pid) && !ss.procs.at(pid)->conns.empty())
+                close_conn((*ss.procs.at(pid)->conns.begin())->fd);
+        }
+        while (::eventfd_write(service.exit_fd, 1) < 0 && errno == EINTR) {}
+        ::close(service.exit_fd);
+        it = services.erase(it);
+    }
 }
 
 void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
@@ -424,12 +472,34 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply(conn, o);
             break;
         }
+        case Op::TerminateService: {
+            close_in_fd();
+            auto pid = in.r32();
+            auto it = services.find(pid);
+            if (!is_scm(conn)) s = st::ACCESS_DENIED;
+            else if (!in.ok || in.at != in.n || !pid) s = st::INVALID_PARAMETER;
+            else if (it == services.end() || it->second.owner != conn.pid) s = st::NOT_FOUND;
+            else s = ::kill(it->second.child, SIGKILL) == 0 ? st::SUCCESS : st::UNSUCCESSFUL;
+            reply_status(conn, s);
+            break;
+        }
+        case Op::LaunchService:
         case Op::CreateProcess: {
+            const bool service = op == Op::LaunchService;
+            close_in_fd();
+            if (service && !is_scm(conn)) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             std::u16string image = in.rstr();
-            std::u16string cmdline = in.rstr();
-            std::u16string cwd = in.rstr();
-            u32 flags = in.r32();
-            u32 n = in.r32();
+            if (service && (!in.ok || in.at != in.n || !service_image(image))) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            std::u16string cmdline = service ? u"\"" + image + u"\"" : in.rstr();
+            std::u16string cwd = service ? u"C:\\Windows\\System32\\" : in.rstr();
+            u32 flags = service ? 0 : in.r32();
+            u32 n = service ? 0 : in.r32();
             std::vector<InheritedHandle> inh;
             for (u32 i = 0; i < n && in.ok; ++i) {
                 InheritedHandle h;
@@ -442,9 +512,14 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 h.console_sock = in.rbytes();
                 inh.push_back(h);
             }
-            std::string console_sock = in.rbytes();
-            u64 std_in = in.r64(), std_out = in.r64(), std_err = in.r64();
-            close_in_fd();
+            std::string console_sock;
+            u64 std_in = 0, std_out = 0, std_err = 0;
+            if (!service) {
+                console_sock = in.rbytes();
+                std_in = in.r64();
+                std_out = in.r64();
+                std_err = in.r64();
+            }
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -475,7 +550,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }
-            auto jobs = parent->second->jobs;
+            decltype(parent->second->jobs) jobs;
+            if (!service) jobs = parent->second->jobs;
             while (!jobs.empty() && ((jobs.back()->flags & 0x1000) ||
                    ((flags & 1) && (jobs.back()->flags & 0x800)))) jobs.pop_back();
             if ((flags & 1) && !jobs.empty() && jobs.size() == parent->second->jobs.size()) {
@@ -510,13 +586,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             p->sync_fd = pfd;
             t->sync_fd = tfd;
             u64 pid = p->pid, tid = t->tid;
-            u64 proc_obj = ss.add_object(p);
-            u64 thread_obj = ss.add_object(t);
-            int ready_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-            if (ready_fd < 0) {
+            int notification = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+            if (notification < 0) {
                 reply_status(conn, st::NO_MEMORY);
                 break;
             }
+            u64 proc_obj = ss.add_object(p);
+            u64 thread_obj = ss.add_object(t);
             auto ps = make_proc_state();
             ps->proc = p;
             ps->proc_obj = proc_obj;
@@ -530,7 +606,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[0] = std_in;
             ps->boot_std[1] = std_out;
             ps->boot_std[2] = std_err;
-            ps->ready_fd = ready_fd;
+            if (service) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+            else ps->ready_fd = notification;
             ps->inherited = inh;
             for (const auto& h : inh) {
                 auto obj = ss.find_object(h.objid);
@@ -546,6 +623,22 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 auth = ss.procs[pid]->auth;
             ss.acquire(pid, proc_obj);
             ss.acquire(pid, thread_obj);
+            if (service) {
+                auto child = spawn_detached(nullptr, pid, auth);
+                if (child < 0) {
+                    ::close(notification);
+                    cleanup_process(*ss.procs.at(pid));
+                    reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                    break;
+                }
+                services.emplace(pid, ServiceChild{conn.pid, child, notification});
+                BufOut out;
+                out.w32(st::SUCCESS);
+                out.w32(static_cast<u32>(pid));
+                reply(conn, out, notification);
+                if (conn.dead) ::kill(child, SIGKILL);
+                break;
+            }
             ss.acquire(conn.pid, proc_obj);
             ss.acquire(conn.pid, thread_obj);
             for (auto& h : inh)
@@ -558,7 +651,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(thread_obj);
             o.w64(auth);
             o.w64(p->create_time);
-            reply(conn, o, ready_fd);
+            reply(conn, o, notification);
             break;
         }
         case Op::Bootstrap: {
@@ -625,10 +718,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply(conn, out);
                 break;
             }
-            auto scm = hosts.find(Identity::System);
-            auto caller = ss.procs.find(conn.pid);
-            if (!conn.pid || scm == hosts.end() || scm->second.pid != conn.pid || scm->second.draining ||
-                caller == ss.procs.end() || caller->second->exited) {
+            if (!is_scm(conn)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
@@ -695,6 +785,12 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }
+            auto service = services.find(pid);
+            if (service != services.end() && (host_pid != static_cast<u64>(service->second.child) ||
+                                              !peer_is(conn, service->second.child))) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             auto host = reservation(pid);
             if (!kind.empty() && (!host || host->draining || host->child != static_cast<int>(host_pid) ||
                                   Clock::now() >= host->deadline)) {
@@ -747,6 +843,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             o.wbytes(ps.boot_console);
             for (int k = 0; k < 3; ++k) o.w64(ps.boot_std[k]);
+            o.w8(service != services.end());
             reply(conn, o);
             break;
         }

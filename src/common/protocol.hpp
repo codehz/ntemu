@@ -95,6 +95,8 @@ enum class Op : u32 {
     ReadProxy = 91,
     // Empty SCM request: status, then (u32 pid, u64 generation) per endpoint and one eventfd.
     WatchEndpoints = 92,
+    LaunchService = 93,     // SCM: DOS image -> status, guest pid, exit notification fd
+    TerminateService = 94,  // SCM: guest pid -> status
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

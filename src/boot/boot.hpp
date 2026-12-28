@@ -16,8 +16,10 @@ struct BootConfig {
     u32 lcid = 0x804;
     u32 build = 26300;
     u32 cpus = 1;
+    bool local_system = false;
 };
 extern BootConfig g_config;
+inline constexpr u8 kLocalSystemSid[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
 
 // Internal --child ABI: inherited memfd containing a double-NUL terminated UTF-16 block.
 constexpr int kChildEnvironmentFd = 3;

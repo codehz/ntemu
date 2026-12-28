@@ -341,6 +341,33 @@ NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, int& fd)
     return st::SUCCESS;
 }
 
+NTSTATUS KernelClient::launch_service(const std::u16string& image, u32& pid, int& fd) {
+    pid = 0;
+    fd = -1;
+    if (image.size() > 32764) return st::INVALID_PARAMETER;
+    BufOut out;
+    out.wstr(image);
+    std::vector<u8> rsp;
+    call(Op::LaunchService, out.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (status == st::SUCCESS && fd >= 0 && in.n == 2 * sizeof(u32)) {
+        pid = in.r32();
+        if (pid) return st::SUCCESS;
+    }
+    if (fd >= 0) ::close(fd);
+    fd = -1;
+    return in.ok && status != st::SUCCESS ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::terminate_service(u32 pid) {
+    BufOut out;
+    out.w32(pid);
+    std::vector<u8> rsp;
+    call(Op::TerminateService, out.b, rsp);
+    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::publish_host(u32 mask) {
     BufOut out;
     out.w32(mask);
@@ -387,6 +414,8 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     }
     ai.console_sock = in.rbytes();
     for (int i = 0; i < 3; ++i) ai.std_handle[i] = in.r64();
+    ai.local_system = in.r8() != 0;
+    if (!in.ok) ai.status = st::UNSUCCESSFUL;
     return ai;
 }
 

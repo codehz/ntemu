@@ -38,8 +38,8 @@ static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; //
 static std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
         auto t = std::make_shared<Token>();
-        std::memcpy(t->user_sid, kUserSid, sizeof(kUserSid));
-        t->user_sid_len = static_cast<u32>(sizeof(kUserSid));
+        t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
+        std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
         return t;
     }();
     return tok;
