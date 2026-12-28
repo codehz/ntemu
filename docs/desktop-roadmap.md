@@ -59,7 +59,9 @@ Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换�
 
 实际 XWayland 200% 缩放下，`user_controls --preview` 显示多选列表的两行同时高亮。选择操作由 guest 发送鼠标消息，未做宿主手动拖选验收。
 
-待验收 ScrollBar 范围、拖动与滚轮，ComboBox 编辑、下拉、选择与关闭，以及选择控件子类化、Owner Draw、销毁重入和组合控件交互。
+`user_controls` 还验证 ListBox 子类转发、Owner Draw 测量和两项像素回读，以及在 `LBN_SELCHANGE` 内销毁控件时 `WM_DESTROY`、`WM_NCDESTROY` 的顺序。
+
+待验收 ScrollBar 范围、拖动与滚轮，ComboBox 编辑、下拉、选择与关闭和组合控件交互。
 
 ## M2：经典桌面应用
 

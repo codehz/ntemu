@@ -11,6 +11,9 @@ __declspec(dllimport) LONG_PTR CallWindowProcW(WNDPROC, HANDLE, DWORD, ULONG_PTR
 __declspec(dllimport) HANDLE GetDC(HANDLE);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
+__declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) int FillRect(HANDLE, const int*, HANDLE);
 
 static void check_ink(HANDLE hwnd, int left, int top) {
     HANDLE dc = GetDC(hwnd);
@@ -55,12 +58,66 @@ static DWORD indicator(HANDLE hwnd) {
     return pixel;
 }
 
+typedef struct {
+    DWORD type, id, index, width, height;
+    ULONG_PTR data;
+} MeasureItem;
+
+typedef struct {
+    DWORD type, id, index, action, state;
+    HANDLE hwnd, dc;
+    int rect[4];
+    ULONG_PTR data;
+} DrawItem;
+
+static const DWORD colors[] = {0x123456, 0xabcdef};
+static HANDLE owner_list;
+static WNDPROC list_proc;
+static int measured, drawn, adds, destroying, destroyed;
+
+static LONG_PTR __stdcall list_subclass(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x180) ++adds; // LB_ADDSTRING
+    if (msg == WM_DESTROY || msg == WM_NCDESTROY) {
+        CHECK(destroying && destroyed == (msg == WM_NCDESTROY));
+        ++destroyed;
+    }
+    return CallWindowProcW(list_proc, hwnd, msg, wp, lp);
+}
+
 static LONG_PTR __stdcall parent_proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x2c && wp == 8) { // WM_MEASUREITEM
+        MeasureItem* item = (MeasureItem*)lp;
+        CHECK(item->type == 2 && item->id == wp); // ODT_LISTBOX
+        item->height = 27;
+        ++measured;
+        return 1;
+    }
+    if (msg == 0x2b && wp == 8) { // WM_DRAWITEM
+        DrawItem* item = (DrawItem*)lp;
+        CHECK(item->type == 2 && item->id == wp && item->dc);
+        if (item->index == (DWORD)-1) return 1; // Empty list
+        CHECK(item->hwnd == owner_list && item->index < 2);
+        CHECK(item->data == (ULONG_PTR)&colors[item->index]);
+        CHECK(item->rect[1] == (int)item->index * 27 && item->rect[3] == item->rect[1] + 27);
+        HANDLE brush = CreateSolidBrush(*(const DWORD*)item->data);
+        CHECK(brush && FillRect(item->dc, item->rect, brush));
+        CHECK(DeleteObject(brush));
+        drawn |= 1 << item->index;
+        return 1;
+    }
     if (msg == 0x111) { // WM_COMMAND
         sender = (HANDLE)lp;
         command = wp;
         if (wp == 3 && (HANDLE)lp == button) ++clicks;
         if (wp == 0x03000001) ++changes; // EN_CHANGE
+        if (wp == 0x10008 && sender == owner_list && owner_list) { // LBN_SELCHANGE
+            CHECK(!destroying && SendMessageW(owner_list, 0x188, 0, 0) == 1);
+            destroying = 1;
+            CHECK(DestroyWindow(owner_list));
+            destroying = 0;
+            CHECK(destroyed == 2 && !IsWindow(owner_list));
+            return 0;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -106,6 +163,29 @@ static void edit_boundaries(HANDLE edit) {
     CHECK(SendMessageW(edit, 0xb0, 0, 0) == 0);
 }
 
+static void list_owner_draw(HANDLE parent) {
+    // Without LBS_HASSTRINGS, LB_ADDSTRING stores the pointer itself.
+    owner_list = child(parent, L"ListBox", L"", 0x11, 8); // LBS_OWNERDRAWFIXED | LBS_NOTIFY
+    CHECK(measured == 1 && SendMessageW(owner_list, 0x1a1, 0, 0) == 27);
+    list_proc = (WNDPROC)SetWindowLongPtrW(owner_list, -4, (LONG_PTR)list_subclass);
+    CHECK(list_proc);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(SendMessageW(owner_list, 0x180, 0, (LONG_PTR)&colors[i]) == i);
+        CHECK(SendMessageW(owner_list, 0x199, i, 0) == (LONG_PTR)&colors[i]); // LB_GETITEMDATA
+    }
+    CHECK(adds == 2 && UpdateWindow(owner_list));
+    CHECK(drawn == 3);
+    HANDLE dc = GetDC(owner_list);
+    CHECK(dc && GetPixel(dc, 10, 13) == colors[0] && GetPixel(dc, 10, 40) == colors[1]);
+    CHECK(ReleaseDC(owner_list, dc));
+
+    // Destroy the subclassed control synchronously inside its selection notification.
+    SendMessageW(owner_list, 0x201, 1, 0x0028000a);
+    if (IsWindow(owner_list)) SendMessageW(owner_list, 0x202, 0, 0x0028000a);
+    CHECK(destroyed == 2 && !IsWindow(owner_list) && IsWindow(parent));
+    owner_list = 0;
+}
+
 static void list_selection(HANDLE parent) {
     for (int multi = 0; multi <= 1; ++multi) {
         HANDLE list = child(parent, L"ListBox", L"", 1 | (multi ? 8 : 0), 8);
@@ -149,6 +229,7 @@ void mainCRTStartup(void) {
     CHECK(UpdateWindow(edit));
     check_ink(edit, 0, 0);
     edit_boundaries(edit);
+    list_owner_draw(parent);
     list_selection(parent);
     HANDLE label = child(parent, L"Static", L"Label", 0, 2);
     CHECK(SendMessageW(label, 0xc, 0, (LONG_PTR)L"Ready"));
