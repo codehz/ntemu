@@ -9,6 +9,7 @@ namespace {
 constexpr u64 message = ~2ull;
 constexpr u32 invalid_window = 1400, denied = 5, invalid_parameter = 87, invalid_index = 1413;
 constexpr u32 child = 0x40000000, popup = 0x80000000;
+constexpr u32 layered = 0x80000;
 
 WindowReply failure(u32 error) {
     WindowReply reply;
@@ -86,7 +87,8 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     };
 
     if (req.op == Create) {
-        if (req.flags > 4096) return failure(invalid_parameter);
+        if (req.flags > 4096 || in.shaped || in.layer_flags || in.alpha != 255 || in.color_key)
+            return failure(invalid_parameter);
         auto& w = reply.window;
         w = in;
         w.pid = pid;
@@ -233,7 +235,22 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return 0;
     };
 
-    if (req.op == Position) {
+    if (req.op == SetLayered || req.op == SetRegion) {
+        if (pid != w.pid) return failure(denied);
+        if (req.op == SetLayered) {
+            if (!(w.exstyle & layered) || !in.layer_flags || (in.layer_flags & ~3u) || in.alpha > 255)
+                return failure(invalid_parameter);
+            w.layer_flags = in.layer_flags;
+            w.color_key = in.layer_flags & 1 ? in.color_key : 0;
+            w.alpha = in.layer_flags & 2 ? in.alpha : 255;
+        } else {
+            if (in.region.size() > kMaxWindowRects || (!in.shaped && !in.region.empty()))
+                return failure(invalid_parameter);
+            w.shaped = in.shaped;
+            w.region = in.region;
+        }
+        reply.value = 1;
+    } else if (req.op == Position) {
         if (!(req.flags & 4) && req.value != w.hwnd) { // SWP_NOZORDER
             auto& order = siblings(w.parent);
             auto before = order.begin();
@@ -280,7 +297,13 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             break;
         case -12: access(w.menu); break;
         case -16: access(w.style); break;
-        case -20: access(w.exstyle); break;
+        case -20:
+            access(w.exstyle);
+            if (set && !(w.exstyle & layered)) {
+                w.layer_flags = w.color_key = 0;
+                w.alpha = 255;
+            }
+            break;
         case -21: access(w.userdata); break;
         default:
             if (req.index < 0 || size_t(req.index) + req.flags > node->extra.size())

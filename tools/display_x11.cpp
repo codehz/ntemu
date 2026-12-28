@@ -1,3 +1,4 @@
+#include <xcb/shape.h>
 #include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
 #include "display_backend.hpp"
@@ -26,7 +27,22 @@ struct XHost {
     std::map<xcb_window_t, u64> handles;
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
 
-    XHost(xcb_connection_t* connection, xcb_screen_t* root) : c(connection), screen(root) {}
+    u8 depth = screen->root_depth;
+    xcb_visualid_t visual = screen->root_visual;
+    xcb_colormap_t colormap = screen->default_colormap;
+    XHost(xcb_connection_t* connection, xcb_screen_t* root) : c(connection), screen(root) {
+        for (auto d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
+            if (d.data->depth != 32) continue;
+            for (auto v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v)) {
+                if (v.data->_class != XCB_VISUAL_CLASS_TRUE_COLOR || v.data->red_mask != 0xff0000) continue;
+                visual = v.data->visual_id;
+                depth = 32;
+                colormap = xcb_generate_id(c);
+                xcb_create_colormap(c, XCB_COLORMAP_ALLOC_NONE, colormap, screen->root, visual);
+                return;
+            }
+        }
+    }
 
     xcb_atom_t atom(const char* name) {
         auto it = atoms.find(name);
@@ -104,6 +120,25 @@ struct XHost {
                                         atom("_NET_WM_STATE_MODAL"), 0, 1});
     }
 
+    void shape(XWindow& w, const DisplayPacket& p) {
+        auto ext = xcb_get_extension_data(c, &xcb_shape_id);
+        if (!ext || !ext->present) return;
+        xcb_rectangle_t rects[kMaxWindowRects];
+        unsigned n = 0;
+        for (unsigned i = 0; i < std::min(p.count, kMaxWindowRects); ++i) {
+            auto r = p.region[i];
+            int x = std::max(0, r.left), y = std::max(0, r.top);
+            int right = std::min(p.width, r.right), bottom = std::min(p.height, r.bottom);
+            if (right > x && bottom > y) rects[n++] = {i16(x), i16(y), u16(right-x), u16(bottom-y)};
+        }
+        if (p.shaped) xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
+                                          w.xid, 0, 0, n, rects);
+        else xcb_shape_mask(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, w.xid, 0, 0, XCB_NONE);
+        if ((p.exstyle & 0x80020) == 0x80020 || ((p.layer_flags & 2) && !p.alpha))
+            xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, XCB_CLIP_ORDERING_UNSORTED, w.xid, 0, 0, 0, nullptr);
+        else xcb_shape_mask(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, w.xid, 0, 0, XCB_NONE);
+    }
+
     void show(const DisplayPacket& p) {
         if (p.width <= 0 || p.height <= 0 || p.width > 32768 || p.height > 32768) return;
         auto& w = windows[p.hwnd];
@@ -112,10 +147,10 @@ struct XHost {
             w.xid = xcb_generate_id(c);
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
-            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask};
-            xcb_create_window(c, screen->root_depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
-                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
-                              XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, attrs);
+            u32 attrs[] = {0, 0, w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask, colormap};
+            xcb_create_window(c, depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
+                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL |
+                              XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
         }
         if (create || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
@@ -131,6 +166,12 @@ struct XHost {
         auto changed = w.state.style ^ p.style;
         bool owner_changed = create || p.owner != w.state.owner;
         auto ex_changed = p.exstyle ^ w.state.exstyle;
+        if (p.shaped || w.state.shaped || create || ex_changed || p.alpha != w.state.alpha || p.layer_flags != w.state.layer_flags)
+            shape(w, p);
+        if (p.alpha != w.state.alpha || p.layer_flags != w.state.layer_flags)
+            property(w.xid, "_NET_WM_WINDOW_OPACITY", XCB_ATOM_CARDINAL,
+                     {(p.layer_flags & 2) ? p.alpha * 0x01010101u : ~0u});
+        w.surface.color_key(p);
         w.state = p;
         if (create) xcb_map_window(c, w.xid);
         if (owner_changed) transient(w);
@@ -181,7 +222,7 @@ struct XHost {
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(p.x) + origin_x, u32(p.y) + origin_y);
         if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height)
-            w.surface.update(c, w.xid, screen->root_depth, p, fd);
+            w.surface.update(c, w.xid, depth, p, fd);
         if (p.kind == DisplayPacket::Hide) {
             input.capture(w.xid, w.state, false);
             handles.erase(w.xid);

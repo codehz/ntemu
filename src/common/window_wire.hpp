@@ -9,6 +9,11 @@ inline void write_window(BufOut& out, const WindowInfo& w) {
     for (i32 v : {w.x, w.y, w.width, w.height}) out.wi32(v);
     out.wstr(w.class_name);
     out.wstr(w.title);
+    for (u32 v : {w.layer_flags, w.color_key, w.alpha, u32(w.shaped)}) out.w32(v);
+    out.w32(w.region.size());
+    if (w.region.size() <= kMaxWindowRects)
+        for (auto r : w.region)
+            for (i32 v : {r.left, r.top, r.right, r.bottom}) out.wi32(v);
 }
 
 inline WindowInfo read_window(BufIn& in) {
@@ -19,6 +24,18 @@ inline WindowInfo read_window(BufIn& in) {
     for (auto p : {&w.x, &w.y, &w.width, &w.height}) *p = in.ri32();
     w.class_name = in.rstr();
     w.title = in.rstr();
+    w.layer_flags = in.r32();
+    w.color_key = in.r32();
+    w.alpha = in.r32();
+    w.shaped = in.r32() != 0;
+    auto count = in.r32();
+    if (count > kMaxWindowRects || (!w.shaped && count)) in.ok = false;
+    while (in.ok && count--) {
+        WindowRect r{in.ri32(), in.ri32(), in.ri32(), in.ri32()};
+        if (r.left >= r.right || r.top >= r.bottom || r.left < -0x4000000 || r.top < -0x4000000 ||
+            r.right >= 0x4000000 || r.bottom >= 0x4000000) in.ok = false;
+        w.region.push_back(r);
+    }
     return w;
 }
 }  // namespace nt::proto

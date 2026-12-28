@@ -53,6 +53,7 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
     }
     result = s.windows.request(r, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
     if (!result.error && (r.op == WindowOp::Position || r.op == WindowOp::SetText ||
+                          r.op == WindowOp::SetLayered || r.op == WindowOp::SetRegion ||
                           r.op == WindowOp::SetParent || r.op == WindowOp::SetLong)) {
         auto it = views.find(hwnd);
         if (it != views.end() && it->second.ready) update(srv, s, *s.windows.get(hwnd), it->second);
@@ -107,6 +108,12 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.style = w.style;
     p.exstyle = w.exstyle;
     p.role = role_of(w);
+    p.layer_flags = w.layer_flags;
+    p.color_key = w.color_key;
+    p.alpha = w.alpha;
+    p.shaped = w.shaped;
+    p.count = w.region.size();
+    std::copy(w.region.begin(), w.region.end(), p.region);
     if (from_host) p.flags |= 2;
     auto title = narrow(w.title);
     size_t n = std::min(title.size(), sizeof(p.title) - 1);

@@ -26,6 +26,8 @@ class XSurface {
     const u32* source{};
     u32* image{};
     std::vector<u32> tile;
+    u32 key = ~0u;
+    u32 pixel(u32 raw) const { return (raw & 0xffffff) == key ? 0 : raw | 0xff000000u; }
 
     static bool success(xcb_connection_t* c, xcb_void_cookie_t cookie) {
         auto error = xcb_request_check(c, cookie);
@@ -123,6 +125,17 @@ public:
     XSurface& operator=(const XSurface&) = delete;
     ~XSurface() { clear(); }
 
+    void color_key(const DisplayPacket& p) {
+        u32 color = p.color_key;
+        u32 next = (p.layer_flags & 1) ? ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255) : ~0u;
+        if (key == next) return;
+        key = next;
+        if (depth == 32 && image) {
+            for (int i = 0; i < width * height; ++i) image[i] = pixel(source[i]);
+            put(0, 0, width, height);
+        }
+    }
+
     void update(xcb_connection_t* c, xcb_drawable_t target, u8 bits, const DisplayPacket& p, int fd) {
         if (!c || !target || (bits != 24 && bits != 32) || p.width <= 0 || p.height <= 0 ||
             p.width > 32768 || p.height > 32768 || u64(p.width) * p.height > (1ull << 26)) return;
@@ -175,7 +188,7 @@ public:
         for (int row = y; row < y + int(h); ++row) {
             int offset = row * width + x;
             if (depth == 24) memcpy(image + offset, source + offset, w * sizeof(u32));
-            else for (int i = offset; i < offset + int(w); ++i) image[i] = source[i] | 0xff000000u;
+            else for (int i = offset; i < offset + int(w); ++i) image[i] = pixel(source[i]);
         }
         put(x, y, w, h);
     }

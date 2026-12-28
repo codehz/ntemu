@@ -1,5 +1,6 @@
 #pragma once
 #include "nt.hpp"
+#include "window.hpp"
 
 namespace nt {
 enum class WindowRole : u32 { Normal, Dialog, Utility, Menu, Combo, Tooltip };
@@ -19,6 +20,8 @@ struct DisplayPacket {
     u32 flags;
     i32 x, y, width, height;
     u32 style, exstyle, message, scale;
+    u32 layer_flags, color_key, alpha, shaped, count;
+    WindowRect region[kMaxWindowRects];
     u64 wp, lp;
     char title[512], app[128];
 };

@@ -193,6 +193,8 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     w.owner = offset(info.owner, UserShared::window_type);
     w.style = info.style;
     w.exstyle = info.exstyle;
+    // USER32 reads this handle directly for GetWindowRgn and GetWindowRgnBox.
+    w.shape = info.shaped ? (0x80000000u | info.hwnd) : 0;
     w.instance = info.instance;
     w.userdata = info.userdata;
     w.proc = info.proc;

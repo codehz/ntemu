@@ -1,6 +1,7 @@
 #include "gdi.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cairo/cairo.h>
 #include <cmath>
 #include <mutex>
@@ -67,6 +68,7 @@ struct GdiObject {
     int width = 1, height = 1;
     std::vector<u32> bits;
     std::unique_ptr<DC> dc;
+    std::vector<WindowRect> rects;
 };
 std::unordered_map<u32, GdiObject> objects;
 
@@ -94,13 +96,17 @@ u32 publish(u32 index, u32 unique, GdiObject o) {
     return h;
 }
 
+constexpr u32 region_type = 4;
+
 u32 create(u32 type, GdiObject o) {
     if (!table) return 0;
     for (unsigned n = 32; n < slots; ++n) {
         u32 index = cursor++;
         if (cursor == slots) cursor = 32;
         if (gp<Entry>(table)[index].type) continue;
-        return publish(index, type | (u32(++generations[index]) << 8), std::move(o));
+        u32 generation = ++generations[index];
+        if (type == region_type) generation &= 127; // Reserve bit 31 for WND shapes.
+        return publish(index, type | (generation << 8), std::move(o));
     }
     return 0;
 }
@@ -207,6 +213,173 @@ bool release_dc(u64 h) {
 }
 
 namespace {
+using Region = std::vector<WindowRect>;
+
+u64 shape_error(u32 error) {
+    *gp<u32>(t_self->teb + 0x68) = error;
+    return 0;
+}
+
+u32 complexity(const Region& r) { return r.empty() ? 1 : r.size() == 1 ? 2 : 3; }
+
+bool valid_coord(i32 n) { return n >= -0x4000000 && n < 0x4000000; }
+
+// Shared WND shapes use the HWND (including generation) tagged with bit 31.
+const Region* source_region(u32 h, WindowReply& storage) {
+    if (auto o = find(h, region_type)) return &o->rects;
+    if (!(h & 0x80000000)) return nullptr;
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = h & 0x7fffffff;
+    storage = client().window(req);
+    return !storage.error && storage.window.shaped ? &storage.window.region : nullptr;
+}
+
+bool set_rect(Region& r, i32 l, i32 t, i32 right, i32 bottom) {
+    if (!valid_coord(l) || !valid_coord(t) || !valid_coord(right) || !valid_coord(bottom)) return false;
+    r.clear();
+    if (l != right && t != bottom)
+        r.push_back({std::min(l,right), std::min(t,bottom), std::max(l,right), std::max(t,bottom)});
+    return true;
+}
+
+NTSYS(NtGdiCreateRectRgn) {
+    GdiObject o;
+    if (!set_rect(o.rects, c.arg32(0), c.arg32(1), c.arg32(2), c.arg32(3))) return shape_error(87);
+    std::lock_guard guard(lock);
+    return create(region_type, std::move(o));
+}
+
+NTSYS(NtGdiSetRectRgn) {
+    std::lock_guard guard(lock);
+    auto o = find(c.arg(0), region_type);
+    return o && set_rect(o->rects, c.arg32(1), c.arg32(2), c.arg32(3), c.arg32(4));
+}
+
+NTSYS(NtGdiGetRgnBox) {
+    if (!AddressSpace::get().writable(c.arg(1), sizeof(WindowRect))) return shape_error(998);
+    std::lock_guard guard(lock);
+    WindowReply storage;
+    auto r = source_region(c.arg32(0), storage);
+    if (!r) return shape_error(6);
+    WindowRect b = r->empty() ? WindowRect{} : r->front();
+    for (auto v : *r) {
+        b.left = std::min(b.left, v.left);
+        b.top = std::min(b.top, v.top);
+        b.right = std::max(b.right, v.right);
+        b.bottom = std::max(b.bottom, v.bottom);
+    }
+    *gp<WindowRect>(c.arg(1)) = b;
+    return complexity(*r);
+}
+
+NTSYS(NtGdiPtInRegion) {
+    std::lock_guard guard(lock);
+    WindowReply storage;
+    auto r = source_region(c.arg32(0), storage);
+    i32 x = c.arg32(1), y = c.arg32(2);
+    return r && std::any_of(r->begin(), r->end(), [&](auto v) {
+        return v.left <= x && x < v.right && v.top <= y && y < v.bottom;
+    });
+}
+
+NTSYS(NtGdiCombineRgn) {
+    std::lock_guard guard(lock);
+    auto dest = find(c.arg(0), region_type);
+    WindowReply first, second;
+    auto a = source_region(c.arg32(1), first);
+    if (!dest || !a) return shape_error(6);
+    auto mode = c.arg32(3);
+    if (mode == 5) {
+        dest->rects = *a;
+        return complexity(*a);
+    }
+    if (mode < 1 || mode > 4) return shape_error(87);
+    auto b = source_region(c.arg32(2), second);
+    if (!b) return shape_error(6);
+    auto convert = [](const Region& src) {
+        auto r = cairo_region_create();
+        for (auto v : src) {
+            cairo_rectangle_int_t rect{v.left, v.top, v.right-v.left, v.bottom-v.top};
+            cairo_region_union_rectangle(r, &rect);
+        }
+        return std::unique_ptr<cairo_region_t, decltype(&cairo_region_destroy)>(r, cairo_region_destroy);
+    };
+    auto lhs = convert(*a), rhs = convert(*b);
+    constexpr auto ops = std::array{cairo_region_intersect, cairo_region_union, cairo_region_xor, cairo_region_subtract};
+    if (ops[mode-1](lhs.get(), rhs.get()) != CAIRO_STATUS_SUCCESS) return shape_error(8);
+    int count = cairo_region_num_rectangles(lhs.get());
+    if (count > int(kMaxWindowRects)) return shape_error(8);
+    dest->rects.resize(count);
+    for (int i = 0; i < count; ++i) {
+        cairo_rectangle_int_t v;
+        cairo_region_get_rectangle(lhs.get(), i, &v);
+        dest->rects[i] = {v.x, v.y, v.x+v.width, v.y+v.height};
+    }
+    return complexity(dest->rects);
+}
+
+NTSYS(NtUserSetWindowRgn) {
+    WindowRequest req{WindowOp::SetRegion};
+    req.window.hwnd = c.arg(0);
+    if (auto h = c.arg(1)) {
+        std::lock_guard guard(lock);
+        auto o = find(h, region_type);
+        if (!o) return shape_error(6);
+        // USER32 deletes the input HRGN only after a successful syscall.
+        req.window.shaped = true;
+        req.window.region = o->rects;
+    }
+    auto reply = client().window(req);
+    if (reply.error) return shape_error(reply.error);
+    if (c.arg32(2)) {
+        QueueRequest redraw{QueueOp::Invalidate};
+        redraw.msg.hwnd = req.window.hwnd;
+        redraw.flags = 5; // RDW_INVALIDATE | RDW_ERASE
+        client().user_queue(redraw);
+    }
+    return 1;
+}
+
+NTSYS(NtUserGetWindowRgnEx) {
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = c.arg(0);
+    auto reply = client().window(req);
+    if (reply.error) return shape_error(reply.error);
+    if (!reply.window.shaped) return 0;
+    std::lock_guard guard(lock);
+    auto o = find(c.arg(1), region_type);
+    if (!o) return shape_error(6);
+    o->rects = std::move(reply.window.region);
+    return complexity(o->rects);
+}
+
+NTSYS(NtUserSetLayeredWindowAttributes) {
+    WindowRequest req{WindowOp::SetLayered};
+    req.window.hwnd = c.arg(0);
+    req.window.color_key = c.arg32(1);
+    req.window.alpha = u8(c.arg32(2));
+    req.window.layer_flags = c.arg32(3);
+    auto reply = client().window(req);
+    return reply.error ? shape_error(reply.error) : 1;
+}
+
+NTSYS(NtUserGetLayeredWindowAttributes) {
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = c.arg(0);
+    auto reply = client().window(req);
+    if (reply.error) return shape_error(reply.error);
+    const auto& w = reply.window;
+    if (!w.layer_flags) return shape_error(87);
+    auto& vm = AddressSpace::get();
+    auto key = c.arg(1), alpha = c.arg(2), flags = c.arg(3);
+    if ((key && !vm.writable(key, 4)) || (alpha && !vm.writable(alpha, 1)) ||
+        (flags && !vm.writable(flags, 4))) return shape_error(998);
+    if (key) *gp<u32>(key) = w.color_key;
+    if (alpha) *gp<u8>(alpha) = w.alpha;
+    if (flags) *gp<u32>(flags) = w.layer_flags;
+    return 1;
+}
+
 NTSYS(NtGdiCreateCompatibleDC) {
     std::lock_guard guard(lock);
     if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;

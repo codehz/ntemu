@@ -35,7 +35,8 @@ struct UserWindow {
     u64 proc, cls;
     u64 update_region, reserved90;
     u64 menu;
-    u8 reserveda0[0x28];
+    u64 reserveda0, shape;
+    u8 reservedb0[0x18];
     u32 extra;
     u8 reservedcc[0xc];
     u64 userdata;
@@ -49,6 +50,7 @@ struct UserWindow {
     u32 tid, pid;
 };
 static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc) == 0x78 &&
+              offsetof(UserWindow, shape) == 0xa8 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);
 

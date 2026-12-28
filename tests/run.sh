@@ -67,6 +67,7 @@ run user_gdi "user_gdi ok"
 run user_paint "user_paint ok"
 run user_monitor "user_monitor ok"
 run user_seamless "user_seamless ok"
+run user_shape "user_shape ok"
 python3 tests/csr_session.py "$ntemu" "$dir/csr.exe" || fail=1
 run alpc "alpc ok"
 run alpc_sid "alpc sid ok"
