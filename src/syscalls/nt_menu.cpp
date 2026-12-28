@@ -138,15 +138,16 @@ void label(cairo_t* cr, const Item& item, int x, int y) {
 }
 
 constexpr int row = 24;
-struct Tracking {
-    WindowInfo owner;
-    u64 root, menu, popup = 0;
-    u32 flags, index;
+struct Popup {
+    u64 menu = 0, popup = 0;
+    u32 index = 0;
     int x, y, width = 180, selected = -1;
-    struct Tab { int left, right; u64 submenu; };
-    std::vector<Tab> tabs;
-    bool cancelled = false;
     std::vector<Item> items;
+
+    int hit(int sx, int sy) const {
+        if (sx < x || sx >= x + width || sy < y || sy >= y + row * int(items.size())) return -1;
+        return (sy - y) / row;
+    }
 
     void draw() {
         auto s = surface(popup);
@@ -185,10 +186,37 @@ struct Tracking {
         present(*s, 0, 0, s->width, s->height);
     }
 };
+
+// Only the first popup grabs the pointer. Keep its window alive while
+// descendants are open and route captured coordinates through the chain.
+struct Tracking : Popup {
+    WindowInfo owner;
+    u64 root;
+    u32 flags;
+    std::vector<Popup> parents;
+    struct Tab { int left, right; u64 submenu; };
+    std::vector<Tab> tabs;
+    bool cancelled = false;
+
+    Popup& first() { return parents.empty() ? *this : parents.front(); }
+
+    Popup* find(u64 hwnd) {
+        if (popup == hwnd) return this;
+        for (auto& parent : parents) if (parent.popup == hwnd) return &parent;
+        return nullptr;
+    }
+
+    void back() {
+        if (popup) window(popup, WindowOp::Destroy);
+        static_cast<Popup&>(*this) = std::move(parents.back());
+        parents.pop_back();
+    }
+};
 thread_local std::shared_ptr<Tracking> tracking;
 using Track = std::shared_ptr<Tracking>;
 
 void close_popup(Tracking& t) {
+    while (!t.parents.empty()) t.back();
     if (!t.popup) return;
     WindowRequest capture{WindowOp::Input};
     capture.index = 1;
@@ -239,6 +267,10 @@ u64 pump(Call& c, Track t) {
             client().user_queue(quit);
             break;
         } else if (m.message == 0x100 || m.message == 0x104) {
+            if ((m.wparam == 27 || m.wparam == 37) && !t->parents.empty()) {
+                t->back();
+                continue;
+            }
             if (m.wparam == 27 || m.wparam == 18) break;
             if (m.wparam == 38 || m.wparam == 40) {
                 int step = m.wparam == 38 ? -1 : 1;
@@ -260,21 +292,24 @@ u64 pump(Call& c, Track t) {
                 }
             }
         } else if (m.message >= 0x200 && m.message <= 0x206) {
-            int x = i16(m.lparam), y = i16(m.lparam >> 16);
-            if (m.hwnd != t->popup) {
+            auto source = t->find(m.hwnd);
+            int sx = i16(m.lparam), sy = i16(m.lparam >> 16);
+            if (source) {
+                sx += source->x;
+                sy += source->y;
+            } else {
                 auto target = window(m.hwnd);
                 if (target.error) continue;
                 auto f = frame_insets(target.window);
-                x += target.window.x + f.left - t->x;
-                y += target.window.y + f.top - t->y;
+                sx += target.window.x + f.left;
+                sy += target.window.y + f.top;
             }
             if (!t->tabs.empty() && m.message == 0x200) {
                 int bar_y = t->owner.y + frame_insets(t->owner).top;
-                int sx = x + t->x, sy = y + t->y;
                 if (sy >= bar_y - menu_height && sy < bar_y) {
                     for (u32 j = 0; j < t->tabs.size(); ++j) {
                         auto tab = t->tabs[j];
-                        if (sx < tab.left || sx >= tab.right || !tab.submenu || tab.submenu == t->menu) continue;
+                        if (sx < tab.left || sx >= tab.right || !tab.submenu || tab.submenu == t->first().menu) continue;
                         close_popup(*t);
                         t->menu = tab.submenu;
                         t->index = j;
@@ -285,20 +320,37 @@ u64 pump(Call& c, Track t) {
                     }
                 }
             }
-            i = x >= 0 && x < t->width && y >= 0 && y < n * row ? y / row : -1;
+            i = t->hit(sx, sy);
+            if (i < 0) {
+                bool on_trigger = false;
+                for (size_t depth = t->parents.size(); depth; --depth) {
+                    auto& parent = t->parents[depth - 1];
+                    int hit = parent.hit(sx, sy);
+                    if (hit < 0) continue;
+                    // Crossing the highlighted row on the way into its
+                    // submenu must not tear down the submenu.
+                    on_trigger = hit == parent.selected;
+                    if (!on_trigger) {
+                        while (t->parents.size() >= depth) t->back();
+                        i = hit;
+                    }
+                    break;
+                }
+                if (on_trigger) continue;
+            }
             if (i < 0 && (m.message == 0x201 || m.message == 0x204)) break;
             accept = m.message == 0x202 || ((t->flags & 2) && m.message == 0x205);
-        } else if (m.message == 0x0f && m.hwnd == t->popup) {
+        } else if (auto level = t->find(m.hwnd); m.message == 0x0f && level) {
             // WM_PAINT is synthesized until the update region is consumed.
             // A Validate request without RDW_VALIDATE leaves it intact.
             QueueRequest paint{QueueOp::BeginPaint};
-            paint.msg.hwnd = t->popup;
+            paint.msg.hwnd = m.hwnd;
             auto damage = client().user_queue(paint);
             if (!ok(damage.status)) break;
-            if (damage.result) t->draw();
+            if (damage.result) level->draw();
             continue;
-        } else if (m.message == 0x1f || m.message == 0xa1 || (m.message == 0x215 && m.hwnd == t->popup)) break;
-        else if (m.hwnd && m.hwnd != t->popup && !(m.message >= 0x100 && m.message <= 0x109)) {
+        } else if (m.message == 0x1f || m.message == 0xa1 || (m.message == 0x215 && m.hwnd == t->first().popup)) break;
+        else if (m.hwnd && !level && !(m.message >= 0x100 && m.message <= 0x109)) {
             auto target = window(m.hwnd);
             if (!target.error && target.window.proc)
                 return call_window_proc(c, target.window, m.message, m.wparam, m.lparam, resume);
@@ -313,10 +365,13 @@ u64 pump(Call& c, Track t) {
         if (i >= int(t->items.size()) || !t->items[i].enabled) break;
         auto& item = t->items[i];
         if (!item.submenu) return finish(c, t, item.id);
-        close_popup(*t);
-        t->x += t->width;
-        t->y += row * i;
-        t->menu = item.submenu;
+        auto submenu = item.submenu;
+        t->parents.push_back(std::move(static_cast<Popup&>(*t)));
+        auto& parent = t->parents.back();
+        t->popup = 0;
+        t->x = parent.x + parent.width;
+        t->y = parent.y + row * i;
+        t->menu = submenu;
         t->index = i;
         t->selected = -1;
         return show(c, t);
@@ -346,11 +401,13 @@ u64 show(Call& c, Track t) {
         t->popup = reply.window.hwnd;
         t->width = w.width;
         window(t->popup, WindowOp::Ready);
-        WindowRequest capture{WindowOp::Input};
-        capture.index = 1;
-        capture.flags = 1;
-        capture.window.hwnd = t->popup;
-        client().window(capture);
+        if (t->parents.empty()) {
+            WindowRequest capture{WindowOp::Input};
+            capture.index = 1;
+            capture.flags = 1;
+            capture.window.hwnd = t->popup;
+            client().window(capture);
+        }
         return pump(next, t);
     };
     if (t->cancelled || window(t->owner.hwnd).error) return finish(c, t);

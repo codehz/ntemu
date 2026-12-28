@@ -91,6 +91,14 @@ void mainCRTStartup(void) {
     CHECK(SetTimer(hwnd, 42, 20, 0));
     CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, hwnd, 0));
     CHECK(timed_out);
+    HANDLE edit = GetSubMenu(bar, 1);
+    CHECK(PostMessageW(hwnd, 0x100, 'Z', 0) && PostMessageW(hwnd, 0x100, 'I', 0));
+    CHECK(TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0) == 202);
+    for (int key = 27; key <= 37; key += 10) { // Escape and Left return one level
+        CHECK(PostMessageW(hwnd, 0x100, 'Z', 0) && PostMessageW(hwnd, 0x100, key, 0));
+        CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
+        CHECK(TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0) == 201);
+    }
     CHECK(PostMessageW(hwnd, 0x100, 40, 0) && PostMessageW(hwnd, 0x100, 13, 0));
     CHECK(TrackPopupMenuEx(file, 0x100, 30, 50, hwnd, 0) == 103);
     CHECK(initialized && !command);

@@ -10,5 +10,9 @@ BEGIN
     POPUP "&Edit"
     BEGIN
         MENUITEM "&Copy", 201
+        POPUP "&Zoom"
+        BEGIN
+            MENUITEM "&In", 202
+        END
     END
 END
