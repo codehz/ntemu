@@ -107,7 +107,25 @@ u64 poll_send(Call& c, u64 cookie, bool status_only) {
     }
 }
 
+NTSYS(NtUserGetControlBrush) {
+    auto hwnd = c.arg(0), dc = c.arg(1);
+    auto message = c.arg32(2);
+    if (message < 0x132 || message > 0x138) return 0;
+    auto child = lookup(hwnd);
+    if (child.error) return 0;
+    if (child.window.parent) {
+        auto parent = lookup(child.window.parent);
+        if (!parent.error && parent.window.tid == t_self->tid)
+            return call_window_proc(c, parent.window, message, dc, hwnd,
+                [dc, message](Call&, u64 brush) {
+                    return brush ? brush : default_control_brush(dc, message);
+                });
+    }
+    return default_control_brush(dc, message);
+}
+
 u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp) {
+    if (message >= 0x132 && message <= 0x138) return default_control_brush(wp, message);
     auto& vm = AddressSpace::get();
     switch (message) {
         case 0x081: return 1; // WM_NCCREATE
@@ -176,6 +194,13 @@ NTSYS(NtUserMessageCall) {
     if (target.error) return fail(target.error);
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
+    // Common controls send WM_CTLCOLOR* directly. An unhandled dialog
+    // message needs the same default colors as a native control query.
+    if (target.window.tid == t_self->tid && target.window.atom == 0x8002 &&
+        message >= 0x132 && message <= 0x138)
+        return call_window_proc(c, target.window, message, wp, lp, [wp, message](Call&, u64 brush) {
+            return brush ? brush : default_control_brush(wp, message);
+        });
     if (target.window.tid == t_self->tid)
         return call_window_proc(c, target.window, message, wp, lp, [](Call&, u64 value) { return value; });
     return send_remote(c, target.window.hwnd, message, wp, lp, false);

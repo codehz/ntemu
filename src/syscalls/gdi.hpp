@@ -6,4 +6,5 @@ u64 init_gdi();
 u64 acquire_dc(u64 hwnd, bool window);
 void clip_dc(u64 dc, int left, int top, int right, int bottom);
 bool release_dc(u64 dc);
+u64 default_control_brush(u64 dc, u32 message);
 }  // namespace nt

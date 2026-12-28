@@ -75,6 +75,7 @@ GUI = [f"Windows/System32/{name}" for name in (
     "zh-CN/shell32.dll.mui", "zh-CN/uxtheme.dll.mui",
 )] + [
     "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",
+    "Windows/Branding/Basebrd/basebrd.dll", "Windows/Branding/Basebrd/zh-CN/basebrd.dll.mui",
     "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",

@@ -9,6 +9,11 @@ __declspec(dllimport) BOOL IsDialogMessageW(HANDLE, MSG*);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, unsigned, unsigned);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
+__declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
+__declspec(dllimport) DWORD GetBkColor(HANDLE);
+__declspec(dllimport) DWORD GetSysColor(int);
+__declspec(dllimport) HANDLE GetSysColorBrush(int);
 
 __declspec(dllimport) LONG_PTR GetWindowLongPtrW(HANDLE, int);
 __declspec(dllimport) LONG_PTR SetWindowLongPtrW(HANDLE, int, LONG_PTR);
@@ -93,6 +98,11 @@ static void navigation(void) {
     HANDLE dlg = CreateDialogIndirectParamW(instance, layout, 0, 0, 0);
     CHECK(dlg);
     HANDLE ok = GetDlgItem(dlg, 1);
+    HANDLE dc = GetDC(ok);
+    CHECK(dc && (HANDLE)SendMessageW(dlg, 0x138, (ULONG_PTR)dc, (LONG_PTR)ok) == GetSysColorBrush(15));
+    CHECK(GetBkColor(dc) == GetSysColor(15));
+    CHECK((HANDLE)SendMessageW(dlg, 0x133, (ULONG_PTR)dc, (LONG_PTR)ok) == GetSysColorBrush(5));
+    CHECK(GetBkColor(dc) == GetSysColor(5) && ReleaseDC(ok, dc));
     HANDLE a = CreateWindowExW(0, L"Button", L"A", 0x50030009, 0, 0, 32, 18, dlg, (HANDLE)3, instance, 0);
     HANDLE b = CreateWindowExW(0, L"Button", L"B", 0x50000009, 0, 20, 32, 18, dlg, (HANDLE)4, instance, 0);
     CHECK(ok && a && b && GetDlgItem(dlg, 4) == b);

@@ -906,20 +906,21 @@ Box blit_box(Call& c) {
     i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
     return {x,y,x+i32(c.arg32(3)),y+i32(c.arg32(4))};
 }
-u32 control_brush(u32 message) {
-    u32 index = message == 0x133 ? 5 : 15; // COLOR_WINDOW or COLOR_BTNFACE
+u32 control_brush(DC& d, u32 message) {
+    // WM_CTLCOLOREDIT and WM_CTLCOLORLISTBOX use COLOR_WINDOW;
+    // the other classic controls share COLOR_BTNFACE with the dialog.
+    u32 index = message == 0x133 || message == 0x134 ? 5 : 15;
+    auto& a = *d.attr;
+    a.background = a.raw_background = system_colors[index];
+    a.text = a.raw_text = system_colors[8]; // COLOR_WINDOWTEXT
     return ((brush | 128) << 16) | (32 + index);
-}
-NTSYS(NtUserGetControlBrush) {
-    std::lock_guard guard(lock);
-    return lookup_dc(c.arg(1)) ? control_brush(c.arg32(2)) : 0;
 }
 NTSYS(NtUserFillWindow) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(2));
     if (!d) return 0;
     auto b = c.arg(3);
-    if (b < 7) b = control_brush(0x132 + b);
+    if (b < 7) b = control_brush(*d, 0x132 + b);
     return pattern(*d, d->clip, 0x00f00021, b);
 }
 
@@ -1145,4 +1146,10 @@ NTSYS(NtGdiExtTextOutW) {
     return out.finish(d->clip);
 }
 }  // namespace
+
+u64 default_control_brush(u64 dc, u32 message) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(dc);
+    return d ? control_brush(*d, message) : 0;
+}
 }  // namespace nt
