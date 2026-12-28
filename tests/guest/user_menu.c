@@ -94,10 +94,13 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         popup_rect(edit, 0, parent);
         popup_rect(edit, 1, trigger);
         popup_rect(hover_menu, 0, item);
-        CHECK(item[1] == trigger[1] && item[0] == trigger[2]);
+        CHECK(item[1] == trigger[1] && item[0] == trigger[2] + 6);
+        parent[0] = parent[1] = 0;
+        CHECK(ClientToScreen(captured, parent));
         LONG_PTR edge = point(trigger[2] - 1 - parent[0], middle(trigger[1], trigger[3]) - parent[1]);
         LONG_PTR inside = point(middle(item[0], item[2]) - parent[0], middle(item[1], item[3]) - parent[1]);
         CHECK(PostMessageW(captured, 0x200, 0, edge));
+        CHECK(PostMessageW(captured, 0x200, 0, point(trigger[2] - parent[0], trigger[1] - parent[1])));
         CHECK(PostMessageW(captured, 0x200, 0, inside));
         CHECK(PostMessageW(captured, 0x205, 0, inside));
         return 0;
@@ -106,7 +109,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         long item[4], origin[2] = {0};
         popup_rect(GetSubMenu(GetMenu(hwnd), 0), 3, item);
         CHECK(ClientToScreen(hwnd, origin));
-        // First scanline after the disabled row, last column inside the popup.
+        // The right frame must not accept the command; the adjacent content must.
+        CHECK(PostMessageW(hwnd, 0x202, 0, point(item[2] - origin[0], item[1] - origin[1])));
         CHECK(PostMessageW(hwnd, 0x202, 0, point(item[2] - 1 - origin[0], item[1] - origin[1])));
         return 0;
     }
@@ -139,8 +143,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             popup_rect(edit, 0, first);
             popup_rect(edit, 1, zoom);
             hover_start = GetTickCount();
-            CHECK(PostMessageW(captured, 0x200, 0, point(middle(zoom[0], zoom[2]) - first[0],
-                                                       middle(zoom[1], zoom[3]) - first[1])));
+            CHECK(PostMessageW(captured, 0x200, 0, point(middle(zoom[0], zoom[2]) - 30,
+                                                       middle(zoom[1], zoom[3]) - 50)));
         } else CHECK(SetCapture(hwnd) == captured);
     }
     if (msg == 0x113 && wp == 42) {
@@ -149,9 +153,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         HANDLE file = GetSubMenu(GetMenu(hwnd), 0);
         for (int i = 0; i < 4; ++i) {
             popup_rect(file, i, rows[i]);
-            CHECK(rows[i][0] == 30 && rows[i][2] == rows[0][2]);
-            CHECK(rows[i][1] == (i ? rows[i - 1][3] : 50));
+            CHECK(rows[i][0] == 33 && rows[i][2] == rows[0][2]);
+            CHECK(rows[i][1] == (i ? rows[i - 1][3] : 53));
         }
+        long bounds[4];
+        CHECK(GetClientRect(GetCapture(), bounds));
+        CHECK(bounds[2] == rows[0][2] - 30 + 3 && bounds[3] == rows[3][3] - 50 + 3);
         long separator = rows[1][3] - rows[1][1];
         CHECK(separator < rows[0][3] - rows[0][1] && separator < rows[2][3] - rows[2][1]);
         CHECK(!GetMenuItemRect(0, file, 4, invalid));

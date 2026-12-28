@@ -99,7 +99,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         MenuColumns columns;
         if (popup) for (u32 i = 0; i < m->count; ++i)
             columns.include(items[i].caption_width, items[i].shortcut_width);
-        int x = 0, y = 0;
+        int x = popup ? menu_inset : 0, y = x;
         for (u32 i = 0; i < m->count; ++i) {
             auto& entry = items[i];
             entry.x = x;

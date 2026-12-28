@@ -202,22 +202,30 @@ struct Canvas {
 struct Popup {
     u64 menu = 0, popup = 0;
     int x, y, width = 0, selected = -1;
+    int anchor_x, anchor_y;
     bool dirty = false;
     std::vector<Item> items;
 
     int measured_width() const {
         MenuColumns columns;
         for (auto& item : items) columns.include(item.caption, item.shortcut);
-        return columns.width();
+        return columns.width() + 2 * menu_inset;
     }
-    int top(int index) const {
+    // Row offsets are content-relative, so cascading aligns first-row baselines.
+    int row_offset(int index) const {
         int y = 0;
         for (int i = 0; i < index; ++i) y += items[i].height();
         return y;
     }
+    int height() const { return row_offset(items.size()) + 2 * menu_inset; }
+    void place(u32 flags, int parent_width, int h) {
+        x = anchor_x;
+        y = anchor_y;
+        place_menu(x, y, width, h, flags, parent_width);
+    }
     int hit(int sx, int sy) const {
-        if (sx < x || sx >= x + width || sy < y) return -1;
-        int dy = sy - y;
+        if (sx < x + menu_inset || sx >= x + width - menu_inset || sy < y + menu_inset) return -1;
+        int dy = sy - y - menu_inset;
         for (int i = 0; i < int(items.size()); ++i)
             if ((dy -= items[i].height()) < 0) return i;
         return -1;
@@ -232,42 +240,43 @@ struct Popup {
         color(cr, 4); // COLOR_MENU
         cairo_paint(cr);
         std::vector<MenuRun> runs;
-        int y = 0;
+        int y = menu_inset;
+        int right = width - menu_inset;
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
             int h = item.height(), mid = y + h / 2;
             if (item.separator) {
                 color(cr, 16);
-                cairo_rectangle(cr, 3, mid, width - 6, 1);
+                cairo_rectangle(cr, menu_inset, mid, right - menu_inset, 1);
                 cairo_fill(cr);
                 color(cr, 20);
-                cairo_rectangle(cr, 3, mid + 1, width - 6, 1);
+                cairo_rectangle(cr, menu_inset, mid + 1, right - menu_inset, 1);
                 cairo_fill(cr);
                 y += h;
                 continue;
             }
             if (selected == i) {
                 color(cr, 29);
-                cairo_rectangle(cr, 2, y, width - 4, h);
+                cairo_rectangle(cr, menu_inset, y, right - menu_inset, h);
                 cairo_fill(cr);
             }
             int ink = !item.enabled ? 17 : selected == i ? 14 : 7;
             int top = item.text_top(y);
-            runs.push_back({item.label.caption, menu_gutter, top, system_colors[ink],
+            runs.push_back({item.label.caption, menu_inset + menu_gutter, top, system_colors[ink],
                             cues ? item.label.mnemonic : -1});
-            if (item.shortcut) runs.push_back({item.label.shortcut, width - menu_arrow - item.shortcut,
+            if (item.shortcut) runs.push_back({item.label.shortcut, right - menu_arrow - item.shortcut,
                                                top, system_colors[ink]});
             color(cr, ink);
             if (item.checked) {
-                cairo_move_to(cr, 6, mid);
-                cairo_line_to(cr, 9, mid + 3);
-                cairo_line_to(cr, 15, mid - 4);
+                cairo_move_to(cr, menu_inset + 6, mid);
+                cairo_line_to(cr, menu_inset + 9, mid + 3);
+                cairo_line_to(cr, menu_inset + 15, mid - 4);
                 cairo_stroke(cr);
             }
             if (item.submenu) {
-                cairo_move_to(cr, width - 11, mid - 4);
-                cairo_line_to(cr, width - 7, mid);
-                cairo_line_to(cr, width - 11, mid + 4);
+                cairo_move_to(cr, right - 11, mid - 4);
+                cairo_line_to(cr, right - 7, mid);
+                cairo_line_to(cr, right - 11, mid + 4);
                 cairo_fill(cr);
             }
             y += h;
@@ -328,8 +337,8 @@ struct Tracking {
         hover = {};
         auto& p = levels.emplace_back();
         p.menu = menu;
-        p.x = left;
-        p.y = top;
+        p.anchor_x = left;
+        p.anchor_y = top;
         notify(0x117, menu, index);
         action = Show;
     }
@@ -370,10 +379,10 @@ NTSYS(NtUserGetMenuItemRect) {
     if (tracking) {
         for (auto& p : tracking->levels) {
             if (p.menu != handle || !p.popup) continue;
-            rect.left = p.x;
+            rect.left = p.x + menu_inset;
             if (index >= p.items.size()) return fail(1456);
-            rect.top = p.y + p.top(index);
-            rect.right = rect.left + p.width;
+            rect.top = p.y + menu_inset + p.row_offset(index);
+            rect.right = p.x + p.width - menu_inset;
             rect.bottom = rect.top + p.items[index].height();
             break;
         }
@@ -407,9 +416,9 @@ bool show(Tracking& t) {
     p.items = entries(p.menu);
     if (p.items.empty()) return false;
     p.width = p.measured_width();
-    int height = p.top(p.items.size());
+    int height = p.height();
     int parent_width = t.levels.size() > 1 ? t.levels[t.levels.size() - 2].width : 0;
-    place_menu(p.x, p.y, p.width, height, t.flags, parent_width);
+    p.place(t.flags, parent_width, height);
     WindowRequest req{WindowOp::Create};
     auto& w = req.window;
     w.class_name = u"#32768";
@@ -551,14 +560,15 @@ u64 pump(Call& c, Track t) {
                 t->owner = owner.window;
                 if (!t->context) t->tabs = entries(t->root);
                 if (t->tab >= int(t->tabs.size())) t->cancelled = true;
-                for (auto& p : t->levels) {
+                for (size_t depth = 0; depth < t->levels.size(); ++depth) {
+                    auto& p = t->levels[depth];
                     if (!p.popup) continue;
                     auto items = entries(p.menu);
                     if (items == p.items) continue;
-                    int old_height = p.top(p.items.size());
+                    if (items.empty()) { t->cancelled = true; break; }
+                    int old_height = p.height();
                     p.items = std::move(items);
-                    int height = p.top(p.items.size()), width = p.measured_width();
-                    if (!height) { t->cancelled = true; break; }
+                    int height = p.height(), width = p.measured_width();
                     if (height != old_height || width != p.width) {
                         auto current = window(p.popup);
                         if (current.error) { t->cancelled = true; break; }
@@ -566,7 +576,10 @@ u64 pump(Call& c, Track t) {
                         resize.window = current.window;
                         resize.window.width = p.width = width;
                         resize.window.height = height;
-                        resize.flags = 0x16; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+                        p.place(t->flags, depth ? t->levels[depth - 1].width : 0, height);
+                        resize.window.x = p.x;
+                        resize.window.y = p.y;
+                        resize.flags = 0x14; // SWP_NOZORDER | SWP_NOACTIVATE
                         if (client().window(resize).error) { t->cancelled = true; break; }
                     }
                     if (p.selected >= int(p.items.size())) p.selected = -1;
@@ -623,7 +636,7 @@ u64 pump(Call& c, Track t) {
             if (i < 0 || !p.items[i].enabled) continue;
             auto& item = p.items[i];
             if (!item.submenu) t->close(item.id);
-            else t->open(item.submenu, i, p.x + p.width, p.y + p.top(i));
+            else t->open(item.submenu, i, p.x + p.width, p.y + p.row_offset(i));
             continue;
         }
         int fd = -1;
