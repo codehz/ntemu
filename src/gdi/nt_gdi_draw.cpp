@@ -88,6 +88,7 @@ Box blit_box(Call& c) {
 
 namespace {
 u32 control_brush(DC& d, u32 message) {
+    const auto& system_colors = session_colors();
     auto& a = *d.attr;
     u32 index = (message == 0x133 || message == 0x134) ? 5 : 15;
     u32 text = 8; // COLOR_WINDOWTEXT
@@ -147,6 +148,7 @@ void draw_arrow(DC& d, i64 x, i64 y, int length, bool vertical, bool back, bool 
     Box box{x, y, x + width, y + height};
     auto bounds = box.intersect(d.clip);
     int radius = std::min(width, height) / 4;
+    const auto& system_colors = session_colors();
     for (auto j = bounds.t; j < bounds.b; ++j) {
         for (auto i = bounds.l; i < bounds.r; ++i) {
             if (!out.visible(i, j)) continue;
@@ -204,6 +206,7 @@ NTSYS(NtUserBitBltSysBmp) {
     cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
     bool radio = image == radio_mask || (image >= radio_base && image < mixed_base);
     u32 state = image == radio_mask ? 0 : (image - check_base) % 5;
+    const auto& system_colors = session_colors();
     if (radio) cairo_arc(cr, 7.5, 7.5, 6, 0, 2 * M_PI);
     else cairo_rectangle(cr, 1.5, 1.5, 12, 12);
     out.source(system_colors[state >= 2 ? 15 : 5]);
@@ -312,7 +315,7 @@ bool erase_background(u64 dc, u64 background) {
     auto d = lookup_dc(dc);
     if (!d || !background) return false;
     // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
-    if (background <= std::size(system_colors)) background = ((brush | 128) << 16) | (31 + background);
+    if (background <= std::size(default_colors)) background = ((brush | 128) << 16) | (31 + background);
     return pattern(*d, d->clip, 0x00f00021, background);
 }
 
@@ -333,6 +336,7 @@ void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle
     auto d = lookup_dc(dc);
     if (!d) return;
     Raster out(*d);
+    const auto& system_colors = session_colors();
     auto fill = [&](Box box, unsigned index) {
         auto b = d->clip.intersect(box);
         if (b.empty()) return;

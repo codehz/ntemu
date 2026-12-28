@@ -340,4 +340,14 @@ const UserShared* user_view() {
     u64 base;
     return ok(map_user(base)) ? gp<UserShared>(base) : nullptr;
 }
+
+const SystemColors& session_colors() {
+    auto view = user_view();
+    return view ? view->colors : default_colors;
+}
+
+ColorMode session_color_mode() {
+    auto view = user_view();
+    return view ? view->color_mode : ColorMode::Default;
+}
 }  // namespace nt

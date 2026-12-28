@@ -45,6 +45,16 @@ u64 parameters(Call& c, u32 dpi) {
     auto size = c.arg32(1);
     auto ptr = c.arg(2);
     switch (action) {
+    case 0x42: { // SPI_GETHIGHCONTRAST, x64 HIGHCONTRASTW
+        struct HighContrast { u32 size, flags; u64 scheme; };
+        if (size != sizeof(HighContrast)) return fail(87);
+        if (!AddressSpace::get().readable(ptr, sizeof(u32))) return fail(998);
+        u32 cb;
+        std::memcpy(&cb, gp<void>(ptr), sizeof(cb));
+        if (cb != size) return fail(87);
+        bool on = session_color_mode() == ColorMode::HighContrast;
+        return output(ptr, HighContrast{size, 2u | u32(on), 0}); // HCF_AVAILABLE | HCF_HIGHCONTRASTON
+    }
     case 0x59: return output(ptr, u64{0x04090409}); // SPI_GETDEFAULTINPUTLANG, even without a keyboard DLL
     case 0x05: return output(ptr, 1); // border
     case 0x0a: return output(ptr, 31); // keyboard speed

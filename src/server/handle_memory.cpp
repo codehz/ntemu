@@ -301,6 +301,9 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (op == Op::RegisterThemeHook) {
                 bool active = in.r8();
                 if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
+                // The light Aero atlas overrides system colors.
+                if (active && session.user_table->color_mode() != ColorMode::Default)
+                    return reply_status(conn, st::NOT_SUPPORTED);
                 if (!session.theme_publisher && active) {
                     if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
                             return entry.second.producer == conn.pid;

@@ -8,6 +8,7 @@ from pathlib import Path
 
 env = dict(os.environ, NTEMU_SERVER=str(Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'),
            NTEMU_X11_DPI='96')
+env.pop('NTEMU_COLOR_MODE', None)
 env.setdefault('NTEMU_DISPLAY', 'headless')
 base = ['build/ntemu', '--log', '0']
 publisher = base + ['build/nttheme.exe']
@@ -92,3 +93,9 @@ if classic != 'user_theme classic ok\n':
 print(classic, end='')
 for control in ('user_common', 'user_common6'):
     print(run(base + [f'build/tests/{control}.exe']), end='')
+
+for mode in ('dark', 'high-contrast'):
+    env.update(NTEMU_COLOR_MODE=mode, NTEMU_SERVER=str(Path('build').resolve() / f'{uuid.uuid4().hex}.sock'))
+    if run(consumer + ['--' + mode]) != 'palette ok\n':
+        raise RuntimeError(f'{mode} system colors failed')
+    print(mode, 'palette ok')

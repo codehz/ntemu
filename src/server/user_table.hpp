@@ -1,6 +1,7 @@
 #pragma once
 #include <unordered_map>
 #include "nt.hpp"
+#include "system_colors.hpp"
 #include "gdi/gdi_font.hpp"
 
 namespace nt {
@@ -205,6 +206,7 @@ struct UserShared {
     MenuBlock menu_blocks[512];
     // Private image pixels live in the client; only publish handle identity here.
     u64 private_cursors[capacity];
+    ColorMode color_mode;
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -231,6 +233,7 @@ public:
     UserTable(const UserTable&) = delete;
     UserTable& operator=(const UserTable&) = delete;
     int fd() const { return fd_; }
+    ColorMode color_mode() const { return view_->color_mode; }
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

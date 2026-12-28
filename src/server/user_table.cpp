@@ -1,6 +1,7 @@
 #include "user_table.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include "system_colors.hpp"
 #include <fcntl.h>
@@ -94,9 +95,15 @@ UserTable::UserTable() {
     // USER32 repeats scroll commands at one eighth of the double-click time.
     view_->double_click_time = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
-    static_assert(sizeof(system_colors) == sizeof(view_->colors));
-    std::copy_n(system_colors, std::size(system_colors), view_->colors);
-    for (u64 i = 0; i < std::size(system_colors); ++i) view_->color_brushes[i] = 0x900020 + i;
+    // Fixed for the server lifetime: clients cache stock brushes.
+    const char* mode = std::getenv("NTEMU_COLOR_MODE");
+    if (mode && !std::strcmp(mode, "dark")) view_->color_mode = ColorMode::Dark;
+    else if (mode && !std::strcmp(mode, "high-contrast")) view_->color_mode = ColorMode::HighContrast;
+    else view_->color_mode = ColorMode::Default;
+    const auto& colors = view_->color_mode == ColorMode::Dark ? dark_colors :
+                         view_->color_mode == ColorMode::HighContrast ? contrast_colors : default_colors;
+    std::copy_n(colors, std::size(view_->colors), view_->colors);
+    for (u64 i = 0; i < std::size(view_->colors); ++i) view_->color_brushes[i] = 0x900020 + i;
     // USER32 compares the actual handle before deciding whether to draw a track edge.
     view_->gray_brush = gray_pattern_brush;
     view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel

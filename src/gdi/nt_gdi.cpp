@@ -422,6 +422,7 @@ u64 init_gdi() {
         gp<u64>(table + metadata + 0xb0)[id] = stock[id];
     }
     // GetSysColorBrush reads these handles directly from session SERVERINFO.
+    const auto& system_colors = session_colors();
     for (u32 i = 0; i < std::size(system_colors); ++i) {
         GdiObject o;
         o.graphic.color = system_colors[i];

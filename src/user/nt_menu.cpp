@@ -186,7 +186,7 @@ NTSYS(NtUserDrawMenuBar) {
 }
 
 void color(cairo_t* cr, int index) {
-    auto rgb = system_colors[index];
+    auto rgb = session_colors()[index];
     cairo_set_source_rgb(cr, (rgb & 255) / 255., ((rgb >> 8) & 255) / 255., (rgb >> 16) / 255.);
 }
 
@@ -208,6 +208,7 @@ u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vec
     return paint_theme(c, s, dpi, false, parts,
         [s, bar, dpi, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
             if (ink) {
+                const auto& system_colors = session_colors();
                 for (auto& run : runs) {
                     if (run.color == system_colors[17]) run.color = ink->disabled;
                     else if (run.color == system_colors[14]) run.color = ink->hot;
@@ -262,6 +263,7 @@ struct Popup {
         color(cr, 4); // COLOR_MENU
         cairo_paint(cr);
         std::vector<MenuRun> runs;
+        const auto& system_colors = session_colors();
         int left = inset(), right = width - left, y = left;
         std::vector<ThemePart> parts;
         bool themed = theme_available();
@@ -300,7 +302,7 @@ struct Popup {
                 cairo_rectangle(cr, left, y, right - left, h);
                 cairo_fill(cr);
             }
-            int ink = !item.enabled ? 17 : selected == i ? 14 : 7;
+            int ink = selected == i && !themed ? 14 : !item.enabled ? 17 : selected == i ? 14 : 7;
             int top = item.text_top(y);
             runs.push_back({item.label.caption, left + px(menu_gutter), top, system_colors[ink],
                             cues ? item.label.mnemonic : -1});
@@ -779,6 +781,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     int index = 0;
     bool active = tracking && tracking->owner.hwnd == w.hwnd;
     std::vector<MenuRun> runs;
+    const auto& system_colors = session_colors();
     std::vector<ThemePart> parts;
     bool themed = theme_available();
     if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND

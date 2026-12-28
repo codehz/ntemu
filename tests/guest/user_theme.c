@@ -30,6 +30,10 @@ API HANDLE SelectObject(HANDLE, HANDLE);
 API BOOL GdiFlush(void);
 API BOOL DeleteObject(HANDLE);
 API BOOL DeleteDC(HANDLE);
+API DWORD GetSysColor(int);
+API HANDLE GetSysColorBrush(int);
+API BOOL SystemParametersInfoW(unsigned, unsigned, void*, unsigned);
+API int FillRect(HANDLE, const Bounds*, HANDLE);
 
 enum { BP_PUSHBUTTON = 1, TMT_TEXTCOLOR = 3803, TMT_BGTYPE = 4001,
        BT_IMAGEFILE = 0, WIDTH = 80, HEIGHT = 24 };
@@ -143,6 +147,27 @@ void mainCRTStartup(void) {
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!lstrcmpA(arg, "--watch")) watch();
+    BOOL contrast = !lstrcmpA(arg, "--high-contrast");
+    if (contrast || !lstrcmpA(arg, "--dark")) {
+        struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
+        CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0));
+        CHECK((hc.flags & 1) == contrast);
+        CHECK(GetSysColor(5) == (contrast ? 0 : 0x202020));
+        CHECK(GetSysColor(8) == (contrast ? 0xffffff : 0xf2f2f2));
+        HANDLE dc = CreateCompatibleDC(0);
+        Info info = {sizeof(info), 2, -1, 1, 32};
+        DWORD* pixels = 0;
+        HANDLE bitmap = CreateDIBSection(dc, &info, 0, (void**)&pixels, 0, 0);
+        CHECK(dc && bitmap && pixels && SelectObject(dc, bitmap));
+        Bounds left = {0,0,1,1}, right = {1,0,2,1};
+        CHECK(FillRect(dc, &left, GetSysColorBrush(13)));
+        CHECK(FillRect(dc, &right, GetSysColorBrush(14)) && GdiFlush());
+        CHECK((pixels[0] & 0xffffff) == (contrast ? 0xffff00 : 0x005099));
+        CHECK((pixels[1] & 0xffffff) == (contrast ? 0 : 0xffffff));
+        CHECK(DeleteDC(dc) && DeleteObject(bitmap));
+        test_out("palette ok\n");
+        ExitProcess(0);
+    }
     if (!lstrcmpA(arg, "--classic")) {
         CHECK(!IsThemeActive() && !IsAppThemed());
         CHECK(!OpenThemeData(0, L"Button"));
