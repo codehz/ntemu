@@ -8,6 +8,7 @@
 #include "menu.hpp"
 #include "menu_text.hpp"
 #include "system_colors.hpp"
+#include "theme_paint.hpp"
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
@@ -200,6 +201,23 @@ struct Canvas {
     ~Canvas() { cairo_destroy(cr); }
 };
 
+// Keep menu geometry and input identical in both modes. Draw decoration
+// first, then use the same LPK text path for labels and accelerators.
+u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vector<ThemePart> parts,
+                std::vector<MenuRun> runs, WindowCompletion done) {
+    return paint_theme(c, s, dpi, false, parts,
+        [s, bar, dpi, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
+            if (ink) {
+                for (auto& run : runs) {
+                    if (run.color == system_colors[17]) run.color = ink->disabled;
+                    else if (run.color == system_colors[14]) run.color = ink->hot;
+                    else run.color = ink->normal;
+                }
+            }
+            return paint_menu_text(next, s, bar, dpi, std::move(runs), std::move(done));
+        });
+}
+
 struct Popup {
     u64 menu = 0, popup = 0;
     int x, y, width = 0, selected = -1;
@@ -245,11 +263,20 @@ struct Popup {
         cairo_paint(cr);
         std::vector<MenuRun> runs;
         int left = inset(), right = width - left, y = left;
+        std::vector<ThemePart> parts;
+        bool themed = theme_available();
+        if (themed) {
+            int edge = px(1);
+            parts.push_back({10, 0, 0, 0, width, s->height}); // MENU_POPUPBORDERS
+            parts.push_back({9, 0, edge, edge, width - edge, s->height - edge});
+            parts.push_back({13, 0, left, y, left + px(menu_gutter - 2), s->height - left});
+        }
         cairo_set_line_width(cr, px(2));
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
             int h = item.height(), mid = y + h / 2;
             if (item.separator) {
+                if (themed) parts.push_back({15, 0, left + px(menu_gutter), y, right, y + h});
                 color(cr, 16);
                 cairo_rectangle(cr, left, mid, right - left, 1);
                 cairo_fill(cr);
@@ -258,6 +285,15 @@ struct Popup {
                 cairo_fill(cr);
                 y += h;
                 continue;
+            }
+            if (themed) {
+                int state = (item.enabled ? 1 : 3) + (selected == i);
+                parts.push_back({14, state, left, y, right, y + h}); // MENU_POPUPITEM
+                if (item.checked) {
+                    parts.push_back({12, item.enabled ? 2 : 1, left, y, left + px(20), y + h});
+                    parts.push_back({11, item.enabled ? 1 : 2, left, y, left + px(20), y + h});
+                }
+                if (item.submenu) parts.push_back({16, item.enabled ? 1 : 2, right - px(menu_arrow), y, right, y + h});
             }
             if (selected == i) {
                 color(cr, 29);
@@ -289,7 +325,7 @@ struct Popup {
         cairo_set_line_width(cr, 1);
         cairo_rectangle(cr, .5, .5, width - 1, s->height - 1);
         cairo_stroke(cr);
-        return paint_menu_text(c, s, false, dpi, std::move(runs), std::move(done));
+        return themed_menu(c, s, false, dpi, std::move(parts), std::move(runs), std::move(done));
     }
 };
 
@@ -743,9 +779,16 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     int index = 0;
     bool active = tracking && tracking->owner.hwnd == w.hwnd;
     std::vector<MenuRun> runs;
+    std::vector<ThemePart> parts;
+    bool themed = theme_available();
+    if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;
         ++index;
+        if (themed) {
+            int state = (item.enabled ? 1 : 4) + (selected ? 2 : 0);
+            parts.push_back({8, state, x, y, std::min(x + item.width(), w.width - f.left), y + height});
+        }
         if (selected) {
             color(cr, 29);
             cairo_rectangle(cr, x, y, item.width(), height);
@@ -756,7 +799,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
                         active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();
     }
-    return paint_menu_text(c, s, true, w.dpi, std::move(runs), std::move(done));
+    return themed_menu(c, s, true, w.dpi, std::move(parts), std::move(runs), std::move(done));
 }
 
 u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {

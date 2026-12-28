@@ -195,7 +195,7 @@ build/nttheme.exe: tools/nttheme.c tests/guest/win.h
 	$(LLD_WIN) build/nttheme.obj /usr/lib/wine/x86_64-windows/libntdll.a /out:$@
 
 .PHONY: user-theme
-user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe
+user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe
 	python3 tests/user_theme.py
 
 GUI_TESTS += user_theme

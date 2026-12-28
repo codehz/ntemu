@@ -59,6 +59,7 @@ with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
         if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
             raise RuntimeError('themed common controls failed')
         print('user_common6 Aero ok')
+        print(run(base + ['build/tests/user_menu.exe']), end='')
         with sp.Popen(consumer + ['--watch'], env=env, stdout=sp.PIPE, bufsize=0) as watcher:
             try:
                 expect(watcher, 'watching')

@@ -3,6 +3,7 @@
 #include <cstring>
 #include "frame.hpp"
 #include "menu.hpp"
+#include "theme_paint.hpp"
 #include "frame_geometry.hpp"
 #include "gdi/gdi.hpp"
 #include "kernel_client.hpp"
@@ -13,7 +14,7 @@
 
 namespace nt {
 namespace {
-void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width) {
+void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width, const ThemeInk* ink) {
     cairo_translate(cr, m.border, m.border);
     width -= 2 * m.border;
     if (width <= 0) return;
@@ -27,7 +28,7 @@ void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width) {
         cairo_move_to(cr, x, y);
         cairo_line_to(cr, end_x, end_y);
     };
-    for (int i = 0; i < m.buttons; ++i) {
+    for (int i = 0; !ink && i < m.buttons; ++i) {
         double x = (width - i * m.button - m.button / 2) / scale, y = (m.caption / 2) / scale;
         bool enabled = !i || (w.style & (i == 1 ? 0x10000 : 0x20000));
         cairo_set_source_rgba(cr, 1, 1, 1, enabled ? 1 : 0.35);
@@ -51,7 +52,8 @@ void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width) {
     if (available <= 0 || w.title.empty()) return;
     cairo_rectangle(cr, 0, 0, available, m.caption / scale);
     cairo_clip(cr);
-    cairo_set_source_rgb(cr, 1, 1, 1);
+    u32 rgb = ink ? ink->normal : 0xffffff;
+    cairo_set_source_rgb(cr, (rgb & 255) / 255., ((rgb >> 8) & 255) / 255., ((rgb >> 16) & 255) / 255.);
     cairo_set_font_size(cr, 13);
     cairo_move_to(cr, 6, m.caption / (2 * scale) + 5);
     cairo_show_text(cr, narrow(w.title).c_str());
@@ -105,24 +107,47 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
     if (w.parent || (!m.border && !m.caption && !has_menu(w))) return done(c, 0);
     auto s = surface(w.hwnd);
     if (!s) return done(c, 0);
-    auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
-        CAIRO_FORMAT_RGB24, s->width, s->height, s->width * 4);
-    auto cr = cairo_create(image);
-    // Do not overwrite the client even when WM_NCPAINT follows WM_PAINT.
-    int b = m.border;
-    if (active) cairo_set_source_rgb(cr, 0.10, 0.29, 0.48);
-    else cairo_set_source_rgb(cr, 0.36, 0.39, 0.42);
-    cairo_rectangle(cr, 0, 0, s->width, b + m.caption);
-    cairo_rectangle(cr, 0, s->height - b, s->width, b);
-    cairo_rectangle(cr, 0, 0, b, s->height);
-    cairo_rectangle(cr, s->width - b, 0, b, s->height);
-    cairo_fill(cr);
-    if (m.caption) draw_caption(cr, w, m, s->width);
-    cairo_destroy(cr);
-    cairo_surface_destroy(image);
-    if (has_menu(w)) return draw_menu(c, w, std::move(s), std::move(done));
-    present(*s, 0, 0, s->width, s->height);
-    return done(c, 0);
+    int b = m.border, width = s->width, height = s->height;
+    int top = std::min(height, b + m.caption);
+    std::vector<ThemePart> parts;
+    if (theme_available() && m.caption && width > 2*b) {
+        int state = active ? 1 : 2;
+        bool tool = w.exstyle & 0x80, maximized = w.style & 0x1000000;
+        // WINDOW: caption, left/right/bottom frame, and the system buttons.
+        parts.push_back({(maximized ? 5 : 1) + tool, state, 0, 0, width, top});
+        if (b) {
+            int edge = tool ? 10 : 7;
+            parts.push_back({edge, state, 0, top, b, height - b});
+            parts.push_back({edge + 1, state, width - b, top, width, height - b});
+            parts.push_back({edge + 2, state, 0, height - b, width, height});
+        }
+        for (int i = 0; i < m.buttons; ++i) {
+            int right = width - b - i*m.button;
+            int part = i == 0 ? (tool ? 19 : 18) : i == 1 ? (maximized ? 21 : 17) : 15;
+            bool enabled = !i || (w.style & (i == 1 ? 0x10000 : 0x20000));
+            parts.push_back({part, enabled ? 1 : 4, std::max(b, right - m.button), b, right, top});
+        }
+    }
+    return paint_theme(c, s, w.dpi, true, parts, [=](Call& next, const ThemeInk* ink) mutable {
+        auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
+            CAIRO_FORMAT_RGB24, width, height, width * 4);
+        auto cr = cairo_create(image);
+        if (!ink) {
+            if (active) cairo_set_source_rgb(cr, 0.10, 0.29, 0.48);
+            else cairo_set_source_rgb(cr, 0.36, 0.39, 0.42);
+            cairo_rectangle(cr, 0, 0, width, top);
+            cairo_rectangle(cr, 0, height - b, width, b);
+            cairo_rectangle(cr, 0, 0, b, height);
+            cairo_rectangle(cr, width - b, 0, b, height);
+            cairo_fill(cr);
+        }
+        if (m.caption) draw_caption(cr, w, m, width, ink);
+        cairo_destroy(cr);
+        cairo_surface_destroy(image);
+        if (has_menu(w)) return draw_menu(next, w, s, std::move(done));
+        present(*s, 0, 0, width, height);
+        return done(next, 0);
+    });
 }
 
 u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
