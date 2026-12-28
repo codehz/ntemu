@@ -222,6 +222,18 @@ NTSYS(NtOpenSection) {
     if (!nt::ok(s)) return s;
     LOG_TRACE("[section] open %s", narrow(path).c_str());
     u32 flags = handle_attributes(c.arg(2));
+    // The process manifest takes precedence over even a previously cached
+    // System32 section. Never publish the redirected image under KnownDlls.
+    const auto& controls = common_controls_path();
+    if (!controls.empty() && upcase(path) == u"\\KNOWNDLLS\\COMCTL32.DLL") {
+        ResolvedPath rp;
+        s = resolve_nt_path(controls, rp);
+        if (!ok(s)) return s;
+        auto image = make_image_section(rp.host, controls, s);
+        if (!image) return s;
+        *gp<u64>(c.arg(0)) = handles().insert(image, c.arg32(1), flags);
+        return st::SUCCESS;
+    }
     auto si = client().open_section(path, flags);
     std::shared_ptr<SectionImage> sec;
     if (si.status == st::OBJECT_NAME_NOT_FOUND) {

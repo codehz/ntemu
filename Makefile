@@ -1,6 +1,7 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -fno-omit-frame-pointer -pthread
 LDLIBS ?= -luring -lssl -lcrypto -lidn2
+LDLIBS += -lexpat
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
 INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host syscalls

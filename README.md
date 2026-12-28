@@ -19,7 +19,7 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 ## 快速开始
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
-异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
+异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、Expat、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
 软件绘图需要 Cairo。构建按开发包自动启用独立显示后端：X11/XWayland 需要 xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon、xkbcommon-x11；原生 Wayland 需要 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。`make WAYLAND= X11=` 可跳过显示宿主。
 安装 `xcb-present` 开发包后，支持 Present 的 X11/XWayland 会按宿主刷新节奏提交画面，不需要指定刷新率。
 

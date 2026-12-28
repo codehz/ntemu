@@ -30,6 +30,7 @@ struct ImageInfo {
     u32 file_size = 0;
     bool contains_code = false;
     u32 reloc_rva = 0, reloc_size = 0;
+    u32 resource_rva = 0, resource_size = 0;
     struct Sec {
         char name[9];
         u32 va, vsize, raw_off, raw_size, chars;
@@ -84,5 +85,7 @@ SectionImageInformation image_information(const ImageInfo& img);
 u64 pe_export(u64 base, const char* name);
 void pe_exports(u64 base, const std::function<void(const char* name, u64 va)>& fn);
 std::vector<u8> pe_section_bytes(const std::string& host_path, const char* section);
+void activate_manifest(u64 base, const ImageInfo& image);
+const std::u16string& common_controls_path();
 
 }  // namespace nt

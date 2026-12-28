@@ -70,6 +70,8 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     const u8* dirs = oh + 0x70;
     const u32 ndirs = rd<u32>(dirs - 4);
     auto dir = [&](u32 i) { return i < ndirs && dirs + 8 * i + 8 <= hdr + n ? rd<u32>(dirs + 8 * i) : 0u; };
+    out.resource_rva = dir(2);
+    out.resource_size = out.resource_rva ? rd<u32>(dirs + 2 * 8 + 4) : 0;
     out.reloc_rva = dir(5);
     out.reloc_size = out.reloc_rva ? rd<u32>(dirs + 5 * 8 + 4) : 0;
     const u8* sh = oh + opt_size;

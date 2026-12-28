@@ -516,6 +516,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     note_module(eb, g_exe->img.size_of_image, image_nt);
     proc.image_base = eb;
     proc.image_path = image_nt;
+    activate_manifest(eb, g_exe->img);
     client().set_process_image(proc.pid, image_nt, spec.cmdline);
 
     // PEB.
