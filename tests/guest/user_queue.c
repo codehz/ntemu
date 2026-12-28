@@ -31,6 +31,8 @@ __declspec(dllimport) void PostQuitMessage(int);
 __declspec(dllimport) DWORD MsgWaitForMultipleObjectsEx(DWORD, const HANDLE*, DWORD, DWORD, DWORD);
 __declspec(dllimport) DWORD GetQueueStatus(DWORD);
 __declspec(dllimport) DWORD GetMessageTime(void);
+__declspec(dllimport) DWORD GetMessagePos(void);
+__declspec(dllimport) BOOL SetCursorPos(int, int);
 __declspec(dllimport) BOOL WaitMessage(void);
 __declspec(dllimport) DWORD QueueUserAPC(void (__stdcall *)(ULONG_PTR), HANDLE, ULONG_PTR);
 __declspec(dllimport) char* GetCommandLineA(void);
@@ -48,14 +50,18 @@ static void check_waits(void) {
     CHECK(MsgWaitForMultipleObjectsEx(0, 0, 30, QS_POSTMESSAGE, 0) == WAIT_TIMEOUT);
     CHECK(QueueUserAPC(apc, (HANDLE)-2, 55));
     CHECK(MsgWaitForMultipleObjectsEx(0, 0, 1000, QS_POSTMESSAGE, 2) == 0xc0 && delivered == 55);
+    CHECK(SetCursorPos(137, 92));
     CHECK(PostThreadMessageW(id, FIRST, 11, 0));
+    CHECK(SetCursorPos(213, 170));
     CHECK(MsgWaitForMultipleObjectsEx(1, &event, 1000, QS_POSTMESSAGE, 0) == WAIT_OBJECT_0 + 1);
     CHECK(PeekMessageW(&msg, 0, 0, 0, PM_NOREMOVE) && msg.message == FIRST);
     CHECK(GetMessageTime() == msg.time);
+    CHECK(msg.x == 137 && msg.y == 92 && GetMessagePos() == (137 | (92 << 16)));
     // Seen input remains queued, but is no longer a new wakeup.
     CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, 0) == WAIT_TIMEOUT);
     CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0);
     CHECK(PeekMessageW(&msg, 0, 0, 0, PM_REMOVE) && msg.wParam == 11);
+    CHECK(msg.x == 137 && msg.y == 92);
     CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT);
 
     CHECK(SetEvent(event));

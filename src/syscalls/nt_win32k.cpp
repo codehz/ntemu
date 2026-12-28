@@ -31,6 +31,7 @@ u64 attach_user_thread() {
 }
 
 thread_local u32 message_time;
+thread_local u32 message_pos;
 
 constexpr u32 ismex_send = 1, ismex_replied = 8;
 struct SentCall {
@@ -50,6 +51,7 @@ bool reply_sent(u64 result) {
 }
 
 NTSYS(NtUserReplyMessage) { return reply_sent(c.arg(0)); }
+NTSYS(NtUserGetMessagePos) { return message_pos; }
 
 NTSYS(NtUserGetThreadState) {
     switch (c.arg32(0)) {
@@ -365,10 +367,11 @@ u64 receive(Call& c, bool blocking) {
                 return call_window_proc(c, target.window, m.message, m.wparam, m.lparam,
                                         [blocking](Call& next, u64) { return receive(next, blocking); });
             }
-            const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, 0, 0, 0};
+            const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, m.x, m.y, 0};
             if (!AddressSpace::get().writable(c.arg(0), sizeof(msg))) return fail(998, error);
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
             message_time = m.time;
+            message_pos = u16(m.x) | (u32(m.y) << 16);
             return !blocking || m.message != 0x12;
         }
         if (!blocking) return 0;

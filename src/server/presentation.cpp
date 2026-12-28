@@ -24,7 +24,9 @@ bool Presentation::projectable(Server& srv, NtSession& s, const WindowInfo& w) {
 void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
     if (auto w = s.windows.get(hwnd)) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
-        post_display_message(s, w->tid, {message, u32(ms.count()), wp, lp, hwnd});
+        PostedMessage msg{message, u32(ms.count()), wp, lp, hwnd};
+        stamp_cursor(msg);
+        post_display_message(s, w->tid, msg);
     }
 }
 
@@ -56,7 +58,19 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
                          (r.op == WindowOp::SetLong && (r.index == -16 || r.index == -8));
     auto before = affects_input ? s.windows.get(hwnd) : nullptr;
     bool was_disabled = before && (before->style & 0x08000000);
+    // A moved or shrinking child leaves its old pixels on the shared surface.
+    WindowInfo old;
+    if (before && r.op == WindowOp::Position && !(r.flags & 8) && before->parent &&
+        (before->style & 0x10000000) && (before->x != r.window.x || before->y != r.window.y ||
+         before->width > r.window.width || before->height > r.window.height || !(r.window.style & 0x10000000))) {
+        old.parent = before->parent;
+        old.x = before->x;
+        old.y = before->y;
+        old.width = before->width;
+        old.height = before->height;
+    }
     result = s.windows.request(r, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
+    if (!result.error && old.parent) expose_parent(s, old, result.window);
     if (!result.error && r.op == WindowOp::Destroy) forget_window_messages(s, conn.tid, hwnd);
     if (!result.error && (r.op == WindowOp::Position || r.op == WindowOp::SetText ||
                           r.op == WindowOp::SetLayered || r.op == WindowOp::SetRegion ||

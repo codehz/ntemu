@@ -104,6 +104,7 @@ struct GdiObject {
     u32 color = 0;
     int width = 1, height = 1;
     std::vector<u32> bits;
+    bool monochrome = false;
     std::unique_ptr<DibStorage> dib;
     std::unique_ptr<DC> dc;
     std::vector<WindowRect> rects;
@@ -647,8 +648,11 @@ NTSYS(NtGdiCreateBitmap) {
         u64 data = c.arg(4), stride = ((u64(width) + 15) / 16) * 2;
         if (data && !AddressSpace::get().readable(data, stride * height)) return 0;
         u32 handle = make_bitmap(width, height, 0);
-        if (!handle || !data) return handle;
-        auto& pixels = find(handle, bitmap)->bits;
+        if (!handle) return 0;
+        auto mask = find(handle, bitmap);
+        mask->monochrome = true;
+        if (!data) return handle;
+        auto& pixels = mask->bits;
         for (u32 y = 0; y < height; ++y) {
             auto row = gp<u8>(data + stride * y);
             for (u32 x = 0; x < width; ++x)
@@ -692,6 +696,18 @@ NTSYS(NtGdiCreateSolidBrush) {
     std::lock_guard guard(lock);
     GdiObject o;
     o.color = c.arg32(0) & white;
+    return create(brush, std::move(o));
+}
+NTSYS(NtGdiCreatePatternBrushInternal) {
+    std::lock_guard guard(lock);
+    auto source = find(c.arg(0), bitmap);
+    if (!source || source->bits.empty()) return 0;
+    // A pattern brush outlives the source DDB.
+    GdiObject o;
+    o.width = source->width;
+    o.height = source->height;
+    o.monochrome = source->monochrome;
+    o.bits = source->bits;
     return create(brush, std::move(o));
 }
 NTSYS(NtGdiCreatePen) {
@@ -1007,17 +1023,35 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
     b = mapped_box(out.transform,b).intersect(d.clip);
     if (b.empty()) return true;
     u32 value;
+    auto tile = find(h, brush);
     switch (rop) {
+        case 0x005a0049: // PATINVERT
         case 0x00f00021: // PATCOPY
             value = color(d,h,brush);
             if (value == invalid) return h == stock[5];
             break;
-        case 0x00000042: value = 0; break;
-        case 0x00ff0062: value = white; break;
+        case 0x00000042: value = 0; tile = nullptr; break;
+        case 0x00ff0062: value = white; tile = nullptr; break;
         default: return false;
     }
     auto fill = [&](Box v) {
-        if (!v.empty()) for (i64 y = v.t; y < v.b; ++y) std::fill_n(out.at(v.l,y), v.r-v.l, swap_rb(value));
+        if (v.empty()) return;
+        bool invert = rop == 0x005a0049;
+        for (i64 y = v.t; y < v.b; ++y) {
+            auto pixel = out.at(v.l, y);
+            if (!tile || tile->bits.empty()) {
+                if (!invert) std::fill_n(pixel, v.r - v.l, swap_rb(value));
+                else for (i64 x = v.l; x < v.r; ++x) *pixel++ ^= swap_rb(value);
+                continue;
+            }
+            auto row = tile->bits.data() + (y % tile->height) * tile->width;
+            for (i64 x = v.l; x < v.r; ++x, ++pixel) {
+                auto p = row[x % tile->width];
+                if (tile->monochrome) p = swap_rb(p ? d.attr->background : d.attr->text);
+                if (invert) *pixel ^= p & white;
+                else *pixel = p;
+            }
+        }
     };
     if (d.mapping.clip) {
         for (auto r : *d.mapping.clip) fill(b.intersect({r.left,r.top,r.right,r.bottom}));

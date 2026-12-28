@@ -308,6 +308,26 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
     q.changed &= ~input_bits | q.present();
 }
 
+void expose_parent(NtSession& session, const WindowInfo& child, const WindowInfo& next) {
+    auto parent = session.windows.get(child.parent);
+    if (!parent || !(parent->style & 0x10000000)) return;
+    auto it = session.queues.find(parent->tid);
+    if (it == session.queues.end()) return;
+    auto f = frame_insets(*parent);
+    DamageRect client{0, 0, parent->width - f.left - f.right, parent->height - f.top - f.bottom};
+    auto bounds = [&](const WindowInfo& w) {
+        return client.intersect({w.x, w.y, i32(std::min<i64>(INT32_MAX, i64(w.x) + w.width)),
+                                 i32(std::min<i64>(INT32_MAX, i64(w.y) + w.height))});
+    };
+    auto old = bounds(child);
+    if (old.empty()) return;
+    Damage exposed;
+    exposed.pieces.push_back(old);
+    if (next.style & 0x10000000) exposed.subtract(bounds(next));
+    for (auto rect : exposed.pieces) it->second->redraw(parent->hwnd, rect, 5);
+    if (!exposed.pieces.empty()) session.user_table->set_dirty(parent->hwnd, true);
+}
+
 void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     auto it = session.queues.find(tid);
     if (it == session.queues.end()) return;
@@ -441,6 +461,8 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                 break;
             }
             if (it->second->messages.size() >= queue_limit) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+            if (auto display = displays.find(session.id); display != displays.end())
+                display->second.stamp_cursor(r.msg);
             it->second->post(r.msg, false);
             break;
         }
@@ -515,6 +537,10 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
         out.w64(msg.lparam);
         out.w64(msg.hwnd);
         out.w64(msg.cookie);
+        if (r.op == QueueOp::Get || r.op == QueueOp::Peek) {
+            out.w32(msg.x);
+            out.w32(msg.y);
+        }
     }
     reply(conn, out, fd);
 }

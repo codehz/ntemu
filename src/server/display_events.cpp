@@ -305,7 +305,9 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         u32 modifiers = 1 | ((keys[16] >> 7) << 2) | ((keys[17] >> 7) << 3) | ((keys[18] >> 7) << 4);
         for (u32 vk = 0xa0; vk <= 0xa5; ++vk)
             if (keys[vk] & 128) modifiers |= keyboard::modifier_bit(vk);
-        post_display_message(session, session.windows.get(target)->tid, {msg, 0, p.wp, p.lp, target, modifiers});
+        PostedMessage key{msg, 0, p.wp, p.lp, target, modifiers};
+        stamp_cursor(key);
+        post_display_message(session, session.windows.get(target)->tid, key);
         return;
     }
     if (msg >= 0x200 && msg <= 0x20e) {

@@ -12,6 +12,7 @@ struct Presentation {
     void surface(Server&, NtSession&, Conn&, BufIn&);
     void dispatch(Server&, NtSession&, u32 events);
     void collect(Server&, NtSession&, Clock::time_point& wake);
+    void stamp_cursor(PostedMessage& msg) const { msg.x = cursor_x; msg.y = cursor_y; }
 
 private:
     static bool projectable(Server&, NtSession&, const WindowInfo&);

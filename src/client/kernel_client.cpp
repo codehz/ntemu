@@ -272,6 +272,10 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
                              r.op == QueueOp::SetTimer ||
                              r.op == QueueOp::UpdateRegion || r.op == QueueOp::BeginPaint))
             reply.msg = {in.r32(), in.r32(), in.r64(), in.r64(), in.r64(), in.r64()};
+        if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek)) {
+            reply.msg.x = i32(in.r32());
+            reply.msg.y = i32(in.r32());
+        }
     }
     if (!in.ok) reply.status = st::UNSUCCESSFUL;
     return reply;

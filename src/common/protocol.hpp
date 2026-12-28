@@ -20,6 +20,7 @@ struct PostedMessage {
     u32 message = 0, time = 0;
     u64 wparam = 0, lparam = 0;
     u64 hwnd = 0, cookie = 0;
+    i32 x = 0, y = 0; // MSG.pt: screen coordinates at enqueue time
 };
 
 struct QueueRequest {

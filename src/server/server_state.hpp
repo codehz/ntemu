@@ -412,6 +412,7 @@ struct NtSession {
 void ensure_window_queue(NtSession& session, u64 tid);
 void post_display_message(NtSession&, u64 tid, PostedMessage msg);
 void clear_window_paint(NtSession&, u64 tid, u64 hwnd);
+void expose_parent(NtSession&, const WindowInfo& child, const WindowInfo& next);
 void forget_window_messages(NtSession&, u64 tid, u64 hwnd);
 void collect_user_timers(NtSession&, Clock::time_point now, Clock::time_point& wake);
 
