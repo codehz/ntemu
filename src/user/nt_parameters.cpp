@@ -55,6 +55,10 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x10002: // publisher's borrowed theme bitmap handle, not a pointer
         if (size >= UserShared::image_count || ptr > UINT32_MAX) return fail(87);
         return ok(client().set_theme_hook(8 + size, u32(ptr))) ? 1 : fail(5);
+    case 0x10003: // nttheme: scope extra resource enumeration to LoadTheme
+        if (size > 1 || ptr) return fail(87);
+        preload_theme_dpi = size != 0;
+        return 1;
     case 0x42: { // SPI_GETHIGHCONTRAST, x64 HIGHCONTRASTW
         struct HighContrast { u32 size, flags; u64 scheme; };
         if (size != sizeof(HighContrast)) return fail(87);

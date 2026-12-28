@@ -149,7 +149,9 @@ static void fail(const char* what, DWORD status) {
     test_fail(code, 1);
 }
 
-static HANDLE publish(void) {
+typedef BOOL (*Parameters)(DWORD, DWORD, void*, DWORD);
+
+static HANDLE publish(Parameters set) {
     // The server currently runs desktop applications in Console (1).
     DWORD id;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &id) || id != 1)
@@ -163,8 +165,10 @@ static HANDLE publish(void) {
     if (!load || file == INVALID_HANDLE_VALUE || !resources)
         test_fail("nttheme: missing Aero resources or loader\n", 1);
     HANDLE data, session, images;
+    if (!set(0x10003, 1, 0, 0)) test_fail("nttheme: cannot request DPI resources\n", 1);
     long hr = load(file, resources, path, L"NormalColor", L"NormalSize", &data, names.data, 260,
                    &session, names.session, 260, 0, &images, 0, 1);
+    set(0x10003, 0, 0, 0);
     if (hr < 0) fail("Aero load (check msstyles and matching MUI)", hr);
     DWORD* header = MapViewOfFile(session, 2, 0, 0, 0);
     if (!header || !(header[0] & 1) || !header[2] || !names.data[0] || !names.session[0])
@@ -201,9 +205,8 @@ static void activate(void) {
 
 // Borrow UxTheme's state strips. Properties 3..6 are the available image
 // plateaus in this Aero build. Not every class supplies every plateau.
-static void publish_images(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
-    static BOOL published;
-    if (published) return;
+static void publish_images(Parameters set) {
+    static unsigned long long published;
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
     HANDLE (*open)(HANDLE, const WORD*, DWORD) = GetProcAddress(ux, "OpenThemeDataForDpi");
     long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
@@ -221,14 +224,15 @@ static void publish_images(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
         HANDLE theme = open(0, families[i].name, 96);
         if (!theme) continue;
         for (DWORD scale = 0; scale < families[i].count; ++scale) {
+            DWORD slot = families[i].slot + scale;
+            if (published & (1ull << slot)) continue;
             HANDLE image = 0;
-            if (!bitmap(theme, families[i].part, 1, 3 + scale, 1, &image) && image &&
-                !set(0x10002, families[i].slot + scale, image, 0))
-                test_fail("nttheme: theme resource rejected\n", 1);
+            if (bitmap(theme, families[i].part, 1, 3 + scale, 1, &image) || !image) continue;
+            if (!set(0x10002, slot, image, 0)) test_fail("nttheme: theme resource rejected\n", 1);
+            published |= 1ull << slot;
         }
         close(theme);
     }
-    published = 1;
 }
 
 void mainCRTStartup(void) {
@@ -245,7 +249,9 @@ void mainCRTStartup(void) {
         }
     }
     if (*arg) test_fail("usage: nttheme [--stop|--classic|--aero|--reload|--light|--dark|--high-contrast]\n", 1);
-    HANDLE section = publish();
+    Parameters set_mode = GetProcAddress(LoadLibraryExW(L"win32u.dll", 0, 0x800), "NtUserSystemParametersInfo");
+    if (!set_mode) test_fail("nttheme: missing system parameters entry\n", 1);
+    HANDLE section = publish(set_mode);
     HANDLE requests[COMMAND_COUNT + 1];
     for (int i = 0; i < COMMAND_COUNT; ++i) {
         requests[i] = CreateEventA(0, 0, 0, commands[i].event);
@@ -253,9 +259,6 @@ void mainCRTStartup(void) {
     }
     BOOL (*deactivate)(void) = GetProcAddress(GetModuleHandleA("user32.dll"), "UnregisterUserApiHook");
     if (!deactivate) test_fail("nttheme: missing hook removal\n", 1);
-    BOOL (*set_mode)(DWORD, DWORD, void*, DWORD) =
-        GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserSystemParametersInfo");
-    if (!set_mode) test_fail("nttheme: missing system parameters entry\n", 1);
     HANDLE root = 0;
     HANDLE changed = requests[COMMAND_COUNT] = CreateEventA(0, 0, 0, 0);
     BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
@@ -277,6 +280,7 @@ void mainCRTStartup(void) {
             test_out("Classic ready\n");
         } else if (command == AERO) {
             activate();
+            if (mode != CONTRAST) publish_images(set_mode);
             test_out("Aero ready\n");
         } else {
             BOOL apply = 1;

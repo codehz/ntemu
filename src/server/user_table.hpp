@@ -213,6 +213,7 @@ struct UserShared {
     // increasing DPI plateaus each (ScrollBar, Window and Menu).
     static constexpr unsigned image_count = 44;
     u32 theme_images[image_count];
+    u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
@@ -243,7 +244,10 @@ public:
     ColorMode color_mode() const { return view_->color_mode; }
     bool system_dark() const { return view_->system_dark; }
     void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
-    void set_theme_image(unsigned slot, u32 handle) { view_->theme_images[slot] = handle; }
+    void set_theme_image(unsigned slot, u32 handle, u32 width = 0) {
+        view_->theme_widths[slot] = width;
+        __atomic_store_n(&view_->theme_images[slot], handle, __ATOMIC_RELEASE);
+    }
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

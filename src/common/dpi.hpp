@@ -12,6 +12,8 @@ u64 initialize_dpi_context(Call& c, u64 thread_info);
 u32 system_dpi();
 u32 current_dpi_context();
 u32 current_dpi();
+// Only the calling theme loader enumerates the additional resource plateau.
+extern thread_local bool preload_theme_dpi;
 // Convert physical monitor edges, not widths, to keep adjacent edges equal.
 constexpr i32 monitor_edge(i64 x, u32 physical, u32 effective) {
     if (!physical || physical == effective) return i32(x);

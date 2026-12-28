@@ -67,7 +67,7 @@ struct GridAxis {
 
 // Prefer the nearest native plateau, breaking ties in favor of downsampling.
 // A 19px caption glyph is a better source for 150% (20px) than 23px.
-const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, i64 width, i64 height) {
+const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, i64 width) {
     auto view = user_view();
     if (!view || !handle || g.sx || g.right != src.width) return &src;
     int frame = g.bottom - g.sy;
@@ -75,16 +75,33 @@ const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, 
     int count = src.height / frame, state = g.sy / frame;
     for (unsigned slot = 8; slot < UserShared::image_count; slot += 4) {
         if (view->theme_images[slot] != handle) continue;
+        // A window can cross outputs after launch. Score metadata first:
+        // only import the winning section on demand, not every intermediate
+        // plateau. A revoked candidate falls back to the next closest one.
         auto image = &src;
-        for (unsigned i = 1; i < 4; ++i) {
-            u32 sibling = view->theme_images[slot + i];
-            if (!sibling) continue;
+        unsigned tried = 0;
+        for (;;) {
+            i64 best = std::abs(width - src.width);
+            unsigned pick = 0;
+            u32 sibling = 0;
+            for (unsigned i = 1; i < 4; ++i) {
+                if (tried & (1u << i)) continue;
+                u32 h = __atomic_load_n(&view->theme_images[slot+i], __ATOMIC_ACQUIRE);
+                auto size = view->theme_widths[slot+i];
+                if (!h || size <= u32(src.width)) continue;
+                auto distance = std::abs(width - size);
+                if (distance > best) continue;
+                best = distance;
+                pick = i;
+                sibling = h;
+            }
+            if (!pick) break;
+            tried |= 1u << pick;
             auto candidate = lookup_bitmap(sibling);
             if (!candidate || !candidate->dib || !candidate->dib->session || candidate->height % count ||
-                candidate->width <= image->width || candidate->height <= image->height) continue;
-            if (candidate->width - width > width - image->width) break;
+                candidate->width <= src.width || candidate->height <= src.height) continue;
             image = candidate;
-            if (image->width >= width && image->height / count >= height) break;
+            break;
         }
         frame = image->height / count;
         g.right = image->width;
@@ -136,7 +153,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
             dc.theme_states = source.height / h;
         } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b && r-l > w && b-t > h) {
             // MENU_POPUPSUBMENU is a stretched, non-square state strip.
-            image = glyph_strip(source, handle, g, r-l, b-t);
+            image = glyph_strip(source, handle, g, r-l);
             glyph = image != &source || w != h;
         } else if (states == source.height / h && g.flags == (direct | alpha) &&
                    r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
@@ -154,7 +171,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                 if (glyph_clip) clip = dc.clip.intersect({l,t,r,b});
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
-                image = glyph_strip(source, handle, g, gw, gh);
+                image = glyph_strip(source, handle, g, gw);
                 glyph = true;
             }
         }

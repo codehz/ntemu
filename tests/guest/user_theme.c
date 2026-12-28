@@ -155,7 +155,7 @@ static void watch_dpi(void) {
     CHECK(hwnd);
     MSG msg;
     while (GetMessageW(&msg, 0, 0, 0) > 0) {
-        if (msg.msg == 0x100 && msg.wp == 27) break;
+        if (msg.msg == 0x10 || (msg.msg == 0x100 && msg.wp == 27)) break;
         DispatchMessageW(&msg);
     }
     CHECK(DestroyWindow(hwnd));
@@ -215,12 +215,8 @@ static void check_plateaus(const WORD* name) {
                 if (p[0] != p[1] || p[0] != p[26] || p[0] != p[27]) ++detail;
             }
         HANDLE native = 0;
-        if (!GetThemeBitmap(theme, part, 1, 4, 1, &native) && native) {
-            CHECK(detail > 8);
-        } else {
-            // On 96-only sessions the loader omits the second plateau.
-            CHECK(!detail && pixels[13 * 26 + 13]);
-        }
+        CHECK(!GetThemeBitmap(theme, part, 1, 4, 1, &native) && native);
+        CHECK(detail > 8);
     }
     CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
 }

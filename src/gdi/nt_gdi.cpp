@@ -3,6 +3,7 @@
 #include "boot.hpp"
 #include "csr.hpp"
 #include "dpi.hpp"
+#include "log.hpp"
 #include "frame_geometry.hpp"
 #include "gdi.hpp"
 #include "gdi_dc.hpp"
@@ -298,6 +299,7 @@ GraphicObject* lookup_bitmap(u64 h) {
     if (o) return &o->graphic;
     GdiObject obj;
     if (!session_image(obj.graphic, info, u32(h))) return nullptr;
+    LOG_TRACE("[theme] import bitmap=%x size=%dx%d", u32(h), obj.graphic.width, obj.graphic.height);
     install_session(u32(h), std::move(obj));
     return &objects.at(u32(h)).graphic;
 }

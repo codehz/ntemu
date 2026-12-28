@@ -79,6 +79,7 @@ struct DisplayBuffers {
 
     int width{}, height{};
     int logical_width{}, logical_height{}, factor{};
+    u32 source_dpi{};
     Damage pending;
     WindowRect caret{};
     u32 caret_mask{};
@@ -113,6 +114,7 @@ struct DisplayBuffers {
             source.device = info.st_dev;
             source.inode = info.st_ino;
         }
+        source_dpi = p.render_dpi;
         caret = p.caret;
         caret_mask = p.caret_mask;
         if (first) invalidate({0, 0, width, height});
@@ -122,6 +124,10 @@ struct DisplayBuffers {
 
     bool commit(wl_shm* shm, wl_surface* surface, xdg_surface* shell, const DisplayScale& scale,
                 const DisplayPacket& state) {
+        // A scale change publishes Show before WM_DPICHANGED has resized
+        // and painted the guest. Committing the old pixels with the new
+        // divisor would feed a spurious logical resize back through xdg.
+        if (source_dpi && state.render_dpi != source_dpi) return true;
         // The backing store is already rendered at render_dpi. With viewporter
         // attach it unchanged; only legacy integer buffer scaling needs a copy
         // at a different resolution (exactly divisible by the buffer scale).

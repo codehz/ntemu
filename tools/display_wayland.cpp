@@ -162,7 +162,7 @@ struct Host {
                     text_input.caret(win.surface, {units.logical(r.left), units.logical(r.top),
                                                   units.logical(r.right), units.logical(r.bottom)});
                 }
-                if (fd >= 0) win.buffers.update(p, fd);
+                if (fd >= 0 && p.render_dpi == win.state.render_dpi) win.buffers.update(p, fd);
                 else if (win.top && (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize))
                     input.drag(win.top, p);
             }

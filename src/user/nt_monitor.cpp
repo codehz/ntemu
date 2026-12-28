@@ -10,6 +10,7 @@
 #include "window_call.hpp"
 
 namespace nt {
+thread_local bool preload_theme_dpi;
 u32 system_dpi() {
     auto shared = user_view();
     return shared ? shared->primary_dpi : 96;
@@ -30,6 +31,7 @@ WindowReply monitor(u32 index) {
 }
 
 constexpr u32 first = 0x10000u | UserShared::first_monitor;
+constexpr u32 resource_monitor = first + UserShared::monitor_limit;
 
 // USER32's GetWindowRect and coordinate fast paths pass target then source
 // contexts. Per-monitor contexts have no embedded DPI, unlike system/unaware.
@@ -54,14 +56,16 @@ NTSYS(NtUserGetDpiForCurrentProcess) {
 
 NTSYS(NtUserGetDpiForMonitor) {
     auto index = c.arg(0) - first;
-    if (index >= UserShared::monitor_limit) return fail(1461);
+    bool resource = preload_theme_dpi && c.arg(0) == resource_monitor;
+    if (!resource && index >= UserShared::monitor_limit) return fail(1461);
     if (c.arg32(1) > 2) return fail(87);
-    auto reply = monitor(static_cast<u32>(index));
+    auto reply = monitor(resource ? 0 : static_cast<u32>(index));
     if (reply.error) return fail(1461);
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), 4) || !vm.writable(c.arg(3), 4)) return fail(998);
     bool physical = c.arg32(1) || (current_dpi_context() & 15) == 2;
-    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = physical ? static_cast<u32>(reply.value) : current_dpi();
+    auto dpi = resource ? 192u : physical ? static_cast<u32>(reply.value) : current_dpi();
+    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = dpi;
     return 1;
 }
 
@@ -82,10 +86,16 @@ struct Enumeration {
     u64 procedure, data;
     Rect clip;
     u32 index;
+    bool extra = preload_theme_dpi;
 };
 
 u64 enumerate(Call& c, Enumeration state) {
     while (state.index < UserShared::monitor_limit) {
+        // The pinned UxTheme loader derives its bitmap set from the system
+        // DPI and EnumDisplayMonitors. Supply one extra 200% target without
+        // changing the shared display list, system metrics or real handles.
+        bool resource = state.extra;
+        state.extra = false;
         auto reply = monitor(state.index);
         if (reply.error) return state.index ? 1 : fail(reply.error);
         auto& w = reply.window;
@@ -101,7 +111,7 @@ u64 enumerate(Call& c, Enumeration state) {
         Rect rect{std::max(w.x, state.clip.left), std::max(w.y, state.clip.top),
                   std::min(static_cast<i32>(static_cast<u32>(w.x) + w.width), state.clip.right),
                   std::min(static_cast<i32>(static_cast<u32>(w.y) + w.height), state.clip.bottom)};
-        auto handle = first + state.index++;
+        auto handle = resource ? resource_monitor : first + state.index++;
         if (rect.left >= rect.right || rect.top >= rect.bottom) continue;
         const auto rsp = c.rsp();
         auto ptr = align_down(rsp - sizeof(Rect), 16);

@@ -340,7 +340,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                     auto it = table.find(u16(handle));
                     if (!in.ok || it == table.end() || it->second.handle != handle || it->second.producer != conn.pid)
                         return reply_status(conn, st::INVALID_HANDLE);
-                    session.user_table->set_theme_image(command - 8, handle);
+                    session.user_table->set_theme_image(command - 8, handle, it->second.info.width);
                     return reply_status(conn, st::SUCCESS);
                 }
                 if (command == 7) {
