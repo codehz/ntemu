@@ -6,6 +6,7 @@
 #include "user_table.hpp"
 #include "vm.hpp"
 #include <cstring>
+#include <atomic>
 
 namespace nt {
 namespace {
@@ -55,11 +56,29 @@ u64 theme_module() {
     return 0;
 }
 
+// Guest-only callback. Resolve the private ABI through the guest loader, not
+// host RVAs. The publisher accepts only the matching 26100.9444 UxTheme.
 __attribute__((ms_abi, no_stack_protector))
-u64 set_dark(u64 hwnd, u32, u64 proc, u64) {
-    using SetTheme = i32 (__attribute__((ms_abi)) *)(u64, const char16_t*, const char16_t*);
-    const char16_t app[] = u"DarkMode_DarkTheme";
-    return reinterpret_cast<SetTheme>(proc)(hwnd, app, nullptr) == 0;
+u64 set_dark(u64 hwnd, u32 flags, u64 base, u64 loader) {
+    using Resolve = i32 (__attribute__((ms_abi)) *)(u64, void*, u32, void*);
+    auto resolve = reinterpret_cast<Resolve>(loader);
+    u32 (__attribute__((ms_abi)) *prefer)(u32);
+    u8 (__attribute__((ms_abi)) *allow)(u64, u8);
+    u8 (__attribute__((ms_abi)) *should_dark)();
+    i32 (__attribute__((ms_abi)) *set_theme)(u64, const char16_t*, const char16_t*);
+    if (resolve(base, nullptr, 135, &prefer) < 0 || resolve(base, nullptr, 133, &allow) < 0 ||
+        resolve(base, nullptr, 132, &should_dark) < 0 || resolve(base, nullptr, 196, &set_theme) < 0) return 0;
+    if (flags & 1) {
+        auto previous = prefer(2); // ForceDark for an explicit dark session
+        if (previous) prefer(previous); // preserve an application's own policy
+    }
+    if (!should_dark()) return 0;
+    allow(hwnd, 1);
+    if (!(flags & 2)) return 1;
+    // UxTheme adds DarkMode_ itself for opted-in windows, including when
+    // applications subsequently request Explorer via SetWindowTheme.
+    const char16_t explorer[] = u"Explorer", controls[] = u"DarkTheme";
+    return set_theme(hwnd, flags & 4 ? explorer : controls, nullptr) == 0;
 }
 } // namespace
 
@@ -70,20 +89,36 @@ bool theme_available() {
 
 // Apply a default only at creation. Later application overrides take precedence.
 u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
-    if (common_controls_path().empty())
-        return done(c, 0);
-    auto module = AddressSpace::get().section_at(w.class_instance);
-    if (!module || module->nt_path != common_controls_path()) return done(c, 0);
     auto base = theme_module();
-    auto proc = base ? pe_export(base, "SetWindowTheme") : 0;
-    if (!proc) return done(c, 0);
+    if (!base || *gp<u32>(base + *gp<u32>(base + 60) + 8) != 0x2bcdff75) return done(c, 0);
+    static const auto loader = pe_export(g_ntdll.base, "LdrGetProcedureAddress");
+    if (!loader) return done(c, 0);
+    static std::atomic<u64> initialized{};
+    u32 flags = initialized.exchange(base) != base ? 1 : 0;
+    auto module = AddressSpace::get().section_at(w.class_instance);
+    if (module && !common_controls_path().empty() && module->nt_path == common_controls_path()) {
+        flags |= 2;
+        auto name = upcase(w.class_name);
+        if (name == u"SYSTREEVIEW32" || name == u"SYSLISTVIEW32") flags |= 4;
+        if (name == u"SYSTREEVIEW32") flags |= 8;
+    }
     WindowInfo entry{};
     entry.hwnd = w.hwnd;
     entry.pid = w.pid;
     entry.tid = w.tid;
     entry.dpi = w.dpi;
     entry.proc = reinterpret_cast<u64>(set_dark);
-    return call_window_proc(c, entry, 0, proc, 0, std::move(done));
+    if (!(flags & 8)) return call_window_proc(c, entry, flags, base, loader, std::move(done));
+    // Explorer styles the selection and glyphs, but TreeView keeps separate
+    // item colors. Initialize them before returning the HWND to the caller.
+    return call_window_proc(c, entry, flags, base, loader,
+        [w, done = std::move(done)](Call& next, u64 dark) mutable {
+            if (!dark) return done(next, 0);
+            return call_window_proc(next, w, 0x111d, 0, session_colors()[5], // TVM_SETBKCOLOR
+                [w, done = std::move(done)](Call& c, u64) mutable {
+                    return call_window_proc(c, w, 0x111e, 0, session_colors()[8], std::move(done)); // TVM_SETTEXTCOLOR
+                });
+        });
 }
 
 u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool caption,

@@ -137,7 +137,7 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX7 菜单和非客户区**：活动主题下使用原版 MENU 与 WINDOW 部件绘制菜单栏、弹窗、选中项、分隔线、勾选及子菜单标记、标题栏、边框与系统按钮。保留菜单文字、快捷键、命中区域和经典回退。Xvfb 在 96/192 DPI 检查原版记事本和注册表编辑器的菜单展开及窗口装饰；不含 DWM 合成、阴影或实体桌面人工验收。
 
-**UX8 系统配色与深色主题**：新建 `NTEMU_SERVER` 时设置 `NTEMU_COLOR_MODE=dark` 或 `high-contrast`。直接启动应用使用系统色；深色模式还可先启动 `build/ntemu build/nttheme.exe`，等待 `Aero ready` 后在同一服务中启动应用。弹出菜单使用原版 Aero 的 `DarkMode::Menu`，v6 控件创建时使用 `DarkMode_DarkTheme`。标题栏和菜单栏仍使用系统色，应用可覆盖控件主题，Regedit 左侧树仍呈浅色。高对比度拒绝 Aero 发布。`make user-theme` 检查系统色、选区画刷像素、`SPI_GETHIGHCONTRAST` 和原版深色按钮。Xvfb 在 96/192 DPI 检查记事本查找窗口和注册表编辑器菜单。不含系统沉浸式偏好、运行时配色切换或实体桌面验收。
+**UX8 系统配色与深色主题**：新建 `NTEMU_SERVER` 时设置 `NTEMU_COLOR_MODE=dark` 或 `high-contrast`。直接启动应用使用系统色；深色模式还可先启动 `build/ntemu build/nttheme.exe`，等待 `Aero ready` 后在同一服务中启动应用。窗口创建时通过原版 UxTheme 设置进程深色偏好并允许窗口使用深色资源，v6 树和列表使用 Explorer 主题，其他 v6 控件使用 DarkTheme。应用可自行改写偏好。弹出菜单使用 `DarkMode::Menu`，标题栏和菜单栏使用系统色。高对比度拒绝 Aero 发布。`make user-theme` 检查系统色、选区画刷、无障碍查询、按钮像素和进程/窗口偏好。Xvfb 在 96/192 DPI 检查记事本查找窗口和注册表编辑器菜单。未接入系统注册表偏好或运行时配色切换，未做实体桌面验收。
 
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 

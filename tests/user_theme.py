@@ -104,6 +104,9 @@ for mode in ('dark', 'high-contrast'):
             try:
                 expect(process, 'Aero ready')
                 print(run(consumer + ['--native-dark']), end='')
+                if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+                    raise RuntimeError('immersive controls failed')
+                print('immersive Explorer and application override ok')
                 run(publisher + ['--stop'])
                 if process.wait(timeout=10):
                     raise RuntimeError('dark publisher shutdown failed')
