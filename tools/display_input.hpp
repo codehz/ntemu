@@ -146,7 +146,7 @@ private:
 
     void key(u32 code, bool down, bool held = false) {
         if (!focus) return;
-        translation.key(state, code, down, [this](u32 msg, u32 wp, u32 lp) { message(focus, msg, wp, lp); });
+        translation.key(state, code, down, [this](u32 msg, u32 wp, u64 lp) { message(focus, msg, wp, lp); });
         if (!down) {
             if (repeating == code) repeating = 0;
             return;

@@ -53,6 +53,19 @@ void mainCRTStartup(void) {
     HANDLE parent = create_window(wc.lpszClassName, L"", 0);
     HANDLE child = create_window(wc.lpszClassName, L"", parent);
     CHECK(DestroyWindow(child) && destroyed == 1);
+    HANDLE (*create_a)(DWORD, const char*, const char*, DWORD, int, int, int, int,
+                       HANDLE, HANDLE, HANDLE, void*) = GetProcAddress(GetModuleHandleA("user32.dll"), "CreateWindowExA");
+    LONG_PTR (*send_a)(HANDLE, DWORD, ULONG_PTR, LONG_PTR) = GetProcAddress(GetModuleHandleA("user32.dll"), "SendMessageA");
+    CHECK(create_a && send_a);
+    HANDLE label = create_a(0, "Static", "odd", WS_CHILD, 0, 0, 60, 20, parent, 0, instance, 0);
+    WORD wide[4];
+    CHECK(label && SendMessageW(label, 0xd, 4, (LONG_PTR)wide) == 3);
+    CHECK(wide[0] == 'o' && wide[1] == 'd' && wide[2] == 'd' && !wide[3]);
+    CHECK(send_a(label, 0xc, 0, (LONG_PTR)"abcd"));
+    char bytes[6] = {0, 0, 0, '!', 0, 0};
+    CHECK(send_a(label, 0xd, 3, (LONG_PTR)bytes) == 2);
+    CHECK(bytes[0] == 'a' && bytes[1] == 'b' && !bytes[2] && bytes[3] == '!');
+    CHECK(DestroyWindow(label));
 
     HANDLE controls = LoadLibraryW(L"comctl32.dll");
     CHECK(controls);

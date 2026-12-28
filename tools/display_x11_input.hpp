@@ -40,7 +40,7 @@ class XInput {
     void key(DisplayPacket& p, const xcb_key_press_event_t& e, bool down) {
         // Core events contain the effective modifiers and group before the key transition.
         if (state) xkb_state_update_mask(state, e.state & 255, 0, 0, 0, 0, (e.state >> 13) & 3);
-        translation.key(state, e.detail - 8, down, [&](u32 msg, u32 wp, u32 lp) {
+        translation.key(state, e.detail - 8, down, [&](u32 msg, u32 wp, u64 lp) {
             p.message = msg;
             p.wp = wp;
             p.lp = lp;

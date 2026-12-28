@@ -148,8 +148,20 @@ NTSYS(NtUserSetKeyboardState) {
 NTSYS(NtUserTranslateMessage) {
     if (!AddressSpace::get().readable(c.arg(0), 48)) return fail(998);
     u32 message = *gp<u32>(c.arg(0) + 8);
-    // Display events already carry XKB's WM_SYSCHAR. Posted key messages
-    // lack the server modifier snapshot and need translation here instead.
+    if ((message == 0x100 || message == 0x104) && modifiers) {
+        u32 text = *gp<u32>(c.arg(0) + 44);
+        if (text && text <= 0x10ffff) {
+            auto post_unit = [&](u32 ch) {
+                QueueRequest post{QueueOp::Post};
+                post.msg = {message + 2, 0, ch, *gp<u64>(c.arg(0) + 24), *gp<u64>(c.arg(0))};
+                return ok(client().user_queue(post).status);
+            };
+            if (text <= 0xffff) return post_unit(text);
+            text -= 0x10000;
+            return post_unit(0xd800 + (text >> 10)) && post_unit(0xdc00 + (text & 1023));
+        }
+    }
+    // Posted key messages lack the display's XKB translation.
     if (message == 0x104 && !modifiers) {
         u64 vk = *gp<u64>(c.arg(0) + 16), lp = *gp<u64>(c.arg(0) + 24);
         if ((lp & (1u << 29)) && vk >= 'A' && vk <= 'Z') {

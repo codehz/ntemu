@@ -88,8 +88,12 @@ public:
         bool sys = alt || (vk == 18 && !mod(XKB_MOD_NAME_CTRL)) || vk == 0x79;
         u32 lp = 1 | ((packed >> 8) << 16) | (alt ? 1u << 29 : 0) |
                  (down ? (held ? 1u << 30 : 0) : 0xc0000000u);
-        if (vk) send((sys ? 0x104 : 0x100) + !down, vk, lp);
-        if (!down || !state) return;
+        auto key_event = [&](u32 text = 0) {
+            // Carry XKB's scalar in the private half of the transport lp.
+            // TranslateMessage, not key delivery, generates ordinary text.
+            if (vk) send((sys ? 0x104 : 0x100) + !down, vk, lp | (u64(text) << 32));
+        };
+        if (!down || !state) return key_event();
         u32 msg = sys ? 0x106 : 0x102;
         auto emit = [&](u32 ch) {
             if (ch > 0xffff) {
@@ -103,12 +107,14 @@ public:
         if (compose && xkb_compose_state_feed(compose, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
             switch (xkb_compose_state_get_status(compose)) {
                 case XKB_COMPOSE_COMPOSING:
+                    key_event();
                     if (auto accent = spacing(sym)) {
                         pending = accent;
                         send(msg + 1, accent, lp);
                     }
                     return;
                 case XKB_COMPOSE_COMPOSED: {
+                    key_event();
                     pending = 0;
                     // Compose rules can produce strings, not just a single keysym.
                     char buf[64];
@@ -131,17 +137,20 @@ public:
                 }
                 case XKB_COMPOSE_CANCELLED:
                     xkb_compose_state_reset(compose);
+                    key_event();
                     if (pending && sym != XKB_KEY_Escape && sym != XKB_KEY_BackSpace) emit(pending);
                     pending = 0;
-                    break;
+                    if (auto ch = xkb_state_key_get_utf32(state, code + 8); ch && ch != 127) emit(ch);
+                    return;
                 case XKB_COMPOSE_NOTHING: break;
             }
         }
         // Ctrl-letter commands may be consumed by an accelerator. Only
         // TranslateMessage can tell whether to generate the control code.
-        if (vk >= 'A' && vk <= 'Z' && mod(XKB_MOD_NAME_CTRL) && !mod(XKB_MOD_NAME_ALT)) return;
+        if (vk >= 'A' && vk <= 'Z' && mod(XKB_MOD_NAME_CTRL) && !mod(XKB_MOD_NAME_ALT)) return key_event();
         u32 ch = xkb_state_key_get_utf32(state, code + 8);
-        if (ch && ch != 127) emit(ch);
+        if (vk) key_event(ch == 127 ? 0 : ch);
+        else if (ch && ch != 127) emit(ch);
     }
 };
 } // namespace nt

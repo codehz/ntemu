@@ -54,18 +54,19 @@ bool arm_selection(Endpoint& ep) {
     if (selection->watch) return true;
     short interest = 0;
     auto mask = selection->mask;
-    if (mask & (1 | 128)) interest |= POLLIN;
+    u32 readable = ep.listening ? 128 : 1;
+    if (mask & readable) interest |= POLLIN;
     if (mask & 2) interest |= POLLPRI;
     if (mask & 4) interest |= POLLOUT;
     if (mask & 8) interest |= POLLRDHUP;
     if (!interest && !(mask & 16)) return true;
-    selection->watch = watch_socket(ep.fd, interest, [weak = std::weak_ptr(selection)](int re) {
+    selection->watch = watch_socket(ep.fd, interest, [weak = std::weak_ptr(selection), readable](int re) {
         auto state = weak.lock();
         if (!state) return;
         std::lock_guard lk(state->mu);
         state->watch = 0;
         u32 events = 0;
-        if (re & POLLIN) events |= 1 | 128;
+        if (re & POLLIN) events |= readable;
         if (re & POLLPRI) events |= 2;
         if (re & POLLOUT) events |= 4;
         if (re & (POLLHUP | POLLRDHUP)) events |= 8;

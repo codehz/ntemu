@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <sys/epoll.h>
+#include <sys/socket.h>
 #include <sys/timerfd.h>
 #include <sys/eventfd.h>
 #include "boot.hpp"
@@ -34,7 +35,15 @@ NTSTATUS afd_poll(u64 in, u32 size, u64 out, u32 capacity, u64& info, std::uniqu
         auto file = ref_as<File>(e.handle, ObjType::File, s);
         if (!file || file->dev != File::Dev::Afd || file->fd < 0) return st::INVALID_HANDLE;
         short mask = 0;
-        if (e.events & (receive | accept_ready)) mask |= POLLIN;
+        // POLLIN denotes either queued connections or readable data, never
+        // both. WSAAsyncSelect can subscribe to both before connecting.
+        if (e.events & (receive | accept_ready)) {
+            int listening = 0;
+            socklen_t len = sizeof(listening);
+            if (getsockopt(file->fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &len)) return st::INVALID_HANDLE;
+            e.events &= ~(listening ? receive : accept_ready);
+            if (e.events & (receive | accept_ready)) mask |= POLLIN;
+        }
         if (e.events & expedited) mask |= POLLPRI;
         if (e.events & (send_ready | connect_ready)) mask |= POLLOUT;
         if (e.events & disconnect) mask |= POLLRDHUP;

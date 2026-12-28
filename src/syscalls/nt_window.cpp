@@ -43,17 +43,21 @@ struct CreateStruct {
 static_assert(sizeof(CreateStruct) == 0x50 && offsetof(CreateStruct, name) == 0x38);
 
 // Win32k LARGE_STRING lengths are byte counts, not UNICODE_STRING's USHORTs.
-bool read_string(u64 address, std::u16string& text, u64& ptr, u32 limit) {
+bool read_string(u64 address, std::u16string& text, u64& ptr, u32 limit, bool* ansi = nullptr) {
     struct LargeString { u32 length, capacity; u64 data; };
     auto& vm = AddressSpace::get();
     if (!address) return true;
     if (!vm.readable(address, sizeof(LargeString))) return false;
     auto s = *gp<LargeString>(address);
-    if (s.length & 1 || s.length > limit * 2 || s.length > s.capacity || (s.capacity >> 31)) return false;
+    bool bytes = s.capacity >> 31;
+    if (s.length > (s.capacity & 0x7fffffff) ||
+        (bytes ? (!ansi || s.length > limit) : ((s.length & 1) || s.length > limit * 2))) return false;
+    if (ansi) *ansi = bytes;
     ptr = s.data;
     if (!s.length) return true;
     if (!vm.readable(s.data, s.length)) return false;
-    text.assign(gp<const char16_t>(s.data), s.length / 2);
+    if (bytes) text.assign(gp<const unsigned char>(s.data), gp<const unsigned char>(s.data) + s.length);
+    else text.assign(gp<const char16_t>(s.data), s.length / 2);
     return true;
 }
 
@@ -132,7 +136,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     u32 atom = 0;
     if (class_ptr <= 0xffff) atom = class_ptr;
     else if (!read_string(c.arg(1), w.class_name, class_ptr, 255)) return fail(87);
-    if (!read_string(c.arg(3), w.title, title_ptr, 28000)) return fail(87);
+    bool ansi_title = false;
+    if (!read_string(c.arg(3), w.title, title_ptr, 28000, &ansi_title)) return fail(87);
     w.instance = c.arg(11);
     auto cls = find_window_class(w.class_name, atom, w.instance);
     if (!cls || (resolve && (cls->fnid == 0x2a5 || cls->fnid == 0x2a2))) {
@@ -208,7 +213,15 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     if (auto error = resolve_initial_bounds(w)) return fail(error);
     request.flags = cls->extra_bytes;
     const auto rsp = c.rsp();
-    u64 cs = align_down(rsp - sizeof(CreateStruct), 16);
+    u64 top = rsp;
+    if (ansi_title && title_ptr) {
+        auto bytes = (w.title.size() + 1) * sizeof(char16_t);
+        top -= bytes;
+        if (!AddressSpace::get().writable(top, bytes)) return fail(1001);
+        std::memcpy(gp<void>(top), w.title.c_str(), bytes);
+        title_ptr = top;
+    }
+    u64 cs = align_down(top - sizeof(CreateStruct), 16);
     if (!AddressSpace::get().writable(cs, sizeof(CreateStruct))) return fail(1001);
     *gp<CreateStruct>(cs) = {c.arg(12), w.instance, w.menu, w.parent, w.height, w.width, w.y, w.x,
                              w.style, 0, title_ptr, class_ptr, w.exstyle, 0};

@@ -178,6 +178,17 @@ static void tcp_errors(void) {
     client = socket(2, 1, 6);
     if (listen(server, 4) || connect(client, &local, len)) fail("reset connect\n");
     Socket peer = accept(server, 0, 0);
+    // Subscribing to both FD_READ and FD_ACCEPT must not turn incoming
+    // bytes on a connected stream into a pending connection notification.
+    HANDLE event = CreateEventA(0, 1, 0, 0);
+    NetworkEvents events;
+    char byte;
+    DWORD blocking = 0;
+    if (WSAEventSelect(client, event, 1 | 8) || send(peer, "z", 1, 0) != 1 ||
+        WaitForSingleObject(event, 2000) || WSAEnumNetworkEvents(client, event, &events) ||
+        events.mask != 1 || recv(client, &byte, 1, 0) != 1 || byte != 'z' ||
+        WSAEventSelect(client, 0, 0) || ioctlsocket(client, FIONBIO, &blocking)) fail("read notification\n");
+    CloseHandle(event);
     connect_event(local, 0);
     WORD abortive[] = {1, 0};
     if (setsockopt(peer, 0xffff, 0x80, abortive, 4) || closesocket(peer)) fail("reset close\n");

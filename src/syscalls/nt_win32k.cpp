@@ -299,6 +299,48 @@ NTSYS(NtUserMessageCall) {
     }
     auto target = lookup(hwnd, fn == 0x29e && message == 0x205 ? 2 : 0);
     if (target.error) return fail(target.error);
+    // Same-thread callbacks consume wide strings. Keep the translated
+    // buffer on the guest stack until the receiving procedure returns.
+    bool control = target.window.atom >= 0xc000 && target.window.atom <= 0xc007;
+    if (c.flag(6) && lp && (fn == 0x29e || (control && target.window.tid == t_self->tid && fn == 0x2b1))) {
+        auto style = target.window.style;
+        bool combo = message == 0x143 && (!(style & 0x30) || (style & 0x200));
+        bool list = message == 0x180 && (!(style & 0x30) || (style & 0x40));
+        bool output = message == 0xd && wp;
+        if (message == 0xc || output || (fn != 0x29e && (combo || list))) {
+            auto& vm = AddressSpace::get();
+            u64 count = std::min<u64>(wp, 32768);
+            if (output) {
+                if (!vm.writable(lp, count)) return fail(998);
+            } else {
+                for (count = 0; ; ) {
+                    if (count == 32768) return fail(87);
+                    if (!vm.readable(lp + count, 1)) return fail(998);
+                    if (!*gp<u8>(lp + count++)) break;
+                }
+            }
+            auto rsp = c.rsp();
+            auto buf = align_down(rsp - count * 2, 16);
+            if (!vm.writable(buf, count * 2)) return fail(1001);
+            if (!output) std::copy_n(gp<u8>(lp), count, gp<char16_t>(buf));
+            auto finish = [=](Call& next, u64 result) -> u64 {
+                next.reg(REG_RSP) = rsp;
+                if (!output) return result;
+                auto n = std::min(result, count - 1);
+                if (!AddressSpace::get().writable(lp, n + 1)) return fail(998);
+                for (u64 i = 0; i < n; ++i) {
+                    auto ch = gp<char16_t>(buf)[i];
+                    gp<u8>(lp)[i] = ch <= 255 ? ch : '?';
+                }
+                gp<u8>(lp)[n] = 0;
+                return n;
+            };
+            c.reg(REG_RSP) = buf;
+            auto param = output ? count : wp;
+            if (fn == 0x29e) return finish(c, default_proc(c, target.window, message, param, buf));
+            return call_window_proc(c, target.window, message, param, buf, finish);
+        }
+    }
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
     // Common controls send WM_CTLCOLOR* directly. An unhandled dialog
@@ -395,7 +437,12 @@ u64 receive(Call& c, bool blocking) {
                 return call_window_proc(c, target.window, m.message, m.wparam, m.lparam,
                                         [blocking](Call& next, u64) { return receive(next, blocking); });
             }
-            const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, m.x, m.y, 0};
+            u32 text = 0;
+            if ((m.message == 0x100 || m.message == 0x104) && (m.cookie & 1)) {
+                text = m.lparam >> 32;
+                m.lparam = u32(m.lparam);
+            }
+            const GuestMsg msg{m.hwnd, m.message, 0, m.wparam, m.lparam, m.time, m.x, m.y, text};
             if (!AddressSpace::get().writable(c.arg(0), sizeof(msg))) return fail(998, error);
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
             message_time = m.time;
