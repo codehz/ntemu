@@ -127,7 +127,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   `NtCreateThreadEx` 仅支持当前进程；优先级/亲和性实际调度未实现。
 - 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
-- 其他：支持 USER32/GDI32 基础初始化、空菜单句柄、线程消息和消息等待；不支持图形绘制和窗口。
+- 其他：支持无显示环境的 Unicode 窗口类、父子窗口、消息窗口、窗口过程回调、空菜单和线程消息；不支持可见窗口和绘图。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
 - 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。

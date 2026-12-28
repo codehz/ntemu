@@ -22,7 +22,7 @@ struct WindowRequest {
     u64 value = 0;
     i32 index = 0;
     u32 flags = 0;
-    std::u16string name;
+    std::u16string name{};
 };
 
 struct WindowReply {

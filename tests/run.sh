@@ -60,6 +60,7 @@ run user_class "user_class ok"
 run user_window "user_window ok"
 run user_destroy "user_destroy ok"
 run user_send "user_send ok"
+run user_find "user_find ok"
 python3 tests/csr_session.py "$ntemu" "$dir/csr.exe" || fail=1
 run alpc "alpc ok"
 run alpc_sid "alpc sid ok"

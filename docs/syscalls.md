@@ -121,7 +121,9 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 系统服务运行在非交互会话 0，普通程序默认进入活动控制台会话 1，控制台的创建与分离不改变会话。交互会话默认桌面为 `WinSta0\Default`。支持窗口站和桌面的创建、打开、枚举、查询、绑定及 `STARTUPINFO.lpDesktop` 选择；窗口站绑定到进程，桌面绑定到线程。尚不支持动态登录、切换输入桌面和完整安全描述符检查。
 
-线程可用 `PeekMessageW` 建立队列，接收同会话其他线程或进程通过 `PostThreadMessageW` 投递的消息。支持按编号过滤、非移除查看、`GetMessageW` 阻塞读取、`WM_QUIT`、`WaitMessage`、`GetQueueStatus` 和 `MsgWaitForMultipleObjectsEx`（含等待全部、可警醒等待及已查看输入）。支持空菜单的创建、查询与销毁，以及通过 `NtCallbackReturn` 返回嵌套的线程 `WM_TIMER` 分派回调；不包含定时器调度、窗口过程和绘图。
+线程可用 `PeekMessageW` 建立队列，接收同会话其他线程或进程通过 `PostThreadMessageW` 投递的消息。支持按编号过滤、非移除查看、`GetMessageW` 阻塞读取、`WM_QUIT`、`WaitMessage`、`GetQueueStatus` 和 `MsgWaitForMultipleObjectsEx`（含等待全部、可警醒等待及已查看输入）。支持空菜单和 `WM_TIMER` 分派回调，不含定时器调度。
+
+无显示环境下可注册 Unicode 窗口类，创建顶层窗口、子窗口与 `HWND_MESSAGE` 消息窗口，处理创建及销毁回调、发送和投递窗口消息、枚举和查找窗口、查询与修改窗口属性。跨线程同步发送允许被调用线程回发消息。跨进程不提供通用指针参数封送。创建窗口不产生宿主可见界面，也不提供绘图或设备输入。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 
