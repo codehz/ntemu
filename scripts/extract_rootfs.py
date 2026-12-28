@@ -64,7 +64,8 @@ CLI = [f"Windows/System32/{name}" for name in (
 GUI = [f"Windows/System32/{name}" for name in (
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll",
-    "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
+    "msctf.dll", "usp10.dll", "dwrite.dll", "TextShaping.dll", "windowscodecs.dll",
+    "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
     "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",
     "ntmarta.dll", "netapi32.dll", "wkscli.dll", "samcli.dll", "dsparse.dll",
@@ -73,9 +74,12 @@ GUI = [f"Windows/System32/{name}" for name in (
     "zh-CN/winver.exe.mui", "zh-CN/notepad.exe.mui", "zh-CN/charmap.exe.mui",
     "zh-CN/user32.dll.mui", "zh-CN/comctl32.dll.mui", "zh-CN/comdlg32.dll.mui",
     "zh-CN/shell32.dll.mui", "zh-CN/uxtheme.dll.mui",
+    "zh-CN/windows.storage.dll.mui", "zh-CN/urlmon.dll.mui",
 )] + [
     "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",
     "Windows/Branding/Basebrd/basebrd.dll", "Windows/Branding/Basebrd/zh-CN/basebrd.dll.mui",
+    "Windows/SystemResources/comdlg32.dll.mun",
+    "Windows/SystemResources/propsys.dll.mun",
     "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",

@@ -10,6 +10,9 @@ __declspec(dllimport) BOOL GetClientRect(HANDLE, Rect*);
 __declspec(dllimport) BOOL GetWindowPlacement(HANDLE, Placement*);
 __declspec(dllimport) BOOL MoveWindow(HANDLE, int, int, int, int, BOOL);
 __declspec(dllimport) BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
+__declspec(dllimport) HANDLE BeginDeferWindowPos(int);
+__declspec(dllimport) HANDLE DeferWindowPos(HANDLE, HANDLE, HANDLE, int, int, int, int, unsigned);
+__declspec(dllimport) BOOL EndDeferWindowPos(HANDLE);
 __declspec(dllimport) HANDLE GetWindow(HANDLE, unsigned);
 
 static HANDLE parent;
@@ -91,6 +94,12 @@ void mainCRTStartup(void) {
     CHECK(ShowWindow(parent, 0) && hidden == 1 && !IsWindowVisible(child));
     CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x57) && IsWindowVisible(child));
     CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x97) && !IsWindowVisible(parent));
+    HANDLE batch = BeginDeferWindowPos(2);
+    CHECK(batch && (batch = DeferWindowPos(batch, child, 0, 12, 13, 0, 0, 0x15)));
+    CHECK((batch = DeferWindowPos(batch, child, 0, 0, 0, 31, 32, 0x16)));
+    CHECK(GetClientRect(child, &r) && r.right == 40);
+    CHECK(EndDeferWindowPos(batch));
+    CHECK(GetWindowRect(child, &r) && r.left == 43 && r.top == 30 && r.right == 74 && r.bottom == 62);
     CHECK(DestroyWindow(parent));
     CHECK(!MoveWindow(parent, 1, 2, 3, 4, 0) && GetLastError() == 1400);
     CHECK(UnregisterClassW(name, instance));

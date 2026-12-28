@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 #include "boot.hpp"
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
@@ -40,9 +41,11 @@ struct Change {
     int command;
     bool result;
     bool resized = false, moved = false;
+    WindowCompletion done;
 
     u64 finish(Call& c, u32 error = 0) const {
         c.reg(REG_RSP) = rsp;
+        if (done && !error) return done(c, result);
         return error ? fail(error) : result;
     }
 
@@ -119,11 +122,12 @@ struct Change {
     }
 };
 
-u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1) {
+u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1, WindowCompletion done = {}) {
     auto address = align_down(c.rsp() - sizeof(pos), 16);
     if (!AddressSpace::get().writable(address, sizeof(pos))) return fail(1001);
     *gp<WindowPos>(address) = pos;
-    Change change{w.hwnd, c.rsp(), address, command, command < 0 || bool(w.style & visible)};
+    Change change{w.hwnd, c.rsp(), address, command, command < 0 || bool(w.style & visible),
+                  false, false, std::move(done)};
     c.reg(REG_RSP) = address;
     if (command >= 0 && bool(w.style & visible) != bool(command)) {
         return call_window_proc(c, w, 0x18, command != 0, 0, [change, flags = pos.flags](Call& c, u64) mutable {
@@ -133,6 +137,58 @@ u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1) {
         });
     }
     return change.changing(c, w, pos.flags);
+}
+
+struct Deferred {
+    std::vector<WindowPos> positions;
+    size_t next = 0;
+};
+thread_local std::map<u32, Deferred> batches;
+thread_local u32 batch_id = 0x30000000;
+
+NTSYS(NtUserBeginDeferWindowPos) {
+    auto count = c.arg32(0);
+    if (count > 65535) return fail(87);
+    batches[++batch_id].positions.reserve(count);
+    return batch_id;
+}
+
+NTSYS(NtUserDeferWindowPosAndBand) {
+    auto it = batches.find(c.arg32(0));
+    if (it == batches.end()) return fail(1405);
+    auto& list = it->second.positions;
+    WindowPos p{c.arg(1), c.arg(2), i32(c.arg32(3)), i32(c.arg32(4)), i32(c.arg32(5)),
+                i32(c.arg32(6)), c.arg32(7)};
+    auto target = lookup(p.hwnd);
+    if (target.error || target.window.tid != t_self->tid) {
+        batches.erase(it);
+        return fail(target.error ? target.error : 5);
+    }
+    for (auto& old : list) {
+        if (old.hwnd != p.hwnd) continue;
+        if (!(p.flags & no_move)) old.x = p.x, old.y = p.y;
+        if (!(p.flags & no_size)) old.width = p.width, old.height = p.height;
+        if (!(p.flags & no_order)) old.after = p.after;
+        constexpr u32 keep = no_move | no_size | no_order | no_activate | no_redraw | no_changing;
+        old.flags = ((old.flags & p.flags) & keep) | ((old.flags | p.flags) & ~keep);
+        return it->first;
+    }
+    list.push_back(p);
+    return it->first;
+}
+
+u64 apply_batch(Call& c, std::shared_ptr<Deferred> batch) {
+    if (batch->next == batch->positions.size()) return 1;
+    auto p = batch->positions[batch->next++];
+    auto current = lookup(p.hwnd);
+    if (current.error) return fail(current.error);
+    return position(c, current.window, p, -1, [batch](Call& next, u64) { return apply_batch(next, batch); });
+}
+
+NTSYS(NtUserEndDeferWindowPosEx) {
+    auto batch = batches.extract(c.arg32(0));
+    if (!batch) return fail(1405);
+    return apply_batch(c, std::make_shared<Deferred>(std::move(batch.mapped())));
 }
 
 NTSYS(NtUserSetWindowPos) {

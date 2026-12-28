@@ -118,6 +118,13 @@ u64 retire(Call& c, u64 hwnd, bool created, u64 result) {
     return advance(c, state);
 }
 
+bool native_edit(const WindowClass& cls) {
+    if (cls.fnid == 0x2a5) return true;
+    if (cls.atom != 0xc001 || common_controls_path().empty()) return false;
+    auto section = AddressSpace::get().section_at(cls.instance);
+    return section && section->nt_path == common_controls_path();
+}
+
 u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     WindowRequest request{WindowOp::Create};
     auto& w = request.window;
@@ -128,14 +135,18 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     if (!read_string(c.arg(3), w.title, title_ptr, 28000)) return fail(87);
     w.instance = c.arg(11);
     auto cls = find_window_class(w.class_name, atom, w.instance);
-    if (!cls) {
+    if (!cls || (resolve && (cls->fnid == 0x2a5 || cls->fnid == 0x2a2))) {
         // Without a full activation-context class section USER32 cannot
         // request lazy registration. Ask the bound assembly itself, on the
         // guest thread, then repeat lookup against the registered class.
-        if (resolve && !w.class_name.empty() && !common_controls_path().empty()) {
-            // Let USER32 retry its built-in classes before involving SxS.
+        if (resolve && (!w.class_name.empty() || atom == 0xc001 || atom == 0xc005) && !common_controls_path().empty()) {
+            // ComboBoxEx writes v6-specific fields into its embedded ComboBox.
+            // The smaller USER32 state is not interchangeable. Likewise, v6
+            // Edit supplies the file-line and EOL messages. Preserve app overrides.
+            if (atom == 0xc001) w.class_name = u"Edit";
+            if (atom == 0xc005) w.class_name = u"ComboBox";
             u16 known;
-            if (ok(client().find_atom(w.class_name, known))) {
+            if (ok(client().find_atom(w.class_name, known)) && known != 0xc001 && known != 0xc005) {
                 for (const auto& builtin : class_atoms)
                     if (known == builtin.atom) return fail(1407);
             }
@@ -160,6 +171,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
                 });
             }
         }
+    }
+    if (!cls) {
         LOG_TRACE("[window] unknown class '%s' atom=%x", narrow(w.class_name).c_str(), atom);
         return fail(1407);
     }
@@ -249,7 +262,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
                         ready.window.hwnd = hwnd;
                         client().window(ready);
                         LOG_TRACE("[window] ready %llx", (unsigned long long)hwnd);
-                        if (live_classes.at(hwnd).cls->fnid == 0x2a5) {
+                        if (native_edit(*live_classes.at(hwnd).cls)) {
                             WindowRequest lookup{WindowOp::Lookup};
                             lookup.window.hwnd = hwnd;
                             auto target = client().window(lookup);

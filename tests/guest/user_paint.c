@@ -92,6 +92,18 @@ void mainCRTStartup(void) {
     CHECK(GetUpdateRect(w, &r, 0) && r.left == 40);
     CHECK(ValidateRect(w, &right));
     CHECK(!GetUpdateRect(w, &r, 0) && !r.right && !r.bottom);
+    HANDLE front = create_window(name, L"front", w);
+    HANDLE back = create_window(name, L"back", w);
+    CHECK(InvalidateRect(front, 0, 1) && InvalidateRect(back, 0, 1));
+    CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.hwnd == back);
+    DispatchMessageW(&m);
+    CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.hwnd == front);
+    DispatchMessageW(&m);
+    HANDLE empty = CreateWindowExW(0, name, L"hidden", WS_POPUP, 0, 0, 0, 0, 0, 0, instance, 0);
+    CHECK(empty);
+    HANDLE nested = create_window(name, L"nested", empty);
+    CHECK(InvalidateRect(nested, 0, 1) && UpdateWindow(nested));
+    CHECK(!GetUpdateRect(nested, 0, 0) && DestroyWindow(empty));
     CHECK(InvalidateRect(w, 0, 0));
     CHECK(DestroyWindow(w));
     CHECK(!PeekMessageW(&m, 0, 15, 15, 1));

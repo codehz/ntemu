@@ -143,14 +143,21 @@ u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only
 // the application consumes the second key before dispatching it.
 thread_local u32 pending_menu_key;
 
-u64 keyboard_menu(Call& c, const WindowInfo& window, u32 key) {
+const WindowInfo* key_owner(const WindowInfo& window, WindowReply& parent) {
     const WindowInfo* owner = &window;
-    WindowReply parent;
+    // Stop at an owned popup: its owner must not receive its system keys.
     while (owner->parent && (owner->style & 0xc0000000u) == 0x40000000u) {
         parent = lookup(owner->parent);
-        if (parent.error) return 0;
+        if (parent.error) return nullptr;
         owner = &parent.window;
     }
+    return owner;
+}
+
+u64 keyboard_menu(Call& c, const WindowInfo& window, u32 key) {
+    WindowReply parent;
+    auto owner = key_owner(window, parent);
+    if (!owner) return 0;
     if (!has_menu(*owner) || (owner->style & 0x08000000)) return 0;
     if (owner->tid != t_self->tid) return send_remote(c, owner->hwnd, 0x112, 0xf100, key, false);
     return open_menu(c, *owner, owner->x + frame_insets(*owner).left, key);
@@ -170,6 +177,13 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             if ((lp & (1u << 30)) && wp == pending_menu_key) return 0;
             pending_menu_key = 0;
             if (lp & (1u << 30)) return 0;
+            if (message == 0x104 && wp == 0x73 && (lp & (1u << 29))) { // Alt+F4
+                WindowReply parent;
+                auto owner = key_owner(window, parent);
+                if (owner && !(owner->class_style & 0x200) && !(owner->style & 0x08000000))
+                    post(owner->tid, 0x112, 0xf060, 0, owner->hwnd); // SC_CLOSE, unless CS_NOCLOSE
+                return 0;
+            }
             if (wp == 0x79) { // VK_F10
                 auto mods = accelerator_modifiers();
                 if (mods == 4) return context_menu(c, window, UINT64_MAX);

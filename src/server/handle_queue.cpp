@@ -224,18 +224,20 @@ struct MessageQueue {
                 return true;
             }
         }
-        if (take_paint(r, msg, accepts)) return true;
+        if (take_paint(r, msg, accepts, windows)) return true;
         if (categories && !(categories & qs_timer)) return false;
         if (!matches(timer, r.first, r.last)) return false;
         changed &= ~qs_timer;
         return timers.take(r, msg, accepts);
     }
 
-    bool take_paint(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
+    bool take_paint(const QueueRequest& r, PostedMessage& msg, const auto& accepts, const WindowStore& windows) {
         const auto categories = r.flags >> 16;
         if ((categories && !(categories & qs_paint)) || !matches(paint, r.first, r.last)) return false;
         auto it = std::find_if(dirty.begin(), dirty.end(), [&](auto& d) { return accepts(d.first); });
         if (it == dirty.end()) return false;
+        for (auto next = std::next(it); next != dirty.end(); ++next)
+            if (accepts(next->first) && windows.paints_before(next->first, it->first)) it = next;
         changed &= ~qs_paint;
         msg = {paint, static_cast<u32>(interrupt_time_100ns() / 10000), 0, 0, it->first};
         // PM_REMOVE consumes internal paints, never the update region.

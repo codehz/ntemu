@@ -3,7 +3,7 @@
 
 namespace nt::server {
 namespace {
-constexpr u32 unicode_text = 13;
+constexpr u32 ansi_text = 1, oem_text = 7, unicode_text = 13;
 }
 
 void Presentation::host_clipboard(const DisplayPacket& p) {
@@ -58,9 +58,11 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
     auto thread = clipboard_thread.lock();
     if (thread && thread->exited) thread.reset();
     auto hwnd = req.window.hwnd;
-    auto it = std::find_if(clipboard.begin(), clipboard.end(), [&](const ClipData& d) {
-        return d.format == req.value;
-    });
+    auto find = [&](u32 format) {
+        return std::find_if(clipboard.begin(), clipboard.end(), [&](const ClipData& d) {
+            return d.format == format;
+        });
+    };
     switch (req.index) {
     case ClipOpen:
         if (hwnd && !session.windows.on_desktop(hwnd, conn.thread->desktop)) r.error = 1400;
@@ -74,8 +76,17 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
     case ClipWindow: r.value = thread ? clipboard_window : 0; return r;
     case ClipOwner: r.value = session.windows.get(clipboard_owner) ? clipboard_owner : 0; return r;
     case ClipSequence: r.value = clipboard_sequence; return r;
-    case ClipAvailable: r.value = it != clipboard.end(); return r;
-    case ClipCount: r.value = clipboard.size(); return r;
+    case ClipAvailable:
+        r.value = find(req.value) != clipboard.end() ||
+                  ((req.value == ansi_text || req.value == oem_text) && find(unicode_text) != clipboard.end());
+        return r;
+    case ClipCount:
+        r.value = clipboard.size();
+        if (find(unicode_text) != clipboard.end()) {
+            r.value += find(ansi_text) == clipboard.end();
+            r.value += find(oem_text) == clipboard.end();
+        }
+        return r;
     }
     if (thread != conn.thread) {
         r.error = 1418;
@@ -90,27 +101,45 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
         clip_dirty = true;
         ++clipboard_sequence;
         break;
-    case ClipEnum:
-        if (!req.value) it = clipboard.begin();
-        else if (it != clipboard.end()) ++it;
-        r.value = it == clipboard.end() ? 0 : it->format;
+    case ClipEnum: {
+        // Append virtual formats after all explicit ones, without publishing them.
+        bool next = !req.value;
+        for (const auto& data : clipboard) {
+            if (next) { r.value = data.format; return r; }
+            next = data.format == req.value;
+        }
+        if (find(unicode_text) != clipboard.end()) {
+            for (u32 format : {ansi_text, oem_text}) {
+                if (find(format) != clipboard.end()) continue;
+                if (next) { r.value = format; return r; }
+                next = format == req.value;
+            }
+        }
+        r.value = 0;
         break;
+    }
     case ClipSet:
         if (!req.value || req.window.title.empty()) r.error = 87;
         else {
             clip_dirty = true;
             ClipData data{u32(req.value), ++clipboard_sequence, req.window.title};
+            auto it = find(req.value);
             if (it != clipboard.end()) *it = std::move(data);
             else clipboard.push_back(std::move(data));
         }
         break;
-    case ClipGet:
+    case ClipGet: {
+        auto it = find(req.value);
+        if (it == clipboard.end() && (req.value == ansi_text || req.value == oem_text))
+            it = find(unicode_text);
         if (it == clipboard.end()) r.value = 0;
         else {
-            r.value = it->serial;
+            // Return the source format above the serial so the reader can use its own NLS tables.
+            r.value = (u64(it->format) << 32) | it->serial;
             r.window.title = it->bytes;
         }
         break;
+    }
     default: r.error = 87;
     }
     return r;

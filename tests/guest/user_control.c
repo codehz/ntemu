@@ -56,6 +56,19 @@ void mainCRTStartup(void) {
 
     HANDLE controls = LoadLibraryW(L"comctl32.dll");
     CHECK(controls);
+    // EM_FILELINEINDEX belongs to the v6 Edit, not the USER32 system class.
+    HANDLE edit = CreateWindowExW(0, L"Edit", L"", WS_CHILD | 0x84, // ES_MULTILINE | ES_AUTOHSCROLL
+                                  0, 0, 320, 100, parent, 0, instance, 0);
+    CHECK(edit);
+    static WORD lines[66001];
+    for (int i = 0; i < 66000; i += 66) {
+        for (int j = 0; j < 64; ++j) lines[i + j] = 'a' + j % 26;
+        lines[i + 64] = '\r';
+        lines[i + 65] = '\n';
+    }
+    CHECK(SendMessageW(edit, 0xc, 0, (LONG_PTR)lines));
+    CHECK(SendMessageW(edit, 0x1514, 999, 0) == 65934); // EM_FILELINEINDEX
+    CHECK(DestroyWindow(edit));
     // No ICC_BAR_CLASSES: v6 must register its status bar on demand.
     HANDLE bar = CreateWindowExW(0, L"msctls_statusbar32", 0, WS_CHILD,
                                  0, 0, 320, 20, parent, 0, instance, 0);

@@ -25,6 +25,37 @@ WindowStore::Order& WindowStore::siblings(u64 parent) {
     return nodes_.at(parent).children;
 }
 
+// Child windows share a backing store. Paint ancestors and lower siblings
+// first, independently of handle reuse and the order of invalidations.
+bool WindowStore::paints_before(u64 hwnd, u64 other) const {
+    auto depth = [&](u64 h) {
+        unsigned n = 0;
+        while (auto w = get(h)) {
+            h = w->parent;
+            ++n;
+        }
+        return n;
+    };
+    unsigned a = depth(hwnd), b = depth(other);
+    if (!a || !b) return false;
+    bool shallower = a < b;
+    while (a > b) hwnd = get(hwnd)->parent, --a;
+    while (b > a) other = get(other)->parent, --b;
+    if (hwnd == other) return shallower;
+    while (a > 1) {
+        auto parent = get(hwnd)->parent;
+        if (parent == get(other)->parent) {
+            Order::const_iterator it = nodes_.at(other).position;
+            auto& order = nodes_.at(parent).children;
+            return std::find(it, order.end(), hwnd) != order.end();
+        }
+        hwnd = parent;
+        other = get(other)->parent;
+        --a;
+    }
+    return false;
+}
+
 // Postorder without consuming host stack for client-controlled tree depth.
 void WindowStore::destroy(UserTable& table, u64 hwnd) {
     std::vector<u64> path{hwnd};

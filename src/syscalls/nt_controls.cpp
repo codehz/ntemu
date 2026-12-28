@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <unordered_map>
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
@@ -9,6 +11,36 @@
 
 namespace nt {
 namespace {
+NTSYS(NtUserGetComboBoxInfo) {
+    struct Info {
+        u32 size;
+        UserWindow::Rect item, button;
+        u32 state;
+        u64 combo, edit, list;
+    };
+    static_assert(sizeof(Info) == 64);
+    auto& vm = AddressSpace::get();
+    auto shared = user_view();
+    if (!shared || !vm.writable(c.arg(1), sizeof(Info)) || *gp<u32>(c.arg(1)) != sizeof(Info)) return 0;
+    auto& w = shared->windows[u16(c.arg(0))];
+    if (!w.handle || w.handle != c.arg(0) || w.tid != t_self->tid || w.fnid != 0x2a2 ||
+        !vm.readable(w.client_extra, 8)) return 0;
+    // Win11 USER32's COMBOBOX structure contains two client rectangles
+    // and mapped tagWND pointers for the edit and dropdown list.
+    auto state = *gp<u64>(w.client_extra);
+    if (!vm.readable(state, 0x54)) return 0;
+    auto handle = [&](u64 ptr) -> u64 {
+        auto first = reinterpret_cast<u64>(shared->windows);
+        if (ptr - first >= sizeof(shared->windows) || (ptr - first) % sizeof(UserWindow)) return 0;
+        return gp<UserWindow>(ptr)->handle;
+    };
+    auto flags = *gp<u32>(state + 0x50);
+    *gp<Info>(c.arg(1)) = {sizeof(Info), *gp<UserWindow::Rect>(state + 0x10),
+        *gp<UserWindow::Rect>(state + 0x20), (w.style & 3) == 1 ? 0x8000u : (flags & 0x10) ? 8u : 0u,
+        w.handle, handle(*gp<u64>(state + 0x40)), handle(*gp<u64>(state + 0x48))};
+    return 1;
+}
+
 struct ScrollInfo {
     u32 size, mask;
     i32 min, max;

@@ -207,6 +207,9 @@ u64 init_gdi() {
     table = allocate(metadata + kPage);
     if (!table) return 0;
     *gp<u64>(process().peb + 0xf8) = table;
+    // GdiProcessSetup checks this DEVCAPS flag before initializing the
+    // language pack and its script properties used by COMCTL32 v6 Edit.
+    *gp<u32>(table + metadata + 0x94) = 1;
     constexpr u32 colors[] = {white,0xc0c0c0,0x808080,0x404040,0,invalid,white,0,invalid};
     for (unsigned id = 0; id <= 21; ++id) {
         if (id == 9 || id == 20) continue;
@@ -252,6 +255,15 @@ u64 acquire_dc(u64 hwnd, bool window) {
         d.x += f.left;
         d.y += f.top;
         if (!w.parent) {
+            // Hidden, zero-sized popup ancestors have no backing surface.
+            // Their children still need a DC to consume WM_PAINT and query metrics.
+            if (w.width <= 0 || w.height <= 0) {
+                d.clip = {};
+                d.screen = true;
+                d.image = stock[21];
+                std::lock_guard guard(lock);
+                return new_dc(std::move(d));
+            }
             d.target = surface(w.hwnd);
             if (!d.target) return 0;
             Box extent{0,0,d.target->width,d.target->height};
@@ -765,6 +777,108 @@ NTSYS(NtGdiGetDeviceCaps) {
 }
 
 #include "gdi_glyph.hpp"
+
+NTSYS(NtGdiGetRealizationInfo) {
+    struct Realization {
+        u32 size, flags, cache, instance, files;
+        u16 face, simulations;
+    };
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(1), 4)) return 0;
+    auto size = *gp<u32>(c.arg(1));
+    if ((size != 16 && size != sizeof(Realization)) || !vm.writable(c.arg(1), size)) return 0;
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    auto ft = glyph_face(c);
+    if (!d || !ft) return 0;
+    // Uniscribe caches glyph indices per realization, not per DC.
+    Realization info{size, FT_IS_SCALABLE(ft) ? 3u : 1u, 0, u32(d->attr->font), 1, u16(ft->face_index), 0};
+    memcpy(gp<void>(c.arg(1)), &info, size);
+    return 1;
+}
+
+NTSYS(NtGdiFontIsLinked) {
+    std::lock_guard guard(lock);
+    auto f = selected_font(lookup_dc(c.arg(0)));
+    if (!f) return 0;
+    auto primary = font_face(f->face, f->weight, f->italic);
+    auto fallback = font_face(f->face, f->weight, f->italic, 0x4e00);
+    return primary && fallback && primary != fallback;
+}
+
+// x64 OUTLINETEXTMETRICW. GDI32full's script cache reads the trailing
+// names by byte offset, not by pointer, even for a Unicode Edit control.
+struct OutlineMetric {
+    u32 size;
+    TextMetric text;
+    u8 filler, panose[10], pad;
+    u32 selection, type;
+    i32 rise, run, angle;
+    u32 em;
+    i32 ascent, descent;
+    u32 gap, cap, xheight;
+    i32 left, top, right, bottom, mac_ascent, mac_descent;
+    u32 mac_gap, min_ppem;
+    i32 sub_x, sub_y, sub_dx, sub_dy, super_x, super_y, super_dx, super_dy;
+    u32 strike_size;
+    i32 strike_pos, underline_size, underline_pos;
+    u64 family, face, style, full;
+};
+static_assert(sizeof(OutlineMetric) == 232);
+
+NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
+    std::lock_guard guard(lock);
+    auto f = selected_font(lookup_dc(c.arg(0)));
+    if (!f) return 0;
+    std::u16string_view name = f->face[0] ? f->face : u"Segoe UI";
+    std::u16string_view style = f->weight >= 700 ? (f->italic ? u"Bold Italic" : u"Bold") :
+                                                (f->italic ? u"Italic" : u"Regular");
+    OutlineMetric m{};
+    m.family = m.face = m.full = sizeof(m);
+    m.style = m.family + (name.size() + 1) * 2;
+    m.size = m.style + (style.size() + 1) * 2;
+    if (!c.arg(2)) return m.size;
+    u32 size = std::min(c.arg32(1), m.size);
+    if (!size || !AddressSpace::get().writable(c.arg(2), size)) return 0;
+    FontMeasure measure(*f);
+    auto ft = glyph_face(c);
+    if (!ft || !FT_IS_SCALABLE(ft) || cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
+    m.text = measure.metric;
+    auto px = [ft](FT_Pos v) -> i32 { return std::lround(FT_MulFix(v, ft->size->metrics.y_scale) / 64.); };
+    m.em = ft->units_per_EM;
+    m.rise = 1;
+    m.ascent = m.mac_ascent = px(ft->ascender);
+    m.descent = m.mac_descent = px(ft->descender);
+    m.gap = m.mac_gap = std::max(0, px(ft->height - ft->ascender + ft->descender));
+    m.left = px(ft->bbox.xMin);
+    m.right = px(ft->bbox.xMax);
+    m.top = px(ft->bbox.yMax);
+    m.bottom = px(ft->bbox.yMin);
+    m.underline_size = std::max(1, px(ft->underline_thickness));
+    m.underline_pos = px(ft->underline_position);
+    if (auto os = static_cast<TT_OS2*>(FT_Get_Sfnt_Table(ft, ft_sfnt_os2))) {
+        memcpy(m.panose, os->panose, sizeof(m.panose));
+        m.selection = os->fsSelection;
+        m.type = os->fsType;
+        m.sub_x = px(os->ySubscriptXSize);
+        m.sub_y = px(os->ySubscriptYSize);
+        m.sub_dx = px(os->ySubscriptXOffset);
+        m.sub_dy = px(os->ySubscriptYOffset);
+        m.super_x = px(os->ySuperscriptXSize);
+        m.super_y = px(os->ySuperscriptYSize);
+        m.super_dx = px(os->ySuperscriptXOffset);
+        m.super_dy = px(os->ySuperscriptYOffset);
+        m.strike_size = std::max(1, px(os->yStrikeoutSize));
+        m.strike_pos = px(os->yStrikeoutPosition);
+        m.cap = std::max(0, px(os->sCapHeight));
+        m.xheight = std::max(0, px(os->sxHeight));
+    }
+    auto out = gp<u8>(c.arg(2));
+    memcpy(out, &m, std::min<size_t>(size, sizeof(m)));
+    if (size > m.family) memcpy(out + m.family, name.data(), std::min<u64>(size, m.style) - m.family);
+    if (size > m.style) memcpy(out + m.style, style.data(), size - m.style);
+    return size;
+}
 
 NTSYS(NtGdiGetTextMetricsW) {
     // Win11 GDI32 requests TEXTMETRICW followed by an eight-byte extension.

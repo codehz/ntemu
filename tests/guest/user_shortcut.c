@@ -38,6 +38,32 @@ API HANDLE SetClipboardData(unsigned, HANDLE);
 API HANDLE GetClipboardData(unsigned);
 API BOOL IsClipboardFormatAvailable(unsigned);
 API HANDLE GetClipboardOwner(void);
+API int WideCharToMultiByte(unsigned, DWORD, const WORD*, int, char*, int, const char*, BOOL*);
+API DWORD GetClipboardSequenceNumber(void);
+API int CountClipboardFormats(void);
+API unsigned EnumClipboardFormats(unsigned);
+
+static void check_narrow(unsigned format, unsigned cp, const WORD* text) {
+    char expected[32];
+    int count = WideCharToMultiByte(cp, 0, text, -1, expected, sizeof(expected), 0, 0);
+    CHECK(count > 0);
+    HANDLE data = GetClipboardData(format);
+    CHECK(data && GetClipboardData(format) == data);
+    const char* actual = GlobalLock(data);
+    CHECK(actual);
+    for (int i = 0; i < count; ++i) CHECK(actual[i] == expected[i]);
+    GlobalUnlock(data);
+}
+
+static void check_synthesized(void) {
+    DWORD sequence = GetClipboardSequenceNumber();
+    CHECK(CountClipboardFormats() == 3);
+    CHECK(EnumClipboardFormats(0) == 13 && EnumClipboardFormats(13) == 1);
+    CHECK(EnumClipboardFormats(1) == 7 && !EnumClipboardFormats(7));
+    check_narrow(1, 0, L"X\x4e2d");
+    check_narrow(7, 1, L"X\x4e2d");
+    CHECK(GetClipboardSequenceNumber() == sequence);
+}
 
 static HANDLE focused;
 static ULONG_PTR command;
@@ -107,6 +133,7 @@ void mainCRTStartup(void) {
         HANDLE data = GetClipboardData(13);
         CHECK(data && same_text(GlobalLock(data), L"X\x4e2d"));
         GlobalUnlock(data);
+        check_synthesized();
         CHECK(CloseClipboard());
         ExitProcess(0);
     }
@@ -155,13 +182,31 @@ void mainCRTStartup(void) {
     CHECK(GetClipboardOwner() == frame);
     CHECK(SetClipboardData(13, mem));
     CHECK(CloseClipboard() && IsClipboardFormatAvailable(13));
+    CHECK(IsClipboardFormatAvailable(1) && IsClipboardFormatAvailable(7));
     read_in_child();
     CHECK(OpenClipboard(frame));
     mem = GetClipboardData(13);
     CHECK(mem && same_text(GlobalLock(mem), L"X\x4e2d"));
     GlobalUnlock(mem);
+    check_synthesized();
+    HANDLE explicit_text = GlobalAlloc(2, 2);
+    char* bytes = GlobalLock(explicit_text);
+    CHECK(bytes);
+    bytes[0] = 'A'; bytes[1] = 0;
+    GlobalUnlock(explicit_text);
+    CHECK(SetClipboardData(1, explicit_text));
+    mem = GlobalAlloc(2, 4);
+    text = GlobalLock(mem);
+    CHECK(text);
+    text[0] = 'B'; text[1] = 0;
+    GlobalUnlock(mem);
+    CHECK(SetClipboardData(13, mem));
+    check_narrow(1, 0, L"A");
+    check_narrow(7, 1, L"B");
+    CHECK(CountClipboardFormats() == 3);
     CHECK(EmptyClipboard() && CloseClipboard());
     CHECK(!IsClipboardFormatAvailable(13));
+    CHECK(!IsClipboardFormatAvailable(1) && !IsClipboardFormatAvailable(7));
     CHECK(DestroyWindow(frame));
     test_out("user_shortcut ok\n");
     ExitProcess(0);

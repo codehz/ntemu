@@ -54,6 +54,7 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x26: return output(ptr, 1); // drag full windows
     case 0x68: case 0x6c: return output(ptr, 3); // wheel lines / characters
     case 0x6a: return output(ptr, 400); // menu show delay
+    case 0x2006: return output(ptr, u32{1}); // SPI_GETCARETWIDTH, in pixels
     case 0x30: case 0x1f: case 0x29: case 0x2d: break;
     default: return fail(50);
     }

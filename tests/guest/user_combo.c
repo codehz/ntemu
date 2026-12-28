@@ -18,6 +18,8 @@ __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) BOOL UpdateWindow(HANDLE);
 __declspec(dllimport) HANDLE SetFocus(HANDLE);
 __declspec(dllimport) void PostQuitMessage(int);
+typedef struct { DWORD size; int item[4], button[4]; DWORD state; HANDLE combo, edit, list; } ComboInfo;
+__declspec(dllimport) BOOL GetComboBoxInfo(HANDLE, ComboInfo*);
 
 static unsigned notices;
 static BOOL interactive;
@@ -37,6 +39,9 @@ void mainCRTStartup(void) {
     HANDLE combo = CreateWindowExW(0, L"ComboBox", L"", 0x50200042, 18, 18, 260, 150,
                                    parent, (HANDLE)1, instance, 0);
     CHECK(combo);
+    ComboInfo info = {sizeof(info)};
+    CHECK(GetComboBoxInfo(combo, &info) && info.combo == combo && IsWindow(info.edit) && IsWindow(info.list));
+    CHECK(info.item[0] < info.item[2] && info.item[2] <= info.button[0] && info.button[0] < info.button[2]);
     CHECK(SendMessageW(combo, 0x143, 0, (LONG_PTR)L"Alpha") == 0);
     CHECK(SendMessageW(combo, 0x143, 0, (LONG_PTR)L"Beta") == 1);
     CHECK(SendMessageW(combo, 0x143, 0, (LONG_PTR)L"Gamma") == 2);
