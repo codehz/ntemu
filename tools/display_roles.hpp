@@ -14,7 +14,8 @@ struct DisplayRole {
         DisplayPacket event{};
         event.kind = DisplayPacket::Message;
         event.hwnd = state.hwnd;
-        event.message = 0x10; // WM_CLOSE, not destruction
+        // A tracked menu has no WndProc to handle WM_CLOSE. Dismiss its whole chain.
+        event.message = state.role == WindowRole::Menu ? 0x1f : 0x10; // WM_CANCELMODE / WM_CLOSE
         display_send(event);
     }
 

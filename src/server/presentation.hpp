@@ -77,6 +77,8 @@ private:
     void update(Server&, NtSession&, const WindowInfo&, View&, bool from_host = false);
     void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);
     WindowReply input(Server&, NtSession&, Conn&, const WindowRequest&);
+    void change_capture(Server&, NtSession&, u64 next);
+    void cancel_menu(Server&, NtSession&, u64 owner);
     void reconcile_input(Server&, NtSession&, Conn&, u64 hwnd, bool was_disabled);
     WindowReply monitor(NtSession&, const WindowRequest&);
     void event(Server&, NtSession&, const DisplayPacket&);

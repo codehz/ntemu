@@ -24,6 +24,7 @@ __declspec(dllimport) BOOL AppendMenuW(HANDLE, DWORD, ULONG_PTR, const WORD*);
 __declspec(dllimport) BOOL RemoveMenu(HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) int TrackPopupMenuEx(HANDLE, DWORD, int, int, HANDLE, void*);
+__declspec(dllimport) HANDLE SetActiveWindow(HANDLE);
 __declspec(dllimport) BOOL PeekMessageW(void*, HANDLE, DWORD, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(void*);
 __declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, DWORD, void*);
@@ -133,7 +134,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         if (msg == 0x11f && !lp) { CHECK(sequence == 4 && (DWORD)wp == 0xffff0000); sequence = 5; }
         if (msg == 0x212) { CHECK(sequence == 5 && wp); sequence = 6; }
     }
-    if (msg == 0x113 && (wp == 43 || wp == 44)) {
+    if (msg == 0x113 && (wp == 43 || wp == 44 || wp == 45)) {
         CHECK(KillTimer(hwnd, wp));
         captured = GetCapture();
         CHECK(captured && captured != hwnd);
@@ -145,7 +146,11 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             hover_start = GetTickCount();
             CHECK(PostMessageW(captured, 0x200, 0, point(middle(zoom[0], zoom[2]) - 30,
                                                        middle(zoom[1], zoom[3]) - 50)));
-        } else CHECK(SetCapture(hwnd) == captured);
+        } else if (wp == 44) CHECK(SetCapture(hwnd) == captured);
+        else {
+            CHECK(SetActiveWindow(0) == hwnd);
+            CHECK(!GetCapture());
+        }
     }
     if (msg == 0x113 && wp == 42) {
         CHECK(KillTimer(hwnd, wp));
@@ -330,6 +335,10 @@ void mainCRTStartup(void) {
     CHECK(SetTimer(hwnd, 44, 20, 0));
     CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
     CHECK(GetCapture() == hwnd && !IsWindow(captured) && ReleaseCapture());
+    SetActiveWindow(hwnd);
+    CHECK(SetTimer(hwnd, 45, 20, 0));
+    CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
+    CHECK(!GetCapture() && !IsWindow(captured));
     child = create_window(L"MenuTest", L"child", hwnd);
     DefWindowProcW(child, 0x205, 0, (20 << 16) | 10);
     long origin[2] = {0};

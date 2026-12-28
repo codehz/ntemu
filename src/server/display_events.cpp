@@ -118,6 +118,26 @@ void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) co
     msg.y = monitor_edge(cursor_y, cursor_dpi, dpi);
 }
 
+void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
+    auto old = capture;
+    capture = next;
+    session.user_table->set_capture(next);
+    DisplayPacket p{};
+    p.kind = DisplayPacket::Capture;
+    p.hwnd = root(session.windows, next ? next : old);
+    p.wp = next != 0;
+    if (views.contains(p.hwnd) && views.at(p.hwnd).mapped) send(srv, p);
+    if (old) post(session, old, 0x215, 0, next);
+}
+
+void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
+    // The first menu popup holds the pointer grab, but its owner has keyboard focus.
+    // A child control can own the menu without having its own host surface.
+    auto* menu = session.windows.get(capture);
+    if (owner && menu && menu->atom == 32768 && root(session.windows, menu->owner) == owner)
+        change_capture(srv, session, 0);
+}
+
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     if (req.index >= ClipOpen) return clip(session, conn, req);
@@ -137,6 +157,10 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             return reply;
         }
         if (slot == next) return reply;
+        if (req.index == 1) {
+            change_capture(srv, session, next);
+            return reply;
+        }
         auto old = slot;
         slot = next;
         if (req.index == 0) {
@@ -147,15 +171,8 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             };
             if (remote(old)) post(session, old, 8, next);
             if (remote(next)) post(session, next, 7, old);
-        } else if (req.index == 1) {
-            session.user_table->set_capture(next);
-            DisplayPacket p{};
-            p.kind = DisplayPacket::Capture;
-            p.hwnd = root(session.windows, next ? next : old);
-            p.wp = next != 0;
-            if (views.contains(p.hwnd) && views.at(p.hwnd).mapped) send(srv, p);
-            if (old) post(session, old, 0x215, 0, next);
         } else {
+            cancel_menu(srv, session, old);
             if (old) post(session, old, 6, 0, next);
             if (next) post(session, next, 6, 1, old);
         }
@@ -283,6 +300,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
     if ((msg == 7 || msg == 0x10 || (msg >= 0x100 && msg <= 0x20e)) && !enabled(session.windows, p.hwnd)) return;
     if (msg == 7) {
         if (active != p.hwnd) {
+            cancel_menu(srv, session, active);
             if (active) post(session, active, 6, 0, p.hwnd);
             post(session, p.hwnd, 6, 1, active);
             active = p.hwnd;
@@ -295,6 +313,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         return;
     }
     if (msg == 8) {
+        cancel_menu(srv, session, p.hwnd);
         if (root(session.windows, focus) == p.hwnd) {
             post(session, focus, 8);
             focus = 0;
