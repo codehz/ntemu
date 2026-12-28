@@ -14,13 +14,22 @@ __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) int TrackPopupMenuEx(HANDLE, DWORD, int, int, HANDLE, void*);
 __declspec(dllimport) BOOL PeekMessageW(void*, HANDLE, DWORD, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(void*);
+__declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, DWORD, void*);
+__declspec(dllimport) BOOL KillTimer(HANDLE, ULONG_PTR);
+__declspec(dllimport) BOOL EndMenu(void);
 
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, long*);
 static unsigned command, initialized;
+static int timed_out;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == WM_NCCREATE) return 1;
     if (msg == 0x117) ++initialized;
+    if (msg == 0x113 && wp == 42) {
+        CHECK(KillTimer(hwnd, wp));
+        timed_out = 1;
+        CHECK(EndMenu());
+    }
     if (msg == 0x111) {
         CHECK(lp == 0);
         command = wp;
@@ -77,6 +86,11 @@ void mainCRTStartup(void) {
     CHECK(SetMenu(hwnd, 0) && !GetMenu(hwnd));
     CHECK(GetClientRect(hwnd, detached) && detached[3] > attached[3]);
     CHECK(SetMenu(hwnd, bar) && GetMenu(hwnd) == bar);
+    // Unlike posted keys, timers run only after the popup's WM_PAINT
+    // has been consumed. An unvalidated popup starves this dismissal.
+    CHECK(SetTimer(hwnd, 42, 20, 0));
+    CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, hwnd, 0));
+    CHECK(timed_out);
     CHECK(PostMessageW(hwnd, 0x100, 40, 0) && PostMessageW(hwnd, 0x100, 13, 0));
     CHECK(TrackPopupMenuEx(file, 0x100, 30, 50, hwnd, 0) == 103);
     CHECK(initialized && !command);

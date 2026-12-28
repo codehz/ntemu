@@ -143,6 +143,8 @@ struct Tracking {
     u64 root, menu, popup = 0;
     u32 flags, index;
     int x, y, width = 180, selected = -1;
+    struct Tab { int left, right; u64 submenu; };
+    std::vector<Tab> tabs;
     bool cancelled = false;
     std::vector<Item> items;
 
@@ -266,14 +268,34 @@ u64 pump(Call& c, Track t) {
                 x += target.window.x + f.left - t->x;
                 y += target.window.y + f.top - t->y;
             }
+            if (!t->tabs.empty() && m.message == 0x200) {
+                int bar_y = t->owner.y + frame_insets(t->owner).top;
+                int sx = x + t->x, sy = y + t->y;
+                if (sy >= bar_y - menu_height && sy < bar_y) {
+                    for (u32 j = 0; j < t->tabs.size(); ++j) {
+                        auto tab = t->tabs[j];
+                        if (sx < tab.left || sx >= tab.right || !tab.submenu || tab.submenu == t->menu) continue;
+                        close_popup(*t);
+                        t->menu = tab.submenu;
+                        t->index = j;
+                        t->x = tab.left;
+                        t->y = bar_y;
+                        t->selected = -1;
+                        return show(c, t);
+                    }
+                }
+            }
             i = x >= 0 && x < t->width && y >= 0 && y < n * row ? y / row : -1;
             if (i < 0 && (m.message == 0x201 || m.message == 0x204)) break;
             accept = m.message == 0x202 || ((t->flags & 2) && m.message == 0x205);
         } else if (m.message == 0x0f && m.hwnd == t->popup) {
-            QueueRequest validate{QueueOp::Validate};
-            validate.msg.hwnd = t->popup;
-            client().user_queue(validate);
-            t->draw();
+            // WM_PAINT is synthesized until the update region is consumed.
+            // A Validate request without RDW_VALIDATE leaves it intact.
+            QueueRequest paint{QueueOp::BeginPaint};
+            paint.msg.hwnd = t->popup;
+            auto damage = client().user_queue(paint);
+            if (!ok(damage.status)) break;
+            if (damage.result) t->draw();
             continue;
         } else if (m.message == 0x1f || m.message == 0xa1 || (m.message == 0x215 && m.hwnd == t->popup)) break;
         else if (m.hwnd && m.hwnd != t->popup && !(m.message >= 0x100 && m.message <= 0x109)) {
@@ -306,6 +328,7 @@ u64 show(Call& c, Track t) {
     auto display = [t](Call& next, u64) {
         t->items = entries(t->menu);
         if (t->cancelled || t->items.empty() || window(t->owner.hwnd).error) return finish(next, t);
+        t->width = 180;
         for (auto& i : t->items) t->width = std::max(t->width, i.width() + 32);
         WindowRequest req{WindowOp::Create};
         auto& w = req.window;
@@ -328,7 +351,6 @@ u64 show(Call& c, Track t) {
         capture.flags = 1;
         capture.window.hwnd = t->popup;
         client().window(capture);
-        t->draw();
         return pump(next, t);
     };
     if (t->cancelled || window(t->owner.hwnd).error) return finish(c, t);
@@ -347,6 +369,14 @@ u64 start(Call& c, const WindowInfo& owner, u64 root, u64 menu, u32 index, int x
     t->flags = flags;
     t->x = x;
     t->y = y;
+    if (root != menu) {
+        int left = owner.x + frame_insets(owner).left;
+        for (const auto& item : entries(root)) {
+            int right = left + item.width();
+            t->tabs.push_back({left, right, item.enabled ? item.submenu : 0});
+            left = right;
+        }
+    }
     if (flags & 0x80) return show(c, t);
     return call_window_proc(c, owner, 0x211, root == menu, 0, [t](Call& next, u64) {
         return call_window_proc(next, t->owner, 0x116, t->root, 0,
