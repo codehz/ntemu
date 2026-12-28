@@ -13,7 +13,8 @@
 - 同一探针逐像素检查 `EngTransparentBlt` 色键、`EngAlphaBlend` 预乘合成、`EngGradientFill` 水平矩形渐变和 `EngStretchBlt` 2 倍放大，覆盖目标区域外和行尾保护像素。
 - 原生裁剪实验：向 `EngCopyBits` 和 `EngBitBlt` 传入矩形或含水平、垂直空隙的多带区域，核对复制与 XOR。另测带行填充的 24bpp 复制、垂直渐变、非整数放缩和双线程独立位图；不等同于共享 DC 并发或完整 Region 管理。
 - 另测带非零画刷原点的 8×8 图案 `PATCOPY` 和水平镜像 2 倍放大。画刷直接提供已实现的像素图案，不覆盖从 GDI 句柄创建画刷的过程。
-- 原生 ABI 探针：`XLATEOBJ_cGetPalette` 分别读取 RGB565 源和 RGB888 目标掩码（不代表跨位深转换）；`CLIPOBJ` 四方向分批枚举同一区域，并按原图核对四方向裁剪重叠复制。
+- 原生 ABI 探针：`XLATEOBJ_cGetPalette` 分别读取 RGB565 源和 RGB888 目标掩码；`CLIPOBJ` 四方向分批枚举同一区域，并按原图核对四方向裁剪重叠复制。
+- `EngCopyBits` 跨位深探针：RGB565、RGB555 分别与 XRGB8888 双向转换，8bpp 索引色通过预设 256 项颜色表展开到 XRGB8888。逐字节核对奇数宽度、源目标偏移和行填充，不覆盖自动生成调色板。
 
 ## 已建立的能力
 

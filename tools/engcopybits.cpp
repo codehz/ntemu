@@ -340,6 +340,80 @@ struct Transfer {
     u32 source(int x, int y) const { return input[(src.top+y)*pitch+src.left+x]; }
 };
 
+// Use different strides, odd x offsets and an odd width to exercise packed tails.
+template<class Src, class Dst, class Convert>
+void check_depth(Copy copy, const char* name, Xlate& xlate, Convert convert) {
+    Transfer t;
+    t.in.obj.format = sizeof(Src) == 1 ? 3 : sizeof(Src) == 2 ? 4 : 6;
+    t.out.obj.format = sizeof(Dst) == 2 ? 4 : 6;
+    t.in.palette = xlate.source_palette;
+    t.out.palette = xlate.target_palette;
+    t.in.obj.delta = pitch*sizeof(Src);
+    t.out.obj.delta = pitch*sizeof(Dst);
+    t.in.obj.bytes = height*t.in.obj.delta;
+    t.out.obj.bytes = height*t.out.obj.delta;
+    t.input.fill(0xcccccccc);
+    t.output.fill(0xdeadbeef);
+    auto expected = t.output;
+    Point src{1,2};
+    Rect dst{3,1,34,16};
+    unsigned i = 0;
+    for (int y = dst.top; y < dst.bottom; ++y) {
+        for (int x = dst.left; x < dst.right; ++x, ++i) {
+            Src value = static_cast<Src>(i == 1 ? ~0u : i*0x9e3779b9u);
+            Dst pixel = convert(value);
+            auto offset = (src.y+y-dst.top)*pitch+src.x+x-dst.left;
+            std::memcpy(reinterpret_cast<u8*>(t.input.data())+offset*sizeof(Src),&value,sizeof(value));
+            std::memcpy(reinterpret_cast<u8*>(expected.data())+(y*pitch+x)*sizeof(Dst),&pixel,sizeof(pixel));
+        }
+    }
+    auto before = t.input;
+    if (!copy(&t.out.obj,&t.in.obj,nullptr,&xlate,&dst,&src)) fail(name);
+    if (before != t.input) fail("conversion changed source");
+    for (unsigned k = 0; k < expected.size(); ++k) {
+        if (t.output[k] == expected[k]) continue;
+        std::fprintf(stderr,"%s word %u: got %08x expected %08x\n",name,k,t.output[k],expected[k]);
+        std::exit(1);
+    }
+    std::printf("PASS %s\n",name);
+}
+
+void check_conversions(Copy copy) {
+    u32 masks[] = {0xff0000,0xff00,0xff};
+    Palette bgr{{},8,0,{},masks};
+    for (bool rgb565 : {true,false}) {
+        unsigned green = rgb565 ? 6 : 5;
+        u32 fields[] = {31u << (green+5),((1u << green)-1)<<5,31};
+        // 26100 uses bits 22/21 to select its 565/555 packing routines.
+        Palette packed{{},2u | (1u << (rgb565 ? 22 : 21)),0,{},fields};
+        Xlate xlate{};
+        xlate.flags = 0;
+        xlate.source_palette = &packed;
+        xlate.target_palette = &bgr;
+        check_depth<u16,u32>(copy,rgb565 ? "RGB565 -> XRGB8888" : "RGB555 -> XRGB8888",xlate,[&](u16 v) {
+            auto expand = [](unsigned c, unsigned bits) { return (c << (8-bits)) | (c >> (2*bits-8)); };
+            return (expand((v & fields[0]) >> (green+5),5) << 16) |
+                   (expand((v & fields[1]) >> 5,green) << 8) | expand(v & 31,5);
+        });
+        xlate.source_palette = &bgr;
+        xlate.target_palette = &packed;
+        check_depth<u32,u16>(copy,rgb565 ? "XRGB8888 -> RGB565" : "XRGB8888 -> RGB555",xlate,[&](u32 v) {
+            u32 r = (v >> 19) & 31, g = ((v >> 8) & 255) >> (8-green), b = (v >> 3) & 31;
+            return (r << (green+5)) | (g << 5) | b;
+        });
+    }
+    std::array<u32,256> colors;
+    for (unsigned i = 0; i < colors.size(); ++i) colors[i] = (i*0x13579u) & 0xffffff;
+    Palette indexed{{},1,256,{},colors.data()};
+    Xlate lookup{};
+    lookup.flags = 2; // XO_TABLE
+    lookup.entries = colors.size();
+    lookup.table = colors.data();
+    lookup.source_palette = &indexed;
+    lookup.target_palette = &bgr;
+    check_depth<u8,u32>(copy,"indexed 8 -> XRGB8888",lookup,[&](u8 v) { return colors[v]; });
+}
+
 // Native scan records: wall count, top, bottom, paired x walls, repeated count.
 // Empty boundary scans let the enumerator step in either direction.
 struct Region {
@@ -536,6 +610,7 @@ int main(int argc, char** argv) {
     check_effects(transparent,alpha,gradient,stretch);
     check_clip(copy,blt,start,next);
     check_packed(copy);
+    check_conversions(copy);
     check_pattern(blt);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
     std::thread other(worker);
