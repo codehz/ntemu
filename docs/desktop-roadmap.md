@@ -39,17 +39,19 @@
 
 原版 `winver.exe` 在 Xvfb 中显示版本、版权、许可链接和确定按钮，点击确定后退出码为 0。静态文本和链接使用对话框底色，控件可由同线程父窗口指定颜色。`--gui` 包含原版 Basebrd 和中文资源；当前镜像的顶部品牌横幅仍未显示，未确认与 UxTheme 有关，不用替代图片补画。实际 XWayland 高 DPI 尚未验收。
 
-### P9.8 输入、插入光标与剪贴板（Xvfb 基础交互通过）
+### P9.8 输入、插入光标与剪贴板（Xvfb、原生 Wayland 与 XWayland 基础交互通过）
 
 Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换和键盘状态由 `user_layout` 验证。宿主按键使用 XKB，支持死键组合与按住重复。`user_shortcut` 覆盖插入光标位置、显隐、替换、闪烁间隔及 guest 跨进程剪贴板；`user_dialog`、`user_queue` 回归通过。
 
 **Xvfb 自动验收**：原版记事本在 `us(intl)` 下用右 Shift、锐音死键和长按 b 输入并保存 `Aébbbbbbb`。逐帧比较显示 1×23 插入光标随输入移动，失焦停止闪烁，重新激活后恢复。开启 `NTEMU_X11_CLIPBOARD=1` 后，从宿主粘贴 `中文🌐 abc` 一次只插入一份；追加 X、全选复制，宿主回读与保存的 UTF-8 文件一致。宿主替换剪贴板后，鼠标拖选再复制也得到 `中文🌐 abcX`，关闭退出码为 0。
 
-**原生 Wayland 实测**：在 KDE Wayland 开启 `NTEMU_WAYLAND_CLIPBOARD=1`，记事本粘贴宿主文本 `Wayland 中文🌐` 并保存，追加小写 x 后全选复制。宿主回读与 UTF-8 文件一致；地球符号显示为缺字方框，数据往返未丢失。
+**原生 Wayland 实测**：在 KDE Wayland 开启 `NTEMU_WAYLAND_CLIPBOARD=1`，记事本粘贴宿主文本 `Wayland 中文🌐` 并保存，追加小写 x 后全选复制。宿主回读与 UTF-8 文件一致。
 
-**宿主输入法实测**：沿用设备已有的 Fcitx5 `wowtype`，不修改系统配置。原生 Wayland（`NTEMU_WAYLAND_IME=1`）和 XWayland（`NTEMU_X11_XIM=1`）均在原版记事本中输入 `nihao`，候选窗显示在插入位置下方，空格选词后保存的内容恰为 `你好`。仅接收宿主提交的文字，不覆盖 guest 内联预编辑、上下文删除或 Windows IMM/TSF。
+**宿主输入法实测**：沿用设备已有的 Fcitx5 `wowtype`，不修改系统配置。原生 Wayland（`NTEMU_WAYLAND_IME=1`）和 XWayland（`NTEMU_X11_XIM=1`）均在原版记事本中输入 `nihao`，空格选词后保存的内容恰为 `你好`。仅接收宿主提交的文字，不覆盖 guest 内联预编辑、上下文删除或 Windows IMM/TSF。
 
-两种后端的宿主共享均默认关闭，仅共享 Unicode 文本，含终止符最多 29,500 个 UTF-16 码元。自定义位图插入光标、完整输入法、实际 XWayland 高 DPI 和人工视觉体验未验收。
+**实际 XWayland 验收**：KDE 3840×2160、200% 缩放，Xft.dpi 为 192。输入 `你好` 后粘贴 `XWayland 中文🌐`，保存及全选复制均得到 `你好XWayland 中文🌐`。用鼠标拖选开头两个汉字，画面高亮和宿主回读均为 `你好`。点击关闭后退出码为 0。地球符号显示为缺字方框，文本数据未丢失。
+
+两种后端的宿主共享均默认关闭，仅共享 Unicode 文本，含终止符最多 29,500 个 UTF-16 码元。自定义位图插入光标、分数缩放、多显示器及用户人工视觉体验未验收。
 
 ### P9.9 编辑与选择控件（部分基础）
 
