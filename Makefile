@@ -14,7 +14,6 @@ all: build/ntemu
 LDLIBS += -lcairo
 WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon 'wayland-protocols >= 1.31' && echo yes)
 ifeq ($(WAYLAND),yes)
-build/ntemu: | build/ntdisplay
 WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 WL_XML := stable/xdg-shell/xdg-shell stable/viewporter/viewporter staging/fractional-scale/fractional-scale-v1 \
           unstable/xdg-output/xdg-output-unstable-v1
@@ -33,9 +32,21 @@ build/wl/$(call wl_name,$(1)).o: $(WP)/$(1).xml Makefile
 endef
 $(foreach p,$(WL_XML),$(eval $(call wl_protocol,$(p))))
 WL_FILES := $(foreach p,$(WL_XML),build/wl/$(call wl_name,$(p)))
-build/ntdisplay: tools/display.cpp tools/display_wayland.cpp $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp \
-                 $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES))
-	$(CXX) $(CXXFLAGS) -DHAVE_WAYLAND -Ibuild/wl -Isrc/common $(filter %.cpp %.o,$^) -o $@ -lwayland-client -lwayland-cursor -lxkbcommon
+DISPLAY_SRC += tools/display_wayland.cpp
+DISPLAY_FLAGS += -DHAVE_WAYLAND -lwayland-client -lwayland-cursor -lxkbcommon
+endif
+X11_PKGS := xcb xcb-shm xcb-shape xcb-randr xcb-xkb xkbcommon-x11 xkbcommon
+X11 := $(shell pkg-config --exists $(X11_PKGS) && echo yes)
+ifeq ($(X11),yes)
+DISPLAY_SRC += tools/display_x11.cpp
+DISPLAY_FLAGS += -DHAVE_X11 $(shell pkg-config --cflags --libs $(X11_PKGS))
+endif
+ifneq ($(DISPLAY_SRC),)
+build/ntemu: | build/ntdisplay
+build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp \
+                 $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES)) Makefile
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -Ibuild/wl -Isrc/common $(filter %.cpp %.o,$^) -o $@ $(DISPLAY_FLAGS)
 endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)

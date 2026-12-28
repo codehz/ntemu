@@ -12,7 +12,8 @@ Presentation::~Presentation() {
 void Presentation::start(Server& srv) {
     if (socket >= 0 || child || Clock::now() < retry) return;
     const char* backend = getenv("NTEMU_DISPLAY");
-    if ((backend && !strcmp(backend, "headless")) || (!backend && !getenv("WAYLAND_DISPLAY"))) {
+    if ((backend && !strcmp(backend, "headless")) ||
+        ((!backend || !strcmp(backend, "auto")) && !getenv("WAYLAND_DISPLAY") && !getenv("DISPLAY"))) {
         retry = Clock::time_point::max();
         return;
     }
