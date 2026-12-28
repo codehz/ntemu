@@ -21,6 +21,11 @@ static Client scm_client = {
     {0x367abb81, 0x9844, 0x35f1, {0xad,0x32,0x98,0xf0,0x38,0,0x10,3}, 2, 0},
     {0x8a885d04, 0x1ceb, 0x11c9, {0x9f,0xe8,8,0,0x2b,0x10,0x48,0x60}, 2, 0}
 };
+static Client dns_client = {
+    sizeof(Client),
+    {0x45776b01, 0x5956, 0x4485, {0x9f,0x80,0xf4,0x28,0xf7,0xd6,1,0x29}, 2, 0},
+    {0x8a885d04, 0x1ceb, 0x11c9, {0x9f,0xe8,8,0,0x2b,0x10,0x48,0x60}, 2, 0}
+};
 
 typedef struct {
     HANDLE binding;
@@ -65,6 +70,21 @@ void mainCRTStartup(void) {
     ((DWORD*)m.buffer)[1] = 1;
     CHECK(!I_RpcSendReceive(&m));
     CHECK(m.length == 24 && ((DWORD*)m.buffer)[1] && !((DWORD*)m.buffer)[5]);
+    I_RpcFreeBuffer(&m);
+    // EPM and DNS share a host. Resolve DNS without first opening it by name.
+    CHECK(!RpcBindingFromStringBindingW(input, &binding));
+    CHECK(!RpcEpResolveBinding(binding, &dns_client));
+    test_zero(&m, sizeof(m));
+    m.binding = binding;
+    m.interface = &dns_client;
+    m.representation = 0x10;
+    m.method = 1;
+    m.length = 4;
+    CHECK(!I_RpcGetBuffer(&m));
+    *(DWORD*)m.buffer = 0;
+    CHECK(!I_RpcSendReceive(&m));
+    DWORD* network = m.buffer;
+    CHECK(m.length >= 92 && network[0] && network[1] == network[14] && !network[m.length / 4 - 1]);
     I_RpcFreeBuffer(&m);
     test_out(" scm ok\n");
     ExitProcess(0);

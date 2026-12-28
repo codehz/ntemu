@@ -8,7 +8,7 @@ inline const char* kind(Identity id) {
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
 }
-enum class ServiceKind { Scm, EndpointMapper, WinHttp };
+enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver };
 enum class Execution { Inline, ProxyWorker };
 struct EndpointConfig {
     const char16_t* name;
@@ -25,6 +25,8 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::NetworkService, ServiceKind::EndpointMapper, Execution::Inline},
     {winhttp_endpoint, {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005},
      Identity::LocalService, ServiceKind::WinHttp, Execution::ProxyWorker},
+    {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2},
+     Identity::NetworkService, ServiceKind::DnsResolver, Execution::Inline},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
 inline u32 endpoint_mask(Identity id) {

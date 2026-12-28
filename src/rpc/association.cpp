@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <poll.h>
 #include <unistd.h>
+#include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "ipc.hpp"
@@ -59,6 +60,9 @@ void Association::dispatch(std::vector<u8>& message) {
         s = epm_rpc(live, req->opnum, req->input, payload, written);
         break;
     }
+    case ServiceKind::DnsResolver:
+        s = dns_rpc(req->opnum, req->input, payload, written);
+        break;
     case ServiceKind::WinHttp:
         s = winhttp_rpc(req->opnum, req->input, payload, written);
         break;

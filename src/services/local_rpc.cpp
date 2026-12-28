@@ -6,7 +6,6 @@
 #include <mutex>
 #include <unordered_map>
 
-#include "dns_rpc.hpp"
 #include "lrpc.hpp"
 #include "log.hpp"
 #include "kernel_client.hpp"
@@ -15,19 +14,9 @@
 
 namespace nt::local_rpc {
 namespace {
-struct LocalService {
-    std::u16string_view name;
-    lrpc::Interface interface;
-    decltype(&dns_rpc) call;
-};
-constexpr LocalService services[] = {
-    {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, dns_rpc},
-    {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1}, nullptr},
-};
+constexpr lrpc::Interface lsa_interface{0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1};
 
 struct LocalRpcPort final : Port {
-    explicit LocalRpcPort(const LocalService& service) : service(service) {}
-    const LocalService& service;
     std::atomic<bool> bound = false;
     std::mutex lock;
     struct Reply { std::vector<u8> data; u64 context; };
@@ -41,23 +30,20 @@ struct LocalRpcPort final : Port {
 }  // namespace
 
 std::optional<NTSTATUS> connect(std::u16string_view name, u64 out, bool sync) {
-    for (auto& service : services) {
-        if (name != service.name) continue;
-        if (!AddressSpace::get().writable(out, 8)) return st::ACCESS_VIOLATION;
-        auto port = std::make_shared<LocalRpcPort>(service);
-        if (!sync) {
-            // Asynchronous clients receive LPC_CONNECTION_REPLY on their first IOCP notification.
-            Message accepted{};
-            accepted.total = sizeof(accepted);
-            accepted.type = 11;
-            std::vector<u8> data(sizeof(accepted));
-            std::memcpy(data.data(), &accepted, sizeof(accepted));
-            port->replies.push_back({std::move(data), 0});
-        }
-        *gp<u64>(out) = handles().insert(port, 0x1f0001, 0);
-        return st::SUCCESS;
+    if (name != u"\\RPC CONTROL\\LSASSPIRPC") return std::nullopt;
+    if (!AddressSpace::get().writable(out, 8)) return st::ACCESS_VIOLATION;
+    auto port = std::make_shared<LocalRpcPort>();
+    if (!sync) {
+        // Asynchronous clients receive LPC_CONNECTION_REPLY on their first IOCP notification.
+        Message accepted{};
+        accepted.total = sizeof(accepted);
+        accepted.type = 11;
+        std::vector<u8> data(sizeof(accepted));
+        std::memcpy(data.data(), &accepted, sizeof(accepted));
+        port->replies.push_back({std::move(data), 0});
     }
-    return std::nullopt;
+    *gp<u64>(out) = handles().insert(port, 0x1f0001, 0);
+    return st::SUCCESS;
 }
 
 bool is_local(Port& port) { return dynamic_cast<LocalRpcPort*>(&port); }
@@ -126,7 +112,7 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
         const auto& id = bind->interface;
         LOG_TRACE("[lrpc] bind %x %x %x %x %x mask %x", id.data[0], id.data[1], id.data[2], id.data[3],
                   id.version, bind->syntax_mask);
-        if (!lrpc::accepts(*bind, rpc->service.interface)) return st::NOT_SUPPORTED;
+        if (!lrpc::accepts(*bind, lsa_interface)) return st::NOT_SUPPORTED;
         if (capacity < header.total) return st::BUFFER_TOO_SMALL;
         std::memcpy(gp<void>(args.receive), io.data.data(), header.total);
         *gp<u32>(args.receive + lrpc::syntax_mask_offset) = 1;
@@ -139,12 +125,7 @@ NTSTATUS exchange(Port& port, Exchange args, Message header, Ipc& io, u32 capaci
     constexpr u32 prefix = 64;
     if (capacity < prefix) return st::BUFFER_TOO_SMALL;
     u32 bytes = 0;
-    if (rpc->service.call) {
-        s = rpc->service.call(request->opnum, request->input,
-                              {gp<u8>(args.receive + prefix), capacity - prefix}, bytes);
-        LOG_TRACE("[lrpc] op %u input %u output %u status %x", request->opnum, u32(request->input.size()), bytes, s);
-        if (!ok(s)) return s;
-    } else if (request->opnum == 0 && header.total == 112) {
+    if (request->opnum == 0 && header.total == 112) {
         // SspiCli enumerates by binding index zero before scanning user
         // providers. Publish the local catalog, not an authentication SSP.
         bytes = 32;
