@@ -56,6 +56,7 @@ run desktop "desktop ok"
 run user_queue "user queue ok"
 run user_callback "user_callback ok"
 run user_menu "user_menu ok"
+run user_class "user_class ok"
 python3 tests/csr_session.py "$ntemu" "$dir/csr.exe" || fail=1
 run alpc "alpc ok"
 run alpc_sid "alpc sid ok"
