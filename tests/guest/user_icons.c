@@ -9,6 +9,7 @@ API BOOL DestroyIcon(HANDLE);
 typedef struct { DWORD icon, x, y; HANDLE mask, color; } IconInfo;
 API HANDLE CreateIconFromResourceEx(void*, DWORD, BOOL, DWORD, int, int, unsigned);
 API BOOL GetIconInfo(HANDLE, IconInfo*);
+API int LookupIconIdFromDirectoryEx(void*, BOOL, int, int, unsigned);
 API BOOL DrawIconEx(HANDLE, int, int, HANDLE, int, int, unsigned, HANDLE, unsigned);
 API HANDLE CreateCompatibleDC(HANDLE);
 API HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
@@ -23,6 +24,15 @@ API BOOL IsMenu(HANDLE);
 #define RES(id) ((const WORD*)(ULONG_PTR)(id))
 
 void mainCRTStartup(void) {
+    // RT_GROUP_ICON: same size, increasing color depth, then a larger icon.
+    WORD group[] = {0, 1, 4,
+                    0x1010, 16, 1, 4, 296, 0, 1,
+                    0x1010, 0, 1, 8, 1384, 0, 2,
+                    0x1010, 0, 1, 32, 1128, 0, 3,
+                    0x2020, 0, 1, 8, 2216, 0, 4};
+    CHECK(LookupIconIdFromDirectoryEx(group, 1, 16, 16, 0) == 3);
+    CHECK(LookupIconIdFromDirectoryEx(group, 1, 32, 32, 0) == 4);
+
     HANDLE arrow = LoadCursorW(0, RES(32512));
     HANDLE app = LoadIconW(0, RES(32512));
     HANDLE hand = LoadCursorW(0, RES(32649));

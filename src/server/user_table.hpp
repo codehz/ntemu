@@ -118,7 +118,8 @@ struct UserShared {
     i32 metrics[97];
     u8 reserved8ec[0x1b50 - 0x8ec];
     u32 capture;
-    u8 reserved1b54[0x1b66 - 0x1b54];
+    u16 display_depth, primary_dpi;
+    u8 reserved1b58[0x1b66 - 0x1b58];
     u16 dpi_serial;
     u8 reserved1b68[0x8000 - 0x1b68];
     UserEntry entries[capacity];
@@ -154,6 +155,8 @@ struct UserShared {
     u64 private_cursors[capacity];
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
+static_assert(offsetof(UserShared, display_depth) == 0x1b54);
+static_assert(offsetof(UserShared, primary_dpi) == 0x1b56);
 
 namespace server {
 

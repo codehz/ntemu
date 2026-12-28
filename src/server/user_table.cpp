@@ -29,7 +29,7 @@ void init_metrics(UserShared& view, u16 dpi) {
     // USER32!GetSystemMetricsForDpi: row zero is the primary DPI, rows
     // 1..17 cover 96..480 in steps of 24. Each row has 30 signed ints.
     static_assert(offsetof(UserShared, reserved8ec) == 0x8ec && std::size(dpi_metrics) == 30);
-    std::memcpy(view.reserved1b54 + 2, &dpi, sizeof(dpi));
+    view.primary_dpi = dpi;
     for (u32 row = 0; row < 18; ++row) {
         i32 values[30];
         for (u32 i = 0; i < std::size(values); ++i) {
@@ -70,6 +70,9 @@ UserTable::UserTable() {
     close(writable);
     view_ = static_cast<UserShared*>(host);
     view_->handle_count = UserShared::capacity;
+    // Win11 USER32!LookupIconIdFromDirectoryEx reads the display depth
+    // directly from SERVERINFO when choosing among equal-sized images.
+    view_->display_depth = 32;
     // USER32 repeats scroll commands at one eighth of the double-click time.
     *reinterpret_cast<u32*>(static_cast<u8*>(host) + 0x1370) = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
