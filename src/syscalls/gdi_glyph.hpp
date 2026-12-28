@@ -35,7 +35,7 @@ NTSYS(NtGdiGetGlyphIndicesW) {
     auto face = glyph_face(c);
     if (!face) return invalid;
     for (u32 i = 0; i < n; ++i) {
-        auto id = FT_Get_Char_Index(face, gp<u16>(c.arg(1))[i]);
+        auto id = font_glyph(face, gp<u16>(c.arg(1))[i]);
         gp<u16>(c.arg(3))[i] = !id && (c.arg32(4) & 1) ? 0xffff : id;
     }
     return n;
@@ -58,7 +58,7 @@ bool char_widths(Call& c, bool abc) {
     };
     for (u32 i = 0; i < n; ++i) {
         u32 ch = c.arg(3) ? gp<u16>(c.arg(3))[i] : c.arg32(1) + i;
-        auto id = indexed ? ch : FT_Get_Char_Index(face, ch);
+        auto id = indexed ? ch : font_glyph(face, ch);
         if (FT_Load_Glyph(face, id, integer ? FT_LOAD_DEFAULT : FT_LOAD_NO_HINTING)) return false;
         auto& m = face->glyph->metrics;
         if (abc) {
@@ -82,7 +82,7 @@ NTSYS(NtGdiGetGlyphOutline) {
     std::lock_guard guard(lock);
     auto face = glyph_face(c);
     if (!face) return invalid;
-    u32 id = flags & 0x80 ? c.arg32(1) : FT_Get_Char_Index(face, c.arg32(1));
+    u32 id = flags & 0x80 ? c.arg32(1) : font_glyph(face, c.arg32(1));
     FT_Set_Transform(face, &transform, nullptr);
     auto error = FT_Load_Glyph(face, id, FT_LOAD_NO_BITMAP | ((flags & 0x100) ? FT_LOAD_NO_HINTING : 0));
     FT_Set_Transform(face, nullptr, nullptr);

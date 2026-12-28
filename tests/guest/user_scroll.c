@@ -1,0 +1,189 @@
+#include "user_window.h"
+__declspec(dllimport) BOOL SetKeyboardState(BYTE*);
+__declspec(dllimport) BOOL GetKeyboardState(BYTE*);
+
+typedef struct { DWORD size, mask; int min, max; DWORD page; int pos, track; } ScrollInfo;
+typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; long x, y; DWORD extra; } MSG;
+__declspec(dllimport) LONG_PTR SendMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL UpdateWindow(HANDLE);
+__declspec(dllimport) HANDLE GetCapture(void);
+__declspec(dllimport) HANDLE SetFocus(HANDLE);
+__declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
+__declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) BOOL GetScrollInfo(HANDLE, int, ScrollInfo*);
+__declspec(dllimport) int SetScrollInfo(HANDLE, int, const ScrollInfo*, BOOL);
+__declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
+__declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
+__declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) void PostQuitMessage(int);
+
+static HANDLE vertical, horizontal;
+static int tracks, ends, commits, lines;
+static BOOL interactive;
+
+static ScrollInfo info(HANDLE bar) {
+    ScrollInfo si = {sizeof(si), 23};
+    CHECK(GetScrollInfo(bar, 2, &si));
+    return si;
+}
+
+static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x20a || msg == 0x20e) {
+        static int remainder[2];
+        int axis = msg == 0x20e;
+        HANDLE bar = axis ? horizontal : vertical;
+        remainder[axis] += (short)(wp >> 16);
+        int steps = remainder[axis] / 120;
+        remainder[axis] %= 120;
+        if (steps) {
+            ScrollInfo si = info(bar);
+            si.pos += steps * (axis ? 3 : -3);
+            si.mask = 4;
+            SetScrollInfo(bar, 2, &si, 1);
+            if (interactive) test_out("wheel\n");
+        }
+        return 0;
+    }
+    if (msg == 0x114 || msg == 0x115) {
+        HANDLE bar = (HANDLE)lp;
+        CHECK(bar == (msg == 0x114 ? horizontal : vertical));
+        ScrollInfo si = info(bar);
+        switch ((WORD)wp) {
+            case 0: --si.pos; ++lines; break;
+            case 1: ++si.pos; ++lines; break;
+            case 2: si.pos -= si.page; break;
+            case 3: si.pos += si.page; break;
+            case 4:
+                si.pos = (WORD)(wp >> 16);
+                ++commits;
+                if (interactive) test_out(bar == vertical ? "vertical drag\n" : "horizontal drag\n");
+                break;
+            case 5:
+                CHECK(GetCapture() == bar);
+                CHECK(si.track == (WORD)(wp >> 16));
+                si.pos = si.track;
+                ++tracks;
+                break;
+            case 8: ++ends; return 0;
+            default: return 0;
+        }
+        si.mask = 4;
+        SetScrollInfo(bar, 2, &si, 1);
+        return 0;
+    }
+    if (msg == WM_DESTROY) PostQuitMessage(0);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static HANDLE create_bar(HANDLE parent, int vert) {
+    HANDLE bar = CreateWindowExW(0, L"ScrollBar", L"", 0x50010000 | vert, vert ? 350 : 20, 20,
+                                  vert ? 24 : 300, vert ? 300 : 24, parent, (HANDLE)(ULONG_PTR)(1 + vert), instance, 0);
+    CHECK(bar);
+    ScrollInfo si = {sizeof(si), 7, -10, 89, 20, 100};
+    CHECK(SetScrollInfo(bar, 2, &si, 1) == 70);
+    ScrollInfo got = info(bar);
+    CHECK(got.min == -10 && got.max == 89 && got.page == 20 && got.pos == 70);
+    si.min = 0;
+    si.max = 99;
+    si.pos = 40;
+    CHECK(SetScrollInfo(bar, 2, &si, 1) == 40);
+    CHECK(UpdateWindow(bar));
+    return bar;
+}
+
+static BOOL interactive_mode(void) {
+    const WORD* p = GetCommandLineW();
+    BOOL quoted = 0;
+    while (*p && (quoted || (*p != ' ' && *p != '\t'))) {
+        if (*p == '"') quoted = !quoted;
+        ++p;
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    return same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
+}
+
+static void drag(HANDLE bar, int destination) {
+    int vert = bar == vertical;
+    int start = vert ? (150 << 16) | 12 : (12 << 16) | 150;
+    int finish = vert ? (destination << 16) | 12 : (12 << 16) | destination;
+    tracks = commits = ends = 0;
+    // USER32 checks VK_LBUTTON before entering its modal tracking loop.
+    BYTE keys[256];
+    CHECK(GetKeyboardState(keys));
+    BYTE saved = keys[1];
+    keys[1] = 128;
+    CHECK(SetKeyboardState(keys));
+    CHECK(PostMessageW(bar, 0x200, 1, finish));
+    CHECK(PostMessageW(bar, 0x202, 0, finish));
+    SendMessageW(bar, 0x201, 1, start);
+    keys[1] = saved;
+    CHECK(SetKeyboardState(keys));
+    CHECK(tracks >= 2 && commits == 1 && ends == 1 && !GetCapture());
+}
+
+static void check_paint(HANDLE bar) {
+    HANDLE dc = GetDC(bar);
+    CHECK(dc);
+    DWORD first = GetPixel(dc, 12, 12);
+    CHECK(first != 0xffffffff);
+    BOOL contrast = 0;
+    for (int i = 2; i < 298 && !contrast; ++i) {
+        DWORD pixel = bar == vertical ? GetPixel(dc, 12, i) : GetPixel(dc, i, 12);
+        CHECK(pixel != 0xffffffff);
+        contrast = pixel != first;
+    }
+    CHECK(ReleaseDC(bar, dc) && contrast);
+}
+
+static void regression(void) {
+    check_paint(vertical);
+    check_paint(horizontal);
+    drag(vertical, 220);
+    int pos = info(vertical).pos;
+    CHECK(pos > 40 && info(horizontal).pos == 40);
+    drag(horizontal, 80);
+    int left = info(horizontal).pos;
+    CHECK(left < 40 && info(vertical).pos == pos);
+    SendMessageW(horizontal, 0x100, 0x27, 1); // VK_RIGHT
+    SendMessageW(horizontal, 0x101, 0x27, 1);
+    CHECK(lines == 1 && info(horizontal).pos == left + 1);
+    SendMessageW(vertical, 0x20a, 60 << 16, 0);
+    CHECK(info(vertical).pos == pos);
+    SendMessageW(vertical, 0x20a, 60 << 16, 0);
+    CHECK(info(vertical).pos == pos - 3);
+    SendMessageW(horizontal, 0x20e, 120 << 16, 0);
+    CHECK(info(horizontal).pos == left + 4);
+}
+
+void mainCRTStartup(void) {
+    register_class(L"ScrollProbe", proc);
+    HANDLE frame = CreateWindowExW(0, L"ScrollProbe", L"Scroll - drag or wheel, Esc closes", 0x12cf0000,
+                                    80, 80, 430, 400, 0, 0, instance, 0);
+    CHECK(frame && UpdateWindow(frame));
+    vertical = create_bar(frame, 1);
+    horizontal = create_bar(frame, 0);
+    SetFocus(vertical);
+    interactive = interactive_mode();
+    if (interactive) {
+        MSG msg;
+        BOOL result;
+        while ((result = GetMessageW(&msg, 0, 0, 0)) > 0) {
+            if (msg.msg == 0x100 && msg.wp == 27) {
+                CHECK(DestroyWindow(frame));
+                continue;
+            }
+            DispatchMessageW(&msg);
+        }
+        CHECK(!result);
+    } else {
+        regression();
+        CHECK(DestroyWindow(frame));
+    }
+    CHECK(!IsWindow(frame) && !IsWindow(vertical) && !IsWindow(horizontal));
+    CHECK(UnregisterClassW(L"ScrollProbe", instance));
+    test_out("user_scroll ok\n");
+    ExitProcess(0);
+}

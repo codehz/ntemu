@@ -6,6 +6,7 @@
 namespace nt {
 using WindowCompletion = std::function<u64(Call&, u64)>;
 u64 destroy_window(Call& c, u64 hwnd);
+void attach_control_state();
 void release_control_state(u64 hwnd);
 void refresh_input();
 u64 control_font();

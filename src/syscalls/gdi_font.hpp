@@ -114,14 +114,14 @@ inline int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 cou
         else if (!indexed && ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
         cairo_text_extents_t ext{};
         if (indexed || primary) {
-            u32 glyph = indexed ? ch : FT_Get_Char_Index(primary, ch);
+            u32 glyph = indexed ? ch : font_glyph(primary, ch);
             auto fallback = !indexed && !glyph ? font_face(f.face, f.weight, f.italic, ch) : nullptr;
             if (fallback) {
                 cairo_save(cr);
                 auto face = cairo_ft_font_face_create_for_ft_face(fallback, 0);
                 cairo_set_font_face(cr, face);
                 cairo_font_face_destroy(face);
-                glyph = FT_Get_Char_Index(fallback, ch);
+                glyph = font_glyph(fallback, ch);
             }
             cairo_glyph_t g{glyph, x + width, y};
             cairo_glyph_extents(cr, &g, 1, &ext);

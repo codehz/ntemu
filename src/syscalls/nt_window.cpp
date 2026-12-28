@@ -166,7 +166,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     w.class_name = cls->name;
     w.atom = cls->atom;
     w.proc = cls->proc;
-    w.fnid = cls->fnid;
+    // ComboLBox has its own class thunk, but shares ListBox's tagWND FNID.
+    w.fnid = cls->fnid == 0x2a3 ? 0x2a6 : cls->fnid;
     w.class_style = cls->style;
     w.class_instance = cls->instance;
     w.exstyle = c.arg32(0);

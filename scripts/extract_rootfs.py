@@ -81,6 +81,7 @@ GUI = [f"Windows/System32/{name}" for name in (
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",
 ] + [f"Windows/Fonts/{name}" for name in (
     "segoeui.ttf", "segoeuib.ttf", "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc",
+    "marlett.ttf",
 )]
 
 # Directories the default environment points at.

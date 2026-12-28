@@ -141,6 +141,27 @@ u64 window_long(Call& c, WindowOp op, u32 width) {
     return width == 4 ? static_cast<u32>(reply.value) : reply.value;
 }
 
+// USER32 encodes a state flag as a byte offset from tagWND.state and a mask.
+// Controls set their implicit styles during creation (e.g. CBS_HASSTRINGS).
+u64 change_style_flag(Call& c, bool set) {
+    u32 flag = c.arg32(1), byte = flag >> 8;
+    if (byte < 12 || byte > 15) return fail(87);
+    auto target = lookup(c.arg(0));
+    if (target.error) return fail(target.error);
+    if (target.window.tid != t_self->tid) return fail(5);
+    u32 mask = (flag & 255) << ((byte - 12) * 8);
+    auto req = request(WindowOp::SetLong, target.window.hwnd);
+    req.index = -16; // GWL_STYLE
+    req.flags = 4;
+    req.value = set ? target.window.style | mask : target.window.style & ~mask;
+    if (req.value == target.window.style) return 1;
+    auto reply = client().window(req);
+    return reply.error ? fail(reply.error) : 1;
+}
+
+NTSYS(NtUserSetWindowState) { return change_style_flag(c, true); }
+NTSYS(NtUserClearWindowState) { return change_style_flag(c, false); }
+
 NTSYS(NtUserGetWindowLong) { return window_long(c, WindowOp::GetLong, 4); }
 NTSYS(NtUserGetWindowLongPtr) { return window_long(c, WindowOp::GetLong, 8); }
 NTSYS(NtUserSetWindowLong) { return window_long(c, WindowOp::SetLong, 4); }

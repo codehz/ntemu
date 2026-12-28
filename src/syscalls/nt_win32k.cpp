@@ -20,7 +20,10 @@ namespace {
 // have an identity before its first queue operation; don't allocate it here.
 u64 attach_user_thread() {
     auto& info = *gp<u64>(t_self->teb + 0x78);
-    if (!info && attach_user_desktop(t_self->teb)) info = t_self->teb + 0x800;
+    if (!info && attach_user_desktop(t_self->teb)) {
+        info = t_self->teb + 0x800;
+        attach_control_state();
+    }
     return info;
 }
 
@@ -107,14 +110,13 @@ u64 poll_send(Call& c, u64 cookie, bool status_only) {
     }
 }
 
-NTSYS(NtUserGetControlBrush) {
-    auto hwnd = c.arg(0), dc = c.arg(1);
-    auto message = c.arg32(2);
+u64 control_color(Call& c, u64 owner, u64 hwnd, u64 dc, u32 message) {
     if (message < 0x132 || message > 0x138) return 0;
     auto child = lookup(hwnd);
     if (child.error) return 0;
-    if (child.window.parent) {
-        auto parent = lookup(child.window.parent);
+    if (!owner) owner = child.window.parent;
+    if (owner) {
+        auto parent = lookup(owner);
         if (!parent.error && parent.window.tid == t_self->tid)
             return call_window_proc(c, parent.window, message, dc, hwnd,
                 [dc, message](Call&, u64 brush) {
@@ -124,10 +126,25 @@ NTSYS(NtUserGetControlBrush) {
     return default_control_brush(dc, message);
 }
 
+NTSYS(NtUserGetControlBrush) {
+    return control_color(c, 0, c.arg(0), c.arg(1), c.arg32(2));
+}
+
+NTSYS(NtUserGetControlColor) {
+    return control_color(c, c.arg(0), c.arg(1), c.arg(2), c.arg32(3));
+}
+
 u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp) {
     if (message >= 0x132 && message <= 0x138) return default_control_brush(wp, message);
     auto& vm = AddressSpace::get();
     switch (message) {
+        case 0x20a: // WM_MOUSEWHEEL and WM_MOUSEHWHEEL retain screen coordinates.
+        case 0x20e: {
+            if (!window.parent) return 0;
+            auto parent = lookup(window.parent);
+            if (parent.error || parent.window.tid != t_self->tid) return 0;
+            return call_window_proc(c, parent.window, message, wp, lp, [](Call&, u64 value) { return value; });
+        }
         case 0x081: return 1; // WM_NCCREATE
         case 0x00f: return default_paint(c, window.hwnd);
         case 0x010: // WM_CLOSE

@@ -195,7 +195,8 @@ NTSTATUS connect_user(u64 info, u32 size) {
     *gp<u64>(info + 32) = user_view + offsetof(UserShared, display);
     *gp<u64>(info + 40) = user_view; // monitor links are section offsets
     // SHAREDINFO.awmControl[fnid - FNID_FIRST], starting at +0x28.
-    for (u32 fnid : {0x2a1, 0x2a5, 0x2a6, 0x2a8}) { // Button, Edit, ListBox, Static
+    // ScrollBar, Button, ComboBox, Edit, ListBox (also ComboLBox), Static.
+    for (u32 fnid : {0x29a, 0x2a1, 0x2a2, 0x2a5, 0x2a6, 0x2a8}) {
         u64 mask = info + 0x30 + (fnid - 0x29a) * 16;
         *gp<u32>(mask) = sizeof(UserShared::control_messages) * 8 - 1;
         *gp<u64>(mask + 8) = user_view + offsetof(UserShared, control_messages);

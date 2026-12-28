@@ -110,6 +110,11 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     if (socket < 0) return;
     p.kind = DisplayPacket::Show;
     p.owner = w.owner;
+    // A dropdown can be owned by a child control with no host surface.
+    while (auto owner = s.windows.get(p.owner)) {
+        if (!owner->parent || owner->parent == ~2ull) break;
+        p.owner = owner->parent;
+    }
     p.x = w.x;
     p.y = w.y;
     p.width = w.width;

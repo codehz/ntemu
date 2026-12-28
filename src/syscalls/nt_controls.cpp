@@ -15,6 +15,8 @@ struct ScrollInfo {
     u32 page;
     i32 pos, track;
 };
+// SB_HORZ/SB_VERT are window state. SB_CTL instead goes through the
+// built-in USER32 ScrollBar procedure (SBM_SETSCROLLINFO / GETSCROLLINFO).
 thread_local std::unordered_map<u64, ScrollInfo> bars;
 
 u64 scroll_info(Call& c, bool set) {
@@ -46,6 +48,14 @@ NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
 NTSYS(NtUserGetScrollInfo) { return scroll_info(c, false); }
 } // namespace
 } // namespace nt
+
+void nt::attach_control_state() {
+    // Win11 USER32 dereferences this pointer even when painting an idle
+    // ScrollBar. Its modal loop publishes a tracking context in the slot
+    // for nested SIF_TRACKPOS queries; don't reset it on callback reentry.
+    static thread_local u64 tracking;
+    *gp<u64>(t_self->teb + 0x918) = reinterpret_cast<u64>(&tracking);
+}
 
 void nt::release_control_state(u64 hwnd) {
     bars.erase(hwnd * 2);

@@ -136,7 +136,10 @@ struct Faces : Library {
     ~Faces() { for (auto face : faces) if (face) FT_Done_Face(face); }
     FT_Face get(const Entry& e) {
         auto& face = faces[&e - catalog().data()];
-        if (!face && FT_New_Face(lib, e.path.c_str(), e.index, &face)) return nullptr;
+        if (!face) {
+            if (FT_New_Face(lib, e.path.c_str(), e.index, &face)) return nullptr;
+            if (!face->charmap) FT_Select_Charmap(face, FT_ENCODING_MS_SYMBOL);
+        }
         return face;
     }
 };
@@ -167,7 +170,7 @@ FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) 
                     + (italic != bool(f.italic) ? 1000 : 0) + std::abs(f.weight - weight);
         if (score >= best) continue;
         auto face = cache.get(e);
-        if (!face || (codepoint && !FT_Get_Char_Index(face, codepoint))) continue;
+        if (!face || (codepoint && !font_glyph(face, codepoint))) continue;
         match = face;
         best = score;
         if (!score) break;
