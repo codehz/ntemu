@@ -11,6 +11,7 @@
 - P9 使用真实 rootfs、专项 guest 和原版应用交叉验证。`make gui-baseline` 用于定位启动差异；窗口可见、像素呈现和业务成功分别判断。
 - 独立 headless 实验：`make build/engcopybits` 后用 `build/engcopybits <可信的 win32kfull.sys 路径>` 检查 26100.9444 的 32bpp 内存位图复制、行填充和重叠区域，以及 `EngBitBlt` 的 256 种纯色画刷 ROP3 和 4 种单色掩码 ROP4。不接入 guest GDI，不代表窗口显示验收。
 - 同一探针逐像素检查 `EngTransparentBlt` 色键、`EngAlphaBlend` 预乘合成、`EngGradientFill` 水平矩形渐变和 `EngStretchBlt` 2 倍放大，覆盖目标区域外和行尾保护像素。
+- 原生裁剪实验：向 `EngCopyBits` 和 `EngBitBlt` 传入矩形或含水平、垂直空隙的多带区域，核对复制与 XOR。另测带行填充的 24bpp 复制、垂直渐变、非整数放缩和双线程独立位图；不等同于共享 DC 并发或完整 Region 管理。
 
 ## 已建立的能力
 

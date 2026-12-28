@@ -1,6 +1,8 @@
 // Standalone Linux x86-64 probe. Executes trusted Windows code, not sandboxed.
 #include "image.hpp"
 #include <array>
+#include <atomic>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -55,8 +57,9 @@ struct Session {
     void* source_palette;
     void* target_palette;
 };
-static Session session{};
-static unsigned syncs, globals, thread_queries;
+static thread_local Session session{};
+static std::atomic<unsigned> syncs, globals, thread_queries;
+void* __attribute__((ms_abi)) base_rust_globals() { return nullptr; } // C++ scan storage
 void* __attribute__((ms_abi)) current_win32_thread() {
     ++thread_queries;
     return nullptr; // No GUI thread attached to this host process.
@@ -68,8 +71,8 @@ void __attribute__((ms_abi)) destroy_surface(Surface** temporary) {
 NTSTATUS __attribute__((ms_abi)) query_feature(u32, u32, u64*, void*) {
     return st::NOT_FOUND; // Use the image's default feature configuration.
 }
-// Single-threaded probe: the stretch engine owns one scratch region at a time.
-static void** guarded_region;
+// Each worker owns one scratch region at a time.
+static thread_local void** guarded_region;
 void __attribute__((ms_abi)) init_region(void** obj, u32 bytes) {
     *obj = std::calloc(1,bytes);
     if (!*obj) std::abort();
@@ -151,6 +154,8 @@ Engine load(const char* file) {
             if (!std::strcmp(name,"?vPushThreadGuardedObject@RGNMEMOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(push_region);
             if (!std::strcmp(name,"?vPopThreadGuardedObject@RGNMEMOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(pop_region);
             if (!std::strcmp(name,"?vDeleteRGNOBJ@RGNOBJ@@QEAAXXZ")) *slots = reinterpret_cast<u64>(delete_region);
+            if (!std::strcmp(name,"?GetBaseRustGlobals@@YAPEBUBaseRustGlobals@@XZ"))
+                *slots = reinterpret_cast<u64>(base_rust_globals);
         }
     }
     for (auto& s : img.sections) {
@@ -283,6 +288,69 @@ struct Transfer {
     u32 source(int x, int y) const { return input[(src.top+y)*pitch+src.left+x]; }
 };
 
+// Native scan records: wall count, top, bottom, paired x walls, repeated count.
+// Empty boundary scans let the enumerator step in either direction.
+struct Region {
+    u64 header[3]{};
+    int* first;
+    int* end;
+    u64 reserved{};
+    u32 count;
+};
+struct Clip {
+    u32 unique{};
+    Rect bounds{6,4,20,10};
+    u8 complexity = 1, fill = 1, mode = 0, options = 0;
+    u8 reserved[0x38-0x18]{};
+    Region* region{};
+    u8 cursor[0x50]{};
+};
+static_assert(offsetof(Clip,region) == 0x38 && offsetof(Region,count) == 0x30);
+
+void check_clip(Copy copy, Blt blt) {
+    Transfer t;
+    for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*701;
+    int scans[] = {0,0,4,0, 4,4,6,6,10,15,20,4, 0,6,8,0, 2,8,10,8,18,2, 0,10,height,0};
+    Region region{{},scans,std::end(scans),0,5};
+    for (bool complex : {false,true}) {
+        Clip clip;
+        if (complex) {
+            clip.complexity = 3;
+            clip.fill = 3;
+            clip.region = &region;
+        }
+        Point src{t.src.left,t.src.top};
+        for (bool invert : {false,true}) {
+            constexpr u32 bg = 0x12345678;
+            t.output.fill(bg);
+            t.verify(invert ? "EngBitBlt clipped XOR" : "EngCopyBits clipped",[&] {
+                if (!invert) return copy(&t.out.obj,&t.in.obj,&clip,nullptr,&t.dst,&src);
+                return blt(&t.out.obj,&t.in.obj,nullptr,&clip,nullptr,&t.dst,&src,nullptr,nullptr,&t.origin,0x6666);
+            },[&](int x, int y) {
+                int X = x+t.dst.left, Y = y+t.dst.top;
+                bool visible = X >= 6 && X < 20 && Y >= 4 && Y < 10;
+                if (complex) visible &= (Y < 6 && (X < 10 || X >= 15)) || (Y >= 8 && X >= 8 && X < 18);
+                return visible ? t.source(x,y) ^ (invert ? bg : 0) : bg;
+            });
+        }
+    }
+}
+
+void check_packed(Copy copy) {
+    Transfer t;
+    t.in.obj.format = t.out.obj.format = 5; // BMF_24BPP, padded scanlines
+    for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*0x9e3779b9u;
+    t.output.fill(0x12345678);
+    auto expected = t.output, before = t.input;
+    Point src{2,1};
+    for (int row = 0; row < 8; ++row)
+        std::memcpy(reinterpret_cast<u8*>(&expected[(row+3)*pitch])+15,
+                    reinterpret_cast<u8*>(&t.input[(row+1)*pitch])+6,16*3);
+    if (!copy(&t.out.obj,&t.in.obj,nullptr,nullptr,&t.dst,&src) || expected != t.output || before != t.input)
+        fail("24bpp copy");
+    std::puts("PASS 24bpp packed copy");
+}
+
 void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stretch stretch) {
     Transfer t;
     constexpr u32 key = 0x325476, background = 0x00112233;
@@ -310,6 +378,10 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
     t.verify("EngGradientFill",[&] {
         return gradient(&t.out.obj,nullptr,&session.unique,vertices,2,mesh,1,&t.dst,&t.origin,0);
     },[](int x, int) { return x*0x0c0804u; });
+    t.output.fill(background);
+    t.verify("EngGradientFill vertical",[&] {
+        return gradient(&t.out.obj,nullptr,&session.unique,vertices,2,mesh,1,&t.dst,&t.origin,1);
+    },[](int, int y) { return y*0x181008u; });
 
     t.output.fill(background);
     for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*701;
@@ -317,6 +389,14 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
     t.verify("EngStretchBlt 2x",[&] {
         return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
     },[&](int x, int y) { return t.source(x/2,y/2); });
+    for (int n : {7,25}) {
+        t.src = {2,1,2+n,9};
+        t.output.fill(background);
+        t.verify(n == 7 ? "fractional stretch" : "fractional shrink",[&] {
+            return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
+        },[&](int x, int y) { return t.source((2*x+1)*n/32,y); });
+    }
+    if (guarded_region) fail("unreleased stretch region");
 }
 }  // namespace
 }  // namespace nt
@@ -334,5 +414,11 @@ int main(int argc, char** argv) {
     for (unsigned rop4 : {0xaacc,0xccaa,0x8866,0xf0cc}) check_blt(blt,rop4);
     std::puts("PASS EngBitBlt 4 masked ROP4");
     check_effects(transparent,alpha,gradient,stretch);
-    std::printf("vSync=%u Globals=%u thread_queries=%u\n",syncs,globals,thread_queries);
+    check_clip(copy,blt);
+    check_packed(copy);
+    auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
+    std::thread other(worker);
+    worker();
+    other.join();
+    std::printf("vSync=%u Globals=%u thread_queries=%u\n",syncs.load(),globals.load(),thread_queries.load());
 }
