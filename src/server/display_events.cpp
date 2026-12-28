@@ -49,6 +49,7 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
 
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
+    if (req.index >= ClipOpen) return clip(session, conn, req);
     const bool set = req.flags == 1;
     if (req.index >= 0 && req.index <= 2) {
         auto& slot = req.index == 0 ? focus : req.index == 1 ? capture : active;
@@ -64,8 +65,13 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         auto old = slot;
         slot = next;
         if (req.index == 0) {
-            if (old) post(session, old, 8, next);
-            if (next) post(session, next, 7, old);
+            // SetFocus dispatches same-thread notifications synchronously.
+            auto remote = [&](u64 hwnd) {
+                auto* w = session.windows.get(hwnd);
+                return w && w->tid != conn.tid;
+            };
+            if (remote(old)) post(session, old, 8, next);
+            if (remote(next)) post(session, next, 7, old);
         } else if (req.index == 1) {
             session.user_table->set_capture(next);
             DisplayPacket p{};
@@ -96,6 +102,8 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         auto key = keys[req.value];
         reply.value = ((key & 0x80) << 8) | (key & 1);
     } else if (req.index == 5) {
+        if (set && req.window.title.size() == sizeof(keys) / sizeof(char16_t))
+            std::memcpy(keys, req.window.title.data(), sizeof(keys));
         reply.window.title.resize(sizeof(keys) / sizeof(char16_t));
         std::memcpy(reply.window.title.data(), keys, sizeof(keys));
     } else reply.error = 87;
@@ -225,7 +233,11 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
                 key |= 0x80;
             }
         }
-        post(session, root(session.windows, focus) == p.hwnd ? focus : p.hwnd, msg, p.wp, p.lp);
+        // Ctrl-up can arrive before the client reads Ctrl+S. Input has no
+        // synchronous send cookie, so carry the modifiers in that slot.
+        auto target = root(session.windows, focus) == p.hwnd ? focus : p.hwnd;
+        u32 modifiers = 1 | ((keys[16] >> 7) << 2) | ((keys[17] >> 7) << 3) | ((keys[18] >> 7) << 4);
+        post_display_message(session, session.windows.get(target)->tid, {msg, 0, p.wp, p.lp, target, modifiers});
         return;
     }
     if (msg >= 0x200 && msg <= 0x20e) {

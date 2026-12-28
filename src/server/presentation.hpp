@@ -31,6 +31,15 @@ private:
     u64 focus = 0, capture = 0, active = 0;
     i32 cursor_x = 0, cursor_y = 0;
     u8 keys[256]{};
+    std::weak_ptr<Thread> clipboard_thread;
+    u64 clipboard_window = 0, clipboard_owner = 0;
+    u32 clipboard_sequence = 0;
+    struct ClipData {
+        u32 format, serial;
+        std::u16string bytes;
+    };
+    std::vector<ClipData> clipboard;
+    WindowReply clip(NtSession&, Conn&, const WindowRequest&);
     u64 next_generation = 1;
     pid_t child = 0;
     Clock::time_point retry{};

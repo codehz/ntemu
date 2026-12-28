@@ -140,6 +140,7 @@ build/tests/user_timer.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_atoms.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a \
     /usr/lib/wine/x86_64-windows/libntdll.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 GUI_TESTS := user_position user_gdi user_paint user_monitor user_seamless user_shape
+GUI_TESTS += user_shortcut
 GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
 GUI_TESTS += user_font

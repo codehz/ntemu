@@ -3,6 +3,7 @@
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "window_call.hpp"
 
 namespace nt {
 namespace {
@@ -26,6 +27,7 @@ struct ClientInput {
     u64 reserved[4], focus, active;
 };
 thread_local ClientInput cached;
+thread_local u32 modifiers;
 
 void refresh() {
     cached.focus = query(Focus).value;
@@ -44,7 +46,36 @@ u64 change(Input index, u64 hwnd, bool boolean = false) {
     return boolean ? 1 : result.value;
 }
 
-NTSYS(NtUserSetFocus) { return change(Focus, c.arg(0)); }
+WindowReply lookup(u64 hwnd) {
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = hwnd;
+    return client().window(req);
+}
+
+NTSYS(NtUserSetFocus) {
+    u64 next = c.arg(0);
+    if (next) {
+        auto target = lookup(next);
+        if (target.error) return fail(target.error);
+        if (target.window.tid != t_self->tid) return fail(5);
+        if (target.window.style & 0x08000000) return fail(87);
+    }
+    u64 old = change(Focus, next);
+    if (old == next) return old;
+    auto gained = [old, next](Call& call, u64) {
+        // WM_KILLFOCUS may redirect focus or destroy the new window.
+        if (!next || query(Focus).value != next) return old;
+        auto target = lookup(next);
+        if (target.error) return old;
+        return call_window_proc(call, target.window, 7, old, 0, [old](Call&, u64) { return old; });
+    };
+    if (old) {
+        auto previous = lookup(old);
+        if (!previous.error && previous.window.tid == t_self->tid)
+            return call_window_proc(c, previous.window, 8, next, 0, gained);
+    }
+    return gained(c, 0);
+}
 NTSYS(NtUserSetCapture) { return change(Capture, c.arg(0)); }
 NTSYS(NtUserReleaseCapture) { return change(Capture, 0, true); }
 NTSYS(NtUserSetActiveWindow) { return change(Active, c.arg(0)); }
@@ -71,7 +102,11 @@ NTSYS(NtUserSetCursorPos) {
     return result.error ? fail(result.error) : 1;
 }
 
-NTSYS(NtUserGetKeyState) { return query(Key, c.arg32(0)).value; }
+NTSYS(NtUserGetKeyState) {
+    u32 key = c.arg32(0);
+    if (modifiers && key >= 16 && key <= 18) return modifiers & (4u << (key - 16)) ? 0x8000 : 0;
+    return query(Key, key).value;
+}
 NTSYS(NtUserGetAsyncKeyState) { return query(Key, c.arg32(0)).value & 0x8000; }
 
 NTSYS(NtUserGetKeyboardState) {
@@ -80,6 +115,9 @@ NTSYS(NtUserGetKeyboardState) {
     if (result.error) return fail(result.error);
     if (result.window.title.size() != 128) return fail(13);
     std::memcpy(gp<void>(c.arg(0)), result.window.title.data(), 256);
+    if (modifiers) {
+        for (unsigned i = 0; i < 3; ++i) *gp<u8>(c.arg(0) + 16 + i) = modifiers & (4u << i) ? 128 : 0;
+    }
     return 1;
 }
 
@@ -91,6 +129,7 @@ NTSYS(NtUserSetKeyboardState) {
     request.window.title.resize(128);
     std::memcpy(request.window.title.data(), gp<void>(c.arg(0)), 256);
     auto result = client().window(request);
+    if (!result.error) modifiers = 0;
     return result.error ? fail(result.error) : 1;
 }
 
@@ -106,7 +145,17 @@ NTSYS(NtUserTranslateMessage) {
 
 u64 input_state(u32 index) { return query(index).value; }
 
+u32 accelerator_modifiers() {
+    if (modifiers) return modifiers & 28;
+    auto state = query(Keyboard);
+    if (state.window.title.size() != 128) return UINT32_MAX;
+    auto* keys = reinterpret_cast<const u8*>(state.window.title.data());
+    return (keys[16] >> 7) * 4 | (keys[17] >> 7) * 8 | (keys[18] >> 7) * 16;
+}
+
 void input_message(PostedMessage& msg) {
+    if (msg.message >= 0x100 && msg.message <= 0x109) modifiers = msg.cookie & 29;
+    if (msg.message == 8) modifiers = 0;
     if (msg.message == 6 || msg.message == 7 || msg.message == 8) refresh();
     if (msg.message != 0x2e0 || !msg.wparam || msg.lparam) return;
     // WM_DPICHANGED carries a pointer, so materialize the server's current

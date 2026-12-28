@@ -4,6 +4,11 @@
 
 namespace nt {
 
+enum ClipboardInput : i32 {
+    ClipOpen = 6, ClipClose, ClipEmpty, ClipSet, ClipGet, ClipAvailable,
+    ClipCount, ClipEnum, ClipOwner, ClipWindow, ClipSequence
+};
+
 enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,
