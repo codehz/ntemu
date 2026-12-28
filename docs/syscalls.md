@@ -123,7 +123,7 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 线程可用 `PeekMessageW` 建立队列，接收同会话其他线程或进程通过 `PostThreadMessageW` 投递的消息。支持按编号过滤、非移除查看、`GetMessageW` 阻塞读取、`WM_QUIT`、`WaitMessage`、`GetQueueStatus` 和 `MsgWaitForMultipleObjectsEx`（含等待全部、可警醒等待及已查看输入）。支持空菜单和 `WM_TIMER` 分派回调，不含定时器调度。
 
-可注册 Unicode 窗口类，创建顶层窗口、子窗口与 `HWND_MESSAGE` 消息窗口，处理创建及销毁回调、发送和投递窗口消息、枚举和查找窗口、查询与修改窗口属性。跨线程同步发送允许被调用线程回发消息。跨进程不提供通用指针参数封送。交互桌面的可见顶层窗口在 Wayland 上独立呈现；子窗口在所属顶层窗口内绘制，消息窗口不映射。支持矩形失效、`WM_PAINT`、基础非客户区和键鼠消息。
+可注册 Unicode 窗口类，创建顶层窗口、子窗口与 `HWND_MESSAGE` 消息窗口，处理创建及销毁回调、发送和投递窗口消息、枚举和查找窗口、查询与修改窗口属性。跨线程同步发送允许被调用线程回发消息。跨进程不提供通用指针参数封送。交互桌面的可见顶层窗口在 X11/XWayland 或 Wayland 上独立呈现；子窗口在所属顶层窗口内绘制，桌面与消息窗口不映射。支持矩形失效、`WM_PAINT`、基础非客户区和键鼠消息。X11 还支持窗口区域、分层窗口全局透明度与颜色键、主显示器相对坐标。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 

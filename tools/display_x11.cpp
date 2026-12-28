@@ -69,6 +69,12 @@ struct XHost {
     }
 
     void hints(XWindow& w, const DisplayPacket& p) {
+        std::string identity(p.app);
+        identity += '\0';
+        identity += p.app;
+        xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING,
+                            8, identity.size() + 1, identity.c_str());
+        property(w.xid, "_NET_WM_PID", XCB_ATOM_CARDINAL, {u32(getpid())});
         static constexpr const char* types[] = {"NORMAL", "DIALOG", "UTILITY", "POPUP_MENU", "COMBO", "TOOLTIP"};
         auto type = std::string("_NET_WM_WINDOW_TYPE_") + types[unsigned(p.role)];
         property(w.xid, "_NET_WM_WINDOW_TYPE", XCB_ATOM_ATOM, {atom(type.c_str())});
@@ -76,7 +82,8 @@ struct XHost {
         property(w.xid, "WM_HINTS", XCB_ATOM_WM_HINTS,
                  {1, u32(!(p.exstyle & 0x08000000) && !temporary(p.role)), 0, 0, 0, 0, 0, 0, 0});
         property(w.xid, "WM_NORMAL_HINTS", XCB_ATOM_WM_SIZE_HINTS,
-                 {1, u32(p.x), u32(p.y), u32(p.width), u32(p.height), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+                 {1, u32(p.x) + origin_x, u32(p.y) + origin_y, u32(p.width), u32(p.height),
+                  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
         auto owner = windows.find(p.owner);
         if (owner != windows.end()) property(w.xid, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, {owner->second.xid});
         else xcb_delete_property(c, w.xid, XCB_ATOM_WM_TRANSIENT_FOR);
@@ -321,7 +328,8 @@ struct XHost {
 
     int run() {
         while (!xcb_connection_has_error(c)) {
-            for (int n = 0; n < 128; ++n) {
+            int n = 0;
+            for (; n < 128; ++n) {
                 auto e = xcb_poll_for_event(c);
                 if (!e) break;
                 event(e);
@@ -330,7 +338,7 @@ struct XHost {
             if (!flush_events() || xcb_flush(c) <= 0) break;
             pollfd fds[] = {{xcb_get_file_descriptor(c), POLLIN, 0}, {channel, POLLIN, 0}};
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
-            if (poll(fds, 2, 20) < 0 && errno != EINTR) break;
+            if (poll(fds, 2, n == 128 ? 0 : -1) < 0 && errno != EINTR) break;
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
             if ((fds[1].revents & POLLIN) && !receive_packet([&](auto& p, int fd) { receive(p, fd); })) return 0;

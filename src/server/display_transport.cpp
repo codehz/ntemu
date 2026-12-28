@@ -50,7 +50,11 @@ void Presentation::disconnect(Server& srv) {
     close(socket);
     socket = -1;
     pending.clear();
-    for (auto& [hwnd, view] : views) view.mapped = false;
+    for (auto& [hwnd, view] : views) {
+        view.mapped = false;
+        view.projection = 0;
+    }
+    output_for.clear();
     outputs.clear();
     retry = Clock::now() + std::chrono::seconds(2);
 }
@@ -184,7 +188,7 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             continue;
         }
         if (view.visible && !view.mapped && projectable(srv, s, *w)) {
-            if (!child && Clock::now() >= retry) update(srv, s, *w, view);
+            if (socket >= 0 || (!child && Clock::now() >= retry)) update(srv, s, *w, view);
             if (!view.mapped && !child) wake = std::min(wake, retry);
         }
         ++it;
