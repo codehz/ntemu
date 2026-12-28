@@ -72,10 +72,67 @@ static HANDLE child(HANDLE parent, const WORD* cls, const WORD* title, DWORD sty
     return hwnd;
 }
 
+static void edit_boundaries(HANDLE edit) {
+    WORD text[16];
+    CHECK(SendMessageW(edit, 0xc6, 0, 0)); // EM_CANUNDO
+    CHECK(SendMessageW(edit, 0xc7, 0, 0)); // EM_UNDO
+    CHECK(SendMessageW(edit, 0xd, 16, (LONG_PTR)text) == 6 && same_text(text, L"one\r\nX"));
+    CHECK(SendMessageW(edit, 0xcf, 1, 0)); // EM_SETREADONLY
+    SendMessageW(edit, 0xb1, 0, -1);
+    SendMessageW(edit, 0x102, 'z', 1);
+    CHECK(SendMessageW(edit, 0xd, 16, (LONG_PTR)text) == 6 && same_text(text, L"one\r\nX"));
+    CHECK(SendMessageW(edit, 0xcf, 0, 0));
+
+    // Use full-width selection offsets, not the packed 16-bit return value.
+    static WORD lines[66001];
+    for (int i = 0; i < 66000; i += 66) {
+        for (int j = 0; j < 64; ++j) lines[i + j] = 'a' + j % 26;
+        lines[i + 64] = '\r';
+        lines[i + 65] = '\n';
+    }
+    CHECK(SendMessageW(edit, 0xc, 0, (LONG_PTR)lines));
+    CHECK(SendMessageW(edit, 0xba, 0, 0) == 1001);
+    SendMessageW(edit, 0xb1, 65934, 65940);
+    DWORD start = 0, end = 0;
+    SendMessageW(edit, 0xb0, (ULONG_PTR)&start, (LONG_PTR)&end);
+    CHECK(start == 65934 && end == 65940);
+    SendMessageW(edit, 0xb7, 0, 0); // EM_SCROLLCARET
+    CHECK(SendMessageW(edit, 0xce, 0, 0) > 990);
+    CHECK(SendMessageW(edit, 0xc, 0, (LONG_PTR)L"one\r\ntwo"));
+    SendMessageW(edit, 0xb1, 6, 6);
+    SendMessageW(edit, 0x201, 1, 0x00040001);
+    SendMessageW(edit, 0x202, 0, 0x00040001);
+    CHECK(UpdateWindow(edit));
+    CHECK(SendMessageW(edit, 0xb0, 0, 0) == 0);
+}
+
+static void list_selection(HANDLE parent) {
+    for (int multi = 0; multi <= 1; ++multi) {
+        HANDLE list = child(parent, L"ListBox", L"", 1 | (multi ? 8 : 0), 8);
+        CHECK(SendMessageW(list, 0x180, 0, (LONG_PTR)L"first") == 0);
+        CHECK(SendMessageW(list, 0x180, 0, (LONG_PTR)L"second") == 1);
+        sender = 0;
+        if (multi) CHECK(!SendMessageW(list, 0x185, 1, 0)); // LB_SETSEL
+        else CHECK(!SendMessageW(list, 0x186, 0, 0)); // LB_SETCURSEL
+        CHECK(!sender);
+        LONG_PTR height = SendMessageW(list, 0x1a1, 0, 0);
+        CHECK(height > 0 && height < 40);
+        LONG_PTR point = ((height + 2) << 16) | 4;
+        SendMessageW(list, 0x201, 1, point);
+        SendMessageW(list, 0x202, 0, point);
+        CHECK(sender == list && command == 0x10008); // LBN_SELCHANGE
+        CHECK(SendMessageW(list, 0x188, 0, 0) == 1); // LB_GETCURSEL
+        CHECK(SendMessageW(list, 0x187, 1, 0) > 0); // LB_GETSEL
+        CHECK(SendMessageW(list, 0x187, 0, 0) == multi);
+        if (!multi) CHECK(DestroyWindow(list));
+        else CHECK(UpdateWindow(list));
+    }
+}
+
 void mainCRTStartup(void) {
     register_class(L"ControlsHost", parent_proc);
     HANDLE parent = CreateWindowExW(0, L"ControlsHost", L"", WS_POPUP | 0x12000000,
-                                    0, 0, 320, 640, 0, 0, instance, 0);
+                                    0, 0, 320, 720, 0, 0, instance, 0);
     CHECK(parent && UpdateWindow(parent));
     HANDLE edit = child(parent, L"Edit", L"one", 0x003011c4, 1);
     SetFocus(edit);
@@ -91,6 +148,8 @@ void mainCRTStartup(void) {
     CHECK(SendMessageW(edit, 0xd, 64, (LONG_PTR)text) == 8 && same_text(text, L"one\r\ntwo"));
     CHECK(UpdateWindow(edit));
     check_ink(edit, 0, 0);
+    edit_boundaries(edit);
+    list_selection(parent);
     HANDLE label = child(parent, L"Static", L"Label", 0, 2);
     CHECK(SendMessageW(label, 0xc, 0, (LONG_PTR)L"Ready"));
     CHECK(SendMessageW(label, 0xd, 64, (LONG_PTR)text) == 5 && same_text(text, L"Ready"));
