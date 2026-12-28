@@ -244,7 +244,7 @@ u64 acquire_dc(u64 hwnd, bool window) {
         auto reply = client().window(req);
         if (reply.error) return 0;
         auto& w = reply.window;
-        auto f = !depth && window ? FrameInsets{} : frame_insets(w.style, w.exstyle);
+        auto f = !depth && window ? FrameInsets{} : frame_insets(w);
         Box bounds{0,0,i64(w.width)-f.left-f.right,i64(w.height)-f.top-f.bottom};
         d.clip = depth ? d.clip.intersect(bounds.shift(-d.x,-d.y)) : bounds;
         d.x += f.left;

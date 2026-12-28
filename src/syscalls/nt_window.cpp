@@ -3,6 +3,8 @@
 #include <set>
 #include "window_call.hpp"
 #include "window_class.hpp"
+#include "menu.hpp"
+#include "frame_geometry.hpp"
 #include "callback.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
@@ -116,7 +118,7 @@ u64 retire(Call& c, u64 hwnd, bool created, u64 result) {
     return advance(c, state);
 }
 
-u64 create_window(Call& c, bool resolve) {
+u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     WindowRequest request{WindowOp::Create};
     auto& w = request.window;
     u64 class_ptr = c.arg(1), title_ptr = 0;
@@ -174,7 +176,21 @@ u64 create_window(Call& c, bool resolve) {
     w.width = c.arg32(7);
     w.height = c.arg32(8);
     w.parent = c.arg(9);
-    w.menu = c.arg(10);
+    w.menu = loaded_menu ? loaded_menu : c.arg(10);
+    if (!w.menu && cls->menu_wide && (w.style & 0xc0000000u) != 0x40000000u) {
+        // Win11 x64 __ClientLoadMenu: pass the registered resource name
+        // in the guest address space. USER32 resolves MUI and template format.
+        struct LoadMenu { u64 capture[5], module, reserved, name; };
+        LoadMenu packet{{}, cls->instance, 0, cls->menu_wide};
+        auto complete = [](Call& next, NTSTATUS status, u64 output, u32 size) -> u64 {
+            if (!ok(status) || size != 24 || !AddressSpace::get().readable(output, size)) return 0;
+            auto handle = *gp<u64>(output);
+            return handle ? create_window(next, false, handle) : 0;
+        };
+        auto status = dispatch_user_callback(c, 76, &packet, sizeof(packet), complete);
+        return ok(status) ? 0 : fail(1814);
+    }
+    if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
     request.flags = cls->extra_bytes;
     const auto rsp = c.rsp();
     u64 cs = align_down(rsp - sizeof(CreateStruct), 16);

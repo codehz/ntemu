@@ -1,5 +1,6 @@
 #include "kernel_client.hpp"
 #include "window_wire.hpp"
+#include "user_table.hpp"
 
 #include <sys/socket.h>
 #include <sys/mman.h>
@@ -177,6 +178,19 @@ u32 KernelClient::create_menu(bool popup) {
     call(Op::CreateMenu, out.b, response);
     proto::BufIn in(response);
     return ok(in.r32()) ? in.r32() : 0;
+}
+
+u32 KernelClient::change_menu(u64 handle, u32 action, u32 pos, u32 flags, const UserMenuItem& v,
+                              const std::u16string& text) {
+    BufOut out;
+    out.w64(handle);
+    for (auto word : {action, pos, flags, v.type, v.state, v.id}) out.w32(word);
+    for (auto word : {v.submenu, v.checked, v.unchecked, v.data, v.bitmap}) out.w64(word);
+    out.wstr(text);
+    std::vector<u8> response;
+    call(Op::ChangeMenu, out.b, response);
+    BufIn in(response);
+    return ok(in.r32()) ? in.r32() : UINT32_MAX;
 }
 
 bool KernelClient::destroy_menu(u64 handle) {

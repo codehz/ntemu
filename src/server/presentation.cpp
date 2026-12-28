@@ -86,7 +86,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     }
     v.visible = visible;
     if (repaint) {
-        auto f = frame_insets(w.style, w.exstyle);
+        auto f = frame_insets(w);
         if (f.top) post(s, w.hwnd, 0x85, 1);
         post(s, w.hwnd, 15, std::max(0, w.width - f.left - f.right), std::max(0, w.height - f.top - f.bottom));
     }

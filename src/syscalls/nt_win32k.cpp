@@ -8,6 +8,7 @@
 #include "vm.hpp"
 #include "window_call.hpp"
 #include "frame.hpp"
+#include "menu.hpp"
 
 namespace nt {
 u64 input_state(u32 index);
@@ -86,16 +87,9 @@ u64 poll_send(Call& c, u64 cookie, bool status_only);
 // Get/Peek and synchronous send waits all run incoming sent messages. The
 // continuation resumes the interrupted operation, never returning a sent MSG.
 u64 dispatch_sent(Call& c, const PostedMessage& msg, u64 waiting, bool blocking, bool status_only = false) {
-    auto target = lookup(msg.hwnd);
-    // The callback continuation owns the previous frame, including any early reply.
-    auto complete = [previous = active_send, waiting, blocking, status_only](Call& call, u64 result) {
-        reply_sent(result);
-        active_send = previous;
+    return dispatch_sent_message(c, msg, [waiting, blocking, status_only](Call& call, u64) {
         return waiting ? poll_send(call, waiting, status_only) : receive(call, blocking);
-    };
-    active_send = {msg.cookie, ismex_send};
-    if (target.error || target.window.tid != t_self->tid) return complete(c, 0);
-    return call_window_proc(c, target.window, msg.message, msg.wparam, msg.lparam, complete);
+    });
 }
 
 u64 poll_send(Call& c, u64 cookie, bool status_only) {
@@ -286,6 +280,18 @@ NTSYS(NtGdiInit2) {
 }
 
 }  // namespace
+
+u64 dispatch_sent_message(Call& c, const PostedMessage& msg, WindowCompletion done) {
+    auto target = lookup(msg.hwnd);
+    auto complete = [previous = active_send, done = std::move(done)](Call& call, u64 result) {
+        reply_sent(result);
+        active_send = previous;
+        return done(call, result);
+    };
+    active_send = {msg.cookie, ismex_send};
+    if (target.error || target.window.tid != t_self->tid) return complete(c, 0);
+    return call_window_proc(c, target.window, msg.message, msg.wparam, msg.lparam, complete);
+}
 
 u64 send_paint(Call& c, u64 hwnd) {
     attach_user_thread();

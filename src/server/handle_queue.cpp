@@ -359,7 +359,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             auto owner = session.queues.find(w.tid);
             if (owner == session.queues.end()) return reply_status(conn, st::INVALID_HANDLE);
             auto& q = *owner->second;
-            auto f = frame_insets(w.style, w.exstyle);
+            auto f = frame_insets(w);
             DamageRect client{0, 0, std::max(0, w.width) - f.left - f.right,
                                     std::max(0, w.height) - f.top - f.bottom};
             if (r.op == QueueOp::Invalidate || r.op == QueueOp::Validate) {
@@ -390,7 +390,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                     if (!child || !(child->style & 0x10000000)) continue;
                     auto target = session.queues.find(child->tid);
                     if (target == session.queues.end()) continue;
-                    auto frame = frame_insets(child->style, child->exstyle);
+                    auto frame = frame_insets(*child);
                     i64 x = i64(child->x) + frame.left, y = i64(child->y) + frame.top;
                     auto local = [](i64 delta, int extent) { return i32(std::clamp<i64>(delta, 0, std::max(0, extent))); };
                     int width = child->width - frame.left - frame.right, height = child->height - frame.top - frame.bottom;

@@ -1,0 +1,14 @@
+100 MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&Open", 101
+        MENUITEM SEPARATOR
+        MENUITEM "Disabled", 102, GRAYED
+        MENUITEM "E&xit", 103
+    END
+    POPUP "&Edit"
+    BEGIN
+        MENUITEM "&Copy", 201
+    END
+END

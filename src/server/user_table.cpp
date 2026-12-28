@@ -181,6 +181,7 @@ u32 UserTable::create_menu(u64 pid, bool popup) {
     auto& entry = view_->entries[index];
     auto& menu = view_->menus[index];
     menu.handle = handle;
+    menu.self = offsetof(UserShared, menus) + index * sizeof(UserMenu);
     menu.flags = popup ? 1 : 0; // MNF_POPUP
     entry.owner = pid;
     entry.offset = offsetof(UserShared, menus) + index * sizeof(UserMenu);
@@ -257,7 +258,7 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     w.id = info.menu;
     w.menu = (info.style & 0xc0000000u) == 0x40000000u ? 0 : offset(info.menu, UserShared::menu_type);
     const auto& origin = window_at(parent).client;
-    const auto frame = frame_insets(info.style, info.exstyle);
+    const auto frame = frame_insets(info);
     const u32 x = u32(origin.left) + info.x, y = u32(origin.top) + info.y;
     w.window = {i32(x), i32(y), i32(x + info.width), i32(y + info.height)};
     const u32 cx = x + frame.left, cy = y + frame.top;
@@ -344,6 +345,8 @@ void UserTable::release(u16 index) {
         view_->foreign[index] = {};
         view_->classes[index] = {};
     } else {
+        auto items = view_->menus[index].items;
+        if (items) used_blocks_[(items - offsetof(UserShared, menu_blocks)) / sizeof(MenuBlock)] = false;
         view_->menus[index] = {};
     }
 }
@@ -352,6 +355,15 @@ bool UserTable::destroy_menu(u64 pid, u64 handle) {
     u16 index = static_cast<u16>(handle);
     auto& entry = view_->entries[index];
     if (entry.owner != pid || !offset(handle, UserShared::menu_type)) return false;
+    auto& m = view_->menus[index];
+    if (m.parent) return false;
+    auto items = reinterpret_cast<UserMenuItem*>(reinterpret_cast<u8*>(view_) + m.items);
+    for (u32 i = 0; i < m.count; ++i) {
+        if (!items[i].submenu) continue;
+        auto sub = reinterpret_cast<UserMenu*>(reinterpret_cast<u8*>(view_) + items[i].submenu);
+        sub->parent = 0;
+        destroy_menu(pid, sub->handle);
+    }
     release(index);
     return true;
 }

@@ -70,6 +70,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::UserShared:
         case Op::CreateMenu:
         case Op::DestroyMenu:
+        case Op::ChangeMenu:
         case Op::SystemIcon:
         case Op::DestroyCursor:
         case Op::UserQueue: {
@@ -94,6 +95,24 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 if (!handle) return reply_status(conn, st::INVALID_PARAMETER);
                 out.w32(st::SUCCESS);
                 out.w32(handle);
+                return reply(conn, out);
+            }
+            if (op == Op::ChangeMenu) {
+                u64 handle = in.r64();
+                u32 action = in.r32(), item = in.r32(), flags = in.r32();
+                UserMenuItem v{};
+                v.type = in.r32();
+                v.state = in.r32();
+                v.id = in.r32();
+                v.submenu = in.r64();
+                v.checked = in.r64();
+                v.unchecked = in.r64();
+                v.data = in.r64();
+                v.bitmap = in.r64();
+                auto text = in.rstr();
+                if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+                out.w32(st::SUCCESS);
+                out.w32(table.change_menu(conn.pid, handle, action, item, flags, v, text));
                 return reply(conn, out);
             }
             if (op == Op::CreateMenu) {

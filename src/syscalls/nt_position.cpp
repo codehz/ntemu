@@ -51,7 +51,7 @@ struct Change {
         auto current = lookup(hwnd);
         if (current.error) return finish(c, current.error);
         auto& w = current.window;
-        auto frame = frame_insets(w.style, w.exstyle);
+        auto frame = frame_insets(w);
         if (resized) {
             u32 type = w.style & minimized ? 1 : w.style & maximized ? 2 : 0;
             u32 size = type == 1 ? 0 : pack(std::max(0, w.width - frame.left - frame.right),

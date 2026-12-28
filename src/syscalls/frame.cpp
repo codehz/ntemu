@@ -2,6 +2,7 @@
 #include <cairo/cairo.h>
 #include <cstring>
 #include "frame.hpp"
+#include "menu.hpp"
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
 #include "position.hpp"
@@ -57,7 +58,7 @@ void calc_client(const WindowInfo& w, u64 lp) {
     auto& vm = AddressSpace::get();
     if (!vm.readable(lp, sizeof(r)) || !vm.writable(lp, sizeof(r))) return;
     std::memcpy(&r, gp<void>(lp), sizeof(r));
-    auto a = frame_insets(w.style, w.exstyle);
+    auto a = frame_insets(w);
     r.left = std::min<i64>(r.right, i64(r.left) + a.left);
     r.top = std::min<i64>(r.bottom, i64(r.top) + a.top);
     r.right = std::max<i64>(r.left, i64(r.right) - a.right);
@@ -95,7 +96,7 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 
 void paint_frame(const WindowInfo& w, bool active) {
     auto m = frame_metrics(w.style, w.exstyle);
-    if (!m.border && !m.caption) return;
+    if (!m.border && !m.caption && !has_menu(w)) return;
     auto s = surface(w.hwnd);
     if (!s) return;
     auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
@@ -110,6 +111,7 @@ void paint_frame(const WindowInfo& w, bool active) {
     cairo_rectangle(cr, 0, 0, b, s->height);
     cairo_rectangle(cr, s->width - b, 0, b, s->height);
     cairo_fill(cr);
+    if (has_menu(w)) draw_menu(cr, w);
     if (m.caption) draw_caption(cr, w, m, s->width);
     cairo_destroy(cr);
     cairo_surface_destroy(image);
@@ -125,6 +127,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if (lp != UINT64_MAX) paint_frame(w, wp != 0);
             return 1;
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
+            if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
             if (wp >= 10 && wp <= 17) return notify(c, w, 0x112, 0xf001 + wp - 10, lp);
             if (wp == 20) return notify(c, w, 0x112, 0xf060, lp);
@@ -135,7 +138,10 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if ((wp == 2 || wp == 9) && (w.style & 0x10000))
                 return notify(c, w, 0x112, w.style & 0x1000000 ? 0xf120 : 0xf030, lp);
             break;
-        case 0x112: return system_command(c, w, wp);
+        case 0x112:
+            if ((wp & 0xfff0) == 0xf100 && has_menu(w)) // SC_KEYMENU
+                return open_menu(c, w, w.x + frame_insets(w).left, u16(lp));
+            return system_command(c, w, wp);
     }
     return 0;
 }

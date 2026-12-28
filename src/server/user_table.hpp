@@ -12,9 +12,22 @@ struct UserEntry {
 };
 static_assert(offsetof(UserEntry, state) == 0x18 && sizeof(UserEntry) == 0x20);
 
+// x64 USER32 reads items directly, rebasing desktop offsets via MENU.self.
+struct UserMenuItem {
+    u32 type, state, id, pad;
+    u64 submenu, checked, unchecked, text, length, data;
+    u64 layout[4], bitmap, reserved;
+};
+static_assert(sizeof(UserMenuItem) == 0x70);
+
+struct MenuBlock {
+    UserMenuItem items[128];
+    char16_t labels[128][256];
+};
+
 struct UserMenu {
     u64 handle;
-    u8 header[0x20];
+    u64 self, parent, help, items;
     u32 flags, count;
     u8 body[0xd0];
 };
@@ -119,6 +132,7 @@ struct UserShared {
     u8 control_messages[128];
     // Sparse section pages, touched only for caption-bearing controls.
     char16_t captions[capacity][256];
+    MenuBlock menu_blocks[512];
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 
@@ -147,6 +161,8 @@ public:
         return w.handle == hwnd && w.update_region;
     }
     u32 create_menu(u64 pid, bool popup);
+    u32 change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags, const UserMenuItem& value,
+                    const std::u16string& text);
     // USER32 requests zero dimensions for shared system images, even for
     // LoadImage at an explicit size. Cache by resource type and ordinal.
     u32 system_icon(u32 type, u32 id) {
@@ -200,6 +216,7 @@ private:
     void release(u16 index);
     int fd_ = -1;
     UserShared* view_ = nullptr;
+    bool used_blocks_[512]{};
     u32 next_ = 1;
     u16 free_ = 0;
 };

@@ -158,7 +158,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         if (!moved && !resized) continue;
         auto result = s.windows.request(r, *s.user_table, w->pid, w->tid, s.input_desktop);
         if (result.error) continue;
-        auto f = frame_insets(w->style, w->exstyle);
+        auto f = frame_insets(*w);
         if (moved) post(s, p.hwnd, 3, 0, u16(u32(w->x) + f.left) | ((u32(w->y) + f.top) << 16));
         if (resized) post(s, p.hwnd, 5, (w->style & 0x20000000) ? 1 : (w->style & maximize) ? 2 : 0,
                           u16(std::max(0, w->width - f.left - f.right)) |

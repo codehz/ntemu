@@ -1,5 +1,6 @@
 #include "window_store.hpp"
 #include "user_table.hpp"
+#include "frame_geometry.hpp"
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -36,6 +37,7 @@ void WindowStore::destroy(UserTable& table, u64 hwnd) {
             const auto& w = node.info;
             siblings(w.parent).erase(node.position);
             if (w.owner) nodes_.at(w.owner).owned.erase(node.owner_position);
+            if (has_menu(w)) table.destroy_menu(w.pid, w.menu);
             table.destroy_window(w.pid, w.hwnd);
             for (const auto& prop : node.properties) atoms.release_property(prop.first);
             nodes_.erase(it);
@@ -322,7 +324,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     // Child coordinates in WindowInfo are parent-client relative; shared WNDs
     // keep screen rectangles. Refresh ancestors before their descendants.
     if (req.op == Position || req.op == SetParent ||
-        (req.op == SetLong && (req.index == -16 || req.index == -20))) {
+        (req.op == SetLong && (req.index == -16 || req.index == -20 || req.index == -12))) {
         std::vector<u64> pending(node->children.begin(), node->children.end());
         while (!pending.empty()) {
             auto& descendant = nodes_.at(pending.back());

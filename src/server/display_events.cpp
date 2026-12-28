@@ -258,7 +258,7 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
         if (hit == 1) {
             auto rect = session.user_table->screen_rect(w->hwnd);
-            auto frame = frame_insets(w->style, w->exstyle);
+            auto frame = frame_insets(*w);
             post(session, w->hwnd, msg, p.wp, point(i64(cursor_x) - rect.left - frame.left,
                                                     i64(cursor_y) - rect.top - frame.top));
         } else if (hit) {

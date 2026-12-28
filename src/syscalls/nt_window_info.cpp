@@ -283,7 +283,7 @@ u64 query_rect(Call& c, bool client_area) {
     if (reply.error) return fail(reply.error);
     if (!AddressSpace::get().writable(c.arg(1), sizeof(Rect))) return fail(998);
     auto& w = reply.window;
-    auto frame = frame_insets(w.style, w.exstyle);
+    auto frame = frame_insets(w);
     *gp<Rect>(c.arg(1)) = client_area ? Rect{0, 0, std::max(0, w.width - frame.left - frame.right),
                                             std::max(0, w.height - frame.top - frame.bottom)} : bounds(w);
     return 1;
