@@ -1,12 +1,14 @@
 # ntemu 用户态服务开发路线图
 
-**状态：P0–P4 已实施并通过验证。** 首个里程碑由原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP 服务。宿主按 LocalSystem、NetworkService、LocalService 身份分开运行，合并并发冷启动请求，空闲后排空退出；注册表所有者在对端仍连接时保持运行。代理配置按进程隔离，PAC 下载不阻塞 SCM 状态查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。P5（基于注册表的 SCM 管理、服务状态机和 PE 服务控制）与 P6（迁移 DNS、LSA、CSR，移除 `LocalRpcPort` 和其余特殊路径）尚未实施。
+**状态：P0–P4 已实施并通过验证。** 原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP，合并并发冷启动请求，空闲后排空退出；代理配置按进程隔离，PAC 下载不阻塞 SCM 查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。
+
+**后续顺序：** P4a 显式分发 → DNS 迁移 → LSA 业务分离 → P5 配置与查询 → P6 LSA 跨进程与删除本地传输 → P5 服务控制闭环。P6 的缓冲区契约不阻塞 P5，P7 CSR 由 Session、控制台或 GUI 需求驱动，不是删除 `LocalRpcPort` 的前置条件。
 
 ## 1. 目标与边界
 
 首个交付目标是让两个 Windows 应用通过原版 `rpcrt4.dll` 和普通跨进程 ALPC，访问同一个独立运行的服务宿主。两个应用查询 `WinHttpAutoProxySvc` 时，应得到相同且可打开、可等待的 NT 进程对象；慢速 PAC 请求不应阻塞发起异步调用的线程，也不能阻塞其他应用查询 SCM。最后一个应用退出后，按需启动的宿主不能让模拟实例永久驻留。
 
-选择 **Linux 原生 C++ 宿主 + kernel server 管理的 NT 进程身份**。首批将 SCM、Endpoint Mapper（EPM）和 WinHTTP 放在同一个宿主内，保留现有 NDR 编解码和 `ntpac`。以后可按故障隔离或身份要求拆分宿主，不要求每项服务独占一个进程。
+选择 **Linux 原生 C++ 宿主 + kernel server 管理的 NT 进程身份**。按身份复用宿主，只有身份、生命周期、阻塞或故障隔离要求不同时才拆进程。服务实现可以替换，客户和系统调用层不应知道对端是原生宿主还是 PE。
 
 - 不把 DNS、PAC、SCM 业务放进 kernel server 的事件循环。它只管理共享对象、通信、进程和引导生命周期。
 - 不增加服务专用 Unix socket 协议。原生宿主和 PE 服务使用相同的 NT 端口命名空间及 ALPC 消息语义。
@@ -120,7 +122,7 @@ stateDiagram-v2
 
 ### P4：切换 SCM、EPM 和 WinHTTP
 
-首批以一个共享宿主交付，先在隔离实例验证完整链路，再整体切换相关端点，避免新 SCM 报告的进程与实际处理 WinHTTP 的进程不同。
+SCM、EPM 和 WinHTTP 分别由 LocalSystem、NetworkService、LocalService 承载。SCM 报告的 WinHTTP 进程应与实际处理请求的宿主一致。
 
 | 端点 | 迁移内容 | 关键断言 |
 |---|---|---|
@@ -131,6 +133,12 @@ stateDiagram-v2
 **代理配置是切换前置条件。** [proxy.cpp](../src/net/proxy.cpp) 读取环境变量。先区分请求显式设置、调用进程环境和桌面会话配置。保留现有优先级；需要调用者环境时，在客户初始化时按进程登记最小必要配置，由可信调用者身份索引，不修改 Windows NDR 消息，也不复制完整环境。验证两个并行应用设置不同代理时互不污染。无法等价表达的设置必须在切换前明确支持范围。
 
 **验收：** 两个应用同时使用 SCM 与代理服务；以受控延迟的 PAC 验证另一个应用可在 PAC 释放前完成 SCM 查询。终止宿主后旧进程句柄变为可等待完成、旧连接失败、新连接可启动新宿主，旧请求不自动重放。删除三个已迁移端点的本地注册及专属异步分支。
+
+### P4a：复用宿主，缩小本地路径
+
+1. 端点声明服务类型和执行策略，索引只用于查表和发布位图。公共端口消息布局归 IPC 层，宿主和 server 不依赖本地服务头文件。
+2. `DNSRESOLVER` 与 EPM 共用 NetworkService。只迁移网络信息、适配器配置查询，不引入缓存或新进程。验证 IPv4、IPv6、多适配器、配置变化及两个端点共存；若发现查询阻塞 EPM，再隔离工作队列。
+3. 将 `LSASSPIRPC` 的 NDR 处理从传输层分离，保留调用者分配和释放语义。核对用户名格式、SSPI 目录和短缓冲区，暂不改变端口所有者。
 
 ### P5：从查询型 SCM 扩展到真实 Windows 服务
 
@@ -155,14 +163,16 @@ stateDiagram-v2
 
 在启用长期驻留的第三方服务前，单独确定显式启动服务是否持有实例保活权、如何请求实例关机及失败恢复上限。首批按需原生宿主的空闲退出规则不自动扩展到第三方服务。
 
-### P6：迁移剩余服务并删除特殊路径
+### P6：迁移 LSA 并删除本地 LRPC 路径
 
-- **DNS：** 把 [dns_rpc.cpp](../src/services/dns_rpc.cpp) 的网络信息和适配器查询移入宿主，验证网络变化、地址族和多适配器返回布局。根据阻塞行为决定是否独立工作队列。
-- **LSA：** 先将 `LSASSPIRPC` 的逻辑从传输层分离。当前 `LsaCall` 路径直接在调用者地址空间分配返回缓冲区；必须验证跨进程映射、地址修正、返回对象释放和调用者身份，不能返回宿主指针。不要将本地 SSPI 目录视为完整认证服务。
+先用 Windows 客户端验证 `LsaCall` 返回缓冲区与 `LsaFreeReturnBuffer` 的契约，再选择共享视图或通用跨进程分配。验证地址修正、失败清理、调用者退出和身份来源，不能返回宿主指针或把宿主身份当成调用者。不要将本地 SSPI 目录视为完整认证服务。
+
+**验收：** 所有 LRPC 端点迁出后删除 `LocalRpcPort`、`local_rpc::connect/is_local/exchange` 及本地专用 context、IOCP 分支。普通 Windows 对端与内置宿主经过同一 ALPC 路径，syscall 层不再识别具体 RPC 服务名称或方法。
+
+### P7：按兼容需求推进 CSR 和其他服务
+
 - **CSR：** 单独梳理 Session、共享节、双端映射基址、指针转换和最早期启动依赖。原生 CSR 宿主不能依赖另一个尚未就绪的 CSR。以最小 PE、控制台继承、隐藏与分离控制台、重定向和退出清理为回归门槛。
 - **后续兼容：** 按实测依赖拆分 RPCSS、服务组或独立宿主；再评估原版 Service DLL、`svchost.exe`、`services.exe`。逐项记录缺失的 Token、Session、命名对象、驱动和启动事件，不以固定成功应答跳过依赖。
-
-**验收：** 所有 LRPC 端点迁出后删除 `LocalRpcPort`、`local_rpc::connect/is_local/exchange` 及本地专用 context、IOCP 分支。CSR 独立验收，不把它强制纳入 LRPC。普通 Windows 对端与内置宿主经过同一 ALPC 路径，syscall 层不再识别具体服务名称或 RPC 方法。
 
 ## 5. 验证、诊断和切换纪律
 
