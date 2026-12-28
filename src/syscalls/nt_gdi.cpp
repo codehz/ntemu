@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 #include "boot.hpp"
+#include "dib.hpp"
 #include "frame_geometry.hpp"
 #include "system_colors.hpp"
 #include "kernel_client.hpp"
@@ -75,6 +76,7 @@ struct GdiObject {
     u32 color = 0;
     int width = 1, height = 1;
     std::vector<u32> bits;
+    std::unique_ptr<DibStorage> dib;
     std::unique_ptr<DC> dc;
     std::vector<WindowRect> rects;
     RegionAttr* region = nullptr;
@@ -535,6 +537,34 @@ u32 make_bitmap(i32 width, i32 height, u64 data) {
     else o.bits.resize(count);
     return create(bitmap, std::move(o));
 }
+NTSYS(NtGdiCreateDIBSection) {
+    auto& vm = AddressSpace::get();
+    u64 out = c.arg(8), ptr = c.arg(3);
+    if (!vm.writable(out, sizeof(u64))) return 0;
+    *gp<u64>(out) = 0;
+    if (c.arg32(4) > 1 || c.arg32(5) < sizeof(BitmapInfoHeader) || !vm.readable(ptr, sizeof(BitmapInfoHeader))) return 0;
+    BitmapInfoHeader header;
+    std::memcpy(&header, gp<void>(ptr), sizeof(header));
+    GdiObject o;
+    o.dib = std::make_unique<DibStorage>();
+    if (header.compression == 3) { // BI_BITFIELDS in native XRGB order
+        if (c.arg32(5) < 52 || !vm.readable(ptr, 52)) return 0;
+        constexpr u32 rgb[] = {0xff0000, 0xff00, 0xff};
+        if (std::memcmp(gp<void>(ptr + 40), rgb, sizeof(rgb))) return 0;
+        std::memcpy(o.dib->desc.masks, rgb, sizeof(rgb));
+    } else if (header.compression) return 0;
+    std::lock_guard guard(lock);
+    if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
+    if (!o.dib->init(header, c.arg(1), c.arg32(2))) return 0;
+    auto& bm = o.dib->desc.bitmap;
+    o.width = bm.width;
+    o.height = bm.height;
+    auto bits = bm.bits;
+    auto handle = create(bitmap, std::move(o));
+    if (handle) *gp<u64>(out) = bits;
+    return handle;
+}
+
 NTSYS(NtGdiCreateCompatibleBitmap) {
     std::lock_guard guard(lock);
     if (!lookup_dc(c.arg(0))) return 0;
@@ -619,7 +649,17 @@ NTSYS(NtGdiExtGetObjectW) {
     std::lock_guard guard(lock);
     auto h = c.arg32(0), size = c.arg32(1);
     auto dest = c.arg(2);
-    // Dispatch bitmap queries here, before interpreting the object as a font.
+    if (auto image = find(h, bitmap)) {
+        if (!dest) return sizeof(BitmapDescription);
+        if (i32(size) < i32(sizeof(BitmapDescription))) return 0;
+        BitmapDescription bm{0, image->width, image->height, image->width * 4, 1, 32, 0, 0};
+        const void* data = &bm;
+        if (image->dib) data = &image->dib->desc;
+        size = image->dib && size >= sizeof(DibDescription) ? sizeof(DibDescription) : sizeof(bm);
+        if (!AddressSpace::get().writable(dest, size)) return 0;
+        std::memcpy(gp<void>(dest), data, size);
+        return size;
+    }
     auto o = find(h, font_type);
     if (!o || i32(size) < 0) return 0;
     if (!dest) return sizeof(LogFont);
@@ -694,20 +734,21 @@ u32 swap_rb(u32 rgb) { return __builtin_bswap32(rgb) >> 8; }
 struct Raster {
     DC& d;
     u32* bits;
-    int width, height;
+    int width, height, stride;
     explicit Raster(DC& dc) : d(dc) {
         if (d.target) {
             bits = d.target->pixels;
-            width = d.target->width;
+            stride = width = d.target->width;
             height = d.target->height;
         } else {
             auto o = find(d.image, bitmap);
-            bits = o->bits.data();
+            bits = o->dib ? o->dib->pixels : o->bits.data();
+            stride = o->dib ? o->dib->stride : o->width;
             width = o->width;
             height = o->height;
         }
     }
-    u32* at(i64 x, i64 y) const { return bits + (y+d.y)*width + x+d.x; }
+    u32* at(i64 x, i64 y) const { return bits + (y+d.y)*stride + x+d.x; }
     void damage(Box b) const {
         b = b.intersect(d.clip);
         if (d.target && !d.paint && !b.empty()) present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
@@ -807,7 +848,7 @@ struct Canvas : Raster {
     cairo_t* cr;
     explicit Canvas(DC& dc) : Raster(dc) {
         auto image = cairo_image_surface_create_for_data(reinterpret_cast<u8*>(bits), CAIRO_FORMAT_RGB24,
-                                                         width,height,width*4);
+                                                         width,height,stride*4);
         cr = cairo_create(image);
         cairo_surface_destroy(image);
         cairo_translate(cr,d.x,d.y);
