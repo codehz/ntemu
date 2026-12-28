@@ -1,3 +1,4 @@
+#include "display_x11_outputs.hpp"
 #include <xcb/shape.h>
 #include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
@@ -22,7 +23,9 @@ struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
     XInput input{c};
-    i32 origin_x = 0, origin_y = 0;
+    XOutputs outputs{c, screen};
+    const i32& origin_x = outputs.origin_x;
+    const i32& origin_y = outputs.origin_y;
     std::map<u64, XWindow> windows;
     std::map<xcb_window_t, u64> handles;
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
@@ -148,7 +151,7 @@ struct XHost {
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
             u32 attrs[] = {0, 0, w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask, colormap};
-            xcb_create_window(c, depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
+            xcb_create_window(c, depth, w.xid, screen->root, u32(p.x) + origin_x, u32(p.y) + origin_y, p.width, p.height,
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL |
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
@@ -173,6 +176,7 @@ struct XHost {
                      {(p.layer_flags & 2) ? p.alpha * 0x01010101u : ~0u});
         w.surface.color_key(p);
         w.state = p;
+        outputs.scale(p);
         if (create) xcb_map_window(c, w.xid);
         if (owner_changed) transient(w);
         if (create || (changed & 0x08000000)) {
@@ -236,6 +240,21 @@ struct XHost {
         if (!type) {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
+            return;
+        }
+        if (outputs.event(e)) {
+            for (auto& [id, w] : windows) {
+                auto pos = xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, w.xid, screen->root, 0, 0), nullptr);
+                if (!pos) continue;
+                auto p = w.state;
+                p.kind = DisplayPacket::Configure;
+                p.flags = 1;
+                p.x = pos->dst_x - origin_x;
+                p.y = pos->dst_y - origin_y;
+                free(pos);
+                display_send(p);
+                outputs.scale(p);
+            }
             return;
         }
         if (type == XCB_PROPERTY_NOTIFY) {
