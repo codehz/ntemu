@@ -217,7 +217,11 @@ public:
             auto src = source + scale->sample(row) * source_width;
             auto dst = image + row * width;
             if (depth == 24 && scale->dpi == 96) memcpy(dst + x, src + x, w * sizeof(u32));
-            else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale->sample(i)]);
+            else if (scale->dpi == 192 && depth == 24 && !(x & 1) && !(w & 1)) {
+                // Damage edges at 2x cover whole pairs. Copying the previous
+                // row would also duplicate a caret drawn over that row.
+                for (int i = x; i < x + w; i += 2) dst[i] = dst[i+1] = src[i/2];
+            } else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale->sample(i)]);
             if (caret_mask && row >= caret.top && row < caret.bottom)
                 for (int i = std::max(x, caret.left); i < std::min(x + w, caret.right); ++i)
                     dst[i] ^= caret_mask;

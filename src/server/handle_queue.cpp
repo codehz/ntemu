@@ -111,6 +111,7 @@ struct MessageQueue {
     u64 waiting = 0;
     std::deque<PostedMessage> messages;
     std::deque<PostedMessage> input;
+    bool tail_peeked = false;
     std::optional<PostedMessage> quitting;
     std::map<u64, Damage> dirty;
     UserTimers timers;
@@ -180,8 +181,15 @@ struct MessageQueue {
     void post(PostedMessage msg, bool synthetic, u32 category = post_bits) {
         msg.time = static_cast<u32>(interrupt_time_100ns() / 10000);
         if (synthetic) quitting = msg;
-        else if (category & input_bits) input.push_back(msg);
-        else messages.push_back(msg);
+        else if (category & input_bits) {
+            // Keep the latest hardware position, never rewrite a message already
+            // observed with PM_NOREMOVE or cross a button/key transition.
+            if (msg.message == 0x200 && !input.empty() && !tail_peeked &&
+                input.back().message == msg.message && input.back().hwnd == msg.hwnd &&
+                input.back().wparam == msg.wparam) input.back() = msg;
+            else input.push_back(msg);
+            tail_peeked = false;
+        } else messages.push_back(msg);
         changed |= category;
         if ((mask & category) && matches(msg.message, first, last)) wake();
     }
@@ -221,6 +229,7 @@ struct MessageQueue {
             if (it != input.end()) {
                 msg = *it;
                 if (r.op == QueueOp::Get || (r.flags & 1)) input.erase(it);
+                else if (it == input.end() - 1) tail_peeked = true;
                 return true;
             }
         }
