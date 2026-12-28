@@ -5,6 +5,7 @@
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "ipc.hpp"
+#include "service_control.hpp"
 #include <cstring>
 
 namespace nt::lrpc {
@@ -41,15 +42,38 @@ void finish_view(std::vector<u8>& message, bool mapped) {
         put(message, 64, bytes);
     } else put(message, 56, 14); // ERROR_OUTOFMEMORY
 }
+bool Association::complete_control(std::vector<u8>& message) {
+    auto req = parse_request(message);
+    u32 written = 0;
+    std::vector<u8> response(1024);
+    auto s = next_control(caller, std::span(response).subspan(64), written);
+    if (s == st::PENDING) return false;
+    waiting = false;
+    if (!ok(s)) fault(message, 6);
+    else {
+        response.resize(64 + written);
+        finish(response, 3, req->call_id);
+        message.swap(response);
+    }
+    return true;
+}
 void Association::dispatch(std::vector<u8>& message) {
     if (auto bind = parse_bind(message)) {
-        bound = accepts(*bind, listeners[endpoint].interface);
-        if (!bound) return fault(message, 1717);
+        constexpr Interface control{0xa2c45f7c, 0x46ad7d32, 0xafadf596, 0x74be86b4, 1};
+        u16 id;
+        std::memcpy(&id, message.data() + 76, sizeof(id));
+        if (endpoints[endpoint].service == ServiceKind::Scm && accepts(*bind, control) && primary != id)
+            dispatcher = id;
+        else if (accepts(*bind, listeners[endpoint].interface) && dispatcher != id) primary = id;
+        else return fault(message, 1717);
         put(message, syntax_mask_offset, 1);
         return;
     }
     auto req = parse_request(message);
-    if (!req || !bound) return fault(message, req ? 1717 : 1783);
+    if (!req) return fault(message, 1783);
+    u16 id;
+    std::memcpy(&id, message.data() + 56, sizeof(id));
+    if (id != primary && id != dispatcher) return fault(message, 1717);
     auto service = endpoints[endpoint].service;
     bool enumeration = service == ServiceKind::Scm && (req->opnum == 14 || req->opnum == 42);
     std::vector<u8> response(enumeration ? 64 + 256 * 1024 + 24 : 56 * 1024);
@@ -58,7 +82,14 @@ void Association::dispatch(std::vector<u8>& message) {
     NTSTATUS s = st::NOT_SUPPORTED;
     switch (service) {
     case ServiceKind::Scm:
-        s = scm.invoke(req->opnum, req->input, payload, written);
+        if (id == dispatcher) {
+            if (waiting) return fault(message, 1723);
+            s = dispatcher_call(scm, req->opnum, req->input, payload, written);
+            if (s == st::PENDING) {
+                waiting = true;
+                return;
+            }
+        } else s = scm.invoke(req->opnum, req->input, payload, written);
         break;
     case ServiceKind::EndpointMapper: {
         std::vector<Registration> live;

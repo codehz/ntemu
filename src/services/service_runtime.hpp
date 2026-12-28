@@ -1,6 +1,10 @@
 #pragma once
 #include "host.hpp"
 #include <array>
+#include <chrono>
+#include <map>
+#include <poll.h>
+#include <vector>
 #include <string>
 
 namespace nt {
@@ -18,6 +22,17 @@ public:
     bool refresh();
     ServiceStatus status(const std::u16string& name, u32 type) const;
     u32 start(const ServiceConfig& config, bool demand);
+    struct Process {
+        std::u16string name;
+        ServiceStatus status{};
+        u32 pid = 0, command = 0;
+        u64 dispatcher_nonce = 0;
+        int exit_fd = -1;
+        bool connected = false, registered = false;
+        std::chrono::steady_clock::time_point deadline;
+    };
+    Process* find_process(u64 pid);
+    void monitor(std::vector<pollfd>& waits);
 
 private:
     struct Record {
@@ -25,6 +40,7 @@ private:
         u32 state = 1, pid = 0, exit_code = 0;
     };
     std::array<Record, std::size(endpoints)> records_{};
+    std::map<std::u16string, Process> processes_;
     int watch_ = -1;
 };
 ServiceRuntime& service_runtime();

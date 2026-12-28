@@ -21,6 +21,7 @@ struct Connection {
     lrpc::Association association;
     explicit Connection(lrpc::Association a) : association(std::move(a)) {}
     int fd = -1;
+    std::optional<Ipc> control;
     std::future<Ipc> pending;
     ~Connection() { if (fd >= 0) ::close(fd); }
 };
@@ -113,6 +114,10 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         bool busy = false;
         for (auto it = peers.begin(); it != peers.end();) {
             auto& peer = it->second;
+            if (peer.control && peer.association.complete_control(peer.control->data)) {
+                respond(*peer.control);
+                peer.control.reset();
+            }
             if (peer.pending.valid()) {
                 if (peer.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                     auto reply = peer.pending.get();
@@ -147,7 +152,8 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                     } else {
                         if (proxy) lrpc::fault(io.data, 1723);
                         else peer.association.dispatch(io.data);
-                        respond(io);
+                        if (!peer.control && peer.association.waiting) peer.control = std::move(io);
+                        else respond(io);
                     }
                     busy = true;
                 } else if (s != st::PENDING) {
@@ -163,6 +169,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         if (runtime) {
             if (!runtime->refresh()) return 70;
             pollset.push_back({runtime->watch_fd(), POLLIN, 0});
+            runtime->monitor(pollset);
         }
         if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
             if (errno != EINTR) return 70;

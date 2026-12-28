@@ -40,7 +40,7 @@
 | 系统代理 | `make windows-proxy` 验证当前用户设置、进程级 Linux 环境变量、WinHTTP 默认和自动代理、WinINet `PRECONFIG`、DNS WPAD URL 发现及显式 PAC | 不主动请求 DHCP 选项 252；桌面自动代理取决于宿主 GIO 后端。静态绕过列表不支持 CIDR；不转换 SOCKS 或 TLS 代理。PAC 仅支持部分辅助函数，不缓存脚本，不支持代理认证下载 |
 | SSPI | 支持本地安全包发现及 Schannel 兼容出站 TLS 流，使用宿主 CA 或 `SSL_CERT_FILE` 校验对端 | 不提供完整 LSASS、Windows 证书策略、服务端 TLS 或双向认证 |
 | 本地端口 | SCM、EPM、DNS 配置查询和 WinHTTP 按身份分宿主运行，支持 ncalrpc 端点解析。WinHTTP 环境代理按调用进程隔离，等待 PAC 下载时仍可查询 SCM。同一 server 内 LPC 双向请求、乱序应答、ALPC 句柄与共享视图、超时取消及对端退出唤醒 | `LSASSPIRPC` 仍在调用进程提供本地 SSPI 目录与用户名；不覆盖传统 LPC 连接视图、多句柄属性、完整安全上下文或具体 Windows 服务 |
-| 服务管理 | 读取本机服务配置、查询状态、按类型和状态分页枚举，无参数启动已实现的原生服务 | 不解析间接显示名资源，不执行镜像中的服务或驱动，尚不支持配置写入、Windows 状态通知和停止控制 |
+| 服务管理 | 配置查询和分页枚举，创建、修改和延迟删除服务，无参数启动原生服务及独立 LocalSystem PE 服务，后者可报告状态并响应停止控制 | 不解析间接显示名资源，不支持 Windows 状态通知、依赖启动、共享 PE 宿主、驱动或账户密码 |
 | 桌面与系统服务 | ConDrv、内置 console host、CSR 初始化应答 | 没有完整 ALPC、win32k 窗口、消息循环或绘图支持 |
 
 ## 尚缺的应用级验证

@@ -117,6 +117,8 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 
 `StartServiceW` 支持以 `SERVICE_START` 权限无参数启动已实现的原生服务。重复启动返回 `ERROR_SERVICE_ALREADY_RUNNING`。同一 SCM 实例中的查询与枚举共享运行状态；运行宿主异常退出后，旧句柄可查询到停止、PID 为零和 `ERROR_PROCESS_ABORTED`，重新启动后指向新宿主。
 
+本地 `CreateServiceW`、`ChangeServiceConfigW` 和 `DeleteService` 通过注册表保存配置；已标记删除的服务在停止且最后一个管理句柄关闭后删除。独立进程服务支持 LocalSystem、绝对 DOS 可执行文件路径、无参数、无依赖的按需启动。`StartServiceCtrlDispatcherW` 接收启动和停止控制，`RegisterServiceCtrlHandlerExW` 注册处理器，`SetServiceStatus` 报告状态，客户端用 `ControlService` 请求停止。`tests/service_pe.sh` 在临时 Windows 根目录验证这条路径。
+
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`

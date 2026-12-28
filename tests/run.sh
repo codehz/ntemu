@@ -54,6 +54,7 @@ run alpc_async "alpc async ok"
 run lrpc_host "lrpc host ok"
 run epm_resolve "ncalrpc:[NTSVCS] scm ok"
 run scm_query "scm query ok"
+sh tests/service_pe.sh "$ntemu" "$dir" || fail=1
 run ctx "context ok"
 run seh "seh ok"
 run x87 "x87 OK"

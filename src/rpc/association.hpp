@@ -13,10 +13,12 @@ struct Association {
     size_t endpoint;
     u64 caller;
     ScmState scm;
-    bool bound = false;
+    std::optional<u16> primary, dispatcher;
     Association(size_t index, u64 pid, std::span<const Registration> ports)
-        : listeners(ports), endpoint(index), caller(pid) {}
+        : listeners(ports), endpoint(index), caller(pid) { scm.caller = pid; }
     void dispatch(std::vector<u8>& message);
+    bool complete_control(std::vector<u8>& message);
+    bool waiting = false;
 };
 void fault(std::vector<u8>& message, u32 error);
 }

@@ -1,6 +1,8 @@
 #include "scm_rpc.hpp"
 #include "service_runtime.hpp"
 #include "service_config.hpp"
+#include "service_control.hpp"
+#include "service_management.hpp"
 #include <algorithm>
 #include <cstring>
 #include <sys/random.h>
@@ -27,10 +29,10 @@ struct Request {
         return true;
     }
 
-    bool name(std::u16string& value) {
+    bool name(std::u16string& value, u32 limit = 257) {
         u32 maximum, offset, count;
         if (!take(maximum) || !take(offset) || !take(count) || offset || !count ||
-            count > maximum || maximum > 257) return false;
+            count > maximum || maximum > limit) return false;
         value.clear();
         for (u32 i = 0; i < count; ++i) {
             u16 ch;
@@ -38,7 +40,7 @@ struct Request {
             if (ch) value.push_back(ch);
         }
         u16 padding;
-        return !(count & 1) || take(padding);
+        return !(count & 1) || bytes.empty() || take(padding);
     }
 
     bool optional_name(std::u16string_view expected, bool& matches) {
@@ -46,6 +48,50 @@ struct Request {
         std::u16string value;
         if (!take(pointer) || (pointer && !name(value))) return false;
         matches = !pointer || upcase(std::move(value)) == expected;
+        return true;
+    }
+
+    bool text(std::optional<std::u16string>& value, u32 limit = 257) {
+        u32 pointer;
+        return take(pointer) && (!pointer || name(value.emplace(), limit));
+    }
+
+    // [unique, size_is(size)] BYTE* followed by its explicit byte count.
+    bool blob(std::span<const u8>& value, u32 limit) {
+        u32 pointer, count = 0, size;
+        if (!take(pointer)) return false;
+        if (pointer) {
+            if (!take(count) || count > limit) return false;
+            auto padded = (count + 3) & ~3u;
+            if (bytes.size() < padded) return false;
+            value = bytes.first(count);
+            bytes = bytes.subspan(padded);
+        }
+        return take(size) && size == count;
+    }
+
+    bool configuration(bool create, ServiceConfig& cfg, ServiceUpdate& update, u32& access, u32& tag_ptr,
+                       u32& error) {
+        if (create && (!name(cfg.name) || !text(update.display) || !take(access))) return false;
+        if (!take(update.type) || !take(update.start) || !take(update.error_control)) return false;
+        if (create ? !name(update.image.emplace(), 32768) : !text(update.image, 32768)) return false;
+        u32 tag;
+        std::span<const u8> deps, password;
+        if (!text(update.group) || !take(tag_ptr) || (tag_ptr && !take(tag)) || !blob(deps, 4096) ||
+            !text(update.account, 32768) || !blob(password, 514) || (!create && !text(update.display)) ||
+            !bytes.empty()) return false;
+        if (!password.empty()) error = 50; // No encrypted account credential storage.
+        if (deps.data()) {
+            auto& value = update.dependencies.emplace();
+            if (deps.size() % 2) error = 87;
+            else if (!deps.empty()) {
+                value.resize(deps.size() / 2);
+                std::memcpy(value.data(), deps.data(), deps.size());
+                if (value.size() == 1 && !value[0]) value.clear();
+                else if (value.size() < 2 || value.find(u"\0\0", 0, 2) != value.size() - 2) error = 87;
+                else value.resize(value.size() - 2);
+            }
+        }
         return true;
     }
 };
@@ -160,10 +206,14 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
     ServiceConfig cfg;
     auto lookup = [&](bool service, u32 required) -> u32 {
         auto it = contexts.find(key.id);
-        if (key != context(key.id) || it == contexts.end() || it->second.name.empty() == service)
+        if (key != context(key.id) || it == contexts.end() || it->second.status_only ||
+            it->second.name.empty() == service)
             return invalid_handle;
         handle = &it->second;
-        u32 generic = required == 0x10 ? 0x20000000u : generic_read;
+        u32 generic = generic_read;
+        if (required == 0x10) generic = 0x20000000; // GENERIC_EXECUTE
+        if (required == 2) generic = 0x40000000; // GENERIC_WRITE
+        if (required == 0x10000) generic = 0; // DELETE
         return handle->access & (required | generic | generic_all | maximum_allowed) ? 0 : access_denied;
     };
     auto put = [&](const auto& value) {
@@ -171,7 +221,36 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         written += sizeof(value);
     };
 
+    if (method == 7 || method == 1 || method == 51 || method == 54)
+        return service_control(*this, method, input, output, written);
     switch (method) {
+    case 2: // RDeleteService
+        if (!req.take(key) || !req.bytes.empty()) return st::INVALID_PARAMETER;
+        if (output.size() < 4) return st::BUFFER_TOO_SMALL;
+        error = lookup(true, 0x10000);
+        if (!error) error = mark_service_delete(handle->name);
+        put(error);
+        return st::SUCCESS;
+    case 11: // RChangeServiceConfigW
+    case 12: { // RCreateServiceW
+        bool create = method == 12;
+        ServiceUpdate update;
+        u32 tag_ptr, config_error = 0;
+        if (!req.take(key) || !req.configuration(create, cfg, update, access, tag_ptr, config_error))
+            return st::INVALID_PARAMETER;
+        if (output.size() < 8 + (tag_ptr ? 4 : 0) + (create ? sizeof(ScmContext) : 0))
+            return st::BUFFER_TOO_SMALL;
+        error = lookup(!create, 2); // SC_MANAGER_CREATE_SERVICE or SERVICE_CHANGE_CONFIG
+        if (!error) error = config_error;
+        if (!error && !create) error = read_service(handle->name, cfg);
+        if (!error) error = configure_service(cfg, update, create, tag_ptr != 0);
+        put(tag_ptr);
+        if (tag_ptr) put(error ? 0u : cfg.tag);
+        if (create) break;
+        if (!error) handle->type = cfg.type;
+        put(error);
+        return st::SUCCESS;
+    }
     case 15: // ROpenSCManagerW
         if (!req.optional_name(u".", matches)) return st::INVALID_PARAMETER;
         if (!matches) error = 1722;
@@ -186,6 +265,7 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         std::u16string name;
         if (!req.take(key) || !req.name(name) || !req.take(access) || !req.bytes.empty()) return st::INVALID_PARAMETER;
         error = lookup(false, 1);
+        if (!error) error = check_service_delete(name);
         if (!error) error = read_service(name, cfg);
         if (!error && upcase(cfg.name) == proxy_name) error = service_runtime().start(cfg, true);
         break;
@@ -211,6 +291,7 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!req.take(key) || !req.take(count) || !req.take(argv)) return st::INVALID_PARAMETER;
         if (output.size() < 4) return st::BUFFER_TOO_SMALL;
         error = lookup(true, 0x10); // SERVICE_START
+        if (!error) error = check_service_delete(handle->name);
         if (!error && (count || argv || !req.bytes.empty())) error = 87;
         if (!error) error = read_service(handle->name, cfg);
         if (!error) error = service_runtime().start(cfg, false);
@@ -252,7 +333,7 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
     ScmContext result{};
     if (method != 0 && !error) {
         do { ++next_id; } while (!next_id || contexts.contains(next_id));
-        contexts.emplace(next_id, Handle{std::move(cfg.name), access, cfg.type});
+        contexts.try_emplace(next_id, std::move(cfg.name), access, cfg.type);
         result = context(next_id);
     }
     put(result);
