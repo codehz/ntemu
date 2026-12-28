@@ -63,6 +63,35 @@ struct XHost {
         else xcb_delete_property(c, w.xid, XCB_ATOM_WM_TRANSIENT_FOR);
     }
 
+    void wm(xcb_window_t id, const char* name, std::initializer_list<u32> data) {
+        xcb_client_message_event_t ev{};
+        ev.response_type = XCB_CLIENT_MESSAGE;
+        ev.format = 32;
+        ev.window = id;
+        ev.type = atom(name);
+        std::copy(data.begin(), data.end(), ev.data.data32);
+        xcb_send_event(c, false, screen->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
+                       XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, reinterpret_cast<const char*>(&ev));
+    }
+
+    void state_changed(XWindow& w) {
+        auto key = atom("_NET_WM_STATE");
+        auto reply = xcb_get_property_reply(c, xcb_get_property(c, false, w.xid, key, XCB_ATOM_ATOM, 0, 64), nullptr);
+        if (!reply) return;
+        auto data = static_cast<u32*>(xcb_get_property_value(reply));
+        auto end = data + xcb_get_property_value_length(reply) / 4;
+        auto has = [&](const char* name) { return std::find(data, end, atom(name)) != end; };
+        DisplayPacket p{};
+        p.kind = DisplayPacket::Configure;
+        p.hwnd = w.state.hwnd;
+        p.projection = w.state.projection;
+        p.flags = 4;
+        if (has("_NET_WM_STATE_MAXIMIZED_VERT") && has("_NET_WM_STATE_MAXIMIZED_HORZ")) p.wp |= 1;
+        if (has("_NET_WM_STATE_HIDDEN")) p.wp |= 2;
+        free(reply);
+        display_send(p);
+    }
+
     void show(const DisplayPacket& p) {
         if (p.width <= 0 || p.height <= 0 || p.width > 32768 || p.height > 32768) return;
         auto& w = windows[p.hwnd];
@@ -71,7 +100,7 @@ struct XHost {
             w.xid = xcb_generate_id(c);
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
-            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XInput::mask};
+            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask};
             xcb_create_window(c, screen->root_depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, attrs);
@@ -87,8 +116,17 @@ struct XHost {
             u32 values[] = {u32(p.x) + u32(origin_x), u32(p.y) + u32(origin_y), u32(p.width), u32(p.height)};
             if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
         }
+        auto changed = w.state.style ^ p.style;
         w.state = p;
         if (create) xcb_map_window(c, w.xid);
+        if (!w.unmanaged && !(p.flags & 2)) {
+            if (changed & 0x01000000) wm(w.xid, "_NET_WM_STATE", {u32(bool(p.style & 0x01000000)),
+                atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ"), 1});
+            if (changed & 0x20000000) {
+                if (p.style & 0x20000000) wm(w.xid, "WM_CHANGE_STATE", {3});
+                else xcb_map_window(c, w.xid);
+            }
+        }
     }
 
     void receive(const DisplayPacket& p, int fd) {
@@ -96,6 +134,15 @@ struct XHost {
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
         auto& w = it->second;
+        if (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize) {
+            static constexpr u32 directions[] = {8, 1, 5, 8, 7, 0, 6, 8, 3, 2, 4};
+            auto pos = xcb_query_pointer_reply(c, xcb_query_pointer(c, w.xid), nullptr);
+            if (pos && p.wp < std::size(directions)) {
+                xcb_ungrab_pointer(c, XCB_CURRENT_TIME);
+                wm(w.xid, "_NET_WM_MOVERESIZE", {u32(pos->root_x), u32(pos->root_y), directions[p.wp], 1, 1});
+            }
+            free(pos);
+        }
         if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(p.x) + origin_x, u32(p.y) + origin_y);
@@ -114,6 +161,12 @@ struct XHost {
         if (!type) {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
+            return;
+        }
+        if (type == XCB_PROPERTY_NOTIFY) {
+            auto change = reinterpret_cast<xcb_property_notify_event_t*>(e);
+            auto it = handles.find(change->window);
+            if (it != handles.end() && change->atom == atom("_NET_WM_STATE")) state_changed(windows.at(it->second));
             return;
         }
         xcb_window_t target = 0;

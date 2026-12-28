@@ -145,6 +145,10 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
             if (p.wp & 1) r.window.style |= maximize;
             else r.window.style &= ~maximize;
         }
+        if (p.flags & 4) {
+            if (p.wp & 2) r.window.style |= 0x20000000;
+            else r.window.style &= ~0x20000000u;
+        }
         bool moved = w->x != r.window.x || w->y != r.window.y;
         bool resized = w->width != r.window.width || w->height != r.window.height || w->style != r.window.style;
         if (!moved && !resized) continue;
@@ -152,7 +156,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         if (result.error) continue;
         auto f = frame_insets(w->style, w->exstyle);
         if (moved) post(s, p.hwnd, 3, 0, u16(u32(w->x) + f.left) | ((u32(w->y) + f.top) << 16));
-        if (resized) post(s, p.hwnd, 5, (w->style & maximize) ? 2 : 0,
+        if (resized) post(s, p.hwnd, 5, (w->style & 0x20000000) ? 1 : (w->style & maximize) ? 2 : 0,
                           u16(std::max(0, w->width - f.left - f.right)) |
                           (u32(std::max(0, w->height - f.top - f.bottom)) << 16));
         update(srv, s, *w, it->second, true);
