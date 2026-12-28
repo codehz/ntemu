@@ -115,7 +115,11 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         node.desktop = desktop;
         node.extra.resize(req.flags);
         auto& order = siblings(w.parent);
-        node.position = order.insert(order.begin(), w.hwnd);
+        // Ordinary WS_CHILD windows start at the bottom. USER32 walks
+        // these same links forward from WS_GROUP to find radio peers.
+        bool append = (w.style & (child | popup | 0x20000000u)) == child;
+        node.position = order.insert(append ? order.end() : order.begin(), w.hwnd);
+        if (node.position != order.begin()) table.reorder_window(w.hwnd, *std::prev(node.position));
         if (w.owner) {
             auto& owned = nodes_.at(w.owner).owned;
             node.owner_position = owned.insert(owned.begin(), w.hwnd);

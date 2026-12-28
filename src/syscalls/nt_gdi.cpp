@@ -13,6 +13,8 @@
 #include "dib.hpp"
 #include "frame_geometry.hpp"
 #include "system_colors.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "kernel_client.hpp"
 #include "surface.hpp"
 #include "syscall.hpp"
@@ -969,6 +971,67 @@ struct Canvas : Raster {
         return true;
     }
 };
+
+// USER32 selects a five-image strip per control (normal, checked,
+// pushed/inactive, pushed checked, inactive checked). The radio mask
+// precedes the strips; composite the circle directly over its background.
+constexpr u32 radio_mask = 0x47, check_base = 0x48, radio_base = 0x4d, mixed_base = 0x52;
+
+int indicator_size(u32 image) {
+    if (image < radio_mask || image >= mixed_base + 5) return 0;
+    auto view = user_view();
+    return view ? view->metrics[71] : 0; // SM_CXMENUCHECK
+}
+
+NTSYS(NtUserGetOemBitmapSize) {
+    int side = indicator_size(c.arg32(0));
+    if (!side || !AddressSpace::get().writable(c.arg(1), 8)) return 0;
+    auto size = gp<i32>(c.arg(1));
+    size[0] = size[1] = side;
+    return 1;
+}
+
+NTSYS(NtUserBitBltSysBmp) {
+    u32 image = c.arg32(3);
+    int side = indicator_size(image);
+    if (!side) return 0;
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    if (!d) return 0;
+    if (d->clip.empty()) return 1;
+    Canvas out(*d);
+    auto [x, y] = out.map(i32(c.arg32(1)), i32(c.arg32(2)));
+    auto cr = out.cr;
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, side / 15., side / 15.);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
+    bool radio = image == radio_mask || (image >= radio_base && image < mixed_base);
+    u32 state = image == radio_mask ? 0 : (image - check_base) % 5;
+    if (radio) cairo_arc(cr, 7.5, 7.5, 6, 0, 2 * M_PI);
+    else cairo_rectangle(cr, 1.5, 1.5, 12, 12);
+    out.source(system_colors[state >= 2 ? 15 : 5]);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, 1);
+    out.source(system_colors[state == 2 || state == 4 ? 16 : 21]);
+    cairo_stroke(cr);
+    out.source(system_colors[state == 4 ? 17 : 18]);
+    if (image >= mixed_base) {
+        cairo_rectangle(cr, 4, 6, 7, 3);
+        cairo_fill(cr);
+    } else if (state == 1 || state >= 3) {
+        if (radio) {
+            cairo_arc(cr, 7.5, 7.5, 3, 0, 2 * M_PI);
+            cairo_fill(cr);
+        } else {
+            cairo_set_line_width(cr, 2);
+            cairo_move_to(cr, 3.5, 7.5);
+            cairo_line_to(cr, 6.5, 10.5);
+            cairo_line_to(cr, 11.5, 4.5);
+            cairo_stroke(cr);
+        }
+    }
+    return out.finish({x, y, x + side, y + side});
+}
 
 enum class Primitive { Rectangle, Ellipse, Line };
 bool primitive(Call& c, Primitive kind) {

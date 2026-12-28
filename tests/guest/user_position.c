@@ -60,9 +60,9 @@ void mainCRTStartup(void) {
     CHECK(!ShowWindow(parent, 5) && IsWindowVisible(child));
     CHECK(ShowWindow(parent, 5) && shown == 1);
     CHECK(MoveWindow(child, 8, 9, 40, 22, 0));
-    CHECK(GetWindow(parent, 5) == other);
-    CHECK(SetWindowPos(child, 0, 0, 0, 0, 0, 0x13));
     CHECK(GetWindow(parent, 5) == child);
+    CHECK(SetWindowPos(other, 0, 0, 0, 0, 0, 0x13));
+    CHECK(GetWindow(parent, 5) == other);
     changing = changed = moves = sizes = 0;
     adjust = 1;
     CHECK(MoveWindow(parent, -10, 20, 123, 90, 1));

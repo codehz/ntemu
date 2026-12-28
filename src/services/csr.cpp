@@ -331,7 +331,7 @@ NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info
     return st::SUCCESS;
 }
 
-const UserShared* menu_view() {
+const UserShared* user_view() {
     u64 base;
     return ok(map_user(base)) ? gp<UserShared>(base) : nullptr;
 }

@@ -6,12 +6,12 @@
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
 #include "surface.hpp"
+#include "csr.hpp"
 #include "user_table.hpp"
 #include "user_wait.hpp"
 #include "vm.hpp"
 
 namespace nt {
-const UserShared* menu_view();
 namespace {
 u64 fail(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -35,7 +35,7 @@ struct Item {
 std::vector<Item> entries(u64 handle) {
     std::vector<Item> result;
     if (!handle) return result;
-    auto shared = menu_view();
+    auto shared = user_view();
     if (!shared) return result;
     auto& m = shared->menus[u16(handle)];
     if (m.handle != handle) return result;
@@ -455,7 +455,7 @@ NTSYS(NtUserEndMenu) {
 }  // namespace
 
 bool valid_menu(u64 handle) {
-    auto shared = menu_view();
+    auto shared = user_view();
     return handle && shared && shared->menus[u16(handle)].handle == handle;
 }
 
