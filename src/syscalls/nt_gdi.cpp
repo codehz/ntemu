@@ -1,0 +1,524 @@
+#include "gdi.hpp"
+
+#include <algorithm>
+#include <cairo/cairo.h>
+#include <cmath>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+#include "boot.hpp"
+#include "frame_geometry.hpp"
+#include "kernel_client.hpp"
+#include "surface.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+namespace nt {
+namespace {
+// Win11 x64 GDI_HANDLE_ENTRY and the client-visible part of DC_ATTR. GDI32
+// selects brushes and pens, moves the current point and sets colors without
+// entering win32k. Read these fields directly rather than caching selections.
+struct Entry {
+    u64 object;
+    u32 owner;
+    u16 unique;
+    u8 type, flags;
+    u64 encoded;
+};
+struct Attr {
+    u8 reserved[0xa0];
+    u64 brush, pen;
+    u32 background, raw_background, text, raw_text, fill, raw_fill, stroke, raw_stroke;
+    u8 modes[5], opaque, pad[2];
+    i32 x, y;
+    u32 bk_mode;
+    u8 other[0x44];
+    u64 font;
+};
+static_assert(sizeof(Entry) == 24 && offsetof(Attr, font) == 0x128);
+constexpr u32 dc_type = 1, bitmap = 5, brush = 16, pen = 48;
+constexpr u32 white = 0xffffff, invalid = 0xffffffff;
+constexpr u32 slots = 65536;
+constexpr u64 metadata = slots * sizeof(Entry);
+std::mutex lock;
+u64 table;
+u32 stock[22];
+u8 generations[slots];
+u32 cursor = 32;
+std::vector<Attr*> free_attrs;
+
+struct Box {
+    i64 l, t, r, b;
+    bool empty() const { return r <= l || b <= t; }
+    Box intersect(Box a) const {
+        return {std::max(l,a.l), std::max(t,a.t), std::min(r,a.r), std::min(b,a.b)};
+    }
+    Box shift(i64 x, i64 y) const { return {l+x,t+y,r+x,b+y}; }
+};
+struct DC {
+    Attr* attr;
+    std::shared_ptr<Surface> target;
+    u32 image;
+    i64 x, y;
+    Box clip;
+};
+struct GdiObject {
+    u32 color = 0;
+    int width = 1, height = 1;
+    std::vector<u32> bits;
+    std::unique_ptr<DC> dc;
+};
+std::unordered_map<u32, GdiObject> objects;
+
+u64 allocate(u64 bytes) {
+    u64 p = 0;
+    return ok(AddressSpace::get().allocate(p, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) ? p : 0;
+}
+
+GdiObject* find(u64 h, u32 type) {
+    if ((h >> 16 & 127) != type) return nullptr;
+    auto it = objects.find(u32(h));
+    return it == objects.end() ? nullptr : &it->second;
+}
+DC* lookup_dc(u64 h) {
+    auto o = find(h, dc_type);
+    return o ? o->dc.get() : nullptr;
+}
+
+u32 publish(u32 index, u32 unique, GdiObject o) {
+    u32 h = index | (unique << 16);
+    // NtGdiInit2 returns the cookie. Page alignment makes its rotation zero.
+    u64 encoded = o.dc ? reinterpret_cast<u64>(o.dc->attr) ^ table : 0;
+    objects.emplace(h, std::move(o));
+    gp<Entry>(table)[index] = {0, index < 32 ? 0u : u32(process().pid), u16(unique), u8(unique & 31), 0, encoded};
+    return h;
+}
+
+u32 create(u32 type, GdiObject o) {
+    if (!table) return 0;
+    for (unsigned n = 32; n < slots; ++n) {
+        u32 index = cursor++;
+        if (cursor == slots) cursor = 32;
+        if (gp<Entry>(table)[index].type) continue;
+        return publish(index, type | (u32(++generations[index]) << 8), std::move(o));
+    }
+    return 0;
+}
+
+bool remove_object(u32 h) {
+    auto it = objects.find(h);
+    if (it == objects.end()) return false;
+    if (h & 0x800000) return true;
+    if (auto& d = it->second.dc) free_attrs.push_back(d->attr);
+    else {
+        for (auto& [id, o] : objects) {
+            if (!o.dc) continue;
+            auto a = o.dc->attr;
+            if (a->brush == h || a->pen == h || o.dc->image == h) return false;
+        }
+    }
+    gp<Entry>(table)[u16(h)] = {};
+    objects.erase(it);
+    return true;
+}
+
+u32 new_dc(DC d) {
+    if (free_attrs.empty()) {
+        constexpr u64 stride = 1024;
+        u64 base = allocate(16 * kPage);
+        if (!base) return 0;
+        for (u64 p = base; p < base + 16 * kPage; p += stride) free_attrs.push_back(gp<Attr>(p));
+    }
+    d.attr = free_attrs.back();
+    std::memset(d.attr, 0, 1024);
+    auto& a = *d.attr;
+    a.brush = stock[0];
+    a.pen = stock[7];
+    a.font = stock[13];
+    a.background = a.raw_background = a.fill = a.raw_fill = white;
+    a.bk_mode = a.opaque = 2;
+    GdiObject obj;
+    obj.dc = std::make_unique<DC>(std::move(d));
+    auto h = create(dc_type, std::move(obj));
+    if (h) free_attrs.pop_back();
+    return h;
+}
+}  // namespace
+
+u64 init_gdi() {
+    std::lock_guard guard(lock);
+    if (table) return table;
+    table = allocate(metadata + kPage);
+    if (!table) return 0;
+    *gp<u64>(process().peb + 0xf8) = table;
+    constexpr u32 colors[] = {white,0xc0c0c0,0x808080,0x404040,0,invalid,white,0,invalid};
+    for (unsigned id = 0; id <= 21; ++id) {
+        if (id == 9 || id == 20) continue;
+        u32 type = id <= 5 || id == 18 ? brush : id <= 8 || id == 19 ? pen :
+                   id == 21 ? bitmap : id == 15 ? 8 : 10;
+        GdiObject o;
+        if (id <= 8) o.color = colors[id];
+        if (type == bitmap) o.bits.resize(1);
+        stock[id] = publish(id + 1, type | 128, std::move(o));
+        gp<u64>(table + metadata + 0xb0)[id] = stock[id];
+    }
+    return table;
+}
+
+u64 acquire_dc(u64 hwnd, bool window) {
+    DC d{};
+    // Window coordinates are relative to the parent's client origin. Intersect
+    // each ancestor's client area before advancing into the next coordinate space.
+    for (unsigned depth = 0; depth < 256; ++depth) {
+        WindowRequest req{WindowOp::Lookup};
+        req.window.hwnd = hwnd;
+        auto reply = client().window(req);
+        if (reply.error) return 0;
+        auto& w = reply.window;
+        auto f = !depth && window ? FrameInsets{} : frame_insets(w.style, w.exstyle);
+        Box bounds{0,0,i64(w.width)-f.left-f.right,i64(w.height)-f.top-f.bottom};
+        d.clip = depth ? d.clip.intersect(bounds.shift(-d.x,-d.y)) : bounds;
+        d.x += f.left;
+        d.y += f.top;
+        if (!w.parent) {
+            d.target = surface(w.hwnd);
+            if (!d.target) return 0;
+            Box extent{0,0,d.target->width,d.target->height};
+            d.clip = d.clip.intersect(extent.shift(-d.x,-d.y));
+            std::lock_guard guard(lock);
+            return new_dc(std::move(d));
+        }
+        d.x += w.x;
+        d.y += w.y;
+        hwnd = w.parent;
+    }
+    return 0;
+}
+
+void clip_dc(u64 h, int l, int t, int r, int b) {
+    std::lock_guard guard(lock);
+    if (auto d = lookup_dc(h)) d->clip = d->clip.intersect({l,t,r,b});
+}
+
+bool release_dc(u64 h) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(h);
+    return d && d->target && remove_object(u32(h));
+}
+
+namespace {
+NTSYS(NtGdiCreateCompatibleDC) {
+    std::lock_guard guard(lock);
+    if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
+    return new_dc({nullptr, {}, stock[21], 0, 0, {0,0,1,1}});
+}
+
+u32 make_bitmap(i32 width, i32 height, u64 data) {
+    if (width < 1 || height < 1 || width > 32767 || height > 32767 || i64(width)*height > 67108864) return 0;
+    size_t count = size_t(width) * height;
+    if (data && !AddressSpace::get().readable(data, count * 4)) return 0;
+    GdiObject o;
+    o.width = width;
+    o.height = height;
+    if (data) o.bits.assign(gp<u32>(data), gp<u32>(data) + count);
+    else o.bits.resize(count);
+    return create(bitmap, std::move(o));
+}
+NTSYS(NtGdiCreateCompatibleBitmap) {
+    std::lock_guard guard(lock);
+    if (!lookup_dc(c.arg(0))) return 0;
+    if (!c.arg32(1) || !c.arg32(2)) return stock[21];
+    return make_bitmap(c.arg32(1), c.arg32(2), 0);
+}
+NTSYS(NtGdiCreateBitmap) {
+    std::lock_guard guard(lock);
+    if (c.arg32(2) != 1 || c.arg32(3) != 32) return 0;
+    return make_bitmap(c.arg32(0), c.arg32(1), c.arg(4));
+}
+NTSYS(NtGdiSelectBitmap) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    u32 h = c.arg32(1);
+    auto o = find(h, bitmap);
+    if (!d || d->target || !o) return 0;
+    if (h != stock[21]) {
+        for (auto& [id, obj] : objects)
+            if (obj.dc && obj.dc.get() != d && obj.dc->image == h) return 0;
+    }
+    d->clip = {0,0,o->width,o->height};
+    return std::exchange(d->image, h);
+}
+NTSYS(NtGdiGetDCObject) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    if (!d) return 0;
+    switch (c.arg32(1) >> 16) {
+        case bitmap: return d->image;
+        case brush: return d->attr->brush;
+        case pen: return d->attr->pen;
+        case 10: return d->attr->font;
+        case 8: return stock[15];
+        default: return 0;
+    }
+}
+NTSYS(NtGdiCreateSolidBrush) {
+    std::lock_guard guard(lock);
+    GdiObject o;
+    o.color = c.arg32(0) & white;
+    return create(brush, std::move(o));
+}
+NTSYS(NtGdiCreatePen) {
+    std::lock_guard guard(lock);
+    if (c.arg32(0) == 5) return stock[8];
+    if (c.arg32(0) != 0) return 0;
+    GdiObject o;
+    o.width = std::clamp<i64>(std::abs(i64(i32(c.arg32(1)))), 1, 32767);
+    o.color = c.arg32(2) & white;
+    return create(pen, std::move(o));
+}
+u64 select(Call& c, u32 type) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    if (!d || !find(c.arg(1), type)) return 0;
+    return std::exchange(type == brush ? d->attr->brush : d->attr->pen, c.arg(1));
+}
+NTSYS(NtGdiSelectBrush) { return select(c, brush); }
+NTSYS(NtGdiSelectPen) { return select(c, pen); }
+NTSYS(NtGdiDeleteObjectApp) {
+    std::lock_guard guard(lock);
+    return remove_object(c.arg32(0));
+}
+
+// COLORREF and XRGB8888 have opposite red/blue channel order.
+u32 swap_rb(u32 rgb) { return __builtin_bswap32(rgb) >> 8; }
+struct Raster {
+    DC& d;
+    u32* bits;
+    int width, height;
+    explicit Raster(DC& dc) : d(dc) {
+        if (d.target) {
+            bits = d.target->pixels;
+            width = d.target->width;
+            height = d.target->height;
+        } else {
+            auto o = find(d.image, bitmap);
+            bits = o->bits.data();
+            width = o->width;
+            height = o->height;
+        }
+    }
+    u32* at(i64 x, i64 y) const { return bits + (y+d.y)*width + x+d.x; }
+    void damage(Box b) const {
+        b = b.intersect(d.clip);
+        if (d.target && !b.empty()) present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
+    }
+};
+
+NTSYS(NtGdiGetPixel) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
+    if (!d || d->clip.intersect({x,y,x+1,y+1}).empty()) return invalid;
+    return swap_rb(*Raster(*d).at(x,y));
+}
+NTSYS(NtGdiSetPixel) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
+    Box b{x,y,x+1,y+1};
+    if (!d || d->clip.intersect(b).empty()) return invalid;
+    Raster out(*d);
+    *out.at(x,y) = swap_rb(c.arg32(3));
+    out.damage(b);
+    return c.arg32(3) & white;
+}
+
+u32 color(DC& d, u64 h, u32 type) {
+    if (h == stock[18]) return d.attr->fill;
+    if (h == stock[19]) return d.attr->stroke;
+    auto o = find(h,type);
+    return o ? o->color : invalid;
+}
+
+bool pattern(DC& d, Box b, u32 rop, u64 h) {
+    b = b.intersect(d.clip);
+    if (b.empty()) return true;
+    u32 value;
+    switch (rop) {
+        case 0x00f00021: // PATCOPY
+            value = color(d,h,brush);
+            if (value == invalid) return h == stock[5];
+            break;
+        case 0x00000042: value = 0; break;
+        case 0x00ff0062: value = white; break;
+        default: return false;
+    }
+    Raster out(d);
+    for (i64 y = b.t; y < b.b; ++y) std::fill_n(out.at(b.l,y), b.r-b.l, swap_rb(value));
+    out.damage(b);
+    return true;
+}
+Box blit_box(Call& c) {
+    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
+    return {x,y,x+i32(c.arg32(3)),y+i32(c.arg32(4))};
+}
+NTSYS(NtGdiPatBlt) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    return d && pattern(*d, blit_box(c), c.arg32(5), d->attr->brush);
+}
+NTSYS(NtGdiPolyPatBlt) {
+    struct Pat { i32 x, y, w, h; u64 brush; };
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    u32 count = c.arg32(3);
+    if (!d || !AddressSpace::get().readable(c.arg(2), count * sizeof(Pat))) return 0;
+    auto p = gp<Pat>(c.arg(2));
+    for (u32 i = 0; i < count; ++i, ++p) {
+        Box b{p->x,p->y,i64(p->x)+p->w,i64(p->y)+p->h};
+        if (!pattern(*d,b,c.arg32(1),p->brush)) return 0;
+    }
+    return 1;
+}
+NTSYS(NtGdiBitBlt) {
+    std::lock_guard guard(lock);
+    auto dst = lookup_dc(c.arg(0));
+    if (!dst) return 0;
+    Box b = blit_box(c);
+    u32 rop = c.arg32(8) & 0x3fffffff;
+    if (rop != 0xcc0020) return pattern(*dst,b,rop,dst->attr->brush);
+    auto src = lookup_dc(c.arg(5));
+    if (!src) return 0;
+    i64 dx = i32(c.arg32(6)) - b.l, dy = i32(c.arg32(7)) - b.t;
+    Raster in(*src), out(*dst);
+    Box extent{0,0,in.width,in.height};
+    b = b.intersect(dst->clip).intersect(extent.shift(-src->x-dx,-src->y-dy));
+    if (b.empty()) return 1;
+    bool reverse = in.bits == out.bits && src->y + dy < dst->y;
+    for (i64 i = 0; i < b.b-b.t; ++i) {
+        auto y = reverse ? b.b-1-i : b.t+i;
+        std::memmove(out.at(b.l,y), in.at(b.l+dx,y+dy), (b.r-b.l)*4);
+    }
+    out.damage(b);
+    return 1;
+}
+
+struct Canvas : Raster {
+    cairo_t* cr;
+    explicit Canvas(DC& dc) : Raster(dc) {
+        auto image = cairo_image_surface_create_for_data(reinterpret_cast<u8*>(bits), CAIRO_FORMAT_RGB24,
+                                                         width,height,width*4);
+        cr = cairo_create(image);
+        cairo_surface_destroy(image);
+        cairo_translate(cr,d.x,d.y);
+        auto b = d.clip;
+        cairo_rectangle(cr,b.l,b.t,b.r-b.l,b.b-b.t);
+        cairo_clip(cr);
+        cairo_set_antialias(cr,CAIRO_ANTIALIAS_NONE);
+    }
+    ~Canvas() { cairo_destroy(cr); }
+    void source(u32 rgb) {
+        cairo_set_source_rgb(cr,(rgb & 255)/255.,(rgb >> 8 & 255)/255.,(rgb >> 16 & 255)/255.);
+    }
+    bool finish(Box b) {
+        cairo_surface_flush(cairo_get_target(cr));
+        if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) return false;
+        damage(b);
+        return true;
+    }
+};
+
+enum class Primitive { Rectangle, Ellipse, Line };
+bool primitive(Call& c, Primitive kind) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    if (!d) return false;
+    auto& a = *d->attr;
+    i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
+    bool line = kind == Primitive::Line;
+    i64 r = line ? std::exchange(a.x,x) : i32(c.arg32(3));
+    i64 b = line ? std::exchange(a.y,y) : i32(c.arg32(4));
+    if (d->clip.empty()) return true;
+    Canvas out(*d);
+    auto cr = out.cr;
+    auto p = find(a.pen,pen);
+    auto edge = color(*d,a.pen,pen);
+    int w = p && edge != invalid ? p->width : 0;
+    if (line) {
+        // A cosmetic LineTo includes the starting pixel but not the endpoint.
+        if (!w) return true;
+        double length = std::hypot(double(x-r),double(y-b));
+        if (!length) return true;
+        double ox = .5 - (x-r)*.5/length, oy = .5 - (y-b)*.5/length;
+        cairo_move_to(cr,r+ox,b+oy);
+        cairo_line_to(cr,x+ox,y+oy);
+    } else {
+        if (x > r) std::swap(x,r);
+        if (y > b) std::swap(y,b);
+        if (x == r || y == b) return true;
+        double inset = w ? .5 : 0;
+        if (kind == Primitive::Ellipse && r-x > 1 && b-y > 1) {
+            cairo_save(cr);
+            cairo_translate(cr,(r+x)*.5,(b+y)*.5);
+            cairo_scale(cr,(r-x)*.5-inset,(b-y)*.5-inset);
+            cairo_arc(cr,0,0,1,0,2*M_PI);
+            cairo_restore(cr);
+        } else cairo_rectangle(cr,x+inset,y+inset,r-x-2*inset,b-y-2*inset);
+        auto fill = color(*d,a.brush,brush);
+        if (fill != invalid) {
+            out.source(fill);
+            cairo_fill_preserve(cr);
+        }
+    }
+    if (w) {
+        out.source(edge);
+        cairo_set_line_width(cr,w);
+        cairo_stroke(cr);
+    }
+    return out.finish({std::min(x,r)-w,std::min(y,b)-w,std::max(x,r)+w+1,std::max(y,b)+w+1});
+}
+NTSYS(NtGdiRectangle) { return primitive(c,Primitive::Rectangle); }
+NTSYS(NtGdiEllipse) { return primitive(c,Primitive::Ellipse); }
+NTSYS(NtGdiLineTo) { return primitive(c,Primitive::Line); }
+NTSYS(NtGdiExtTextOutW) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    u32 flags = c.arg32(3), count = c.arg32(6);
+    if (!d || count > 8192 || (flags & 0x10)) return 0;
+    if (count && !AddressSpace::get().readable(c.arg(5),count*2)) return 0;
+    if (d->clip.empty()) return 1;
+    Canvas out(*d);
+    auto cr = out.cr;
+    auto& a = *d->attr;
+    if ((flags & 6) && c.arg(4)) {
+        if (!AddressSpace::get().readable(c.arg(4),16)) return 0;
+        auto r = gp<i32>(c.arg(4));
+        cairo_rectangle(cr,r[0],r[1],double(r[2])-r[0],double(r[3])-r[1]);
+        if (flags & 2) {
+            out.source(a.background);
+            cairo_fill_preserve(cr);
+        }
+        if (flags & 4) cairo_clip(cr);
+        else cairo_new_path(cr);
+    }
+    if (count) {
+        auto text = narrow(std::u16string(gp<char16_t>(c.arg(5)),count));
+        double x = i32(c.arg32(1)), y = i32(c.arg32(2));
+        cairo_set_font_size(cr,14);
+        cairo_font_extents_t font;
+        cairo_font_extents(cr,&font);
+        if (a.bk_mode == 2) {
+            cairo_text_extents_t size;
+            cairo_text_extents(cr,text.c_str(),&size);
+            out.source(a.background);
+            cairo_rectangle(cr,x,y,size.x_advance,font.height);
+            cairo_fill(cr);
+        }
+        out.source(a.text);
+        cairo_move_to(cr,x,y+font.ascent);
+        cairo_show_text(cr,text.c_str());
+    }
+    return out.finish(d->clip);
+}
+}  // namespace
+}  // namespace nt

@@ -3,10 +3,12 @@
 #include "user_wait.hpp"
 #include "boot.hpp"
 #include "syscall.hpp"
+#include "gdi.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
 namespace nt {
+
 namespace {
 
 // USER32 consults Win32ThreadInfo even in console processes. The thread can
@@ -54,34 +56,34 @@ WindowReply lookup(u64 hwnd) {
 }
 
 u64 receive(Call& c, bool blocking);
-u64 poll_send(Call& c, u64 cookie);
+u64 poll_send(Call& c, u64 cookie, bool status_only);
 
 // Get/Peek and synchronous send waits all run incoming sent messages. The
 // continuation resumes the interrupted operation, never returning a sent MSG.
-u64 dispatch_sent(Call& c, const PostedMessage& msg, u64 waiting, bool blocking) {
+u64 dispatch_sent(Call& c, const PostedMessage& msg, u64 waiting, bool blocking, bool status_only = false) {
     auto target = lookup(msg.hwnd);
     ++send_depth;
-    auto complete = [cookie = msg.cookie, waiting, blocking](Call& call, u64 result) {
+    auto complete = [cookie = msg.cookie, waiting, blocking, status_only](Call& call, u64 result) {
         --send_depth;
         QueueRequest reply{QueueOp::ReplySend};
         reply.msg.cookie = cookie;
         reply.msg.wparam = result;
         client().user_queue(reply);
-        return waiting ? poll_send(call, waiting) : receive(call, blocking);
+        return waiting ? poll_send(call, waiting, status_only) : receive(call, blocking);
     };
     if (target.error || target.window.tid != t_self->tid) return complete(c, 0);
     return call_window_proc(c, target.window, msg.message, msg.wparam, msg.lparam, complete);
 }
 
-u64 poll_send(Call& c, u64 cookie) {
+u64 poll_send(Call& c, u64 cookie, bool status_only) {
     QueueRequest poll{QueueOp::PollSend};
     poll.msg.cookie = cookie;
     for (;;) {
         int fd = -1;
         auto reply = client().user_queue(poll, &fd);
         if (!ok(reply.status)) return fail(reply.status == st::THREAD_IS_TERMINATING ? 1400 : 8);
-        if (reply.result == 1) return reply.msg.wparam;
-        if (reply.result == 2) return dispatch_sent(c, reply.msg, cookie, false);
+        if (reply.result == 1) return status_only ? 1 : reply.msg.wparam;
+        if (reply.result == 2) return dispatch_sent(c, reply.msg, cookie, false, status_only);
         auto result = wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd);
         if (fd >= 0) ::close(fd);
         if (result) return 0;
@@ -118,10 +120,20 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
                 lp += 2;
             }
             auto reply = client().window(req);
-            return reply.error ? fail(reply.error) : 1;
+            if (reply.error) return fail(reply.error);
+            return 1;
         }
         default: return 0;
     }
+}
+
+u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only) {
+    QueueRequest send{QueueOp::Send};
+    send.msg = {message, 0, wp, lp, hwnd};
+    auto reply = client().user_queue(send);
+    if (reply.status == st::NOT_SUPPORTED) return fail(50);
+    if (!ok(reply.status)) return fail(reply.status == st::INSUFFICIENT_RESOURCES ? 8 : 1400);
+    return poll_send(c, reply.msg.cookie, status_only);
 }
 
 NTSYS(NtUserMessageCall) {
@@ -146,12 +158,7 @@ NTSYS(NtUserMessageCall) {
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
     if (target.window.tid == t_self->tid)
         return call_window_proc(c, target.window, message, wp, lp, [](Call&, u64 value) { return value; });
-    QueueRequest send{QueueOp::Send};
-    send.msg = {message, 0, wp, lp, target.window.hwnd};
-    auto reply = client().user_queue(send);
-    if (reply.status == st::NOT_SUPPORTED) return fail(50);
-    if (!ok(reply.status)) return fail(reply.status == st::INSUFFICIENT_RESOURCES ? 8 : 1400);
-    return poll_send(c, reply.msg.cookie);
+    return send_remote(c, target.window.hwnd, message, wp, lp, false);
 }
 
 NTSYS(NtUserPostThreadMessage) { return post(c.arg32(0), c.arg32(1), c.arg(2), c.arg(3)); }
@@ -240,36 +247,10 @@ NTSYS(NtUserGetQueueStatusReadonly) {
 }
 
 NTSYS(NtGdiInit2) {
-    // gdi32full requires DC_BRUSH and DC_PEN even for non-graphical processes.
-    auto& table = *gp<u64>(process().peb + 0xf8);  // PEB.GdiSharedHandleTable
-    if (!table) {
-        // GDI_SHARED_MEMORY includes session metadata after the handle entries.
-        // Win11 gdi32full reads the batch configuration at offset 0x180094.
-        constexpr u64 entries = 0x10000 * 0x18;
-        u64 addr = 0, bytes = entries + kPage;
-        auto& vm = AddressSpace::get();
-        if (!ok(vm.allocate(addr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return 0;
-        auto stock = [addr](u32 id, u16 type) {
-            // Stock bit and full object type form the handle's upper word.
-            u16 unique = 0x80 | type;
-            u64 entry = addr + id * 0x18;
-            *gp<u16>(entry + 0xc) = unique;
-            *gp<u8>(entry + 0xe) = type & 0x1f;
-            *gp<u64>(addr + entries + 0xb0 + id * 8) = (u64(unique) << 16) | id;
-        };
-        stock(18, 0x10);  // DC_BRUSH
-        stock(19, 0x30);  // DC_PEN
-        u32 old;
-        if (!ok(vm.protect(addr, bytes, PAGE_READONLY, old))) {
-            bytes = 0;
-            vm.free(addr, bytes, MEM_RELEASE);
-            return 0;
-        }
-        table = addr;
-    }
-    return table;
+    return init_gdi();
 }
 
 }  // namespace
+
 
 }  // namespace nt

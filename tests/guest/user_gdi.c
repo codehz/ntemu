@@ -1,0 +1,90 @@
+#include "user_window.h"
+
+#define API __declspec(dllimport)
+API HANDLE GetDC(HANDLE);
+API int ReleaseDC(HANDLE, HANDLE);
+API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateCompatibleBitmap(HANDLE, int, int);
+API HANDLE CreateSolidBrush(DWORD);
+API HANDLE CreatePen(int, int, DWORD);
+API HANDLE SelectObject(HANDLE, HANDLE);
+API HANDLE GetStockObject(int);
+API HANDLE GetCurrentObject(HANDLE, DWORD);
+API BOOL DeleteObject(HANDLE);
+API BOOL DeleteDC(HANDLE);
+API BOOL Rectangle(HANDLE, int, int, int, int);
+API BOOL Ellipse(HANDLE, int, int, int, int);
+API BOOL MoveToEx(HANDLE, int, int, void*);
+API BOOL LineTo(HANDLE, int, int);
+API DWORD GetPixel(HANDLE, int, int);
+API DWORD SetPixel(HANDLE, int, int, DWORD);
+API DWORD SetDCBrushColor(HANDLE, DWORD);
+API DWORD SetTextColor(HANDLE, DWORD);
+API DWORD SetBkColor(HANDLE, DWORD);
+API int SetBkMode(HANDLE, int);
+API BOOL TextOutW(HANDLE, int, int, const WORD*, int);
+API BOOL BitBlt(HANDLE, int, int, int, int, HANDLE, int, int, DWORD);
+API BOOL PatBlt(HANDLE, int, int, int, int, DWORD);
+API int FillRect(HANDLE, const int*, HANDLE);
+
+static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
+    return message == WM_NCCREATE;
+}
+
+void mainCRTStartup(void) {
+    const WORD* name = L"GdiTest";
+    register_class(name, proc);
+    HANDLE hwnd = create_window(name, L"GDI", 0);
+    HANDLE dc = GetDC(hwnd);
+    CHECK(dc);
+    HANDLE mem = CreateCompatibleDC(dc);
+    HANDLE image = CreateCompatibleBitmap(dc, 32, 32);
+    CHECK(mem && image);
+    HANDLE old_image = SelectObject(mem, image);
+    CHECK(old_image && GetCurrentObject(mem, 7) == image);
+    HANDLE brush = CreateSolidBrush(0x123456);
+    HANDLE pen = CreatePen(0, 1, 0x00ff00);
+    CHECK(brush && pen);
+    HANDLE old_brush = SelectObject(mem, brush);
+    HANDLE old_pen = SelectObject(mem, pen);
+    CHECK(old_brush && old_pen && GetCurrentObject(mem, 2) == brush);
+    CHECK(Rectangle(mem, 1, 1, 31, 31));
+    CHECK(GetPixel(mem, 1, 10) == 0x00ff00 && GetPixel(mem, 2, 10) == 0x123456);
+    CHECK(MoveToEx(mem, 2, 5, 0) && LineTo(mem, 20, 5));
+    CHECK(GetPixel(mem, 2, 5) == 0x00ff00 && GetPixel(mem, 20, 5) == 0x123456);
+    CHECK(SelectObject(mem, GetStockObject(18)) == brush);
+    CHECK(SetDCBrushColor(mem, 0xaabbcc) != 0xffffffff);
+    CHECK(Ellipse(mem, 8, 8, 24, 24));
+    CHECK(GetPixel(mem, 16, 16) == 0xaabbcc && GetPixel(mem, 8, 8) == 0x123456);
+    CHECK(PatBlt(mem, 2, 2, 4, 2, 0xf00021));
+    CHECK(BitBlt(dc, 10, 10, 32, 32, mem, 0, 0, 0xcc0020));
+    CHECK(GetPixel(dc, 12, 12) == 0xaabbcc && GetPixel(dc, 20, 15) == 0x00ff00);
+    int rect[] = {2, 2, 6, 6};
+    CHECK(FillRect(dc, rect, brush) && GetPixel(dc, 3, 4) == 0x123456);
+    CHECK(SetTextColor(dc, 0x0000ff) != 0xffffffff);
+    CHECK(SetBkColor(dc, 0xff0000) != 0xffffffff);
+    CHECK(SetBkMode(dc, 2));
+    CHECK(TextOutW(dc, 42, 6, L"Hi", 2));
+    int ink = 0, paper = 0;
+    for (int y = 6; y < 24; ++y) {
+        for (int x = 42; x < 58; ++x) {
+            DWORD color = GetPixel(dc, x, y);
+            if (color == 0xff0000) ++paper;
+            if ((color & 255) > (color >> 16)) ++ink;
+        }
+    }
+    CHECK(ink && paper);
+    HANDLE child = CreateWindowExW(0, name, L"Child", WS_CHILD, 3, 7, 8, 8, hwnd, 0, instance, 0);
+    HANDLE sub = GetDC(child);
+    CHECK(child && sub && SetPixel(sub, 2, 1, 0x332211) == 0x332211);
+    CHECK(GetPixel(dc, 5, 8) == 0x332211 && GetPixel(sub, 8, 0) == 0xffffffff);
+    CHECK(ReleaseDC(child, sub) && DestroyWindow(child));
+    CHECK(SelectObject(mem, old_image) == image && DeleteObject(image));
+    CHECK(SelectObject(mem, old_pen) == pen && DeleteObject(pen));
+    CHECK(SelectObject(mem, old_brush) == GetStockObject(18) && DeleteObject(brush));
+    CHECK(DeleteDC(mem));
+    CHECK(ReleaseDC(hwnd, dc));
+    CHECK(DestroyWindow(hwnd) && UnregisterClassW(name, instance));
+    test_out("user_gdi ok\n");
+    ExitProcess(0);
+}

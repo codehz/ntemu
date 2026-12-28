@@ -63,6 +63,7 @@ run user_destroy "user_destroy ok"
 run user_send "user_send ok"
 run user_find "user_find ok"
 run user_position "user_position ok"
+run user_gdi "user_gdi ok"
 python3 tests/csr_session.py "$ntemu" "$dir/csr.exe" || fail=1
 run alpc "alpc ok"
 run alpc_sid "alpc sid ok"
