@@ -2,7 +2,7 @@
 
 **状态：P0–P4 已实施并通过验证。** 原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP，合并并发冷启动请求，空闲后排空退出；代理配置按进程隔离，PAC 下载不阻塞 SCM 查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。
 
-**P5.1–P5.4 已接入独立 PE、统一状态、非阻塞激活及默认空闲停服。** 运行状态按实例隔离，安装配置按 root 共享。跨实例删除标记协调、显式持久模式和关机入口尚未实现。P6 可独立推进，不等待完整 SCM 功能；P7、P8 按应用需求启动。
+**P5.1–P5.4 已接入独立 PE、统一状态、非阻塞激活及默认空闲停服。P6 已迁移 LSA，移除进程内 LRPC 路径。** 运行状态按实例隔离，安装配置按 root 共享。跨实例删除标记协调、显式持久模式和关机入口尚未实现。P7、P8 按应用需求启动。
 
 ## 1. 目标与边界
 
@@ -20,7 +20,7 @@
 | 当前入口 | 已有能力 | 需要改变的行为 |
 |---|---|---|
 | [nt_ipc.cpp](../src/syscalls/nt_ipc.cpp) `alpc_connect`、`exchange` | 普通端口可经 `client().ipc` 跨进程通信 | 内置名称优先被截获；普通路径拒绝 `RequiredServerSid` 等要求，部分信息类只交给本地端口 |
-| [local_rpc.cpp](../src/services/local_rpc.cpp) `LocalRpcPort` | NDR32 bind、请求分发、回复队列、IOCP 通知、安全上下文 | 按函数指针特判异步能力；调用者线程执行 handler 后才投递通知；LSA 逻辑与传输混合 |
+| 原 `local_rpc.cpp` 的 `LocalRpcPort` | NDR32 bind、请求分发、回复队列、IOCP 通知、安全上下文 | 按函数指针特判异步能力；调用者线程执行 handler 后才投递通知；LSA 逻辑与传输混合 |
 | [scm_rpc.cpp](../src/services/scm_rpc.cpp) `scm_rpc` | 打开管理器、打开服务、关闭、查询状态 | 只认识 `WinHttpAutoProxySvc`，context 表按调用进程保存，运行状态固定，PID 来自调用者 |
 | [epm_rpc.cpp](../src/services/epm_rpc.cpp) | 返回 WinHTTP 的本地端点 tower | 静态映射与实际监听端口的生命周期无关 |
 | [winhttp_rpc.cpp](../src/services/winhttp_rpc.cpp)、[pac.cpp](../src/net/pac.cpp) | 代理决策和独立 `ntpac` worker | 调用线程同步读管道并等待 worker；共享宿主后不能沿用首个应用的环境作为所有调用者的配置 |
@@ -166,7 +166,7 @@ stateDiagram-v2
 
 ### P6：迁移 LSA 并删除本地 LRPC 路径
 
-先用 Windows 客户端验证 `LsaCall` 返回缓冲区与 `LsaFreeReturnBuffer` 的契约，再选择共享视图或通用跨进程分配。验证地址修正、失败清理、调用者退出和身份来源，不能返回宿主指针或把宿主身份当成调用者。不要将本地 SSPI 目录视为完整认证服务。
+`LSASSPIRPC` 与 SCM 共享 System 宿主。`LsaCall` 的两个字符串由接收端在消息交付时分配为一块私有内存，不使用与端口同寿命的共享视图。`tests/guest/lsa.c` 验证释放 RPC 消息后指针仍有效、`LsaFreeReturnBuffer` 可释放整块内存及用户名短缓冲区行为。不将本地 SSPI 目录视为完整认证服务。
 
 **验收：** 所有 LRPC 端点迁出后删除 `LocalRpcPort`、`local_rpc::connect/is_local/exchange` 及本地专用 context、IOCP 分支。普通 Windows 对端与内置宿主经过同一 ALPC 路径，syscall 层不再识别具体 RPC 服务名称或方法。
 

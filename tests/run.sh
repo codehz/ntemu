@@ -53,6 +53,7 @@ run alpc_sid "alpc sid ok"
 run alpc_async "alpc async ok"
 run lrpc_host "lrpc host ok"
 run epm_resolve "ncalrpc:[NTSVCS] scm ok"
+run lsa "lsa catalog and username ok"
 run scm_query "scm query ok"
 sh tests/service_pe.sh "$ntemu" "$dir" || fail=1
 run ctx "context ok"

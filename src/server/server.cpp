@@ -10,6 +10,9 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (in_fd >= 0) ::close(in_fd);
             Ipc io;
             if (!conn.pid || !io.decode(in)) return reply_status(conn, st::INVALID_PARAMETER);
+            if (!io.allocation.bytes.empty() &&
+                (io.action != IpcAction::Reply || !conn.host_socket || !reservation(conn.pid)))
+                return reply_status(conn, st::ACCESS_DENIED);
             int fd = -1;
             NTSTATUS status = ipc(conn, io, fd);
             BufOut out;

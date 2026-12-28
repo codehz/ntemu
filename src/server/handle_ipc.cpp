@@ -53,6 +53,7 @@ struct Packet {
         }
         from = io.port;
         msg.data = std::move(io.data);
+        msg.allocation = std::move(io.allocation);
         msg.id = io.id;
         auto p = msg.data.data();
         std::memcpy(p + 4, &type, 2);
@@ -83,8 +84,10 @@ struct Packet {
         io.view = stage(msg.view, 6);
         io.size = msg.size;
         io.msg_context = msg.msg_context;
+        io.sid = std::move(msg.sid);
         io.id = msg.id;
         io.data = std::move(msg.data);
+        io.allocation = std::move(msg.allocation);
         return st::SUCCESS;
     }
 };
@@ -189,8 +192,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 for (size_t i = 0; i < std::size(endpoints); ++i) {
                     const auto& ep = endpoints[i];
                     if (!(host->published & (1u << i)) || name != ep.name) continue;
-                    matched = ep.service_sid.size_bytes() == io.sid.size() &&
-                              !std::memcmp(ep.service_sid.data(), io.sid.data(), io.sid.size());
+                    matched = ep.descriptor_sid.size_bytes() == io.sid.size() &&
+                              !std::memcmp(ep.descriptor_sid.data(), io.sid.data(), io.sid.size());
                     break;
                 }
                 if (!matched) return st::ACCESS_DENIED;
@@ -353,6 +356,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         peer.requests.erase(t);
     } else {
         io.id = id();
+        // The broker, not the request stub or receiver, supplies the sender SID.
+        if (io.action == A::Request && reservation(peer.owner)) msg->msg.sid = ss.procs.at(c.pid)->identity;
         auto s = msg->capture(c, io, io.action == A::Send ? 3 : 1);
         if (!ok(s)) return s;
         if (io.action == A::Request) {

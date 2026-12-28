@@ -85,7 +85,7 @@ enum class Op : u32 {
     FileRange = 75,
     Registry = 83,
     CreateLink = 84,
-    IpcControl = 85,
+    IpcControl = 85, // Ipc envelope, optional receiver allocation and pointer offsets on replies
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,

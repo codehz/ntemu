@@ -14,12 +14,20 @@ enum class IpcAction : u32 {
     Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate, Query
 };
 
+// Host replies may carry one private allocation. Pointer slots in the message
+// contain byte offsets into the payload until the receiver commits delivery.
+struct ReplyAllocation {
+    std::vector<u8> bytes;
+    std::vector<u32> slots;
+};
+
 struct Ipc {
     IpcAction action{};
     u64 port = 0, context = 0, handle = 0, view = 0, size = 0;
     u32 flags = 0, id = 0, capacity = 0, access = 0;
     std::u16string name;
     std::vector<u8> data;
+    ReplyAllocation allocation;
     u64 completion = 0, key = 0;
 
     std::vector<u8> sid;
@@ -62,6 +70,11 @@ struct Ipc {
         out.w32(security_level);
         out.w8(async_connect | (server_descriptor << 1));
         out.w64(msg_context);
+        if (!allocation.bytes.empty()) {
+            out.w32(allocation.bytes.size());
+            out.raw(allocation.bytes.data(), allocation.bytes.size());
+            for (auto offset : allocation.slots) out.w32(offset);
+        }
     }
 
     bool decode(proto::BufIn& in) {
@@ -83,7 +96,7 @@ struct Ipc {
         completion = in.r64();
         key = in.r64();
         auto len = in.r32();
-        if (!in.ok || len > 68 || len + 13 != in.n - in.at) return false;
+        if (!in.ok || len > 68 || len + 13 > in.n - in.at) return false;
         sid.assign(in.p + in.at, in.p + in.at + len);
         in.at += len;
         security_level = in.r32();
@@ -92,6 +105,24 @@ struct Ipc {
         async_connect = connect_flags & 1;
         server_descriptor = connect_flags & 2;
         msg_context = in.r64();
+        allocation = {};
+        if (in.at != in.n) {
+            auto size = in.r32();
+            if (!in.ok || !size || size > 4096 || size >= in.n - in.at || view || handle) return false;
+            allocation.bytes.assign(in.p + in.at, in.p + in.at + size);
+            in.at += size;
+            if ((in.n - in.at) % 4 || in.n - in.at > 64 * 4) return false;
+            size_t next = sizeof(PortMessage);
+            while (in.at < in.n) {
+                auto slot = in.r32();
+                if (slot < next || slot + sizeof(u64) > data.size()) return false;
+                u64 offset;
+                std::memcpy(&offset, data.data() + slot, sizeof(offset));
+                if (offset >= size) return false;
+                allocation.slots.push_back(slot);
+                next = slot + sizeof(u64);
+            }
+        }
         if (security_level != ~0u && security_level > 3) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);
     }

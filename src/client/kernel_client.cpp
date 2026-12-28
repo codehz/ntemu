@@ -142,6 +142,7 @@ void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& re
 NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     wait_fd = -1;
     if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;
+    if (!io.allocation.bytes.empty() && io.action != IpcAction::Reply) return st::INVALID_PARAMETER;
     proto::BufOut out;
     io.encode(out);
     if (out.b.size() > proto::kMaxMessage) return st::INVALID_PARAMETER;

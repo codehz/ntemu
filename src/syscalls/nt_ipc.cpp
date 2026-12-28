@@ -9,7 +9,6 @@
 
 #include "boot.hpp"
 #include "csr.hpp"
-#include "local_rpc.hpp"
 #include "log.hpp"
 #include "fs.hpp"
 #include "ipc.hpp"
@@ -289,7 +288,6 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     name = upcase(name);
     if (c.arg(3) && AddressSpace::get().readable(c.arg(3), 16))
         LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), *gp<u32>(c.arg(3) + 8));
-    if (auto status = local_rpc::connect(name, c.arg(0), c.arg32(4) & kSyncRequest)) return *status;
     Ipc io;
     if (extended && c.arg(5)) {
         // Only a single unconditional READ_CONTROL | PORT_CONNECT grant can be
@@ -354,17 +352,6 @@ NTSTATUS exchange(Exchange args) {
         return st::ACCESS_VIOLATION;
     }
     Ipc io;
-    if (local_rpc::is_local(*port)) {
-        if (!args.alpc) return st::INVALID_PARAMETER;
-        Message header{};
-        if (args.send) {
-            s = capture_message(args.send, io, header);
-            if (!ok(s)) return s;
-        }
-        return local_rpc::exchange(*port, {args.send, args.receive, args.length, args.send_attrs,
-                                           args.receive_attrs, args.asynchronous, ipc_context, ipc_deliver},
-                                   header, io, capacity);
-    }
     int fd = -1;
     u32 id = 0;
     IpcAction receive = args.action == IpcAction::Listen ? IpcAction::Listen : IpcAction::Receive;
@@ -400,6 +387,20 @@ NTSTATUS exchange(Exchange args) {
     }
     s = ipc_deliver(port->server_obj, args.receive_attrs, io, io.msg_context);
     if (!ok(s)) return s;
+    // Queued and retried replies carry only bytes. Allocate after the final
+    // fallible delivery checks, never for a cancelled or short receive.
+    if (!io.allocation.bytes.empty()) {
+        u64 base = 0, size = io.allocation.bytes.size();
+        s = vm.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!ok(s)) return s;
+        std::memcpy(gp<void>(base), io.allocation.bytes.data(), io.allocation.bytes.size());
+        for (auto slot : io.allocation.slots) {
+            u64 address;
+            std::memcpy(&address, io.data.data() + slot, sizeof(address));
+            address += base;
+            std::memcpy(io.data.data() + slot, &address, sizeof(address));
+        }
+    }
     if (!args.alpc && (receive == IpcAction::Listen || (io.data.size() >= sizeof(Message) && io.data[4] == 10))) {
         std::lock_guard guard(listeners_mu);
         std::erase_if(listeners, [](const auto& pair) { return pair.second.expired(); });
@@ -424,7 +425,6 @@ NTSYS(NtAlpcCreateSecurityContext) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1)) return st::NOT_SUPPORTED;
-    if (local_rpc::is_local(*port)) return local_rpc::create_context(*port, c.arg(2));
     struct Security { u32 flags, pad; u64 qos, handle; };
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), sizeof(Security))) return st::ACCESS_VIOLATION;
@@ -447,7 +447,6 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1)) return st::NOT_SUPPORTED;
-    if (local_rpc::is_local(*port)) return local_rpc::delete_context(*port, c.arg(2));
     std::lock_guard lock(port->security_lock);
     return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
 }
@@ -470,7 +469,7 @@ NTSYS(NtAlpcQueryInformation) {
     }
     if (c.arg32(3) < sizeof(Basic)) return st::INFO_LENGTH_MISMATCH;
     if (!vm.writable(c.arg(2), sizeof(Basic))) return st::ACCESS_VIOLATION;
-    if (local_rpc::is_local(*port) || port->csr) return st::NOT_SUPPORTED;
+    if (port->csr) return st::NOT_SUPPORTED;
     Ipc io;
     io.action = IpcAction::Query;
     io.port = port->server_obj;
@@ -499,7 +498,6 @@ NTSYS(NtAlpcSetInformation) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     if (c.arg32(1) != 2) return st::NOT_SUPPORTED;
-    if (local_rpc::is_local(*port)) return local_rpc::associate(*port, c.arg(2), c.arg32(3));
     struct Association { u64 key, handle; };
     if (c.arg32(3) != sizeof(Association)) return st::INFO_LENGTH_MISMATCH;
     if (!AddressSpace::get().readable(c.arg(2), sizeof(Association))) return st::ACCESS_VIOLATION;

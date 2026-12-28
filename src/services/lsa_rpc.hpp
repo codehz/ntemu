@@ -1,8 +1,8 @@
 #pragma once
-#include "nt.hpp"
+#include "ipc.hpp"
 #include <span>
 
 namespace nt {
-// GetBinding returns pointers into the caller's address space. Run locally only.
-NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written);
+NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written,
+                 std::span<const u8> caller_sid, ReplyAllocation& allocation);
 }

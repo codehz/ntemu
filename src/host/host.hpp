@@ -8,7 +8,7 @@ inline const char* kind(Identity id) {
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
 }
-enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver };
+enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Lsa };
 enum class Execution { Inline, ProxyWorker };
 struct EndpointConfig {
     const char16_t* name;
@@ -17,12 +17,15 @@ struct EndpointConfig {
     ServiceKind service;
     Execution execution;
     std::u16string_view service_name{};
-    std::span<const u32> service_sid{};
+    std::span<const u32> descriptor_sid{};
+    const char16_t* listener_name = name;
 };
 inline constexpr char16_t winhttp_endpoint[] = u"\\RPC CONTROL\\NTEMU-WINHTTP";
 // NT SERVICE\Dnscache, as required by DNSAPI's server security descriptor.
 inline constexpr u32 dns_sid[] = {0x601, 0x05000000, 80, 0x333aa847, 0x34726f59,
                                   0x33761ecd, 0x44465ff6, 0x8e5f6dba};
+// SspiCli requests this single ACE on ConnectPortEx, not a process SID.
+inline constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
      Identity::System, ServiceKind::Scm, Execution::Inline},
@@ -32,6 +35,8 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::LocalService, ServiceKind::WinHttp, Execution::ProxyWorker, u"WINHTTPAUTOPROXYSVC"},
     {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2},
      Identity::NetworkService, ServiceKind::DnsResolver, Execution::Inline, u"DNSCACHE", dns_sid},
+    {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1},
+     Identity::System, ServiceKind::Lsa, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
 inline u32 endpoint_mask(Identity id) {

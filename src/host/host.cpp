@@ -71,13 +71,13 @@ int run_host(Identity identity, u64 pid, u64 auth) {
     u64 ports[count];
     pollfd waits[count];
     for (size_t i = 0; i < count; ++i) {
-        registrations[i] = lrpc::registration(i, endpoints[i].name);
+        registrations[i] = lrpc::registration(i, endpoints[i].listener_name);
         waits[i] = {-1, POLLIN, 0};
         if (endpoints[i].identity != identity) continue;
         Ipc io;
         io.action = IpcAction::Create;
         io.flags = OBJ_CASE_INSENSITIVE;
-        io.name = endpoints[i].name;
+        io.name = endpoints[i].listener_name;
         io.size = 56 * 1024;
         int fd;
         if (!ok(client().ipc(io, fd))) return 70;
@@ -154,13 +154,13 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                         peer.pending = std::async(std::launch::async, [&peer, io = std::move(io), registered, registry,
                                                                       cfg = std::move(cfg)]() mutable {
                             ScopedProxyConfig scope(registered ? &cfg : &proxy_config(), registry);
-                            peer.association.dispatch(io.data);
+                            peer.association.dispatch(io);
                             return std::move(io);
                         });
                         ++active;
                     } else {
                         if (proxy || peer.starts.size() >= 64) lrpc::fault(io.data, 1723);
-                        else peer.association.dispatch(io.data);
+                        else peer.association.dispatch(io);
                         auto& deferred = peer.association.scm.deferred;
                         if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
                         else if (!peer.control && peer.association.waiting) peer.control = std::move(io);

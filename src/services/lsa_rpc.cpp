@@ -1,10 +1,13 @@
 #include "lsa_rpc.hpp"
-#include "vm.hpp"
+#include "boot.hpp"
+#include "key_security.hpp"
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 
 namespace nt {
-NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written,
+                 std::span<const u8> caller_sid, ReplyAllocation& allocation) {
     // NDR32 offsets relative to the stub, not the ALPC or LRPC headers.
     auto word = [&](size_t offset) {
         u32 value;
@@ -26,10 +29,13 @@ NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     if (method == 15 && input.size() == 44) {
         // GetUserNameExW: context, aligned CLIENT_ID and EXTENDED_NAME_FORMAT.
         std::u16string_view name;
-        switch (word(40) & 0xffff) {
-        case 2: name = u"NTEMU\\user"; break; // NameSamCompatible
-        case 3: case 13: name = u"user"; break; // NameDisplay, NameGivenName
-        default: break;
+        auto format = word(40) & 0xffff;
+        if (std::ranges::equal(caller_sid, cm::kUserSid)) {
+            if (format == 2) name = u"NTEMU\\user";
+            else if (format == 3 || format == 13) name = u"user";
+        } else if (std::ranges::equal(caller_sid, kLocalSystemSid)) {
+            if (format == 2) name = u"NT AUTHORITY\\SYSTEM";
+            else if (format == 3) name = u"SYSTEM";
         }
         u32 chars = name.size();
         u32 bytes = chars ? 28 + ((chars * 2 + 3) & ~3u) : 16;
@@ -56,10 +62,8 @@ NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     if (output.size() < bytes) return st::BUFFER_TOO_SMALL;
     // LsaFreeReturnBuffer releases the single allocation by name.
     constexpr char16_t description[] = u"ntemu\0Local SSPI catalog";
-    u64 base = 0, size = sizeof(description);
-    auto s = AddressSpace::get().allocate(base, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!ok(s)) return s;
-    std::memcpy(gp<void>(base), description, sizeof(description));
+    allocation.bytes.resize(sizeof(description));
+    std::memcpy(allocation.bytes.data(), description, sizeof(description));
     written = bytes;
     std::memset(output.data(), 0, written);
     put(0, length);
@@ -69,8 +73,10 @@ NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u3
     put(packet, 0xd800b0);
     put(packet + 10, 4); // GetBinding
     struct String { u16 length, capacity; u32 reserved; u64 data; };
-    String strings[] = {{10, 12, 0, base}, {sizeof(description) - 14, sizeof(description) - 12, 0, base + 12}};
-    std::memcpy(output.data() + (packet + 18) * 4, strings, sizeof(strings));
+    String strings[] = {{10, 12, 0, 0}, {sizeof(description) - 14, sizeof(description) - 12, 0, 12}};
+    constexpr u32 start = (packet + 18) * 4;
+    std::memcpy(output.data() + start, strings, sizeof(strings));
+    allocation.slots = {start + offsetof(String, data), start + sizeof(String) + offsetof(String, data)};
     put(packet + 32, 1); // built-in SSPI dispatch
     put(packet + 33, 0x0001ffff); // version 1, no RPC authentication service
     return st::SUCCESS;

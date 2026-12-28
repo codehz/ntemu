@@ -4,7 +4,7 @@
 #include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
-#include "ipc.hpp"
+#include "lsa_rpc.hpp"
 #include "service_control.hpp"
 #include <cstring>
 
@@ -57,7 +57,8 @@ bool Association::complete_control(std::vector<u8>& message) {
     }
     return true;
 }
-void Association::dispatch(std::vector<u8>& message) {
+void Association::dispatch(Ipc& io) {
+    auto& message = io.data;
     if (auto bind = parse_bind(message)) {
         constexpr Interface control{0xa2c45f7c, 0x46ad7d32, 0xafadf596, 0x74be86b4, 1};
         u16 id;
@@ -99,6 +100,10 @@ void Association::dispatch(std::vector<u8>& message) {
         s = epm_rpc(live, req->opnum, req->input, payload, written);
         break;
     }
+    case ServiceKind::Lsa:
+        s = lsa_rpc(req->opnum, req->input, payload, written, io.sid, io.allocation);
+        for (auto& slot : io.allocation.slots) slot += 64; // stub-relative to PORT_MESSAGE-relative
+        break;
     case ServiceKind::DnsResolver:
         s = dns_rpc(req->opnum, req->input, payload, written);
         break;

@@ -1,5 +1,6 @@
 #pragma once
 #include "lrpc.hpp"
+#include "ipc.hpp"
 #include "epm_rpc.hpp"
 #include <vector>
 #include "scm_rpc.hpp"
@@ -16,7 +17,7 @@ struct Association {
     std::optional<u16> primary, dispatcher;
     Association(size_t index, u64 pid, std::span<const Registration> ports)
         : listeners(ports), endpoint(index), caller(pid) { scm.caller = pid; }
-    void dispatch(std::vector<u8>& message);
+    void dispatch(Ipc& io);
     bool complete_control(std::vector<u8>& message);
     bool waiting = false;
 };

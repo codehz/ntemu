@@ -111,6 +111,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 
+`LSASSPIRPC` 与 SCM 共用 LocalSystem 宿主。`GetUserNameExW` 按调用进程身份返回名称，不使用宿主身份。SSPI 目录中的名称和说明位于调用进程的一块私有内存中，释放 RPC 消息后仍然有效，使用 `LsaFreeReturnBuffer` 一次释放。此端点不提供完整 LSASS 认证。
+
 `NtAlpcConnectPortEx` 对服务端安全描述符仅支持一条无条件允许 `READ_CONTROL | PORT_CONNECT` 的 ACE。按监听进程身份或已发布端点的服务 SID 匹配；DNSAPI 要求的 Dnscache SID 不授予同宿主的 EPM。普通 `NtAlpcConnectPort` 的 RequiredServerSid 仍只匹配进程身份。
 
 SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenServiceW`、`QueryServiceConfigW`、`QueryServiceStatus[Ex]` 和 `EnumServicesStatus[Ex]W` 的本地查询。配置存在不表示已启动：仅已发布的内置服务端点报告运行和实际宿主 PID。打开 `WinHttpAutoProxySvc` 仍会按需启动代理宿主；枚举不会启动服务。
