@@ -1,3 +1,4 @@
+#include "display_x11_surface.hpp"
 #include "display_backend.hpp"
 #include <xcb/xcb.h>
 #include <algorithm>
@@ -11,6 +12,7 @@ namespace {
 struct XWindow {
     xcb_window_t xid{};
     bool unmanaged{};
+    XSurface surface;
     DisplayPacket state{};
 };
 
@@ -85,6 +87,8 @@ struct XHost {
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
         auto& w = it->second;
+        if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height)
+            w.surface.update(c, w.xid, screen->root_depth, p, fd);
         if (p.kind == DisplayPacket::Hide) {
             handles.erase(w.xid);
             xcb_destroy_window(c, w.xid);
@@ -98,6 +102,11 @@ struct XHost {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
             return;
+        }
+        if (type == XCB_EXPOSE) {
+            auto m = reinterpret_cast<xcb_expose_event_t*>(e);
+            auto hit = handles.find(m->window);
+            if (hit != handles.end()) windows.at(hit->second).surface.expose(m->x, m->y, m->width, m->height);
         }
         if (type == XCB_CLIENT_MESSAGE) {
             auto m = reinterpret_cast<xcb_client_message_event_t*>(e);
