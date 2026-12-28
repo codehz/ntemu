@@ -85,7 +85,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 | `x18` 存 TEB，主机代码用独立 x18 | `GS` 基址存 TEB（`arch_prctl(ARCH_SET_GS)`），主机代码使用 Linux `FS` TLS，两者共存 |
 | 映射 ntdll/exe，构造 PEB/TEB/ProcessParameters/KUSER_SHARED_DATA，跳转 `LdrInitializeThunk` | 相同；x64 `CONTEXT` 作为参数传入，`NtContinue` 恢复寄存器后进入 `RtlUserThreadStart` |
 | Microsoft ntdll 加载器加载 DLL、解析 API Set、调用 DllMain | 相同；API Set schema 取自 `apisetschema.dll` 的 `.apiset` 节 |
-| win32k 会话 | 服务会话 0 与交互会话 1，独立的 CSR `SharedSection`、`ApiPort` 和本地命名对象；支持窗口站、线程桌面及子进程桌面选择，不包含窗口和消息循环 |
+| win32k 会话 | 服务会话 0 与交互会话 1，独立的 CSR、命名对象、USER 句柄和线程消息队列；支持窗口站、线程桌面及子进程桌面选择 |
 | 每进程独立内核 + 共享会话 | kernel server 管理进程/线程、命名对象、文件共享模式和 section；客户端通过 Unix socket RPC 取得对象和 fd，同步对象的状态操作与等待使用会话共享的 `/dev/ntsync` |
 
 模块：
@@ -120,14 +120,14 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   定期折叠为 snapshot，原始 Windows hive 不会被修改。支持跨进程键句柄与通知、WOW64 视图、基本 DACL 检查、
   注册表事务和动态 hive 的装载与导出。兼容性边界见 `docs/syscalls.md`。
 - 控制台：已实现 `\Device\ConDrv` + console host（`src/console/`），包括虚拟控制台屏幕、输入、
-  核心控制台 API、宿主终端启动和子进程控制台创建/继承；尚未实现 win32k 窗口/消息 API。
+  核心控制台 API、宿主终端启动和子进程控制台创建/继承；可在无显示环境下运行线程消息循环。
 - 线程：支持 `NtCreateThreadEx`（含 `CREATE_SUSPENDED`）、`SuspendThread`/`ResumeThread`（同进程与远程线程）、
   同/跨进程 `NtOpenThread`/`NtTerminateThread`、线程句柄等待/退出码、`ThreadAmILastThread`、每线程独立 server 连接与
   TEB/栈、线程退出清理。支持同进程普通用户 APC 和可警报等待；不支持特殊 APC 或跨进程 APC。
   `NtCreateThreadEx` 仅支持当前进程；优先级/亲和性实际调度未实现。
 - 异常：基础 x64 SEH 通过 `KiUserExceptionDispatcher` 分发，支持显式抛出、访问违例恢复和未处理异常退出。
   栈溢出、完整浮点异常映射和 C++ 栈展开仍需验证。
-- 其他：支持控制台程序加载 USER32/GDI32 所需的基础初始化；不支持图形绘制、窗口和消息循环。
+- 其他：支持 USER32/GDI32 基础初始化、空菜单句柄、线程消息和消息等待；不支持图形绘制和窗口。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
 - 网络：`--cli` 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。

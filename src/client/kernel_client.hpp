@@ -158,6 +158,10 @@ struct DirEntry {
 class KernelClient {
 public:
     UserReply user_object(UserOp op, u64 id = 0, u32 access = 0, std::u16string_view name = {}, u64 thread = 0);
+    int user_shared_fd();
+    u32 create_menu(bool popup);
+    bool destroy_menu(u64 handle);
+    QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);

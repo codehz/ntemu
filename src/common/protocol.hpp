@@ -11,6 +11,25 @@ namespace nt {
 
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
+enum class QueueOp : u32 { Post, Quit, Peek, Get, Arm, Status, StatusReadonly };
+
+struct PostedMessage {
+    u32 message = 0, time = 0;
+    u64 wparam = 0, lparam = 0;
+};
+
+struct QueueRequest {
+    QueueOp op;
+    u32 tid = 0, first = 0, last = 0, flags = 0;
+    PostedMessage msg{};
+};
+
+struct QueueReply {
+    NTSTATUS status = st::UNSUCCESSFUL;
+    u32 result = 0;
+    PostedMessage msg{};
+};
+
 enum class UserOp : u32 {
     OpenStation, CreateStation, GetStation, SetStation, OpenDesktop, CreateDesktop,
     GetDesktop, SetDesktop, InputDesktop, Query, EnumStations, EnumDesktops
@@ -105,6 +124,10 @@ enum class Op : u32 {
     SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
     GetConsole = 96,        // guest pid -> status, socket bytes on success
     UserObject = 97,        // UserOp, server object, access, name, thread id
+    UserQueue = 98,
+    UserShared = 99,
+    CreateMenu = 100,
+    DestroyMenu = 101,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

@@ -119,7 +119,9 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 每个 NT 会话独立持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
 
-系统服务运行在非交互会话 0，普通程序默认进入活动控制台会话 1，控制台的创建与分离不改变会话。交互会话默认桌面为 `WinSta0\Default`。支持窗口站和桌面的创建、打开、枚举、查询、绑定及 `STARTUPINFO.lpDesktop` 选择；窗口站绑定到进程，桌面绑定到线程。尚不支持动态登录、切换输入桌面、完整安全描述符检查、窗口及消息循环。
+系统服务运行在非交互会话 0，普通程序默认进入活动控制台会话 1，控制台的创建与分离不改变会话。交互会话默认桌面为 `WinSta0\Default`。支持窗口站和桌面的创建、打开、枚举、查询、绑定及 `STARTUPINFO.lpDesktop` 选择；窗口站绑定到进程，桌面绑定到线程。尚不支持动态登录、切换输入桌面和完整安全描述符检查。
+
+线程可用 `PeekMessageW` 建立队列，接收同会话其他线程或进程通过 `PostThreadMessageW` 投递的消息。支持按编号过滤、非移除查看、`GetMessageW` 阻塞读取、`WM_QUIT`、`WaitMessage`、`GetQueueStatus` 和 `MsgWaitForMultipleObjectsEx`（含等待全部、可警醒等待及已查看输入）。支持空菜单的创建、查询与销毁，以及通过 `NtCallbackReturn` 返回嵌套的线程 `WM_TIMER` 分派回调；不包含定时器调度、窗口过程和绘图。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 
@@ -300,6 +302,6 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 
 `NtDirectGraphicsCall` `NtDrawText` `NtMapCMFModule` `NtFlushWriteBuffer` `NtLockProductActivationKeys`
 `NtPlugPlayControl` `NtMakePermanentObject` `NtMakeTemporaryObject` `NtAllocateUuids`
-`NtSetUuidSeed` `NtCallbackReturn` `NtFlushInstallUILanguage` `NtNotifyChangeSession` `NtOpenSession`
+`NtSetUuidSeed` `NtFlushInstallUILanguage` `NtNotifyChangeSession` `NtOpenSession`
 
 此处按导出名列出，不等于启动日志中的未绑定服务数。

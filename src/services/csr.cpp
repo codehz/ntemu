@@ -22,6 +22,7 @@
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "user_table.hpp"
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
@@ -30,7 +31,6 @@ namespace nt {
 
 namespace {
 constexpr u64 kSharedSize = csr_section_size;
-constexpr u64 kUserOffset = 0x2000;
 constexpr u16 kMaxMessage = 0x3B8;
 constexpr u64 kServerBase = 0x7FF000000000ull;  // where the shared section is "in the server"
 constexpr u64 kCsrProcessId = 0x1F0;
@@ -109,11 +109,6 @@ int csr_create_section(const std::u16string& base_dir) {
     // kernelbase relocates the block's string pointers by Self minus where the block says it is.
     *reinterpret_cast<u64*>(b + 0x9E8) = ss.guest + base;
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
-    if (ss.alloc(0x8000, kPage) != kUserOffset) _exit(70);
-    // CharToOemA translates in place through SERVERINFO. The guest uses CP936
-    // for both ANSI and OEM, so even DBCS lead and trail bytes are unchanged.
-    auto* ansi_to_oem = ss.host + kUserOffset + 0x664;
-    for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
 
     if (munmap(host, kSharedSize) || fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) {
         logf("fatal: cannot seal CSR shared section");
@@ -123,33 +118,71 @@ int csr_create_section(const std::u16string& base_dir) {
 }
 
 namespace {
+NTSTATUS map_user(u64& base) {
+    static std::mutex lock;
+    static u64 view = 0;
+    static std::weak_ptr<SectionImage> mapped;
+    std::lock_guard guard(lock);
+    auto& vm = AddressSpace::get();
+    auto previous = mapped.lock();
+    if (!previous || vm.section_at(view) != previous) {
+        auto section = std::make_shared<SectionImage>();
+        section->fd = client().user_shared_fd();
+        if (section->fd < 0) return st::INSUFFICIENT_RESOURCES;
+        section->owns_fd = true;
+        section->size = sizeof(UserShared);
+        section->attrs = SEC_COMMIT;
+        section->prot = PAGE_READONLY;
+        view = 0;
+        auto s = vm.map_view(view, section->size, MEM_MAPPED, PAGE_READONLY, section->fd, 0, true, section);
+        if (!ok(s)) return s;
+        mapped = section;
+    }
+    base = view;
+    return st::SUCCESS;
+}
+
+// Without a TEB desktop mapping user32 calls here after validating the
+// entry. Recheck the generation in case another process recycled the slot.
+NTSYS(NtUserMapDesktopObject) {
+    u64 base;
+    if (!ok(map_user(base))) return 0;
+    auto* shared = gp<UserShared>(base);
+    u16 index = static_cast<u16>(c.arg32(0));
+    auto state = __atomic_load_n(&shared->entries[index].state, __ATOMIC_ACQUIRE);
+    u32 generation = (c.arg32(0) >> 16) & 0x7fff;
+    if ((state & 0xffff) != UserShared::menu_type ||
+        (generation != 0x7fff && generation != (state >> 16))) return 0;
+    return reinterpret_cast<u64>(&shared->menus[index]);
+}
+
+u64 create_menu(bool popup) {
+    auto handle = client().create_menu(popup);
+    if (!handle) *gp<u32>(t_self->teb + 0x68) = 1158; // ERROR_NO_MORE_USER_HANDLES
+    return handle;
+}
+
+NTSYS(NtUserCreateMenu) { return create_menu(false); }
+NTSYS(NtUserCreatePopupMenu) { return create_menu(true); }
+NTSYS(NtUserDestroyMenu) {
+    if (client().destroy_menu(c.arg(0))) return 1;
+    *gp<u32>(t_self->teb + 0x68) = 1401; // ERROR_INVALID_MENU_HANDLE
+    return 0;
+}
+
 // Win11 x64 USERCONNECT: version fields followed by SHAREDINFO at +8.
 // USER32 reads SERVERINFO even in a console process with no desktop objects.
 NTSTATUS connect_user(u64 info, u32 size) {
     if (size != 0x248) return st::INFO_LENGTH_MISMATCH;
     auto& vm = AddressSpace::get();
     if (!vm.writable(info, size)) return st::ACCESS_VIOLATION;
-    static std::mutex lock;
-    static u64 user_view = 0;
-    std::lock_guard guard(lock);
-    if (!user_view) {
-        auto name = csr_section_name(session_prefix(process().session_id));
-        auto si = client().open_section(name, OBJ_CASE_INSENSITIVE);
-        if (!ok(si.status)) return si.status;
-        auto section = std::make_shared<SectionImage>();
-        section->server_obj = si.objid;
-        section->fd = si.fd;
-        section->owns_fd = true;
-        section->size = si.size;
-        section->attrs = si.attrs;
-        section->prot = si.prot;
-        section->nt_path = si.nt_path;
-        auto s = vm.map_view(user_view, kSharedSize, MEM_MAPPED, PAGE_READONLY, si.fd, 0, true, section);
-        client().release_object(si.objid);
-        if (!ok(s)) return s;
-    }
+    u64 user_view;
+    auto s = map_user(user_view);
+    if (!ok(s)) return s;
     std::memset(gp<void>(info + 8), 0, size - 8);
-    *gp<u64>(info + 8) = user_view + kUserOffset;
+    *gp<u64>(info + 8) = user_view;
+    *gp<u64>(info + 16) = user_view + offsetof(UserShared, entries);
+    *gp<u32>(info + 24) = sizeof(UserEntry);
     return st::SUCCESS;
 }
 

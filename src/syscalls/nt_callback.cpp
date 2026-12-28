@@ -1,0 +1,39 @@
+#include "boot.hpp"
+#include "callback.hpp"
+#include "vm.hpp"
+
+namespace nt {
+namespace {
+
+// x64 USER32!__fnDWORD (KernelCallbackTable[2]) invokes the supplied
+// procedure and returns a 24-byte reply starting with its LRESULT.
+struct DwordMessage {
+    u64 hwnd;
+    u32 message, padding;
+    u64 wparam, lparam, extra, procedure;
+};
+static_assert(sizeof(DwordMessage) == 0x30);
+
+u64 message_result(NTSTATUS status, u64 buffer, u32 size) {
+    if (!ok(status) || size != 0x18 || !AddressSpace::get().readable(buffer, size)) return 0;
+    u64 result;
+    std::memcpy(&result, gp<void>(buffer), sizeof(result));
+    return result;
+}
+
+NTSYS(NtUserDispatchMessage) {
+    // Thread WM_TIMER needs no HWND lookup. Its fourth argument is the
+    // dispatch tick, not MSG.time or the TIMERPROC stored in MSG.lParam.
+    constexpr u32 wm_timer = 0x113;
+    if (!AddressSpace::get().readable(c.arg(0), 0x30)) return 0;
+    DwordMessage packet{};
+    std::memcpy(&packet, gp<void>(c.arg(0)), 0x20);
+    if (packet.hwnd || packet.message != wm_timer || !packet.lparam) return 0;
+    packet.procedure = packet.lparam;
+    packet.lparam = static_cast<u32>(perf_counter_100ns() / 10000);
+    dispatch_user_callback(c, 2, &packet, sizeof(packet), message_result);
+    return 0;
+}
+
+}  // namespace
+}  // namespace nt

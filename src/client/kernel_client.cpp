@@ -162,6 +162,55 @@ NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+int KernelClient::user_shared_fd() {
+    int fd;
+    std::vector<u8> response;
+    call(Op::UserShared, {}, response, -1, &fd);
+    return fd;
+}
+
+u32 KernelClient::create_menu(bool popup) {
+    proto::BufOut out;
+    out.w32(popup);
+    std::vector<u8> response;
+    call(Op::CreateMenu, out.b, response);
+    proto::BufIn in(response);
+    return ok(in.r32()) ? in.r32() : 0;
+}
+
+bool KernelClient::destroy_menu(u64 handle) {
+    proto::BufOut out;
+    out.w64(handle);
+    std::vector<u8> response;
+    call(Op::DestroyMenu, out.b, response);
+    proto::BufIn in(response);
+    return ok(in.r32()) && in.ok;
+}
+
+QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
+    proto::BufOut out;
+    out.w32(static_cast<u32>(r.op));
+    out.w32(r.tid);
+    out.w32(r.first);
+    out.w32(r.last);
+    out.w32(r.flags);
+    out.w32(r.msg.message);
+    out.w64(r.msg.wparam);
+    out.w64(r.msg.lparam);
+    std::vector<u8> response;
+    call(Op::UserQueue, out.b, response, -1, wait_fd);
+    proto::BufIn in(response);
+    QueueReply reply;
+    reply.status = in.r32();
+    if (ok(reply.status)) {
+        reply.result = in.r32();
+        if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek))
+            reply.msg = {in.r32(), in.r32(), in.r64(), in.r64()};
+    }
+    if (!in.ok) reply.status = st::UNSUCCESSFUL;
+    return reply;
+}
+
 UserReply KernelClient::user_object(UserOp op, u64 id, u32 access, std::u16string_view name, u64 thread) {
     UserReply result;
     if (name.size() > 255) {

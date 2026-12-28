@@ -21,6 +21,7 @@
 #include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
+#include "user_wait.hpp"
 #include "vm.hpp"
 
 namespace nt {
@@ -81,20 +82,26 @@ static u64 wait_timeout_ns(const u64* timeout_ptr, u64 limit = kMaxWaitNs) {
     return now + dur;
 }
 
-static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool alertable, const u64* timeout_ptr) {
+static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool alertable,
+                             const u64* timeout_ptr, int queue_fd = -1) {
     std::vector<std::shared_ptr<Object>> objs;
     std::vector<int> fds;
     objs.reserve(count);
-    fds.reserve(count);
+    fds.reserve(count + (queue_fd >= 0));
     for (u32 i = 0; i < count; ++i) {
         auto o = wait_object(hs[i]);
         if (!o) return st::INVALID_HANDLE;
         // A file's local completion event backs OVERLAPPED.hEvent == NULL.
         // Unlike server wait objects it cannot be used for a wait packet.
         if ((!is_waitable_type(o->type) && o->type != ObjType::File) || o->sync_fd < 0)
-            return st::UNSUCCESSFUL;
+            return queue_fd >= 0 ? st::INVALID_HANDLE : st::UNSUCCESSFUL;
         fds.push_back(o->sync_fd);
         objs.push_back(std::move(o));
+    }
+    // The queue participates in atomic wait-all; the alert slot stays separate.
+    if (queue_fd >= 0) {
+        fds.push_back(queue_fd);
+        ++count;
     }
     auto self = thread_ref();
     if (!self) return st::INVALID_HANDLE;
@@ -104,7 +111,7 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     if (dev < 0) return st::NOT_SUPPORTED;
     int alert = alertable ? prepare_alert_wait() : prepare_stop_wait();
     if (alert < 0) return err_status(alert);
-    u64 timeout_ns = wait_timeout_ns(timeout_ptr);
+    u64 timeout_ns = wait_timeout_ns(timeout_ptr, queue_fd >= 0 ? UINT64_MAX : kMaxWaitNs);
     u32 index = 0;
     int r = 0;
     for (;;) {
@@ -116,6 +123,8 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
         if (r || !alert || index != count) break;
         if (!alertable || thread_terminating()) return st::THREAD_IS_TERMINATING;
         NTSTATUS s = deliver_alert(c, st::USER_APC);
+        // Win32 waits expose APCs but retry bare NT alerts on the same deadline.
+        if (queue_fd >= 0 && s == st::ALERTED) continue;
         if (s != st::SUCCESS) return s;
         // A timer APC may have been cancelled after waking the waiter.
     }
@@ -557,6 +566,36 @@ NTSYS(NtQuerySemaphore) {
 }
 
 // ---- waits ---------------------------------------------------------------------------------
+
+u64 wait_user_messages(Call& c, u32 count, u64 handles, u32 milliseconds, u32 flags, int queue_fd) {
+    constexpr u32 wait_all = 1, alertable = 2, input_available = 4;
+    auto fail = [](u32 error) -> u64 {
+        *gp<u32>(t_self->teb + 0x68) = error;  // LastErrorValue
+        return UINT32_MAX;  // WAIT_FAILED
+    };
+    if (count >= 64 || (flags & ~(wait_all | alertable | input_available))) return fail(87);
+    if (queue_fd < 0) return fail(6);
+    u64 hs[63];
+    if (count) {
+        size_t bytes = count * sizeof(u64);
+        if (!AddressSpace::get().readable(handles, bytes)) return fail(998);
+        std::memcpy(hs, gp<const void>(handles), bytes);
+    }
+    u64 relative = -static_cast<i64>(milliseconds) * 10000;
+    NTSTATUS s = wait_handles(c, hs, count, flags & wait_all, flags & alertable,
+                              milliseconds == UINT32_MAX ? nullptr : &relative, queue_fd);
+    // Object, abandoned, timeout and user APC statuses match Win32 WAIT_*.
+    if (ok(s)) return s;
+    switch (s) {
+        case st::INVALID_HANDLE: return fail(6);
+        case st::NO_MEMORY: return fail(8);
+        case st::NOT_SUPPORTED: return fail(50);
+        case st::INVALID_PARAMETER: return fail(87);
+        case st::STACK_OVERFLOW: return fail(1001);
+        case st::THREAD_IS_TERMINATING: return fail(995);
+        default: return fail(31);  // ERROR_GEN_FAILURE
+    }
+}
 
 NTSYS(NtWaitForSingleObject) {
     u64 timeout_ptr = c.arg(2);

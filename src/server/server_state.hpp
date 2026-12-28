@@ -37,6 +37,7 @@
 #include "ntsync.hpp"
 #include "log.hpp"
 #include "protocol.hpp"
+#include "user_table.hpp"
 
 namespace nt::server {
 
@@ -394,11 +395,15 @@ struct ServerTimer : Object {
     Clock::duration period{};
 };
 
+struct MessageQueue;
+
 struct NtSession {
     u32 id;
     std::u16string name;
     std::shared_ptr<Object> input_desktop{};
     std::map<std::u16string, std::weak_ptr<Object>> stations{};
+    std::shared_ptr<UserTable> user_table = std::make_shared<UserTable>();
+    std::map<u64, std::shared_ptr<MessageQueue>> queues{};
 };
 
 struct SessionManager {
@@ -416,7 +421,12 @@ struct KernelState {
         ps.exited = true;
         ps.window_station.reset();
         ps.default_desktop.reset();
-        for (auto& [tid, thread] : ps.threads) thread->desktop.reset();
+        auto& session = sessions.entries.at(ps.proc->session_id);
+        session.user_table->release_process(ps.proc->pid);
+        for (auto& [tid, thread] : ps.threads) {
+            thread->desktop.reset();
+            session.queues.erase(tid);
+        }
         if (!ps.system_kind.empty()) invalidate_endpoints();
     }
     struct Endpoint;
