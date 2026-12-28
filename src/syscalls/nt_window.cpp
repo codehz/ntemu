@@ -1,3 +1,4 @@
+#include "frame_geometry.hpp"
 #include <map>
 #include <set>
 #include "window_call.hpp"
@@ -58,6 +59,7 @@ u64 forget(u64 hwnd) {
     WindowRequest r{WindowOp::Destroy};
     r.window.hwnd = hwnd;
     auto result = client().window(r);
+    release_control_state(hwnd);
     live_classes.erase(hwnd);
     return result.error ? fail(result.error) : 1;
 }
@@ -213,6 +215,25 @@ u64 create_window(Call& c, bool resolve) {
                         ready.window.hwnd = hwnd;
                         client().window(ready);
                         LOG_TRACE("[window] ready %llx", (unsigned long long)hwnd);
+                        if (live_classes.at(hwnd).cls->fnid == 0x2a5) {
+                            WindowRequest lookup{WindowOp::Lookup};
+                            lookup.window.hwnd = hwnd;
+                            auto target = client().window(lookup);
+                            if (target.error) return 0;
+                            // Native Edit needs font metrics before laying out its first line.
+                            return call_window_proc(c, target.window, 0x30, control_font(), 0,
+                                [hwnd, lookup](Call& c, u64) -> u64 {
+                                    auto current = client().window(lookup);
+                                    if (current.error) return 0;
+                                    auto& w = current.window;
+                                    auto f = frame_insets(w.style, w.exstyle);
+                                    u32 size = u16(std::max(0, w.width - f.left - f.right)) |
+                                               (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
+                                    return call_window_proc(c, w, 5, 0, size, [hwnd](Call&, u64) -> u64 {
+                                        return live_classes.contains(hwnd) ? hwnd : 0;
+                                    });
+                                });
+                        }
                         return hwnd;
                     }
                     LOG_TRACE("[window] rejected %llx WM_CREATE", (unsigned long long)hwnd);

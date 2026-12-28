@@ -77,6 +77,7 @@ fi
 run user_dib "user_dib ok"
 run user_blit "user_blit ok"
 run user_dc "user_dc ok"
+run user_controls "user_controls ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
     run user_control "user_control ok"
 fi

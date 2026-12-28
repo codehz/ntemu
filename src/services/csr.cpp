@@ -194,6 +194,12 @@ NTSTATUS connect_user(u64 info, u32 size) {
     *gp<u32>(info + 24) = sizeof(UserEntry);
     *gp<u64>(info + 32) = user_view + offsetof(UserShared, display);
     *gp<u64>(info + 40) = user_view; // monitor links are section offsets
+    // SHAREDINFO.awmControl[fnid - FNID_FIRST], starting at +0x28.
+    for (u32 fnid : {0x2a1, 0x2a5, 0x2a8}) { // Button, Edit, Static
+        u64 mask = info + 0x30 + (fnid - 0x29a) * 16;
+        *gp<u32>(mask) = sizeof(UserShared::control_messages) * 8 - 1;
+        *gp<u64>(mask + 8) = user_view + offsetof(UserShared, control_messages);
+    }
     // SHAREDINFO +0x218/+0x228: inclusive maximum and byte bitmap.
     // Even an empty client mask needs a readable byte for WM_NULL.
     *gp<u32>(info + 0x220) = UserShared::def_max;

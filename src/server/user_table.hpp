@@ -36,7 +36,9 @@ struct UserWindow {
     u64 update_region, reserved90;
     u64 menu;
     u64 reserveda0, shape;
-    u8 reservedb0[0x18];
+    u64 reservedb0;
+    u32 title_bytes, title_capacity;
+    u64 title;
     u32 extra;
     u8 reservedcc[0xc];
     u64 userdata;
@@ -114,6 +116,9 @@ struct UserShared {
     struct {
         u64 identity, root, menu, foreground;
     } desktop_info;
+    u8 control_messages[128];
+    // Sparse section pages, touched only for caption-bearing controls.
+    char16_t captions[capacity][256];
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 

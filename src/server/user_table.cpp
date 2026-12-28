@@ -79,6 +79,8 @@ UserTable::UserTable() {
     }
     view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
     init_class_atoms(reinterpret_cast<u64>(view_));
+    // Let USER32's native control workers dispatch system messages below WM_USER.
+    std::memset(view_->control_messages, 0xff, sizeof(view_->control_messages));
     // IsWindowVisible walks +0x30 until a desktop fnid, even for top-level
     // windows. GWLP_HWNDPARENT substitutes +0x40 for a desktop parent.
     auto& desktop = view_->windows[0];
@@ -240,6 +242,15 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     // USER32 reads this handle directly for GetWindowRgn and GetWindowRgnBox.
     w.shape = info.shaped ? (0x80000000u | info.hwnd) : 0;
     w.instance = info.instance;
+    if (w.fnid == 0x2a1 || w.fnid == 0x2a8) {
+        // Button and Static paint from tagWND.strName, not WM_GETTEXT.
+        auto& caption = view_->captions[index];
+        auto count = info.title.copy(caption, std::size(caption) - 1);
+        caption[count] = 0;
+        w.title = offsetof(UserShared, captions) + index * sizeof(caption);
+        w.title_capacity = sizeof(caption);
+        w.title_bytes = count * sizeof(char16_t);
+    }
     w.userdata = info.userdata;
     w.proc = info.proc;
     w.state = (w.dialog ? 0x10000 : 0) | (info.proc ? 0 : server_proc);

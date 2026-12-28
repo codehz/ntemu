@@ -194,6 +194,11 @@ u32 new_dc(DC d) {
 }
 }  // namespace
 
+u64 control_font() {
+    std::lock_guard guard(lock);
+    return stock[17]; // DEFAULT_GUI_FONT
+}
+
 u64 init_gdi() {
     std::lock_guard guard(lock);
     if (table) return table;
@@ -616,6 +621,22 @@ NTSYS(NtGdiCreateCompatibleBitmap) {
 }
 NTSYS(NtGdiCreateBitmap) {
     std::lock_guard guard(lock);
+    if (c.arg32(2) == 1 && c.arg32(3) == 1) {
+        // USER32 creates monochrome pattern masks for DrawState. DDB rows
+        // are WORD aligned, with the leftmost pixel in the high bit.
+        u32 width = c.arg32(0), height = c.arg32(1);
+        u64 data = c.arg(4), stride = ((u64(width) + 15) / 16) * 2;
+        if (data && !AddressSpace::get().readable(data, stride * height)) return 0;
+        u32 handle = make_bitmap(width, height, 0);
+        if (!handle || !data) return handle;
+        auto& pixels = find(handle, bitmap)->bits;
+        for (u32 y = 0; y < height; ++y) {
+            auto row = gp<u8>(data + stride * y);
+            for (u32 x = 0; x < width; ++x)
+                pixels[y * width + x] = row[x / 8] & (0x80 >> (x % 8)) ? white : 0;
+        }
+        return handle;
+    }
     if (c.arg32(2) != 1 || c.arg32(3) != 32) return 0;
     return make_bitmap(c.arg32(0), c.arg32(1), c.arg(4));
 }
@@ -883,6 +904,23 @@ Box blit_box(Call& c) {
     i64 x = i32(c.arg32(1)), y = i32(c.arg32(2));
     return {x,y,x+i32(c.arg32(3)),y+i32(c.arg32(4))};
 }
+u32 control_brush(u32 message) {
+    u32 index = message == 0x133 ? 5 : 15; // COLOR_WINDOW or COLOR_BTNFACE
+    return ((brush | 128) << 16) | (32 + index);
+}
+NTSYS(NtUserGetControlBrush) {
+    std::lock_guard guard(lock);
+    return lookup_dc(c.arg(1)) ? control_brush(c.arg32(2)) : 0;
+}
+NTSYS(NtUserFillWindow) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(2));
+    if (!d) return 0;
+    auto b = c.arg(3);
+    if (b < 7) b = control_brush(0x132 + b);
+    return pattern(*d, d->clip, 0x00f00021, b);
+}
+
 NTSYS(NtGdiPatBlt) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
