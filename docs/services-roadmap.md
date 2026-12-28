@@ -2,7 +2,7 @@
 
 **状态：P0–P4 已实施并通过验证。** 原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP，合并并发冷启动请求，空闲后排空退出；代理配置按进程隔离，PAC 下载不阻塞 SCM 查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。
 
-**后续顺序：** P4a 显式分发 → DNS 迁移 → LSA 业务分离 → P5 配置与查询 → P6 LSA 跨进程与删除本地传输 → P5 服务控制闭环。P6 的缓冲区契约不阻塞 P5，P7 CSR 由 Session、控制台或 GUI 需求驱动，不是删除 `LocalRpcPort` 的前置条件。
+**P4a 已切换 DNS 并分离 LSA 业务。** 后续顺序：P5 配置与查询 → P6 LSA 跨进程与删除本地传输 → P5 服务控制闭环。P6 的缓冲区契约不阻塞 P5，P7 CSR 由 Session、控制台或 GUI 需求驱动，不是删除 `LocalRpcPort` 的前置条件。
 
 ## 1. 目标与边界
 
