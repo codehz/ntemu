@@ -59,7 +59,9 @@ bool char_widths(Call& c, bool abc) {
     for (u32 i = 0; i < n; ++i) {
         u32 ch = c.arg(3) ? gp<u16>(c.arg(3))[i] : c.arg32(1) + i;
         auto id = indexed ? ch : font_glyph(face, ch);
-        if (FT_Load_Glyph(face, id, integer ? FT_LOAD_DEFAULT : FT_LOAD_NO_HINTING)) return false;
+        // Uniscribe caches indexed ABCs as floats but lays out device glyphs.
+        // Use the same hinted advances as GetCharABCWidthsI and text output.
+        if (FT_Load_Glyph(face, id, integer || indexed ? FT_LOAD_DEFAULT : FT_LOAD_NO_HINTING)) return false;
         auto& m = face->glyph->metrics;
         if (abc) {
             emit(m.horiBearingX);

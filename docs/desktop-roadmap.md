@@ -117,6 +117,8 @@ Regedit 可从 `HKLM\SOFTWARE\Classes` 和 `HKEY_CLASSES_ROOT` 继续展开子�
 
 **Xvfb**：`NTEMU_ROOT="$PWD/build/gui-root" python3 tests/sevenzip_gui.py /path/to/7zFM.exe` 使用 Windows 7-Zip 25.01，保留同目录的 7z.dll 与 7zG.exe。进入 ZIP 的 nested 目录，F5 解压到 Z: 测试目录，返回文件夹并点击“添加”，在子进程中创建 7z。解压文件和宿主 `7z` 从新包读取的成员均与原始 65,537 字节一致。工具栏可见按钮轮廓，`user_blit` 覆盖单色掩码两种复制方向、偏移和越界；未验收完整配色与所有光栅操作。
 
+**7-Zip 数字右边缘**：`make build/gui_digits.exe` 后在 GUI root 运行该探针（Esc 退出）。用 8 pt `MS Shell Dlg` 对比 `00:00:00` 至 `00:00:09` 的左对齐、右对齐无裁剪、右对齐有裁剪和 `SS_RIGHT`。Xvfb 96/192 DPI（guest 96 DPI，宿主 1×/2×）检查末位笔画，不放宽控件边界。
+
 `tests/cmake_gui.py` 勾选 `SHOW_DETAILS` 后 Configure、Generate 均输出 ON，Ninja 文件包含 `desktop_result`。Regedit 将独立 GUI root 下 `HKCU\X184Test\Marker` 从 `start` 改为 `xvfb184`，新 guest 和重开的窗口均读到新值。`tests/notepad_gui.py` 保存 `desktop` 后在新实例中重开，磁盘内容一致。
 
 **实际 KDE XWayland（3840×2160，200%）**：7zFM 浏览 ZIP 并解压，另行启动 `7zG.exe a -ad` 在“添加到压缩包”对话框确认创建 7z，两份数据校验通过。未复现 Xvfb 中从主窗工具栏直接启动子进程的完整操作。CMake GUI 两个阶段输出及 Ninja 目标检查通过；记事本保存、重开 `desktop`；Regedit 将隔离 HKCU 测试键的 `Marker` 从 `start` 改为 `desk913`，退出后新 guest 回读一致。以上为宿主自动操作，非人工视觉验收。
