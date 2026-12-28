@@ -257,7 +257,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
                                     auto current = client().window(lookup);
                                     if (current.error) return 0;
                                     auto& w = current.window;
-                                    auto f = frame_insets(w.style, w.exstyle);
+                                    auto f = frame_insets(w);
                                     u32 size = u16(std::max(0, w.width - f.left - f.right)) |
                                                (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
                                     return call_window_proc(c, w, 5, 0, size, [hwnd](Call&, u64) -> u64 {

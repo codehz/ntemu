@@ -8,6 +8,8 @@
 #include "vm.hpp"
 #include "window_call.hpp"
 #include "window.hpp"
+#include "frame_geometry.hpp"
+#include "scroll.hpp"
 
 namespace nt {
 namespace {
@@ -49,7 +51,48 @@ struct ScrollInfo {
 };
 // SB_HORZ/SB_VERT are window state. SB_CTL instead goes through the
 // built-in USER32 ScrollBar procedure (SBM_SETSCROLLINFO / GETSCROLLINFO).
-thread_local std::unordered_map<u64, ScrollInfo> bars;
+struct WindowBar {
+    i32 min = 0, max = 100, pos = 0, track = 0;
+    u32 page = 0;
+    bool tracking = false;
+    i32 last() const { return i64(max) - std::max(1u, page) + 1; }
+};
+thread_local std::unordered_map<u64, WindowBar> bars;
+
+u64 show_bars(Call& c, const WindowInfo& w, u32 mask, bool show, u64 result) {
+    u32 style = show ? w.style | mask : w.style & ~mask;
+    if (style == w.style) return result;
+    WindowRequest change{WindowOp::SetLong};
+    change.window.hwnd = w.hwnd;
+    change.index = -16;
+    change.flags = 4;
+    change.value = style;
+    auto reply = client().window(change);
+    if (reply.error) return 0;
+    auto& next = reply.window;
+    auto f = frame_insets(next);
+    if (style & 0x10000000) {
+        QueueRequest req{QueueOp::Invalidate};
+        req.msg.hwnd = w.hwnd;
+        req.flags = 5;
+        client().user_queue(req);
+        paint_scrollbars(next);
+    }
+    u32 size = u16(std::max(0, next.width - f.left - f.right)) |
+               (u32(std::max(0, next.height - f.top - f.bottom)) << 16);
+    return call_window_proc(c, next, 5, 0, size, [result](Call&, u64) { return result; });
+}
+
+NTSYS(NtUserShowScrollBar) {
+    auto axis = c.arg32(1);
+    if (axis > 3 || axis == 2) return 0;
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = c.arg(0);
+    auto reply = client().window(req);
+    if (reply.error || reply.window.tid != t_self->tid) return 0;
+    u32 mask = axis == 3 ? horizontal_scroll | vertical_scroll : axis ? vertical_scroll : horizontal_scroll;
+    return show_bars(c, reply.window, mask, c.arg32(2), 1);
+}
 
 u64 scroll_info(Call& c, bool set) {
     auto& vm = AddressSpace::get();
@@ -66,19 +109,52 @@ u64 scroll_info(Call& c, bool set) {
         if (si.mask & 1) si.min = bar.min, si.max = bar.max;
         if (si.mask & 2) si.page = bar.page;
         if (si.mask & 4) si.pos = bar.pos;
-        if ((si.mask & 16) && si.size == 28) si.track = bar.pos;
+        if ((si.mask & 16) && si.size == 28) si.track = bar.tracking ? bar.track : bar.pos;
         return 1;
     }
     if (si.mask & 1) bar.min = si.min, bar.max = std::max(si.min, si.max);
     if (si.mask & 2) bar.page = si.page;
     if (si.mask & 4) bar.pos = si.pos;
     bar.page = std::min<i64>(bar.page, i64(bar.max) - bar.min + 1);
-    bar.pos = std::clamp<i64>(bar.pos, bar.min, i64(bar.max) - std::max(1u, bar.page) + 1);
+    bar.pos = std::clamp(bar.pos, bar.min, bar.last());
+    auto& w = reply.window;
+    u32 flag = c.arg32(1) ? vertical_scroll : horizontal_scroll;
+    if (si.mask & 3) {
+        bool show = bar.last() > bar.min || (si.mask & 8);
+        if (show != bool(w.style & flag)) return show_bars(c, w, flag, show, bar.pos);
+    }
+    if (c.arg32(3) && (w.style & flag) && (w.style & 0x10000000)) paint_scrollbars(w);
     return bar.pos;
 }
 NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
 NTSYS(NtUserGetScrollInfo) { return scroll_info(c, false); }
 } // namespace
+
+bool scroll_layout(const WindowInfo& w, bool vertical, ScrollLayout& s) {
+    if (!(w.style & (vertical ? vertical_scroll : horizontal_scroll))) return false;
+    auto f = frame_insets(w);
+    int length = vertical ? w.height - f.top - f.bottom : w.width - f.left - f.right;
+    if (length <= 0) return false;
+    auto& bar = bars[w.hwnd * 2 + vertical];
+    int arrow = std::min(scroll_thickness, length / 2), track = length - 2 * arrow;
+    i64 range = i64(bar.max) - bar.min + 1;
+    int size = bar.page ? int(i64(track) * bar.page / range) : scroll_thickness;
+    size = std::min(track, std::max(8, size));
+    int pos = std::clamp(bar.tracking ? bar.track : bar.pos, bar.min, bar.last());
+    int thumb = arrow;
+    if (bar.last() > bar.min)
+        thumb += (i64(pos) - bar.min) * (track - size) / (i64(bar.last()) - bar.min);
+    else size = track;
+    s = {vertical ? w.width - f.right : f.left, vertical ? f.top : w.height - f.bottom,
+         length, scroll_thickness, arrow, thumb, size, bar.min, bar.last(), pos};
+    return true;
+}
+
+void track_scroll(u64 hwnd, bool vertical, i32 pos, bool active) {
+    auto& bar = bars[hwnd * 2 + vertical];
+    bar.tracking = active;
+    bar.track = pos;
+}
 } // namespace nt
 
 void nt::attach_control_state() {

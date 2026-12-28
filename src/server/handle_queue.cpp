@@ -427,7 +427,8 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                     int width = child->width - frame.left - frame.right, height = child->height - frame.top - frame.bottom;
                     // Parent painting can overwrite a child's nonclient pixels
                     // even when its client rectangle is outside the damage.
-                    if (frame.left && b.left < i64(child->x) + child->width && b.right > child->x &&
+                    if ((frame.left || frame.right || frame.bottom) &&
+                        b.left < i64(child->x) + child->width && b.right > child->x &&
                         b.top < i64(child->y) + child->height && b.bottom > child->y &&
                         (b.left < x || b.top < y || b.right > x + width || b.bottom > y + height))
                         post_display_message(session, child->tid, {0x85, 0, 1, 0, id});

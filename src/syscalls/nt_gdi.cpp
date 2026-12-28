@@ -12,6 +12,7 @@
 #include "boot.hpp"
 #include "dib.hpp"
 #include "frame_geometry.hpp"
+#include "scroll.hpp"
 #include "system_colors.hpp"
 #include "csr.hpp"
 #include "user_table.hpp"
@@ -1342,6 +1343,71 @@ bool erase_background(u64 dc, u64 background) {
     // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
     if (background <= std::size(system_colors)) background = ((brush | 128) << 16) | (31 + background);
     return pattern(*d, d->clip, 0x00f00021, background);
+}
+
+void paint_scrollbars(const WindowInfo& w) {
+    ScrollLayout h{}, v{};
+    bool horizontal = scroll_layout(w, false, h);
+    bool vertical = scroll_layout(w, true, v);
+    if (!horizontal && !vertical) return;
+
+    auto dc = acquire_dc(w.hwnd, true);
+    if (!dc) return;
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(dc);
+    if (!d) return;
+    Raster out(*d);
+    // Compare final colors, not intermediate fills: moving a thumb should
+    // neither publish the other bar nor damage the client between them.
+    auto draw = [&](Box bounds, auto color) {
+        auto b = bounds.intersect(d->clip);
+        if (b.empty()) return;
+        Box dirty{b.r, b.b, b.l, b.t};
+        for (auto y = b.t; y < b.b; ++y) {
+            auto row = out.at(b.l, y);
+            for (auto x = b.l; x < b.r; ++x) {
+                auto pixel = swap_rb(system_colors[color(int(x - bounds.l), int(y - bounds.t))]);
+                auto& dest = row[x - b.l];
+                if ((dest & 0xffffff) == pixel) continue;
+                dest = pixel;
+                dirty.l = std::min(dirty.l, x);
+                dirty.r = std::max(dirty.r, x + 1);
+                dirty.t = std::min(dirty.t, y);
+                dirty.b = y + 1;
+            }
+        }
+        out.damage(dirty);
+    };
+    auto bar = [&](const ScrollLayout& s, bool vert) {
+        int width = vert ? s.thickness : s.length;
+        int height = vert ? s.length : s.thickness;
+        draw({s.x, s.y, s.x + width, s.y + height}, [&](int x, int y) {
+            int along = vert ? y : x, across = vert ? x : y;
+            bool first = along < s.arrow, last = along >= s.length - s.arrow;
+            if (!first && !last && (along < s.thumb || along >= s.thumb + s.size))
+                return 0; // COLOR_SCROLLBAR
+            int len = first || last ? s.arrow : s.size;
+            int offset = along - (first ? 0 : last ? s.length - s.arrow : s.thumb);
+            // Raised button and thumb, lit from the top left.
+            int light = std::min(offset, across);
+            int dark = std::min(len - 1 - offset, s.thickness - 1 - across);
+            if (!dark) return 21; // COLOR_3DDKSHADOW
+            if (!light) return 20; // COLOR_3DHIGHLIGHT
+            if (dark == 1) return 16; // COLOR_3DSHADOW
+            if (first || last) {
+                int radius = std::min(len, s.thickness) / 4;
+                int depth = (first ? offset : len - 1 - offset) - (len - radius - 1) / 2;
+                if (depth <= radius && std::abs(across - s.thickness / 2) <= depth)
+                    return s.max > s.min && !(w.style & 0x08000000) ? 18 : 17;
+            }
+            return 15; // COLOR_BTNFACE
+        });
+    };
+    if (horizontal) bar(h, false);
+    if (vertical) bar(v, true);
+    if (horizontal && vertical)
+        draw({v.x, h.y, v.x + v.thickness, h.y + h.thickness}, [](int, int) { return 15; });
+    remove_object(u32(dc));
 }
 
 void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle) {

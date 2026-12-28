@@ -11,6 +11,7 @@
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "menu.hpp"
+#include "scroll_input.hpp"
 
 namespace nt {
 u64 input_state(u32 index);
@@ -359,6 +360,33 @@ u64 receive(Call& c, bool blocking) {
             if ((blocking || (request.flags & 1)) &&
                 (m.message == 8 || ((m.message == 0x100 || m.message == 0x104) && m.wparam != pending_menu_key)))
                 pending_menu_key = 0;
+            if ((blocking || (request.flags & 1)) && scroll_mouse(m)) {
+                auto target = lookup(m.hwnd);
+                if (target.error) continue;
+                bool vertical = scroll_press.hwnd ? scroll_press.vertical : m.wparam == 7;
+                int code = scroll_request(target.window, m, vertical);
+                if (code < 0) continue;
+                u32 message = vertical ? 0x115 : 0x114; // WM_VSCROLL / WM_HSCROLL
+                u32 wp = code;
+                if (code == thumb_track || code == thumb_position) wp |= u32(scroll_press.pos) << 16;
+                auto resume = [blocking](Call& next, u64) { return receive(next, blocking); };
+                if (code == thumb_position) {
+                    auto finished = scroll_press;
+                    scroll_press = {};
+                    return call_window_proc(c, target.window, message, wp, 0,
+                        [finished, message, resume](Call& next, u64) {
+                            // Keep the full track position available through SB_THUMBPOSITION.
+                            if (scroll_press.hwnd == finished.hwnd && scroll_press.thumb &&
+                                scroll_press.vertical == finished.vertical) return resume(next, 0);
+                            track_scroll(finished.hwnd, finished.vertical, finished.pos, false);
+                            auto current = lookup(finished.hwnd);
+                            if (current.error) return resume(next, 0);
+                            return call_window_proc(next, current.window, message, end_scroll, 0, resume);
+                        });
+                }
+                if (code == end_scroll) scroll_press = {};
+                return call_window_proc(c, target.window, message, wp, 0, resume);
+            }
             // Nonclient updates are sent, not posted. Let the guest override
             // the standard frame before resuming the interrupted message pump.
             if ((blocking || (request.flags & 1)) && (m.message == 0x85 || m.message == 0xa1 || m.message == 0xa3)) {

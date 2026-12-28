@@ -7,6 +7,7 @@
 #include "gdi.hpp"
 #include "kernel_client.hpp"
 #include "position.hpp"
+#include "scroll.hpp"
 #include "surface.hpp"
 #include "vm.hpp"
 
@@ -97,8 +98,9 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 
 void paint_frame(const WindowInfo& w, bool active) {
     auto m = frame_metrics(w.style, w.exstyle);
-    if (!m.border && !m.caption && !has_menu(w)) return;
-    if (w.parent) return paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
+    if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
+    if (w.style & 0x00300000) paint_scrollbars(w); // WS_HSCROLL | WS_VSCROLL
+    if (w.parent || (!m.border && !m.caption && !has_menu(w))) return;
     auto s = surface(w.hwnd);
     if (!s) return;
     auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),

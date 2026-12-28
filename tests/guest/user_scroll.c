@@ -15,6 +15,8 @@ __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 __declspec(dllimport) BOOL GetScrollInfo(HANDLE, int, ScrollInfo*);
 __declspec(dllimport) int SetScrollInfo(HANDLE, int, const ScrollInfo*, BOOL);
+__declspec(dllimport) BOOL ShowScrollBar(HANDLE, int, BOOL);
+__declspec(dllimport) BOOL GetClientRect(HANDLE, int*);
 __declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) const WORD* GetCommandLineW(void);
@@ -138,6 +140,21 @@ static void check_paint(HANDLE bar) {
     CHECK(ReleaseDC(bar, dc) && contrast);
 }
 
+static void window_bars(HANDLE frame) {
+    int before[4], now[4];
+    CHECK(GetClientRect(frame, before));
+    ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 98};
+    CHECK(SetScrollInfo(frame, 1, &si, 1) == 80);
+    CHECK(GetClientRect(frame, now) && now[2] == before[2] - 17 && now[3] == before[3]);
+    CHECK(ShowScrollBar(frame, 0, 1));
+    CHECK(GetClientRect(frame, now) && now[2] == before[2] - 17 && now[3] == before[3] - 17);
+    si.page = 100;
+    CHECK(SetScrollInfo(frame, 1, &si, 1) == 0);
+    CHECK(GetClientRect(frame, now) && now[2] == before[2] && now[3] == before[3] - 17);
+    CHECK(ShowScrollBar(frame, 3, 0));
+    CHECK(GetClientRect(frame, now) && now[2] == before[2] && now[3] == before[3]);
+}
+
 static void regression(void) {
     check_paint(vertical);
     check_paint(horizontal);
@@ -179,6 +196,7 @@ void mainCRTStartup(void) {
         }
         CHECK(!result);
     } else {
+        window_bars(frame);
         regression();
         CHECK(DestroyWindow(frame));
     }
