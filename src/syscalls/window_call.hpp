@@ -1,0 +1,10 @@
+#pragma once
+#include <functional>
+#include "syscall.hpp"
+#include "window.hpp"
+
+namespace nt {
+using WindowCompletion = std::function<u64(Call&, u64)>;
+u64 destroy_window(Call& c, u64 hwnd);
+u64 call_window_proc(Call& c, const WindowInfo& window, u32 message, u64 wparam, u64 lparam, WindowCompletion done);
+}  // namespace nt

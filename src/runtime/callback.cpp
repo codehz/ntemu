@@ -28,12 +28,14 @@ thread_local std::vector<PendingCallback> pending;
 NTSYS(NtCallbackReturn) {
     constexpr NTSTATUS no_callback_active = 0xC0000258;
     if (pending.empty()) return no_callback_active;
-    auto& saved = pending.back();
-    u64 result = saved.complete(c.arg32(2), c.arg(0), c.arg32(1));
-    saved.context.Rax = result;
-    apply_context(c, saved.context);
+    const auto status = c.arg32(2), length = c.arg32(1);
+    const auto buffer = c.arg(0);
+    auto complete = std::move(pending.back().complete);
+    // Resume the parent frame before invoking its continuation: it may
+    // immediately dispatch another callback on the restored guest stack.
+    context_to_uc(pending.back().context, c.uc);
     pending.pop_back();
-    return result;
+    return complete(c, status, buffer, length);
 }
 
 }  // namespace
@@ -51,7 +53,7 @@ NTSTATUS dispatch_user_callback(Call& c, u32 index, const void* input, u32 size,
     u64 sp = align_down(c.rsp() - bytes, 16);
     if (sp < 8 || !vm.writable(sp - 8, bytes + 8)) return st::STACK_OVERFLOW;
     auto& saved = pending.emplace_back();
-    saved.complete = complete;
+    saved.complete = std::move(complete);
     auto& ctx = saved.context;
     context_from_uc(c.uc, ctx);
     u64 buffer = sp + align_up(sizeof(CallbackFrame), 16);

@@ -14,7 +14,7 @@ struct DwordMessage {
 };
 static_assert(sizeof(DwordMessage) == 0x30);
 
-u64 message_result(NTSTATUS status, u64 buffer, u32 size) {
+u64 message_result(Call&, NTSTATUS status, u64 buffer, u32 size) {
     if (!ok(status) || size != 0x18 || !AddressSpace::get().readable(buffer, size)) return 0;
     u64 result;
     std::memcpy(&result, gp<void>(buffer), sizeof(result));

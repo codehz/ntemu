@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 #include "syscall.hpp"
 
@@ -6,7 +7,7 @@ namespace nt {
 
 // Called on NtCallbackReturn with the guest result buffer (only valid during
 // completion). Its return value becomes the originating syscall's RAX.
-using CallbackCompletion = u64 (*)(NTSTATUS status, u64 buffer, u32 length);
+using CallbackCompletion = std::function<u64(Call&, NTSTATUS, u64, u32)>;
 
 // Copies input onto the guest stack. On success the handler must immediately
 // return: c.replaced defers its result until completion, not a host stack wait.
