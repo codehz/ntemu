@@ -4,6 +4,7 @@
 #include <cairo/cairo.h>
 #include <cairo/cairo-ft.h>
 #include "font_catalog.hpp"
+#include FT_TRUETYPE_TABLES_H
 #include <cmath>
 #include "nt.hpp"
 
@@ -100,26 +101,49 @@ struct FontMeasure {
 
 // Keep explicit UTF-16 counts (including embedded NULs) and return cumulative
 // advances per code unit for GetTextExtentExPointW. Cairo's toy API has no shaping.
-inline int text_run(cairo_t* cr, const char16_t* text, u32 count, i32* advances = nullptr,
-                    i32* fit = nullptr, i32 limit = 0, bool draw = false, double x = 0, double y = 0) {
+inline int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32* advances = nullptr,
+                    i32* fit = nullptr, i32 limit = 0, bool draw = false, double x = 0, double y = 0,
+                    bool indexed = false, const i32* spacing = nullptr, bool paired = false) {
+    auto primary = font_face(f.face, f.weight, f.italic);
     double width = 0;
     if (fit) *fit = 0;
     for (u32 i = 0; i < count;) {
         u32 start = i, ch = text[i++];
-        if (ch >= 0xd800 && ch <= 0xdbff && i < count && text[i] >= 0xdc00 && text[i] <= 0xdfff)
+        if (!indexed && ch >= 0xd800 && ch <= 0xdbff && i < count && text[i] >= 0xdc00 && text[i] <= 0xdfff)
             ch = 0x10000 + (ch - 0xd800) * 1024 + text[i++] - 0xdc00;
-        else if (ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
-        char utf8[5]{};
-        int n = ch < 128 ? 1 : ch < 2048 ? 2 : ch < 65536 ? 3 : 4;
-        for (int j = n - 1; j; --j, ch >>= 6) utf8[j] = 0x80 | (ch & 63);
-        utf8[0] = ch | (n == 1 ? 0 : n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0);
+        else if (!indexed && ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
         cairo_text_extents_t ext{};
-        cairo_text_extents(cr, utf8, &ext);
-        if (draw) {
-            cairo_move_to(cr, x + width, y);
-            cairo_show_text(cr, utf8);
+        if (indexed || primary) {
+            u32 glyph = indexed ? ch : FT_Get_Char_Index(primary, ch);
+            auto fallback = !indexed && !glyph ? font_face(f.face, f.weight, f.italic, ch) : nullptr;
+            if (fallback) {
+                cairo_save(cr);
+                auto face = cairo_ft_font_face_create_for_ft_face(fallback, 0);
+                cairo_set_font_face(cr, face);
+                cairo_font_face_destroy(face);
+                glyph = FT_Get_Char_Index(fallback, ch);
+            }
+            cairo_glyph_t g{glyph, x + width, y};
+            cairo_glyph_extents(cr, &g, 1, &ext);
+            if (draw) cairo_show_glyphs(cr, &g, 1);
+            if (fallback) cairo_restore(cr);
+        } else {
+            char utf8[5]{};
+            int n = ch < 128 ? 1 : ch < 2048 ? 2 : ch < 65536 ? 3 : 4;
+            for (int j = n - 1; j; --j, ch >>= 6) utf8[j] = 0x80 | (ch & 63);
+            utf8[0] = ch | (n == 1 ? 0 : n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0);
+            cairo_text_extents(cr, utf8, &ext);
+            if (draw) {
+                cairo_move_to(cr, x + width, y);
+                cairo_show_text(cr, utf8);
+            }
         }
-        width += ext.x_advance;
+        if (spacing) {
+            for (u32 j = start; j < i; ++j) {
+                width += *spacing++;
+                if (paired) y += *spacing++;
+            }
+        } else width += ext.x_advance;
         int end = std::lround(width);
         if (advances) std::fill(advances + start, advances + i, end);
         if (fit && end <= limit) *fit = i;

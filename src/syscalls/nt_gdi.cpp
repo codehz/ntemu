@@ -705,6 +705,8 @@ NTSYS(NtGdiGetDeviceCaps) {
     }
 }
 
+#include "gdi_glyph.hpp"
+
 NTSYS(NtGdiGetTextMetricsW) {
     // Win11 GDI32 requests TEXTMETRICW followed by an eight-byte extension.
     auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);
@@ -746,7 +748,8 @@ bool text_extent(Call& c, bool extended) {
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return false;
     FontMeasure measure(*f);
-    int width = text_run(measure.cr, gp<char16_t>(c.arg(1)), count, gp<i32>(dx), gp<i32>(fit), c.arg32(3));
+    int width = text_run(measure.cr, *f, gp<char16_t>(c.arg(1)), count, gp<i32>(dx), gp<i32>(fit),
+                         c.arg32(3), false, 0, 0, c.arg32(extended ? 7 : 4) & 2);
     if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return false;
     gp<i32>(dest)[0] = width;
     gp<i32>(dest)[1] = count ? measure.metric.height : 0;
@@ -956,7 +959,9 @@ NTSYS(NtGdiExtTextOutW) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
     u32 flags = c.arg32(3), count = c.arg32(6);
-    if (!d || count > 8192 || (flags & 0x10)) return 0;
+    bool paired = flags & 0x2000, indexed = flags & 0x10;
+    auto spacing = gp<i32>(c.arg(7));
+    if (!d || count > 8192 || (count && spacing && !AddressSpace::get().readable(c.arg(7), count * (paired ? 8 : 4)))) return 0;
     if (count && !AddressSpace::get().readable(c.arg(5),count*2)) return 0;
     if (d->clip.empty()) return 1;
     Canvas out(*d);
@@ -981,13 +986,13 @@ NTSYS(NtGdiExtTextOutW) {
         auto font = realize_font(cr, *f);
         int width = 0;
         if (a.bk_mode == 2) {
-            width = text_run(cr, text, count);
+            width = text_run(cr, *f, text, count, nullptr, nullptr, 0, false, 0, 0, indexed, spacing, paired);
             out.source(a.background);
             cairo_rectangle(cr,x,y,width,font.height);
             cairo_fill(cr);
         }
         out.source(a.text);
-        width = text_run(cr, text, count, nullptr, nullptr, 0, true, x, y + font.ascent);
+        width = text_run(cr, *f, text, count, nullptr, nullptr, 0, true, x, y + font.ascent, indexed, spacing, paired);
         if (font.underline) cairo_rectangle(cr, x, y + font.ascent + 1, width, 1);
         if (font.strike) cairo_rectangle(cr, x, y + font.ascent * 2 / 3, width, 1);
         if (font.underline || font.strike) cairo_fill(cr);

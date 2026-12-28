@@ -144,6 +144,7 @@ GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
 GUI_TESTS += user_font
 GUI_TESTS += user_enumfont
+GUI_TESTS += user_glyph
 GUI_TESTS += user_dib
 GUI_TESTS += user_control
 $(addprefix build/tests/,$(addsuffix .exe,user_metrics user_icons user_dib user_control)): tests/guest/user_window.h

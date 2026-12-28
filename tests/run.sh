@@ -72,6 +72,7 @@ run user_icons "user_icons ok"
 run user_font "user_font ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/Fonts/segoeui.ttf" ]; then
     run user_enumfont "user_enumfont ok"
+    run user_glyph "user_glyph ok"
 fi
 run user_dib "user_dib ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
