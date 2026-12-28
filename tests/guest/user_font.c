@@ -1,0 +1,75 @@
+#include "user_window.h"
+
+struct Font {
+    int height, width, escapement, orientation, weight;
+    BYTE italic, underline, strike, charset, precision, clip, quality, pitch;
+    WORD face[32];
+};
+struct Metric {
+    int height, ascent, descent, internal, external, average, maximum, weight, overhang, xdpi, ydpi;
+    WORD first, last, replacement, space;
+    BYTE italic, underline, strike, pitch, charset;
+};
+struct Size { int x, y; };
+#define API __declspec(dllimport)
+API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateCompatibleBitmap(HANDLE, int, int);
+API HANDLE GetStockObject(int);
+API HANDLE SelectObject(HANDLE, HANDLE);
+API HANDLE GetCurrentObject(HANDLE, DWORD);
+API HANDLE CreateFontIndirectW(const struct Font*);
+API int GetObjectW(HANDLE, int, void*);
+API BOOL GetTextMetricsW(HANDLE, struct Metric*);
+API BOOL GetTextExtentPoint32W(HANDLE, const WORD*, int, struct Size*);
+API BOOL GetTextExtentExPointW(HANDLE, const WORD*, int, int, int*, int*, struct Size*);
+API BOOL TextOutW(HANDLE, int, int, const WORD*, int);
+API DWORD GetPixel(HANDLE, int, int);
+API DWORD SetBkColor(HANDLE, DWORD);
+API DWORD SetTextColor(HANDLE, DWORD);
+API BOOL DeleteObject(HANDLE);
+API BOOL DeleteDC(HANDLE);
+
+void mainCRTStartup(void) {
+    HANDLE dc = CreateCompatibleDC(0);
+    HANDLE gui = GetStockObject(17);
+    CHECK(dc && gui);
+    HANDLE original = SelectObject(dc, gui);
+    CHECK(original && GetCurrentObject(dc, 6) == gui);
+    struct Font lf;
+    CHECK(GetObjectW(gui, sizeof(lf), &lf) == sizeof(lf) && lf.face[0]);
+    struct Metric small, large;
+    struct Size before, after, ex;
+    CHECK(GetTextMetricsW(dc, &small) && small.height > 0);
+    CHECK(GetTextExtentPoint32W(dc, L"WWW", 3, &before));
+    CHECK(before.x > 0 && before.y == small.height);
+    lf.height = -32;
+    lf.weight = 700;
+    lf.underline = 1;
+    HANDLE font = CreateFontIndirectW(&lf);
+    CHECK(font && GetObjectW(font, 0, 0) == sizeof(lf));
+    lf.height = 0;
+    CHECK(GetObjectW(font, sizeof(lf), &lf) == sizeof(lf));
+    CHECK(lf.height == -32 && lf.weight == 700 && lf.underline);
+    CHECK(SelectObject(dc, font) == gui && GetCurrentObject(dc, 6) == font);
+    CHECK(GetTextMetricsW(dc, &large) && large.height > small.height);
+    CHECK(large.height == large.ascent + large.descent && large.weight == 700 && large.underline);
+    CHECK(GetTextExtentPoint32W(dc, L"WWW", 3, &after));
+    CHECK(after.y == large.height && after.x > before.x);
+    int fit, dx[3];
+    CHECK(GetTextExtentExPointW(dc, L"WWW", 3, after.x - 1, &fit, dx, &ex));
+    CHECK(ex.x == after.x && ex.y == after.y && fit == 2 && dx[2] == after.x && dx[1] > dx[0]);
+    HANDLE bitmap = CreateCompatibleBitmap(dc, after.x + 2, after.y + 2);
+    HANDLE old = SelectObject(dc, bitmap);
+    CHECK(bitmap && old);
+    CHECK(SetBkColor(dc, 0x112233) != 0xffffffff && SetTextColor(dc, 0xffffff) != 0xffffffff);
+    CHECK(TextOutW(dc, 1, 1, L"WWW", 3));
+    CHECK(GetPixel(dc, after.x, after.y) == 0x112233);
+    CHECK(GetPixel(dc, after.x + 1, after.y) == 0 && GetPixel(dc, after.x, after.y + 1) == 0);
+    CHECK(GetPixel(dc, after.x / 2, large.ascent + 2) == 0xffffff);
+    CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap));
+    CHECK(SelectObject(dc, gui) == font && DeleteObject(font));
+    CHECK(GetTextMetricsW(dc, &large) && large.height == small.height);
+    CHECK(SelectObject(dc, original) == gui && DeleteDC(dc));
+    test_out("user_font ok\n");
+    ExitProcess(0);
+}

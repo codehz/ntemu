@@ -1,4 +1,5 @@
 #include "gdi.hpp"
+#include "gdi_font.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,7 +39,7 @@ struct Attr {
     u64 font;
 };
 static_assert(sizeof(Entry) == 24 && offsetof(Attr, font) == 0x128);
-constexpr u32 dc_type = 1, bitmap = 5, brush = 16, pen = 48;
+constexpr u32 dc_type = 1, bitmap = 5, font_type = 10, brush = 16, pen = 48;
 constexpr u32 white = 0xffffff, invalid = 0xffffffff;
 constexpr u32 slots = 65536;
 constexpr u64 metadata = slots * sizeof(Entry);
@@ -77,6 +78,7 @@ struct GdiObject {
     std::unique_ptr<DC> dc;
     std::vector<WindowRect> rects;
     RegionAttr* region = nullptr;
+    std::unique_ptr<LogFont> font;
 };
 std::unordered_map<u32, GdiObject> objects;
 
@@ -130,7 +132,7 @@ bool remove_object(u32 h) {
         for (auto& [id, o] : objects) {
             if (!o.dc) continue;
             auto a = o.dc->attr;
-            if (a->brush == h || a->pen == h || o.dc->image == h) return false;
+            if (a->brush == h || a->pen == h || a->font == h || o.dc->image == h) return false;
         }
     }
     gp<Entry>(table)[u16(h)] = {};
@@ -171,10 +173,11 @@ u64 init_gdi() {
     for (unsigned id = 0; id <= 21; ++id) {
         if (id == 9 || id == 20) continue;
         u32 type = id <= 5 || id == 18 ? brush : id <= 8 || id == 19 ? pen :
-                   id == 21 ? bitmap : id == 15 ? 8 : 10;
+                   id == 21 ? bitmap : id == 15 ? 8 : font_type;
         GdiObject o;
         if (id <= 8) o.color = colors[id];
         if (type == bitmap) o.bits.resize(1);
+        if (type == font_type) o.font = std::make_unique<LogFont>(stock_font(id));
         stock[id] = publish(id + 1, type | 128, std::move(o));
         gp<u64>(table + metadata + 0xb0)[id] = stock[id];
     }
@@ -564,7 +567,7 @@ NTSYS(NtGdiGetDCObject) {
         case bitmap: return d->image;
         case brush: return d->attr->brush;
         case pen: return d->attr->pen;
-        case 10: return d->attr->font;
+        case font_type: return d->attr->font;
         case 8: return stock[15];
         default: return 0;
     }
@@ -592,6 +595,95 @@ u64 select(Call& c, u32 type) {
 }
 NTSYS(NtGdiSelectBrush) { return select(c, brush); }
 NTSYS(NtGdiSelectPen) { return select(c, pen); }
+
+NTSYS(NtGdiHfontCreate) {
+    if (c.arg32(1) < sizeof(LogFont) || !AddressSpace::get().readable(c.arg(0), sizeof(LogFont))) return 0;
+    GdiObject o;
+    o.font = std::make_unique<LogFont>(*gp<LogFont>(c.arg(0)));
+    o.font->face[31] = 0;
+    std::lock_guard guard(lock);
+    auto h = create(font_type, std::move(o));
+    // GDI32 owns the LOCALFONT passed after the four public creation arguments.
+    if (h && c.arg(4)) gp<Entry>(table)[u16(h)].encoded = c.arg(4) ^ table;
+    return h;
+}
+
+NTSYS(NtGdiSelectFont) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    if (!d || !find(c.arg(1), font_type)) return 0;
+    return std::exchange(d->attr->font, c.arg32(1));
+}
+
+NTSYS(NtGdiExtGetObjectW) {
+    std::lock_guard guard(lock);
+    auto h = c.arg32(0), size = c.arg32(1);
+    auto dest = c.arg(2);
+    // Dispatch bitmap queries here, before interpreting the object as a font.
+    auto o = find(h, font_type);
+    if (!o || i32(size) < 0) return 0;
+    if (!dest) return sizeof(LogFont);
+    size = std::min<u32>(size, sizeof(LogFont));
+    if (!size || !AddressSpace::get().writable(dest, size)) return 0;
+    memcpy(gp<u8>(dest), o->font.get(), size);
+    return size;
+}
+
+const LogFont* selected_font(DC* d) {
+    auto o = d ? find(d->attr->font, font_type) : nullptr;
+    return o ? o->font.get() : nullptr;
+}
+
+NTSYS(NtGdiGetTextMetricsW) {
+    // Win11 GDI32 requests TEXTMETRICW followed by an eight-byte extension.
+    auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);
+    if (size < sizeof(TextMetric) || !AddressSpace::get().writable(c.arg(1), size)) return 0;
+    std::lock_guard guard(lock);
+    auto f = selected_font(lookup_dc(c.arg(0)));
+    if (!f) return 0;
+    FontMeasure measure(*f);
+    if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
+    auto out = gp<u8>(c.arg(1));
+    memcpy(out, &measure.metric, sizeof(TextMetric));
+    memset(out + sizeof(TextMetric), 0, size - sizeof(TextMetric));
+    return 1;
+}
+
+NTSYS(NtGdiGetTextFaceW) {
+    std::lock_guard guard(lock);
+    auto f = selected_font(lookup_dc(c.arg(0)));
+    if (!f) return 0;
+    auto face = f->face[0] ? f->face : u"Segoe UI";
+    u32 len = std::char_traits<char16_t>::length(face) + 1;
+    if (!c.arg(2)) return len;
+    len = std::min(len, c.arg32(1));
+    if (!len || !AddressSpace::get().writable(c.arg(2), len * 2)) return 0;
+    auto out = gp<char16_t>(c.arg(2));
+    std::copy_n(face, len - 1, out);
+    out[len - 1] = 0;
+    return len;
+}
+
+bool text_extent(Call& c, bool extended) {
+    u32 count = c.arg32(2);
+    auto dest = c.arg(extended ? 6 : 3);
+    u64 fit = extended ? c.arg(4) : 0, dx = extended ? c.arg(5) : 0;
+    auto& vm = AddressSpace::get();
+    if (count > 65535 || (count && !vm.readable(c.arg(1), count * 2)) || !vm.writable(dest, 8) ||
+        (fit && !vm.writable(fit, 4)) || (dx && count && !vm.writable(dx, count * 4))) return false;
+    std::lock_guard guard(lock);
+    auto f = selected_font(lookup_dc(c.arg(0)));
+    if (!f) return false;
+    FontMeasure measure(*f);
+    int width = text_run(measure.cr, gp<char16_t>(c.arg(1)), count, gp<i32>(dx), gp<i32>(fit), c.arg32(3));
+    if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return false;
+    gp<i32>(dest)[0] = width;
+    gp<i32>(dest)[1] = count ? measure.metric.height : 0;
+    return true;
+}
+NTSYS(NtGdiGetTextExtent) { return text_extent(c, false); }
+NTSYS(NtGdiGetTextExtentExW) { return text_extent(c, true); }
+
 NTSYS(NtGdiDeleteObjectApp) {
     std::lock_guard guard(lock);
     return remove_object(c.arg32(0));
@@ -810,21 +902,23 @@ NTSYS(NtGdiExtTextOutW) {
         else cairo_new_path(cr);
     }
     if (count) {
-        auto text = narrow(std::u16string(gp<char16_t>(c.arg(5)),count));
+        auto f = selected_font(d);
+        if (!f) return 0;
+        auto text = gp<char16_t>(c.arg(5));
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
-        cairo_set_font_size(cr,14);
-        cairo_font_extents_t font;
-        cairo_font_extents(cr,&font);
+        auto font = realize_font(cr, *f);
+        int width = 0;
         if (a.bk_mode == 2) {
-            cairo_text_extents_t size;
-            cairo_text_extents(cr,text.c_str(),&size);
+            width = text_run(cr, text, count);
             out.source(a.background);
-            cairo_rectangle(cr,x,y,size.x_advance,font.height);
+            cairo_rectangle(cr,x,y,width,font.height);
             cairo_fill(cr);
         }
         out.source(a.text);
-        cairo_move_to(cr,x,y+font.ascent);
-        cairo_show_text(cr,text.c_str());
+        width = text_run(cr, text, count, nullptr, nullptr, 0, true, x, y + font.ascent);
+        if (font.underline) cairo_rectangle(cr, x, y + font.ascent + 1, width, 1);
+        if (font.strike) cairo_rectangle(cr, x, y + font.ascent * 2 / 3, width, 1);
+        if (font.underline || font.strike) cairo_fill(cr);
     }
     return out.finish(d->clip);
 }
