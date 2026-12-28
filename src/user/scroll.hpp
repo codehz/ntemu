@@ -2,6 +2,8 @@
 #include "window.hpp"
 
 namespace nt {
+enum class ScrollArrow { None, Back, Forward };
+ScrollArrow pressed_arrow(u64 hwnd, bool vertical);
 struct ScrollLayout {
     int x, y, length, thickness, arrow, thumb, size;
     i32 min, max, pos;

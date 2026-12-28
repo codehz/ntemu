@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "csr.hpp"
 #include "kernel_client.hpp"
+#include "message_internal.hpp"
 #include "scroll.hpp"
 #include "user_table.hpp"
 
@@ -10,8 +11,10 @@ namespace {
 struct ScrollPress {
     u64 hwnd;
     bool vertical, thumb;
-    int grab;
+    int grab, last_axis;
     i32 pos;
+    ScrollArrow arrow;
+    bool pushed;
 };
 thread_local ScrollPress scroll_press;
 
@@ -35,6 +38,11 @@ bool scroll_mouse(const PostedMessage& m) {
         if (!captured || (m.hwnd == press.hwnd && m.message == 0x1f)) { // WM_CANCELMODE
             if (captured) scroll_capture(0);
             if (press.thumb) track_scroll(press.hwnd, press.vertical, press.pos, false);
+            if (press.pushed) {
+                press.pushed = false;
+                auto target = messages::lookup(press.hwnd);
+                if (!target.error) paint_scrollbars(target.window);
+            }
             press = {};
         }
     }
@@ -55,18 +63,29 @@ int scroll_axis(const PostedMessage& m, bool vertical, const ScrollLayout& bar) 
     return axis - (vertical ? bar.y : bar.x);
 }
 
+ScrollArrow arrow_at(const PostedMessage& m, bool vertical, const ScrollLayout& bar, int axis) {
+    int across = scroll_axis(m, !vertical, bar);
+    if (across < 0 || across >= bar.thickness || axis < 0 || axis >= bar.length) return ScrollArrow::None;
+    if (axis < bar.arrow) return ScrollArrow::Back;
+    if (axis >= bar.length - bar.arrow) return ScrollArrow::Forward;
+    return ScrollArrow::None;
+}
+
 // A negative result consumes the mouse event without calling the guest.
 int scroll_request(const WindowInfo& w, const PostedMessage& m, bool vertical) {
     auto& press = scroll_press;
     ScrollLayout bar{};
-    bool enabled = scroll_layout(w, vertical, bar) && bar.max > bar.min;
+    bool enabled = !(w.style & 0x08000000) && scroll_layout(w, vertical, bar) && bar.max > bar.min;
     if (!press.hwnd) {
         if (!enabled || !user_view()) return -1;
         int axis = scroll_axis(m, vertical, bar);
         if (axis < 0 || axis >= bar.length || !scroll_capture(w.hwnd)) return -1;
-        press = {w.hwnd, vertical, false, axis - bar.thumb, bar.pos};
-        if (axis < bar.arrow) return line_back;
-        if (axis >= bar.length - bar.arrow) return line_forward;
+        auto arrow = arrow_at(m, vertical, bar, axis);
+        press = {w.hwnd, vertical, false, axis - bar.thumb, axis, bar.pos, arrow, arrow != ScrollArrow::None};
+        if (press.pushed) {
+            paint_scrollbars(w);
+            return arrow == ScrollArrow::Back ? line_back : line_forward;
+        }
         if (axis < bar.thumb) return page_back;
         if (axis >= bar.thumb + bar.size) return page_forward;
         press.thumb = true;
@@ -76,12 +95,24 @@ int scroll_request(const WindowInfo& w, const PostedMessage& m, bool vertical) {
 
     bool release = m.message == 0x202 || m.message == 0xa2;
     if (release) scroll_capture(0);
-    if (!press.thumb) return release ? int(end_scroll) : -1;
+    if (!press.thumb) {
+        bool pushed = !release && enabled && press.arrow != ScrollArrow::None &&
+                      arrow_at(m, vertical, bar, scroll_axis(m, vertical, bar)) == press.arrow;
+        if (pushed != press.pushed) {
+            press.pushed = pushed;
+            paint_scrollbars(w);
+        }
+        return release ? int(end_scroll) : -1;
+    }
     const int travel = bar.length - 2 * bar.arrow - bar.size;
     if (enabled && travel > 0) {
-        int pixel = std::clamp(scroll_axis(m, vertical, bar) - press.grab - bar.arrow, 0, travel);
-        i32 pos = pixel == bar.thumb - bar.arrow ? bar.pos :
+        // Many positions share a pixel. Preserve a stationary grab, but
+        // never feed a rounded thumb pixel back into the next movement.
+        int axis = scroll_axis(m, vertical, bar);
+        int pixel = std::clamp(axis - press.grab - bar.arrow, 0, travel);
+        i32 pos = axis == press.last_axis ? press.pos :
             bar.min + ((i64(bar.max) - bar.min) * pixel + travel / 2) / travel;
+        press.last_axis = axis;
         if (!release && pos == press.pos) return -1;
         press.pos = pos;
         track_scroll(w.hwnd, vertical, pos, true);
@@ -89,4 +120,9 @@ int scroll_request(const WindowInfo& w, const PostedMessage& m, bool vertical) {
     return release ? thumb_position : thumb_track;
 }
 } // namespace
+
+ScrollArrow pressed_arrow(u64 hwnd, bool vertical) {
+    const auto& p = scroll_press;
+    return p.hwnd == hwnd && p.vertical == vertical && p.pushed ? p.arrow : ScrollArrow::None;
+}
 } // namespace nt

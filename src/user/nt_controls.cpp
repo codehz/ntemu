@@ -150,8 +150,9 @@ bool scroll_layout(const WindowInfo& w, bool vertical, ScrollLayout& s) {
     size = std::min(track, std::max(8, size));
     int pos = std::clamp(bar.tracking ? bar.track : bar.pos, bar.min, bar.last());
     int thumb = arrow;
-    if (bar.last() > bar.min)
-        thumb += (i64(pos) - bar.min) * (track - size) / (i64(bar.last()) - bar.min);
+    i64 span = i64(bar.last()) - bar.min;
+    if (span > 0)
+        thumb += ((i64(pos) - bar.min) * (track - size) + span / 2) / span;
     else size = track;
     s = {vertical ? w.width - f.right : f.left, vertical ? f.top : w.height - f.bottom,
          length, scroll_thickness, arrow, thumb, size, bar.min, bar.last(), pos};

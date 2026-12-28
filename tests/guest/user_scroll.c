@@ -23,6 +23,9 @@ __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) void PostQuitMessage(int);
 
+__declspec(dllimport) HANDLE GetWindowDC(HANDLE);
+__declspec(dllimport) BOOL ClientToScreen(HANDLE, int*);
+
 static HANDLE vertical, horizontal;
 static int tracks, ends, commits, lines;
 static BOOL interactive;
@@ -51,6 +54,21 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         return 0;
     }
     if (msg == 0x114 || msg == 0x115) {
+        if (!lp) {
+            ScrollInfo si = {sizeof(si), 20};
+            CHECK(GetScrollInfo(hwnd, 1, &si));
+            switch ((WORD)wp) {
+                case 0: --si.pos; break;
+                case 1: ++si.pos; break;
+                case 4: ++commits; si.pos = si.track; break;
+                case 5: ++tracks; si.pos = si.track; break;
+                case 8: ++ends; return 0;
+                default: return 0;
+            }
+            si.mask = 4;
+            SetScrollInfo(hwnd, 1, &si, 1);
+            return 0;
+        }
         HANDLE bar = (HANDLE)lp;
         CHECK(bar == (msg == 0x114 ? horizontal : vertical));
         ScrollInfo si = info(bar);
@@ -141,6 +159,59 @@ static void check_paint(HANDLE bar) {
     CHECK(ReleaseDC(bar, dc) && contrast);
 }
 
+static void mouse(HANDLE pane, DWORD msg, int x, int y) {
+    int pt[2] = {x, y};
+    if (msg == 0xa1) CHECK(ClientToScreen(pane, pt));
+    CHECK(PostMessageW(pane, msg, msg == 0xa1 ? 7 : msg == 0x200, (DWORD)pt[1] << 16 | (WORD)pt[0]));
+    CHECK(PostMessageW(pane, 0x8001, 0, 0));
+    MSG m;
+    while (1) {
+        CHECK(GetMessageW(&m, 0, 0, 0) > 0);
+        if (m.msg == 0x8001) break;
+        DispatchMessageW(&m);
+    }
+}
+
+static HANDLE long_list(HANDLE frame) {
+    // Borderless child: 200 pixels of travel for 100001 logical steps.
+    HANDLE pane = CreateWindowExW(0, L"ScrollProbe", L"", 0x50000000, 40, 60, 200, 242,
+                                  frame, 0, instance, 0);
+    CHECK(pane);
+    ScrollInfo si = {sizeof(si), 7, 0, 100020, 20, 50001};
+    CHECK(SetScrollInfo(pane, 1, &si, 1) == si.pos);
+    CHECK(UpdateWindow(pane));
+    return pane;
+}
+
+static void embedded(HANDLE pane) {
+    tracks = commits = ends = 0;
+    mouse(pane, 0xa1, 191, 121);
+    mouse(pane, 0x200, 191, 22);
+    CHECK(GetScrollPos(pane, 1) == 500);
+    mouse(pane, 0x200, 191, 21);
+    CHECK(GetScrollPos(pane, 1) == 0);
+    mouse(pane, 0x202, 191, 0);
+    CHECK(GetScrollPos(pane, 1) == 0 && !GetCapture());
+    mouse(pane, 0xa1, 191, 21);
+    mouse(pane, 0x202, 191, 240);
+    CHECK(GetScrollPos(pane, 1) == 100001 && commits == 2 && ends == 2);
+
+    HANDLE dc = GetWindowDC(pane);
+    CHECK(dc);
+    DWORD raised = GetPixel(dc, 191, 0);
+    CHECK(raised != 0xffffffff);
+    mouse(pane, 0xa1, 191, 8);
+    DWORD down = GetPixel(dc, 191, 0);
+    CHECK(down != raised && down != 0xffffffff && GetScrollPos(pane, 1) == 100000);
+    mouse(pane, 0x200, 170, 8);
+    CHECK(GetPixel(dc, 191, 0) == raised);
+    mouse(pane, 0x200, 191, 8);
+    CHECK(GetPixel(dc, 191, 0) == down);
+    mouse(pane, 0x202, 191, 8);
+    CHECK(GetPixel(dc, 191, 0) == raised && !GetCapture());
+    CHECK(ReleaseDC(pane, dc));
+}
+
 static void window_bars(HANDLE frame) {
     int before[4], now[4];
     CHECK(GetClientRect(frame, before));
@@ -192,6 +263,7 @@ void mainCRTStartup(void) {
     if (interactive) {
         MSG msg;
         BOOL result;
+        long_list(frame);
         while ((result = GetMessageW(&msg, 0, 0, 0)) > 0) {
             if (msg.msg == 0x100 && msg.wp == 27) {
                 CHECK(DestroyWindow(frame));
@@ -201,6 +273,7 @@ void mainCRTStartup(void) {
         }
         CHECK(!result);
     } else {
+        embedded(long_list(frame));
         window_bars(frame);
         regression();
         CHECK(DestroyWindow(frame));

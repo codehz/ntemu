@@ -298,6 +298,7 @@ void paint_scrollbars(const WindowInfo& w) {
     auto bar = [&](const ScrollLayout& s, bool vert) {
         int width = vert ? s.thickness : s.length;
         int height = vert ? s.length : s.thickness;
+        auto pressed = pressed_arrow(w.hwnd, vert);
         draw({s.x, s.y, s.x + width, s.y + height}, [&](int x, int y) {
             int along = vert ? y : x, across = vert ? x : y;
             bool first = along < s.arrow, last = along >= s.length - s.arrow;
@@ -305,12 +306,18 @@ void paint_scrollbars(const WindowInfo& w) {
                 return 0; // COLOR_SCROLLBAR
             int len = first || last ? s.arrow : s.size;
             int offset = along - (first ? 0 : last ? s.length - s.arrow : s.thumb);
-            // Raised button and thumb, lit from the top left.
+            bool pushed = (first && pressed == ScrollArrow::Back) || (last && pressed == ScrollArrow::Forward);
             int light = std::min(offset, across);
             int dark = std::min(len - 1 - offset, s.thickness - 1 - across);
-            if (!dark) return 21; // COLOR_3DDKSHADOW
-            if (!light) return 20; // COLOR_3DHIGHLIGHT
-            if (dark == 1) return 16; // COLOR_3DSHADOW
+            if (pushed) {
+                if (!light || !dark) return 16; // Flat inset edge, glyph shifted down and right.
+                --offset;
+                --across;
+            } else {
+                if (!dark) return 21; // COLOR_3DDKSHADOW
+                if (!light) return 20; // COLOR_3DHIGHLIGHT
+                if (dark == 1) return 16; // COLOR_3DSHADOW
+            }
             if (first || last) {
                 int radius = std::min(len, s.thickness) / 4;
                 int depth = (first ? offset : len - 1 - offset) - (len - radius - 1) / 2;
