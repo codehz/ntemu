@@ -146,6 +146,7 @@ GUI_TESTS += user_font
 GUI_TESTS += user_enumfont
 GUI_TESTS += user_glyph
 GUI_TESTS += user_dib
+GUI_TESTS += user_blit
 GUI_TESTS += user_control
 $(addprefix build/tests/,$(addsuffix .exe,user_metrics user_icons user_dib user_control)): tests/guest/user_window.h
 build/tests/user_control.exe: LLD_WIN += /manifest:embed \

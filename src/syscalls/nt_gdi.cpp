@@ -855,28 +855,7 @@ NTSYS(NtGdiPolyPatBlt) {
     }
     return 1;
 }
-NTSYS(NtGdiBitBlt) {
-    std::lock_guard guard(lock);
-    auto dst = lookup_dc(c.arg(0));
-    if (!dst) return 0;
-    Box b = blit_box(c);
-    u32 rop = c.arg32(8) & 0x3fffffff;
-    if (rop != 0xcc0020) return pattern(*dst,b,rop,dst->attr->brush);
-    auto src = lookup_dc(c.arg(5));
-    if (!src) return 0;
-    i64 dx = i32(c.arg32(6)) - b.l, dy = i32(c.arg32(7)) - b.t;
-    Raster in(*src), out(*dst);
-    Box extent{0,0,in.width,in.height};
-    b = b.intersect(dst->clip).intersect(extent.shift(-src->x-dx,-src->y-dy));
-    if (b.empty()) return 1;
-    bool reverse = in.bits == out.bits && src->y + dy < dst->y;
-    for (i64 i = 0; i < b.b-b.t; ++i) {
-        auto y = reverse ? b.b-1-i : b.t+i;
-        std::memmove(out.at(b.l,y), in.at(b.l+dx,y+dy), (b.r-b.l)*4);
-    }
-    out.damage(b);
-    return 1;
-}
+#include "gdi_blit.hpp"
 
 struct Canvas : Raster {
     cairo_t* cr;

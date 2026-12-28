@@ -75,6 +75,7 @@ if [ -f "${NTEMU_ROOT:-rootfs}/Windows/Fonts/segoeui.ttf" ]; then
     run user_glyph "user_glyph ok"
 fi
 run user_dib "user_dib ok"
+run user_blit "user_blit ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
     run user_control "user_control ok"
 fi

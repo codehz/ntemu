@@ -1,0 +1,215 @@
+// Included in nt_gdi.cpp's anonymous namespace. Keep oriented endpoints
+// until sampling: clipping either edge must not change the scale or phase.
+Box map_blit(const Raster&, Box b) { return b; }
+
+Box blit_bounds(Box b) {
+    if (b.l > b.r) { std::swap(b.l,b.r); ++b.l; ++b.r; }
+    if (b.t > b.b) { std::swap(b.t,b.b); ++b.t; ++b.b; }
+    return b;
+}
+
+i64 sample_axis(i64 p, i64 d, i64 end, i64 s, i64 last) {
+    i64 i = d < end ? p-d : d-p;
+    i64 offset = i * std::abs(last-s) / std::abs(end-d);
+    return s < last ? s+offset : s-offset;
+}
+
+enum class Transfer { copy, stretch, alpha, key };
+
+// AC_SRC_ALPHA supplies premultiplied BGRA, not straight RGB. Constant
+// alpha scales both the premultiplied channels and the coverage.
+u32 source_over(u32 src, u32 dst, u32 blend) {
+    u32 opacity = (blend >> 16) & 255;
+    if (!(blend >> 24)) src |= 0xff000000;
+    u32 rest = 255 - ((src >> 24)*opacity + 127)/255;
+    u32 result = 0;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        u32 value = ((src >> shift) & 255)*opacity + ((dst >> shift) & 255)*rest;
+        result |= std::min(255u,(value+127)/255) << shift;
+    }
+    return result;
+}
+
+template<class Read>
+bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
+              Transfer mode, u32 param) {
+    if (src.l == src.r || src.t == src.b) return false;
+    Box b = blit_bounds(dst).intersect(out.d.clip);
+    if (b.empty()) return true;
+    Box valid = blit_bounds(src).intersect(extent);
+    if (valid.empty()) return true;
+    // Snapshot only the touched source area for an overlapping stretch.
+    std::vector<u32> saved;
+    i64 pitch = valid.r-valid.l;
+    if (alias) {
+        saved.reserve(pitch*(valid.b-valid.t));
+        for (i64 y = valid.t; y < valid.b; ++y)
+            for (i64 x = valid.l; x < valid.r; ++x) saved.push_back(read(x,y));
+    }
+    for (i64 y = b.t; y < b.b; ++y) {
+        i64 sy = sample_axis(y,dst.t,dst.b,src.t,src.b);
+        if (sy < valid.t || sy >= valid.b) continue;
+        for (i64 x = b.l; x < b.r; ++x) {
+            i64 sx = sample_axis(x,dst.l,dst.r,src.l,src.r);
+            if (sx < valid.l || sx >= valid.r) continue;
+            u32 p = alias ? saved[(sy-valid.t)*pitch + sx-valid.l] : read(sx,sy);
+            if (mode == Transfer::key && (p & white) == param) continue;
+            u32& dest = *out.at(x,y);
+            dest = mode == Transfer::alpha ? source_over(p,dest,param) : p;
+        }
+    }
+    out.damage(b);
+    return true;
+}
+
+bool dc_transfer(Call& c, Transfer mode) {
+    std::lock_guard guard(lock);
+    auto dst = lookup_dc(c.arg(0));
+    if (!dst) return false;
+    Box d = blit_box(c);
+    bool copy = mode == Transfer::copy;
+    u32 param = c.arg32(copy ? 8 : 10);
+    if (copy || mode == Transfer::stretch) {
+        u32 rop = param & 0x3fffffff;
+        if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush);
+    } else if (mode == Transfer::key) param = swap_rb(param);
+    else if (param & 0xfe00ffff) return false;
+    auto src = lookup_dc(c.arg(5));
+    if (!src) return false;
+    i64 x = i32(c.arg32(6)), y = i32(c.arg32(7));
+    Box s{x,y,x+(copy ? d.r-d.l : i32(c.arg32(8))),y+(copy ? d.b-d.t : i32(c.arg32(9)))};
+    if ((mode == Transfer::alpha || mode == Transfer::key) && (s.empty() || d.empty())) return false;
+    Raster in(*src), out(*dst);
+    d = map_blit(out,d);
+    s = map_blit(in,s);
+    Box extent{0,0,in.width,in.height};
+    extent = extent.shift(-src->x,-src->y);
+    bool overlap = in.bits == out.bits && !blit_bounds(s).shift(src->x-dst->x,src->y-dst->y)
+                                          .intersect(blit_bounds(d)).empty();
+    if (mode == Transfer::alpha && (overlap || s.l < extent.l || s.r > extent.r ||
+                                    s.t < extent.t || s.b > extent.b)) return false;
+    if ((copy || mode == Transfer::stretch) && !d.empty() && d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
+        i64 dx = s.l-d.l, dy = s.t-d.t;
+        Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
+        if (b.empty()) return true;
+        bool reverse = overlap && src->y+dy < dst->y;
+        for (i64 i = 0; i < b.b-b.t; ++i) {
+            i64 row = reverse ? b.b-1-i : b.t+i;
+            std::memmove(out.at(b.l,row),in.at(b.l+dx,row+dy),(b.r-b.l)*4);
+        }
+        out.damage(b);
+        return true;
+    }
+    return transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return *in.at(sx,sy); },overlap,mode,param);
+}
+
+NTSYS(NtGdiBitBlt) { return dc_transfer(c,Transfer::copy); }
+NTSYS(NtGdiStretchBlt) { return dc_transfer(c,Transfer::stretch); }
+NTSYS(NtGdiAlphaBlend) { return dc_transfer(c,Transfer::alpha); }
+NTSYS(NtGdiTransparentBlt) { return dc_transfer(c,Transfer::key); }
+
+struct DibInput {
+    BitmapInfoHeader h;
+    const u8* bits;
+    int height, stride, first, count;
+
+    bool init(u64 info, u32 info_size, u64 data, u32 data_size, u32 start, u32 lines) {
+        auto& vm = AddressSpace::get();
+        if (info_size < sizeof(h) || !vm.readable(info,sizeof(h))) return false;
+        std::memcpy(&h,gp<void>(info),sizeof(h));
+        if (h.size < sizeof(h) || h.size > info_size || h.planes != 1 ||
+            h.width <= 0 || h.width > 32767 || !h.height || h.height < -32767 || h.height > 32767 ||
+            (h.depth != 24 && h.depth != 32)) return false;
+        if (h.compression == 3 && h.depth == 32) {
+            constexpr u32 rgb[] = {0xff0000,0xff00,0xff};
+            if (info_size < 52 || !vm.readable(info,52) || std::memcmp(gp<void>(info+40),rgb,12)) return false;
+        } else if (h.compression) return false;
+        height = std::abs(h.height);
+        if (start >= u32(height) || !lines) return false;
+        first = start;
+        count = std::min(lines,u32(height)-start);
+        stride = (h.width*(h.depth/8)+3) & ~3;
+        u64 bytes = u64(count)*stride;
+        if (bytes > data_size || !vm.readable(data,bytes)) return false;
+        bits = gp<u8>(data);
+        return true;
+    }
+
+    u32 pixel(i64 x, i64 y) const {
+        i64 line = h.height > 0 ? height-1-y : y;
+        u32 value = 0;
+        std::memcpy(&value,bits+(line-first)*stride + x*(h.depth/8),h.depth/8);
+        return value;
+    }
+};
+
+int dib_transfer(Call& c, bool stretch) {
+    std::lock_guard guard(lock);
+    auto dst = lookup_dc(c.arg(0));
+    if (!dst || c.arg32(11)) return 0;
+    Box d = blit_box(c);
+    i64 x = i32(c.arg32(5)), y = i32(c.arg32(6));
+    i64 w = stretch ? i32(c.arg32(7)) : d.r-d.l;
+    i64 h = stretch ? i32(c.arg32(8)) : d.b-d.t;
+    if (stretch) {
+        u32 rop = c.arg32(12) & 0x3fffffff;
+        if (rop != 0xcc0020) return pattern(*dst,blit_bounds(d),rop,dst->attr->brush) ? std::abs(h) : 0;
+    }
+    DibInput dib;
+    int size_arg = stretch ? 13 : 12;
+    if (!dib.init(c.arg(10),c.arg32(size_arg),c.arg(9),c.arg32(size_arg+1),
+                  stretch ? 0 : c.arg32(7),stretch ? invalid : c.arg32(8))) return 0;
+    i64 top = dib.first;
+    if (dib.h.height > 0) {
+        top = dib.height-dib.first-dib.count;
+        y = dib.height-y-h;
+    }
+    Box extent{0,top,dib.h.width,top+dib.count};
+    Box s{x,y,x+w,y+h};
+    Raster out(*dst);
+    d = map_blit(out,d);
+    auto image = find(dst->image,bitmap);
+    bool alias = image && image->dib && AddressSpace::get().section_at(c.arg(9)) == image->dib->backing;
+    if (!transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return dib.pixel(sx,sy); },alias,Transfer::stretch,0)) return 0;
+    auto copied = blit_bounds(s).intersect(extent);
+    return copied.empty() ? 0 : copied.b-copied.t;
+}
+
+NTSYS(NtGdiStretchDIBitsInternal) { return dib_transfer(c,true); }
+NTSYS(NtGdiSetDIBitsToDeviceInternal) { return dib_transfer(c,false); }
+
+NTSYS(NtGdiGetDIBitsInternal) {
+    std::lock_guard guard(lock);
+    auto image = find(c.arg(1),bitmap);
+    auto& vm = AddressSpace::get();
+    u64 info = c.arg(5), data = c.arg(4);
+    BitmapInfoHeader h;
+    // GDI32 passes zero for the optional maximum header size.
+    if (!lookup_dc(c.arg(0)) || !image || c.arg32(6) || (c.arg32(8) && c.arg32(8) < sizeof(h)) ||
+        !vm.readable(info,sizeof(h)) || !vm.writable(info,sizeof(h))) return 0;
+    std::memcpy(&h,gp<void>(info),sizeof(h));
+    if (h.size < sizeof(h)) return 0;
+    if (!h.depth && !data) {
+        h = {sizeof(h),image->width,image->height,1,32,0,u32(image->width*image->height*4),0,0,0,0};
+    } else if (h.width != image->width || std::abs(i64(h.height)) != image->height || h.planes != 1 ||
+               (h.depth != 24 && h.depth != 32) || h.compression) return 0;
+    int bytes = h.depth/8, stride = (bytes*h.width+3) & ~3;
+    h.bytes = u32(stride)*image->height;
+    std::memcpy(gp<void>(info),&h,sizeof(h));
+    if (!data) return image->height;
+    u32 start = c.arg32(2);
+    if (start >= u32(image->height)) return 0;
+    u32 count = std::min(c.arg32(3),u32(image->height)-start);
+    if (!count || u64(count)*stride > c.arg32(7) || !vm.writable(data,u64(count)*stride)) return 0;
+    u8* dest = gp<u8>(data);
+    for (u32 i = 0; i < count; ++i, dest += stride) {
+        int y = h.height < 0 ? start+i : image->height-1-start-i;
+        const u32* row = image->dib ? image->dib->pixels + y*image->dib->stride : image->bits.data() + y*h.width;
+        if (bytes == 4) std::memcpy(dest,row,stride);
+        else {
+            for (int x = 0; x < h.width; ++x) std::memcpy(dest+3*x,row+x,3);
+            std::memset(dest+3*h.width,0,stride-3*h.width);
+        }
+    }
+    return count;
+}
