@@ -57,13 +57,14 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
             value = color(d,h,brush);
             if (value == invalid) return h == stock_object(5);
             break;
+        case 0x00550009: value = white; tile = nullptr; break; // DSTINVERT (pressed track)
         case 0x00000042: value = 0; tile = nullptr; break;
         case 0x00ff0062: value = white; tile = nullptr; break;
         default: return false;
     }
     auto fill = [&](Box v) {
         if (v.empty()) return;
-        bool invert = rop == 0x005a0049;
+        bool invert = rop == 0x005a0049 || rop == 0x00550009;
         for (i64 y = v.t; y < v.b; ++y) {
             auto pixel = out.at(v.l, y);
             if (!tile || tile->bits.empty()) {
@@ -93,11 +94,20 @@ Box blit_box(Call& c) {
 
 namespace {
 u32 control_brush(DC& d, u32 message) {
-    // WM_CTLCOLORSCROLLBAR must contrast with the COLOR_BTNFACE thumb.
-    u32 index = message == 0x137 ? 0 : (message == 0x133 || message == 0x134) ? 5 : 15;
     auto& a = *d.attr;
+    u32 index = (message == 0x133 || message == 0x134) ? 5 : 15;
+    u32 text = 8; // COLOR_WINDOWTEXT
+    if (message == 0x137) { // WM_CTLCOLORSCROLLBAR on a true-color display
+        index = 20; // COLOR_BTNHIGHLIGHT
+        if (system_colors[20] != system_colors[0] || system_colors[20] == system_colors[5]) {
+            a.background = a.raw_background = system_colors[20];
+            a.text = a.raw_text = system_colors[15]; // COLOR_BTNFACE
+            return gray_pattern_brush;
+        }
+        text = 18; // COLOR_BTNTEXT
+    }
     a.background = a.raw_background = system_colors[index];
-    a.text = a.raw_text = system_colors[8]; // COLOR_WINDOWTEXT
+    a.text = a.raw_text = system_colors[text];
     return ((brush | 128) << 16) | (32 + index);
 }
 NTSYS(NtUserFillWindow) {

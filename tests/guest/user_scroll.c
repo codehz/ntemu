@@ -175,9 +175,27 @@ static void drag(HANDLE bar, int destination) {
     CHECK(tracks >= 2 && commits == 1 && ends == 1 && !GetCapture());
 }
 
+__declspec(dllimport) DWORD GetSysColor(int);
+
+// A solid brush makes USER32 inset the track. Check both outer edges as
+// well as the interior, without assuming which color starts the tile.
+static void check_track(HANDLE dc, int x, int y, int vertical, int width) {
+    DWORD face = GetSysColor(15), light = GetSysColor(20);
+    DWORD first = GetPixel(dc, x, y);
+    CHECK(first == face || first == light);
+    DWORD second = first == face ? light : face;
+    for (int i = 0; i < width; ++i) {
+        int px = x + (vertical ? i : 0), py = y + (vertical ? 0 : i);
+        CHECK(GetPixel(dc, px, py) == (i & 1 ? second : first));
+        CHECK(GetPixel(dc, px + !vertical, py + vertical) == (i & 1 ? first : second));
+    }
+}
+
 static void check_paint(HANDLE bar) {
     HANDLE dc = GetDC(bar);
     CHECK(dc);
+    if (bar == vertical) check_track(dc, 0, 60, 1, 24);
+    else check_track(dc, 60, 0, 0, 24);
     DWORD first = GetPixel(dc, 12, 12);
     CHECK(first != 0xffffffff);
     BOOL contrast = 0;
@@ -227,21 +245,24 @@ static void embedded(HANDLE pane) {
     HANDLE window = GetWindowDC(pane);
     CHECK(window && SetPixel(window, 182, 121, 0x135724) == 0x135724);
     DWORD middle = GetPixel(window, 191, 121);
-    CHECK(middle != 0xffffffff && middle != GetPixel(window, 191, 60));
+    CHECK(middle == GetSysColor(15));
+    check_track(window, 183, 60, 1, 17);
     mouse(pane, 0x200, 191, 22);
     mouse(pane, 0x200, 191, 21);
     mouse(pane, 0x202, 191, 0);
     press(pane, 7, 191, 121);
     CHECK(tracks >= 3);
     CHECK(GetScrollPos(pane, 1) == 0 && !GetCapture());
-    CHECK(GetPixel(window, 191, 121) != middle && GetPixel(window, 191, 21) == middle);
+    check_track(window, 183, 121, 1, 17);
+    CHECK(GetPixel(window, 191, 21) == middle);
     CHECK(GetPixel(window, 182, 121) == 0x135724 && ReleaseDC(pane, window));
     ScrollInfo horizontal_info = {sizeof(horizontal_info), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &horizontal_info, 1) == 40);
     CHECK(SendMessageW(pane, 0x85, 1, 0) == 0); // WM_NCPAINT redraws both axes.
     window = GetWindowDC(pane);
-    CHECK(window && GetPixel(window, 91, 233) == middle && GetPixel(window, 40, 233) != middle);
-    CHECK(GetPixel(window, 191, 21) == middle && GetPixel(window, 191, 60) != middle);
+    CHECK(window && GetPixel(window, 91, 233) == middle && GetPixel(window, 191, 21) == middle);
+    check_track(window, 40, 225, 0, 17);
+    check_track(window, 183, 60, 1, 17);
     CHECK(GetPixel(window, 191, 233) == middle && ReleaseDC(pane, window));
     mouse(pane, 0x200, 0, 233);
     mouse(pane, 0x202, 0, 233);

@@ -79,6 +79,9 @@ UserTable::UserTable() {
         u64 brush = 0x900020 + i;
         std::memcpy(static_cast<u8*>(host) + 0x1258 + i * sizeof(brush), &brush, sizeof(brush));
     }
+    // USER32 compares the actual handle before deciding whether to draw a track edge.
+    constexpr u64 gray = gray_pattern_brush;
+    std::memcpy(static_cast<u8*>(host) + 0x1350, &gray, sizeof(gray));
     view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
     init_class_atoms(reinterpret_cast<u64>(view_));
     // Win11 USER32 builds its MessageBox template from SERVERINFO.

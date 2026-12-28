@@ -228,6 +228,14 @@ u64 init_gdi() {
         o.graphic.color = system_colors[i];
         publish(32 + i, brush | 128, std::move(o));
     }
+    // Win11 LW_BrushInit: alternating 0x55/0xaa rows, expanded with DC colors.
+    GdiObject gray;
+    gray.graphic.width = gray.graphic.height = 8;
+    gray.graphic.monochrome = true;
+    gray.graphic.bits.resize(64);
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) gray.graphic.bits[y * 8 + x] = (x ^ y) & 1;
+    publish(gray_pattern_slot, brush | 128, std::move(gray));
     return table;
 }
 
