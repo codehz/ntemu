@@ -19,6 +19,7 @@ public:
     void release_thread(UserTable&, u64 tid);
     bool owns_windows(u64 tid) const;
     const WindowInfo* get(u64 hwnd) const;
+    std::vector<u64> set_dpi(UserTable&, u64 hwnd, u32 dpi, u32 monitor);
     bool paints_before(u64 hwnd, u64 other) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
 

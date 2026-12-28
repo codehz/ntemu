@@ -361,7 +361,11 @@ u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, 
     struct Packet { u64 hwnd; u32 message, padding; u64 wp, lp, extra, proc; };
     Packet packet{w.hwnd, message, 0, wp, lp, 0, w.proc};
     if (!w.proc || w.tid != t_self->tid || w.pid != process().pid) return done(c, 0);
-    auto finish = [done = std::move(done)](Call& c, NTSTATUS status, u64 buffer, u32 size) {
+    // Guest execution outlives this stack frame. Restore before the continuation
+    // on both NtCallbackReturn and synchronous dispatch failure.
+    auto dpi = enter_window_dpi(w);
+    auto finish = [dpi, done = std::move(done)](Call& c, NTSTATUS status, u64 buffer, u32 size) {
+        dpi.restore();
         u64 value = 0;
         if (ok(status) && size == 0x18 && AddressSpace::get().readable(buffer, size))
             std::memcpy(&value, gp<void>(buffer), sizeof(value));

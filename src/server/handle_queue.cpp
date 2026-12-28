@@ -110,6 +110,7 @@ struct MessageQueue {
     std::map<u64, Outgoing> outgoing;
     u64 waiting = 0;
     std::deque<PostedMessage> messages;
+    std::deque<PostedMessage> dpi_changes;
     std::deque<PostedMessage> input;
     bool tail_peeked = false;
     std::optional<PostedMessage> quitting;
@@ -129,7 +130,7 @@ struct MessageQueue {
             if (auto target = call.receiver.lock()) {
                 target->pending.erase(id);
                 target->active.erase(id);
-                if (target->pending.empty()) target->changed &= ~sent;
+                if (target->pending.empty() && target->dpi_changes.empty()) target->changed &= ~sent;
             }
         }
         for (auto calls : {&pending, &active}) {
@@ -143,7 +144,7 @@ struct MessageQueue {
     u32 present() const {
         u32 bits = 0;
         for (auto& m : input) bits |= input_category(m.message);
-        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent) |
+        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() && dpi_changes.empty() ? 0 : sent) |
                (dirty.empty() ? 0 : qs_paint) | (timers.ready() ? qs_timer : 0);
     }
 
@@ -171,6 +172,11 @@ struct MessageQueue {
 
     bool take_sent(PostedMessage& msg) {
         changed &= ~sent;
+        if (!dpi_changes.empty()) {
+            msg = dpi_changes.front();
+            dpi_changes.pop_front();
+            return true;
+        }
         if (pending.empty()) return false;
         auto call = pending.extract(pending.begin());
         msg = call.mapped().msg;
@@ -315,7 +321,8 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
         }
         return true;
     });
-    if (q.pending.empty()) q.changed &= ~sent;
+    std::erase_if(q.dpi_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
+    if (q.pending.empty() && q.dpi_changes.empty()) q.changed &= ~sent;
     std::erase_if(q.input, [hwnd](const auto& m) { return m.hwnd == hwnd; });
     q.changed &= ~input_bits | q.present();
 }
@@ -344,7 +351,12 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     auto it = session.queues.find(tid);
     if (it == session.queues.end()) return;
     auto& queue = *it->second;
-    if (msg.message == paint) {
+    if (msg.message == 0x2e0 || msg.message == 0x2e2 || msg.message == 0x2e3) {
+        // These are synchronous window notifications, never guest MSGs (even PM_NOREMOVE).
+        queue.dpi_changes.push_back(msg);
+        queue.changed |= sent;
+        if (queue.mask & sent) queue.wake();
+    } else if (msg.message == paint) {
         queue.validate(msg.hwnd);
         queue.redraw(msg.hwnd, {0, 0, i32(msg.wparam), i32(msg.lparam)}, 5);
         session.user_table->set_dirty(msg.hwnd, queue.dirty.contains(msg.hwnd));

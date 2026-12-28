@@ -28,6 +28,7 @@ private:
     wl_surface *hover = nullptr, *focus = nullptr;
     u32 global = 0, buttons = 0, serial = 0;
     i32 x = 0, y = 0;
+    wl_fixed_t surface_x = 0, surface_y = 0;
     xkb_context* context = nullptr;
     xkb_state* state = nullptr;
     DisplayKeyboard translation;
@@ -40,8 +41,8 @@ private:
     void message(wl_surface* surface, u32 msg, u64 wp = 0, u64 lp = 0) {
         if (!surface) return;
         DisplayPacket packet{};
-        u32 scale = 120;
-        packet.hwnd = lookup(surface, scale);
+        u32 dpi;
+        packet.hwnd = lookup(surface, dpi);
         if (!packet.hwnd) return;
         packet.kind = DisplayPacket::Message;
         packet.message = msg;
@@ -57,15 +58,18 @@ private:
     }
 
     void mouse(u32 msg, int extra = 0) {
+        // A stationary pointer can span a density transition without motion.
+        u32 dpi;
+        if (!hover || !lookup(hover, dpi)) return;
+        x = std::floor(wl_fixed_to_double(surface_x) * dpi / 96);
+        y = std::floor(wl_fixed_to_double(surface_y) * dpi / 96);
         u32 flags = buttons | (mod(XKB_MOD_NAME_SHIFT) ? 4 : 0) | (mod(XKB_MOD_NAME_CTRL) ? 8 : 0);
         message(hover, msg, flags | (u32(extra) << 16), (x & 0xffff) | (u32(y) << 16));
     }
 
     void motion(wl_fixed_t sx, wl_fixed_t sy) {
-        u32 scale = 120;
-        if (!hover || !lookup(hover, scale)) return;
-        x = std::floor(wl_fixed_to_double(sx) * scale / 120);
-        y = std::floor(wl_fixed_to_double(sy) * scale / 120);
+        surface_x = sx;
+        surface_y = sy;
         mouse(0x200);
     }
 

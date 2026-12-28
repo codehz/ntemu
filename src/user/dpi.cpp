@@ -1,6 +1,7 @@
 #include "dpi.hpp"
 #include "boot.hpp"
 #include "callback.hpp"
+#include "window_call.hpp"
 
 #include <atomic>
 #include <cstdlib>
@@ -10,6 +11,11 @@ namespace nt {
 namespace {
 // Zero means implicit unaware: the first process setter can still opt in.
 std::atomic<u32> process_context{};
+thread_local u32 callback_monitor_dpi{};
+
+u32* thread_context_field() {
+    return t_self && t_self->teb ? gp<u32>(t_self->teb + 0x8e8) : nullptr;
+}
 
 bool legacy() {
     static const bool enabled = [] {
@@ -66,11 +72,31 @@ u32 current_dpi_context() {
     if (legacy()) return dpi_unaware;
     // SetThreadDpiAwarenessContext writes Win32ClientInfo directly. Restoring
     // the high-bit process sentinel clears this field, it never stores the bit.
-    u32 context = t_self && t_self->teb ? *gp<u32>(t_self->teb + 0x8e8) : 0;
+    auto field = thread_context_field();
+    u32 context = field ? *field : 0;
     return context ? context : process_default();
 }
 
 u32 current_dpi() {
-    return (current_dpi_context() & 0xf) ? system_dpi() : 96;
+    auto awareness = current_dpi_context() & 0xf;
+    if (awareness == (dpi_monitor & 0xf) && callback_monitor_dpi) return callback_monitor_dpi;
+    return awareness ? system_dpi() : 96;
+}
+
+SavedWindowDpi enter_window_dpi(const WindowInfo& window) {
+    // Non-window callbacks also use the scalar packet, with no DPI context.
+    if (!window.dpi_context) return {};
+    auto field = thread_context_field();
+    if (!field) return {};
+    SavedWindowDpi saved{field, *field, callback_monitor_dpi};
+    *field = legacy() ? dpi_unaware : window.dpi_context;
+    callback_monitor_dpi = (*field & 0xf) == (dpi_monitor & 0xf) ? window.dpi : 0;
+    return saved;
+}
+
+void SavedWindowDpi::restore() const {
+    if (!field) return;
+    *field = raw_context;
+    callback_monitor_dpi = monitor_dpi;
 }
 }  // namespace nt

@@ -64,7 +64,7 @@ bool Presentation::await_output(Server& srv, NtSession& s, Conn& conn) {
                 p.width = 1920;
                 p.height = 1080;
                 p.scale = (dpi * 120 + 48) / 96;
-                event(s, p);
+                event(srv, s, p);
             }
         }
     }
@@ -160,7 +160,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
             continue;
         }
         if (p.kind == DisplayPacket::Output) {
-            event(s, p);
+            event(srv, s, p);
             continue;
         }
         auto it = views.find(p.hwnd);
@@ -169,7 +169,7 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         auto w = s.windows.get(p.hwnd);
         if (!w) continue;
         if (p.kind != DisplayPacket::Configure) {
-            event(s, p);
+            event(srv, s, p);
             continue;
         }
         WindowRequest r{WindowOp::Position};

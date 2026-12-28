@@ -162,6 +162,11 @@ build/tests/user_dpi_pmv2.exe: tests/guest/user_dpi.c tests/guest/win.h tests/gu
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DDPI_PMV2 $< -o build/tests/user_dpi_pmv2.obj
 	$(LLD_WIN) build/tests/user_dpi_pmv2.obj /manifest:embed /manifestinput:tests/guest/user_dpi.manifest /out:$@
+
+.PHONY: wayland-dpi
+wayland-dpi: all build/tests/user_dpi.exe build/tests/user_dpi_pmv2.exe
+	python3 tests/wayland_dpi.py
+
 GUI_TESTS += user_shortcut
 GUI_TESTS += user_metrics
 GUI_TESTS += user_icons

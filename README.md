@@ -156,6 +156,8 @@ make gui-baseline
 
 X11/XWayland 按 `Xft.dpi` 选择桌面缩放。通过清单或 API 声明 DPI 感知的程序按目标分辨率绘制，未声明的窗口继续按 96 DPI 绘制并放大。`NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时用 `NTEMU_X11_DPI=96`。整个 X 屏幕共用启动时的比例；暂不支持跨屏动态 DPI。可为有兼容问题的程序设置 `NTEMU_DPI_MODE=legacy` 强制使用 96 DPI 绘制。`NTEMU_DISPLAY=headless` 下可用 `NTEMU_HEADLESS_DPI=192` 测试 1920×1080 虚拟屏幕。
 
+原生 Wayland 下，Per-Monitor 感知窗口可随输出比例变化接收 `WM_DPICHANGED`，应用决定是否采用建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区，未声明感知的窗口仍按 96 DPI 绘制。安装 Sway 和 swaymsg 后可用 `make wayland-dpi` 在独立的 headless 合成器中验证跨屏缩放，不需要操作当前桌面。
+
 - 网络：默认 rootfs 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
   `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。

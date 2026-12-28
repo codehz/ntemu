@@ -79,7 +79,7 @@ private:
     WindowReply input(Server&, NtSession&, Conn&, const WindowRequest&);
     void reconcile_input(Server&, NtSession&, Conn&, u64 hwnd, bool was_disabled);
     WindowReply monitor(NtSession&, const WindowRequest&);
-    void event(NtSession&, const DisplayPacket&);
+    void event(Server&, NtSession&, const DisplayPacket&);
     void lost(NtSession&, u64 hwnd);
 };
 }  // namespace nt::server

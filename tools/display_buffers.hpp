@@ -78,7 +78,7 @@ struct DisplayBuffers {
     } slots[2];
 
     int width{}, height{};
-    u32 scale{};
+    int logical_width{}, logical_height{}, factor{};
     Damage pending;
     WindowRect caret{};
     u32 caret_mask{};
@@ -94,7 +94,11 @@ struct DisplayBuffers {
         width = w;
         height = h;
         source.clear();
-        scale = 0;
+        // Old damage may extend beyond the new backing store, even if one
+        // of the reusable slots happens to have the requested dimensions.
+        pending = {};
+        for (auto& slot : slots) slot.stale = {};
+        factor = 0;
     }
 
     void update(const DisplayPacket& p, int fd) {
@@ -116,15 +120,20 @@ struct DisplayBuffers {
                          p.y + int(std::min<u64>(p.lp, height - p.y))});
     }
 
-    bool commit(wl_shm* shm, wl_surface* surface, u32 preferred) {
-        if (scale != preferred) {
-            scale = preferred;
-            pending = {0, 0, width, height};
-            for (auto& slot : slots) slot.stale = pending;
-        }
+    bool commit(wl_shm* shm, wl_surface* surface, xdg_surface* shell, const DisplayScale& scale,
+                const DisplayPacket& state) {
+        // The backing store is already rendered at render_dpi. With viewporter
+        // attach it unchanged; only legacy integer buffer scaling needs a copy
+        // at a different resolution (exactly divisible by the buffer scale).
+        SurfaceUnits units(state);
+        int lw = units.size(width), lh = units.size(height);
+        int f = scale.viewport ? 1 : std::max(1, int((scale.current + 119) / 120));
+        bool geometry = factor != f || logical_width != lw || logical_height != lh;
+        if (geometry) invalidate({0, 0, width, height});
         if (!pending.right) return true;
-        int w = std::max(1, int((int64_t(width) * scale + 60) / 120));
-        int h = std::max(1, int((int64_t(height) * scale + 60) / 120));
+        if (!scale.viewport && (lw > INT_MAX / f || lh > INT_MAX / f)) return false;
+        int w = scale.viewport ? width : lw * f;
+        int h = scale.viewport ? height : lh * f;
         if (int64_t(w) * h > INT_MAX / 4) return false;
         for (auto& slot : slots) {
             if (slot.busy) continue;
@@ -148,8 +157,20 @@ struct DisplayBuffers {
                         dst[x] ^= caret_mask;
             }
             wl_surface_attach(surface, slot.buffer, 0, 0);
-            wl_surface_damage(surface, pending.left, pending.top, pending.right - pending.left,
-                              pending.bottom - pending.top);
+            if (geometry) {
+                logical_width = lw;
+                logical_height = lh;
+                factor = f;
+                if (scale.viewport) wp_viewport_set_destination(scale.viewport, lw, lh);
+                else wl_surface_set_buffer_scale(surface, f);
+                xdg_surface_set_window_geometry(shell, 0, 0, lw, lh);
+            }
+            // wl_surface v3 damage is logical. Round both boundaries outwards.
+            int x = int64_t(pending.left) * lw / width;
+            int y = int64_t(pending.top) * lh / height;
+            int end_x = (int64_t(pending.right) * lw + width - 1) / width;
+            int end_y = (int64_t(pending.bottom) * lh + height - 1) / height;
+            wl_surface_damage(surface, x, y, end_x - x, end_y - y);
             wl_surface_commit(surface);
             slot.busy = true;
             slot.stale = pending = {};

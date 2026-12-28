@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <unistd.h>
+#include "dpi.hpp"
 #include "user_wait.hpp"
 #include "message_internal.hpp"
 #include "user_thread.hpp"
@@ -137,6 +138,25 @@ u32 sent_message_flags() { return messages::active_send.flags; }
 
 u64 dispatch_sent_message(Call& c, const PostedMessage& msg, WindowCompletion done) {
     auto target = messages::lookup(msg.hwnd);
+    // Server-originated DPI notifications have no waiting sender. Never put
+    // a pointer on the wire: build a separate RECT for each nested callback.
+    if (!msg.cookie) {
+        if (target.error) return done(c, 0);
+        const auto& w = target.window;
+        if (msg.message != 0x2e0) return call_window_proc(c, w, msg.message, 0, 0, std::move(done));
+        const u64 rsp = c.rsp(), ptr = align_down(rsp - sizeof(WindowRect), 16);
+        if (!AddressSpace::get().writable(ptr, sizeof(WindowRect))) return done(c, 0);
+        const auto dpi = u16(msg.wparam);
+        auto scale = [&](i32 n) { return monitor_edge(n, msg.lparam, dpi); };
+        auto rect = gp<WindowRect>(ptr);
+        *rect = {w.x, w.y, i32(i64(w.x) + scale(w.width)), i32(i64(w.y) + scale(w.height))};
+        c.reg(REG_RSP) = ptr;
+        return call_window_proc(c, w, msg.message, msg.wparam, ptr,
+            [rsp, done = std::move(done)](Call& next, u64 result) {
+                next.reg(REG_RSP) = rsp;
+                return done(next, result);
+            });
+    }
     auto complete = [previous = messages::active_send, done = std::move(done)](Call& call, u64 result) {
         messages::reply_sent(result);
         messages::active_send = previous;

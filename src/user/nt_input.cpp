@@ -201,20 +201,6 @@ void input_message(PostedMessage& msg) {
     if (msg.message >= 0x100 && msg.message <= 0x109) modifiers = msg.cookie & 0x7fd;
     if (msg.message == 8) modifiers = 0;
     if (msg.message == 6 || msg.message == 7 || msg.message == 8) refresh();
-    if (msg.message != 0x2e0 || !msg.wparam || msg.lparam) return;
-    // WM_DPICHANGED carries a pointer, so materialize the server's current
-    // suggested bounds in this thread rather than passing an IPC address.
-    WindowRequest request{WindowOp::Lookup};
-    request.window.hwnd = msg.hwnd;
-    auto result = client().window(request);
-    if (result.error) return;
-    const auto& w = result.window;
-    static thread_local i32 bounds[4];
-    bounds[0] = w.x;
-    bounds[1] = w.y;
-    bounds[2] = w.x + w.width;
-    bounds[3] = w.y + w.height;
-    msg.lparam = reinterpret_cast<u64>(bounds);
 }
 
 }  // namespace nt

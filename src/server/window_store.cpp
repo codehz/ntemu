@@ -95,6 +95,22 @@ const WindowInfo* WindowStore::get(u64 hwnd) const {
     return it == nodes_.end() ? nullptr : &it->second.info;
 }
 
+// Parent-first publication keeps screen-relative shared client rectangles coherent.
+std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 monitor) {
+    std::vector<u64> order{hwnd};
+    for (size_t i = 0; i < order.size(); ++i) {
+        auto& node = nodes_.at(order[i]);
+        auto& w = node.info;
+        table.set_dpi(w.hwnd, dpi, monitor);
+        if (w.dpi != dpi) {
+            w.dpi = dpi;
+            table.update_window(w);
+        }
+        order.insert(order.end(), node.children.begin(), node.children.end());
+    }
+    return order;
+}
+
 bool WindowStore::on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const {
     auto it = nodes_.find(hwnd);
     return it != nodes_.end() && it->second.desktop == desktop;

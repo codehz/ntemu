@@ -60,7 +60,8 @@ NTSYS(NtUserGetDpiForMonitor) {
     if (reply.error) return fail(1461);
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), 4) || !vm.writable(c.arg(3), 4)) return fail(998);
-    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = c.arg32(1) ? static_cast<u32>(reply.value) : current_dpi();
+    bool physical = c.arg32(1) || (current_dpi_context() & 15) == 2;
+    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = physical ? static_cast<u32>(reply.value) : current_dpi();
     return 1;
 }
 
@@ -89,7 +90,7 @@ u64 enumerate(Call& c, Enumeration state) {
         if (reply.error) return state.index ? 1 : fail(reply.error);
         auto& w = reply.window;
         const auto dpi = current_dpi();
-        if (dpi != reply.value) {
+        if ((current_dpi_context() & 15) != 2 && dpi != reply.value) {
             auto logical = [&](i64 x) { return monitor_edge(x, reply.value, dpi); };
             auto right = logical(i64(w.x) + w.width), bottom = logical(i64(w.y) + w.height);
             w.x = logical(w.x);

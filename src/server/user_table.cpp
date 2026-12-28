@@ -181,10 +181,11 @@ void UserTable::set_dpi(u64 hwnd, u32 dpi, u32 monitor) {
     auto at = offset(hwnd, UserShared::window_type);
     if (!at) return;
     auto& w = window_at(at);
-    w.dpi = static_cast<u16>(dpi);
+    w.dpi = w.effective_dpi = static_cast<u16>(dpi);
     w.monitor = view_->monitors[monitor < view_->display.count ? monitor : 0].handle;
     view_->foreign[static_cast<u16>(hwnd)].monitor = w.monitor;
     view_->foreign[static_cast<u16>(hwnd)].dpi = w.dpi;
+    view_->foreign[static_cast<u16>(hwnd)].effective_dpi = w.dpi;
 }
 
 UserTable::~UserTable() {

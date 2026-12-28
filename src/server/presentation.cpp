@@ -91,8 +91,8 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
 
 void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
+    bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height || v.render_dpi != w.dpi);
     v.render_dpi = w.dpi;
-    bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height);
     if (v.width != w.width || v.height != w.height) {
         v.resizing = v.visible && visible && !w.parent;
         if (v.fd >= 0) close(v.fd);

@@ -235,11 +235,10 @@ void Presentation::lost(NtSession& session, u64 hwnd) {
     output_for.erase(hwnd);
 }
 
-void Presentation::event(NtSession& session, const DisplayPacket& p) {
+void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p) {
     if (p.kind == DisplayPacket::Output) {
         if (p.width > 0 && p.height > 0) {
             auto& out = outputs[p.hwnd] = p;
-            // Wayland still supplies logical coordinates and scales at commit.
             if (!(out.flags & DisplayPacket::DevicePixels)) out.scale = 120;
         } else {
             outputs.erase(p.hwnd);
@@ -257,10 +256,20 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     if (!w) return;
     if (p.kind == DisplayPacket::Scale) {
         output_for[p.hwnd] = p.owner;
-        // Static-DPI projections retain the creating context's render density.
-        // Mapping a window is not itself a WM_DPICHANGED transition.
         auto output = outputs.find(p.owner);
-        session.user_table->set_dpi(p.hwnd, w->dpi, std::distance(outputs.begin(), output));
+        auto monitor = std::distance(outputs.begin(), output);
+        const u32 old = w->dpi;
+        const bool per_monitor = (w->dpi_context & 15) == 2;
+        const u32 next = per_monitor && p.scale ? scale_dpi(p.scale) : old;
+        auto order = session.windows.set_dpi(*session.user_table, p.hwnd, next, monitor);
+        if (next == old) return;
+        // PMv2 descendants receive BEFOREPARENT bottom-up, AFTERPARENT top-down.
+        bool v2 = w->dpi_context == dpi_monitor_v2;
+        if (v2) for (size_t i = order.size(); i > 1; --i) post(session, order[i - 1], 0x2e2);
+        post(session, p.hwnd, 0x2e0, next | (next << 16), old);
+        if (v2) for (size_t i = 1; i < order.size(); ++i) post(session, order[i], 0x2e3);
+        auto& view = views.at(p.hwnd);
+        update(srv, session, *w, view, true);
         return;
     }
     if (p.kind == DisplayPacket::CaptureLost && root(session.windows, capture) == p.hwnd) {

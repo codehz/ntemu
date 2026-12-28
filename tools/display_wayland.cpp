@@ -2,10 +2,11 @@
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include "xdg-shell.h"
+#include <climits>
+#include "display_outputs.hpp"
 #include "display_buffers.hpp"
 #include "display_identity.hpp"
 #include "display_input.hpp"
-#include "display_outputs.hpp"
 #include "display_roles.hpp"
 #include "display_wayland_clipboard.hpp"
 #include "display_text_input.hpp"
@@ -68,6 +69,7 @@ struct Host {
         p.width = p.height = 0;
         display_send(p);
         outputs.screens.erase(it);
+        outputs.removed = true;
     }
 
     bool init(wl_display* display) {
@@ -80,9 +82,11 @@ struct Host {
         };
         input.send = display_send;
         text_input.send = [this](wl_surface* surface, u32 unit) { input.commit(surface, unit); };
-        input.lookup = [this](wl_surface* s, u32& scale) -> u64 {
-            scale = 120; // Wayland pointer coordinates already use guest logical units.
-            for (auto& [hwnd, win] : windows) if (win.surface == s) return hwnd;
+        input.lookup = [this](wl_surface* s, u32& dpi) -> u64 {
+            for (auto& [hwnd, win] : windows) if (win.surface == s) {
+                dpi = SurfaceUnits(win.state).dpi;
+                return hwnd;
+            }
             return 0;
         };
         wl_registry_add_listener(registry, &events, this);
@@ -127,8 +131,9 @@ struct Host {
         if (it != windows.end()) {
             auto& old = it->second.state;
             if (bool(it->second.popup) != (temporary(p.role) && parent) ||
-                (it->second.popup && (old.owner != p.owner || old.x != p.x || old.y != p.y ||
-                                       old.width != p.width || old.height != p.height))) hide(p.hwnd);
+                (it->second.popup && (old.owner != p.owner || (!(p.flags & 2) && (old.x != p.x || old.y != p.y)) ||
+                                       old.width != p.width || old.height != p.height ||
+                                       old.render_dpi != p.render_dpi))) hide(p.hwnd);
         }
         auto& win = windows[p.hwnd];
         if (!win.surface) {
@@ -151,7 +156,12 @@ struct Host {
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
-                if (p.caret_mask) text_input.caret(win.surface, p.caret);
+                if (p.caret_mask) {
+                    SurfaceUnits units(win.state);
+                    auto r = p.caret;
+                    text_input.caret(win.surface, {units.logical(r.left), units.logical(r.top),
+                                                  units.logical(r.right), units.logical(r.bottom)});
+                }
                 if (fd >= 0) win.buffers.update(p, fd);
                 else if (win.top && (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize))
                     input.drag(win.top, p);
@@ -166,8 +176,8 @@ struct Host {
             if (!parent.mapped && !present(parent)) return false;
             if (!parent.mapped) return true;
         }
-        win.scale.update(win.surface, outputs, win.state);
-        if (!win.buffers.commit(shm, win.surface, win.scale.current)) return false;
+        win.scale.update(outputs, win.state);
+        if (!win.buffers.commit(shm, win.surface, win.shell, win.scale, win.state)) return false;
         win.mapped = true;
         return true;
     }
@@ -177,7 +187,7 @@ struct Host {
         for (;;) {
             if (wl_display_dispatch_pending(display) < 0) return 1;
             input.repeat();
-            for (auto& [name, s] : outputs.screens) s.publish();
+            outputs.publish();
             for (auto it = windows.begin(); it != windows.end();) {
                 auto& win = it->second;
                 if (win.dismissed) {

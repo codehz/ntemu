@@ -64,9 +64,13 @@ API BOOL DeleteObject(HANDLE);
 API DWORD GetPixel(HANDLE, int, int);
 API BOOL GetMessageW(Msg*, HANDLE, DWORD, DWORD);
 API LONG_PTR DispatchMessageW(const Msg*);
+API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
+API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 
 static unsigned dpi = 96, paints;
 static BOOL interactive, flipped, done;
+static HANDLE child, grandchild;
+static unsigned phase;
 
 // [expected-system-dpi] [--interactive]; accept quoted arguments too.
 static void options(void) {
@@ -145,6 +149,38 @@ static void fill(HANDLE dc, int left, int right, DWORD color) {
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     switch (msg) {
+    case 0x8001:
+        thread_context(INITIAL);
+        CHECK(SendMessageW((HANDLE)wp, 0x8002, 0, 0) == 42);
+        thread_context(INITIAL);
+        return 43;
+    case 0x8002:
+        thread_context(OTHER);
+        return 42;
+    case 0x2e2: // WM_DPICHANGED_BEFOREPARENT
+        CHECK(!wp && !lp && hwnd == (phase ? child : grandchild) && phase < 2);
+        ++phase;
+        return 0;
+    case 0x2e0: {
+        CHECK(INITIAL == PMV2 && phase == 2 && lp);
+        unsigned next = GetDpiForWindow(hwnd);
+        CHECK(wp == (next | (next << 16)) && next != dpi);
+        CHECK(GetDpiForWindow(child) == next && GetDpiForWindow(grandchild) == next);
+        Rect* r = (Rect*)lp;
+        int width = r->right - r->left, height = r->bottom - r->top;
+        CHECK(width == (int)(3 * next) && height == (int)(2 * next));
+        CHECK(SetWindowPos(hwnd, 0, r->left, r->top, width, height, 0x14));
+        dpi = next;
+        ++phase;
+        return 0;
+    }
+    case 0x2e3: // WM_DPICHANGED_AFTERPARENT
+        CHECK(!wp && !lp && phase >= 3 && hwnd == (phase == 3 ? child : grandchild));
+        if (++phase == 5) {
+            phase = 0;
+            test_out(dpi == 192 ? "DPI 192\n" : dpi == 144 ? "DPI 144\n" : dpi == 96 ? "DPI 96\n" : "DPI changed\n");
+        }
+        return 0;
     case WM_PAINT: {
         Paint paint;
         HANDLE dc = BeginPaint(hwnd, &paint);
@@ -173,6 +209,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         if (wp != ' ') return 0;
         // fall through
     case WM_LBUTTONDOWN:
+        if (msg == WM_LBUTTONDOWN && interactive && (unsigned short)lp == dpi &&
+            (unsigned short)(lp >> 16) == dpi / 2) test_out("DPI hit\n");
         flipped = !flipped;
         CHECK(InvalidateRect(hwnd, 0, 0));
         return 0;
@@ -198,6 +236,8 @@ void mainCRTStartup(void) {
     HANDLE previous = SetThreadDpiAwarenessContext(SYSTEM);
     CHECK(AreDpiAwarenessContextsEqual(previous, OTHER));
     thread_context(SYSTEM);
+    CHECK(SendMessageW(first, 0x8001, (ULONG_PTR)second, 0) == 43);
+    thread_context(SYSTEM);
     geometry(INITIAL == UNAWARE ? first : second, dpi);
     geometry(INITIAL == PMV2 ? first : second, 96);
     CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(previous), SYSTEM));
@@ -209,6 +249,10 @@ void mainCRTStartup(void) {
     window_context(first, INITIAL);
     geometry(first, 96);
 
+    if (interactive && INITIAL == PMV2) {
+        child = create_window(L"NtemuDpi", L"child", first);
+        grandchild = create_window(L"NtemuDpi", L"grandchild", child);
+    }
     ShowWindow(first, 5);
     paints = 0;
     CHECK(InvalidateRect(first, 0, 0));
@@ -221,6 +265,7 @@ void mainCRTStartup(void) {
         if (!status) break;
         DispatchMessageW(&msg);
     }
+    CHECK(!phase);
     CHECK(DestroyWindow(first));
     CHECK(UnregisterClassW(L"NtemuDpi", instance));
 #ifdef DPI_PMV2

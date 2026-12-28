@@ -8,6 +8,7 @@ struct DisplayRole {
     xdg_popup* popup{};
     bool configured{}, dismissed{}, mapped{};
     DisplayPacket state{}, configure{};
+    DisplayRole* popup_parent{};
 
     void request_close() {
         DisplayPacket event{};
@@ -25,9 +26,24 @@ struct DisplayRole {
                 auto& role = *static_cast<DisplayRole*>(data);
                 xdg_surface_ack_configure(s, serial);
                 role.configured = true;
-                if (role.top) {
+                if (role.top || (role.popup && role.configure.width > 0)) {
                     role.configure.kind = DisplayPacket::Configure;
                     role.configure.hwnd = role.state.hwnd;
+                    role.configure.projection = role.state.projection;
+                    SurfaceUnits units(role.state);
+                    if (role.popup) {
+                        auto& parent = role.popup_parent->state;
+                        SurfaceUnits owner(parent);
+                        auto desktop = [&](int offset, int start, int previous) {
+                            int logical = owner.logical(start) + offset;
+                            return logical == units.logical(previous) ? previous : density_edge(logical, 96, units.dpi);
+                        };
+                        role.configure.flags = 1;
+                        role.configure.x = desktop(role.configure.x, parent.x, role.state.x);
+                        role.configure.y = desktop(role.configure.y, parent.y, role.state.y);
+                    }
+                    role.configure.width = units.guest(role.configure.width, role.state.width);
+                    role.configure.height = units.guest(role.configure.height, role.state.height);
                     display_send(role.configure);
                     role.configure.width = role.configure.height = 0;
                 }
@@ -35,18 +51,26 @@ struct DisplayRole {
         };
         xdg_surface_add_listener(shell, &events, this);
         if (temporary(p.role) && parent) {
+            popup_parent = parent;
             auto pos = xdg_wm_base_create_positioner(wm);
-            xdg_positioner_set_size(pos, p.width, p.height);
+            SurfaceUnits units(p), owner(parent->state);
+            xdg_positioner_set_size(pos, units.size(p.width), units.size(p.height));
             xdg_positioner_set_anchor_rect(pos, 0, 0, 1, 1);
             xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
             xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
-            xdg_positioner_set_offset(pos, p.x, p.y);
+            // Show carries desktop coordinates; xdg offsets are parent-local.
+            xdg_positioner_set_offset(pos, units.logical(p.x) - owner.logical(parent->state.x),
+                                           units.logical(p.y) - owner.logical(parent->state.y));
             xdg_positioner_set_constraint_adjustment(pos, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
                                                          XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
             popup = xdg_surface_get_popup(shell, parent->shell, pos);
             xdg_positioner_destroy(pos);
             static const xdg_popup_listener popup_events = {
-                [](void*, xdg_popup*, int, int, int, int) {},
+                [](void* data, xdg_popup*, int x, int y, int w, int h) {
+                    auto& p = static_cast<DisplayRole*>(data)->configure;
+                    p.x = x; p.y = y;
+                    p.width = w; p.height = h;
+                },
                 [](void* data, xdg_popup*) {
                     auto& role = *static_cast<DisplayRole*>(data);
                     role.dismissed = true;
@@ -86,10 +110,12 @@ struct DisplayRole {
             }
             if ((p.style & ~state.style) & 0x20000000) xdg_toplevel_set_minimized(top);
             if (!state.hwnd || ((p.style ^ state.style) & 0x40000) ||
-                state.width != p.width || state.height != p.height) {
+                state.width != p.width || state.height != p.height || state.render_dpi != p.render_dpi) {
                 bool fixed = !(p.style & 0x40000);
-                xdg_toplevel_set_min_size(top, fixed ? p.width : 0, fixed ? p.height : 0);
-                xdg_toplevel_set_max_size(top, fixed ? p.width : 0, fixed ? p.height : 0);
+                SurfaceUnits units(p);
+                int w = fixed ? units.size(p.width) : 0, h = fixed ? units.size(p.height) : 0;
+                xdg_toplevel_set_min_size(top, w, h);
+                xdg_toplevel_set_max_size(top, w, h);
             }
         }
         state = p;
