@@ -10,6 +10,7 @@ namespace nt {
 namespace {
 struct XWindow {
     xcb_window_t xid{};
+    bool unmanaged{};
     DisplayPacket state{};
 };
 
@@ -37,6 +38,26 @@ struct XHost {
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, id, atom(name), type, 32, values.size(), values.begin());
     }
 
+    bool unmanaged(WindowRole role) const {
+        const char* mode = getenv("NTEMU_X11_WINDOW_MODE");
+        if (mode && !strcmp(mode, "managed")) return false;
+        return temporary(role) || (mode && !strcmp(mode, "unmanaged"));
+    }
+
+    void hints(XWindow& w, const DisplayPacket& p) {
+        static constexpr const char* types[] = {"NORMAL", "DIALOG", "UTILITY", "POPUP_MENU", "COMBO", "TOOLTIP"};
+        auto type = std::string("_NET_WM_WINDOW_TYPE_") + types[unsigned(p.role)];
+        property(w.xid, "_NET_WM_WINDOW_TYPE", XCB_ATOM_ATOM, {atom(type.c_str())});
+        property(w.xid, "_MOTIF_WM_HINTS", atom("_MOTIF_WM_HINTS"), {2, 0, 0, 0, 0});
+        property(w.xid, "WM_HINTS", XCB_ATOM_WM_HINTS,
+                 {1, u32(!(p.exstyle & 0x08000000) && !temporary(p.role)), 0, 0, 0, 0, 0, 0, 0});
+        property(w.xid, "WM_NORMAL_HINTS", XCB_ATOM_WM_SIZE_HINTS,
+                 {1, u32(p.x), u32(p.y), u32(p.width), u32(p.height), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+        auto owner = windows.find(p.owner);
+        if (owner != windows.end()) property(w.xid, "WM_TRANSIENT_FOR", XCB_ATOM_WINDOW, {owner->second.xid});
+        else xcb_delete_property(c, w.xid, XCB_ATOM_WM_TRANSIENT_FOR);
+    }
+
     void show(const DisplayPacket& p) {
         if (p.width <= 0 || p.height <= 0 || p.width > 32768 || p.height > 32768) return;
         auto& w = windows[p.hwnd];
@@ -44,11 +65,15 @@ struct XHost {
         if (create) {
             w.xid = xcb_generate_id(c);
             handles.emplace(w.xid, p.hwnd);
-            u32 mask = XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+            w.unmanaged = unmanaged(p.role);
+            u32 attrs[] = {w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_STRUCTURE_NOTIFY};
             xcb_create_window(c, screen->root_depth, w.xid, screen->root, p.x, p.y, p.width, p.height,
-                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_EVENT_MASK, &mask);
+                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
+                              XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, attrs);
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
         }
+        if (create || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
+            hints(w, p);
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, atom("_NET_WM_NAME"), atom("UTF8_STRING"),
                             8, strlen(p.title), p.title);
         w.state = p;
