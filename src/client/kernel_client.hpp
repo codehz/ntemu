@@ -238,7 +238,7 @@ public:
     NTSTATUS publish_session_bitmap(const SessionBitmap& info, u32& handle);
     NTSTATUS fetch_session_bitmap(u32 handle, SessionBitmap& info);
     NTSTATUS clear_session_bitmap(u32 handle);
-    NTSTATUS register_theme_hook();
+    NTSTATUS set_theme_hook(bool active);
     // Only on a bitmap mapping cache miss. Transfers an fd, not a server handle reference.
     SectionInfo open_section(u64 section_id, u32 bitmap);
     NTSTATUS extend_section(u64 objid, u64 size);

@@ -149,7 +149,7 @@ enum class Op : u32 {
     PublishSessionBitmap = 109,
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
-    RegisterThemeHook = 112,
+    RegisterThemeHook = 112, // u8 active; only the session publisher may change state
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

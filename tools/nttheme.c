@@ -1,5 +1,5 @@
-// One-shot Aero publisher for an isolated ntemu console session. Keep the
-// sections and their public GDI bitmaps alive until the consumer group exits.
+// Session Aero publisher. Retain the atlas across classic intervals so
+// existing clients can release their old theme handles asynchronously.
 #include "../tests/guest/win.h"
 
 #define API __declspec(dllimport)
@@ -27,7 +27,8 @@ typedef struct {
 _Static_assert(sizeof(ThemeSection) == 0x414, "ThemeSection prefix");
 static ThemeSection names;
 static const WORD path[] = L"C:\\Windows\\Resources\\Themes\\aero\\aero.msstyles";
-static const char stop_name[] = "Local\\ntemu.theme.stop";
+static const char* events[] = {"Local\\ntemu.theme.stop", "Local\\ntemu.theme.classic", "Local\\ntemu.theme.aero"};
+static const char* commands[] = {"--stop", "--classic", "--aero"};
 
 static void fail(const char* what, DWORD status) {
     char code[] = " 0x00000000\n";
@@ -56,7 +57,7 @@ static HANDLE publish(void) {
     DWORD* header = MapViewOfFile(session, 2, 0, 0, 0);
     if (!header || !(header[0] & 1) || !header[2] || !names.data[0] || !names.session[0])
         test_fail("nttheme: incomplete theme sections\n", 1);
-    header[1] = names.change = 1;
+    names.change = 0; // server assigns the generation when registering
     UnmapViewOfFile(header);
 
     static WORD control[] = L"\\Sessions\\1\\Windows\\ThemeSection";
@@ -73,14 +74,17 @@ static HANDLE publish(void) {
     for (int i = 259; i >= 0; --i) view->session[i] = names.session[i];
     view->change = names.change;
     for (int i = 259; i >= 0; --i) view->data[i] = names.data[i];
+    UnmapViewOfFile((void*)view);
+    return section;
+}
+
+static void activate(void) {
     typedef BOOL (*Register)(const void*);
     Register reg = (Register)GetProcAddress(GetModuleHandleA("user32.dll"), "RegisterUserApiHook");
     const WORD* dll = L"C:\\Windows\\System32\\uxtheme.dll";
     const WORD* entry = L"ThemeInitApiHook";
     struct { DWORD size; const WORD *dll, *entry, *dll32, *entry32; } hook = {40, dll, entry, dll, entry};
     if (!reg || !reg(&hook)) test_fail("nttheme: USER hook failed\n", 1);
-    UnmapViewOfFile((void*)view);
-    return section;
 }
 
 void mainCRTStartup(void) {
@@ -90,16 +94,31 @@ void mainCRTStartup(void) {
         if (*arg++ == '"') quoted = !quoted;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
-    if (!lstrcmpA(arg, "--stop")) {
-        HANDLE event = OpenEventA(2, 0, stop_name);
-        ExitProcess(!event || !SetEvent(event));
+    for (int i = 0; i < 3; ++i) {
+        if (!lstrcmpA(arg, commands[i])) {
+            HANDLE event = OpenEventA(2, 0, events[i]);
+            ExitProcess(!event || !SetEvent(event));
+        }
     }
-    if (*arg) test_fail("usage: nttheme [--stop]\n", 1);
-    HANDLE stop = CreateEventA(0, 1, 0, stop_name);
-    if (!stop) test_fail("nttheme: stop event failed\n", 1);
+    if (*arg) test_fail("usage: nttheme [--stop|--classic|--aero]\n", 1);
     HANDLE section = publish();
+    HANDLE requests[3];
+    for (int i = 0; i < 3; ++i) {
+        requests[i] = CreateEventA(0, 0, 0, events[i]);
+        if (!requests[i]) test_fail("nttheme: control event failed\n", 1);
+    }
+    BOOL (*deactivate)(void) = GetProcAddress(GetModuleHandleA("user32.dll"), "UnregisterUserApiHook");
+    if (!deactivate) test_fail("nttheme: missing hook removal\n", 1);
+    activate();
     test_out("Aero ready\n");
-    DWORD result = WaitForSingleObject(stop, INFINITE);
+    for (;;) {
+        DWORD command = WaitForMultipleObjects(3, requests, 0, INFINITE);
+        if (command > 2) fail("nttheme: wait", command);
+        if (command == 2) activate();
+        else if (!deactivate()) test_fail("nttheme: deactivation failed\n", 1);
+        if (!command) break;
+        test_out(command == 2 ? "Aero ready\n" : "Classic ready\n");
+    }
     CloseHandle(section);
-    ExitProcess(result != WAIT_OBJECT_0);
+    ExitProcess(0);
 }

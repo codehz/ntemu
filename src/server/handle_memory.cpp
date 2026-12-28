@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "csr.hpp"
 
 namespace nt::server {
 
@@ -298,12 +299,40 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& session = ss.sessions.entries.at(proc->second->proc->session_id);
             auto& table = session.bitmaps;
             if (op == Op::RegisterThemeHook) {
-                if (session.theme_publisher || std::none_of(table.begin(), table.end(), [&](const auto& entry) {
-                        return entry.second.producer == conn.pid;
-                    })) return reply_status(conn, st::ACCESS_DENIED);
-                session.theme_publisher = conn.pid;
-                session.user_table->set_theme_hook(true);
-                return reply_status(conn, st::SUCCESS);
+                bool active = in.r8();
+                if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
+                if (!session.theme_publisher && active) {
+                    if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
+                            return entry.second.producer == conn.pid;
+                        })) return reply_status(conn, st::ACCESS_DENIED);
+                    auto held = [&](std::u16string name, u64 size) -> std::shared_ptr<ServerSection> {
+                        std::shared_ptr<Object> obj;
+                        if (!ok(k.ns().resolve(name, true, true, obj)) || !obj || obj->type != ObjType::Section ||
+                            !lookup_held(conn, ss.id_of(obj.get()), ObjType::Section, s)) return {};
+                        auto section = std::static_pointer_cast<ServerSection>(obj);
+                        if (section->image || !section->host_path.empty() || section->size < size ||
+                            section->prot != PAGE_READWRITE) return {};
+                        return section;
+                    };
+                    auto prefix = session_prefix(session.id) + u"\\Windows\\Theme";
+                    auto control = held(prefix + u"Section", 0x414);
+                    char16_t names[520];
+                    if (!control || pread(control->fd, names, sizeof(names), 0) != sizeof(names) ||
+                        !names[0] || !names[260] || names[519]) return reply_status(conn, st::INVALID_PARAMETER);
+                    std::u16string name(names + 260);
+                    if (!name.starts_with(prefix)) return reply_status(conn, st::INVALID_PARAMETER);
+                    auto data = held(name, 8);
+                    u32 flags;
+                    if (!data || data == control || pread(data->fd, &flags, 4, 0) != 4 || !(flags & 1))
+                        return reply_status(conn, st::INVALID_PARAMETER);
+                    session.theme_initial = names[0];
+                    session.theme_flags = flags;
+                    session.theme_control = std::move(control);
+                    session.theme_data = std::move(data);
+                    session.theme_publisher = conn.pid;
+                }
+                if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+                return reply_status(conn, session.switch_theme(active) ? st::SUCCESS : st::UNSUCCESSFUL);
             }
             BufOut out;
             if (op == Op::PublishSessionBitmap) {

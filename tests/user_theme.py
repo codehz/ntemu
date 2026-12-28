@@ -21,6 +21,16 @@ def run(cmd):
     return result.stdout
 
 
+def expect(proc, line):
+    if not select.select([proc.stdout], [], [], 10)[0]:
+        raise TimeoutError(f'waiting for {line}')
+    actual = proc.stdout.readline().strip()
+    if isinstance(actual, bytes):
+        actual = actual.decode()
+    if actual != line:
+        raise RuntimeError(f'expected {line!r}, got {actual!r}')
+
+
 # Windows 26300.10251 GdiDrawStream replay of the original Aero 13x66 atlas,
 # margins 6/6/5/5, flags 5, 96 DPI. Includes alpha and all background pixels.
 reference = ('f2b02d1334062792', '6eeb8c7d5a460269', 'c27d4a0a9b891470',
@@ -49,9 +59,28 @@ with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
         if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
             raise RuntimeError('themed common controls failed')
         print('user_common6 Aero ok')
-        run(publisher + ['--stop'])
-        if process.wait(timeout=10):
-            raise RuntimeError('publisher shutdown failed')
+        with sp.Popen(consumer + ['--watch'], env=env, stdout=sp.PIPE, bufsize=0) as watcher:
+            try:
+                expect(watcher, 'watching')
+                run(publisher + ['--classic'])
+                expect(process, 'Classic ready')
+                expect(watcher, 'classic')
+                run(consumer + ['--classic'])
+                run(publisher + ['--aero'])
+                expect(process, 'Aero ready')
+                for line in expected.splitlines()[:-1]:
+                    expect(watcher, line)
+                expect(watcher, 'restored')
+                run(publisher + ['--stop'])
+                if process.wait(timeout=10):
+                    raise RuntimeError('publisher shutdown failed')
+                expect(watcher, 'classic')
+                if watcher.wait(timeout=10):
+                    raise RuntimeError('watcher shutdown failed')
+                print('live Aero -> classic -> Aero -> stopped ok')
+            finally:
+                if watcher.poll() is None:
+                    watcher.kill()
     finally:
         if process.poll() is None:
             process.kill()

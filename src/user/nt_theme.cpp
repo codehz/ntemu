@@ -25,7 +25,11 @@ bool matches(u64 ptr, std::u16string_view expected) {
 NTSYS(NtUserRegisterUserApiHook) {
     if (!matches(c.arg(0), module) || !matches(c.arg(1), entry) ||
         !matches(c.arg(2), module) || !matches(c.arg(3), entry)) return 0;
-    return ok(client().register_theme_hook());
+    return ok(client().set_theme_hook(true));
+}
+
+NTSYS(NtUserUnregisterUserApiHook) {
+    return ok(client().set_theme_hook(false));
 }
 
 NTSYS(NtUserLoadUserApiHook) {

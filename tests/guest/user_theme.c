@@ -96,6 +96,44 @@ static void draw_buttons(HANDLE theme) {
     CHECK(DeleteObject(bitmap) && DeleteDC(dc));
 }
 
+typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; long x, y; DWORD extra; } MSG;
+API BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
+API LONG_PTR DispatchMessageW(const MSG*);
+API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+
+static void watch(void) {
+    register_class(L"ThemeWatcher", DefWindowProcW);
+    HANDLE parent = create_window(L"ThemeWatcher", L"", 0);
+    HANDLE child = create_window(L"ThemeWatcher", L"", parent);
+    HANDLE theme = open_button();
+    test_out("watching\n");
+    for (int step = 0; step < 3; ++step) {
+        unsigned notified = 0;
+        while (notified != 3) {
+            MSG msg;
+            CHECK(GetMessageW(&msg, 0, 0, 0) > 0);
+            if (msg.msg == 0x31a) {
+                unsigned bit = msg.hwnd == parent ? 1 : msg.hwnd == child ? 2 : 0;
+                CHECK(bit && !(notified & bit));
+                notified |= bit;
+            }
+            DispatchMessageW(&msg);
+        }
+        if (theme) CHECK(CloseThemeData(theme) == 0);
+        if (step == 1) {
+            theme = open_button();
+            draw_buttons(theme);
+            test_out("restored\n");
+        } else {
+            CHECK(!IsThemeActive() && !OpenThemeData(0, L"Button"));
+            theme = 0;
+            test_out("classic\n");
+        }
+    }
+    CHECK(DestroyWindow(parent));
+    ExitProcess(0);
+}
+
 void mainCRTStartup(void) {
     const char* arg = GetCommandLineA();
     BOOL quoted = 0;
@@ -104,6 +142,7 @@ void mainCRTStartup(void) {
         ++arg;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!lstrcmpA(arg, "--watch")) watch();
     if (!lstrcmpA(arg, "--classic")) {
         CHECK(!IsThemeActive() && !IsAppThemed());
         CHECK(!OpenThemeData(0, L"Button"));

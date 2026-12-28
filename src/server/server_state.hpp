@@ -416,6 +416,11 @@ struct NtSession {
     std::map<u16, BitmapEntry> bitmaps{};
     u32 next_bitmap = 0x4000; // first generation 1; low 14 bits select the reserved slot
     u64 theme_publisher = 0;
+    std::shared_ptr<ServerSection> theme_control{}, theme_data{};
+    u32 theme_generation = 0, theme_flags = 0;
+    char16_t theme_initial = 0;
+    bool theme_active = false;
+    bool switch_theme(bool active);
 };
 
 void ensure_window_queue(NtSession& session, u64 tid);
@@ -443,8 +448,13 @@ struct KernelState {
         auto& session = sessions.entries.at(ps.proc->session_id);
         std::erase_if(session.bitmaps, [&](const auto& pair) { return pair.second.producer == ps.proc->pid; });
         if (session.theme_publisher == ps.proc->pid) {
+            session.switch_theme(false);
+            auto& control = session.theme_control;
+            auto parent = kernel().ns().remove(control->name, control.get());
+            if (parent) drop_if_unused(parent);
+            control.reset();
+            session.theme_data.reset();
             session.theme_publisher = 0;
-            session.user_table->set_theme_hook(false);
         }
         for (auto& [tid, thread] : ps.threads) session.windows.release_thread(*session.user_table, tid);
         session.user_table->release_process(ps.proc->pid);

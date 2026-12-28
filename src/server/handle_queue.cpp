@@ -365,6 +365,37 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
 }
 
+bool NtSession::switch_theme(bool active) {
+    if (active == theme_active) return true;
+    // Existing clients test the low bits of the mapped session header;
+    // new clients first test the initial WCHAR of the control section.
+    // Keep both names and all image handles alive across a classic interval.
+    u32 change = theme_generation + 1;
+    u32 flags = active ? theme_flags : theme_flags & ~3u;
+    char16_t first = active ? theme_initial : 0;
+    if (pwrite(theme_data->fd, &change, 4, 4) != 4 ||
+        pwrite(theme_control->fd, &change, 4, 0x410) != 4 ||
+        pwrite(theme_data->fd, &flags, 4, 0) != 4 ||
+        pwrite(theme_control->fd, &first, 2, 0) != 2) return false;
+    theme_generation = change;
+    theme_active = active;
+    user_table->set_theme_hook(active);
+    WindowRequest all{WindowOp::Enumerate};
+    all.flags = 1; // descendants too, but not message-only windows
+    for (auto hwnd : windows.request(all, *user_table, 0, 0, input_desktop).handles) {
+        const auto* w = windows.get(hwnd);
+        post_display_message(*this, w->tid, {0x31a, 0, 0, 0, hwnd});
+        if (!(w->style & 0x10000000)) continue;
+        post_display_message(*this, w->tid, {0x85, 0, 1, 0, hwnd});
+        auto frame = frame_insets(*w);
+        int width = w->width - frame.left - frame.right;
+        int height = w->height - frame.top - frame.bottom;
+        if (width > 0 && height > 0)
+            post_display_message(*this, w->tid, {paint, 0, u64(width), u64(height), hwnd});
+    }
+    return true;
+}
+
 void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     QueueRequest r{static_cast<QueueOp>(in.r32()), in.r32(), in.r32(), in.r32(), in.r32()};
     r.msg = {in.r32(), 0, in.r64(), in.r64(), in.r64(), in.r64()};
