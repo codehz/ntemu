@@ -236,6 +236,7 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
         reply.result = in.r32();
         if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
                              r.op == QueueOp::Send || r.op == QueueOp::PollSend ||
+                             r.op == QueueOp::SetTimer ||
                              r.op == QueueOp::UpdateRegion || r.op == QueueOp::BeginPaint))
             reply.msg = {in.r32(), in.r32(), in.r64(), in.r64(), in.r64(), in.r64()};
     }

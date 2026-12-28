@@ -13,7 +13,7 @@ enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
 enum class QueueOp : u32 {
     Post, Quit, Peek, Get, Arm, Status, StatusReadonly, Send, PollSend, ReplySend,
-    Invalidate, Validate, UpdateRegion, BeginPaint
+    Invalidate, Validate, UpdateRegion, BeginPaint, SetTimer, KillTimer
 };
 
 struct PostedMessage {

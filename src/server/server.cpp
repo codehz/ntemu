@@ -340,6 +340,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
         }
         for (auto& [id, display] : srv->displays)
             display.collect(*srv, srv->ss.sessions.entries.at(id), next_wake);
+        for (auto& [id, session] : srv->ss.sessions.entries)
+            collect_user_timers(session, Clock::now(), next_wake);
         arm_timer(next_wake);
 
         epoll_event events[64];

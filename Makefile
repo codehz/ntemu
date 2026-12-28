@@ -134,6 +134,8 @@ build/tests/lsa.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/librpcrt4.a /usr/li
 build/tests/scm_query.exe build/tests/service_client.exe build/tests/service_pe.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libadvapi32.a
 build/tests/desktop.exe build/tests/user_queue.exe build/tests/user_menu.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_class.exe build/tests/user_layout.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
+build/tests/user_timer.exe: tests/guest/user_window.h
+build/tests/user_timer.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_atoms.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a \
     /usr/lib/wine/x86_64-windows/libntdll.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 GUI_TESTS := user_position user_gdi user_paint user_monitor user_seamless user_shape

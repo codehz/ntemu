@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "frame_geometry.hpp"
+#include "user_timers.hpp"
 
 #include <deque>
 #include <optional>
@@ -12,6 +13,7 @@ constexpr u32 sent = 0x40;
 u64 next_cookie = 0; // Only allocated on the server loop.
 constexpr size_t queue_limit = 10000;
 constexpr u32 paint = 0x0f, qs_paint = 0x20;
+constexpr u32 timer = 0x113, qs_timer = 0x10;
 
 struct DamageRect {
     i32 left, top, right, bottom;
@@ -102,6 +104,7 @@ struct MessageQueue {
     std::deque<PostedMessage> messages;
     std::optional<PostedMessage> quitting;
     std::map<u64, Damage> dirty;
+    UserTimers timers;
     u32 changed = 0, mask = 0, first = 0, last = 0;
     int event = -1;
 
@@ -129,7 +132,7 @@ struct MessageQueue {
 
     u32 present() const {
         return (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() ? 0 : sent) |
-               (dirty.empty() ? 0 : qs_paint);
+               (dirty.empty() ? 0 : qs_paint) | (timers.ready() ? qs_timer : 0);
     }
 
     void validate(u64 hwnd) {
@@ -186,6 +189,15 @@ struct MessageQueue {
         if (!categories || (categories & post_bits)) {
             if (take_posted(r, msg)) return true;
         }
+        if (take_paint(r, msg)) return true;
+        if (categories && !(categories & qs_timer)) return false;
+        if (!matches(timer, r.first, r.last)) return false;
+        changed &= ~qs_timer;
+        return timers.take(r, msg);
+    }
+
+    bool take_paint(const QueueRequest& r, PostedMessage& msg) {
+        const auto categories = r.flags >> 16;
         if ((categories && !(categories & qs_paint)) || !matches(paint, r.first, r.last)) return false;
         auto it = r.msg.hwnd ? dirty.find(r.msg.hwnd) : dirty.begin();
         if (it == dirty.end()) return false;
@@ -230,6 +242,23 @@ void clear_window_paint(NtSession& session, u64 tid, u64 hwnd) {
     session.user_table->set_dirty(hwnd, false);
 }
 
+void collect_user_timers(NtSession& session, Clock::time_point now, Clock::time_point& wake) {
+    for (auto& [tid, q] : session.queues) {
+        if (!q->timers.expire(now, wake)) continue;
+        q->changed |= qs_timer;
+        if ((q->mask & qs_timer) && matches(timer, q->first, q->last)) q->wake();
+    }
+}
+
+void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
+    auto it = session.queues.find(tid);
+    if (it == session.queues.end()) return;
+    auto& q = *it->second;
+    q.validate(hwnd);
+    q.timers.destroy(hwnd);
+    if (!q.timers.ready()) q.changed &= ~qs_timer;
+}
+
 void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     auto it = session.queues.find(tid);
     if (it == session.queues.end()) return;
@@ -244,7 +273,7 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
 void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     QueueRequest r{static_cast<QueueOp>(in.r32()), in.r32(), in.r32(), in.r32(), in.r32()};
     r.msg = {in.r32(), 0, in.r64(), in.r64(), in.r64(), in.r64()};
-    if (!in.ok || in.at != in.n || r.op > QueueOp::BeginPaint)
+    if (!in.ok || in.at != in.n || r.op > QueueOp::KillTimer)
         return reply_status(conn, st::INVALID_PARAMETER);
 
     ensure_window_queue(session, conn.tid);
@@ -254,6 +283,20 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     u32 result = 0;
     PostedMessage msg;
     switch (r.op) {
+        case QueueOp::SetTimer:
+        case QueueOp::KillTimer: {
+            if (r.msg.hwnd) {
+                auto target = session.windows.get(r.msg.hwnd);
+                if (!target || target->tid != conn.tid) return reply_status(conn, st::INVALID_HANDLE);
+            }
+            if (r.op == QueueOp::SetTimer) {
+                msg.wparam = queue.timers.set(r.msg.hwnd, r.msg.wparam, r.first, r.msg.lparam);
+                if (!msg.wparam) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                result = 1;
+            } else result = queue.timers.kill(r.msg.hwnd, r.msg.wparam);
+            if (!queue.timers.ready()) queue.changed &= ~qs_timer;
+            break;
+        }
         case QueueOp::Invalidate:
         case QueueOp::Validate:
         case QueueOp::UpdateRegion:
@@ -383,7 +426,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             if ((!(r.flags >> 16) || ((r.flags >> 16) & sent)) && queue.take_sent(msg)) result = 2;
             else result = queue.take(r, msg);
             if (!result && r.op == QueueOp::Get) {
-                if (!queue.arm(ntsync_device(), post_bits | sent | qs_paint, false, r.first, r.last))
+                if (!queue.arm(ntsync_device(), post_bits | sent | qs_paint | qs_timer, false, r.first, r.last))
                     return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 fd = queue.event;
             }
@@ -406,6 +449,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     out.w32(result);
     if (result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
                    r.op == QueueOp::Send || r.op == QueueOp::PollSend ||
+                   r.op == QueueOp::SetTimer ||
                    r.op == QueueOp::BeginPaint || r.op == QueueOp::UpdateRegion)) {
         out.w32(msg.message);
         out.w32(msg.time);

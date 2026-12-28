@@ -182,7 +182,7 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
                 p.hwnd = hwnd;
                 send(srv, p);
             }
-            if (s.queues.contains(view.tid)) clear_window_paint(s, view.tid, hwnd);
+            forget_window_messages(s, view.tid, hwnd);
             lost(s, hwnd);
             it = views.erase(it);
             continue;
