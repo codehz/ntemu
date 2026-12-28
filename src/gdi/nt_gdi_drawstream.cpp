@@ -65,24 +65,60 @@ struct GridAxis {
     }
 };
 
-void draw_grid(Raster& out, Box clip, const GraphicObject& src, Grid g) {
+// Preserve the selected frame (direction and interaction state) when
+// switching strips. Use the smallest covering image, or the largest one
+// available if Aero stops short of the requested device size.
+const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, i64 width, i64 height) {
+    auto view = user_view();
+    if (!view || !handle || g.sx || g.right != src.width) return &src;
+    int frame = g.bottom - g.sy;
+    if (src.height % frame || g.sy % frame) return &src;
+    int count = src.height / frame, state = g.sy / frame;
+    for (unsigned slot = 8; slot < UserShared::image_count; slot += 4) {
+        if (view->theme_images[slot] != handle) continue;
+        auto image = &src;
+        for (unsigned i = 1; i < 4; ++i) {
+            u32 sibling = view->theme_images[slot + i];
+            if (!sibling) continue;
+            auto candidate = lookup_bitmap(sibling);
+            if (!candidate || !candidate->dib || !candidate->dib->session || candidate->height % count ||
+                candidate->width <= image->width || candidate->height <= image->height) continue;
+            image = candidate;
+            if (image->width >= width && image->height / count >= height) break;
+        }
+        frame = image->height / count;
+        g.right = image->width;
+        g.sy = state * frame;
+        g.bottom = g.sy + frame;
+        LOG_TRACE("[theme] glyph slot=%u state=%d source=%dx%d", slot, state+1, image->width, frame);
+        return image;
+    }
+    return &src;
+}
+
+void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 handle = 0) {
     auto [l,t] = out.map(g.x0,g.y0);
     auto [r,b] = out.map(g.x1,g.y1);
     bool reversed = r < l;
     if (reversed) std::swap(l,r);
     if (l >= r || t >= b || r-l > INT32_MAX || b-t > INT32_MAX) return;
+    auto image = &source;
     i64 w = g.right-g.sx, h = g.bottom-g.sy;
     // UxTheme draws a nine-grid background and a centered glyph in two
     // successive streams. Match the state strips, not particular atlas sizes.
     auto& dc = out.d;
     int states = std::exchange(dc.theme_states, 0);
-    if (src.dib && src.dib->session && dc.target && dc.dpi > 96 && !reversed &&
-        src.width == w && src.height % h == 0 && src.height > h && g.sy % h == 0) {
+    if (source.dib && source.dib->session && dc.dpi > 96 && !reversed &&
+        source.width == w && source.height % h == 0 && source.height > h && g.sy % h == 0) {
         if (!(g.flags & direct) && (g.l || g.r || g.t || g.b)) {
             dc.theme_grid = {l,t,r,b};
-            dc.theme_states = src.height / h;
-        } else if (states == src.height / h && g.flags == (direct | alpha) &&
-                   r-l == w && b-t == h && clip.l == l && clip.t == t && clip.r == r && clip.b == b) {
+            dc.theme_states = source.height / h;
+        } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b && r-l > w && b-t > h) {
+            // MENU_POPUPSUBMENU is a stretched, non-square state strip.
+            image = glyph_strip(source, handle, g, r-l, b-t);
+        } else if (states == source.height / h && g.flags == (direct | alpha) &&
+                   r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
+            bool glyph_clip = clip.l == l && clip.t == t && clip.r == r && clip.b == b;
             auto cell = dc.theme_grid;
             auto width = cell.r-cell.l, height = cell.b-cell.t;
             i64 gw = (w*dc.dpi + 48)/96, gh = (h*dc.dpi + 48)/96;
@@ -91,13 +127,18 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& src, Grid g) {
                 t = cell.t + (height-gh)/2;
                 r = l + gw;
                 b = t + gh;
-                // Scale the glyph's own stream clip, never the DC clip.
-                clip = dc.clip.intersect({l,t,r,b});
+                // Captions clip to the original glyph. Scrollbars may clip
+                // to the entire cell; retain that wider application clip.
+                if (glyph_clip) clip = dc.clip.intersect({l,t,r,b});
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
+                image = glyph_strip(source, handle, g, gw, gh);
             }
         }
     }
+    const auto& src = *image;
+    w = g.right-g.sx;
+    h = g.bottom-g.sy;
     if (g.flags & direct) {
         if (reversed) {
             l = std::max(l,r-w);
@@ -156,12 +197,12 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
     if (!src.dib || !src.dib->session || (g.flags != (alpha | 1) && g.flags != (alpha | direct)) ||
         g.sx || g.right != side ||
         g.bottom-g.sy != side || g.sy % side || g.l || g.r || g.t || g.b)
-        return draw_grid(out, clip, src, g);
+        return draw_grid(out, clip, src, g, handle);
     auto view = user_view();
     if (!view) return draw_grid(out, clip, src, g);
     unsigned slot = 0;
-    while (slot < 8 && view->button_images[slot] != handle) ++slot;
-    if (slot == 8) return draw_grid(out, clip, src, g);
+    while (slot < 8 && view->theme_images[slot] != handle) ++slot;
+    if (slot == 8) return draw_grid(out, clip, src, g, handle);
 
     int state = g.sy / side, frames = src.height / side;
     auto image = &src;
@@ -169,8 +210,8 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
     // A missing sibling leaves the DLL's own choice intact.
     int base_side = (slot & 1) ? side / 2 : side;
     unsigned target = (slot & ~1u) | (std::min(i64(g.x1)-g.x0, i64(g.y1)-g.y0) > base_side);
-    if (!(g.flags & direct) && target != slot && view->button_images[target]) {
-        auto other = lookup_bitmap(view->button_images[target]);
+    if (!(g.flags & direct) && target != slot && view->theme_images[target]) {
+        auto other = lookup_bitmap(view->theme_images[target]);
         if (other && other->dib && other->dib->session && other->height == other->width * frames &&
             other->width == base_side * (1 + int(target & 1))) {
             image = other;

@@ -300,7 +300,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& table = session.bitmaps;
             if (op == Op::RegisterThemeHook) {
                 u8 command = in.r8();
-                if (!in.ok || command > 15) return reply_status(conn, st::INVALID_PARAMETER);
+                if (!in.ok || command >= 8 + UserShared::image_count) return reply_status(conn, st::INVALID_PARAMETER);
                 bool active = command == 1;
                 if (!session.theme_publisher && active) {
                     if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
@@ -340,7 +340,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                     auto it = table.find(u16(handle));
                     if (!in.ok || it == table.end() || it->second.handle != handle || it->second.producer != conn.pid)
                         return reply_status(conn, st::INVALID_HANDLE);
-                    session.user_table->set_button_image(command - 8, handle);
+                    session.user_table->set_theme_image(command - 8, handle);
                     return reply_status(conn, st::SUCCESS);
                 }
                 if (command == 7) {

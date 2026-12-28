@@ -199,9 +199,9 @@ static void activate(void) {
     if (!reg || !reg(&hook)) test_fail("nttheme: USER hook failed\n", 1);
 }
 
-// Borrow the original BUTTON DIBs; UxTheme owns the handles. Property 3/4
-// identify the two Aero plateaus in this build, not stable bitmap indices.
-static void publish_buttons(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
+// Borrow UxTheme's state strips. Properties 3..6 are the available image
+// plateaus in this Aero build. Not every class supplies every plateau.
+static void publish_images(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
     static BOOL published;
     if (published) return;
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
@@ -209,16 +209,22 @@ static void publish_buttons(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
     long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
     long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
     if (!open || !bitmap || !close) return;
-    for (DWORD dark = 0; dark < 2; ++dark) {
-        HANDLE theme = open(0, dark ? L"DarkMode_DarkTheme::Button" : L"Button", 96);
+    static const struct { const WORD* name; DWORD part, slot, count; } families[] = {
+        {L"Button", 2, 0, 2}, {L"Button", 3, 2, 2},
+        {L"DarkMode_DarkTheme::Button", 2, 4, 2}, {L"DarkMode_DarkTheme::Button", 3, 6, 2},
+        {L"ScrollBar", 1, 8, 3}, {L"DarkMode_DarkTheme::ScrollBar", 1, 12, 3},
+        {L"Window", 15, 16, 4}, {L"Window", 17, 20, 4}, {L"Window", 18, 24, 4},
+        {L"Window", 21, 28, 4}, {L"Window", 23, 32, 4},
+        {L"Menu", 16, 36, 2}, {L"DarkMode::Menu", 16, 40, 2},
+    };
+    for (unsigned i = 0; i < sizeof(families)/sizeof(families[0]); ++i) {
+        HANDLE theme = open(0, families[i].name, 96);
         if (!theme) continue;
-        for (DWORD part = 2; part <= 3; ++part) { // BP_RADIOBUTTON, BP_CHECKBOX
-            for (DWORD scale = 0; scale < 2; ++scale) {
-                HANDLE image = 0;
-                DWORD slot = 4 * dark + 2 * (part - 2) + scale;
-                if (!bitmap(theme, part, 1, 3 + scale, 1, &image) && image &&
-                    !set(0x10002, slot, image, 0)) test_fail("nttheme: BUTTON resource rejected\n", 1);
-            }
+        for (DWORD scale = 0; scale < families[i].count; ++scale) {
+            HANDLE image = 0;
+            if (!bitmap(theme, families[i].part, 1, 3 + scale, 1, &image) && image &&
+                !set(0x10002, families[i].slot + scale, image, 0))
+                test_fail("nttheme: theme resource rejected\n", 1);
         }
         close(theme);
     }
@@ -259,7 +265,7 @@ void mainCRTStartup(void) {
     activate();
     if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
     if (!set_mode(0x10001, accent, 0, 0)) test_fail("nttheme: accent failed\n", 1);
-    if (mode != CONTRAST) publish_buttons(set_mode);
+    if (mode != CONTRAST) publish_images(set_mode);
     test_out("Aero ready\n");
     for (;;) {
         DWORD count = COMMAND_COUNT + watching;
@@ -291,7 +297,7 @@ void mainCRTStartup(void) {
             }
             if (!apply) continue;
             if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
-            if (mode != CONTRAST) publish_buttons(set_mode);
+            if (mode != CONTRAST) publish_images(set_mode);
             test_out(mode == CONTRAST ? "High contrast ready\n" :
                      mode == DARK || mode == DARK_APPS ? "Dark ready\n" : "Light ready\n");
         }
