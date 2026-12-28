@@ -257,7 +257,11 @@ NTSTATUS query(Call& c, Command op) {
     cm::Request req;
     req.op = op;
     std::shared_ptr<Key> key;
-    NTSTATUS s = key_ref(c.arg(0), op == Command::EnumKey ? enumerate : query_value, req, &key);
+    // KERNELBASE queries KeyNameInformation and KeyHandleTagsInformation
+    // before opening children relative to an enumerate-only parent.
+    const bool identity = op == Command::QueryKey && (cls == 3 || cls == 7);
+    const u32 rights = op == Command::EnumKey ? enumerate : identity ? 0 : query_value;
+    NTSTATUS s = key_ref(c.arg(0), rights, req, &key);
     if (!ok(s)) return s;
     if (cls > (value ? 4u : indexed ? 2u : 8u)) return st::INVALID_INFO_CLASS;
     if (!writable(result, sizeof(u32)) || !writable(buf, len)) return st::ACCESS_VIOLATION;

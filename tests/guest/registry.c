@@ -123,6 +123,17 @@ void mainCRTStartup(void) {
     if (last < 20) test_fail("registry: value enum too short\n", 11);
     CloseHandle(h);
 
+    // Handle metadata is available without granting access to the ACP value.
+    if (NtOpenKey(&h, 8, &oa) || NtQueryKey(h, 7, buf, 4, &ret) || ret != 4 ||
+        NtQueryKey(h, 3, buf, sizeof(buf), &ret) || ret < 4 ||
+        !u16_eq_ascii(buf + 4, ret - 4, "\\REGISTRY\\MACHINE\\SYSTEM\\ControlSet001\\Control\\Nls\\CodePage"))
+        test_fail("registry: enumerate-only handle metadata\n", 60);
+    if (NtQueryValueKey(h, &av, 2, buf, sizeof(buf), &ret) != 0xc0000022u ||
+        NtEnumerateValueKey(h, 0, 0, buf, sizeof(buf), &ret) != 0xc0000022u ||
+        NtQueryKey(h, 2, buf, sizeof(buf), &ret) != 0xc0000022u)
+        test_fail("registry: enumerate-only value access\n", 61);
+    CloseHandle(h);
+
     static WCHAR syspath[] = L"\\Registry\\Machine\\System";
     USTR su = wstr(syspath);
     OA soa = {sizeof(OA), 0, 0, &su, 0x40, 0, 0, 0};
