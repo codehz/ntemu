@@ -94,6 +94,16 @@ NTSYS(NtUserGetForegroundWindow) { return query(Active).value; }
 
 struct CursorPoint { i32 x, y; };
 
+NTSYS(NtUserWindowFromPoint) {
+    WindowRequest request{WindowOp::Input};
+    request.index = Cursor;
+    request.flags = 2;
+    request.window.dpi = current_dpi();
+    request.window.x = i32(c.arg32(0));
+    request.window.y = i32(c.arg(0) >> 32);
+    return client().window(request).value;
+}
+
 NTSYS(NtUserGetCursorPos) {
     if (!AddressSpace::get().writable(c.arg(0), sizeof(CursorPoint))) return fail(998);
     auto result = query(Cursor);

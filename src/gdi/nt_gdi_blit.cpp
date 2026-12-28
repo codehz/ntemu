@@ -140,9 +140,14 @@ bool dc_transfer(Call& c, Transfer mode) {
     auto source = lookup_bitmap(src->image);
     auto target = lookup_bitmap(dst->image);
     bool expand = source && source->monochrome && (!target || !target->monochrome);
+    // Color -> monochrome maps only the source DC background to a set bit.
+    // ImageList_AddMasked then blits this mask back onto the color strip.
+    bool reduce = target && target->monochrome && (!source || !source->monochrome) &&
+                  (copy || mode == Transfer::stretch);
     bool shared = source && target && source != target && source->dib && target->dib &&
                   source->dib->backing == target->dib->backing;
-    if (!shared && !mask.image && !expand && op.foreground == 0xcc && (copy || mode == Transfer::stretch) && !d.empty() &&
+    if (!shared && !mask.image && !expand && !reduce && op.foreground == 0xcc &&
+        (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
@@ -153,8 +158,10 @@ bool dc_transfer(Call& c, Transfer mode) {
         out.damage(b);
         return true;
     }
+    u32 background = reduce ? swap_rb(src->attr->background) : 0;
     return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
         auto p = *in.at(sx,sy);
+        if (reduce) return (p & white) == background ? white : 0u;
         return expand ? swap_rb(mono_bit(p) ? dst->attr->background : dst->attr->text) : p;
     },overlap || shared,mode,param,op,mask);
 }

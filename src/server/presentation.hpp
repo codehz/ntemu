@@ -37,6 +37,11 @@ private:
     u64 focus = 0, capture = 0, active = 0;
     i32 cursor_x = 0, cursor_y = 0;
     u32 cursor_dpi = 96;
+    struct Click {
+        u64 hwnd;
+        u32 message, button, tick;
+        i32 hit, x, y;
+    } click{};
     u8 keys[256]{};
     struct Caret {
         u64 hwnd;

@@ -14,6 +14,8 @@ typedef struct {
 #define BLIT_ARGS HANDLE, int, int, int, int, HANDLE, int, int, int, int, DWORD
 API BOOL StretchBlt(BLIT_ARGS);
 API BOOL BitBlt(HANDLE, int, int, int, int, HANDLE, int, int, DWORD);
+API DWORD SetBkColor(HANDLE, DWORD);
+API DWORD GetPixel(HANDLE, int, int);
 API HANDLE CreateRectRgn(int,int,int,int);
 API int CombineRgn(HANDLE,HANDLE,HANDLE,int);
 API int SelectClipRgn(HANDLE,HANDLE);
@@ -71,6 +73,14 @@ void mainCRTStartup(void) {
     CHECK(BitBlt(dst, 1, 0, 2, 1, dst, 0, 0, 0x660046) && GdiFlush());
     CHECK(!d[5] && d[6] == (s[0] ^ s[1]));
     CHECK(SelectObject(dst, old_brush) == tile && DeleteObject(tile));
+    // Only the keyed background becomes white, even for nonzero RGB and alpha.
+    HANDLE mask_dc = CreateCompatibleDC(0);
+    HANDLE old_mask = SelectObject(mask_dc, mask);
+    DWORD bg = SetBkColor(src, 0x563412);
+    CHECK(old_mask && BitBlt(mask_dc, 0, 0, 2, 1, src, 0, 0, COPY));
+    CHECK(GetPixel(mask_dc, 0, 0) == 0xffffff && GetPixel(mask_dc, 1, 0) == 0);
+    CHECK(SetBkColor(src, bg) == 0x563412);
+    CHECK(SelectObject(mask_dc, old_mask) == mask && DeleteDC(mask_dc));
     CHECK(DeleteObject(mask));
     CHECK(StretchBlt(dst, -1, 0, 4, 2, src, 0, 0, 2, 2, COPY));
     CHECK(GdiFlush() && d[4] == s[0] && d[5] == s[1] && d[6] == s[1] && !d[7]);

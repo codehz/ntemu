@@ -263,6 +263,10 @@ public:
         view_->last_input_tick = tick;
         if (keyboard) invalidate_keys();
     }
+    bool within_double_click(u32 elapsed, i64 dx, i64 dy) const {
+        return elapsed < view_->double_click_time &&
+               2 * std::abs(dx) < view_->metrics[36] && 2 * std::abs(dy) < view_->metrics[37];
+    }
     void set_help_id(u64 hwnd, u32 id) {
         view_->windows[u16(hwnd)].context_help_id = view_->foreign[u16(hwnd)].context_help_id = id;
     }

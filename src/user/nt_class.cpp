@@ -174,7 +174,16 @@ NTSYS(NtUserUnregisterClass) {
 
 std::shared_ptr<WindowClass> find_window_class(std::u16string_view name, u32 atom, u64 instance) {
     std::lock_guard lock(class_mutex);
-    auto it = lookup({name, atom}, instance ? instance : process().image_base);
+    ClassId id{name, atom};
+    auto it = lookup(id, instance ? instance : process().image_base);
+    // CreateWindowEx with NULL hInstance can also name a private class
+    // registered by a DLL. Explicit module queries remain strictly scoped.
+    if (!instance && it == classes.end()) {
+        u16 resolved = static_cast<u16>(atom);
+        if (!resolved && !ok(client().find_atom(name, resolved))) return nullptr;
+        it = classes.lower_bound({resolved, Scope::Local, 0});
+        if (it == classes.end() || it->first.atom != resolved || it->first.scope != Scope::Local) return nullptr;
+    }
     return it == classes.end() ? nullptr : it->second;
 }
 

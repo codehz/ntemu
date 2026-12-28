@@ -56,7 +56,7 @@ FILES = [
     "zh-CN/getuname.dll.mui",
     "zh-CN/winver.exe.mui", "zh-CN/notepad.exe.mui", "zh-CN/charmap.exe.mui",
     "zh-CN/user32.dll.mui", "zh-CN/comctl32.dll.mui", "zh-CN/comdlg32.dll.mui",
-    "zh-CN/shell32.dll.mui", "zh-CN/uxtheme.dll.mui",
+    "zh-CN/shell32.dll.mui", "zh-CN/propsys.dll.mui", "zh-CN/uxtheme.dll.mui",
     "zh-CN/windows.storage.dll.mui", "zh-CN/urlmon.dll.mui",
 )] + [
     "Windows/regedit.exe", "Windows/zh-CN/regedit.exe.mui",

@@ -15,6 +15,8 @@ __declspec(dllimport) HANDLE BeginDeferWindowPos(int);
 __declspec(dllimport) HANDLE DeferWindowPos(HANDLE, HANDLE, HANDLE, int, int, int, int, unsigned);
 __declspec(dllimport) BOOL EndDeferWindowPos(HANDLE);
 __declspec(dllimport) HANDLE GetWindow(HANDLE, unsigned);
+typedef struct { int x, y; } Point;
+__declspec(dllimport) HANDLE WindowFromPoint(Point);
 
 static HANDLE parent;
 static unsigned shown, hidden, changing, changed, sizes, moves, last_size, last_move, type;
@@ -103,6 +105,8 @@ void mainCRTStartup(void) {
     CHECK(last_move == ((20u << 16) | 0xfff6) && last_size == ((90u << 16) | 130));
     Rect r;
     CHECK(GetWindowRect(child, &r) && r.left == -2 && r.top == 29 && r.right == 38 && r.bottom == 51);
+    CHECK(WindowFromPoint((Point){-1, 30}) == child);
+    CHECK(WindowFromPoint((Point){38, 30}) == parent);
     CHECK(GetClientRect(parent, &r) && !r.left && !r.top && r.right == 130 && r.bottom == 90);
     CHECK(SetWindowPos(parent, 0, 31, 17, 0, 0, 0x415));
     CHECK(changing == 1 && changed == 2 && moves == 2 && sizes == 1);

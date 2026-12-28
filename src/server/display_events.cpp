@@ -177,6 +177,23 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             if (next) post(session, next, 6, 1, old);
         }
     } else if (req.index == 3) {
+        if (req.flags == 2) { // WindowFromPoint ignores capture.
+            if (conn.thread->desktop != session.input_desktop) return reply;
+            WindowRequest roots{WindowOp::Children};
+            auto order = session.windows.request(roots, *session.user_table, conn.pid, conn.tid, conn.thread->desktop);
+            for (auto hwnd : order.handles) {
+                const auto* target = session.windows.get(hwnd);
+                if ((target->style & 0x18000000) != 0x10000000 || (target->exstyle & 0x20)) continue;
+                i32 x = monitor_edge(req.window.x, req.window.dpi, target->dpi);
+                i32 y = monitor_edge(req.window.y, req.window.dpi, target->dpi);
+                auto rect = session.user_table->screen_rect(hwnd);
+                if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) continue;
+                if (!mouse_target(session, target, x, y)) continue;
+                reply.value = target->hwnd;
+                break;
+            }
+            return reply;
+        }
         if (set) {
             cursor_dpi = req.window.dpi;
             cursor_x = req.window.x;
@@ -243,6 +260,7 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
 }
 
 void Presentation::lost(NtSession& session, u64 hwnd) {
+    if (click.hwnd == hwnd) click = {};
     if (focus == hwnd) focus = 0;
     if (active == hwnd) active = 0;
     if (capture == hwnd) {
@@ -385,7 +403,8 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         button(4, 16);
         button(5, 32);
         button(6, 64);
-        session.user_table->record_input(input_tick(), changed);
+        auto tick = input_tick();
+        session.user_table->record_input(tick, changed);
         auto* held = session.windows.on_desktop(capture, session.input_desktop) ? session.windows.get(capture) : nullptr;
         if (held) w = held;
         // Wheel messages follow the hovered child without changing keyboard focus.
@@ -393,6 +412,18 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         if (msg == 0x20a || msg == 0x20e) {
             post(session, w->hwnd, msg, p.wp, point(cursor_x, cursor_y));
             return;
+        }
+        // Match after hit testing: sibling controls share the host surface.
+        // Only the second down becomes WM_*DBLCLK; both ups are unchanged.
+        if (msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20b) {
+            u32 extra = msg == 0x20b ? (p.wp >> 16) & 0xffff : 0;
+            if ((hit != 1 || (w->class_style & 8)) && click.hwnd == w->hwnd &&
+                click.hit == hit && click.message == msg && click.button == extra &&
+                session.user_table->within_double_click(tick - click.tick, i64(cursor_x) - click.x,
+                                                        i64(cursor_y) - click.y)) {
+                msg += 2;
+                click = {};
+            } else click = {w->hwnd, msg, extra, tick, hit, cursor_x, cursor_y};
         }
         if (hit == 1) {
             auto rect = session.user_table->screen_rect(w->hwnd);

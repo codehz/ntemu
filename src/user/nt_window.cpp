@@ -279,7 +279,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
             lookup.window.hwnd = hwnd;
             auto current = client().window(lookup);
             if (!current.error) {
-                return call_window_proc(c, current.window, wm_create, 0, cs, [hwnd, rsp](Call& c, u64 value) -> u64 {
+                bool child = current.window.parent && current.window.parent != ~2ull;
+                return call_window_proc(c, current.window, wm_create, 0, cs, [hwnd, rsp, child](Call& c, u64 value) -> u64 {
                     c.reg(REG_RSP) = rsp;
                     if (!live_classes.contains(hwnd)) return 0;
                     if (value != UINT64_MAX) {
@@ -297,23 +298,27 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
                             auto target = client().window(lookup);
                             return target.error ? 0 : theme_control(next, target.window, finish);
                         };
+                        // Child controls receive their initial WM_SIZE even when
+                        // the parent never changes their template dimensions.
+                        auto size_child = [hwnd, apply_theme](Call& c, u64) -> u64 {
+                            WindowRequest lookup{WindowOp::Lookup};
+                            lookup.window.hwnd = hwnd;
+                            auto target = client().window(lookup);
+                            if (target.error) return 0;
+                            auto& w = target.window;
+                            auto f = frame_insets(w);
+                            u32 size = u16(std::max(0, w.width - f.left - f.right)) |
+                                       (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
+                            return call_window_proc(c, w, 5, 0, size, apply_theme);
+                        };
                         if (native_edit(*live_classes.at(hwnd).cls)) {
                             WindowRequest lookup{WindowOp::Lookup};
                             lookup.window.hwnd = hwnd;
                             auto target = client().window(lookup);
                             if (target.error) return 0;
-                            // Native Edit needs font metrics before laying out its first line.
-                            return call_window_proc(c, target.window, 0x30, control_font(), 0,
-                                [apply_theme, lookup](Call& c, u64) -> u64 {
-                                    auto current = client().window(lookup);
-                                    if (current.error) return 0;
-                                    auto& w = current.window;
-                                    auto f = frame_insets(w);
-                                    u32 size = u16(std::max(0, w.width - f.left - f.right)) |
-                                               (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
-                                    return call_window_proc(c, w, 5, 0, size, apply_theme);
-                                });
+                            return call_window_proc(c, target.window, 0x30, control_font(), 0, size_child);
                         }
+                        if (child) return size_child(c, 0);
                         return apply_theme(c, 0);
                     }
                     LOG_TRACE("[window] rejected %llx WM_CREATE", (unsigned long long)hwnd);

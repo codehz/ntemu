@@ -76,6 +76,10 @@ void mainCRTStartup(void) {
     CHECK(remove_class(id, app));
     CHECK(!query(app, name, &info) && GetLastError() == 1411);
     CHECK(query(other, id, &info) && info.style == 1);
+    parent = CreateWindowExW(0, L"Static", L"", 0x80000000, 0, 0, 80, 60, 0, 0, app, 0);
+    child = CreateWindowExW(0, alias, L"", 0x40000000, 0, 0, 40, 30, parent, (HANDLE)17, 0, 0);
+    CHECK(child && GetClassLongW(child, -26) == 1);
+    CHECK(DestroyWindow(child) && DestroyWindow(parent));
     CHECK(remove_class(name, other));
     CHECK(!remove_class(id, other) && GetLastError() == 1411);
     CHECK(add(&wc) && remove_class(alias, other));
