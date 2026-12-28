@@ -1,0 +1,101 @@
+#include "user_window.h"
+
+typedef struct { int left, top, right, bottom; } RECT;
+typedef struct {
+    HANDLE dc;
+    BOOL erase;
+    RECT rect;
+    BOOL restore, update;
+    unsigned char reserved[32];
+} PAINTSTRUCT;
+typedef struct {
+    HANDLE hwnd;
+    DWORD message;
+    ULONG_PTR wp;
+    LONG_PTR lp;
+    DWORD time;
+    int x, y;
+    DWORD private_data;
+} MSG;
+
+__declspec(dllimport) HANDLE BeginPaint(HANDLE, PAINTSTRUCT*);
+__declspec(dllimport) BOOL EndPaint(HANDLE, const PAINTSTRUCT*);
+__declspec(dllimport) BOOL InvalidateRect(HANDLE, const RECT*, BOOL);
+__declspec(dllimport) BOOL ValidateRect(HANDLE, const RECT*);
+__declspec(dllimport) BOOL GetUpdateRect(HANDLE, RECT*, BOOL);
+__declspec(dllimport) BOOL UpdateWindow(HANDLE);
+__declspec(dllimport) BOOL RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD);
+__declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
+__declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
+__declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) DWORD GetQueueStatus(unsigned);
+
+static const WORD name[] = L"NtemuPaint";
+static const RECT first = {-3, 2, 12, 16}, second = {30, 20, 91, 80};
+static RECT painted;
+static unsigned paints, erases;
+static BOOL reinvalidate;
+
+static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
+    (void)lp;
+    if (message == WM_NCCREATE) return 1;
+    if (message == 0x14) {
+        CHECK(wp != 0);
+        ++erases;
+        return 1;
+    }
+    if (message == 15) {
+        PAINTSTRUCT ps;
+        HANDLE dc = BeginPaint(hwnd, &ps);
+        CHECK(dc && ps.dc == dc && !ps.erase);
+        CHECK(!GetUpdateRect(hwnd, 0, 0));
+        ++paints;
+        painted = ps.rect;
+        if (reinvalidate) CHECK(InvalidateRect(hwnd, &second, 0));
+        CHECK(EndPaint(hwnd, &ps));
+    }
+    return 0;
+}
+
+void mainCRTStartup(void) {
+    register_class(name, proc);
+    HANDLE w = create_window(name, name, 0);
+    RECT r;
+    MSG m;
+    CHECK(ValidateRect(w, 0));
+    CHECK(InvalidateRect(w, &first, 1));
+    CHECK(InvalidateRect(w, &second, 0));
+    CHECK(GetUpdateRect(w, &r, 0));
+    CHECK(r.left == 0 && r.top == 2 && r.right == 80 && r.bottom == 60);
+    CHECK((GetQueueStatus(0x20) & 0x200020) == 0x200020);
+    CHECK(ValidateRect(w, &second));
+    CHECK(PostMessageW(w, 0x8001, 0, 0));
+    CHECK(PeekMessageW(&m, w, 0, 0, 1) && m.message == 0x8001);
+    CHECK(!PeekMessageW(&m, w, 16, 17, 1));
+    CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.message == 15 && m.hwnd == w);
+    CHECK(PeekMessageW(&m, w, 15, 15, 1));
+    reinvalidate = 1;
+    DispatchMessageW(&m);
+    CHECK(paints == 1 && erases == 1);
+    CHECK(!painted.left && painted.top == 2 && painted.right == 12 && painted.bottom == 16);
+    reinvalidate = 0;
+    CHECK(UpdateWindow(w));
+    CHECK(paints == 2 && erases == 1);
+    CHECK(painted.left == 30 && painted.top == 20 && painted.right == 80 && painted.bottom == 60);
+    CHECK(UpdateWindow(w) && paints == 2);
+    CHECK(!PeekMessageW(&m, w, 15, 15, 1));
+    CHECK(RedrawWindow(w, 0, 0, 0x101));
+    CHECK(paints == 3 && !painted.left && !painted.top && painted.right == 80 && painted.bottom == 60);
+    CHECK(InvalidateRect(w, 0, 0));
+    RECT left = {0, 0, 40, 60}, right = {40, 0, 80, 60};
+    CHECK(ValidateRect(w, &left));
+    CHECK(GetUpdateRect(w, &r, 0) && r.left == 40);
+    CHECK(ValidateRect(w, &right));
+    CHECK(!GetUpdateRect(w, &r, 0) && !r.right && !r.bottom);
+    CHECK(InvalidateRect(w, 0, 0));
+    CHECK(DestroyWindow(w));
+    CHECK(!PeekMessageW(&m, 0, 15, 15, 1));
+    CHECK(UnregisterClassW(name, instance));
+    test_out("user_paint ok\n");
+    ExitProcess(0);
+}

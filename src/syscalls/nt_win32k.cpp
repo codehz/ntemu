@@ -94,6 +94,7 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
     auto& vm = AddressSpace::get();
     switch (message) {
         case 0x081: return 1; // WM_NCCREATE
+        case 0x00f: return default_paint(c, window.hwnd);
         case 0x010: // WM_CLOSE
             destroy_window(c, window.hwnd);
             return 0;
@@ -252,5 +253,13 @@ NTSYS(NtGdiInit2) {
 
 }  // namespace
 
+u64 send_paint(Call& c, u64 hwnd) {
+    attach_user_thread();
+    auto target = lookup(hwnd);
+    if (target.error) return fail(target.error);
+    if (target.window.tid != t_self->tid)
+        return send_remote(c, target.window.hwnd, 0x0f, 0, 0, true);
+    return call_window_proc(c, target.window, 0x0f, 0, 0, [](Call&, u64) { return 1; });
+}
 
 }  // namespace nt
