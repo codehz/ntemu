@@ -18,7 +18,7 @@
 namespace nt {
 namespace {
 // Optional local diagnostics. Report actual X events, never map requests.
-void report_map(u32 xid, int x, int y, int width, int height) {
+void report_x11(u32 xid, int x, int y, int width, int height, const char* event = "map") {
     const char* path = std::getenv("NTEMU_X11_OBSERVER");
     sockaddr_un addr{};
     if (!path || !*path || std::strlen(path) >= sizeof(addr.sun_path)) return;
@@ -27,7 +27,7 @@ void report_map(u32 xid, int x, int y, int width, int height) {
     int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) return;
     char data[128];
-    int n = std::snprintf(data, sizeof(data), "%d %u %d %d %d %d", getpid(), xid, x, y, width, height);
+    int n = std::snprintf(data, sizeof(data), "%s %d %u %d %d %d %d", event, getpid(), xid, x, y, width, height);
     sendto(fd, data, n, MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
     close(fd);
 }
@@ -307,7 +307,10 @@ struct XHost {
                 sizeof(*ge) + size_t(ge->length) * 4 >= sizeof(xcb_present_complete_notify_event_t)) {
                 auto& done = *reinterpret_cast<xcb_present_complete_notify_event_t*>(e);
                 auto it = handles.find(done.window);
-                if (it != handles.end()) windows.at(it->second).surface.complete(done);
+                if (it != handles.end()) {
+                    auto& surface = windows.at(it->second).surface;
+                    if (surface.complete(done)) report_x11(done.window, 0, 0, 0, 0, "present");
+                }
             }
             return;
         }
@@ -364,7 +367,7 @@ struct XHost {
             auto pos = xcb_translate_coordinates_reply(c, translate, nullptr);
             auto size = xcb_get_geometry_reply(c, geometry, nullptr);
             if (pos && size) {
-                if (type == XCB_MAP_NOTIFY) report_map(id, pos->dst_x, pos->dst_y, size->width, size->height);
+                if (type == XCB_MAP_NOTIFY) report_x11(id, pos->dst_x, pos->dst_y, size->width, size->height);
                 auto p = w.state;
                 p.kind = DisplayPacket::Configure;
                 p.flags = 1;
@@ -426,7 +429,7 @@ int run_x11() {
         auto screen = xcb_setup_roots_iterator(xcb_get_setup(c));
         while (index-- && screen.rem) xcb_screen_next(&screen);
         if (screen.rem && (screen.data->root_depth == 24 || screen.data->root_depth == 32)) {
-            nt::report_map(0, 0, 0, 0, 0); // Connection established; no window implied.
+            nt::report_x11(0, 0, 0, 0, 0, "connected");
             status = nt::XHost(c, screen.data).run();
         }
     }

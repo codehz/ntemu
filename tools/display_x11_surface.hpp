@@ -149,10 +149,12 @@ public:
             subscription = id;
     }
 
-    void complete(const xcb_present_complete_notify_event_t& event) {
-        if (event.event != subscription || event.serial != serial || !in_flight) return;
+    bool complete(const xcb_present_complete_notify_event_t& event) {
+        if (event.event != subscription || event.serial != serial || !in_flight ||
+            event.kind != XCB_PRESENT_COMPLETE_KIND_PIXMAP) return false;
         in_flight = false;
         if (right) submit();
+        return event.mode != XCB_PRESENT_COMPLETE_MODE_SKIP;
     }
 
     void submit() {

@@ -37,7 +37,7 @@ def collect(name, image, endpoint, display):
     args = ['build/ntemu', '--root', str(ROOT), '--log', '2', guest]
     if name == 'display-control':
         args.append('--interactive')
-    evidence = {'connected': False, 'windows': []}
+    evidence = {'connected': False, 'windows': [], 'presented': []}
     with log.open('wb') as trace, stdout.open('wb') as output, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         if display == 'x11':
             env['NTEMU_X11_OBSERVER'] = endpoint + '.maps'
@@ -51,11 +51,15 @@ def collect(name, image, endpoint, display):
         if display == 'x11':
             while True:
                 try:
-                    pid, xid, x, y, width, height = map(int, events.recv(128).split())
+                    kind, *fields = events.recv(128).split()
+                    pid, xid, x, y, width, height = map(int, fields)
                 except BlockingIOError:
                     break
                 evidence['connected'] = True
-                if xid:
+                if kind == b'present':
+                    if xid not in evidence['presented']:
+                        evidence['presented'].append(xid)
+                elif kind == b'map':
                     evidence['windows'].append(dict(pid=pid, xid=xid, x=x, y=y, width=width, height=height))
     missing = []
     calls = {}
@@ -107,6 +111,7 @@ def main():
             if 'x11' in row:
                 evidence = row['x11']
                 extra = f" x11_connected={evidence['connected']} mapped={len(evidence['windows'])}"
+                extra += f" presented={len(evidence['presented'])}"
             print(f"{name:12} {row['result']:12} status={row.get('status') or '-'} "
                   f"last_gui={row.get('last_gui') or '-'}{extra}")
             if name == 'classes' and row['result'] != 'missing':
