@@ -3,6 +3,7 @@
 #pragma once
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nt.hpp"
@@ -218,6 +219,7 @@ public:
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     bool read_proxy(u64 caller, ProxyConfig& cfg);
     u32 live_endpoints();
+    u32 endpoint_pid(std::u16string_view name);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
     ProcessStateInfo process_state(u64 proc_obj);

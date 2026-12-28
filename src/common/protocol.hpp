@@ -89,6 +89,8 @@ enum class Op : u32 {
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
+    // Empty request: live listener mask. With wstr endpoint name: live NT PID or zero.
+    // Both replies are (status, u32).
     LiveEndpoints = 89,
     RegisterProxy = 90,
     ReadProxy = 91,

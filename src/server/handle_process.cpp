@@ -598,14 +598,30 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::LiveEndpoints: {
             close_in_fd();
-            u32 mask = 0;
+            const bool named = in.at != in.n;
+            u32 bit = 0;
+            if (named) {
+                auto name = in.rstr();
+                if (!in.ok || in.at != in.n) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                for (size_t i = 0; i < std::size(endpoints); ++i)
+                    if (name == endpoints[i].name) bit = 1u << i;
+            }
+            u32 result = 0;
             for (auto& [id, h] : hosts) {
                 auto it = ss.procs.find(h.pid);
-                if (h.listening && it != ss.procs.end() && !it->second->exited) mask |= h.published;
+                if (!h.listening || it == ss.procs.end() || it->second->exited) continue;
+                if (!named) result |= h.published;
+                else if (h.published & bit) {
+                    result = static_cast<u32>(h.pid);
+                    break;
+                }
             }
             BufOut out;
             out.w32(st::SUCCESS);
-            out.w32(mask);
+            out.w32(result);
             reply(conn, out);
             break;
         }

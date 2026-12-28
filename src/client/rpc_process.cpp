@@ -324,6 +324,16 @@ u32 KernelClient::live_endpoints() {
     return in.r32() == st::SUCCESS ? in.r32() : 0;
 }
 
+u32 KernelClient::endpoint_pid(std::u16string_view name) {
+    if (name.empty() || name.size() > (proto::kMaxMessage - sizeof(u32)) / sizeof(char16_t)) return 0;
+    BufOut out;
+    out.wstr(std::u16string(name));
+    std::vector<u8> rsp;
+    call(Op::LiveEndpoints, out.b, rsp);
+    BufIn in(rsp);
+    return in.r32() == st::SUCCESS ? in.r32() : 0;
+}
+
 NTSTATUS KernelClient::publish_host(u32 mask) {
     BufOut out;
     out.w32(mask);
