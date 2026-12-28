@@ -83,6 +83,10 @@ UserTable::UserTable() {
     // windows. GWLP_HWNDPARENT substitutes +0x40 for a desktop parent.
     auto& desktop = view_->windows[0];
     desktop.self = window_offset(0);
+    // Keep the descriptor distinct from the zero desktop tag on USER entries:
+    // foreign HWNDs still need NtUserMapDesktopObject's owner check.
+    view_->desktop_info.identity = offsetof(UserShared, desktop_info);
+    view_->desktop_info.root = desktop.self;
     desktop.fnid = 0x29d;
     desktop.style = 0x10000000; // WS_VISIBLE
     auto& messages = view_->windows[UserShared::capacity];

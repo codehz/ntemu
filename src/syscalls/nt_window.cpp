@@ -146,10 +146,11 @@ NTSYS(NtUserCreateWindowEx) {
     if (!AddressSpace::get().writable(cs, sizeof(CreateStruct))) return fail(1001);
     *gp<CreateStruct>(cs) = {c.arg(12), w.instance, w.menu, w.parent, w.height, w.width, w.y, w.x,
                              w.style, 0, title_ptr, class_ptr, w.exstyle, 0};
-    // USER32 reads tagWND+0x128 during WM_NCCREATE and retains these
-    // writable, process-local bytes through WM_NCDESTROY.
+    // cbWndExtra belongs to the class, including application and common
+    // controls without a USER32 fnid. Publish the client mapping before
+    // WM_NCCREATE and keep it alive through WM_NCDESTROY.
     LiveWindow pending;
-    if (cls->fnid && cls->extra_bytes) {
+    if (cls->extra_bytes) {
         u64 bytes = cls->extra_bytes;
         if (bytes > 4096 || !ok(AddressSpace::get().allocate(pending.extra, bytes, MEM_RESERVE | MEM_COMMIT,
                                                             PAGE_READWRITE))) return fail(8);

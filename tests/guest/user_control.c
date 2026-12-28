@@ -1,0 +1,73 @@
+#include "user_window.h"
+
+__declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
+__declspec(dllimport) LONG_PTR GetWindowLongPtrW(HANDLE, int);
+__declspec(dllimport) LONG_PTR SetWindowLongPtrW(HANDLE, int, LONG_PTR);
+__declspec(dllimport) long SetWindowLongW(HANDLE, int, long);
+__declspec(dllimport) LONG_PTR SendMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
+__declspec(dllimport) BOOL GetTextMetricsW(HANDLE, void*);
+
+static unsigned char* (*map_desktop_object)(HANDLE);
+static int destroyed;
+
+// Compare USER32's client view with the server-backed GetWindowLongPtr path.
+static LONG_PTR __stdcall control(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == WM_NCCREATE || msg == WM_NCDESTROY) {
+        unsigned char* wnd = map_desktop_object(hwnd);
+        CHECK(wnd);
+        volatile LONG_PTR* bytes = *(volatile LONG_PTR**)(wnd + 0x128);
+        CHECK(bytes);
+        if (msg == WM_NCCREATE) {
+            CHECK(!bytes[0] && !bytes[1]);
+            CHECK(!SetWindowLongPtrW(hwnd, 0, (LONG_PTR)hwnd));
+            CHECK(!SetWindowLongW(hwnd, 12, 42));
+            return 1;
+        }
+        CHECK(bytes[0] == (LONG_PTR)hwnd && bytes[1] == (42LL << 32));
+        CHECK(GetWindowLongPtrW(hwnd, 8) == bytes[1]);
+        CHECK(SetWindowLongPtrW(hwnd, 0, 0) == (LONG_PTR)hwnd && !bytes[0]);
+        ++destroyed;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void mainCRTStartup(void) {
+    HANDLE screen = GetDC(0);
+    int metrics[15];
+    CHECK(screen && GetTextMetricsW(screen, metrics) && metrics[0] > 0);
+    CHECK(ReleaseDC(0, screen));
+    WNDCLASSEXW wc;
+    test_zero(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = control;
+    wc.cbWndExtra = 16;
+    wc.hInstance = instance = GetModuleHandleW(0);
+    wc.lpszClassName = L"ControlStorage";
+    CHECK(RegisterClassExW(&wc));
+    map_desktop_object = GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserMapDesktopObject");
+    CHECK(map_desktop_object);
+    HANDLE parent = create_window(wc.lpszClassName, L"", 0);
+    HANDLE child = create_window(wc.lpszClassName, L"", parent);
+    CHECK(DestroyWindow(child) && destroyed == 1);
+
+    HANDLE controls = LoadLibraryW(L"comctl32.dll");
+    CHECK(controls);
+    struct Init { DWORD size, classes; } init = {sizeof(init), 1}; // ICC_LISTVIEW_CLASSES
+    BOOL (*initialize)(const struct Init*) = GetProcAddress(controls, "InitCommonControlsEx");
+    CHECK(initialize && initialize(&init));
+    HANDLE list = CreateWindowExW(0, L"SysListView32", 0, WS_CHILD | 1, // LVS_REPORT
+                                  0, 0, 320, 240, parent, 0, instance, 0);
+    CHECK(list);
+    HANDLE header = (HANDLE)SendMessageW(list, 0x101f, 0, 0); // LVM_GETHEADER
+    CHECK(header && IsWindow(header));
+    CHECK(SendMessageW(list, 0x1028, 0, 0) > 0); // LVM_GETCOUNTPERPAGE
+    CHECK(DestroyWindow(list));
+    CHECK(DestroyWindow(parent) && destroyed == 2);
+    CHECK(UnregisterClassW(wc.lpszClassName, instance));
+    test_out("user_control ok\n");
+    ExitProcess(0);
+}

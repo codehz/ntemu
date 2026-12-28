@@ -66,6 +66,8 @@ struct DC {
     i64 x, y;
     Box clip;
     bool paint = false;
+    bool screen = false;
+    u32 selected = 0; // GDI32 writes DC_ATTR.font before NtGdiSelectFont.
 };
 struct RegionAttr {
     u32 flags, complexity;
@@ -154,7 +156,7 @@ u32 new_dc(DC d) {
     auto& a = *d.attr;
     a.brush = stock[0];
     a.pen = stock[7];
-    a.font = stock[13];
+    a.font = d.selected = stock[13];
     a.background = a.raw_background = a.fill = a.raw_fill = white;
     a.bk_mode = a.opaque = 2;
     GdiObject obj;
@@ -194,6 +196,14 @@ u64 init_gdi() {
 
 u64 acquire_dc(u64 hwnd, bool window) {
     DC d{};
+    if (!hwnd) {
+        // A screen DC provides display font metrics and compatible objects.
+        // Seamless mode has no writable desktop surface, so its clip is empty.
+        d.screen = true;
+        d.image = stock[21];
+        std::lock_guard guard(lock);
+        return new_dc(std::move(d));
+    }
     // Window coordinates are relative to the parent's client origin. Intersect
     // each ancestor's client area before advancing into the next coordinate space.
     for (unsigned depth = 0; depth < 256; ++depth) {
@@ -233,7 +243,7 @@ void clip_dc(u64 h, int l, int t, int r, int b) {
 bool release_dc(u64 h) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(h);
-    if (!d || !d->target) return false;
+    if (!d || (!d->target && !d->screen)) return false;
     // Publish the paint transaction once, after erase and all GDI operations.
     auto b = d->clip;
     if (d->paint && !b.empty()) present(*d->target, b.l+d->x, b.t+d->y, b.r-b.l, b.b-b.t);
@@ -581,7 +591,7 @@ NTSYS(NtGdiSelectBitmap) {
     auto d = lookup_dc(c.arg(0));
     u32 h = c.arg32(1);
     auto o = find(h, bitmap);
-    if (!d || d->target || !o) return 0;
+    if (!d || d->target || d->screen || !o) return 0;
     if (h != stock[21]) {
         for (auto& [id, obj] : objects)
             if (obj.dc && obj.dc.get() != d && obj.dc->image == h) return 0;
@@ -642,7 +652,8 @@ NTSYS(NtGdiSelectFont) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
     if (!d || !find(c.arg(1), font_type)) return 0;
-    return std::exchange(d->attr->font, c.arg32(1));
+    d->attr->font = c.arg32(1);
+    return std::exchange(d->selected, c.arg32(1));
 }
 
 NTSYS(NtGdiExtGetObjectW) {

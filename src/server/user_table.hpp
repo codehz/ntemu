@@ -111,6 +111,9 @@ struct UserShared {
         u64 handle;
         u32 type, id;
     } icons[32];
+    struct {
+        u64 identity, root, menu, foreground;
+    } desktop_info;
 };
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 

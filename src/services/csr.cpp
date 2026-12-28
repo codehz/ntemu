@@ -240,6 +240,15 @@ NTSTATUS handle_csr_api(u64 m, u32 api, u16 total) {
 
 }  // namespace
 
+bool attach_user_desktop(u64 teb) {
+    u64 base;
+    if (!ok(map_user(base))) return false;
+    *gp<u16>(teb + 0x810) = 0x0a00; // CLIENTINFO expected Windows version; disables Win3.x metric adjustments
+    *gp<u64>(teb + 0x820) = base + offsetof(UserShared, desktop_info);
+    *gp<u64>(teb + 0x828) = base;
+    return true;
+}
+
 NTSTATUS csr_send(u64 send, u64 recv, u64 length) {
     if (!send) return st::INVALID_PARAMETER;
     auto& vm = AddressSpace::get();

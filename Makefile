@@ -143,6 +143,10 @@ GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
 GUI_TESTS += user_font
 GUI_TESTS += user_dib
+GUI_TESTS += user_control
+$(addprefix build/tests/,$(addsuffix .exe,user_metrics user_icons user_dib user_control)): tests/guest/user_window.h
+build/tests/user_control.exe: LLD_WIN += /manifest:embed \
+    "/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_shape.exe: tests/guest/user_window.h
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_send.exe: \

@@ -71,6 +71,9 @@ run user_metrics "user_metrics ok"
 run user_icons "user_icons ok"
 run user_font "user_font ok"
 run user_dib "user_dib ok"
+if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
+    run user_control "user_control ok"
+fi
 run user_paint "user_paint ok"
 run user_monitor "user_monitor ok"
 run user_seamless "user_seamless ok"

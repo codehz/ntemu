@@ -25,6 +25,18 @@ WindowRequest request(WindowOp op, u64 hwnd = 0) {
 
 WindowReply lookup(u64 hwnd) { return client().window(request(WindowOp::Lookup, hwnd)); }
 
+NTSYS(NtUserGetTopLevelWindow) {
+    auto target = lookup(c.arg(0));
+    while (!target.error && target.window.parent && target.window.parent != ~2ull)
+        target = lookup(target.window.parent);
+    return target.error ? fail(target.error) : target.window.hwnd;
+}
+
+NTSYS(NtUserIsTopLevelWindow) {
+    auto target = lookup(c.arg(0));
+    return !target.error && !target.window.parent;
+}
+
 // USER32 always passes descriptors for FindWindowExW, even for NULL filters.
 // A class atom occupies Buffer, with both lengths zero.
 bool capture(u64 ptr, std::u16string& text, u32* atom = nullptr, u32* present = nullptr) {

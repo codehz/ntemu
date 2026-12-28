@@ -2,6 +2,7 @@
 #include "kernel_client.hpp"
 #include "user_wait.hpp"
 #include "boot.hpp"
+#include "csr.hpp"
 #include "syscall.hpp"
 #include "gdi.hpp"
 #include "vm.hpp"
@@ -18,7 +19,7 @@ namespace {
 // have an identity before its first queue operation; don't allocate it here.
 u64 attach_user_thread() {
     auto& info = *gp<u64>(t_self->teb + 0x78);
-    if (!info) info = t_self->teb + 0x800;
+    if (!info && attach_user_desktop(t_self->teb)) info = t_self->teb + 0x800;
     return info;
 }
 
