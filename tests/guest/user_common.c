@@ -1,0 +1,202 @@
+#include "user_window.h"
+
+typedef HANDLE HWND;
+typedef struct { DWORD size, classes; } INITCOMMONCONTROLSEX;
+typedef struct { DWORD size, major, minor, build, platform; } DLLVERSIONINFO;
+__declspec(dllimport) LONG_PTR SendMessageW(HWND, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) LONG_PTR DefWindowProcW(HWND, unsigned, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
+__declspec(dllimport) BOOL FreeLibrary(HANDLE);
+__declspec(dllimport) BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX*);
+__declspec(dllimport) HANDLE ImageList_Create(int, int, unsigned, int, int);
+__declspec(dllimport) int ImageList_Add(HANDLE, HANDLE, HANDLE);
+__declspec(dllimport) int ImageList_GetImageCount(HANDLE);
+__declspec(dllimport) BOOL ImageList_GetIconSize(HANDLE, int*, int*);
+__declspec(dllimport) BOOL ImageList_Remove(HANDLE, int);
+__declspec(dllimport) BOOL ImageList_Destroy(HANDLE);
+__declspec(dllimport) HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
+__declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) BOOL IsThemeActive(void);
+__declspec(dllimport) HANDLE OpenThemeData(HWND, const WORD*);
+__declspec(dllimport) HANDLE GetWindowTheme(HWND);
+__declspec(dllimport) DWORD GetThemeSysColor(HANDLE, int);
+__declspec(dllimport) DWORD GetSysColor(int);
+
+static HWND control(HWND parent, const WORD* name, DWORD style, int id) {
+    HWND hwnd = CreateWindowExW(0, name, L"", WS_CHILD | style, 0, 0, 320, 180,
+                                parent, (HANDLE)(ULONG_PTR)id, instance, 0);
+    CHECK(hwnd && IsWindow(hwnd));
+    return hwnd;
+}
+
+#include "user_common_extra.h"
+
+static void initialize_controls(void) {
+    HANDLE dll = LoadLibraryW(L"comctl32.dll");
+    CHECK(dll);
+    long (*version)(DLLVERSIONINFO*) = GetProcAddress(dll, "DllGetVersion");
+    DLLVERSIONINFO info = {sizeof(info), 0, 0, 0, 0};
+    CHECK(version && version(&info) == 0);
+#ifdef COMMON_V6
+    CHECK(info.major == 6);
+#else
+    CHECK(info.major == 5);
+#endif
+    INITCOMMONCONTROLSEX init = {sizeof(init), 0xff}; // ICC_WIN95_CLASSES
+    CHECK(InitCommonControlsEx(&init));
+    CHECK(FreeLibrary(dll));
+}
+
+static HANDLE make_images(void) {
+    HANDLE images = ImageList_Create(16, 12, 0x20, 1, 1); // ILC_COLOR32
+    CHECK(images && ImageList_GetImageCount(images) == 0);
+    int width, height;
+    CHECK(ImageList_GetIconSize(images, &width, &height) && width == 16 && height == 12);
+    // A single strip adds two icons, growing past the initial allocation.
+    HANDLE strip = CreateBitmap(32, 12, 1, 32, 0);
+    CHECK(strip && ImageList_Add(images, strip, 0) == 0);
+    CHECK(DeleteObject(strip));
+    CHECK(ImageList_GetImageCount(images) == 2);
+    return images;
+}
+
+typedef struct {
+    unsigned mask;
+    HANDLE item;
+    unsigned state, state_mask;
+    WORD* text;
+    int capacity, image, selected_image, children;
+    LONG_PTR data;
+} TVITEMW;
+
+static BOOL selected;
+static LONG_PTR parent_proc(HWND hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x4e && wp == 1) {
+        const struct { HWND source; ULONG_PTR id; int code; } *header = (void*)lp;
+        if (header->code == -451) selected = 1; // TVN_SELCHANGEDW, not TVN_SELCHANGEDA
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void test_tree(HWND parent, HANDLE images) {
+    HWND tree = control(parent, L"SysTreeView32", 3, 1); // TVS_HASBUTTONS | TVS_HASLINES
+    CHECK(!SendMessageW(tree, 0x1109, 0, (LONG_PTR)images)); // TVM_SETIMAGELIST
+    CHECK(SendMessageW(tree, 0x1108, 0, 0) == (LONG_PTR)images);
+    struct { HANDLE parent, after; TVITEMW node; } insert;
+    test_zero(&insert, sizeof(insert));
+    insert.after = (HANDLE)-65534; // TVI_LAST
+    insert.node.mask = 3; // TVIF_TEXT | TVIF_IMAGE
+    insert.node.text = L"Root";
+    HANDLE root = (HANDLE)SendMessageW(tree, 0x1132, 0, (LONG_PTR)&insert); // TVM_INSERTITEMW
+    CHECK(root);
+    insert.parent = root;
+    insert.node.text = L"Child";
+    insert.node.image = 1;
+    LONG_PTR child = SendMessageW(tree, 0x1132, 0, (LONG_PTR)&insert);
+    CHECK(child && child != (LONG_PTR)root);
+    CHECK(SendMessageW(tree, 0x1105, 0, 0) == 2); // TVM_GETCOUNT
+    CHECK(SendMessageW(tree, 0x1102, 2, (LONG_PTR)root)); // TVM_EXPAND, TVE_EXPAND
+    CHECK(SendMessageW(tree, 0x110a, 6, (LONG_PTR)root) == child); // TVGN_NEXTVISIBLE
+    CHECK(SendMessageW(tree, 0x110b, 9, child)); // TVM_SELECTITEM, TVGN_CARET
+    CHECK(SendMessageW(tree, 0x110a, 9, 0) == child);
+    CHECK(selected);
+    WORD text[32];
+    TVITEMW item;
+    test_zero(&item, sizeof(item));
+    item.mask = 3;
+    item.item = (HANDLE)child;
+    item.text = text;
+    item.capacity = 32;
+    CHECK(SendMessageW(tree, 0x113e, 0, (LONG_PTR)&item)); // TVM_GETITEMW
+    CHECK(item.image == 1 && same_text(text, L"Child"));
+    CHECK(SendMessageW(tree, 0x1101, 0, (LONG_PTR)root)); // TVM_DELETEITEM removes subtree
+    CHECK(!SendMessageW(tree, 0x1105, 0, 0));
+    CHECK(DestroyWindow(tree));
+}
+
+typedef struct {
+    unsigned mask;
+    int format, width;
+    WORD* text;
+    int capacity, subitem, image, order, minimum, default_width, ideal;
+} LVCOLUMNW;
+
+typedef struct {
+    unsigned mask;
+    int row, subitem;
+    unsigned state, state_mask;
+    WORD* text;
+    int capacity, image;
+    LONG_PTR data;
+    int indent, group;
+    unsigned columns;
+    unsigned* indices;
+    int* formats;
+    int group_index;
+} LVITEMW;
+
+static void test_list(HWND parent, HANDLE images) {
+    HWND list = control(parent, L"SysListView32", 1 | 0x40, 2); // LVS_REPORT | LVS_SHAREIMAGELISTS
+    CHECK(!SendMessageW(list, 0x1003, 1, (LONG_PTR)images)); // LVM_SETIMAGELIST, LVSIL_SMALL
+    CHECK(SendMessageW(list, 0x1002, 1, 0) == (LONG_PTR)images);
+    LVCOLUMNW col;
+    test_zero(&col, sizeof(col));
+    col.mask = 6; // LVCF_WIDTH | LVCF_TEXT
+    col.width = 100;
+    col.text = L"Name";
+    CHECK(SendMessageW(list, 0x1061, 0, (LONG_PTR)&col) == 0); // LVM_INSERTCOLUMNW
+    col.text = L"Value";
+    CHECK(SendMessageW(list, 0x1061, 1, (LONG_PTR)&col) == 1);
+    HWND header = (HWND)SendMessageW(list, 0x101f, 0, 0); // LVM_GETHEADER
+    CHECK(header && IsWindow(header));
+    CHECK(SendMessageW(header, 0x1200, 0, 0) == 2); // HDM_GETITEMCOUNT
+    CHECK(SendMessageW(list, 0x101e, 1, 140)); // LVM_SETCOLUMNWIDTH
+    struct { int left, top, right, bottom; } rect;
+    CHECK(SendMessageW(header, 0x1207, 1, (LONG_PTR)&rect)); // HDM_GETITEMRECT
+    CHECK(rect.left == 100 && rect.right == 240);
+
+    LVITEMW row;
+    test_zero(&row, sizeof(row));
+    row.mask = 3; // LVIF_TEXT | LVIF_IMAGE
+    row.text = L"Key";
+    row.image = 1;
+    CHECK(SendMessageW(list, 0x104d, 0, (LONG_PTR)&row) == 0); // LVM_INSERTITEMW
+    CHECK(SendMessageW(list, 0x1004, 0, 0) == 1);
+    row.subitem = 1;
+    row.text = L"Data";
+    CHECK(SendMessageW(list, 0x1074, 0, (LONG_PTR)&row)); // LVM_SETITEMTEXTW
+    WORD text[32];
+    row.text = text;
+    row.capacity = 32;
+    CHECK(SendMessageW(list, 0x1073, 0, (LONG_PTR)&row) == 4); // LVM_GETITEMTEXTW
+    CHECK(same_text(text, L"Data"));
+    row.subitem = 0;
+    CHECK(SendMessageW(list, 0x1073, 0, (LONG_PTR)&row) == 3 && same_text(text, L"Key"));
+    row.state = row.state_mask = 2; // LVIS_SELECTED
+    CHECK(SendMessageW(list, 0x102b, 0, (LONG_PTR)&row)); // LVM_SETITEMSTATE
+    CHECK(SendMessageW(list, 0x1032, 0, 0) == 1); // LVM_GETSELECTEDCOUNT
+    CHECK(SendMessageW(list, 0x1008, 0, 0)); // LVM_DELETEITEM
+    CHECK(!SendMessageW(list, 0x1004, 0, 0) && !SendMessageW(list, 0x1032, 0, 0));
+    CHECK(DestroyWindow(list) && !IsWindow(header));
+}
+
+void mainCRTStartup(void) {
+    initialize_controls();
+    register_class(L"CommonParent", parent_proc);
+    HWND parent = create_window(L"CommonParent", L"", 0);
+    CHECK(!IsThemeActive());
+    CHECK(!OpenThemeData(parent, L"ListView") && !GetWindowTheme(parent));
+    CHECK(GetThemeSysColor(0, 5) == GetSysColor(5)); // COLOR_WINDOW
+    CHECK(GetThemeSysColor(0, 8) == GetSysColor(8)); // COLOR_WINDOWTEXT
+    HANDLE images = make_images();
+    test_tree(parent, images);
+    test_list(parent, images);
+    CHECK(ImageList_Remove(images, 0) && ImageList_GetImageCount(images) == 1);
+    CHECK(ImageList_Destroy(images));
+    int error = extra_controls(parent);
+    if (error) test_fail("extra controls\n", error);
+    CHECK(DestroyWindow(parent));
+    CHECK(UnregisterClassW(L"CommonParent", instance));
+    test_out("user_common ok\n");
+    ExitProcess(0);
+}

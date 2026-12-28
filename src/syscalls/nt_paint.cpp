@@ -1,3 +1,5 @@
+#include <algorithm>
+#include "frame_geometry.hpp"
 #include "boot.hpp"
 #include "gdi.hpp"
 #include "kernel_client.hpp"
@@ -64,6 +66,39 @@ NTSYS(NtUserUpdateWindow) { return redraw(c, c.arg(0), 0, update_now); }
 NTSYS(NtUserRedrawWindow) {
     if (c.arg(2)) return fail(50); // HRGN is not a client RECT.
     return redraw(c, c.arg(0), c.arg(1), c.arg32(3));
+}
+
+NTSYS(NtUserScrollWindowEx) {
+    // Repaint the affected area instead of retaining pixels from stale rows.
+    WindowRequest lookup{WindowOp::Lookup};
+    lookup.window.hwnd = c.arg(0);
+    auto target = client().window(lookup);
+    if (target.error) return fail(target.error);
+    auto& w = target.window;
+    auto f = frame_insets(w);
+    Rect r{0, 0, w.width - f.left - f.right, w.height - f.top - f.bottom};
+    auto& vm = AddressSpace::get();
+    for (auto ptr : {c.arg(3), c.arg(4)}) {
+        if (!ptr) continue;
+        if (!vm.readable(ptr, sizeof(Rect))) return fail(998);
+        auto clip = *gp<Rect>(ptr);
+        r.left = std::max(r.left, clip.left);
+        r.top = std::max(r.top, clip.top);
+        r.right = std::min(r.right, clip.right);
+        r.bottom = std::min(r.bottom, clip.bottom);
+    }
+    if ((!c.arg32(1) && !c.arg32(2)) || r.left >= r.right || r.top >= r.bottom) r = {};
+    if (c.arg(6) && !vm.writable(c.arg(6), sizeof(r))) return fail(998);
+    if (c.arg(5) && !set_update_region(c.arg(5), r.left, r.top, r.right, r.bottom)) return fail(6);
+    if (c.arg(6)) *gp<Rect>(c.arg(6)) = r;
+    if (!r.right) return 1; // NULLREGION
+    QueueRequest req{QueueOp::Invalidate};
+    req.msg.hwnd = w.hwnd;
+    req.first = 1;
+    req.msg.wparam = pack(r.left, r.top);
+    req.msg.lparam = pack(r.right, r.bottom);
+    req.flags = invalidate | ((c.arg32(7) & 4) ? erase : 0);
+    return ok(client().user_queue(req).status) ? 2 : fail(1400);
 }
 
 NTSYS(NtUserGetUpdateRect) {

@@ -205,6 +205,43 @@ NTSYS(NtUserMoveWindow) {
                                         i32(c.arg32(4)), no_order | no_activate | (c.arg32(5) ? 0 : no_redraw)});
 }
 
+u64 maximize(Call& c, const WindowInfo& w, WindowCompletion done = {}) {
+    WindowRequest req{WindowOp::Monitor};
+    req.window.hwnd = w.hwnd;
+    auto monitor = client().window(req);
+    if (monitor.error) return fail(monitor.error);
+    auto& m = monitor.window;
+    return position(c, w, {w.hwnd, 0, m.x, m.y, m.width, m.height, no_order | show}, 3, std::move(done));
+}
+
+NTSYS(NtUserSetWindowPlacement) {
+    struct Placement { u32 length, flags, show; i32 min_x, min_y, max_x, max_y; WindowRect normal; };
+    if (!AddressSpace::get().readable(c.arg(1), sizeof(Placement))) return fail(998);
+    auto placement = *gp<Placement>(c.arg(1));
+    if (placement.length != sizeof(Placement) || placement.show > 11) return fail(87);
+    auto current = lookup(c.arg(0));
+    if (current.error) return fail(current.error);
+    auto r = placement.normal;
+    i64 width = i64(r.right) - r.left, height = i64(r.bottom) - r.top;
+    if (width < 0 || height < 0 || width > INT32_MAX || height > INT32_MAX) return fail(87);
+    auto hwnd = current.window.hwnd;
+    WindowPos pos{hwnd, 0, r.left, r.top, i32(width), i32(height), no_order};
+    int command = placement.show;
+    // Placement returns success, not the previous visibility like ShowWindow.
+    auto success = [](Call&, u64) -> u64 { return 1; };
+    if (command == 3) {
+        pos.flags |= no_activate;
+        return position(c, current.window, pos, -1, [hwnd, success](Call& next, u64) {
+            auto w = lookup(hwnd);
+            if (w.error) return fail(w.error);
+            return maximize(next, w.window, success);
+        });
+    }
+    pos.flags |= command ? show : hide;
+    if (!command || command == 4 || command == 7 || command == 8) pos.flags |= no_activate;
+    return position(c, current.window, pos, command, success);
+}
+
 NTSYS(NtUserShowWindow) { return show_window(c, c.arg(0), i32(c.arg32(1))); }
 } // namespace
 
@@ -215,17 +252,8 @@ u64 show_window(Call& c, u64 hwnd, int command) {
     auto& w = current.window;
     WindowPos pos{hwnd, 0, w.x, w.y, w.width, w.height, no_order | no_size | no_move | (command ? show : hide)};
     if (!command || command == 4 || command == 7 || command == 8) pos.flags |= no_activate;
-    if (command == 3) {
-        WindowRequest req{WindowOp::Monitor};
-        req.window.hwnd = hwnd;
-        auto monitor = client().window(req);
-        if (monitor.error) return fail(monitor.error);
-        pos.x = monitor.window.x;
-        pos.y = monitor.window.y;
-        pos.width = monitor.window.width;
-        pos.height = monitor.window.height;
-        pos.flags &= ~(no_size | no_move);
-    } else if ((command == 1 || command == 9 || command == 10) && (w.style & (maximized | minimized))) {
+    if (command == 3) return maximize(c, w);
+    if ((command == 1 || command == 9 || command == 10) && (w.style & (maximized | minimized))) {
         auto normal = lookup(hwnd, 1);
         if (normal.error) return fail(normal.error);
         pos.x = normal.window.x;

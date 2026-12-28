@@ -25,6 +25,8 @@ __declspec(dllimport) BOOL ValidateRect(HANDLE, const RECT*);
 __declspec(dllimport) BOOL GetUpdateRect(HANDLE, RECT*, BOOL);
 __declspec(dllimport) BOOL UpdateWindow(HANDLE);
 __declspec(dllimport) BOOL RedrawWindow(HANDLE, const RECT*, HANDLE, DWORD);
+__declspec(dllimport) HANDLE WindowFromDC(HANDLE);
+__declspec(dllimport) int ScrollWindowEx(HANDLE, int, int, const RECT*, const RECT*, HANDLE, RECT*, DWORD);
 __declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
@@ -48,6 +50,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG
         PAINTSTRUCT ps;
         HANDLE dc = BeginPaint(hwnd, &ps);
         CHECK(dc && ps.dc == dc && !ps.erase);
+        CHECK(WindowFromDC(dc) == hwnd);
         CHECK(!GetUpdateRect(hwnd, 0, 0));
         ++paints;
         painted = ps.rect;
@@ -92,6 +95,10 @@ void mainCRTStartup(void) {
     CHECK(GetUpdateRect(w, &r, 0) && r.left == 40);
     CHECK(ValidateRect(w, &right));
     CHECK(!GetUpdateRect(w, &r, 0) && !r.right && !r.bottom);
+    CHECK(ScrollWindowEx(w, 0, 20, &first, &left, 0, &r, 2) == 2);
+    CHECK(r.left == 0 && r.top == 2 && r.right == 12 && r.bottom == 16);
+    CHECK(GetUpdateRect(w, &r, 0) && r.top == 2 && r.bottom == 16);
+    CHECK(UpdateWindow(w));
     HANDLE front = create_window(name, L"front", w);
     HANDLE back = create_window(name, L"back", w);
     CHECK(InvalidateRect(front, 0, 1) && InvalidateRect(back, 0, 1));

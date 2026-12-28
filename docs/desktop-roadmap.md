@@ -85,9 +85,15 @@ KDE XWayland 200% 缩放下，从菜单打开上述文件，追加 `q`，同一�
 
 ## M3：通用桌面应用
 
-### P9.12 公共控件（部分基础）
+### P9.12 公共控件（基础交互与 Regedit 键值往返通过）
 
-完善 SxS、COMCTL32 v5/v6 激活和类注册、ImageList、ListView/Header、TreeView、Toolbar、StatusBar、Tooltip、TabControl、ProgressBar、TrackBar 及主题回退。以 Regedit 展开树、切换列表、调整列宽、属性对话框和隔离测试键值读写验收。
+`user_common`、`user_common6` 在 Xvfb 分别验证默认 COMCTL32 v5 和嵌入清单激活的 WinSxS v6，检查 DLL 主版本、类初始化与创建、ImageList 增删、TreeView 展开和 Unicode 选择通知、ListView/Header 列宽与行选择。两版还覆盖 Toolbar 按钮状态、StatusBar 分区文本、Tooltip 文本更新、TabControl 选择、ProgressBar 与 TrackBar 范围，以及无活动主题时的系统颜色回退。
+
+**Xvfb**：在独立 GUI root 副本清除旧的 Regedit 布局，预置 `HKCU\P912Test` 下的 `Marker` 字符串。原版 Regedit 展开当前用户树、切换键并刷新列表，拖动首列加宽 54 像素，在“编辑字符串”中将 `start` 改为 `xvfb912`。退出后独立 guest 回读一致，重开恢复窗口大小、列宽和选中项。`user_position`、`user_paint`、`user_glyph` 回归覆盖窗口布局、滚动重绘、DC 所属窗口和字形映射。
+
+**实际 KDE XWayland（3840×2160，200%）**：折叠再展开当前用户树，在 Control Panel 与测试键间切换，拖宽首列，打开属性并改为 `desk912`。点击确定后列表同步，关闭退出码为 0，独立 guest 回读一致。
+
+范围限进程默认清单与经典主题回退，未验收动态激活上下文切换、完整主题外观或人工视觉体验。树和列表的部分图标仍为空白；滚动采用受影响区域重绘，未覆盖移动子窗。已有异常小的保存布局仍可能使窗口过小。
 
 ### P9.13 第三方应用（部分基础）
 

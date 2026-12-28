@@ -172,6 +172,8 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
     if (message >= 0x132 && message <= 0x138) return default_control_brush(wp, message);
     auto& vm = AddressSpace::get();
     switch (message) {
+        case 0x55: // WM_NOTIFYFORMAT: NF_QUERY for a Unicode parent
+            return lp == 3 ? 2 : 0; // NFR_UNICODE
         case 0x100: // WM_KEYDOWN
         case 0x104: { // WM_SYSKEYDOWN
             if ((lp & (1u << 30)) && wp == pending_menu_key) return 0;

@@ -83,6 +83,10 @@ run user_combo "user_combo ok"
 run user_scroll "user_scroll ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
     run user_control "user_control ok"
+    run user_common "user_common ok"
+    if [ -d "${NTEMU_ROOT:-rootfs}/Windows/WinSxS/Manifests" ]; then
+        run user_common6 "user_common ok"
+    fi
 fi
 run user_dialog "user_dialog ok"
 run user_paint "user_paint ok"

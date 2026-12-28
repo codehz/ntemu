@@ -312,7 +312,7 @@ NTSYS(NtGdiGetRandomRgn) {
             if (!d->mapping.clip) return 0;
             dest->rects = *d->mapping.clip;
             break;
-        case 4: dest->rects = box_region(d->clip.shift(d->x,d->y)); break;
+        case 4: dest->rects = box_region(d->clip.shift(d->screen_x, d->screen_y)); break;
         default: return 0;
     }
     publish_region(*dest);
@@ -323,6 +323,6 @@ NTSYS(NtGdiGetDCPoint) {
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
     if (!d || c.arg32(1) != 0x60 || !AddressSpace::get().writable(c.arg(2),sizeof(DcPoint))) return 0;
-    *gp<DcPoint>(c.arg(2)) = {i32(d->x),i32(d->y)};
+    *gp<DcPoint>(c.arg(2)) = {i32(d->screen_x), i32(d->screen_y)};
     return 1;
 }

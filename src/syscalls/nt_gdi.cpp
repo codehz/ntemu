@@ -92,6 +92,8 @@ struct DC {
     u32 selected = 0; // GDI32 writes DC_ATTR.font before NtGdiSelectFont.
     Mapping mapping{};
     std::vector<SavedDC> saved{};
+    u64 hwnd = 0;
+    i64 screen_x = 0, screen_y = 0;
 };
 struct RegionAttr {
     u32 flags, complexity;
@@ -241,6 +243,7 @@ u64 acquire_dc(u64 hwnd, bool window) {
         std::lock_guard guard(lock);
         return new_dc(std::move(d));
     }
+    d.hwnd = hwnd;
     // Window coordinates are relative to the parent's client origin. Intersect
     // each ancestor's client area before advancing into the next coordinate space.
     for (unsigned depth = 0; depth < 256; ++depth) {
@@ -268,6 +271,8 @@ u64 acquire_dc(u64 hwnd, bool window) {
             if (!d.target) return 0;
             Box extent{0,0,d.target->width,d.target->height};
             d.clip = d.clip.intersect(extent.shift(-d.x,-d.y));
+            d.screen_x = d.x + w.x;
+            d.screen_y = d.y + w.y;
             std::lock_guard guard(lock);
             return new_dc(std::move(d));
         }
@@ -786,14 +791,18 @@ NTSYS(NtGdiGetRealizationInfo) {
     auto& vm = AddressSpace::get();
     if (!vm.readable(c.arg(1), 4)) return 0;
     auto size = *gp<u32>(c.arg(1));
-    if ((size != 16 && size != sizeof(Realization)) || !vm.writable(c.arg(1), size)) return 0;
+    // Win11 Uniscribe requests the extended record before reading the cmap.
+    if (size != 16 && size != sizeof(Realization) && size != 0x32c) return 0;
+    if (!vm.writable(c.arg(1), size)) return 0;
     std::lock_guard guard(lock);
     auto d = lookup_dc(c.arg(0));
     auto ft = glyph_face(c);
     if (!d || !ft) return 0;
     // Uniscribe caches glyph indices per realization, not per DC.
-    Realization info{size, FT_IS_SCALABLE(ft) ? 3u : 1u, 0, u32(d->attr->font), 1, u16(ft->face_index), 0};
-    memcpy(gp<void>(c.arg(1)), &info, size);
+    auto id = u32(d->attr->font);
+    Realization info{size, FT_IS_SCALABLE(ft) ? 3u : 1u, id, id, 1, u16(ft->face_index), 0};
+    memcpy(gp<void>(c.arg(1)), &info, std::min<size_t>(size, sizeof(info)));
+    if (size > sizeof(info)) memset(gp<u8>(c.arg(1)) + sizeof(info), 0, size - sizeof(info));
     return 1;
 }
 
@@ -1260,6 +1269,20 @@ NTSYS(NtGdiExtTextOutW) {
     return out.finish(d->clip);
 }
 }  // namespace
+
+bool set_update_region(u64 handle, i32 left, i32 top, i32 right, i32 bottom) {
+    std::lock_guard guard(lock);
+    auto o = find(handle, region_type);
+    if (!o || !set_rect(o->rects, left, top, right, bottom)) return false;
+    publish_region(*o);
+    return true;
+}
+
+NTSYS(NtUserWindowFromDC) {
+    std::lock_guard guard(lock);
+    auto d = lookup_dc(c.arg(0));
+    return d ? d->hwnd : 0;
+}
 
 u64 default_control_brush(u64 dc, u32 message) {
     std::lock_guard guard(lock);
