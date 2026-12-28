@@ -11,6 +11,11 @@ namespace nt {
 
 enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
+enum class UserOp : u32 {
+    OpenStation, CreateStation, GetStation, SetStation, OpenDesktop, CreateDesktop,
+    GetDesktop, SetDesktop, InputDesktop, Query, EnumStations, EnumDesktops
+};
+
 enum class JobAction : u32 { Create, Open, Assign, Contains, Limits, Query, Terminate, Associate };
 namespace proto {
 
@@ -99,6 +104,7 @@ enum class Op : u32 {
     TerminateService = 94,  // SCM: guest pid -> status
     SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
     GetConsole = 96,        // guest pid -> status, socket bytes on success
+    UserObject = 97,        // UserOp, server object, access, name, thread id
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

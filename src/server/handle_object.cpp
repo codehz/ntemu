@@ -374,7 +374,13 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
-            if (!(options & 2) && !duplicate_access(ss.find_object(it->second.objid)->type, it->second.access, access)) {
+            auto type = ss.find_object(it->second.objid)->type;
+            if ((type == ObjType::Desktop || type == ObjType::WindowStation) &&
+                source->second->proc->session_id != dest.proc->session_id) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            if (!(options & 2) && !duplicate_access(type, it->second.access, access)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }

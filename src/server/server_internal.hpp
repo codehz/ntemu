@@ -112,6 +112,10 @@ struct Server {
     static void set_gate_state(ProcState& ps, u64 tid, bool suspended);
 
 
+    void init_user(NtSession& session);
+    NTSTATUS bind_user(ProcState& child, ProcState* parent, Thread* creator, Thread& initial);
+    void handle_user(Conn& conn, BufIn& in);
+
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status);
 
     bool last_thread_of(ProcState& ps, const Thread& th);

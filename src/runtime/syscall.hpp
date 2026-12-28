@@ -89,6 +89,7 @@ void trap_thread_init(Thread* th);
 void trap_thread_cleanup();
 void enter_guest(u64 context_ptr, u64 ntdll_base, u64 stack_rsp, u64 entry);
 [[noreturn]] void exit_process(u32 status);
+void release_thread_desktop(u64 tid);
 void exit_current_thread(u32 status);
 void dump_state(ucontext_t* uc, u64 addr);
 ThreadControl* map_thread_gate(int fd);

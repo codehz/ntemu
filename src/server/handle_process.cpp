@@ -63,6 +63,8 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto p = ps->proc = std::make_shared<Process>();
     p->session_id = SessionManager::services;
     auto t = std::make_shared<Thread>();
+    auto binding = bind_user(*ps, nullptr, nullptr, *t);
+    if (!ok(binding)) return binding;
     p->sync_fd = make_wait_fd();
     t->sync_fd = make_wait_fd();
     host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -206,6 +208,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 thread_obj = ss.add_object(t);
             auto ps = make_proc_state();
             ps->proc = p;
+            bind_user(*ps, nullptr, nullptr, *t);
             ps->proc_obj = proc_obj;
             ps->parent_pid = 0;
             ps->create_time = p->create_time;
@@ -236,6 +239,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w64(auth);
             o.w32(p->session_id);
             o.w32(ss.sessions.active_console_id);
+            o.wstr(ss.procs.at(pid)->desktop_name);
             reply(conn, o);
             break;
         }
@@ -513,6 +517,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             std::u16string cmdline = service ? u"\"" + image + u"\"" : in.rstr();
             std::u16string cwd = service ? u"C:\\Windows\\System32\\" : in.rstr();
+            auto desktop = service ? std::u16string{} : in.rstr();
             u32 flags = service ? 0 : in.r32();
             u32 n = service ? 0 : in.r32();
             std::vector<InheritedHandle> inh;
@@ -605,6 +610,14 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             p->sync_fd = pfd;
             t->sync_fd = tfd;
             u64 pid = p->pid, tid = t->tid;
+            auto ps = make_proc_state();
+            ps->proc = p;
+            ps->desktop_name = std::move(desktop);
+            s = bind_user(*ps, service ? nullptr : parent->second.get(), conn.thread.get(), *t);
+            if (!ok(s)) {
+                reply_status(conn, s);
+                break;
+            }
             int notification = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
             if (notification < 0) {
                 reply_status(conn, st::NO_MEMORY);
@@ -612,8 +625,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             u64 proc_obj = ss.add_object(p);
             u64 thread_obj = ss.add_object(t);
-            auto ps = make_proc_state();
-            ps->proc = p;
             ps->proc_obj = proc_obj;
             ps->parent_pid = conn.pid;
             ps->create_time = p->create_time;
@@ -855,6 +866,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.wstr(ps.proc->image_path);
             o.wstr(ps.proc->command_line);
             o.wstr(ps.boot_cwd);
+            o.wstr(ps.desktop_name);
             o.w8(tit->second->suspended.load() ? 1 : 0);
             o.w32(static_cast<u32>(ps.inherited.size()));
             for (auto& h : ps.inherited) {

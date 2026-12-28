@@ -39,7 +39,7 @@ const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Section", "Event", "Mutant",
                                   "Semaphore", "Timer", "Key", "Process", "Thread", "Token",
                                   "IoCompletion", "Port", "Pipe", "Other", "WaitCompletionPacket", "TpWorkerFactory",
-                                  "RegistryTransaction", "Job"};
+                                  "RegistryTransaction", "Job", "WindowStation", "Desktop"};
     return names[static_cast<int>(t)];
 }
 

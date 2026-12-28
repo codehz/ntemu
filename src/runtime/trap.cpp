@@ -335,6 +335,7 @@ void trap_thread_cleanup() {
     // Forced exits bypass NtTerminateThread on the victim. No more guest
     // submissions are possible here; keep its stack mapped through the CQEs.
     th->rundown_io();
+    release_thread_desktop(th->tid);
     {
         std::lock_guard lk(process().threads_mu);
         process().local_threads.erase(th->tid);

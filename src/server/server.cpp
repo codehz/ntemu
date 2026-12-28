@@ -23,6 +23,9 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             return reply(conn, out, status == st::PENDING ? fd : -1);
         }
+        case Op::UserObject:
+            if (in_fd >= 0) ::close(in_fd);
+            return handle_user(conn, in);
         case Op::SetConsole:
         case Op::GetConsole: {
             if (in_fd >= 0) ::close(in_fd);

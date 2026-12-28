@@ -52,6 +52,7 @@ run security "security ok"
 run namespace "namespace ok"
 run lpc "lpc ok"
 run csr "csr ok"
+run desktop "desktop ok"
 python3 tests/csr_session.py "$ntemu" "$dir/csr.exe" || fail=1
 run alpc "alpc ok"
 run alpc_sid "alpc sid ok"

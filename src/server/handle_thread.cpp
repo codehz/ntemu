@@ -58,6 +58,7 @@ void Server::handle_thread(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto t = std::make_shared<Thread>();
+            t->desktop = ps.default_desktop;
             t->pid = ps.proc->pid;
             t->tid = k.alloc_thread_id();
             t->start = start;

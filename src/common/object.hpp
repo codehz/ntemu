@@ -16,7 +16,7 @@ namespace nt {
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
     Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory,
-    RegistryTransaction, Job
+    RegistryTransaction, Job, WindowStation, Desktop
 };
 
 const char* type_name(ObjType t);
@@ -28,6 +28,7 @@ inline bool is_registry_object(ObjType t) {
 }
 
 inline bool transferable_type(ObjType t) {
+    if (t == ObjType::WindowStation || t == ObjType::Desktop) return true;
     if (t == ObjType::Directory || t == ObjType::SymbolicLink) return true;
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
            t == ObjType::Semaphore || t == ObjType::Timer || t == ObjType::IoCompletion ||
@@ -35,6 +36,7 @@ inline bool transferable_type(ObjType t) {
 }
 
 inline bool duplicate_access(ObjType type, u32 source, u32& access) {
+    if (type == ObjType::WindowStation || type == ObjType::Desktop) return !(access & ~source);
     if (type != ObjType::File && type != ObjType::Token && !is_registry_object(type)) return true;
     const bool file = type == ObjType::File, token = type == ObjType::Token;
     u32 mapped = access & 0x0dffffff;
@@ -110,6 +112,7 @@ struct UserApc {
 };
 
 struct Thread : Object {
+    std::shared_ptr<Object> desktop;
     Thread() : Object(ObjType::Thread) {}
     std::atomic<std::shared_ptr<struct Token>> impersonation;
     u64 pid = 0;  // owning process

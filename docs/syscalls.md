@@ -80,7 +80,7 @@
 - `NtOpenDirectoryObject` `NtCreateDirectoryObject` `NtCreateDirectoryObjectEx` `NtQueryDirectoryObject`
 - `NtCreateSymbolicLinkObject` `NtOpenSymbolicLinkObject` `NtQuerySymbolicLinkObject`
 
-对象名称按目录逐级解析，默认区分大小写，支持 `OBJ_CASE_INSENSITIVE`、目录句柄相对名称、链接重解析和循环检测。`Local` 指向当前模拟会话 1 的 `BaseNamedObjects`，`Global` 指向根下的 `BaseNamedObjects`。非永久目录在最后一个句柄关闭且子项释放后回收。
+对象名称按目录逐级解析，默认区分大小写，支持 `OBJ_CASE_INSENSITIVE`、目录句柄相对名称、链接重解析和循环检测。`Local` 指向进程会话的 `BaseNamedObjects`，`Global` 指向根下的 `BaseNamedObjects`。服务会话 0 直接使用根目录，交互会话 1 使用 `\Sessions\1`。非永久目录在最后一个句柄关闭且子项释放后回收。
 - `NtDeletePrivateNamespace` `NtDisplayString` `NtFlushProcessWriteBuffers`
 - `NtQueryLicenseValue` `NtQuerySystemEnvironmentValueEx` `NtSetSystemEnvironmentValueEx`
 - `NtApphelpCacheControl` `NtManageHotPatch` `NtIsUILanguageComitted`
@@ -117,7 +117,9 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 终端输入启用 `ENABLE_PROCESSED_INPUT` 时，即使没有挂起的读取，Ctrl+C 也会广播控制事件。正在等待输入的 `ReadConsoleW` 丢弃未完成行，成功返回零字符并设置 `ERROR_OPERATION_ABORTED`。关闭处理模式后 Ctrl+C 作为字符 `0x03` 读取。此行为针对终端输入字节，不转发外部 `kill -INT`。
 
-每个实例的 Session 1 持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
+每个 NT 会话独立持有只读 `SharedSection` 和 `ApiPort`。CSR 在客户侧处理 USER32 连接、创建子进程通知和 SxS 激活上下文查询，不运行独立 CSR 进程。短接收缓冲区返回 `STATUS_BUFFER_TOO_SMALL` 并报告所需字节数，不执行请求；未支持的 API 通过回复的 `ReturnValue` 报错。
+
+系统服务运行在非交互会话 0，普通程序默认进入活动控制台会话 1，控制台的创建与分离不改变会话。交互会话默认桌面为 `WinSta0\Default`。支持窗口站和桌面的创建、打开、枚举、查询、绑定及 `STARTUPINFO.lpDesktop` 选择；窗口站绑定到进程，桌面绑定到线程。尚不支持动态登录、切换输入桌面、完整安全描述符检查、窗口及消息循环。
 
 `NTSVCS`、`EPMAPPER`、`DNSRESOLVER` 和 `NTEMU-WINHTTP` 使用原生宿主的普通 ALPC 端口。SCM 使用 LocalSystem，EPM 与 DNS 配置查询共用 NetworkService，WinHTTP 使用 LocalService。EPM 按本代监听记录匹配接口和版本，可解析 SCM 和 DNS 端点。WinHTTP 的环境代理按调用进程隔离，等待本地 PAC 下载期间其他客户仍可查询 SCM。
 

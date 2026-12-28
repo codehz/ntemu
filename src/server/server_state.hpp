@@ -300,6 +300,8 @@ struct ProcState {
     u64 auth = 0;
     u64 initial_tid = 0;
     std::u16string boot_cwd;
+    std::u16string desktop_name;
+    std::shared_ptr<Object> window_station, default_desktop;
     std::string boot_console;
     u32 boot_console_flags = 0;
     u32 boot_console_group = 0;
@@ -395,6 +397,8 @@ struct ServerTimer : Object {
 struct NtSession {
     u32 id;
     std::u16string name;
+    std::shared_ptr<Object> input_desktop{};
+    std::map<std::u16string, std::weak_ptr<Object>> stations{};
 };
 
 struct SessionManager {
@@ -410,6 +414,9 @@ struct KernelState {
     void invalidate_endpoints();
     void mark_exited(ProcState& ps) {
         ps.exited = true;
+        ps.window_station.reset();
+        ps.default_desktop.reset();
+        for (auto& [tid, thread] : ps.threads) thread->desktop.reset();
         if (!ps.system_kind.empty()) invalidate_endpoints();
     }
     struct Endpoint;

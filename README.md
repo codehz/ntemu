@@ -85,7 +85,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 | `x18` 存 TEB，主机代码用独立 x18 | `GS` 基址存 TEB（`arch_prctl(ARCH_SET_GS)`），主机代码使用 Linux `FS` TLS，两者共存 |
 | 映射 ntdll/exe，构造 PEB/TEB/ProcessParameters/KUSER_SHARED_DATA，跳转 `LdrInitializeThunk` | 相同；x64 `CONTEXT` 作为参数传入，`NtContinue` 恢复寄存器后进入 `RtlUserThreadStart` |
 | Microsoft ntdll 加载器加载 DLL、解析 API Set、调用 DllMain | 相同；API Set schema 取自 `apisetschema.dll` 的 `.apiset` 节 |
-| win32k 会话 | csrss 替身：`\Sessions\1\Windows\SharedSection` + ApiPort（`NtConnectPort`/`NtAlpcSendWaitReceivePort`），供 kernelbase 初始化读取静态服务器数据 |
+| win32k 会话 | 服务会话 0 与交互会话 1，独立的 CSR `SharedSection`、`ApiPort` 和本地命名对象；支持窗口站、线程桌面及子进程桌面选择，不包含窗口和消息循环 |
 | 每进程独立内核 + 共享会话 | kernel server 管理进程/线程、命名对象、文件共享模式和 section；客户端通过 Unix socket RPC 取得对象和 fd，同步对象的状态操作与等待使用会话共享的 `/dev/ntsync` |
 
 模块：

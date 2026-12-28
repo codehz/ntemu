@@ -31,6 +31,7 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     ids.auth = in.r64();
     ids.session_id = in.r32();
     ids.active_console_id = in.r32();
+    ids.desktop = in.rstr();
     return ids;
 }
 
@@ -249,7 +250,7 @@ NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 s
 }
 
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
-                                               const std::u16string& cwd, u32 flags,
+                                               const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
                                                u32 console_flags, u32 console_group) {
@@ -257,6 +258,7 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     o.wstr(image_path);
     o.wstr(cmdline);
     o.wstr(cwd);
+    o.wstr(desktop);
     o.w32(flags);
     o.w32(static_cast<u32>(inherited.size()));
     for (auto& h : inherited) {
@@ -410,6 +412,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     ai.image_path = in.rstr();
     ai.cmdline = in.rstr();
     ai.cwd = in.rstr();
+    ai.desktop = in.rstr();
     ai.suspended = in.r8() != 0;
     u32 n = in.r32();
     for (u32 i = 0; i < n && in.ok; ++i) {

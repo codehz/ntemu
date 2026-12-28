@@ -90,13 +90,15 @@ void Server::init_namespace() {
     }
     publish(u"\\KnownDlls\\KnownDllPath", std::make_shared<SymbolicLink>(u"C:\\Windows\\System32"));
 
-    for (const auto& [id, session] : ss.sessions.entries) {
+    for (auto& [id, session] : ss.sessions.entries) {
         const auto prefix = session_prefix(id);
         if (id) directory(prefix);
         const auto base = prefix + u"\\BaseNamedObjects";
         directory(base);
         directory(prefix + u"\\AppContainerNamedObjects");
         directory(prefix + u"\\Windows");
+        directory(prefix + u"\\Windows\\WindowStations");
+        init_user(session);
         publish(base + u"\\Global", std::make_shared<SymbolicLink>(u"\\BaseNamedObjects"));
         publish(base + u"\\Local", std::make_shared<SymbolicLink>(base));
 
@@ -279,6 +281,7 @@ void Server::set_gate_state(ProcState& ps, u64 tid, bool suspended) {
 }
 
 bool Server::mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
+    th->desktop.reset();
     if (!th->exited) {
         if (th->terminating) status = th->termination_status;
         th->exited = true;

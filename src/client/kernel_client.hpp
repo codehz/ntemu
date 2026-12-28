@@ -21,7 +21,17 @@ struct EndpointState {
     u64 generation = 0;
 };
 
+struct UserReply {
+    NTSTATUS status = st::UNSUCCESSFUL;
+    u64 id = 0;
+    u32 access = 0;
+    bool visible = false;
+    std::u16string name;
+    std::vector<std::u16string> names;
+};
+
 struct ProcIds {
+    std::u16string desktop;
     u32 session_id = 0, active_console_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
@@ -56,6 +66,7 @@ struct AttachProcessInfo {
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
     u64 parent_pid = 0, create_time = 0;
     std::u16string image_path, cmdline, cwd;
+    std::u16string desktop;
     bool suspended = false;
     bool local_system = false;
     std::vector<InheritedHandle> inherited;
@@ -146,6 +157,7 @@ struct DirEntry {
 
 class KernelClient {
 public:
+    UserReply user_object(UserOp op, u64 id = 0, u32 access = 0, std::u16string_view name = {}, u64 thread = 0);
     ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);
@@ -225,7 +237,7 @@ public:
     void disconnect();
     NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc, int* gate_fd = nullptr);
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
-                                     const std::u16string& cwd, u32 flags,
+                                     const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
                                      u32 console_flags, u32 console_group);

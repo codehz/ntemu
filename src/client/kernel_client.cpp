@@ -162,6 +162,34 @@ NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+UserReply KernelClient::user_object(UserOp op, u64 id, u32 access, std::u16string_view name, u64 thread) {
+    UserReply result;
+    if (name.size() > 255) {
+        result.status = st::OBJECT_NAME_INVALID;
+        return result;
+    }
+    proto::BufOut out;
+    out.w32(static_cast<u32>(op));
+    out.w64(id);
+    out.w32(access);
+    out.wstr(std::u16string(name));
+    out.w64(thread);
+    std::vector<u8> response;
+    call(Op::UserObject, out.b, response);
+    proto::BufIn in(response);
+    result.status = in.r32();
+    if (in.ok && ok(result.status)) {
+        result.id = in.r64();
+        result.access = in.r32();
+        result.name = in.rstr();
+        result.visible = in.r32() != 0;
+        u32 count = in.r32();
+        while (count-- && in.ok) result.names.push_back(in.rstr());
+    }
+    if (!in.ok) result.status = st::UNSUCCESSFUL;
+    return result;
+}
+
 NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     wait_fd = -1;
     if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;

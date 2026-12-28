@@ -188,6 +188,17 @@ NTSYS(NtCreateUserProcess) {
     std::u16string image = read_pp_ustr(pp, 0x60, normalized);
     std::u16string cmdline = read_pp_ustr(pp, 0x70, normalized);
     std::u16string cwd = read_pp_ustr(pp, 0x38, normalized);
+    std::u16string desktop;
+    auto& vm = AddressSpace::get();
+    if (vm.readable(pp + 0xc0, sizeof(UnicodeString))) {
+        const auto us = *gp<UnicodeString>(pp + 0xc0);
+        if (us.Length & 1 || us.Length > us.MaximumLength || us.Length > 1022) return st::INVALID_PARAMETER;
+        if (us.Length) {
+            u64 addr = us.Buffer + (normalized ? 0 : pp);
+            if (!us.Buffer || !vm.readable(addr, us.Length)) return st::ACCESS_VIOLATION;
+            desktop.assign(gp<const char16_t>(addr), us.Length / 2);
+        }
+    }
     LOG_TRACE("[process] NtCreateUserProcess flags=%x thread=%x ppflags=%x image=%s cwd=%s ci=%llx",
               process_flags, thread_flags, pp_flags, narrow(image).c_str(), narrow(cwd).c_str(),
               (unsigned long long)ci_ptr);
@@ -335,7 +346,7 @@ NTSYS(NtCreateUserProcess) {
               child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
               (unsigned long long)std_want[2]);
 
-    auto ci = client().create_process(image, cmdline, cwd, create_flags, inherited, child_console_sock,
+    auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_sock,
                                       std_want[0], std_want[1], std_want[2], console_flags, console_group);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
