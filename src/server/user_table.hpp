@@ -21,7 +21,7 @@ struct UserMenuItem {
     u32 length, unknown34;
     u64 data;
     i32 x, y, width, height; // NtUserGetMenuItemRect uses extents, not right/bottom.
-    u8 unknown50[8];
+    u32 unknown50, text_height;
     u32 caption_width, shortcut_width;
     u64 bitmap, unknown68;
 };

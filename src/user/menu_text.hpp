@@ -16,7 +16,7 @@ struct MenuRun {
     u32 color;
     int underline = -1;
 };
-using MenuMeasured = std::function<u64(Call&, int, int)>;
+using MenuMeasured = std::function<u64(Call&, int caption, int shortcut, int height)>;
 u64 measure_menu(Call&, MenuLabel label, MenuMeasured done);
 u64 paint_menu_text(Call&, std::shared_ptr<Surface>, bool frame, std::vector<MenuRun>, WindowCompletion done);
 } // namespace nt

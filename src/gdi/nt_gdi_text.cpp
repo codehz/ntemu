@@ -7,6 +7,7 @@
 #include "menu_gdi.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "log.hpp"
 
 #include FT_TRUETYPE_TABLES_H
 #include <cmath>
@@ -403,9 +404,13 @@ bool text_extent(Call& c, bool extended) {
     if (count > 65535 || (count && !vm.readable(c.arg(1), count * 2)) || !vm.writable(dest, 8) ||
         (fit && !vm.writable(fit, 4)) || (dx && count && !vm.writable(dx, count * 4))) return false;
     auto guard = lock_gdi();
-    auto f = selected_font(lookup_dc(c.arg(0)));
+    auto d = lookup_dc(c.arg(0));
+    auto f = selected_font(d);
     if (!f) return false;
     FontMeasure measure(*f);
+    if (d && d->submit == DC::Submit::MenuOwner)
+        LOG_TRACE("[menu] height=%d ascent=%d descent=%d", measure.metric.height,
+                  measure.metric.ascent, measure.metric.descent);
     int width = text_run(measure.cr, *f, gp<char16_t>(c.arg(1)), count, gp<i32>(dx), gp<i32>(fit),
                          c.arg32(3), false, 0, 0, c.arg32(extended ? 7 : 4) & 2);
     if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return false;
@@ -470,12 +475,12 @@ NTSYS(NtGdiExtTextOutW) {
 }
 }  // namespace
 
-int menu_text_width(std::u16string_view text) {
-    if (text.empty()) return 0;
+MenuExtent menu_text_extent(std::u16string_view text) {
+    if (text.empty()) return {};
     auto guard = lock_gdi();
     constexpr auto font = menu_font(96);
     FontMeasure measure(font);
-    return text_run(measure.cr, font, text.data(), text.size());
+    return {text_run(measure.cr, font, text.data(), text.size()), measure.metric.height};
 }
 
 void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline) {

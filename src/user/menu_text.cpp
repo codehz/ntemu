@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <cairo/cairo.h>
@@ -56,7 +57,7 @@ struct Measure {
     MenuLabel label;
     MenuMeasured done;
     u32 dc;
-    int widths[2]{};
+    MenuExtent sizes[2]{};
 };
 u64 measure(Call& c, const std::shared_ptr<Measure>& m, int i) {
     for (; i < 2; ++i) {
@@ -68,17 +69,22 @@ u64 measure(Call& c, const std::shared_ptr<Measure>& m, int i) {
             packet.x = text.size(); // +0x40 count, +0x44 output SIZE
             auto finish = [m, i](Call& next, NTSTATUS status, u64 buffer, u32 size) {
                 auto r = reply(status, buffer, size);
-                if (r && r->value && r->bytes == 8 && AddressSpace::get().readable(r->output, 8))
-                    m->widths[i] = *gp<i32>(r->output);
-                else m->widths[i] = menu_text_width(i ? m->label.shortcut : m->label.caption);
+                auto& extent = m->sizes[i];
+                if (r && r->value && r->bytes == sizeof(extent) &&
+                    AddressSpace::get().readable(r->output, sizeof(extent)))
+                    std::memcpy(&extent, gp<void>(r->output), sizeof(extent));
+                if (extent.height <= 0 || extent.width < 0)
+                    extent = menu_text_extent(i ? m->label.shortcut : m->label.caption);
                 return measure(next, m, i + 1);
             };
             if (send_text(c, 81, packet, text, finish)) return 0;
         }
-        m->widths[i] = menu_text_width(text);
+        m->sizes[i] = menu_text_extent(text);
     }
     if (m->dc) release_menu_dc(m->dc);
-    return m->done(c, m->widths[0], m->widths[1]);
+    // Both runs use one font and share a baseline, even for shortcut-only items.
+    auto& [caption, shortcut] = m->sizes;
+    return m->done(c, caption.width, shortcut.width, std::max(caption.height, shortcut.height));
 }
 
 struct Paint {

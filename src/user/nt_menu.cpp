@@ -35,9 +35,10 @@ struct Item {
     bool enabled, checked, separator;
     u64 submenu;
     MenuLabel label;
-    int caption, shortcut;
+    int caption, shortcut, text_height;
     int width() const { return menu_tab_width(caption); }
     int height() const { return menu_row_height(separator); }
+    int text_top(int y) const { return y + (height() - text_height) / 2; }
     bool operator==(const Item&) const = default;
     bool matches(u32 key) const {
         auto upper = [](u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32 : ch; };
@@ -61,7 +62,8 @@ std::vector<Item> entries(u64 handle) {
         auto sub = v.submenu ? reinterpret_cast<const UserMenu*>(base + v.submenu)->handle : 0;
         auto text = reinterpret_cast<const char16_t*>(base + v.text);
         result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), separator, sub,
-                          MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width)});
+                          MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width),
+                          int(v.text_height)});
     }
     return result;
 }
@@ -140,13 +142,14 @@ NTSYS(NtUserThunkedMenuItemInfo) {
     if (text.size() >= 256) return fail(1456);
     MenuLabel label(text);
     auto submit = [handle = c.arg(0), insert = c.flag(3), pos = c.arg32(1), flags, v,
-                   text = std::move(text)](Call&, int caption, int shortcut) mutable -> u64 {
+                   text = std::move(text)](Call&, int caption, int shortcut, int height) mutable -> u64 {
         v.caption_width = caption;
         v.shortcut_width = shortcut;
+        v.text_height = height;
         auto result = client().change_menu(handle, insert, pos, flags, v, text);
         return result == UINT32_MAX ? fail(1456) : 1;
     };
-    if (label.caption.empty() && label.shortcut.empty()) return submit(c, 0, 0);
+    if (label.caption.empty() && label.shortcut.empty()) return submit(c, 0, 0, 0);
     return measure_menu(c, std::move(label), std::move(submit));
 }
 
@@ -249,10 +252,11 @@ struct Popup {
                 cairo_fill(cr);
             }
             int ink = !item.enabled ? 17 : selected == i ? 14 : 7;
-            runs.push_back({item.label.caption, menu_gutter, mid - 7, system_colors[ink],
+            int top = item.text_top(y);
+            runs.push_back({item.label.caption, menu_gutter, top, system_colors[ink],
                             cues ? item.label.mnemonic : -1});
             if (item.shortcut) runs.push_back({item.label.shortcut, width - menu_arrow - item.shortcut,
-                                               mid - 7, system_colors[ink]});
+                                               top, system_colors[ink]});
             color(cr, ink);
             if (item.checked) {
                 cairo_move_to(cr, 6, mid);
@@ -724,7 +728,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
             cairo_rectangle(cr, x, y, item.width(), menu_height);
             cairo_fill(cr);
         }
-        runs.push_back({std::move(item.label.caption), x + 8, y + menu_height / 2 - 7,
+        runs.push_back({std::move(item.label.caption), x + 8, item.text_top(y),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7],
                         active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();

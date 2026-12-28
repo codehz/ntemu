@@ -133,7 +133,7 @@ enum class Op : u32 {
     UserShared = 99,
     CreateMenu = 100,
     DestroyMenu = 101,
-    ChangeMenu = 107, // handle, action, item, flags, MENUITEMINFO fields, caption/shortcut widths, label
+    ChangeMenu = 107, // handle, action, item, flags, MENUITEMINFO fields, caption/shortcut widths, text height, label
     Window = 102,
     Surface = 103,
     Atom = 104, // AtomOp, u32 id, name -> status, then id / refs,pinned,name / count,ids

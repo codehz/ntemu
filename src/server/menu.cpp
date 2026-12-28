@@ -10,7 +10,8 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     auto valid = [&](u64 h) {
         return h && view_->entries[u16(h)].owner == pid && offset(h, UserShared::menu_type);
     };
-    if (!valid(handle) || text.size() >= 256 || v.caption_width > 65535 || v.shortcut_width > 65535)
+    if (!valid(handle) || text.size() >= 256 || v.caption_width > 65535 ||
+        v.shortcut_width > 65535 || v.text_height > 65535)
         return UINT32_MAX;
     auto base = reinterpret_cast<u8*>(view_);
     auto menu = [&](u64 at) { return reinterpret_cast<UserMenu*>(base + at); };
@@ -153,6 +154,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         item.length = text.size();
         item.caption_width = v.caption_width;
         item.shortcut_width = v.shortcut_width;
+        item.text_height = v.text_height;
     }
     if (flags & 0x80) item.bitmap = v.bitmap;
     if (insert) ++m->count;
