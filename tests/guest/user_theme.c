@@ -19,6 +19,8 @@ API BOOL IsThemeActive(void);
 API BOOL IsAppThemed(void);
 API long GetCurrentThemeName(WORD*, int, WORD*, int, WORD*, int);
 API HANDLE OpenThemeData(HANDLE, const WORD*);
+API HANDLE OpenThemeDataForDpi(HANDLE, const WORD*, DWORD);
+API long GetThemeBitmap(HANDLE, int, int, int, DWORD, HANDLE*);
 API BOOL IsThemePartDefined(HANDLE, int, int);
 API long GetThemeColor(HANDLE, int, int, int, DWORD*);
 API long GetThemeEnumValue(HANDLE, int, int, int, int*);
@@ -142,6 +144,36 @@ static void watch(void) {
     ExitProcess(0);
 }
 
+static void check_plateaus(const WORD* name) {
+    HANDLE dc = CreateCompatibleDC(0);
+    Info info = {sizeof(info), 26, -26, 1, 32};
+    DWORD* pixels = 0;
+    HANDLE image = CreateDIBSection(dc, &info, 0, (void**)&pixels, 0, 0);
+    CHECK(dc && image && pixels && SelectObject(dc, image));
+    HANDLE theme = OpenThemeDataForDpi(0, name, 192);
+    CHECK(theme);
+    for (int part = 2; part <= 3; ++part) {
+        Bounds box = {0, 0, 26, 26};
+        test_zero(pixels, 26 * 26 * 4);
+        CHECK(!DrawThemeBackground(theme, dc, part, 5, &box, 0) && GdiFlush());
+        // A stretched 13px frame repeats every pixel in 2x2 blocks.
+        unsigned detail = 0;
+        for (int y = 0; y < 26; y += 2)
+            for (int x = 0; x < 26; x += 2) {
+                DWORD* p = pixels + y * 26 + x;
+                if (p[0] != p[1] || p[0] != p[26] || p[0] != p[27]) ++detail;
+            }
+        HANDLE native = 0;
+        if (!GetThemeBitmap(theme, part, 1, 4, 1, &native) && native) {
+            CHECK(detail > 8);
+        } else {
+            // On 96-only sessions the loader omits the second plateau.
+            CHECK(!detail && pixels[13 * 26 + 13]);
+        }
+    }
+    CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
+}
+
 static void watch_colors(void) {
     register_class(L"PaletteWatcher", DefWindowProcW);
     HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
@@ -196,6 +228,8 @@ void mainCRTStartup(void) {
         CHECK(light == 3 && dark == 5 && lookup(L"ImmersiveSystemAccent") == 4);
         DWORD white = lookup(L"ImmersiveSystemTextDarkTheme");
         CHECK(white != 0xffffffff && (color(100, white, 1, 0) & 0xffffff) == 0xffffff);
+        check_plateaus(L"Button");
+        check_plateaus(L"DarkMode_DarkTheme::Button");
         test_out("immersive colors ok\n");
         ExitProcess(0);
     }

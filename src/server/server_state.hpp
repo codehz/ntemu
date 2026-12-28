@@ -452,6 +452,7 @@ struct KernelState {
         std::erase_if(session.bitmaps, [&](const auto& pair) { return pair.second.producer == ps.proc->pid; });
         if (session.theme_publisher == ps.proc->pid) {
             session.switch_theme(false);
+            for (unsigned i = 0; i < 8; ++i) session.user_table->set_button_image(i, 0);
             auto& control = session.theme_control;
             auto parent = kernel().ns().remove(control->name, control.get());
             if (parent) drop_if_unused(parent);

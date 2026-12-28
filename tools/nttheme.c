@@ -199,6 +199,32 @@ static void activate(void) {
     if (!reg || !reg(&hook)) test_fail("nttheme: USER hook failed\n", 1);
 }
 
+// Borrow the original BUTTON DIBs; UxTheme owns the handles. Property 3/4
+// identify the two Aero plateaus in this build, not stable bitmap indices.
+static void publish_buttons(BOOL (*set)(DWORD, DWORD, void*, DWORD)) {
+    static BOOL published;
+    if (published) return;
+    HANDLE ux = GetModuleHandleA("uxtheme.dll");
+    HANDLE (*open)(HANDLE, const WORD*, DWORD) = GetProcAddress(ux, "OpenThemeDataForDpi");
+    long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
+    long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
+    if (!open || !bitmap || !close) return;
+    for (DWORD dark = 0; dark < 2; ++dark) {
+        HANDLE theme = open(0, dark ? L"DarkMode_DarkTheme::Button" : L"Button", 96);
+        if (!theme) continue;
+        for (DWORD part = 2; part <= 3; ++part) { // BP_RADIOBUTTON, BP_CHECKBOX
+            for (DWORD scale = 0; scale < 2; ++scale) {
+                HANDLE image = 0;
+                DWORD slot = 4 * dark + 2 * (part - 2) + scale;
+                if (!bitmap(theme, part, 1, 3 + scale, 1, &image) && image &&
+                    !set(0x10002, slot, image, 0)) test_fail("nttheme: BUTTON resource rejected\n", 1);
+            }
+        }
+        close(theme);
+    }
+    published = 1;
+}
+
 void mainCRTStartup(void) {
     const char* arg = GetCommandLineA();
     BOOL quoted = 0;
@@ -233,6 +259,7 @@ void mainCRTStartup(void) {
     activate();
     if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
     if (!set_mode(0x10001, accent, 0, 0)) test_fail("nttheme: accent failed\n", 1);
+    if (mode != CONTRAST) publish_buttons(set_mode);
     test_out("Aero ready\n");
     for (;;) {
         DWORD count = COMMAND_COUNT + watching;
@@ -264,6 +291,7 @@ void mainCRTStartup(void) {
             }
             if (!apply) continue;
             if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
+            if (mode != CONTRAST) publish_buttons(set_mode);
             test_out(mode == CONTRAST ? "High contrast ready\n" :
                      mode == DARK || mode == DARK_APPS ? "Dark ready\n" : "Light ready\n");
         }

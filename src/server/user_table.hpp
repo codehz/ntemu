@@ -209,6 +209,8 @@ struct UserShared {
     ColorMode color_mode;
     bool system_dark;
     u32 color_generation;
+    u32 button_images[8]; // light/dark × radio/check × 96/192
+    u32 theme_accent;
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -238,6 +240,7 @@ public:
     ColorMode color_mode() const { return view_->color_mode; }
     bool system_dark() const { return view_->system_dark; }
     void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
+    void set_button_image(unsigned slot, u32 handle) { view_->button_images[slot] = handle; }
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

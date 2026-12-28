@@ -8,6 +8,8 @@
 #include "stretch.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 
 namespace nt {
 namespace {
@@ -139,6 +141,64 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& src, Grid g) {
     out.damage(area);
 }
 
+// Tint only the chromatic coverage of the original premultiplied Aero
+// glyph. Preserve its alpha, neutral borders, check mark and shading.
+u32 accent_pixel(u32 pixel, u32 rgb) {
+    int a = pixel >> 24, r = pixel >> 16 & 255, g = pixel >> 8 & 255, b = pixel & 255;
+    if (b <= r || g < r || b > a) return pixel;
+    int coverage = b-r;
+    auto channel = [&](int c) { return r + (coverage*(c & 255) + 127)/255; };
+    return (pixel & 0xff000000) | (channel(rgb) << 16) | (channel(rgb >> 8) << 8) | channel(rgb >> 16);
+}
+
+void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid g) {
+    int side = src.width;
+    if (!src.dib || !src.dib->session || (g.flags != (alpha | 1) && g.flags != (alpha | direct)) ||
+        g.sx || g.right != side ||
+        g.bottom-g.sy != side || g.sy % side || g.l || g.r || g.t || g.b)
+        return draw_grid(out, clip, src, g);
+    auto view = user_view();
+    if (!view) return draw_grid(out, clip, src, g);
+    unsigned slot = 0;
+    while (slot < 8 && view->button_images[slot] != handle) ++slot;
+    if (slot == 8) return draw_grid(out, clip, src, g);
+
+    int state = g.sy / side, frames = src.height / side;
+    auto image = &src;
+    // Select the smallest original strip covering the requested device size.
+    // A missing sibling leaves the DLL's own choice intact.
+    int base_side = (slot & 1) ? side / 2 : side;
+    unsigned target = (slot & ~1u) | (std::min(i64(g.x1)-g.x0, i64(g.y1)-g.y0) > base_side);
+    if (!(g.flags & direct) && target != slot && view->button_images[target]) {
+        auto other = lookup_bitmap(view->button_images[target]);
+        if (other && other->dib && other->dib->session && other->height == other->width * frames &&
+            other->width == base_side * (1 + int(target & 1))) {
+            image = other;
+            side = other->width;
+            g.right = side;
+            g.sy = state * side;
+            g.bottom = g.sy + side;
+        }
+    }
+    u32 accent = view->theme_accent;
+    LOG_TRACE("[theme] button slot=%u state=%d side=%d accent=%x", slot, state+1, side, accent);
+    if (accent == UINT32_MAX || state < 4 || state % 4 == 3 || side > 128)
+        return draw_grid(out, clip, *image, g);
+
+    // Never mutate the publisher's mapped section. Reuse one scratch tile
+    // under the same GDI lock as the rest of the draw stream.
+    static GraphicObject tile_image;
+    tile_image.width = tile_image.height = side;
+    tile_image.bits.resize(side * side);
+    for (int y = 0; y < side; ++y) {
+        auto row = image->dib->pixels + (g.sy+y)*image->dib->stride;
+        for (int x = 0; x < side; ++x) tile_image.bits[y*side+x] = accent_pixel(row[x], accent);
+    }
+    g.sy = 0;
+    g.bottom = side;
+    draw_grid(out, clip, tile_image, g);
+}
+
 Grid read_grid(const u8* data) {
     Grid g;
     std::memcpy(&g,data,sizeof(g));
@@ -170,6 +230,7 @@ NTSYS(NtGdiDrawStream) {
     auto guard = lock_gdi();
     DC* dc = nullptr;
     GraphicObject* src = nullptr;
+    u32 source_handle = 0;
     Box clip{};
     // win32kfull queues consecutive op9 records until a binding changes
     // or exact end of stream. A malformed run is never partially drawn.
@@ -185,7 +246,7 @@ NTSYS(NtGdiDrawStream) {
             Box bounds = clip.intersect(dc->clip);
             if (!bounds.empty()) {
                 for (u32 i = pending; i < pos; i += sizeof(Grid))
-                    draw_grid(out,bounds,*src,read_grid(data+i));
+                    draw_part(out,bounds,*src,source_handle,read_grid(data+i));
             }
             pending = 0;
             blend = false;
@@ -202,7 +263,8 @@ NTSYS(NtGdiDrawStream) {
             pos += 24;
         } else if (op == 1) {
             if (!dc || size-pos < 8) return 0;
-            src = lookup_bitmap(word(pos+4));
+            source_handle = word(pos+4);
+            src = lookup_bitmap(source_handle);
             if (!src || src->monochrome || (!dc->target && src == lookup_bitmap(dc->image))) return 0;
             pos += 8;
         } else if (op == 9) {
