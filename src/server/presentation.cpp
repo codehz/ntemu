@@ -81,13 +81,14 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.height = w.height;
     p.style = w.style;
     p.exstyle = w.exstyle;
+    auto cls = upcase(w.class_name);
+    if (w.owner && (cls == u"#32768" || cls == u"COMBOLBOX" || cls == u"TOOLTIPS_CLASS32")) {
+        p.message = 1;
+    }
     auto title = narrow(w.title);
     size_t n = std::min(title.size(), sizeof(p.title) - 1);
     while (n && (title[n] & 0xc0) == 0x80) --n;
     memcpy(p.title, title.data(), n);
-    strcpy(p.app, "org.ntemu");
-    strcpy(p.app, "org.ntemu");
-    strcpy(p.app, "org.ntemu");
     strcpy(p.app, "org.ntemu");
     bool first = !v.mapped;
     v.mapped = true;
