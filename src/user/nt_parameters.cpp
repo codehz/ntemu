@@ -1,6 +1,7 @@
 #include <cstring>
 #include <iterator>
 #include "boot.hpp"
+#include "gdi/gdi_font.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "system_colors.hpp"
@@ -8,11 +9,6 @@
 
 namespace nt {
 namespace {
-struct LogFont {
-    i32 height, width, escapement, orientation, weight;
-    u8 italic, underline, strike, charset, output, clip, quality, pitch;
-    char16_t face[32];
-};
 struct NonClientMetrics {
     u32 size;
     i32 border, scroll_width, scroll_height, caption_width, caption_height;
@@ -54,7 +50,8 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x26: return output(ptr, 1); // drag full windows
     case 0x68: case 0x6c: return output(ptr, 3); // wheel lines / characters
     case 0x6a: return output(ptr, 400); // menu show delay
-    case 0x2006: return output(ptr, u32{1}); // SPI_GETCARETWIDTH, in pixels
+    case 0x2006: return output(ptr, default_caret_width);
+    case 0x200e: case 0x2010: return output(ptr, focus_border); // SPI_GETFOCUSBORDERWIDTH/HEIGHT
     case 0x30: case 0x1f: case 0x29: case 0x2d: break;
     default: return fail(50);
     }
@@ -83,7 +80,7 @@ u64 parameters(Call& c, u32 dpi) {
     auto px = [dpi](u32 slot) { return dpi_metrics[slot].scale(dpi); };
     if (action == 0x2d) return output(ptr, IconMetrics{size, px(18), px(19), 1, font});
     NonClientMetrics metrics{size, 1, px(0), px(1), px(12), px(13), font,
-                             px(23), px(24), font, px(25), px(26), font, font, font, px(29)};
+                             px(23), px(24), font, px(25), px(26), font, font, message_font(dpi), px(29)};
     if (size == legacy) metrics.border += metrics.padding;
     return output(ptr, metrics, size);
 }

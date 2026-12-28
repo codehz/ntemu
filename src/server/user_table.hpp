@@ -1,5 +1,6 @@
 #pragma once
 #include "nt.hpp"
+#include "gdi/gdi_font.hpp"
 
 namespace nt {
 
@@ -105,6 +106,19 @@ struct UserMonitor {
 };
 static_assert(offsetof(UserMonitor, dpi) == 0x3c && offsetof(UserWindow, dpi) == 0x11c);
 
+// Win11 x64 USER32 secondary DPI cache. +0x00 is zero even on the
+// populated primary row; don't treat it as a validity flag.
+struct DpiServerInfo {
+    u32 reserved, populated;
+    u64 message_font;
+    i32 message_width, message_height;
+    u64 system_font;
+    i32 base_x, base_y;
+    TextMetric text;
+    u32 padding;
+};
+static_assert(sizeof(DpiServerInfo) == 0x68 && offsetof(DpiServerInfo, text) == 0x28);
+
 struct UserShared {
     static constexpr u32 capacity = 0x10000;
     static constexpr u32 window_type = 1;
@@ -116,10 +130,17 @@ struct UserShared {
     u64 flags, handle_count; // SERVERINFO.cHandleEntries is the index bound, not live count
     u8 server_data[0x768 - 16];
     i32 metrics[97];
-    u8 reserved8ec[0x1b50 - 0x8ec];
+    i32 scaled_metrics[dpi_rows][30];
+    u8 reserved115c[0x1384 - 0x115c];
+    u32 edit_left, edit_right;
+    u8 reserved138c[0x13e8 - 0x138c];
+    DpiServerInfo dpi_info[dpi_rows];
+    u8 reserved1b38[0x1b50 - 0x1b38];
     u32 capture;
     u16 display_depth, primary_dpi;
-    u8 reserved1b58[0x1b66 - 0x1b58];
+    u8 reserved1b58[8];
+    u32 caret_width;
+    u16 reserved1b64;
     u16 dpi_serial;
     u8 reserved1b68[0x8000 - 0x1b68];
     UserEntry entries[capacity];
@@ -154,6 +175,10 @@ struct UserShared {
     // Private image pixels live in the client; only publish handle identity here.
     u64 private_cursors[capacity];
 };
+static_assert(offsetof(UserShared, scaled_metrics) == 0x8ec);
+static_assert(offsetof(UserShared, edit_left) == 0x1384);
+static_assert(offsetof(UserShared, dpi_info) == 0x13e8);
+static_assert(offsetof(UserShared, caret_width) == 0x1b60);
 static_assert(offsetof(UserShared, capture) == 0x1b50);
 static_assert(offsetof(UserShared, display_depth) == 0x1b54);
 static_assert(offsetof(UserShared, primary_dpi) == 0x1b56);

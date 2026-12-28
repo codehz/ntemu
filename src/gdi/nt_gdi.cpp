@@ -1,6 +1,8 @@
 #include <unordered_map>
 #include <utility>
 #include "boot.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "frame_geometry.hpp"
 #include "gdi.hpp"
 #include "gdi_dc.hpp"
@@ -66,10 +68,11 @@ DC* lookup_dc(u64 h) {
 
 namespace {
 LogFont stock_font(u32 id) {
+    if (id == 13) return system_font;
     bool fixed = id == 10 || id == 11 || id == 16;
     LogFont f{};
     f.height = id == 17 ? -12 : -14;
-    f.weight = id == 13 ? 700 : 400;
+    f.weight = 400;
     f.charset = id == 10 ? 255 : 0;
     f.pitch = fixed ? 0x31 : 0x22;
     std::char_traits<char16_t>::copy(f.face, fixed ? u"Courier New" : u"Segoe UI", fixed ? 11 : 8);
@@ -114,6 +117,14 @@ const GraphicObject* lookup_paint(u64 h, u32 type) {
 
 const LogFont* lookup_font(u64 h) {
     auto o = find(h, font_type);
+    // Only row zero follows primary monitor changes. Access is serialized
+    // by the GDI lock, like all other selected font lookups.
+    if (o && h == stock_font_handle(message_font_slot)) {
+        if (auto view = user_view()) {
+            auto current = message_font(view->primary_dpi);
+            if (o->font->height != current.height) *o->font = current;
+        }
+    }
     return o ? o->font.get() : nullptr;
 }
 
@@ -236,6 +247,12 @@ u64 init_gdi() {
     for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; ++x) gray.graphic.bits[y * 8 + x] = (x ^ y) & 1;
     publish(gray_pattern_slot, brush | 128, std::move(gray));
+    static_assert(message_font_slot == gray_pattern_slot + 1 && font_type == 10);
+    for (u32 row = 0; row < dpi_rows; ++row) {
+        GdiObject o;
+        o.font = std::make_unique<LogFont>(message_font(row_dpi(row, 96)));
+        publish(message_font_slot + row, font_type | 128, std::move(o));
+    }
     return table;
 }
 

@@ -2,6 +2,9 @@
 
 typedef struct { HANDLE hwnd; unsigned msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; int x, y; DWORD priv; } MSG;
 __declspec(dllimport) HANDLE CreateDialogIndirectParamW(HANDLE, const WORD*, HANDLE, WNDPROC, LONG_PTR);
+__declspec(dllimport) DWORD GetDialogBaseUnits(void);
+__declspec(dllimport) BOOL GetClientRect(HANDLE, int*);
+__declspec(dllimport) BOOL MapDialogRect(HANDLE, int*);
 __declspec(dllimport) LONG_PTR DialogBoxIndirectParamW(HANDLE, const WORD*, HANDLE, WNDPROC, LONG_PTR);
 __declspec(dllimport) BOOL EndDialog(HANDLE, LONG_PTR);
 __declspec(dllimport) HANDLE GetDlgItem(HANDLE, int);
@@ -98,6 +101,13 @@ static void navigation(void) {
     HANDLE dlg = CreateDialogIndirectParamW(instance, layout, 0, 0, 0);
     CHECK(dlg);
     HANDLE ok = GetDlgItem(dlg, 1);
+    // Without DS_SETFONT the template must use the system dialog units.
+    DWORD units = GetDialogBaseUnits();
+    int rect[4], mapped[] = {0, 0, 40, 14};
+    CHECK((units & 0xffff) && (units >> 16));
+    CHECK(MapDialogRect(dlg, mapped) && GetClientRect(ok, rect));
+    CHECK(rect[2] == mapped[2] && rect[3] == mapped[3]);
+    CHECK(rect[2] == 10 * (int)(units & 0xffff) && rect[3] == (14 * (int)(units >> 16) + 4) / 8);
     HANDLE dc = GetDC(ok);
     CHECK(dc && (HANDLE)SendMessageW(dlg, 0x138, (ULONG_PTR)dc, (LONG_PTR)ok) == GetSysColorBrush(15));
     CHECK(GetBkColor(dc) == GetSysColor(15));
@@ -132,6 +142,8 @@ static void __stdcall dismiss(HANDLE hwnd, unsigned msg, ULONG_PTR timer, DWORD 
     CHECK(KillTimer(0, timer));
     HANDLE button = GetDlgItem(box, 1);
     CHECK(button && GetDlgItem(box, 2));
+    int rect[4];
+    CHECK(GetClientRect(button, rect) && rect[2] > 5 && rect[3] > 5);
     if (action) CHECK(PostMessageW(button, 0x100, action, 1));
     else {
         CHECK(PostMessageW(button, 0x201, 1, 0x50005));

@@ -46,6 +46,9 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f) {
         cairo_text_extents(cr, "x", &a);
     }
     cairo_font_extents(cr, &e);
+    if (f.height == system_font.height && f.width == system_font.width &&
+        f.weight == system_font.weight && face == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
+        return system_text_metric;
     TextMetric m{};
     m.ascent = std::ceil(e.ascent);
     m.descent = std::ceil(e.descent);

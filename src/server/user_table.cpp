@@ -28,16 +28,21 @@ void init_metrics(UserShared& view, u16 dpi) {
     auto& sm = view.metrics;
     // USER32!GetSystemMetricsForDpi: row zero is the primary DPI, rows
     // 1..17 cover 96..480 in steps of 24. Each row has 30 signed ints.
-    static_assert(offsetof(UserShared, reserved8ec) == 0x8ec && std::size(dpi_metrics) == 30);
+    static_assert(std::size(dpi_metrics) == std::size(view.scaled_metrics[0]));
     view.primary_dpi = dpi;
-    for (u32 row = 0; row < 18; ++row) {
-        i32 values[30];
+    for (u32 row = 0; row < dpi_rows; ++row) {
+        auto& values = view.scaled_metrics[row];
+        u32 scale = row_dpi(row, dpi);
         for (u32 i = 0; i < std::size(values); ++i) {
             auto metric = dpi_metrics[i];
-            values[i] = metric.scale(row ? 72 + row * 24 : dpi);
+            values[i] = metric.scale(scale);
             if (!row) sm[metric.index] = values[i];
         }
-        std::memcpy(view.reserved8ec + row * sizeof(values), values, sizeof(values));
+        // Keep all plateaus ready: read-only guest mappings cannot fill them.
+        // Scale the measured 96-DPI zh-CN cells, not the bitmap stock font.
+        auto px = [scale](u32 n) { return i32((n*scale + 48)/96); };
+        view.dpi_info[row] = {0,1,stock_font_handle(message_font_slot + row),px(7),px(17),
+                              stock_font_handle(13 + 1),px(8),px(16),system_text_metric,0};
     }
     sm[5] = sm[6] = 1; // border
     sm[7] = sm[8] = 3; // fixed frame
@@ -47,6 +52,7 @@ void init_metrics(UserShared& view, u16 dpi) {
     sm[36] = sm[37] = sm[68] = sm[69] = 4; // double-click and drag distances
     sm[43] = 3; // mouse buttons
     sm[45] = sm[46] = 2; // edge
+    sm[83] = sm[84] = focus_border;
     sm[47] = sm[57] = 160;
     sm[48] = sm[58] = sm[4] + 2 * sm[8];
 }
@@ -73,6 +79,8 @@ UserTable::UserTable() {
     // Win11 USER32!LookupIconIdFromDirectoryEx reads the display depth
     // directly from SERVERINFO when choosing among equal-sized images.
     view_->display_depth = 32;
+    view_->caret_width = default_caret_width;
+    view_->edit_left = view_->edit_right = 3; // EDIT character overhang allowances
     // USER32 repeats scroll commands at one eighth of the double-click time.
     *reinterpret_cast<u32*>(static_cast<u8*>(host) + 0x1370) = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.

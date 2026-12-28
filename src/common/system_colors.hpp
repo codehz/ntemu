@@ -14,6 +14,7 @@ inline constexpr u32 system_colors[] = {
 // Private monochrome brush following the 31 public SERVERINFO color brushes.
 inline constexpr u32 gray_pattern_slot = 32 + 31;
 inline constexpr u32 gray_pattern_brush = 0x900000 | gray_pattern_slot;
+inline constexpr u32 focus_border = 1, default_caret_width = 1;
 
 // USER32's compact DPI cache index -> SM_* index and logical pixels at 96 DPI.
 struct SystemMetric {
