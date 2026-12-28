@@ -78,6 +78,10 @@ def collect(name, image, endpoint, display):
                 calls[call] = calls.get(call, 0) + 1
     row = {'result': result, 'image': guest, 'status': status, 'last_gui': last,
            'gui_trace_counts': calls, 'unimplemented': missing}
+    # Qt can paint its own glyphs into a DIB, without calling ExtTextOut.
+    # Keep attempted stages separate from missing calls and presentation.
+    row['font_trace'] = {key: value for key, value in calls.items()
+                         if re.search(r'Font|Glyph|TextExtent|CharWidth|CharABC|ExtTextOut', key)}
     if name == 'classes':
         row['completed'] = result == 'exit 0' and 'gui_classes done' in stdout.read_text()
     if display == 'x11':
@@ -108,9 +112,12 @@ def main():
             row = rows[name] = collect(name, image, f'{tmp}/{name}.sock', args.display)
             row['display'] = args.display
             extra = ''
+            if name == 'cmake-gui' and 'font_trace' in row:
+                fonts = row['font_trace']
+                extra = f" font_calls={sum(fonts.values())} missing_fonts={','.join(k for k in fonts if k in row['unimplemented']) or '-'}"
             if 'x11' in row:
                 evidence = row['x11']
-                extra = f" x11_connected={evidence['connected']} mapped={len(evidence['windows'])}"
+                extra += f" x11_connected={evidence['connected']} mapped={len(evidence['windows'])}"
                 extra += f" presented={len(evidence['presented'])}"
             print(f"{name:12} {row['result']:12} status={row.get('status') or '-'} "
                   f"last_gui={row.get('last_gui') or '-'}{extra}")
