@@ -14,7 +14,7 @@ struct Batch {
     i32 (__attribute__((ms_abi)) *draw)(u64, u64, int, int, const int*, const int*);
     i32 (__attribute__((ms_abi)) *color)(u64, int, int, int, u32*);
     i32 (__attribute__((ms_abi)) *close)(u64);
-    char16_t name[8];
+    char16_t name[16];
     ThemeInk ink;
 };
 
@@ -45,6 +45,22 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     b->close(theme);
     return painted;
 }
+
+u64 theme_module() {
+    auto& vm = AddressSpace::get();
+    for (const auto& section : vm.sections()) {
+        if (section->image && upcase(section->nt_path).ends_with(u"\\UXTHEME.DLL") &&
+            vm.section_at(section->mapped_base) == section) return section->mapped_base;
+    }
+    return 0;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+u64 set_dark(u64 hwnd, u32, u64 proc, u64) {
+    using SetTheme = i32 (__attribute__((ms_abi)) *)(u64, const char16_t*, const char16_t*);
+    const char16_t app[] = u"DarkMode_DarkTheme";
+    return reinterpret_cast<SetTheme>(proc)(hwnd, app, nullptr) == 0;
+}
 } // namespace
 
 bool theme_available() {
@@ -52,18 +68,32 @@ bool theme_available() {
     return shared && (shared->flags & 0x10);
 }
 
+// Apply a default only at creation. Later application overrides take precedence.
+u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
+    if (common_controls_path().empty())
+        return done(c, 0);
+    auto module = AddressSpace::get().section_at(w.class_instance);
+    if (!module || module->nt_path != common_controls_path()) return done(c, 0);
+    auto base = theme_module();
+    auto proc = base ? pe_export(base, "SetWindowTheme") : 0;
+    if (!proc) return done(c, 0);
+    WindowInfo entry{};
+    entry.hwnd = w.hwnd;
+    entry.pid = w.pid;
+    entry.tid = w.tid;
+    entry.dpi = w.dpi;
+    entry.proc = reinterpret_cast<u64>(set_dark);
+    return call_window_proc(c, entry, 0, proc, 0, std::move(done));
+}
+
 u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool caption,
                 const std::vector<ThemePart>& parts, ThemeCompletion done) {
     if (parts.empty() || !theme_available()) return done(c, nullptr);
     auto& vm = AddressSpace::get();
-    u64 base = 0;
-    for (const auto& section : vm.sections()) {
-        if (section->image && upcase(section->nt_path).ends_with(u"\\UXTHEME.DLL") &&
-            vm.section_at(section->mapped_base) == section) {
-            base = section->mapped_base;
-            break;
-        }
-    }
+    bool dark = session_color_mode() == ColorMode::Dark;
+    // Aero has DarkMode::Menu but no DarkMode::Window.
+    if (dark && caption) return done(c, nullptr);
+    auto base = theme_module();
     if (!base) return done(c, nullptr);
     Batch b{};
     b.open = reinterpret_cast<decltype(b.open)>(pe_export(base, "OpenThemeDataForDpi"));
@@ -71,7 +101,8 @@ u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool captio
     b.color = reinterpret_cast<decltype(b.color)>(pe_export(base, "GetThemeColor"));
     b.close = reinterpret_cast<decltype(b.close)>(pe_export(base, "CloseThemeData"));
     if (!b.open || !b.draw || !b.color || !b.close) return done(c, nullptr);
-    std::memcpy(b.name, caption ? u"WINDOW" : u"MENU", caption ? sizeof(u"WINDOW") : sizeof(u"MENU"));
+    std::u16string_view name = caption ? u"WINDOW" : dark ? u"DarkMode::Menu" : u"MENU";
+    std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
     b.ink = {0, 0, 0x6d6d6d, 0x6d6d6d};
     u64 rsp = c.rsp(), bytes = sizeof(b) + parts.size() * sizeof(ThemePart);
     u64 ptr = align_down(rsp - bytes, 16);

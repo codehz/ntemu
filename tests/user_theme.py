@@ -99,3 +99,14 @@ for mode in ('dark', 'high-contrast'):
     if run(consumer + ['--' + mode]) != 'palette ok\n':
         raise RuntimeError(f'{mode} system colors failed')
     print(mode, 'palette ok')
+    if mode == 'dark':
+        with sp.Popen(publisher, env=env, stdout=sp.PIPE) as process:
+            try:
+                expect(process, 'Aero ready')
+                print(run(consumer + ['--native-dark']), end='')
+                run(publisher + ['--stop'])
+                if process.wait(timeout=10):
+                    raise RuntimeError('dark publisher shutdown failed')
+            finally:
+                if process.poll() is None:
+                    process.kill()

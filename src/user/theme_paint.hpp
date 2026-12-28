@@ -13,6 +13,7 @@ struct ThemeInk {
 };
 using ThemeCompletion = std::function<u64(Call&, const ThemeInk*)>;
 bool theme_available();
+u64 theme_control(Call&, const WindowInfo&, WindowCompletion);
 u64 paint_theme(Call&, const std::shared_ptr<Surface>&, u32 dpi, bool caption,
                 const std::vector<ThemePart>&, ThemeCompletion);
 }  // namespace nt

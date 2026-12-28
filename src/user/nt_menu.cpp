@@ -783,7 +783,8 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
     std::vector<ThemePart> parts;
-    bool themed = theme_available();
+    // DarkMode::Menu only supplies dark popup parts; bar parts inherit light MENU.
+    bool themed = theme_available() && session_color_mode() != ColorMode::Dark;
     if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;

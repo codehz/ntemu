@@ -137,7 +137,7 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX7 菜单和非客户区**：活动主题下使用原版 MENU 与 WINDOW 部件绘制菜单栏、弹窗、选中项、分隔线、勾选及子菜单标记、标题栏、边框与系统按钮。保留菜单文字、快捷键、命中区域和经典回退。Xvfb 在 96/192 DPI 检查原版记事本和注册表编辑器的菜单展开及窗口装饰；不含 DWM 合成、阴影或实体桌面人工验收。
 
-**UX8 系统配色**：新建 `NTEMU_SERVER` 时设置 `NTEMU_COLOR_MODE=dark` 或 `high-contrast`，直接启动应用，不启动 `nttheme.exe`。两种模式固定使用系统色，拒绝浅色 Aero 发布。`make user-theme` 检查系统色、选区画刷像素和 `SPI_GETHIGHCONTRAST`；Xvfb 在 96/192 DPI 检查记事本与注册表编辑器的客户区、标题栏和菜单。仅覆盖遵循系统色的 Win32 绘制，不是原生沉浸式深色 API、运行时配色切换或实体桌面验收。
+**UX8 系统配色与深色主题**：新建 `NTEMU_SERVER` 时设置 `NTEMU_COLOR_MODE=dark` 或 `high-contrast`。直接启动应用使用系统色；深色模式还可先启动 `build/ntemu build/nttheme.exe`，等待 `Aero ready` 后在同一服务中启动应用。弹出菜单使用原版 Aero 的 `DarkMode::Menu`，v6 控件创建时使用 `DarkMode_DarkTheme`。标题栏和菜单栏仍使用系统色，应用可覆盖控件主题，Regedit 左侧树仍呈浅色。高对比度拒绝 Aero 发布。`make user-theme` 检查系统色、选区画刷像素、`SPI_GETHIGHCONTRAST` 和原版深色按钮。Xvfb 在 96/192 DPI 检查记事本查找窗口和注册表编辑器菜单。不含系统沉浸式偏好、运行时配色切换或实体桌面验收。
 
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 

@@ -70,7 +70,7 @@ static ULONG_PTR digest(const DWORD* pixels, int state) {
     return hash;
 }
 
-static void draw_buttons(HANDLE theme) {
+static void draw_button_states(HANDLE theme, BOOL dark) {
     const Info info = {sizeof(Info), WIDTH, -HEIGHT, 1, 32, 0, 0, 0, 0, 0, 0};
     const Bounds rect = {0, 0, WIDTH, HEIGHT};
     HANDLE dc = CreateCompatibleDC(0);
@@ -93,12 +93,15 @@ static void draw_buttons(HANDLE theme) {
         hashes[state - 1] = digest(pixels, state);
         DWORD center = pixels[HEIGHT / 2 * WIDTH + WIDTH / 2] & 0xffffff;
         CHECK(center != 0xd0d0d0);
+        if (dark && state == 1) CHECK((center & 0x808080) == 0 && (text & 0x808080) == 0x808080);
         CHECK((pixels[WIDTH / 2] & 0xffffff) != center);
     }
     CHECK(hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]);
     CHECK(SelectObject(dc, old) == bitmap);
     CHECK(DeleteObject(bitmap) && DeleteDC(dc));
 }
+
+static void draw_buttons(HANDLE theme) { draw_button_states(theme, 0); }
 
 typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; long x, y; DWORD extra; } MSG;
 API BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
@@ -147,6 +150,14 @@ void mainCRTStartup(void) {
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!lstrcmpA(arg, "--watch")) watch();
+    if (!lstrcmpA(arg, "--native-dark")) {
+        CHECK(IsThemeActive() && IsAppThemed());
+        HANDLE button = OpenThemeData(0, L"DarkMode_DarkTheme::Button");
+        CHECK(button);
+        draw_button_states(button, 1);
+        CHECK(CloseThemeData(button) == 0);
+        ExitProcess(0);
+    }
     BOOL contrast = !lstrcmpA(arg, "--high-contrast");
     if (contrast || !lstrcmpA(arg, "--dark")) {
         struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
