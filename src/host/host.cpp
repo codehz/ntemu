@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <map>
 #include "host.hpp"
-#include "local_rpc.hpp"
 #include "ipc.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
@@ -70,7 +69,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 io.capacity = 56 * 1024;
                 auto s = client().ipc(io, w.fd);
                 if (s == st::SUCCESS) {
-                    local_rpc::Message header;
+                    PortMessage header;
                     if (io.data.size() < sizeof(header)) return 70;
                     std::memcpy(&header, io.data.data(), sizeof(header));
                     io.action = IpcAction::Accept;
@@ -104,7 +103,8 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 auto s = client().ipc(io, peer.fd);
                 if (s == st::SUCCESS) {
                     io.handle = io.view = 0;
-                    if (peer.association.endpoint == 2 && active < 4) {
+                    bool proxy = endpoints[peer.association.endpoint].execution == Execution::ProxyWorker;
+                    if (proxy && active < 4) {
                         ProxyConfig cfg;
                         bool registered = client().read_proxy(peer.association.caller, cfg);
                         // Only the attached thread has a broker connection for registry reads.
@@ -117,7 +117,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                         });
                         ++active;
                     } else {
-                        if (peer.association.endpoint == 2) lrpc::fault(io.data, 1723);
+                        if (proxy) lrpc::fault(io.data, 1723);
                         else peer.association.dispatch(io.data);
                         respond(io);
                     }

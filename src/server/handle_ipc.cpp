@@ -1,5 +1,5 @@
 #include "server_internal.hpp"
-#include "local_rpc.hpp"
+#include "ipc.hpp"
 
 namespace nt::server {
 namespace {
@@ -280,7 +280,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (!ok(s)) return s;
             if (t.async) {
                 auto accepted = std::make_unique<Packet>(ss);
-                local_rpc::Message header{};
+                PortMessage header{};
                 header.total = sizeof(header);
                 header.type = 11; // LPC_CONNECTION_REPLY
                 accepted->msg.data.resize(sizeof(header));

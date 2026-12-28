@@ -25,7 +25,7 @@ constexpr u32 kLimit = 56 * 1024;
 constexpr u32 kLpcLimit = 0x3b8;
 constexpr NTSTATUS kMessageTooLong = 0xc000002f;
 constexpr u32 kReply = 1, kSyncRequest = 0x20000;
-using local_rpc::Message;
+using Message = PortMessage;
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;

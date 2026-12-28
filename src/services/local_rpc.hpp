@@ -8,13 +8,7 @@ namespace nt {
 struct Port;
 
 namespace local_rpc {
-struct Message {
-    u16 length, total, type, info;
-    u64 pid, tid;
-    u32 id, pad;
-    u64 view;
-};
-static_assert(sizeof(Message) == 40);
+using Message = PortMessage;
 
 struct Exchange {
     u64 send, receive, length, send_attrs, receive_attrs;

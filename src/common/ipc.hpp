@@ -2,6 +2,14 @@
 #include "protocol.hpp"
 
 namespace nt {
+struct PortMessage {
+    u16 length, total, type, info;
+    u64 pid, tid;
+    u32 id, pad;
+    u64 view;
+};
+static_assert(sizeof(PortMessage) == 40);
+
 enum class IpcAction : u32 {
     Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate, Query
 };
