@@ -60,6 +60,10 @@ u64 allocate(u64 bytes) {
 GdiObject* find(u64 h, u32 type) {
     if ((h >> 16 & 127) != type) return nullptr;
     auto it = objects.find(u32(h));
+    // GetSysColorBrush handles survive palette changes, including brushes
+    // already selected into a DC. Refresh under the existing GDI lock.
+    if (type == brush && h >= 0x900020 && h < gray_pattern_brush && it != objects.end())
+        it->second.graphic.color = session_colors()[h - 0x900020];
     return it == objects.end() ? nullptr : &it->second;
 }
 }  // namespace

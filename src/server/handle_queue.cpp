@@ -365,8 +365,13 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
 }
 
-bool NtSession::switch_theme(bool active) {
-    if (active == theme_active) return true;
+bool NtSession::switch_theme(bool active, int profile) {
+    // 0/1/2 = light/dark/high contrast, 3/4 = dark system/apps only.
+    auto mode = profile == 2 ? ColorMode::HighContrast :
+                profile == 1 || profile == 4 ? ColorMode::Dark : ColorMode::Default;
+    bool system_dark = profile == 1 || profile == 3;
+    bool colors = profile >= 0 && (mode != user_table->color_mode() || system_dark != user_table->system_dark());
+    if (active == theme_active && !colors && theme_generation) return true;
     // Existing clients test the low bits of the mapped session header;
     // new clients first test the initial WCHAR of the control section.
     // Keep both names and all image handles alive across a classic interval.
@@ -379,11 +384,16 @@ bool NtSession::switch_theme(bool active) {
         pwrite(theme_control->fd, &first, 2, 0) != 2) return false;
     theme_generation = change;
     theme_active = active;
+    if (colors) user_table->set_colors(mode, system_dark);
     user_table->set_theme_hook(active);
     WindowRequest all{WindowOp::Enumerate};
     all.flags = 1; // descendants too, but not message-only windows
     for (auto hwnd : windows.request(all, *user_table, 0, 0, input_desktop).handles) {
         const auto* w = windows.get(hwnd);
+        if (colors) {
+            post_display_message(*this, w->tid, {0x15, 0, 0, 0, hwnd}); // WM_SYSCOLORCHANGE
+            post_display_message(*this, w->tid, {0x1a, 0, 0, 0, hwnd}); // WM_SETTINGCHANGE
+        }
         post_display_message(*this, w->tid, {0x31a, 0, 0, 0, hwnd});
         if (!(w->style & 0x10000000)) continue;
         post_display_message(*this, w->tid, {0x85, 0, 1, 0, hwnd});

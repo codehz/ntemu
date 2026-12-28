@@ -8,7 +8,7 @@ from pathlib import Path
 
 env = dict(os.environ, NTEMU_SERVER=str(Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'),
            NTEMU_X11_DPI='96')
-env.pop('NTEMU_COLOR_MODE', None)
+env['NTEMU_COLOR_MODE'] = 'light'
 env.setdefault('NTEMU_DISPLAY', 'headless')
 base = ['build/ntemu', '--log', '0']
 publisher = base + ['build/nttheme.exe']
@@ -107,6 +107,19 @@ for mode in ('dark', 'high-contrast'):
                 if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
                     raise RuntimeError('immersive controls failed')
                 print('immersive Explorer and application override ok')
+                with sp.Popen(consumer + ['--watch-colors'], env=env, stdout=sp.PIPE, bufsize=0) as watcher:
+                    try:
+                        expect(watcher, 'watching colors')
+                        for cmd, label in [('light', 'Light'), ('high-contrast', 'High contrast'), ('dark', 'Dark')]:
+                            run(publisher + ['--' + cmd])
+                            expect(process, label + ' ready')
+                            expect(watcher, 'colors ok')
+                        if watcher.wait(timeout=10):
+                            raise RuntimeError('palette watcher failed')
+                        print('live dark -> light -> high contrast -> dark ok')
+                    finally:
+                        if watcher.poll() is None:
+                            watcher.kill()
                 run(publisher + ['--stop'])
                 if process.wait(timeout=10):
                     raise RuntimeError('dark publisher shutdown failed')

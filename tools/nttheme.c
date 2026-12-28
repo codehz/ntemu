@@ -12,6 +12,12 @@ API DWORD GetCurrentProcessId(void);
 API BOOL ProcessIdToSessionId(DWORD, DWORD*);
 API const char* GetCommandLineA(void);
 API int lstrcmpA(const char*, const char*);
+API int lstrcmpW(const WORD*, const WORD*);
+API long RegOpenCurrentUser(DWORD, HANDLE*);
+API long RegOpenKeyExW(HANDLE, const WORD*, DWORD, DWORD, HANDLE*);
+API long RegQueryValueExW(HANDLE, const WORD*, DWORD*, DWORD*, BYTE*, DWORD*);
+API long RegNotifyChangeKeyValue(HANDLE, BOOL, DWORD, HANDLE, BOOL);
+API long RegCloseKey(HANDLE);
 
 // Private x64 UxTheme ABI, not a portable Windows API. The last handle is
 // essential: without it the loader builds no session-mapped bitmap table.
@@ -27,8 +33,73 @@ typedef struct {
 _Static_assert(sizeof(ThemeSection) == 0x414, "ThemeSection prefix");
 static ThemeSection names;
 static const WORD path[] = L"C:\\Windows\\Resources\\Themes\\aero\\aero.msstyles";
-static const char* events[] = {"Local\\ntemu.theme.stop", "Local\\ntemu.theme.classic", "Local\\ntemu.theme.aero"};
-static const char* commands[] = {"--stop", "--classic", "--aero"};
+enum { STOP, CLASSIC, AERO, RELOAD, SET_LIGHT, SET_DARK, SET_CONTRAST, COMMAND_COUNT };
+static const struct { const char *arg, *event; } commands[COMMAND_COUNT] = {
+    {"--stop", "Local\\ntemu.theme.stop"},
+    {"--classic", "Local\\ntemu.theme.classic"},
+    {"--aero", "Local\\ntemu.theme.aero"},
+    {"--reload", "Local\\ntemu.theme.reload"},
+    {"--light", "Local\\ntemu.theme.light"},
+    {"--dark", "Local\\ntemu.theme.dark"},
+    {"--high-contrast", "Local\\ntemu.theme.high-contrast"},
+};
+
+enum { LIGHT, DARK, CONTRAST, LIGHT_APPS, DARK_APPS };
+#define HKCU ((HANDLE)(long)0x80000001)
+static const WORD personalize[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+static const WORD contrast[] = L"Control Panel\\Accessibility\\High Contrast";
+
+static BOOL uses_light(HANDLE key, const WORD* name) {
+    DWORD value, type, size = sizeof(value);
+    return RegQueryValueExW(key, name, 0, &type, (BYTE*)&value, &size) ||
+           type != 4 || size != sizeof(value) || value != 0;
+}
+
+static BOOL high_contrast(HANDLE key) {
+    union { DWORD number; WORD text[16]; } flags;
+    DWORD type, size = sizeof(flags);
+    if (RegQueryValueExW(key, L"Flags", 0, &type, (BYTE*)&flags, &size)) return 0;
+    if (type == 4 && size == sizeof(DWORD)) return flags.number & 1;
+    // Windows stores the HCF_* mask as decimal REG_SZ. Only bit zero matters.
+    if (type != 1 || size % sizeof(WORD)) return 0;
+    DWORD n = size / sizeof(WORD);
+    if (n && !flags.text[n - 1]) --n;
+    for (DWORD i = 0; i < n; ++i)
+        if (flags.text[i] < '0' || flags.text[i] > '9') return 0;
+    return n && (flags.text[n - 1] & 1);
+}
+
+static DWORD registry_mode(void) {
+    HANDLE key;
+    if (!RegOpenKeyExW(HKCU, contrast, 0, 1, &key)) {
+        BOOL enabled = high_contrast(key);
+        RegCloseKey(key);
+        if (enabled) return CONTRAST;
+    }
+    if (RegOpenKeyExW(HKCU, personalize, 0, 1, &key)) return LIGHT;
+    BOOL apps = uses_light(key, L"AppsUseLightTheme");
+    BOOL system = uses_light(key, L"SystemUsesLightTheme");
+    RegCloseKey(key);
+    if (apps == system) return apps ? LIGHT : DARK;
+    return apps ? LIGHT_APPS : DARK_APPS;
+}
+
+static DWORD startup_mode(DWORD fallback) {
+    WORD value[32];
+    DWORD n = GetEnvironmentVariableW(L"NTEMU_COLOR_MODE", value, 32);
+    if (n && n < 32) {
+        if (!lstrcmpW(value, L"light")) return LIGHT;
+        if (!lstrcmpW(value, L"dark")) return DARK;
+        if (!lstrcmpW(value, L"high-contrast")) return CONTRAST;
+    }
+    return fallback;
+}
+
+// Watch above the leaves to catch creation/deletion on a fresh profile.
+// Notifications are one-shot; always rearm before sampling the values.
+static BOOL watch(HANDLE key, HANDLE event) {
+    return key && event && !RegNotifyChangeKeyValue(key, 1, 1 | 4, event, 1);
+}
 
 static void fail(const char* what, DWORD status) {
     char code[] = " 0x00000000\n";
@@ -94,31 +165,60 @@ void mainCRTStartup(void) {
         if (*arg++ == '"') quoted = !quoted;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
-    for (int i = 0; i < 3; ++i) {
-        if (!lstrcmpA(arg, commands[i])) {
-            HANDLE event = OpenEventA(2, 0, events[i]);
+    for (int i = 0; i < COMMAND_COUNT; ++i) {
+        if (!lstrcmpA(arg, commands[i].arg)) {
+            HANDLE event = OpenEventA(2, 0, commands[i].event);
             ExitProcess(!event || !SetEvent(event));
         }
     }
-    if (*arg) test_fail("usage: nttheme [--stop|--classic|--aero]\n", 1);
+    if (*arg) test_fail("usage: nttheme [--stop|--classic|--aero|--reload|--light|--dark|--high-contrast]\n", 1);
     HANDLE section = publish();
-    HANDLE requests[3];
-    for (int i = 0; i < 3; ++i) {
-        requests[i] = CreateEventA(0, 0, 0, events[i]);
+    HANDLE requests[COMMAND_COUNT + 1];
+    for (int i = 0; i < COMMAND_COUNT; ++i) {
+        requests[i] = CreateEventA(0, 0, 0, commands[i].event);
         if (!requests[i]) test_fail("nttheme: control event failed\n", 1);
     }
     BOOL (*deactivate)(void) = GetProcAddress(GetModuleHandleA("user32.dll"), "UnregisterUserApiHook");
     if (!deactivate) test_fail("nttheme: missing hook removal\n", 1);
+    BOOL (*set_mode)(DWORD, DWORD, void*, DWORD) =
+        GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserSystemParametersInfo");
+    if (!set_mode) test_fail("nttheme: missing system parameters entry\n", 1);
+    HANDLE root = 0;
+    HANDLE changed = requests[COMMAND_COUNT] = CreateEventA(0, 0, 0, 0);
+    BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
+    DWORD observed = registry_mode();
     activate();
+    if (!set_mode(0x10000, startup_mode(observed), 0, 0)) test_fail("nttheme: color mode failed\n", 1);
     test_out("Aero ready\n");
     for (;;) {
-        DWORD command = WaitForMultipleObjects(3, requests, 0, INFINITE);
-        if (command > 2) fail("nttheme: wait", command);
-        if (command == 2) activate();
-        else if (!deactivate()) test_fail("nttheme: deactivation failed\n", 1);
-        if (!command) break;
-        test_out(command == 2 ? "Aero ready\n" : "Classic ready\n");
+        DWORD count = COMMAND_COUNT + watching;
+        DWORD command = WaitForMultipleObjects(count, requests, 0, INFINITE);
+        if (command >= count) fail("nttheme: wait", command);
+        if (command == STOP || command == CLASSIC) {
+            if (!deactivate()) test_fail("nttheme: deactivation failed\n", 1);
+            if (command == STOP) break;
+            test_out("Classic ready\n");
+        } else if (command == AERO) {
+            activate();
+            test_out("Aero ready\n");
+        } else {
+            DWORD mode;
+            if (command == COMMAND_COUNT || command == RELOAD) {
+                if (command == COMMAND_COUNT) watching = watch(root, changed);
+                mode = registry_mode();
+                // Unrelated HKCU writes must not undo a session override.
+                if (command == COMMAND_COUNT && mode == observed) continue;
+                observed = mode;
+            } else {
+                mode = command == SET_LIGHT ? LIGHT : command == SET_DARK ? DARK : CONTRAST;
+            }
+            if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
+            test_out(mode == CONTRAST ? "High contrast ready\n" :
+                     mode == DARK || mode == DARK_APPS ? "Dark ready\n" : "Light ready\n");
+        }
     }
+    if (root) RegCloseKey(root);
+    if (changed) CloseHandle(changed);
     CloseHandle(section);
     ExitProcess(0);
 }

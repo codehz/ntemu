@@ -68,17 +68,18 @@ u64 set_dark(u64 hwnd, u32 flags, u64 base, u64 loader) {
     i32 (__attribute__((ms_abi)) *set_theme)(u64, const char16_t*, const char16_t*);
     if (resolve(base, nullptr, 135, &prefer) < 0 || resolve(base, nullptr, 133, &allow) < 0 ||
         resolve(base, nullptr, 132, &should_dark) < 0 || resolve(base, nullptr, 196, &set_theme) < 0) return 0;
+    bool dark = !(flags & 16);
     if (flags & 1) {
-        auto previous = prefer(2); // ForceDark for an explicit dark session
-        if (previous) prefer(previous); // preserve an application's own policy
+        auto previous = prefer(dark ? 2 : 0);
+        if (previous && previous != 2) prefer(previous); // preserve explicit application policy
     }
-    if (!should_dark()) return 0;
-    allow(hwnd, 1);
+    if (dark && !should_dark()) return 0;
+    allow(hwnd, dark);
     if (!(flags & 2)) return 1;
     // UxTheme adds DarkMode_ itself for opted-in windows, including when
     // applications subsequently request Explorer via SetWindowTheme.
     const char16_t explorer[] = u"Explorer", controls[] = u"DarkTheme";
-    return set_theme(hwnd, flags & 4 ? explorer : controls, nullptr) == 0;
+    return set_theme(hwnd, flags & 4 ? explorer : dark ? controls : nullptr, nullptr) == 0;
 }
 } // namespace
 
@@ -87,14 +88,17 @@ bool theme_available() {
     return shared && (shared->flags & 0x10);
 }
 
-// Apply a default only at creation. Later application overrides take precedence.
+// Update the process once per palette generation, and opt in each control.
 u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
     auto base = theme_module();
     if (!base || *gp<u32>(base + *gp<u32>(base + 60) + 8) != 0x2bcdff75) return done(c, 0);
     static const auto loader = pe_export(g_ntdll.base, "LdrGetProcedureAddress");
     if (!loader) return done(c, 0);
     static std::atomic<u64> initialized{};
-    u32 flags = initialized.exchange(base) != base ? 1 : 0;
+    auto view = user_view();
+    u64 generation = base ^ view->color_generation;
+    u32 flags = initialized.exchange(generation) != generation ? 1 : 0;
+    if (view->color_mode != ColorMode::Dark) flags |= 16;
     auto module = AddressSpace::get().section_at(w.class_instance);
     if (module && !common_controls_path().empty() && module->nt_path == common_controls_path()) {
         flags |= 2;
@@ -127,7 +131,7 @@ u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool captio
     auto& vm = AddressSpace::get();
     bool dark = session_color_mode() == ColorMode::Dark;
     // Aero has DarkMode::Menu but no DarkMode::Window.
-    if (dark && caption) return done(c, nullptr);
+    if (caption && system_dark()) return done(c, nullptr);
     auto base = theme_module();
     if (!base) return done(c, nullptr);
     Batch b{};

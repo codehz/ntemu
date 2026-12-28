@@ -141,6 +141,41 @@ static void watch(void) {
     ExitProcess(0);
 }
 
+static void watch_colors(void) {
+    register_class(L"PaletteWatcher", DefWindowProcW);
+    HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
+    HANDLE brush = GetSysColorBrush(5), dc = CreateCompatibleDC(0);
+    Info info = {sizeof(info), 1, -1, 1, 32};
+    DWORD* pixel = 0;
+    HANDLE bitmap = CreateDIBSection(dc, &info, 0, (void**)&pixel, 0, 0);
+    CHECK(hwnd && brush && bitmap && pixel && SelectObject(dc, bitmap));
+    test_out("watching colors\n");
+    const DWORD colors[] = {0xffffff, 0, 0x202020};
+    for (int step = 0; step < 3; ++step) {
+        unsigned seen = 0;
+        while (seen != 7) {
+            MSG msg;
+            CHECK(GetMessageW(&msg, 0, 0, 0) > 0);
+            if (msg.hwnd == hwnd) {
+                if (msg.msg == 0x15) seen |= 1;
+                if (msg.msg == 0x1a) seen |= 2;
+                if (msg.msg == 0x31a) seen |= 4;
+            }
+            DispatchMessageW(&msg);
+        }
+        struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
+        CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0));
+        CHECK((hc.flags & 1) == (step == 1) && !!IsThemeActive() == (step != 1));
+        CHECK(GetSysColor(5) == colors[step] && GetSysColorBrush(5) == brush);
+        Bounds rect = {0, 0, 1, 1};
+        *pixel = 0xabcdef;
+        CHECK(FillRect(dc, &rect, brush) && GdiFlush() && (*pixel & 0xffffff) == colors[step]);
+        test_out("colors ok\n");
+    }
+    CHECK(DeleteDC(dc) && DeleteObject(bitmap) && DestroyWindow(hwnd));
+    ExitProcess(0);
+}
+
 void mainCRTStartup(void) {
     const char* arg = GetCommandLineA();
     BOOL quoted = 0;
@@ -150,6 +185,7 @@ void mainCRTStartup(void) {
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!lstrcmpA(arg, "--watch")) watch();
+    if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
     if (!lstrcmpA(arg, "--native-dark")) {
         CHECK(IsThemeActive() && IsAppThemed());
         HANDLE button = OpenThemeData(0, L"DarkMode_DarkTheme::Button");

@@ -62,9 +62,9 @@ SectionInfo KernelClient::open_section(const std::u16string& name, u32 flags) {
     return parse_section(in, rfd);
 }
 
-NTSTATUS KernelClient::set_theme_hook(bool active) {
+NTSTATUS KernelClient::set_theme_hook(u8 command) {
     BufOut o;
-    o.w8(active);
+    o.w8(command);
     std::vector<u8> rsp;
     call(Op::RegisterThemeHook, o.b, rsp);
     return BufIn(rsp).r32();

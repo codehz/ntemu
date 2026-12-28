@@ -7,6 +7,7 @@ enum class ColorMode : u32 { Default, Dark, HighContrast };
 using SystemColors = u32[31];
 const SystemColors& session_colors();
 ColorMode session_color_mode();
+bool system_dark();
 inline constexpr SystemColors default_colors = {
     0xc8c8c8, 0x000000, 0xd1b499, 0xdbcdbf, 0xf0f0f0, 0xffffff, 0x646464,
     0x000000, 0x000000, 0x000000, 0xb4b4b4, 0xfcf7f4, 0xababab, 0xd77800,

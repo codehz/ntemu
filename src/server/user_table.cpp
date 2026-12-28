@@ -65,6 +65,15 @@ void init_metrics(UserShared& view, u16 dpi) {
 }
 }  // namespace
 
+void UserTable::set_colors(ColorMode mode, bool system_dark) {
+    const auto& colors = mode == ColorMode::Dark ? dark_colors :
+                         mode == ColorMode::HighContrast ? contrast_colors : default_colors;
+    std::copy_n(colors, std::size(view_->colors), view_->colors);
+    view_->color_mode = mode;
+    view_->system_dark = system_dark;
+    ++view_->color_generation;
+}
+
 UserTable::UserTable() {
     int writable = memfd_create("user-shared", MFD_CLOEXEC | MFD_NOEXEC_SEAL | MFD_ALLOW_SEALING);
     if (writable < 0 || ftruncate(writable, sizeof(UserShared))) mapping_failed();
@@ -95,14 +104,10 @@ UserTable::UserTable() {
     // USER32 repeats scroll commands at one eighth of the double-click time.
     view_->double_click_time = 500;
     // USER32!GetSysColor and GetSysColorBrush index parallel SERVERINFO arrays.
-    // Fixed for the server lifetime: clients cache stock brushes.
     const char* mode = std::getenv("NTEMU_COLOR_MODE");
-    if (mode && !std::strcmp(mode, "dark")) view_->color_mode = ColorMode::Dark;
-    else if (mode && !std::strcmp(mode, "high-contrast")) view_->color_mode = ColorMode::HighContrast;
-    else view_->color_mode = ColorMode::Default;
-    const auto& colors = view_->color_mode == ColorMode::Dark ? dark_colors :
-                         view_->color_mode == ColorMode::HighContrast ? contrast_colors : default_colors;
-    std::copy_n(colors, std::size(view_->colors), view_->colors);
+    bool dark = mode && !std::strcmp(mode, "dark");
+    bool contrast = mode && !std::strcmp(mode, "high-contrast");
+    set_colors(contrast ? ColorMode::HighContrast : dark ? ColorMode::Dark : ColorMode::Default, dark);
     for (u64 i = 0; i < std::size(view_->colors); ++i) view_->color_brushes[i] = 0x900020 + i;
     // USER32 compares the actual handle before deciding whether to draw a track edge.
     view_->gray_brush = gray_pattern_brush;

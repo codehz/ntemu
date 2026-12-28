@@ -207,6 +207,8 @@ struct UserShared {
     // Private image pixels live in the client; only publish handle identity here.
     u64 private_cursors[capacity];
     ColorMode color_mode;
+    bool system_dark;
+    u32 color_generation;
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -234,6 +236,8 @@ public:
     UserTable& operator=(const UserTable&) = delete;
     int fd() const { return fd_; }
     ColorMode color_mode() const { return view_->color_mode; }
+    bool system_dark() const { return view_->system_dark; }
+    void set_colors(ColorMode mode, bool system_dark);
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

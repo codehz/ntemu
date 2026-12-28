@@ -192,7 +192,8 @@ build/tests/user_common6.exe: tests/guest/user_common.c tests/guest/win.h
 build/nttheme.exe: tools/nttheme.c tests/guest/win.h
 	@mkdir -p build
 	$(TEST_CLANG_WIN) $< -o build/nttheme.obj
-	$(LLD_WIN) build/nttheme.obj /usr/lib/wine/x86_64-windows/libntdll.a /out:$@
+	$(LLD_WIN) build/nttheme.obj /usr/lib/wine/x86_64-windows/libntdll.a \
+	    /usr/lib/wine/x86_64-windows/libadvapi32.a /out:$@
 
 .PHONY: user-theme
 user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe

@@ -134,8 +134,8 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
             CAIRO_FORMAT_RGB24, width, height, width * 4);
         auto cr = cairo_create(image);
         if (!ink) {
-            if (session_color_mode() != ColorMode::Default) {
-                auto rgb = session_colors()[active ? 2 : 3];
+            if (system_dark() || session_color_mode() == ColorMode::HighContrast) {
+                auto rgb = (system_dark() ? dark_colors : contrast_colors)[active ? 2 : 3];
                 cairo_set_source_rgb(cr, (rgb & 255) / 255., ((rgb >> 8) & 255) / 255., ((rgb >> 16) & 255) / 255.);
             } else if (active) cairo_set_source_rgb(cr, 0.10, 0.29, 0.48);
             else cairo_set_source_rgb(cr, 0.36, 0.39, 0.42);

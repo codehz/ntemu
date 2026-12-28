@@ -350,4 +350,9 @@ ColorMode session_color_mode() {
     auto view = user_view();
     return view ? view->color_mode : ColorMode::Default;
 }
+
+bool system_dark() {
+    auto view = user_view();
+    return view && view->system_dark;
+}
 }  // namespace nt

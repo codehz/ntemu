@@ -420,7 +420,7 @@ struct NtSession {
     u32 theme_generation = 0, theme_flags = 0;
     char16_t theme_initial = 0;
     bool theme_active = false;
-    bool switch_theme(bool active);
+    bool switch_theme(bool active, int profile = -1);
 };
 
 void ensure_window_queue(NtSession& session, u64 tid);

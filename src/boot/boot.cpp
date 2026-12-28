@@ -369,6 +369,7 @@ static std::vector<std::u16string> default_environment() {
     if (!proxy.bypass.empty()) e.push_back("no_proxy=" + proxy.bypass);
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
+    if (const char* mode = std::getenv("NTEMU_COLOR_MODE")) out.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
     // OpenSSL-based guests need a DOS path. Leave explicit child environment
     // blocks and the Windows certificate store untouched.
     char resolved[PATH_MAX];
