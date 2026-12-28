@@ -287,7 +287,28 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             if (b.empty()) b = {};
             msg = {it->second.erase, 0, pair32(b.left, b.top), pair32(b.right, b.bottom), w.hwnd};
             result = 1;
-            if (r.op == QueueOp::BeginPaint) clear_window_paint(session, w.tid, w.hwnd);
+            if (r.op == QueueOp::BeginPaint) {
+                clear_window_paint(session, w.tid, w.hwnd);
+                // Children share the parent's backing store. Repaint covered
+                // areas after the parent, including on a fresh resize surface.
+                WindowRequest children{WindowOp::Children};
+                children.window.hwnd = w.hwnd;
+                for (auto id : session.windows.request(children, *session.user_table, conn.pid, conn.tid, desktop).handles) {
+                    auto child = session.windows.get(id);
+                    if (!child || !(child->style & 0x10000000)) continue;
+                    auto target = session.queues.find(child->tid);
+                    if (target == session.queues.end()) continue;
+                    auto frame = frame_insets(child->style, child->exstyle);
+                    i64 x = i64(child->x) + frame.left, y = i64(child->y) + frame.top;
+                    auto local = [](i64 delta, int extent) { return i32(std::clamp<i64>(delta, 0, std::max(0, extent))); };
+                    int width = child->width - frame.left - frame.right, height = child->height - frame.top - frame.bottom;
+                    DamageRect area{local(b.left - x, width), local(b.top - y, height),
+                                    local(b.right - x, width), local(b.bottom - y, height)};
+                    if (area.empty()) continue;
+                    target->second->redraw(id, area, 5);
+                    session.user_table->set_dirty(id, true);
+                }
+            }
             break;
         }
         case QueueOp::Send:

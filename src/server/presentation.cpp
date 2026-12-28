@@ -72,12 +72,18 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
     bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height);
     if (v.width != w.width || v.height != w.height) {
+        v.resizing = v.visible && visible && !w.parent;
+        v.resize_dirty = false;
+        if (!v.resizing) v.publish_at = {};
         if (v.fd >= 0) close(v.fd);
         v.fd = -1;
         v.width = w.width;
         v.height = w.height;
     }
     if (!visible && v.visible) {
+        v.resizing = false;
+        v.resize_dirty = false;
+        v.publish_at = {};
         clear_window_paint(s, w.tid, w.hwnd);
         lost(s, w.hwnd);
     }

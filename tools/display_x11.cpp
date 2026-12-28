@@ -160,10 +160,12 @@ struct XHost {
             w.xid = xcb_generate_id(c);
             handles.emplace(w.xid, p.hwnd);
             w.unmanaged = unmanaged(p.role);
-            u32 attrs[] = {0, 0, w.unmanaged, XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask, colormap};
+            // Retain the overlap until the guest publishes the new generation.
+            u32 attrs[] = {0, XCB_GRAVITY_NORTH_WEST, w.unmanaged,
+                           XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_PROPERTY_CHANGE | XInput::mask, colormap};
             xcb_create_window(c, depth, w.xid, screen->root, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y,
                               dpi.host(p.width), dpi.host(p.height),
-                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL |
+                              0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY |
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
         }
@@ -171,14 +173,30 @@ struct XHost {
             hints(w, p);
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, atom("_NET_WM_NAME"), atom("UTF8_STRING"),
                             8, strlen(p.title), p.title);
-        if (!create && !(p.flags & 2)) {
+        auto changed = w.state.style ^ p.style;
+        // A managed WM snapshots its own restore rectangle at maximize time.
+        // Configuring to the monitor bounds first would poison that snapshot.
+        // Plain X servers without an EWMH manager still need explicit geometry.
+        bool wm_transition = !w.unmanaged && (changed & 0x01000000);
+        if (wm_transition) {
+            auto query = xcb_get_property(c, false, screen->root, atom("_NET_SUPPORTED"), XCB_ATOM_ATOM, 0, 1024);
+            auto supported = xcb_get_property_reply(c, query, nullptr);
+            wm_transition = false;
+            if (supported) {
+                auto list = static_cast<u32*>(xcb_get_property_value(supported));
+                auto end = list + xcb_get_property_value_length(supported) / 4;
+                wm_transition = std::find(list, end, atom("_NET_WM_STATE_MAXIMIZED_VERT")) != end &&
+                                std::find(list, end, atom("_NET_WM_STATE_MAXIMIZED_HORZ")) != end;
+                free(supported);
+            }
+        }
+        if (!create && !(p.flags & 2) && !wm_transition) {
             bool move = p.x != w.state.x || p.y != w.state.y;
             bool size = p.width != w.state.width || p.height != w.state.height;
             u32 values[] = {u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y,
                             u32(dpi.host(p.width)), u32(dpi.host(p.height))};
             if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
         }
-        auto changed = w.state.style ^ p.style;
         bool owner_changed = create || p.owner != w.state.owner;
         auto ex_changed = p.exstyle ^ w.state.exstyle;
         if (p.shaped || w.state.shaped || create || ex_changed || p.alpha != w.state.alpha || p.layer_flags != w.state.layer_flags)

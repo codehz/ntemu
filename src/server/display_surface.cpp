@@ -14,6 +14,14 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         if (v.generation != generation || v.fd < 0 || x < 0 || y < 0 || width <= 0 || height <= 0 ||
             width > v.width - x || height > v.height - y) return srv.reply_status(conn, 87);
         if (v.mapped) {
+            // WM_NCPAINT can finish before the first client paint. Keep the
+            // previous image until the resize paint burst has had one frame.
+            if (v.resizing) {
+                v.resize_dirty = true;
+                if (v.publish_at == Clock::time_point{})
+                    v.publish_at = Clock::now() + std::chrono::milliseconds(16);
+                return srv.reply_status(conn, 0);
+            }
             DisplayPacket p{};
             p.kind = DisplayPacket::Pixels;
             p.hwnd = hwnd;

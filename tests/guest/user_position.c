@@ -74,6 +74,12 @@ void mainCRTStartup(void) {
     placement.length = sizeof(placement);
     CHECK(GetWindowPlacement(parent, &placement) && placement.show == 2 && placement.normal.left == 31);
     CHECK(ShowWindow(parent, 9) && type == 0 && last_size == ((100u << 16) | 200));
+    CHECK(ShowWindow(parent, 3) && type == 2);
+    CHECK(GetWindowPlacement(parent, &placement) && placement.show == 3);
+    CHECK(placement.normal.left == 31 && placement.normal.top == 17 &&
+          placement.normal.right == 231 && placement.normal.bottom == 117);
+    CHECK(ShowWindow(parent, 9) && type == 0);
+    CHECK(GetWindowRect(parent, &r) && r.left == 31 && r.top == 17 && r.right == 231 && r.bottom == 117);
     CHECK(ShowWindow(parent, 0) && hidden == 1 && !IsWindowVisible(child));
     CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x57) && IsWindowVisible(child));
     CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x97) && !IsWindowVisible(parent));
