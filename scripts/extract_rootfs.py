@@ -43,6 +43,7 @@ CLI = [f"Windows/System32/{name}" for name in (
     "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",
     "C_437.NLS",
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll", "kbdus.dll",
+    "TextShaping.dll",  # GDI32Full script cache used by headless USER controls
     "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
@@ -58,13 +59,13 @@ CLI = [f"Windows/System32/{name}" for name in (
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
     "zh-CN/KernelBase.dll.mui",
     "zh-CN/wininet.dll.mui", "zh-CN/iertutil.dll.mui", "zh-CN/winhttp.dll.mui",
-)] + ["Windows/SystemResources/wininet.dll.mun"]
+)] + ["Windows/SystemResources/wininet.dll.mun", "Windows/Fonts/segoeui.ttf", "Windows/Fonts/segoeuib.ttf"]
 
 # Classic desktop applications, their resources and the native common controls.
 GUI = [f"Windows/System32/{name}" for name in (
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
-    "msctf.dll", "usp10.dll", "dwrite.dll", "TextShaping.dll", "windowscodecs.dll",
+    "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",
     "propsys.dll", "aclui.dll", "winspool.drv", "riched20.dll", "msftedit.dll",
     "authz.dll", "getuname.dll", "msls31.dll", "ntdsapi.dll", "ulib.dll", "xmllite.dll",
@@ -84,7 +85,7 @@ GUI = [f"Windows/System32/{name}" for name in (
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",
 ] + [f"Windows/Fonts/{name}" for name in (
-    "segoeui.ttf", "segoeuib.ttf", "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc",
+    "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc",
     "marlett.ttf",
 )]
 

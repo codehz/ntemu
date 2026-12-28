@@ -22,6 +22,8 @@
 | P9.5 | 提前接入对话框、原版 Edit、焦点、guest 间剪贴板和菜单；记事本保存与重开。已修复弹出菜单重复绘制、级联菜单丢失父窗 |
 | P9.6 | Static、Button、复选框和单选组的显示、点击、通知与子类化；`user_controls`、`user_position` |
 
+P9.4 字体基线：`--cli` 提供 Segoe UI 常规、粗体和 `TextShaping.dll`，供 headless 下的 `user_font`、`user_enumfont`、`user_glyph` 和原生控件测试使用。中文、符号字体和桌面应用的视觉验收仍需 `--gui`。
+
 ## M1：基础桌面交互
 
 ### P9.7 对话框与模态交互（基础交互通过，视觉验收未完成）
