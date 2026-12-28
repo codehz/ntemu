@@ -153,8 +153,7 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             it = views.erase(it);
             continue;
         }
-        if (view.visible && !view.mapped && !w->parent && s.id == srv.ss.sessions.active_console_id &&
-            s.windows.on_desktop(hwnd, s.input_desktop)) {
+        if (view.visible && !view.mapped && projectable(srv, s, *w)) {
             if (!child && Clock::now() >= retry) update(srv, s, *w, view);
             if (!view.mapped && !child) wake = std::min(wake, retry);
         }

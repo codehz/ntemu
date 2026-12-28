@@ -14,6 +14,7 @@ struct Presentation {
     void collect(Server&, NtSession&, Clock::time_point& wake);
 
 private:
+    static bool projectable(Server&, NtSession&, const WindowInfo&);
     struct View {
         bool ready = false, visible = false, mapped = false;
         u64 tid = 0, generation = 0;

@@ -3,6 +3,24 @@
 #include <cctype>
 
 namespace nt::server {
+namespace {
+// A desktop is a coordinate space, never a drawable. Only application
+// toplevels on the interactive input desktop have host identities.
+WindowRole role_of(const WindowInfo& w) {
+    auto cls = upcase(w.class_name);
+    if (cls == u"#32768") return WindowRole::Menu;
+    if (cls == u"COMBOLBOX") return WindowRole::Combo;
+    if (cls == u"TOOLTIPS_CLASS32") return WindowRole::Tooltip;
+    if (cls == u"#32770") return WindowRole::Dialog;
+    if (w.exstyle & 0x80) return WindowRole::Utility;
+    return w.owner ? WindowRole::Dialog : WindowRole::Normal;
+}
+}
+
+bool Presentation::projectable(Server& srv, NtSession& s, const WindowInfo& w) {
+    return w.hwnd && !w.parent && s.id && s.id == srv.ss.sessions.active_console_id &&
+           s.windows.on_desktop(w.hwnd, s.input_desktop);
+}
 void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
     if (auto w = s.windows.get(hwnd)) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
@@ -63,7 +81,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     }
     DisplayPacket p{};
     p.hwnd = w.hwnd;
-    if (!visible || w.parent || s.id != srv.ss.sessions.active_console_id || !s.windows.on_desktop(w.hwnd, s.input_desktop)) {
+    if (!visible || !projectable(srv, s, w)) {
         if (v.mapped) {
             p.kind = DisplayPacket::Hide;
             send(srv, p);
@@ -81,10 +99,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.height = w.height;
     p.style = w.style;
     p.exstyle = w.exstyle;
-    auto cls = upcase(w.class_name);
-    if (w.owner && (cls == u"#32768" || cls == u"COMBOLBOX" || cls == u"TOOLTIPS_CLASS32")) {
-        p.message = 1;
-    }
+    p.role = role_of(w);
     auto title = narrow(w.title);
     size_t n = std::min(title.size(), sizeof(p.title) - 1);
     while (n && (title[n] & 0xc0) == 0x80) --n;

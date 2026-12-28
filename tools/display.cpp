@@ -118,7 +118,7 @@ struct Host {
         auto it = windows.find(p.hwnd);
         if (it != windows.end()) {
             auto& old = it->second.state;
-            if (bool(it->second.popup) != (p.message == 1 && parent) ||
+            if (bool(it->second.popup) != (temporary(p.role) && parent) ||
                 (it->second.popup && (old.owner != p.owner || old.x != p.x || old.y != p.y ||
                                        old.width != p.width || old.height != p.height))) hide(p.hwnd);
         }

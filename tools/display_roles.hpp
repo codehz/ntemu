@@ -34,7 +34,7 @@ struct DisplayRole {
             }
         };
         xdg_surface_add_listener(shell, &events, this);
-        if (p.message == 1 && parent) {
+        if (temporary(p.role) && parent) {
             auto pos = xdg_wm_base_create_positioner(wm);
             xdg_positioner_set_size(pos, p.width, p.height);
             xdg_positioner_set_anchor_rect(pos, 0, 0, 1, 1);
