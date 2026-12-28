@@ -40,7 +40,13 @@ bool acl_valid(View v, bool dacl) {
         if (v.size() < 4) return false;
         size_t n = get<u16>(v, 2);
         if (n < 4 || n % 4 || n > v.size()) return false;
-        if (dacl && (v[0] > 1 || n < 16 || sid_size(v.subspan(8, n-8)) != n-8)) return false;
+        if (dacl) {
+            if (n < 16) return false;
+            auto size = sid_size(v.subspan(8, n - 8));
+            if (!size) return false;
+            // ACCESS_ALLOWED_CALLBACK_ACE can include opaque data after its SID.
+            if (v[0] != 9 && (v[0] > 1 || size != n - 8)) return false;
+        }
         v = v.subspan(n);
     }
     return true;
@@ -167,7 +173,9 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject
     bool owner = same(sd.owner, kUserSid), owner_rights = false;
     u32 denied = 0;
     each_ace(sd.dacl, [&](View ace) {
-        if (ace[1] & inherit_only) return;
+        // No callback evaluator: preserve these ACEs but never grant from them.
+        // Unsupported conditional denies still fail validation above.
+        if ((ace[1] & inherit_only) || ace[0] == 9) return;
         static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
         View sid = ace.subspan(8);
         if (owner && same(sid, owner_sid)) owner_rights = true;

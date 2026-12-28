@@ -15,6 +15,8 @@ struct Association {
     u64 caller;
     ScmState scm;
     std::optional<u16> primary, dispatcher;
+    std::optional<u16> resolver;
+    u64 resolver_context = 0;
     Association(size_t index, u64 pid, std::span<const Registration> ports)
         : listeners(ports), endpoint(index), caller(pid) { scm.caller = pid; }
     void dispatch(Ipc& io);

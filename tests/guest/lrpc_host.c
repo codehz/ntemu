@@ -61,8 +61,46 @@ static void dns_query(void) {
     CHECK(reply[16] && reply[17] == reply[30] && !reply[size / 4 - 1]);
     CloseHandle(h);
 }
+static HANDLE resolver_port(void) {
+    static WORD epm[] = L"\\RPC Control\\epmapper";
+    Unicode port = {sizeof(epm)-2, sizeof(epm), epm};
+    HANDLE h;
+    DWORD bind[28] = {72 | (112 << 16)};
+    bind[10] = 1;
+    bind[13] = 0xe60c73e6;
+    bind[14] = 0x11cf88f9;
+    bind[15] = 0x2000f19a;
+    bind[16] = 0xf4726eaf;
+    bind[17] = 2;
+    bind[18] = 1;
+    CHECK(!NtConnectPort(&h, &port, 0, 0, 0, 0, 0, 0));
+    CHECK(!NtRequestWaitReplyPort(h, bind, reply) && reply[10] == 1);
+    return h;
+}
+
+static void resolver_ids(void) {
+    HANDLE a = resolver_port(), b = resolver_port();
+    DWORD msg[99] = {88 | (128 << 16)};
+    msg[13] = 9;
+    msg[31] = 2;
+    CHECK(!NtRequestWaitReplyPort(a, msg, reply) && reply[10] == 3 && reply[13] == 9);
+    CHECK(reply[30] == 2 && reply[32] && reply[32] != reply[34]);
+    for (int i = 0; i < 5; ++i) msg[26+i] = reply[16+i];
+    msg[0] = 356 | (396 << 16);
+    msg[15] = 6;
+    msg[33] = msg[29];
+    CHECK(!NtRequestWaitReplyPort(b, msg, reply) && reply[10] == 4 && reply[14] == 6);
+    CHECK(!NtRequestWaitReplyPort(a, msg, reply) && reply[10] == 3);
+    CHECK(reply[16] && reply[20] == 2 && reply[22] == 2 && reply[24] != reply[26]);
+    msg[31] = 0xffffffff;
+    CHECK(!NtRequestWaitReplyPort(a, msg, reply) && reply[10] == 4 && reply[14] == 1783);
+    CloseHandle(a);
+    CloseHandle(b);
+}
+
 void mainCRTStartup(void) {
     dns_query();
+    resolver_ids();
     HANDLE trigger;
     CHECK(!NtAlpcConnectPort(&trigger, &name, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0));
     HANDLE a = bind_port(), b = bind_port();

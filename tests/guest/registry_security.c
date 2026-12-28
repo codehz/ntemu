@@ -32,6 +32,16 @@ void mainCRTStartup(void) {
     CHECK(query(limited, 4, buf, sizeof(buf), &n) == 0xc0000022);
     CHECK(set(limited, 4, buf) == 0xc0000022);
     CloseHandle(limited);
+    // Conditional grants must not invalidate unrelated ordinary grants.
+    DWORD conditional[] = {0x80040001,0,0,0,20, 0x00340002,2,
+                           0x00180009,2,0x101,0x01000000,0,0x78747261,
+                           0x00140000,1,0x101,0x01000000,0};
+    CHECK(!set(h, 4, conditional));
+    CHECK(!open(&limited, 1, &oa));
+    CloseHandle(limited);
+    CHECK(open(&limited, 2, &oa) == 0xc0000022);
+    conditional[7] = 0x0018000a;
+    CHECK(set(h, 4, conditional) != 0);
     // Container-inherit: deny Everyone SET_VALUE, then allow all other rights.
     DWORD sd[] = {0x80040001,0,0,0,20, 0x00300002,2,
                   0x00140201,2,0x101,0x01000000,0,
