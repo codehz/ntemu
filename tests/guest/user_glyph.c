@@ -13,6 +13,7 @@ API BOOL GetCharABCWidthsI(HANDLE,DWORD,DWORD,WORD*,int*);
 API BOOL GetTextExtentPointI(HANDLE,WORD*,int,int*);
 API BOOL ExtTextOutW(HANDLE,int,int,DWORD,void*,WORD*,DWORD,int*);
 API DWORD GetPixel(HANDLE,int,int);
+API DWORD SetTextAlign(HANDLE,DWORD);
 void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     HANDLE bm = CreateCompatibleBitmap(dc,64,32), old = SelectObject(dc,bm);
@@ -42,6 +43,11 @@ void mainCRTStartup(void) {
         ink+=p!=0xffffff;
     }
     CHECK(ink>0 && ink<20*size[1]);
+    CHECK(SetTextAlign(dc,24)==0);
+    CHECK(ExtTextOutW(dc,48,gm[3],16,0,ids,1,0));
+    ink=0;
+    for (int y=0;y<gm[1];y++) for (int x=0;x<w;x++) ink+=GetPixel(dc,48+x,y)!=0xffffff;
+    CHECK(ink>0);
     CHECK(SelectObject(dc,old)==bm && DeleteObject(bm) && DeleteDC(dc));
     test_out("user_glyph ok\n");
     ExitProcess(0);

@@ -40,7 +40,9 @@ struct Attr {
     u8 modes[1], opaque, pad[2];
     i32 x, y;
     u32 bk_mode;
-    u8 other[0x44];
+    u8 other[0x2c];
+    u32 alignment, raw_alignment;
+    u8 reserved118[0x10];
     u64 font;
     i32 raw_x, wx, wy, ww, wh, vx, vy, vw, vh;
     u32 transform_flags;
@@ -1020,8 +1022,15 @@ NTSYS(NtGdiExtTextOutW) {
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
         auto font = realize_font(cr, *f);
         int width = 0;
-        if (a.bk_mode == 2) {
+        // Qt rasterizes individual glyphs into tight DIBs with TA_BASELINE.
+        if ((a.alignment & 24) == 24) y -= font.ascent;
+        else if (a.alignment & 8) y -= font.height;
+        if (a.bk_mode == 2 || (a.alignment & 6)) {
             width = text_run(cr, *f, text, count, nullptr, nullptr, 0, false, 0, 0, indexed, spacing, paired);
+            if ((a.alignment & 6) == 6) x -= width / 2;
+            else if (a.alignment & 2) x -= width;
+        }
+        if (a.bk_mode == 2) {
             out.source(a.background);
             cairo_rectangle(cr,x,y,width,font.height);
             cairo_fill(cr);
