@@ -15,23 +15,45 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     auto m = &view_->menus[u16(handle)];
     bool insert = action == 1;
     if (!(flags & 0x400) && pos != UINT32_MAX) {
+        // A popup ID is only a fallback: a later command can have the
+        // same ID (notably zero for resource menus).
+        UserMenu* popup = nullptr;
+        u32 popup_pos = 0;
         auto find = [&](auto&& self, UserMenu* root) -> bool {
             auto items = reinterpret_cast<UserMenuItem*>(base + root->items);
             for (u32 i = 0; i < root->count; ++i) {
                 if (items[i].submenu && self(self, menu(items[i].submenu))) return true;
                 if (items[i].id != pos) continue;
+                if (items[i].submenu) {
+                    popup = root;
+                    popup_pos = i;
+                    continue;
+                }
                 m = root;
                 pos = i;
                 return true;
             }
             return false;
         };
-        if (!find(find, m)) return UINT32_MAX;
+        if (!find(find, m)) {
+            if (!popup) return UINT32_MAX;
+            m = popup;
+            pos = popup_pos;
+        }
     }
     if (insert) {
         if (m->count == 128) return UINT32_MAX;
         pos = std::min(pos, m->count);
     } else if (pos >= m->count) return UINT32_MAX;
+    // Reject invalid links before claiming a shared block for an empty menu.
+    if (action <= 1 && (flags & 4) && v.submenu) {
+        if (!valid(v.submenu)) return UINT32_MAX;
+        auto& child = view_->menus[u16(v.submenu)];
+        if (child.parent && (insert || child.self != reinterpret_cast<UserMenuItem*>(base + m->items)[pos].submenu))
+            return UINT32_MAX;
+        for (auto p = m; p; p = p->parent ? menu(p->parent) : nullptr)
+            if (p == &child) return UINT32_MAX;
+    }
     if (!m->items) {
         auto slot = std::find(std::begin(used_blocks_), std::end(used_blocks_), false);
         if (slot == std::end(used_blocks_)) return UINT32_MAX;
@@ -60,13 +82,6 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         }
         --m->count;
         return 1;
-    }
-    if ((flags & 4) && v.submenu) {
-        if (!valid(v.submenu)) return UINT32_MAX;
-        auto& child = view_->menus[u16(v.submenu)];
-        if (child.parent && (insert || child.self != item.submenu)) return UINT32_MAX;
-        for (auto p = m; p; p = p->parent ? menu(p->parent) : nullptr)
-            if (p == &child) return UINT32_MAX;
     }
     if (insert) {
         for (u32 i = m->count; i > pos; --i) {

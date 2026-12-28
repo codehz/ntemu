@@ -396,7 +396,12 @@ registry-persistence-host: build/tests/cm_store build/tests/cm_manager build/tes
 registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
-check: all hello
+build/tests/menu_position: tests/menu_position.cpp src/syscalls/menu_position.hpp src/server/user_table.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
+
+check: all hello build/tests/menu_position
+	@build/tests/menu_position
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
 	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \
 	./build/ntemu --log 0 tools/hello_exit.exe; rc=$$?; \

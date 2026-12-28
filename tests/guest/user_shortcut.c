@@ -20,6 +20,14 @@ API HANDLE CreateAcceleratorTableW(ACCEL*, int);
 API int CopyAcceleratorTableW(HANDLE, ACCEL*, int);
 API BOOL DestroyAcceleratorTable(HANDLE);
 API int TranslateAcceleratorW(HANDLE, HANDLE, MSG*);
+API HANDLE LoadLibraryW(const WORD*);
+API BOOL SetMenu(HANDLE, HANDLE);
+API BOOL AppendMenuW(HANDLE, DWORD, ULONG_PTR, const WORD*);
+API DWORD EnableMenuItem(HANDLE, DWORD, DWORD);
+API DWORD CheckMenuItem(HANDLE, DWORD, DWORD);
+API BOOL RemoveMenu(HANDLE, DWORD, DWORD);
+typedef HANDLE (*CreateMenuFn)(void);
+typedef BOOL (*DestroyMenuFn)(HANDLE);
 API HANDLE GlobalAlloc(unsigned, ULONG_PTR);
 API void* GlobalLock(HANDLE);
 API BOOL GlobalUnlock(HANDLE);
@@ -33,15 +41,51 @@ API HANDLE GetClipboardOwner(void);
 
 static HANDLE focused;
 static ULONG_PTR command;
+static HANDLE disable_on_init;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == WM_NCCREATE) return 1;
     if (msg == 7) focused = hwnd;
     if (msg == 8) focused = 0;
+    if (msg == 0x117 && disable_on_init && (HANDLE)wp == disable_on_init) {
+        CHECK(EnableMenuItem(disable_on_init, 42, 1) == 0);
+        disable_on_init = 0;
+    }
     if (msg == 0x111 && !lp) command = wp;
     return 0;
 }
 
 API char* GetCommandLineA(void);
+
+static void menu_shortcuts(HANDLE frame, HANDLE table, MSG* msg) {
+    HANDLE user = LoadLibraryW(L"user32.dll");
+    CreateMenuFn create = (CreateMenuFn)GetProcAddress(user, "CreateMenu");
+    CreateMenuFn popup = (CreateMenuFn)GetProcAddress(user, "CreatePopupMenu");
+    DestroyMenuFn destroy = (DestroyMenuFn)GetProcAddress(user, "DestroyMenu");
+    CHECK(create && popup && destroy);
+    HANDLE bar = create(), file = popup(), nested = popup();
+    CHECK(bar && file && nested);
+    CHECK(AppendMenuW(bar, 0x10, (ULONG_PTR)file, L"File"));
+    CHECK(AppendMenuW(file, 0x10, (ULONG_PTR)nested, L"More"));
+    CHECK(AppendMenuW(nested, 0, 42, L"Save"));
+    CHECK(SetMenu(frame, bar));
+    command = 0;
+    CHECK(CheckMenuItem(bar, 42, 8) == 0);
+    CHECK(EnableMenuItem(bar, 42, 2) == 0);
+    CHECK(TranslateAcceleratorW(frame, table, msg) && !command);
+    CHECK(EnableMenuItem(nested, 0, 0x400) == 2);
+    CHECK(TranslateAcceleratorW(frame, table, msg) && command == 0x1002a);
+    command = 0;
+    CHECK(EnableMenuItem(file, 0, 0x401) == 0);
+    CHECK(TranslateAcceleratorW(frame, table, msg) && !command);
+    CHECK(EnableMenuItem(file, 0, 0x400) == 1);
+    disable_on_init = nested;
+    CHECK(TranslateAcceleratorW(frame, table, msg) && !command && !disable_on_init);
+    CHECK(CheckMenuItem(nested, 0, 0x400) == 8);
+    CHECK(TranslateAcceleratorW(frame, table, msg) && !command);
+    CHECK(RemoveMenu(bar, 42, 0));
+    CHECK(TranslateAcceleratorW(frame, table, msg) && command == 0x1002a);
+    CHECK(SetMenu(frame, 0) && destroy(bar));
+}
 
 static void read_in_child(void) {
     struct STARTUPINFOA si = {0};
@@ -99,6 +143,7 @@ void mainCRTStartup(void) {
     state[17] = 128;
     CHECK(SetKeyboardState(state));
     CHECK(TranslateAcceleratorW(frame, table, &msg) && command == 0x1002a);
+    menu_shortcuts(frame, table, &msg);
     state[17] = 0;
     CHECK(SetKeyboardState(state) && DestroyAcceleratorTable(table));
     HANDLE mem = GlobalAlloc(2, 6);

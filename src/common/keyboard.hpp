@@ -40,7 +40,8 @@ constexpr u32 physical(u32 code, bool numeric) {
         case 119: return 0x04513;
         case 125: return 0x15b5b;
         case 126: return 0x15c5c;
-        case 127: return 0x15d5d;
+        case 127: // KEY_COMPOSE (PC application key)
+        case 139: return 0x15d5d; // KEY_MENU
         default: return 0;
     }
 }

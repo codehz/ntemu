@@ -8,10 +8,12 @@
 #include "vm.hpp"
 #include "window_call.hpp"
 #include "frame.hpp"
+#include "frame_geometry.hpp"
 #include "menu.hpp"
 
 namespace nt {
 u64 input_state(u32 index);
+u32 accelerator_modifiers();
 void input_message(PostedMessage& msg);
 
 namespace {
@@ -77,10 +79,11 @@ u64 post(u32 tid, u32 message, u64 wparam, u64 lparam, u64 hwnd = 0) {
     return ok(reply.status) ? 1 : fail(87);
 }
 
-WindowReply lookup(u64 hwnd) {
+WindowReply lookup(u64 hwnd, u32 flags = 0) {
     WindowRequest request{};
     request.op = WindowOp::Lookup;
     request.window.hwnd = hwnd;
+    request.flags = flags;
     return client().window(request);
 }
 
@@ -134,15 +137,78 @@ NTSYS(NtUserGetControlColor) {
     return control_color(c, c.arg(0), c.arg(1), c.arg(2), c.arg32(3));
 }
 
+u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only);
+
+// A bare Alt or F10 activates on release. A chord must disarm it even if
+// the application consumes the second key before dispatching it.
+thread_local u32 pending_menu_key;
+
+u64 keyboard_menu(Call& c, const WindowInfo& window, u32 key) {
+    const WindowInfo* owner = &window;
+    WindowReply parent;
+    while (owner->parent && (owner->style & 0xc0000000u) == 0x40000000u) {
+        parent = lookup(owner->parent);
+        if (parent.error) return 0;
+        owner = &parent.window;
+    }
+    if (!has_menu(*owner) || (owner->style & 0x08000000)) return 0;
+    if (owner->tid != t_self->tid) return send_remote(c, owner->hwnd, 0x112, 0xf100, key, false);
+    return open_menu(c, *owner, owner->x + frame_insets(*owner).left, key);
+}
+
+u64 context_menu(Call& c, const WindowInfo& window, u64 point) {
+    pending_menu_key = 0;
+    return call_window_proc(c, window, 0x7b, window.hwnd, point, [](Call&, u64) -> u64 { return 0; });
+}
+
 u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp) {
     if (message >= 0x132 && message <= 0x138) return default_control_brush(wp, message);
     auto& vm = AddressSpace::get();
     switch (message) {
+        case 0x100: // WM_KEYDOWN
+        case 0x104: { // WM_SYSKEYDOWN
+            if ((lp & (1u << 30)) && wp == pending_menu_key) return 0;
+            pending_menu_key = 0;
+            if (lp & (1u << 30)) return 0;
+            if (wp == 0x79) { // VK_F10
+                auto mods = accelerator_modifiers();
+                if (mods == 4) return context_menu(c, window, UINT64_MAX);
+                if (!mods && !(lp & (1u << 29))) pending_menu_key = wp;
+            } else if (wp == 0x12 && message == 0x104 && !(accelerator_modifiers() & 8)) {
+                pending_menu_key = wp;
+            }
+            return 0;
+        }
+        case 0x101: // WM_KEYUP
+        case 0x105: // WM_SYSKEYUP
+            if (wp == 0x5d) return context_menu(c, window, UINT64_MAX); // VK_APPS
+            if (pending_menu_key && wp == pending_menu_key) {
+                pending_menu_key = 0;
+                return keyboard_menu(c, window, menu_bar_key);
+            }
+            return 0;
+        case 0x106: // WM_SYSCHAR: XKB has already translated the mnemonic.
+            pending_menu_key = 0;
+            if (wp > ' ' && wp < menu_bar_key) return keyboard_menu(c, window, wp);
+            return 0;
+        case 0x205: { // WM_RBUTTONUP: lookup requested screen coordinates below.
+            auto frame = frame_insets(window);
+            u16 x = i64(window.x) + frame.left + i16(lp);
+            u16 y = i64(window.y) + frame.top + i16(lp >> 16);
+            return context_menu(c, window, x | (u32(y) << 16));
+        }
+        case 0xa5: // WM_NCRBUTTONUP already uses screen coordinates.
+            return context_menu(c, window, lp);
+        case 0x7b: // WM_CONTEXTMENU preserves the original target and screen point.
+            if ((window.style & 0xc0000000u) != 0x40000000u) return 0;
+            [[fallthrough]];
         case 0x20a: // WM_MOUSEWHEEL and WM_MOUSEHWHEEL retain screen coordinates.
         case 0x20e: {
             if (!window.parent) return 0;
             auto parent = lookup(window.parent);
-            if (parent.error || parent.window.tid != t_self->tid) return 0;
+            if (parent.error) return 0;
+            if (parent.window.tid != t_self->tid)
+                return message == 0x7b ? send_remote(c, window.parent, message, wp, lp, false) : 0;
             return call_window_proc(c, parent.window, message, wp, lp, [](Call&, u64 value) { return value; });
         }
         case 0x081: return 1; // WM_NCCREATE
@@ -207,7 +273,7 @@ NTSYS(NtUserMessageCall) {
         auto reply = client().window(query);
         return reply.error ? fail(reply.error) : reply.value;
     }
-    auto target = lookup(hwnd);
+    auto target = lookup(hwnd, fn == 0x29e && message == 0x205 ? 2 : 0);
     if (target.error) return fail(target.error);
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
@@ -267,6 +333,9 @@ u64 receive(Call& c, bool blocking) {
         if (reply.result) {
             auto& m = reply.msg;
             input_message(m);
+            if ((blocking || (request.flags & 1)) &&
+                (m.message == 8 || ((m.message == 0x100 || m.message == 0x104) && m.wparam != pending_menu_key)))
+                pending_menu_key = 0;
             // Nonclient updates are sent, not posted. Let the guest override
             // the standard frame before resuming the interrupted message pump.
             if ((blocking || (request.flags & 1)) && (m.message == 0x85 || m.message == 0xa1 || m.message == 0xa3)) {

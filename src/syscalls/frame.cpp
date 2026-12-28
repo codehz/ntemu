@@ -140,7 +140,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             break;
         case 0x112:
             if ((wp & 0xfff0) == 0xf100 && has_menu(w)) // SC_KEYMENU
-                return open_menu(c, w, w.x + frame_insets(w).left, u16(lp));
+                return open_menu(c, w, w.x + frame_insets(w).left, lp ? u16(lp) : menu_bar_key);
             return system_command(c, w, wp);
     }
     return 0;

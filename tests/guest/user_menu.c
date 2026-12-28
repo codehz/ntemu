@@ -20,11 +20,67 @@ __declspec(dllimport) BOOL EndMenu(void);
 
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, long*);
+__declspec(dllimport) HANDLE GetCapture(void);
+__declspec(dllimport) HANDLE SetCapture(HANDLE);
+__declspec(dllimport) BOOL ReleaseCapture(void);
+__declspec(dllimport) BOOL SetKeyboardState(BYTE*);
+__declspec(dllimport) DWORD GetTickCount(void);
+__declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) BOOL GetMessageW(void*, HANDLE, DWORD, DWORD);
+__declspec(dllimport) BOOL TranslateMessage(void*);
+__declspec(dllimport) void PostQuitMessage(int);
+static HANDLE child, context_target, dynamic, hover_menu, captured;
+static LONG_PTR context_point;
+static DWORD hover_start;
+static int interactive, sequence, checked, hover;
 static unsigned command, initialized;
 static int timed_out;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == WM_NCCREATE) return 1;
-    if (msg == 0x117) ++initialized;
+    if (msg == 0x7b && hwnd != child) {
+        context_target = (HANDLE)wp;
+        context_point = lp;
+        if (interactive) TrackPopupMenuEx(GetSubMenu(GetMenu(hwnd), 1), 2,
+            lp == -1 ? 300 : (short)lp, lp == -1 ? 300 : (short)(lp >> 16), hwnd, 0);
+        return 0;
+    }
+    if (msg == WM_DESTROY && interactive) PostQuitMessage(0);
+    if (msg == 0x117) {
+        ++initialized;
+        if (dynamic && (HANDLE)wp == dynamic) {
+            CHECK(AppendMenuW(dynamic, 8, 204, L"&&More &Options"));
+            CHECK(EnableMenuItem(dynamic, 201, 3) == 0);
+        }
+        if (hover && (HANDLE)wp == hover_menu) {
+            CHECK(GetTickCount() - hover_start >= 350);
+            CHECK(captured && GetCapture() == captured && IsWindow(captured));
+            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 175));
+            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 190));
+            CHECK(PostMessageW(captured, 0x205, 0, (36 << 16) | 190));
+            hover = 2;
+        }
+    }
+    if (dynamic) {
+        if (msg == 0x211) { CHECK(wp && !sequence); sequence = 1; }
+        if (msg == 0x116) { CHECK(sequence == 1 && (HANDLE)wp == dynamic); sequence = 2; }
+        if (msg == 0x117) { CHECK(sequence == 2); sequence = 3; }
+        if (msg == 0x11f && lp) {
+            CHECK(sequence == 3 && (HANDLE)lp == dynamic);
+            if ((WORD)wp == 204 && (wp & (8 << 16))) checked = 1;
+        }
+        if (msg == 0x125) { CHECK(sequence == 3 && (HANDLE)wp == dynamic); sequence = 4; }
+        if (msg == 0x11f && !lp) { CHECK(sequence == 4 && (DWORD)wp == 0xffff0000); sequence = 5; }
+        if (msg == 0x212) { CHECK(sequence == 5 && wp); sequence = 6; }
+    }
+    if (msg == 0x113 && (wp == 43 || wp == 44)) {
+        CHECK(KillTimer(hwnd, wp));
+        captured = GetCapture();
+        CHECK(captured && captured != hwnd);
+        if (wp == 43) {
+            hover_start = GetTickCount();
+            CHECK(PostMessageW(captured, 0x200, 0, (36 << 16) | 20));
+        } else CHECK(SetCapture(hwnd) == captured);
+    }
     if (msg == 0x113 && wp == 42) {
         CHECK(KillTimer(hwnd, wp));
         timed_out = 1;
@@ -33,8 +89,9 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     if (msg == 0x111) {
         CHECK(lp == 0);
         command = wp;
+        if (interactive) test_out(wp == 202 ? "Zoom In\n" : wp == 201 ? "Copy\n" : "Exit\n");
     }
-    return 0;
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 __declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
@@ -79,6 +136,22 @@ void mainCRTStartup(void) {
     CHECK(CheckMenuItem(file, 103, 8) == 0 && CheckMenuItem(file, 103, 0) == 8);
     CHECK(AppendMenuW(file, 0, 104, L"Extra"));
     CHECK(RemoveMenu(file, 104, 0) && count(file) == 4);
+    for (const WORD* p = GetCommandLineW(); *p; ++p)
+        if (*p == ' ' && same_text(p + 1, L"--interactive")) interactive = 1;
+    if (interactive) {
+        CHECK(CheckMenuItem(file, 103, 8) == 0);
+        HANDLE host = CreateWindowExW(0, L"MenuTest", L"Menu tracking - Esc to exit", 0x10cf0000,
+                                      180, 170, 520, 330, 0, bar, instance, 0);
+        CHECK(host);
+        ULONG_PTR event[6];
+        while (GetMessageW(event, 0, 0, 0) > 0) {
+            if (event[1] == 0x100 && event[2] == 27) { CHECK(DestroyWindow(host)); break; }
+            TranslateMessage(event);
+            DispatchMessageW(event);
+        }
+        test_out("user_menu ok\n");
+        ExitProcess(0);
+    }
     HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
     CHECK(hwnd && GetMenu(hwnd) == bar);
     long attached[4], detached[4];
@@ -119,6 +192,49 @@ void mainCRTStartup(void) {
     command = 0;
     CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
     DefWindowProcW(hwnd, 0x112, 0xf100, 'e');
+    CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));
+    DispatchMessageW(msg);
+    CHECK(command == 201);
+    dynamic = edit;
+    CHECK(PostMessageW(hwnd, 0x100, 'C', 0) && PostMessageW(hwnd, 0x100, 'O', 0));
+    CHECK(TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0) == 204);
+    CHECK(sequence == 6 && checked);
+    dynamic = 0;
+    CHECK(RemoveMenu(edit, 204, 0) && EnableMenuItem(edit, 201, 0) == 3);
+    hover_menu = GetSubMenu(edit, 1);
+    hover = 1;
+    CHECK(SetTimer(hwnd, 43, 20, 0));
+    CHECK(TrackPopupMenuEx(edit, 0x102, 30, 50, hwnd, 0) == 202);
+    CHECK(hover == 2 && !IsWindow(captured) && !GetCapture());
+    hover = 0;
+    CHECK(SetTimer(hwnd, 44, 20, 0));
+    CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
+    CHECK(GetCapture() == hwnd && !IsWindow(captured) && ReleaseCapture());
+    child = create_window(L"MenuTest", L"child", hwnd);
+    DefWindowProcW(child, 0x205, 0, (20 << 16) | 10);
+    CHECK(context_target == child && context_point == ((75 << 16) | 13));
+    DefWindowProcW(child, 0x101, 0x5d, 0);
+    CHECK(context_point == -1);
+    BYTE keys[256] = {0};
+    keys[16] = 128;
+    CHECK(SetKeyboardState(keys));
+    context_target = 0;
+    DefWindowProcW(child, 0x100, 121, 0);
+    CHECK(context_target == child && context_point == -1);
+    keys[16] = 0;
+    CHECK(SetKeyboardState(keys));
+    for (int alt = 0; alt <= 1; ++alt) {
+        DefWindowProcW(child, alt ? 0x104 : 0x100, alt ? 18 : 121, 0);
+        CHECK(PostMessageW(hwnd, 0x100, 39, 0) && PostMessageW(hwnd, 0x100, 40, 0));
+        CHECK(PostMessageW(hwnd, 0x100, 35, 0) && PostMessageW(hwnd, 0x100, 39, 0));
+        CHECK(PostMessageW(hwnd, 0x100, 'I', 0));
+        DefWindowProcW(child, alt ? 0x105 : 0x101, alt ? 18 : 121, 0);
+        CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));
+        DispatchMessageW(msg);
+        CHECK(command == 202);
+    }
+    CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
+    DefWindowProcW(child, 0x106, 'e', 0);
     CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));
     DispatchMessageW(msg);
     CHECK(command == 201);
