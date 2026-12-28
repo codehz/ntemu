@@ -44,6 +44,14 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
 void mainCRTStartup(void) {
     const WORD* name = L"NtemuPosition";
     register_class(name, proc);
+    parent = CreateWindowExW(0, name, L"Default", 0xcf0000, 0x80000000, 0, 0x80000000, 0,
+                             0, 0, instance, 0);
+    Rect initial;
+    CHECK(parent && GetClientRect(parent, &initial) && initial.right > 0 && initial.bottom > 0);
+    CHECK(!ShowWindow(parent, 10) && sizes == 1);
+    CHECK(last_size == ((unsigned)initial.bottom << 16 | (unsigned)initial.right));
+    CHECK(DestroyWindow(parent));
+    shown = sizes = 0;
     parent = create_window(name, L"Position", 0);
     HANDLE child = create_window(name, L"Child", parent);
     HANDLE other = create_window(name, L"Other", parent);

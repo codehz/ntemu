@@ -147,6 +147,8 @@ NTEMU_ROOT="$PWD/build/gui-root" make gui-baseline
 
 交互验证：准备上述 Windows CMake 和 `.work/ninja/ninja.exe`，运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/cmake_gui.py`。脚本创建独立的无编译器项目，先用命令行初始化 Ninja 缓存，再追加生成规则。在 GUI 搜索 `show`，勾选 `SHOW_DETAILS`，依次按 Configure、Generate 并关闭窗口。脚本检查两个阶段输出及新增的 Ninja 目标，项目保留在 `build/gui-*/`。
 
+记事本验证：运行 `NTEMU_ROOT="$PWD/build/gui-root" python3 tests/notepad_gui.py`，在打开的测试文件里按 Ctrl+A，输入 `desktop`，按 Ctrl+S 后关闭。脚本检查保存内容并在另一个独立实例中重新打开文件，确认文字后再次关闭。测试文件保留在 `build/notepad-*/`。剪贴板测试使用同一模拟会话中的两个 Windows 进程，不与宿主剪贴板互通。
+
 `NTEMU_DISPLAY=auto`（默认）优先连接现有 `$DISPLAY`，其次为原生 Wayland；也可指定 `x11`、`wayland` 或 `headless`。显示环境由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。X11 默认 `NTEMU_X11_WINDOW_MODE=hybrid`，主窗口与对话框由宿主管理，菜单、下拉列表和提示使用 override-redirect。`managed` 和 `unmanaged` 可强制切换策略，后者通常没有任务栏或 Alt+Tab 集成。原生 Wayland 的窗口位置由合成器决定。
 
 X11 后端按 `Xft.dpi` 将 96 DPI 应用的窗口、绘图和输入统一缩放。可用 `NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时使用 `NTEMU_X11_DPI=96`。该比例在启动时确定，整个 X 屏幕共用。

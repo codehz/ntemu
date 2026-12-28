@@ -99,6 +99,9 @@ struct Change {
         resized = w.width != old.width || w.height != old.height || ((w.style ^ old.style) & (minimized | maximized));
         if (!moved) pos.flags |= no_move;
         if (!resized) pos.flags |= no_size;
+        // Overlapped windows lay out their children on first show even
+        // when the initial WINDOWPOS did not change their exterior size.
+        if (!(old.style & (visible | 0xc0000000)) && (w.style & visible)) resized = true;
         if (!moved && !resized && w.style == old.style && (pos.flags & no_order) && !(pos.flags & frame_changed))
             return finish(c);
         req.flags = pos.flags;
