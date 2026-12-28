@@ -149,6 +149,7 @@ GUI_TESTS += user_dib
 GUI_TESTS += user_blit
 GUI_TESTS += user_dc
 GUI_TESTS += user_control
+GUI_TESTS += user_dialog
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): tests/guest/user_window.h
 build/tests/user_control.exe: LLD_WIN += /manifest:embed \
     "/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"

@@ -80,6 +80,7 @@ run user_dc "user_dc ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
     run user_control "user_control ok"
 fi
+run user_dialog "user_dialog ok"
 run user_paint "user_paint ok"
 run user_monitor "user_monitor ok"
 run user_seamless "user_seamless ok"
