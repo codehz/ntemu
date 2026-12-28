@@ -38,7 +38,7 @@ private:
     void disconnect(Server&);
     void flush(Server&);
     void send(Server&, DisplayPacket);
-    void update(Server&, NtSession&, const WindowInfo&, View&);
+    void update(Server&, NtSession&, const WindowInfo&, View&, bool from_host = false);
     void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);
     WindowReply input(NtSession&, Conn&, const WindowRequest&);
     WindowReply monitor(NtSession&, const WindowRequest&);

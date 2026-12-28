@@ -60,7 +60,7 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
     return result;
 }
 
-void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v) {
+void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
     bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height);
     if (v.width != w.width || v.height != w.height) {
@@ -100,6 +100,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.style = w.style;
     p.exstyle = w.exstyle;
     p.role = role_of(w);
+    if (from_host) p.flags |= 2;
     auto title = narrow(w.title);
     size_t n = std::min(title.size(), sizeof(p.title) - 1);
     while (n && (title[n] & 0xc0) == 0x80) --n;

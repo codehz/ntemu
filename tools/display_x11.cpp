@@ -19,6 +19,7 @@ struct XWindow {
 struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
+    i32 origin_x = 0, origin_y = 0;
     std::map<u64, XWindow> windows;
     std::map<xcb_window_t, u64> handles;
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
@@ -78,6 +79,12 @@ struct XHost {
             hints(w, p);
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, atom("_NET_WM_NAME"), atom("UTF8_STRING"),
                             8, strlen(p.title), p.title);
+        if (!create && !(p.flags & 2)) {
+            bool move = p.x != w.state.x || p.y != w.state.y;
+            bool size = p.width != w.state.width || p.height != w.state.height;
+            u32 values[] = {u32(p.x) + u32(origin_x), u32(p.y) + u32(origin_y), u32(p.width), u32(p.height)};
+            if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
+        }
         w.state = p;
         if (create) xcb_map_window(c, w.xid);
     }
@@ -102,6 +109,30 @@ struct XHost {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
             return;
+        }
+        if (type == XCB_CONFIGURE_NOTIFY || type == XCB_MAP_NOTIFY) {
+            auto id = type == XCB_CONFIGURE_NOTIFY ? reinterpret_cast<xcb_configure_notify_event_t*>(e)->window
+                                                   : reinterpret_cast<xcb_map_notify_event_t*>(e)->window;
+            auto it = handles.find(id);
+            if (it == handles.end()) return;
+            auto& w = windows.at(it->second);
+            // Reparenting WMs report frame-relative coordinates.
+            auto translate = xcb_translate_coordinates(c, id, screen->root, 0, 0);
+            auto geometry = xcb_get_geometry(c, id);
+            auto pos = xcb_translate_coordinates_reply(c, translate, nullptr);
+            auto size = xcb_get_geometry_reply(c, geometry, nullptr);
+            if (pos && size) {
+                auto p = w.state;
+                p.kind = DisplayPacket::Configure;
+                p.flags = 1;
+                p.x = pos->dst_x - origin_x;
+                p.y = pos->dst_y - origin_y;
+                p.width = size->width;
+                p.height = size->height;
+                display_send(p);
+            }
+            free(pos);
+            free(size);
         }
         if (type == XCB_EXPOSE) {
             auto m = reinterpret_cast<xcb_expose_event_t*>(e);

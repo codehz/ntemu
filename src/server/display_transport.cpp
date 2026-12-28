@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "frame_geometry.hpp"
 #include <filesystem>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -129,19 +130,32 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         }
         WindowRequest r{WindowOp::Position};
         r.window = *w;
-        r.flags = 6; // SWP_NOMOVE | SWP_NOZORDER
+        r.flags = 6;
+        if (p.flags & 1) {
+            r.flags = 4;
+            r.window.x = p.x;
+            r.window.y = p.y;
+        }
         if (p.width > 0 && p.height > 0) {
             r.window.width = p.width;
             r.window.height = p.height;
         }
         constexpr u32 maximize = 0x01000000;
-        if (p.wp & 1) r.window.style |= maximize;
-        else r.window.style &= ~maximize;
-        if (w->width == r.window.width && w->height == r.window.height && w->style == r.window.style) continue;
+        if (!(p.flags & 1)) {
+            if (p.wp & 1) r.window.style |= maximize;
+            else r.window.style &= ~maximize;
+        }
+        bool moved = w->x != r.window.x || w->y != r.window.y;
+        bool resized = w->width != r.window.width || w->height != r.window.height || w->style != r.window.style;
+        if (!moved && !resized) continue;
         auto result = s.windows.request(r, *s.user_table, w->pid, w->tid, s.input_desktop);
         if (result.error) continue;
-        post(s, p.hwnd, 5, (p.wp & 1) ? 2 : 0, u16(w->width) | (u32(u16(w->height)) << 16));
-        update(srv, s, *w, it->second);
+        auto f = frame_insets(w->style, w->exstyle);
+        if (moved) post(s, p.hwnd, 3, 0, u16(u32(w->x) + f.left) | ((u32(w->y) + f.top) << 16));
+        if (resized) post(s, p.hwnd, 5, (w->style & maximize) ? 2 : 0,
+                          u16(std::max(0, w->width - f.left - f.right)) |
+                          (u32(std::max(0, w->height - f.top - f.bottom)) << 16));
+        update(srv, s, *w, it->second, true);
     }
 }
 
