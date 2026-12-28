@@ -110,6 +110,57 @@ typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; 
 API BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
 API LONG_PTR DispatchMessageW(const MSG*);
 API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API HANDLE SetThreadDpiAwarenessContext(HANDLE);
+API DWORD GetDpiForWindow(HANDLE);
+API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
+API HANDLE BeginPaint(HANDLE, void*);
+API BOOL EndPaint(HANDLE, const void*);
+API BOOL InvalidateRect(HANDLE, const Bounds*, BOOL);
+
+static LONG_PTR __stdcall dpi_proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x2e0) {
+        DWORD dpi = GetDpiForWindow(hwnd);
+        CHECK(wp == (dpi | (dpi << 16)) && lp);
+        Bounds* r = (Bounds*)lp;
+        CHECK(SetWindowPos(hwnd, 0, r->left, r->top, 4*dpi, 2*dpi, 0x14));
+        CHECK(InvalidateRect(hwnd, 0, 0));
+        return 0;
+    }
+    if (msg == 15) {
+        ULONG_PTR paint[16];
+        HANDLE dc = BeginPaint(hwnd, paint);
+        int dpi = GetDpiForWindow(hwnd);
+        Bounds bg = {0, 0, 4*dpi, 2*dpi};
+        CHECK(dc && FillRect(dc, &bg, GetSysColorBrush(5)));
+        const WORD* names[] = {L"Button", L"Button", L"ScrollBar", L"Menu"};
+        int parts[] = {2, 3, 1, 16};
+        for (int i = 0; i < 4; ++i) {
+            HANDLE theme = OpenThemeDataForDpi(hwnd, names[i], dpi);
+            int x = (24 + 64*i)*dpi/96, size = ((i < 2 ? 13 : 17)*dpi + 48)/96;
+            Bounds box = {x, dpi/2, x + size, dpi/2 + size};
+            CHECK(theme && !DrawThemeBackground(theme, dc, parts[i], i < 2 ? 5 : i == 2 ? 2 : 1, &box, 0));
+            CHECK(!CloseThemeData(theme));
+        }
+        CHECK(EndPaint(hwnd, paint));
+        test_out("DPI painted\n");
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void watch_dpi(void) {
+    CHECK(SetThreadDpiAwarenessContext((HANDLE)-4));
+    register_class(L"ThemeDpi", dpi_proc);
+    HANDLE hwnd = CreateWindowExW(0, L"ThemeDpi", L"Aero DPI", 0x10cf0000, 40, 40, 384, 192, 0, 0, instance, 0);
+    CHECK(hwnd);
+    MSG msg;
+    while (GetMessageW(&msg, 0, 0, 0) > 0) {
+        if (msg.msg == 0x100 && msg.wp == 27) break;
+        DispatchMessageW(&msg);
+    }
+    CHECK(DestroyWindow(hwnd));
+    ExitProcess(0);
+}
 
 static void watch(void) {
     register_class(L"ThemeWatcher", DefWindowProcW);
@@ -218,6 +269,7 @@ void mainCRTStartup(void) {
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!lstrcmpA(arg, "--watch")) watch();
+    if (!lstrcmpA(arg, "--watch-dpi")) watch_dpi();
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
     if (!lstrcmpA(arg, "--immersive")) {
         HANDLE ux = GetModuleHandleA("uxtheme.dll");

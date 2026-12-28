@@ -279,7 +279,21 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         const bool per_monitor = (w->dpi_context & 15) == 2;
         const u32 next = per_monitor && p.scale ? scale_dpi(p.scale) : old;
         auto order = session.windows.set_dpi(*session.user_table, p.hwnd, next, monitor);
-        if (next == old) return;
+        if (next == old) {
+            if (p.flags & DisplayPacket::Reproject) {
+                auto& view = views.at(p.hwnd);
+                update(srv, session, *w, view, false);
+                if (view.fd >= 0) {
+                    DisplayPacket pixels{};
+                    pixels.kind = DisplayPacket::Pixels;
+                    pixels.hwnd = w->hwnd;
+                    pixels.width = pixels.wp = w->width;
+                    pixels.height = pixels.lp = w->height;
+                    send(srv, pixels);
+                }
+            }
+            return;
+        }
         // PMv2 descendants receive BEFOREPARENT bottom-up, AFTERPARENT top-down.
         bool v2 = w->dpi_context == dpi_monitor_v2;
         if (v2) for (size_t i = order.size(); i > 1; --i) post(session, order[i - 1], 0x2e2);

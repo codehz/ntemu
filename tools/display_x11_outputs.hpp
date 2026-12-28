@@ -12,8 +12,10 @@ struct XOutputs {
     // Add to guest desktop coordinates to obtain X root coordinates.
     i32 origin_x{}, origin_y{};
 
-    const XDpi& dpi;
-    XOutputs(xcb_connection_t* connection, xcb_screen_t* screen, const XDpi& scale) : dpi(scale), c(connection), root(screen) {
+    XDpi& dpi;
+    XOutputs(xcb_connection_t* connection, xcb_screen_t* screen, XDpi& scale) : dpi(scale), c(connection), root(screen) {
+        u32 mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(c, root->root, XCB_CW_EVENT_MASK, &mask);
         auto* ext = xcb_get_extension_data(c, &xcb_randr_id);
         if (ext && ext->present) {
             auto* v = xcb_randr_query_version_reply(c, xcb_randr_query_version(c, 1, 5), nullptr);
@@ -34,6 +36,15 @@ struct XOutputs {
 
     bool event(const xcb_generic_event_t* e) {
         int type = e->response_type & 0x7f;
+        if (type == XCB_PROPERTY_NOTIFY) {
+            auto change = reinterpret_cast<const xcb_property_notify_event_t*>(e);
+            if (change->window != root->root || change->atom != XCB_ATOM_RESOURCE_MANAGER) return false;
+            XDpi next(c, root); // preserves an explicit NTEMU_X11_DPI override
+            if (next.dpi == dpi.dpi) return false;
+            dpi = next;
+            for (const auto& o : active) publish(o);
+            return true;
+        }
         if (!base || (type != base + XCB_RANDR_SCREEN_CHANGE_NOTIFY && type != base + XCB_RANDR_NOTIFY))
             return false;
         return refresh();
@@ -61,6 +72,7 @@ struct XOutputs {
         p.projection = state.projection;
         p.owner = best->id;
         p.scale = dpi.units();
+        if (dpi.dpi != projection.dpi) p.flags |= DisplayPacket::Reproject;
         display_send(p);
     }
 
@@ -75,6 +87,19 @@ private:
     int base{};
     bool monitors{};
     std::vector<Output> active;
+
+    void publish(const Output& o) const {
+        DisplayPacket p{};
+        p.kind = DisplayPacket::Output;
+        p.flags = DisplayPacket::DevicePixels;
+        p.hwnd = o.id;
+        p.x = o.x;
+        p.y = o.y;
+        p.width = o.width;
+        p.height = o.height;
+        p.scale = dpi.units();
+        display_send(p);
+    }
 
     bool refresh() {
         std::vector<Output> next;
@@ -121,16 +146,7 @@ private:
         }
         for (const auto& o : next) {
             if (std::find(active.begin(), active.end(), o) != active.end()) continue;
-            DisplayPacket p{};
-            p.kind = DisplayPacket::Output;
-            p.flags |= DisplayPacket::DevicePixels;
-            p.hwnd = o.id;
-            p.x = o.x;
-            p.y = o.y;
-            p.width = o.width;
-            p.height = o.height;
-            p.scale = dpi.units();
-            display_send(p);
+            publish(o);
         }
         active.swap(next);
         return true;

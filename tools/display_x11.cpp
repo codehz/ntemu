@@ -44,7 +44,7 @@ struct XWindow {
 struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
-    const XDpi desktop{c, screen};
+    XDpi desktop{c, screen};
     XInput input;
     XOutputs outputs{c, screen, desktop};
     const i32& origin_x = outputs.origin_x;
@@ -196,7 +196,7 @@ struct XHost {
         const auto dpi = desktop.window(p.render_dpi);
         if (p.width <= 0 || p.height <= 0 || dpi.host(p.width) > 32768 || dpi.host(p.height) > 32768) return;
         auto& w = windows[p.hwnd];
-        bool rescale = w.dpi.render != dpi.render;
+        bool rescale = w.dpi.render != dpi.render || w.dpi.dpi != dpi.dpi;
         w.dpi = dpi;
         bool create = !w.xid;
         if (create) {
@@ -357,6 +357,10 @@ struct XHost {
         if (outputs.event(e)) {
             for (auto& [id, w] : windows) {
                 const auto& dpi = w.dpi;
+                if (dpi.dpi != desktop.dpi) {
+                    outputs.scale(w.state, dpi);
+                    continue;
+                }
                 auto pos = xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, w.xid, screen->root, 0, 0), nullptr);
                 if (!pos) continue;
                 auto p = w.state;

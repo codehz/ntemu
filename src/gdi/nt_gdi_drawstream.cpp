@@ -65,9 +65,8 @@ struct GridAxis {
     }
 };
 
-// Preserve the selected frame (direction and interaction state) when
-// switching strips. Use the smallest covering image, or the largest one
-// available if Aero stops short of the requested device size.
+// Prefer the nearest native plateau, breaking ties in favor of downsampling.
+// A 19px caption glyph is a better source for 150% (20px) than 23px.
 const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, i64 width, i64 height) {
     auto view = user_view();
     if (!view || !handle || g.sx || g.right != src.width) return &src;
@@ -83,6 +82,7 @@ const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, 
             auto candidate = lookup_bitmap(sibling);
             if (!candidate || !candidate->dib || !candidate->dib->session || candidate->height % count ||
                 candidate->width <= image->width || candidate->height <= image->height) continue;
+            if (candidate->width - width > width - image->width) break;
             image = candidate;
             if (image->width >= width && image->height / count >= height) break;
         }
@@ -96,7 +96,28 @@ const GraphicObject* glyph_strip(const GraphicObject& src, u32 handle, Grid& g, 
     return &src;
 }
 
-void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 handle = 0) {
+// Sample premultiplied channels at pixel centers, clamping to this frame
+// rather than blending the adjacent state in a vertical theme strip.
+u32 glyph_sample(const u32* pixels, i64 stride, i64 x, i64 y, const GridAxis& ax, const GridAxis& ay) {
+    auto coordinate = [](i64 p, const GridAxis& a) {
+        return std::clamp<i64>(((2*p+1)*a.src*128)/a.dst-128, 0, (a.src-1)*256);
+    };
+    auto mix = [](u32 a, u32 b, u32 f) {
+        constexpr u32 mask = 0x00ff00ff;
+        auto pair = [=](u32 lo, u32 hi) {
+            return (((lo & mask)*(256-f) + (hi & mask)*f + 0x00800080) >> 8) & mask;
+        };
+        return pair(a,b) | (pair(a>>8,b>>8) << 8);
+    };
+    auto u = coordinate(x,ax), v = coordinate(y,ay);
+    auto row = [&](i64 n) {
+        auto src = pixels + n*stride;
+        return mix(src[u/256], src[std::min(u/256+1, ax.src-1)], u%256);
+    };
+    return mix(row(v/256), row(std::min(v/256+1, ay.src-1)), v%256);
+}
+
+void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 handle = 0, bool glyph = false) {
     auto [l,t] = out.map(g.x0,g.y0);
     auto [r,b] = out.map(g.x1,g.y1);
     bool reversed = r < l;
@@ -116,6 +137,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
         } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b && r-l > w && b-t > h) {
             // MENU_POPUPSUBMENU is a stretched, non-square state strip.
             image = glyph_strip(source, handle, g, r-l, b-t);
+            glyph = image != &source || w != h;
         } else if (states == source.height / h && g.flags == (direct | alpha) &&
                    r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
             bool glyph_clip = clip.l == l && clip.t == t && clip.r == r && clip.b == b;
@@ -133,6 +155,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
                 image = glyph_strip(source, handle, g, gw, gh);
+                glyph = true;
             }
         }
     }
@@ -167,12 +190,14 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
     }
     ScanClip region{out.d.mapping.clip ? &*out.d.mapping.clip : nullptr};
     u32 key = swap_rb(g.key);
+    bool filter = glyph && !(g.flags & direct) && ((r-l)%w || (b-t)%h);
     for (i64 y = area.t; y < area.b; ++y) {
         auto row = pixels + stride*((g.flags & direct) ? y-t : vertical.sample(y-t));
         region.row(y,area.l,area.r,false,[&](i64 start, i64 stop) {
             for (i64 x = start; x < stop; ++x) {
                 i64 dx = reversed && (g.flags & mirror) ? r-1-x : x-l;
-                u32 pixel = row[(g.flags & direct) ? dx : horizontal.sample(dx)];
+                u32 pixel = filter ? glyph_sample(pixels, stride, dx, y-t, horizontal, vertical)
+                                   : row[(g.flags & direct) ? dx : horizontal.sample(dx)];
                 if ((g.flags & keyed) && transparent_key(pixel,key)) continue;
                 auto& dest = *out.at(x,y);
                 dest = (g.flags & alpha) ? source_over(pixel,dest,0x01ff0000) : pixel;
@@ -224,7 +249,7 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
     u32 accent = view->theme_accent;
     LOG_TRACE("[theme] button slot=%u state=%d side=%d accent=%x", slot, state+1, side, accent);
     if (accent == UINT32_MAX || state < 4 || state % 4 == 3 || side > 128)
-        return draw_grid(out, clip, *image, g);
+        return draw_grid(out, clip, *image, g, 0, true);
 
     // Never mutate the publisher's mapped section. Reuse one scratch tile
     // under the same GDI lock as the rest of the draw stream.
@@ -237,7 +262,7 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
     }
     g.sy = 0;
     g.bottom = side;
-    draw_grid(out, clip, tile_image, g);
+    draw_grid(out, clip, tile_image, g, 0, true);
 }
 
 Grid read_grid(const u8* data) {

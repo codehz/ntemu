@@ -15,6 +15,7 @@ constexpr bool temporary(WindowRole role) {
 // x,y and wp,lp bound the changed region. Coordinates are surface-local.
 struct DisplayPacket {
     static constexpr u32 DevicePixels = 1; // Output geometry is not compositor-logical.
+    static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
                       Capture, CaptureLost, Stack, Activate, Warp, Clipboard };
     Kind kind;

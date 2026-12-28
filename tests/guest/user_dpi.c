@@ -178,7 +178,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         CHECK(!wp && !lp && phase >= 3 && hwnd == (phase == 3 ? child : grandchild));
         if (++phase == 5) {
             phase = 0;
-            test_out(dpi == 192 ? "DPI 192\n" : dpi == 144 ? "DPI 144\n" : dpi == 96 ? "DPI 96\n" : "DPI changed\n");
+            test_out(dpi == 192 ? "DPI 192\n" : dpi == 168 ? "DPI 168\n" : dpi == 144 ? "DPI 144\n" :
+                     dpi == 120 ? "DPI 120\n" : dpi == 96 ? "DPI 96\n" : "DPI changed\n");
         }
         return 0;
     case WM_PAINT: {
