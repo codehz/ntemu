@@ -1,7 +1,7 @@
 #include <algorithm>
 #include "frame_geometry.hpp"
 #include "boot.hpp"
-#include "gdi.hpp"
+#include "gdi/gdi.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"

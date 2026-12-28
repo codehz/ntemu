@@ -10,12 +10,14 @@
 #include <mutex>
 #include <vector>
 
-#include "file_io_internal.hpp"
+#include "afd.hpp"
+#include "file_handle.hpp"
+#include "file_pending.hpp"
+#include "ksec_device.hpp"
 #include "key_security.hpp"
 #include "tls.hpp"
 #include "fs.hpp"
 #include "console.hpp"
-#include "boot.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "ntsync.hpp"

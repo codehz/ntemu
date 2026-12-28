@@ -15,7 +15,7 @@
 #include "boot.hpp"
 #include "console.hpp"
 #include "fs.hpp"
-#include "file_internal.hpp"
+#include "io/file_handle.hpp"
 #include "image.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"

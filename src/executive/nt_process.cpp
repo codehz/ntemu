@@ -1,32 +1,20 @@
-#include <sched.h>
-#include <signal.h>
-#include <unistd.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <linux/futex.h>
-#include <sys/mman.h>
-
-#include <poll.h>
-#include <algorithm>
-#include <fcntl.h>
 #include <cstring>
-#include <cerrno>
-#include <cstdio>
-#include <chrono>
-#include <set>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "console.hpp"
 #include "kernel_client.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
-#include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "process_internal.hpp"
+#include "query_info.hpp"
 
 namespace nt {
 
@@ -305,11 +293,6 @@ NTSYS(NtTerminateProcess) {
 NTSYS(NtGetCurrentProcessorNumber) { return 0; }
 NTSYS(NtGetCurrentProcessorNumberEx) {
     if (c.arg(0)) *gp<u32>(c.arg(0)) = 0;
-    return st::SUCCESS;
-}
-
-NTSYS(NtSetThreadExecutionState) {
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = *gp<u32>(c.arg(1));
     return st::SUCCESS;
 }
 

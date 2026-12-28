@@ -1,16 +1,22 @@
-#include "gdi_raster.hpp"
 #include <cmath>
 #include <tuple>
-#include "scroll.hpp"
-#include "system_colors.hpp"
+#include <tuple>
 #include "csr.hpp"
+#include "gdi.hpp"
+#include "gdi_objects.hpp"
+#include "gdi_raster.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
+#include "system_colors.hpp"
+#include "user/scroll.hpp"
 #include "user_table.hpp"
+#include "vm.hpp"
 
 namespace nt {
 namespace gdi_detail {
 namespace {
 NTSYS(NtGdiGetPixel) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return invalid;
     Raster in(*d);
@@ -18,7 +24,7 @@ NTSYS(NtGdiGetPixel) {
     return in.visible(x,y) ? swap_rb(*in.at(x,y)) : invalid;
 }
 NTSYS(NtGdiSetPixel) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return invalid;
     Raster out(*d);
@@ -31,9 +37,9 @@ NTSYS(NtGdiSetPixel) {
 }
 
 u32 color(DC& d, u64 h, u32 type) {
-    if (h == stock[18]) return d.attr->fill;
-    if (h == stock[19]) return d.attr->stroke;
-    auto o = find(h,type);
+    if (h == stock_object(18)) return d.attr->fill;
+    if (h == stock_object(19)) return d.attr->stroke;
+    auto o = lookup_paint(h, type);
     return o ? o->color : invalid;
 }
 }  // namespace
@@ -43,12 +49,12 @@ bool pattern(DC& d, Box b, u32 rop, u64 h) {
     b = mapped_box(out.transform,b).intersect(d.clip);
     if (b.empty()) return true;
     u32 value;
-    auto tile = find(h, brush);
+    auto tile = lookup_paint(h, brush);
     switch (rop) {
         case 0x005a0049: // PATINVERT
         case 0x00f00021: // PATCOPY
             value = color(d,h,brush);
-            if (value == invalid) return h == stock[5];
+            if (value == invalid) return h == stock_object(5);
             break;
         case 0x00000042: value = 0; tile = nullptr; break;
         case 0x00ff0062: value = white; tile = nullptr; break;
@@ -95,7 +101,7 @@ u32 control_brush(DC& d, u32 message) {
     return ((brush | 128) << 16) | (32 + index);
 }
 NTSYS(NtUserFillWindow) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(2));
     if (!d) return 0;
     auto b = c.arg(3);
@@ -104,13 +110,13 @@ NTSYS(NtUserFillWindow) {
 }
 
 NTSYS(NtGdiPatBlt) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     return d && pattern(*d, blit_box(c), c.arg32(5), d->attr->brush);
 }
 NTSYS(NtGdiPolyPatBlt) {
     struct Pat { i32 x, y, w, h; u64 brush; };
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     u32 count = c.arg32(3);
     if (!d || !AddressSpace::get().readable(c.arg(2), count * sizeof(Pat))) return 0;
@@ -145,7 +151,7 @@ NTSYS(NtUserBitBltSysBmp) {
     u32 image = c.arg32(3);
     int side = indicator_size(image);
     if (!side) return 0;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
     if (d->clip.empty()) return 1;
@@ -185,7 +191,7 @@ NTSYS(NtUserBitBltSysBmp) {
 
 enum class Primitive { Rectangle, Ellipse, Line };
 bool primitive(Call& c, Primitive kind) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return false;
     auto& a = *d->attr;
@@ -202,7 +208,7 @@ bool primitive(Call& c, Primitive kind) {
         std::tie(r,b) = out.map(r,b);
     }
     auto cr = out.cr;
-    auto p = find(a.pen,pen);
+    auto p = lookup_paint(a.pen, pen);
     auto edge = color(*d,a.pen,pen);
     int w = p && edge != invalid ? p->width : 0;
     if (line) {
@@ -248,7 +254,7 @@ NTSYS(NtGdiLineTo) { return primitive(c,Primitive::Line); }
 using namespace gdi_detail;
 
 bool erase_background(u64 dc, u64 background) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(dc);
     if (!d || !background) return false;
     // WNDCLASS accepts both HBRUSH and COLOR_* + 1.
@@ -264,7 +270,7 @@ void paint_scrollbars(const WindowInfo& w) {
 
     auto dc = acquire_dc(w.hwnd, true);
     if (!dc) return;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(dc);
     if (!d) return;
     Raster out(*d);
@@ -326,7 +332,7 @@ void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle
     // and is clipped to the client area of every ancestor.
     auto dc = acquire_dc(hwnd, true);
     if (!dc) return;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(dc);
     if (!d) return;
     Raster out(*d);
@@ -356,7 +362,7 @@ void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle
 }
 
 u64 default_control_brush(u64 dc, u32 message) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(dc);
     return d ? control_brush(*d, message) : 0;
 }

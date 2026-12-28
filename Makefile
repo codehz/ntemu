@@ -4,8 +4,8 @@ LDLIBS ?= -luring -lssl -lcrypto -lidn2
 LDLIBS += -lexpat
 LDFLAGS ?= -pthread -Wl,-z,noexecstack
 
-INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host executive io ipc user gdi
-INCLUDES := $(addprefix -Isrc/,$(INCLUDE_DIRS))
+INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host
+INCLUDES := -Isrc $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
 HDRS := $(wildcard src/*.hpp src/*/*.hpp)
 OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))

@@ -1,0 +1,24 @@
+#pragma once
+#include "boot.hpp"
+#include "kernel_client.hpp"
+#include "window_call.hpp"
+
+namespace nt::messages {
+inline u64 fail(u32 error, u64 result = 0) {
+    *gp<u32>(t_self->teb + 0x68) = error;
+    return result;
+}
+
+inline WindowReply lookup(u64 hwnd, u32 flags = 0) {
+    WindowRequest request{};
+    request.op = WindowOp::Lookup;
+    request.window.hwnd = hwnd;
+    request.flags = flags;
+    return client().window(request);
+}
+
+u64 post(u32 tid, u32 message, u64 wparam, u64 lparam, u64 hwnd = 0);
+u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only);
+u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp);
+void observe_removed_message(const PostedMessage& msg);
+}  // namespace nt::messages

@@ -1,33 +1,19 @@
-#include <sched.h>
-#include <signal.h>
-#include <unistd.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <linux/futex.h>
-#include <sys/mman.h>
-
-#include <poll.h>
-#include <algorithm>
 #include <bit>
-#include <fcntl.h>
 #include <cstring>
-#include <cerrno>
-#include <cstdio>
-#include <chrono>
-#include <set>
+#include <memory>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 #include "key_security.hpp"
 #include "boot.hpp"
 #include "fs.hpp"
-#include "console.hpp"
-#include "kernel_client.hpp"
-#include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
-#include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "process_internal.hpp"
+#include "query_info.hpp"
 
 namespace nt {
 

@@ -4,7 +4,7 @@
 #include "frame.hpp"
 #include "menu.hpp"
 #include "frame_geometry.hpp"
-#include "gdi.hpp"
+#include "gdi/gdi.hpp"
 #include "kernel_client.hpp"
 #include "position.hpp"
 #include "scroll.hpp"

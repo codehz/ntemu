@@ -1,8 +1,10 @@
 #pragma once
 
-#include "gdi_internal.hpp"
+#include <utility>
+#include "gdi_dc.hpp"
 
 namespace nt {
+struct Call;
 namespace gdi_detail {
 cairo_matrix_t device_matrix(const DC& d);
 std::pair<i64,i64> mapped(const cairo_matrix_t& m, double x, double y);
@@ -20,19 +22,7 @@ struct Raster {
     bool visible(i64 x, i64 y) const { return dc_visible(d,x,y); }
     u32* bits;
     int width, height, stride;
-    explicit Raster(DC& dc) : d(dc) {
-        if (d.target) {
-            bits = d.target->pixels;
-            stride = width = d.target->width;
-            height = d.target->height;
-        } else {
-            auto o = find(d.image, bitmap);
-            bits = o->dib ? o->dib->pixels : o->bits.data();
-            stride = o->dib ? o->dib->stride : o->width;
-            width = o->width;
-            height = o->height;
-        }
-    }
+    explicit Raster(DC& dc);
     u32* at(i64 x, i64 y) const { return bits + (y+d.y)*stride + x+d.x; }
     void damage(Box b) const {
         b = b.intersect(d.clip);

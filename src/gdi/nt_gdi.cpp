@@ -1,16 +1,32 @@
-#include "gdi_internal.hpp"
 #include <unordered_map>
+#include <utility>
 #include "boot.hpp"
 #include "frame_geometry.hpp"
+#include "gdi.hpp"
+#include "gdi_dc.hpp"
+#include "gdi_font.hpp"
+#include "gdi_objects.hpp"
+#include "gdi_region.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
 #include "system_colors.hpp"
+#include "vm.hpp"
 
 namespace nt {
 namespace gdi_detail {
+namespace {
+constexpr u32 dc_type = 1, region_type = 4;
+struct GdiObject {
+    GraphicObject graphic;
+    RegionObject shape;
+    std::unique_ptr<DC> dc;
+    std::unique_ptr<LogFont> font;
+};
+
 std::mutex lock;
 u32 stock[22];
 std::vector<RegionAttr*> free_regions;
 
-namespace {
 // Win11 x64 GDI_HANDLE_ENTRY.
 struct Entry {
     u64 object;
@@ -27,7 +43,6 @@ u8 generations[slots];
 u32 cursor = 32;
 std::vector<Attr*> free_attrs;
 std::unordered_map<u32, GdiObject> objects;
-}  // namespace
 
 u64 allocate(u64 bytes) {
     u64 p = 0;
@@ -39,6 +54,11 @@ GdiObject* find(u64 h, u32 type) {
     auto it = objects.find(u32(h));
     return it == objects.end() ? nullptr : &it->second;
 }
+}  // namespace
+
+std::lock_guard<std::mutex> lock_gdi() { return std::lock_guard(lock); }
+u32 stock_object(u32 id) { return id < std::size(stock) ? stock[id] : 0; }
+
 DC* lookup_dc(u64 h) {
     auto o = find(h, dc_type);
     return o ? o->dc.get() : nullptr;
@@ -60,12 +80,11 @@ u32 publish(u32 index, u32 unique, GdiObject o) {
     u32 h = index | (unique << 16);
     // NtGdiInit2 returns the cookie. Page alignment makes its rotation zero.
     u64 encoded = o.dc ? reinterpret_cast<u64>(o.dc->attr) ^ table : 0;
-    if (o.region) encoded = reinterpret_cast<u64>(o.region) ^ table;
+    if (o.shape.region) encoded = reinterpret_cast<u64>(o.shape.region) ^ table;
     objects.emplace(h, std::move(o));
     gp<Entry>(table)[index] = {0, (unique & 128) ? 0u : u32(process().pid), u16(unique), u8(unique & 31), 0, encoded};
     return h;
 }
-}  // namespace
 
 u32 create(u32 type, GdiObject o) {
     if (!table) return 0;
@@ -80,12 +99,59 @@ u32 create(u32 type, GdiObject o) {
     return 0;
 }
 
+}  // namespace
+
+GraphicObject* lookup_bitmap(u64 h) {
+    auto o = find(h, bitmap);
+    return o ? &o->graphic : nullptr;
+}
+
+const GraphicObject* lookup_paint(u64 h, u32 type) {
+    if (type != pen && type != brush) return nullptr;
+    auto o = find(h, type);
+    return o ? &o->graphic : nullptr;
+}
+
+const LogFont* lookup_font(u64 h) {
+    auto o = find(h, font_type);
+    return o ? o->font.get() : nullptr;
+}
+
+RegionObject* lookup_region(u64 h) {
+    auto o = find(h, region_type);
+    return o ? &o->shape : nullptr;
+}
+
+u32 create_graphic(u32 type, GraphicObject object) {
+    if (type != bitmap && type != brush && type != pen) return 0;
+    GdiObject o;
+    o.graphic = std::move(object);
+    return create(type, std::move(o));
+}
+
+u64 create_region(RegionObject shape) {
+    auto guard = lock_gdi();
+    if (free_regions.empty()) {
+        auto base = allocate(kPage);
+        if (!base) return shape_error(8);
+        for (u64 i = 0; i + sizeof(RegionAttr) <= kPage; i += sizeof(RegionAttr))
+            free_regions.push_back(gp<RegionAttr>(base + i));
+    }
+    shape.region = free_regions.back();
+    publish_region(shape);
+    GdiObject o;
+    o.shape = std::move(shape);
+    auto handle = create(region_type, std::move(o));
+    if (handle) free_regions.pop_back();
+    return handle;
+}
+
 bool remove_object(u32 h) {
     auto it = objects.find(h);
     if (it == objects.end()) return false;
     if (h & 0x800000) return true;
     if (auto& d = it->second.dc) free_attrs.push_back(d->attr);
-    else if (it->second.region) free_regions.push_back(it->second.region);
+    else if (it->second.shape.region) free_regions.push_back(it->second.shape.region);
     else {
         for (auto& [id, o] : objects) {
             if (!o.dc) continue;
@@ -131,12 +197,12 @@ u32 new_dc(DC d) {
 using namespace gdi_detail;
 
 u64 control_font() {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     return stock[17]; // DEFAULT_GUI_FONT
 }
 
 u64 init_gdi() {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (table) return table;
     table = allocate(metadata + kPage);
     if (!table) return 0;
@@ -150,8 +216,8 @@ u64 init_gdi() {
         u32 type = id <= 5 || id == 18 ? brush : id <= 8 || id == 19 ? pen :
                    id == 21 ? bitmap : id == 15 ? 8 : font_type;
         GdiObject o;
-        if (id <= 8) o.color = colors[id];
-        if (type == bitmap) o.bits.resize(1);
+        if (id <= 8) o.graphic.color = colors[id];
+        if (type == bitmap) o.graphic.bits.resize(1);
         if (type == font_type) o.font = std::make_unique<LogFont>(stock_font(id));
         stock[id] = publish(id + 1, type | 128, std::move(o));
         gp<u64>(table + metadata + 0xb0)[id] = stock[id];
@@ -159,7 +225,7 @@ u64 init_gdi() {
     // GetSysColorBrush reads these handles directly from session SERVERINFO.
     for (u32 i = 0; i < std::size(system_colors); ++i) {
         GdiObject o;
-        o.color = system_colors[i];
+        o.graphic.color = system_colors[i];
         publish(32 + i, brush | 128, std::move(o));
     }
     return table;
@@ -171,8 +237,8 @@ u64 acquire_dc(u64 hwnd, bool window) {
         // A screen DC provides display font metrics and compatible objects.
         // Seamless mode has no writable desktop surface, so its clip is empty.
         d.screen = true;
+        auto guard = lock_gdi();
         d.image = stock[21];
-        std::lock_guard guard(lock);
         return new_dc(std::move(d));
     }
     d.hwnd = hwnd;
@@ -195,8 +261,8 @@ u64 acquire_dc(u64 hwnd, bool window) {
             if (w.width <= 0 || w.height <= 0) {
                 d.clip = {};
                 d.screen = true;
+                auto guard = lock_gdi();
                 d.image = stock[21];
-                std::lock_guard guard(lock);
                 return new_dc(std::move(d));
             }
             d.target = surface(w.hwnd);
@@ -205,7 +271,7 @@ u64 acquire_dc(u64 hwnd, bool window) {
             d.clip = d.clip.intersect(extent.shift(-d.x,-d.y));
             d.screen_x = d.x + w.x;
             d.screen_y = d.y + w.y;
-            std::lock_guard guard(lock);
+            auto guard = lock_gdi();
             return new_dc(std::move(d));
         }
         d.x += w.x;
@@ -216,7 +282,7 @@ u64 acquire_dc(u64 hwnd, bool window) {
 }
 
 void clip_dc(u64 h, int l, int t, int r, int b) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (auto d = lookup_dc(h)) {
         d->clip = d->clip.intersect({l,t,r,b});
         d->paint = true;
@@ -224,7 +290,7 @@ void clip_dc(u64 h, int l, int t, int r, int b) {
 }
 
 bool release_dc(u64 h) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(h);
     if (!d || (!d->target && !d->screen)) return false;
     // Publish the paint transaction once, after erase and all GDI operations.
@@ -234,13 +300,13 @@ bool release_dc(u64 h) {
 }
 
 NTSYS(NtGdiCreateCompatibleDC) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
     return new_dc({nullptr, {}, stock[21], 0, 0, {0,0,1,1}});
 }
 
 NTSYS(NtGdiGetDCforBitmap) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (!find(c.arg(0), bitmap) || c.arg32(0) == stock[21]) return 0;
     for (const auto& [id, o] : objects)
         if (o.dc && o.dc->image == c.arg32(0)) return id;
@@ -252,10 +318,10 @@ NTSYS(NtGdiOpenDCW) {
 }
 
 NTSYS(NtGdiSelectBitmap) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     u32 h = c.arg32(1);
-    auto o = find(h, bitmap);
+    auto o = lookup_bitmap(h);
     if (!d || d->target || d->screen || !o) return 0;
     if (h != stock[21]) {
         for (auto& [id, obj] : objects) {
@@ -273,7 +339,7 @@ NTSYS(NtGdiHfontCreate) {
     GdiObject o;
     o.font = std::make_unique<LogFont>(*gp<LogFont>(c.arg(0)));
     o.font->face[31] = 0;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto h = create(font_type, std::move(o));
     // GDI32 owns the LOCALFONT passed after the four public creation arguments.
     if (h && c.arg(4)) gp<Entry>(table)[u16(h)].encoded = c.arg(4) ^ table;
@@ -281,12 +347,12 @@ NTSYS(NtGdiHfontCreate) {
 }
 
 NTSYS(NtGdiDeleteObjectApp) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     return remove_object(c.arg32(0));
 }
 
 NTSYS(NtUserWindowFromDC) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     return d ? d->hwnd : 0;
 }

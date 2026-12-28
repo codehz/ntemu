@@ -1,6 +1,11 @@
-#include "gdi_raster.hpp"
 #include <cairo/cairo-ft.h>
+#include <string>
+#include <string_view>
 #include "font_catalog.hpp"
+#include "gdi_font.hpp"
+#include "gdi_raster.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
 
 #include FT_TRUETYPE_TABLES_H
 #include <cmath>
@@ -129,8 +134,7 @@ int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32
 }
 
 const LogFont* selected_font(DC* d) {
-    auto o = d ? find(d->attr->font, font_type) : nullptr;
-    return o ? o->font.get() : nullptr;
+    return d ? lookup_font(d->attr->font) : nullptr;
 }
 
 FT_Face glyph_face(Call& c) {
@@ -145,7 +149,7 @@ FT_Face glyph_face(Call& c) {
 }
 
 NTSYS(NtGdiGetFontData) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto face = glyph_face(c);
     auto tag = __builtin_bswap32(c.arg32(1));
     FT_ULong len = 0;
@@ -164,7 +168,7 @@ NTSYS(NtGdiGetGlyphIndicesW) {
     u32 n = c.arg32(2);
     if (!n) return 0;
     if (n > 65535 || !vm.readable(c.arg(1), n * 2) || !vm.writable(c.arg(3), n * 2)) return invalid;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto face = glyph_face(c);
     if (!face) return invalid;
     for (u32 i = 0; i < n; ++i) {
@@ -179,7 +183,7 @@ bool char_widths(Call& c, bool abc) {
     u32 n = c.arg32(2), flags = c.arg32(4);
     if (!n || n > 65536 || (c.arg(3) && !vm.readable(c.arg(3), n * 2)) ||
         !vm.writable(c.arg(5), n * (abc ? 12 : 4))) return false;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto face = glyph_face(c);
     if (!face) return false;
     bool integer = flags & (abc ? 1 : 2), indexed = flags & (abc ? 2 : 8);
@@ -214,7 +218,7 @@ NTSYS(NtGdiGetGlyphOutline) {
         (format > 1 && (format < 4 || format > 6))) return invalid;
     auto mat = gp<i32>(c.arg(6));
     FT_Matrix transform{mat[0], mat[2], mat[1], mat[3]};
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto face = glyph_face(c);
     if (!face) return invalid;
     u32 id = flags & 0x80 ? c.arg32(1) : font_glyph(face, c.arg32(1));
@@ -257,7 +261,7 @@ NTSYS(NtGdiGetRealizationInfo) {
     // Win11 Uniscribe requests the extended record before reading the cmap.
     if (size != 16 && size != sizeof(Realization) && size != 0x32c) return 0;
     if (!vm.writable(c.arg(1), size)) return 0;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     auto ft = glyph_face(c);
     if (!d || !ft) return 0;
@@ -270,7 +274,7 @@ NTSYS(NtGdiGetRealizationInfo) {
 }
 
 NTSYS(NtGdiFontIsLinked) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return 0;
     auto primary = font_face(f->face, f->weight, f->italic);
@@ -299,7 +303,7 @@ struct OutlineMetric {
 static_assert(sizeof(OutlineMetric) == 232);
 
 NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return 0;
     std::u16string_view name = f->face[0] ? f->face : u"Segoe UI";
@@ -356,7 +360,7 @@ NTSYS(NtGdiGetTextMetricsW) {
     // Win11 GDI32 requests TEXTMETRICW followed by an eight-byte extension.
     auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);
     if (size < sizeof(TextMetric) || !AddressSpace::get().writable(c.arg(1), size)) return 0;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return 0;
     FontMeasure measure(*f);
@@ -368,7 +372,7 @@ NTSYS(NtGdiGetTextMetricsW) {
 }
 
 NTSYS(NtGdiGetTextFaceW) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return 0;
     auto face = f->face[0] ? f->face : u"Segoe UI";
@@ -389,7 +393,7 @@ bool text_extent(Call& c, bool extended) {
     auto& vm = AddressSpace::get();
     if (count > 65535 || (count && !vm.readable(c.arg(1), count * 2)) || !vm.writable(dest, 8) ||
         (fit && !vm.writable(fit, 4)) || (dx && count && !vm.writable(dx, count * 4))) return false;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto f = selected_font(lookup_dc(c.arg(0)));
     if (!f) return false;
     FontMeasure measure(*f);
@@ -404,7 +408,7 @@ NTSYS(NtGdiGetTextExtent) { return text_extent(c, false); }
 NTSYS(NtGdiGetTextExtentExW) { return text_extent(c, true); }
 
 NTSYS(NtGdiExtTextOutW) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     u32 flags = c.arg32(3), count = c.arg32(6);
     bool paired = flags & 0x2000, indexed = flags & 0x10;

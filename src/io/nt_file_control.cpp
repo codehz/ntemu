@@ -10,7 +10,12 @@
 #include <mutex>
 #include <vector>
 
-#include "file_io_internal.hpp"
+#include "afd.hpp"
+#include "file_completion.hpp"
+#include "file_handle.hpp"
+#include "file_pending.hpp"
+#include "ksec_device.hpp"
+#include "pipe_message.hpp"
 #include "nsi.hpp"
 #include "tls.hpp"
 #include "fs.hpp"
@@ -18,7 +23,6 @@
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
-#include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -206,7 +210,7 @@ NTSYS(NtDeviceIoControlFile) {
         std::unique_ptr<SocketMessage> packet;
         s = afd_ioctl(*f, code, inbuf, inlen, outbuf, outlen, bytes, packet);
         if (s == st::PENDING)
-            return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, bytes, 0, std::move(packet));
+            return submit_socket(f, event, c.arg(2), c.arg(3), iosb, bytes, std::move(packet));
         if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
         else put_iosb(iosb, s, bytes);
         return s;
@@ -299,7 +303,7 @@ NTSYS(NtFsControlFile) {
                 auto listen = std::make_unique<SocketMessage>();
                 listen->poll_fd = fd;
                 listen->collect = [] { return 0u; };
-                return submit_pending(f, event, c.arg(2), c.arg(3), iosb, 0, 0, false, 0, 0, std::move(listen));
+                return submit_socket(f, event, c.arg(2), c.arg(3), iosb, 0, std::move(listen));
             }
             pollfd pfd{fd, POLLIN, 0};
             int n;

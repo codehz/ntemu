@@ -1,5 +1,11 @@
-#include "gdi_internal.hpp"
 #include <cmath>
+#include <utility>
+#include "gdi_dc.hpp"
+#include "gdi_font.hpp"
+#include "gdi_objects.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
 
 namespace nt {
 namespace gdi_detail {
@@ -7,12 +13,12 @@ u32 make_bitmap(i32 width, i32 height, u64 data) {
     if (width < 1 || height < 1 || width > 32767 || height > 32767 || i64(width)*height > 67108864) return 0;
     size_t count = size_t(width) * height;
     if (data && !AddressSpace::get().readable(data, count * 4)) return 0;
-    GdiObject o;
+    GraphicObject o;
     o.width = width;
     o.height = height;
     if (data) o.bits.assign(gp<u32>(data), gp<u32>(data) + count);
     else o.bits.resize(count);
-    return create(bitmap, std::move(o));
+    return create_graphic(bitmap, std::move(o));
 }
 namespace {
 NTSYS(NtGdiCreateDIBSection) {
@@ -23,7 +29,7 @@ NTSYS(NtGdiCreateDIBSection) {
     if (c.arg32(4) > 1 || c.arg32(5) < sizeof(BitmapInfoHeader) || !vm.readable(ptr, sizeof(BitmapInfoHeader))) return 0;
     BitmapInfoHeader header;
     std::memcpy(&header, gp<void>(ptr), sizeof(header));
-    GdiObject o;
+    GraphicObject o;
     o.dib = std::make_unique<DibStorage>();
     if (header.compression == 3) { // BI_BITFIELDS in native XRGB order
         if (c.arg32(5) < 52 || !vm.readable(ptr, 52)) return 0;
@@ -31,26 +37,26 @@ NTSYS(NtGdiCreateDIBSection) {
         if (std::memcmp(gp<void>(ptr + 40), rgb, sizeof(rgb))) return 0;
         std::memcpy(o.dib->desc.masks, rgb, sizeof(rgb));
     } else if (header.compression) return 0;
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
     if (!o.dib->init(header, c.arg(1), c.arg32(2))) return 0;
     auto& bm = o.dib->desc.bitmap;
     o.width = bm.width;
     o.height = bm.height;
     auto bits = bm.bits;
-    auto handle = create(bitmap, std::move(o));
+    auto handle = create_graphic(bitmap, std::move(o));
     if (handle) *gp<u64>(out) = bits;
     return handle;
 }
 
 NTSYS(NtGdiCreateCompatibleBitmap) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (!lookup_dc(c.arg(0))) return 0;
-    if (!c.arg32(1) || !c.arg32(2)) return stock[21];
+    if (!c.arg32(1) || !c.arg32(2)) return stock_object(21);
     return make_bitmap(c.arg32(1), c.arg32(2), 0);
 }
 NTSYS(NtGdiCreateBitmap) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if (c.arg32(2) == 1 && c.arg32(3) == 1) {
         // USER32 creates monochrome pattern masks for DrawState. DDB rows
         // are WORD aligned, with the leftmost pixel in the high bit.
@@ -59,7 +65,7 @@ NTSYS(NtGdiCreateBitmap) {
         if (data && !AddressSpace::get().readable(data, stride * height)) return 0;
         u32 handle = make_bitmap(width, height, 0);
         if (!handle) return 0;
-        auto mask = find(handle, bitmap);
+        auto mask = lookup_bitmap(handle);
         mask->monochrome = true;
         if (!data) return handle;
         auto& pixels = mask->bits;
@@ -74,7 +80,7 @@ NTSYS(NtGdiCreateBitmap) {
     return make_bitmap(c.arg32(0), c.arg32(1), c.arg(4));
 }
 NTSYS(NtGdiGetDCObject) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
     switch (c.arg32(1) >> 16) {
@@ -82,59 +88,59 @@ NTSYS(NtGdiGetDCObject) {
         case brush: return d->attr->brush;
         case pen: return d->attr->pen;
         case font_type: return d->attr->font;
-        case 8: return stock[15];
+        case 8: return stock_object(15);
         default: return 0;
     }
 }
 NTSYS(NtGdiCreateSolidBrush) {
-    std::lock_guard guard(lock);
-    GdiObject o;
+    auto guard = lock_gdi();
+    GraphicObject o;
     o.color = c.arg32(0) & white;
-    return create(brush, std::move(o));
+    return create_graphic(brush, std::move(o));
 }
 NTSYS(NtGdiCreatePatternBrushInternal) {
-    std::lock_guard guard(lock);
-    auto source = find(c.arg(0), bitmap);
+    auto guard = lock_gdi();
+    auto source = lookup_bitmap(c.arg(0));
     if (!source || source->bits.empty()) return 0;
     // A pattern brush outlives the source DDB.
-    GdiObject o;
+    GraphicObject o;
     o.width = source->width;
     o.height = source->height;
     o.monochrome = source->monochrome;
     o.bits = source->bits;
-    return create(brush, std::move(o));
+    return create_graphic(brush, std::move(o));
 }
 NTSYS(NtGdiCreatePen) {
-    std::lock_guard guard(lock);
-    if (c.arg32(0) == 5) return stock[8];
+    auto guard = lock_gdi();
+    if (c.arg32(0) == 5) return stock_object(8);
     if (c.arg32(0) != 0) return 0;
-    GdiObject o;
+    GraphicObject o;
     o.width = std::clamp<i64>(std::abs(i64(i32(c.arg32(1)))), 1, 32767);
     o.color = c.arg32(2) & white;
-    return create(pen, std::move(o));
+    return create_graphic(pen, std::move(o));
 }
 u64 select(Call& c, u32 type) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    if (!d || !find(c.arg(1), type)) return 0;
+    if (!d || !lookup_paint(c.arg(1), type)) return 0;
     return std::exchange(type == brush ? d->attr->brush : d->attr->pen, c.arg(1));
 }
 NTSYS(NtGdiSelectBrush) { return select(c, brush); }
 NTSYS(NtGdiSelectPen) { return select(c, pen); }
 
 NTSYS(NtGdiSelectFont) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    if (!d || !find(c.arg(1), font_type)) return 0;
+    if (!d || !lookup_font(c.arg(1))) return 0;
     d->attr->font = c.arg32(1);
     return std::exchange(d->selected, c.arg32(1));
 }
 
 NTSYS(NtGdiExtGetObjectW) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto h = c.arg32(0), size = c.arg32(1);
     auto dest = c.arg(2);
-    if (auto image = find(h, bitmap)) {
+    if (auto image = lookup_bitmap(h)) {
         if (!dest) return sizeof(BitmapDescription);
         if (i32(size) < i32(sizeof(BitmapDescription))) return 0;
         BitmapDescription bm{0, image->width, image->height, image->width * 4, 1, 32, 0, 0};
@@ -149,18 +155,18 @@ NTSYS(NtGdiExtGetObjectW) {
         std::memcpy(gp<void>(dest), data, size);
         return size;
     }
-    auto o = find(h, font_type);
+    auto o = lookup_font(h);
     if (!o || i32(size) < 0) return 0;
     if (!dest) return sizeof(LogFont);
     size = std::min<u32>(size, sizeof(LogFont));
     if (!size || !AddressSpace::get().writable(dest, size)) return 0;
-    memcpy(gp<u8>(dest), o->font.get(), size);
+    memcpy(gp<u8>(dest), o, size);
     return size;
 }
 
 NTSYS(NtGdiGetDeviceCaps) {
     {
-        std::lock_guard guard(lock);
+        auto guard = lock_gdi();
         if (!lookup_dc(c.arg(0))) return 0;
     }
     switch (c.arg32(1)) {

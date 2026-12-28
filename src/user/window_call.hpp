@@ -14,5 +14,6 @@ void publish_control_bytes(u64 hwnd, u32 offset, u32 size, u64 value);
 u64 paint_serial();
 u64 default_paint(Call&, u64 hwnd);
 u64 send_paint(Call&, u64 hwnd);
+u64 dispatch_sent_message(Call& c, const struct PostedMessage& msg, WindowCompletion done);
 u64 call_window_proc(Call& c, const WindowInfo& window, u32 message, u64 wparam, u64 lparam, WindowCompletion done);
 }  // namespace nt

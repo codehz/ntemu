@@ -1,19 +1,20 @@
-#include <sched.h>
-#include <signal.h>
-#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
-#include <linux/futex.h>
-#include <sys/mman.h>
+#include <unistd.h>
 
-#include <poll.h>
 #include <algorithm>
-#include <fcntl.h>
-#include <cstring>
 #include <cerrno>
-#include <cstdio>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <memory>
 #include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -22,7 +23,6 @@
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
-#include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 

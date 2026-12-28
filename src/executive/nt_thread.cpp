@@ -1,23 +1,18 @@
-#include <sched.h>
-#include <signal.h>
-#include <unistd.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
 #include <linux/futex.h>
-#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
-#include <poll.h>
-#include <algorithm>
-#include <fcntl.h>
-#include <cstring>
 #include <cerrno>
-#include <cstdio>
 #include <chrono>
-#include <set>
+#include <cstddef>
+#include <cstring>
+#include <ctime>
+#include <memory>
+#include <mutex>
+#include <utility>
 
 #include "boot.hpp"
 #include "fs.hpp"
-#include "console.hpp"
 #include "kernel_client.hpp"
 #include "image.hpp"
 #include "log.hpp"
@@ -25,7 +20,7 @@
 #include "ntsync.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
-#include "process_internal.hpp"
+#include "query_info.hpp"
 
 namespace nt {
 
@@ -586,6 +581,11 @@ NTSYS(NtSuspendThread) {
         if (!nt::ok(rs)) return rs;
     }
     if (c.arg(1)) *gp<u32>(c.arg(1)) = prev ? 1u : 0u;
+    return st::SUCCESS;
+}
+
+NTSYS(NtSetThreadExecutionState) {
+    if (c.arg(1)) *gp<u32>(c.arg(1)) = *gp<u32>(c.arg(1));
     return st::SUCCESS;
 }
 

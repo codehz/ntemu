@@ -1,7 +1,7 @@
 #include "boot.hpp"
 #include "csr.hpp"
 #include "syscall.hpp"
-#include "gdi.hpp"
+#include "gdi/gdi.hpp"
 #include "window_call.hpp"
 #include "user_thread.hpp"
 

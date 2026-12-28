@@ -6,7 +6,10 @@
 #include <unistd.h>
 
 #include "dir_notify.hpp"
-#include "file_io_internal.hpp"
+#include "file_completion.hpp"
+#include "file_handle.hpp"
+#include "file_pending.hpp"
+#include "object.hpp"
 #include "fs.hpp"
 #include "log.hpp"
 #include "syscall.hpp"
@@ -260,7 +263,7 @@ static NTSTATUS notify_directory(Call& c, u32 cls) {
         }
     }
     if (!file_is_sync(*f))
-        return submit_pending(f, c.arg(1), c.arg(2), c.arg(3), iosb, buf, len, false, 0, cls, {}, -1, watch);
+        return submit_pending(f, c.arg(1), c.arg(2), c.arg(3), iosb, buf, len, false, 0, cls, -1, watch);
     u32 used = 0;
     pollfd ready{watch->fd, POLLIN, 0};
     do {

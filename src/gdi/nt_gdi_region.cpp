@@ -1,7 +1,15 @@
-#include "gdi_internal.hpp"
+#include <algorithm>
 #include <array>
+#include <cairo/cairo.h>
+#include <memory>
+#include <utility>
 #include "boot.hpp"
 #include "csr.hpp"
+#include "gdi.hpp"
+#include "gdi_region.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
 
 namespace nt {
 namespace gdi_detail {
@@ -18,7 +26,7 @@ bool valid_coord(i32 n) { return n >= -0x4000000 && n < 0x4000000; }
 
 // GDI32 creates a 1x1 handle, then assigns simple and empty rectangles
 // directly in its decoded attribute slot. Complex regions live in win32k.
-void publish_region(GdiObject& o) {
+void publish_region(RegionObject& o) {
     auto box = o.rects.empty() ? WindowRect{} : o.rects.front();
     for (auto v : o.rects) {
         box.left = std::min(box.left, v.left);
@@ -30,7 +38,7 @@ void publish_region(GdiObject& o) {
 }
 
 namespace {
-void sync_region(GdiObject& o) {
+void sync_region(RegionObject& o) {
     auto& a = *o.region;
     if (!(a.flags & 0x20)) return;
     if (a.complexity == 1) o.rects.clear();
@@ -45,7 +53,7 @@ void sync_region(GdiObject& o) {
 
 // Shared WND shapes use the HWND (including generation) tagged with bit 31.
 const Region* source_region(u32 h, WindowReply& storage) {
-    if (auto o = find(h, region_type)) {
+    if (auto o = lookup_region(h)) {
         sync_region(*o);
         return &o->rects;
     }
@@ -71,7 +79,7 @@ struct RegionHeader {
 };
 
 NTSYS(NtGdiGetRegionData) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     WindowReply storage;
     auto region = source_region(c.arg32(0), storage);
     if (!region) return shape_error(6);
@@ -93,23 +101,8 @@ NTSYS(NtGdiGetRegionData) {
     return size;
 }
 
-u64 create_region(GdiObject o) {
-    std::lock_guard guard(lock);
-    if (free_regions.empty()) {
-        auto base = allocate(kPage);
-        if (!base) return shape_error(8);
-        for (u64 i = 0; i + sizeof(RegionAttr) <= kPage; i += sizeof(RegionAttr))
-            free_regions.push_back(gp<RegionAttr>(base + i));
-    }
-    o.region = free_regions.back();
-    publish_region(o);
-    auto handle = create(region_type, std::move(o));
-    if (handle) free_regions.pop_back();
-    return handle;
-}
-
 NTSYS(NtGdiCreateRectRgn) {
-    GdiObject o;
+    RegionObject o;
     if (!set_rect(o.rects, c.arg32(0), c.arg32(1), c.arg32(2), c.arg32(3))) return shape_error(87);
     return create_region(std::move(o));
 }
@@ -121,7 +114,7 @@ NTSYS(NtGdiExtCreateRegion) {
     auto header = *gp<RegionHeader>(c.arg(2));
     if (header.size != sizeof(header) || header.type != 1 || header.count > kMaxWindowRects ||
         header.count * sizeof(WindowRect) > size - sizeof(header)) return shape_error(87);
-    GdiObject o;
+    RegionObject o;
     auto data = gp<WindowRect>(c.arg(2) + sizeof(header));
     o.rects.assign(data, data + header.count);
     for (auto r : o.rects) {
@@ -132,8 +125,8 @@ NTSYS(NtGdiExtCreateRegion) {
 }
 
 NTSYS(NtGdiOffsetRgn) {
-    std::lock_guard guard(lock);
-    auto o = find(c.arg(0), region_type);
+    auto guard = lock_gdi();
+    auto o = lookup_region(c.arg(0));
     if (!o) return shape_error(6);
     sync_region(*o);
     i32 dx = c.arg32(1), dy = c.arg32(2);
@@ -152,8 +145,8 @@ NTSYS(NtGdiOffsetRgn) {
 }
 
 NTSYS(NtGdiSetRectRgn) {
-    std::lock_guard guard(lock);
-    auto o = find(c.arg(0), region_type);
+    auto guard = lock_gdi();
+    auto o = lookup_region(c.arg(0));
     if (!o || !set_rect(o->rects, c.arg32(1), c.arg32(2), c.arg32(3), c.arg32(4))) return 0;
     publish_region(*o);
     return 1;
@@ -161,7 +154,7 @@ NTSYS(NtGdiSetRectRgn) {
 
 NTSYS(NtGdiGetRgnBox) {
     if (!AddressSpace::get().writable(c.arg(1), sizeof(WindowRect))) return shape_error(998);
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     WindowReply storage;
     auto r = source_region(c.arg32(0), storage);
     if (!r) return shape_error(6);
@@ -177,7 +170,7 @@ NTSYS(NtGdiGetRgnBox) {
 }
 
 NTSYS(NtGdiPtInRegion) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     WindowReply storage;
     auto r = source_region(c.arg32(0), storage);
     i32 x = c.arg32(1), y = c.arg32(2);
@@ -211,8 +204,8 @@ bool combine_regions(Region& dest, const Region& a, const Region& b, u32 mode) {
 }
 
 NTSYS(NtGdiCombineRgn) {
-    std::lock_guard guard(lock);
-    auto dest = find(c.arg(0), region_type);
+    auto guard = lock_gdi();
+    auto dest = lookup_region(c.arg(0));
     WindowReply first, second;
     auto a = source_region(c.arg32(1), first);
     if (!dest || !a) return shape_error(6);
@@ -234,8 +227,8 @@ NTSYS(NtUserSetWindowRgn) {
     WindowRequest req{WindowOp::SetRegion};
     req.window.hwnd = c.arg(0);
     if (auto h = c.arg(1)) {
-        std::lock_guard guard(lock);
-        auto o = find(h, region_type);
+        auto guard = lock_gdi();
+        auto o = lookup_region(h);
         if (!o) return shape_error(6);
         sync_region(*o);
         // USER32 deletes the input HRGN only after a successful syscall.
@@ -259,8 +252,8 @@ NTSYS(NtUserGetWindowRgnEx) {
     auto reply = client().window(req);
     if (reply.error) return shape_error(reply.error);
     if (!reply.window.shaped) return 0;
-    std::lock_guard guard(lock);
-    auto o = find(c.arg(1), region_type);
+    auto guard = lock_gdi();
+    auto o = lookup_region(c.arg(1));
     if (!o) return shape_error(6);
     o->rects = std::move(reply.window.region);
     return complexity(o->rects);
@@ -298,8 +291,8 @@ NTSYS(NtUserGetLayeredWindowAttributes) {
 using namespace gdi_detail;
 
 bool set_update_region(u64 handle, i32 left, i32 top, i32 right, i32 bottom) {
-    std::lock_guard guard(lock);
-    auto o = find(handle, region_type);
+    auto guard = lock_gdi();
+    auto o = lookup_region(handle);
     if (!o || !set_rect(o->rects, left, top, right, bottom)) return false;
     publish_region(*o);
     return true;

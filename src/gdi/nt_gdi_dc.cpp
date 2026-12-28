@@ -1,11 +1,15 @@
-#include "gdi_raster.hpp"
 #include <cmath>
+#include "gdi_objects.hpp"
+#include "gdi_raster.hpp"
+#include "gdi_region.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
 
 namespace nt {
 namespace gdi_detail {
 namespace {
 NTSYS(NtGdiSaveDC) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d || d->saved.size() >= 65535) return 0;
     d->saved.push_back({*d->attr,d->image,d->selected,d->mapping});
@@ -13,7 +17,7 @@ NTSYS(NtGdiSaveDC) {
 }
 
 NTSYS(NtGdiRestoreDC) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     i64 level = i32(c.arg32(1));
     if (!d || !level) return 0;
@@ -27,7 +31,7 @@ NTSYS(NtGdiRestoreDC) {
     d->saved.resize(index);
     // The system clip belongs to the surface/paint transaction, not the app.
     if (!d->target && !d->screen) {
-        auto image = find(d->image, bitmap);
+        auto image = lookup_bitmap(d->image);
         d->clip = {0,0,image->width,image->height};
     }
     return 1;
@@ -76,7 +80,7 @@ Box mapped_box(const cairo_matrix_t& m, Box b) {
 
 namespace {
 NTSYS(NtGdiGetAndSetDCDword) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     auto mode = c.arg32(2);
     if (!d || c.arg32(1) != 8 || mode < 1 || mode > 8 || !AddressSpace::get().writable(c.arg(3),4)) return 0;
@@ -94,7 +98,7 @@ NTSYS(NtGdiGetAndSetDCDword) {
 }
 
 NTSYS(NtGdiComputeXformCoefficients) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
     adjust_isotropic(*d->attr);
@@ -102,7 +106,7 @@ NTSYS(NtGdiComputeXformCoefficients) {
 }
 
 bool scale_extent(Call& c, bool viewport) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return false;
     auto& a = *d->attr;
@@ -128,7 +132,7 @@ NTSYS(NtGdiScaleWindowExtEx) { return scale_extent(c,false); }
 
 struct DcPoint { i32 x,y; };
 NTSYS(NtGdiTransformPoints) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     auto n = c.arg32(3);
     if (!d || n > 0x7fffffff || !AddressSpace::get().readable(c.arg(1),n*sizeof(DcPoint)) ||
@@ -145,7 +149,7 @@ NTSYS(NtGdiTransformPoints) {
 
 struct Xform { float xx,yx,xy,yy,x,y; };
 NTSYS(NtGdiModifyWorldTransform) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     auto mode = c.arg32(2);
     if (!d || d->attr->graphics != 2 || mode < 1 || mode > 4) return 0;
@@ -167,7 +171,7 @@ NTSYS(NtGdiModifyWorldTransform) {
 }
 
 NTSYS(NtGdiGetTransform) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d || !AddressSpace::get().writable(c.arg(2),sizeof(Xform))) return 0;
     auto m = device_matrix(*d);
@@ -199,7 +203,7 @@ bool dc_visible(const DC& d, i64 x, i64 y) {
 
 namespace {
 NTSYS(NtGdiPtVisible) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
     auto [x,y] = mapped(device_matrix(*d),i32(c.arg32(1)),i32(c.arg32(2)));
@@ -207,7 +211,7 @@ NTSYS(NtGdiPtVisible) {
 }
 
 NTSYS(NtGdiRectVisible) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d || !AddressSpace::get().readable(c.arg(1),sizeof(WindowRect))) return 0;
     auto r = *gp<WindowRect>(c.arg(1));
@@ -241,7 +245,7 @@ u32 clip_bounds(const DC& d, Box& bounds) {
 }
 
 NTSYS(NtGdiGetAppClipBox) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d || !AddressSpace::get().writable(c.arg(1),sizeof(WindowRect))) return 0;
     Box b;
@@ -269,7 +273,7 @@ u32 apply_clip(DC& d, const Region* r, u32 mode) {
 }
 
 NTSYS(NtGdiExtSelectClipRgn) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     WindowReply storage;
     auto r = c.arg(1) ? source_region(c.arg32(1),storage) : nullptr;
@@ -278,7 +282,7 @@ NTSYS(NtGdiExtSelectClipRgn) {
 }
 
 u32 clip_rectangle(Call& c, u32 mode) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return shape_error(6);
     auto b = mapped_box(device_matrix(*d),{i32(c.arg32(1)),i32(c.arg32(2)),i32(c.arg32(3)),i32(c.arg32(4))});
@@ -290,7 +294,7 @@ NTSYS(NtGdiIntersectClipRect) { return clip_rectangle(c,1); }
 NTSYS(NtGdiExcludeClipRect) { return clip_rectangle(c,4); }
 
 NTSYS(NtGdiOffsetClipRgn) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return shape_error(6);
     if (auto& clip = d->mapping.clip) {
@@ -312,9 +316,9 @@ NTSYS(NtGdiOffsetClipRgn) {
 }
 
 NTSYS(NtGdiGetRandomRgn) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    auto dest = find(c.arg(1),region_type);
+    auto dest = lookup_region(c.arg(1));
     if (!d || !dest) return invalid;
     switch (c.arg32(2)) {
         case 1: case 3:
@@ -329,7 +333,7 @@ NTSYS(NtGdiGetRandomRgn) {
 }
 
 NTSYS(NtGdiGetDCPoint) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d || c.arg32(1) != 0x60 || !AddressSpace::get().writable(c.arg(2),sizeof(DcPoint))) return 0;
     *gp<DcPoint>(c.arg(2)) = {i32(d->screen_x), i32(d->screen_y)};

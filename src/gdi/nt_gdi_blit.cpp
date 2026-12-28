@@ -1,7 +1,27 @@
-#include "gdi_raster.hpp"
 #include <cmath>
 #include <unordered_map>
 #include "boot.hpp"
+#include "gdi_objects.hpp"
+#include "gdi_raster.hpp"
+#include "kernel_client.hpp"
+#include "syscall.hpp"
+#include "vm.hpp"
+
+namespace nt::gdi_detail {
+Raster::Raster(DC& dc) : d(dc) {
+    if (d.target) {
+        bits = d.target->pixels;
+        stride = width = d.target->width;
+        height = d.target->height;
+    } else {
+        auto o = lookup_bitmap(d.image);
+        bits = o->dib ? o->dib->pixels : o->bits.data();
+        stride = o->dib ? o->dib->stride : o->width;
+        width = o->width;
+        height = o->height;
+    }
+}
+}  // namespace nt::gdi_detail
 
 namespace nt {
 namespace {
@@ -30,7 +50,7 @@ i64 sample_axis(i64 p, i64 d, i64 end, i64 s, i64 last) {
 enum class Transfer { copy, stretch, alpha, key, masked };
 
 struct BlitMask {
-    const GdiObject* image = nullptr;
+    const GraphicObject* image = nullptr;
     i64 x = 0, y = 0;
 };
 
@@ -88,7 +108,7 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
 }
 
 bool dc_transfer(Call& c, Transfer mode) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto dst = lookup_dc(c.arg(0));
     if (!dst) return false;
     Box d = blit_box(c);
@@ -96,7 +116,7 @@ bool dc_transfer(Call& c, Transfer mode) {
     BlitMask mask;
     u32 param = c.arg32(mode == Transfer::masked ? 11 : copy ? 8 : 10);
     if (mode == Transfer::masked) {
-        mask = {find(c.arg(8),bitmap), i32(c.arg32(9)), i32(c.arg32(10))};
+        mask = {lookup_bitmap(c.arg(8)), i32(c.arg32(9)), i32(c.arg32(10))};
         auto supported = [](u8 rop) { return rop == 0xcc || rop == 0xaa; };
         if (!mask.image || !mask.image->monochrome || mask.image->dib ||
             mask.x < 0 || mask.y < 0 || !supported(param >> 16) || !supported(param >> 24)) return false;
@@ -122,8 +142,8 @@ bool dc_transfer(Call& c, Transfer mode) {
                                           .intersect(blit_bounds(d)).empty();
     if (mode == Transfer::alpha && (overlap || s.l < extent.l || s.r > extent.r ||
                                     s.t < extent.t || s.b > extent.b)) return false;
-    auto source = find(src->image, bitmap);
-    auto target = find(dst->image, bitmap);
+    auto source = lookup_bitmap(src->image);
+    auto target = lookup_bitmap(dst->image);
     bool expand = source && source->monochrome && (!target || !target->monochrome);
     if (!mask.image && !expand && !dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
@@ -206,7 +226,7 @@ struct DibInput {
 };
 
 NTSYS(NtGdiCreateDIBitmapInternal) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     if ((c.arg(0) && !lookup_dc(c.arg(0))) || c.arg32(6)) return 0;
     i32 width = c.arg32(1), height = c.arg32(2);
     if (!(c.arg32(3) & 4)) { // CBM_INIT, distinct from CBM_CREATEDIB (2)
@@ -215,7 +235,7 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
         auto h = *gp<BitmapInfoHeader>(c.arg(5));
         if (h.planes != 1 || !DibInput::supported(h.depth)) return 0;
         auto handle = make_bitmap(width, height, 0);
-        if (handle) find(handle, bitmap)->monochrome = h.depth == 1;
+        if (handle) lookup_bitmap(handle)->monochrome = h.depth == 1;
         return handle;
     }
     DibInput dib;
@@ -223,7 +243,7 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
         width != dib.h.width || height != dib.height) return 0;
     auto handle = make_bitmap(width, height, 0);
     if (!handle) return 0;
-    auto image = find(handle, bitmap);
+    auto image = lookup_bitmap(handle);
     image->monochrome = dib.h.depth == 1;
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x) image->bits[y*width+x] = dib.pixel(x,y);
@@ -231,7 +251,7 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
 }
 
 int dib_transfer(Call& c, bool stretch) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto dst = lookup_dc(c.arg(0));
     if (!dst || c.arg32(11)) return 0;
     Box d = blit_box(c);
@@ -255,7 +275,7 @@ int dib_transfer(Call& c, bool stretch) {
     Box s{x,y,x+w,y+h};
     Raster out(*dst);
     d = map_blit(out,d);
-    auto image = find(dst->image,bitmap);
+    auto image = lookup_bitmap(dst->image);
     bool alias = image && image->dib && AddressSpace::get().section_at(c.arg(9)) == image->dib->backing;
     if (!transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return dib.pixel(sx,sy); },alias,Transfer::stretch,0)) return 0;
     auto copied = blit_bounds(s).intersect(extent);
@@ -266,8 +286,8 @@ NTSYS(NtGdiStretchDIBitsInternal) { return dib_transfer(c,true); }
 NTSYS(NtGdiSetDIBitsToDeviceInternal) { return dib_transfer(c,false); }
 
 NTSYS(NtGdiGetDIBitsInternal) {
-    std::lock_guard guard(lock);
-    auto image = find(c.arg(1),bitmap);
+    auto guard = lock_gdi();
+    auto image = lookup_bitmap(c.arg(1));
     auto& vm = AddressSpace::get();
     u64 info = c.arg(5), data = c.arg(4);
     BitmapInfoHeader h;
@@ -328,7 +348,7 @@ std::unordered_map<u64, Icon> icons;
 NTSYS(NtUserCreateEmptyCursorObject) {
     auto handle = client().create_cursor();
     if (handle) {
-        std::lock_guard guard(lock);
+        auto guard = lock_gdi();
         icons.emplace(handle, Icon{});
     }
     return handle;
@@ -338,9 +358,9 @@ NTSYS(NtUserSetCursorIconDataEx) {
     if (!AddressSpace::get().readable(c.arg(3), sizeof(CursorData))) return 0;
     CursorData data;
     std::memcpy(&data, gp<void>(c.arg(3)), sizeof(data));
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
-    auto mask = find(data.mask, bitmap), color = find(data.color, bitmap);
+    auto mask = lookup_bitmap(data.mask), color = lookup_bitmap(data.color);
     if (it == icons.end() || it->second.width || !mask || !color || mask == color ||
         mask->width != color->width || mask->height != 2 * color->height || mask->dib || color->dib ||
         !mask->monochrome || color->monochrome || (data.mask | data.color) & 0x800000) return 0;
@@ -358,7 +378,7 @@ NTSYS(NtUserSetCursorIconDataEx) {
 }
 
 NTSYS(NtUserDestroyCursor) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
     if ((c.arg32(1) == 1 || it != icons.end()) && client().destroy_cursor(c.arg(0))) {
         if (it != icons.end()) icons.erase(it);
@@ -369,7 +389,7 @@ NTSYS(NtUserDestroyCursor) {
 }
 
 NTSYS(NtUserGetIconSize) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
     if (it == icons.end() || !it->second.width) return 0;
     auto& vm = AddressSpace::get();
@@ -380,7 +400,7 @@ NTSYS(NtUserGetIconSize) {
 }
 
 NTSYS(NtUserGetIconInfo) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
     auto& vm = AddressSpace::get();
     if (it == icons.end() || !vm.writable(c.arg(1), sizeof(IconInfo)) ||
@@ -389,12 +409,12 @@ NTSYS(NtUserGetIconInfo) {
     auto& icon = it->second;
     if (!icon.width) return 0;
     auto clone = [&](const std::vector<u32>& pixels, bool mono) {
-        GdiObject o;
+        GraphicObject o;
         o.width = icon.width;
         o.height = icon.height;
         o.monochrome = mono;
         o.bits = pixels;
-        return create(bitmap, std::move(o));
+        return create_graphic(bitmap, std::move(o));
     };
     info.mask = clone(icon.mask, true);
     if (!info.mask) return 0;
@@ -406,7 +426,7 @@ NTSYS(NtUserGetIconInfo) {
 }
 
 NTSYS(NtUserDrawIconEx) {
-    std::lock_guard guard(lock);
+    auto guard = lock_gdi();
     auto it = icons.find(c.arg(3));
     auto dc = lookup_dc(c.arg(0));
     if (!dc || it == icons.end()) return 0;

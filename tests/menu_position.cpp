@@ -1,6 +1,6 @@
 #include <cassert>
 #include <climits>
-#include "menu_position.hpp"
+#include "user/menu_position.hpp"
 
 int main() {
     nt::UserMonitor screens[2]{};

@@ -21,7 +21,7 @@
 #include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
-#include "user_wait.hpp"
+#include "user/user_wait.hpp"
 #include "vm.hpp"
 
 namespace nt {

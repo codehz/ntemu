@@ -1,3 +1,4 @@
+#include <mutex>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -6,13 +7,10 @@
 #include <cstring>
 #include "file_security.hpp"
 
-#include "file_internal.hpp"
+#include "file_handle.hpp"
 #include "fs.hpp"
-#include "console.hpp"
-#include "boot.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
-#include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
