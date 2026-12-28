@@ -41,7 +41,10 @@ struct UserWindow {
     u64 userdata;
     u8 reservede0[0xc];
     u32 band;
-    u8 reservedf0[0x50];
+    u8 reservedf0[0x2c];
+    u16 dpi, effective_dpi;
+    u32 dpi_context;
+    u8 reserved124[0x1c];
     u64 id;
     u32 tid, pid;
 };
@@ -57,12 +60,29 @@ struct UserWindowClass {
     u8 reserved30[0x70];
 };
 
+struct UserMonitor {
+    u64 handle, self, next;
+    u32 flags;
+    UserWindow::Rect bounds, work;
+    u16 dpi, system_dpi;
+};
+static_assert(offsetof(UserMonitor, dpi) == 0x3c && offsetof(UserWindow, dpi) == 0x11c);
+
 struct UserShared {
     static constexpr u32 capacity = 0x10000;
     static constexpr u32 window_type = 1;
     static constexpr u32 menu_type = 2;
+    static constexpr u32 monitor_type = 12;
+    static constexpr u32 monitor_limit = 64;
+    static constexpr u32 first_monitor = capacity - monitor_limit;
     u64 flags, handle_count; // SERVERINFO.cHandleEntries is the index bound, not live count
-    u8 server_data[0x8000 - 16];
+    u8 server_data[0x768 - 16];
+    i32 metrics[97];
+    u8 reserved8ec[0x1b50 - 0x8ec];
+    u32 capture;
+    u8 reserved1b54[0x1b66 - 0x1b54];
+    u16 dpi_serial;
+    u8 reserved1b68[0x8000 - 0x1b68];
     UserEntry entries[capacity];
     UserMenu menus[capacity];
     // Slot zero and the final extra slot anchor top-level and message lists.
@@ -71,10 +91,17 @@ struct UserShared {
     // DispatchMessageW calls +0x78 without checking the owning process.
     // Foreign callers must instead see the server-procedure flag.
     UserWindow foreign[capacity];
-    static constexpr u32 def_max = 0x81;
+    static constexpr u32 def_max = 0x112;
     u8 def_messages[def_max / 8 + 1];
     u8 client_messages[1];
+    struct {
+        u32 count, reserved;
+        u64 primary, first;
+        UserWindow::Rect bounds;
+    } display;
+    UserMonitor monitors[monitor_limit];
 };
+static_assert(offsetof(UserShared, capture) == 0x1b50);
 
 namespace server {
 
@@ -86,10 +113,16 @@ public:
     UserTable(const UserTable&) = delete;
     UserTable& operator=(const UserTable&) = delete;
     int fd() const { return fd_; }
+    void set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 dpi);
+    void set_dpi(u64 hwnd, u32 dpi);
+    // USER32!GetCapture skips NtUserGetThreadState when this field is zero.
+    void set_capture(u64 hwnd) { view_->capture = static_cast<u32>(hwnd); }
     u32 create_menu(u64 pid, bool popup);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra = 0);
     void update_window(const WindowInfo& info);
+    void reorder_window(u64 hwnd, u64 previous);
+    UserWindow::Rect screen_rect(u64 hwnd);
     bool destroy_window(u64 pid, u64 hwnd);
     void release_process(u64 pid);
 

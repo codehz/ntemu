@@ -5,6 +5,7 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "window.hpp"
+#include "frame_geometry.hpp"
 
 namespace nt {
 namespace {
@@ -276,11 +277,15 @@ Rect bounds(const WindowInfo& w) {
 }
 
 u64 query_rect(Call& c, bool client_area) {
-    auto reply = lookup(c.arg(0));
+    auto req = request(WindowOp::Lookup, c.arg(0));
+    req.flags = 2; // screen coordinates
+    auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     if (!AddressSpace::get().writable(c.arg(1), sizeof(Rect))) return fail(998);
     auto& w = reply.window;
-    *gp<Rect>(c.arg(1)) = client_area ? Rect{0, 0, w.width, w.height} : bounds(w);
+    auto frame = frame_insets(w.style, w.exstyle);
+    *gp<Rect>(c.arg(1)) = client_area ? Rect{0, 0, std::max(0, w.width - frame.left - frame.right),
+                                            std::max(0, w.height - frame.top - frame.bottom)} : bounds(w);
     return 1;
 }
 
@@ -289,7 +294,9 @@ NTSYS(NtUserGetClientRect) { return query_rect(c, true); }
 
 NTSYS(NtUserGetWindowPlacement) {
     struct Placement { u32 length, flags, show; i32 min_x, min_y, max_x, max_y; Rect normal; };
-    auto reply = lookup(c.arg(0));
+    auto req = request(WindowOp::Lookup, c.arg(0));
+    req.flags = 1; // normal placement
+    auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     auto& vm = AddressSpace::get();
     if (!vm.readable(c.arg(1), sizeof(u32)) || !vm.writable(c.arg(1), sizeof(Placement))) return fail(998);

@@ -1,0 +1,182 @@
+#include <algorithm>
+#include "boot.hpp"
+#include "frame_geometry.hpp"
+#include "kernel_client.hpp"
+#include "position.hpp"
+#include "vm.hpp"
+#include "window_call.hpp"
+
+namespace nt {
+namespace {
+constexpr u32 visible = 0x10000000, minimized = 0x20000000, maximized = 0x01000000;
+constexpr u32 no_size = 1, no_move = 2, no_order = 4, no_redraw = 8, no_activate = 16,
+              frame_changed = 32, show = 64, hide = 128, no_changing = 0x400;
+
+struct WindowPos {
+    u64 hwnd, after;
+    i32 x, y, width, height;
+    u32 flags, padding = 0;
+};
+static_assert(sizeof(WindowPos) == 40);
+
+u64 fail(u32 error) {
+    *gp<u32>(t_self->teb + 0x68) = error;
+    return 0;
+}
+
+WindowReply lookup(u64 hwnd, u32 flags = 0) {
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = hwnd;
+    req.flags = flags;
+    return client().window(req);
+}
+
+u32 pack(u32 low, u32 high) { return (low & 0xffff) | (high << 16); }
+
+// The WINDOWPOS is guest memory across callbacks. Never trust its hwnd or
+// retain a procedure pointer across reentrant destruction/subclassing.
+struct Change {
+    u64 hwnd, rsp, address;
+    int command;
+    bool result;
+    bool resized = false, moved = false;
+
+    u64 finish(Call& c, u32 error = 0) const {
+        c.reg(REG_RSP) = rsp;
+        return error ? fail(error) : result;
+    }
+
+    u64 notify(Call& c, u64) const {
+        if (!resized && !moved) return finish(c);
+        auto current = lookup(hwnd);
+        if (current.error) return finish(c, current.error);
+        auto& w = current.window;
+        auto frame = frame_insets(w.style, w.exstyle);
+        if (resized) {
+            u32 type = w.style & minimized ? 1 : w.style & maximized ? 2 : 0;
+            u32 size = type == 1 ? 0 : pack(std::max(0, w.width - frame.left - frame.right),
+                                             std::max(0, w.height - frame.top - frame.bottom));
+            auto next = *this;
+            next.resized = false;
+            return call_window_proc(c, w, 5, type, size, [next](Call& c, u64 r) { return next.notify(c, r); });
+        }
+        u32 origin = pack(u32(w.x) + frame.left, u32(w.y) + frame.top);
+        return call_window_proc(c, w, 3, 0, origin, [*this](Call& c, u64) { return finish(c); });
+    }
+
+    u64 commit(Call& c) {
+        auto current = lookup(hwnd);
+        if (current.error) return finish(c, current.error);
+        if (!AddressSpace::get().writable(address, sizeof(WindowPos))) return finish(c, 998);
+        auto pos = *gp<WindowPos>(address);
+        pos.hwnd = hwnd;
+        auto& old = current.window;
+        if (pos.flags & no_move) pos.x = old.x, pos.y = old.y;
+        if (pos.flags & no_size) pos.width = old.width, pos.height = old.height;
+        pos.width = std::max(0, pos.width);
+        pos.height = std::max(0, pos.height);
+        WindowRequest req{WindowOp::Position};
+        auto& w = req.window;
+        w.hwnd = hwnd;
+        w.x = pos.x;
+        w.y = pos.y;
+        w.width = pos.width;
+        w.height = pos.height;
+        w.style = old.style;
+        w.exstyle = old.exstyle;
+        if (pos.flags & show) w.style |= visible;
+        if (pos.flags & hide) w.style &= ~visible;
+        if (!(pos.flags & no_order)) {
+            if (pos.after == ~0ull) w.exstyle |= 8;
+            if (pos.after == ~1ull || pos.after == 1) w.exstyle &= ~8u;
+        }
+        switch (command) {
+        case 2: case 6: case 7: case 11: w.style = (w.style & ~maximized) | minimized; break;
+        case 3: w.style = (w.style & ~minimized) | maximized; break;
+        case 1: case 9: case 10: w.style &= ~(minimized | maximized); break;
+        }
+        moved = w.x != old.x || w.y != old.y;
+        resized = w.width != old.width || w.height != old.height || ((w.style ^ old.style) & (minimized | maximized));
+        if (!moved) pos.flags |= no_move;
+        if (!resized) pos.flags |= no_size;
+        if (!moved && !resized && w.style == old.style && (pos.flags & no_order) && !(pos.flags & frame_changed))
+            return finish(c);
+        req.flags = pos.flags;
+        req.value = pos.after;
+        auto reply = client().window(req);
+        if (reply.error) return finish(c, reply.error);
+        *gp<WindowPos>(address) = pos;
+        return call_window_proc(c, reply.window, 0x47, 0, address,
+                                [*this](Call& c, u64 r) { return notify(c, r); });
+    }
+
+    u64 changing(Call& c, const WindowInfo& w, u32 flags) {
+        if (flags & no_changing) return commit(c);
+        return call_window_proc(c, w, 0x46, 0, address, [*this](Call& c, u64) mutable { return commit(c); });
+    }
+};
+
+u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1) {
+    auto address = align_down(c.rsp() - sizeof(pos), 16);
+    if (!AddressSpace::get().writable(address, sizeof(pos))) return fail(1001);
+    *gp<WindowPos>(address) = pos;
+    Change change{w.hwnd, c.rsp(), address, command, command < 0 || bool(w.style & visible)};
+    c.reg(REG_RSP) = address;
+    if (command >= 0 && bool(w.style & visible) != bool(command)) {
+        return call_window_proc(c, w, 0x18, command != 0, 0, [change, flags = pos.flags](Call& c, u64) mutable {
+            auto current = lookup(change.hwnd);
+            if (current.error) return change.finish(c, current.error);
+            return change.changing(c, current.window, flags);
+        });
+    }
+    return change.changing(c, w, pos.flags);
+}
+
+NTSYS(NtUserSetWindowPos) {
+    auto current = lookup(c.arg(0));
+    if (current.error) return fail(current.error);
+    return position(c, current.window, {c.arg(0), c.arg(1), i32(c.arg32(2)), i32(c.arg32(3)),
+                                        i32(c.arg32(4)), i32(c.arg32(5)), c.arg32(6)});
+}
+
+NTSYS(NtUserMoveWindow) {
+    auto current = lookup(c.arg(0));
+    if (current.error) return fail(current.error);
+    return position(c, current.window, {c.arg(0), 0, i32(c.arg32(1)), i32(c.arg32(2)), i32(c.arg32(3)),
+                                        i32(c.arg32(4)), no_order | no_activate | (c.arg32(5) ? 0 : no_redraw)});
+}
+
+NTSYS(NtUserShowWindow) { return show_window(c, c.arg(0), i32(c.arg32(1))); }
+} // namespace
+
+u64 show_window(Call& c, u64 hwnd, int command) {
+    if (command < 0 || command > 11) return fail(87);
+    auto current = lookup(hwnd);
+    if (current.error) return fail(current.error);
+    auto& w = current.window;
+    WindowPos pos{hwnd, 0, w.x, w.y, w.width, w.height, no_order | no_size | no_move | (command ? show : hide)};
+    if (!command || command == 4 || command == 7 || command == 8) pos.flags |= no_activate;
+    if (command == 3) {
+        WindowRequest req{WindowOp::Monitor};
+        req.window.hwnd = hwnd;
+        auto monitor = client().window(req);
+        if (monitor.error) return fail(monitor.error);
+        pos.x = monitor.window.x;
+        pos.y = monitor.window.y;
+        pos.width = monitor.window.width;
+        pos.height = monitor.window.height;
+        pos.flags &= ~(no_size | no_move);
+    } else if ((command == 1 || command == 9 || command == 10) && (w.style & (maximized | minimized))) {
+        auto normal = lookup(hwnd, 1);
+        if (normal.error) return fail(normal.error);
+        pos.x = normal.window.x;
+        pos.y = normal.window.y;
+        pos.width = normal.window.width;
+        pos.height = normal.window.height;
+        pos.flags &= ~(no_size | no_move);
+    } else if ((!command && !(w.style & visible)) || ((command == 5 || command == 8) && (w.style & visible))) {
+        return bool(w.style & visible);
+    }
+    return position(c, w, pos, command);
+}
+} // namespace nt

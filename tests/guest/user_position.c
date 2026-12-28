@@ -1,0 +1,85 @@
+#include "user_window.h"
+
+typedef struct { int left, top, right, bottom; } Rect;
+typedef struct { HANDLE hwnd, after; int x, y, width, height; unsigned flags; } WindowPos;
+typedef struct { unsigned length, flags, show; int points[4]; Rect normal; } Placement;
+__declspec(dllimport) BOOL ShowWindow(HANDLE, int);
+__declspec(dllimport) BOOL IsWindowVisible(HANDLE);
+__declspec(dllimport) BOOL GetWindowRect(HANDLE, Rect*);
+__declspec(dllimport) BOOL GetClientRect(HANDLE, Rect*);
+__declspec(dllimport) BOOL GetWindowPlacement(HANDLE, Placement*);
+__declspec(dllimport) BOOL MoveWindow(HANDLE, int, int, int, int, BOOL);
+__declspec(dllimport) BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
+__declspec(dllimport) HANDLE GetWindow(HANDLE, unsigned);
+
+static HANDLE parent;
+static unsigned shown, hidden, changing, changed, sizes, moves, last_size, last_move, type;
+static int adjust;
+static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (hwnd == parent) {
+        switch (msg) {
+        case 0x18: if (wp) ++shown; else ++hidden; break;
+        case 0x46: {
+            WindowPos* pos = (WindowPos*)lp;
+            CHECK(pos->hwnd == hwnd);
+            ++changing;
+            if (adjust) pos->width += 7;
+            break;
+        }
+        case 0x47: {
+            WindowPos* pos = (WindowPos*)lp;
+            Rect rect;
+            CHECK(pos->hwnd == hwnd && GetWindowRect(hwnd, &rect));
+            CHECK(rect.left == pos->x && rect.right - rect.left == pos->width);
+            ++changed;
+            break;
+        }
+        case 5: ++sizes; type = (unsigned)wp; last_size = (unsigned)lp; break;
+        case 3: ++moves; last_move = (unsigned)lp; break;
+        }
+    }
+    return msg == WM_NCCREATE;
+}
+
+void mainCRTStartup(void) {
+    const WORD* name = L"NtemuPosition";
+    register_class(name, proc);
+    parent = create_window(name, L"Position", 0);
+    HANDLE child = create_window(name, L"Child", parent);
+    HANDLE other = create_window(name, L"Other", parent);
+    CHECK(!IsWindowVisible(parent));
+    CHECK(!ShowWindow(child, 5) && !IsWindowVisible(child));
+    CHECK(!ShowWindow(parent, 5) && IsWindowVisible(child));
+    CHECK(ShowWindow(parent, 5) && shown == 1);
+    CHECK(MoveWindow(child, 8, 9, 40, 22, 0));
+    CHECK(GetWindow(parent, 5) == other);
+    CHECK(SetWindowPos(child, 0, 0, 0, 0, 0, 0x13));
+    CHECK(GetWindow(parent, 5) == child);
+    changing = changed = moves = sizes = 0;
+    adjust = 1;
+    CHECK(MoveWindow(parent, -10, 20, 123, 90, 1));
+    adjust = 0;
+    CHECK(changing == 1 && changed == 1 && moves == 1 && sizes == 1);
+    CHECK(last_move == ((20u << 16) | 0xfff6) && last_size == ((90u << 16) | 130));
+    Rect r;
+    CHECK(GetWindowRect(child, &r) && r.left == -2 && r.top == 29 && r.right == 38 && r.bottom == 51);
+    CHECK(GetClientRect(parent, &r) && !r.left && !r.top && r.right == 130 && r.bottom == 90);
+    CHECK(SetWindowPos(parent, 0, 31, 17, 0, 0, 0x415));
+    CHECK(changing == 1 && changed == 2 && moves == 2 && sizes == 1);
+    CHECK(SetWindowPos(parent, 0, 0, 0, 200, 100, 0x16));
+    CHECK(moves == 2 && sizes == 2);
+    CHECK(GetWindowRect(parent, &r) && r.left == 31 && r.top == 17 && r.right == 231 && r.bottom == 117);
+    CHECK(ShowWindow(parent, 6) && type == 1 && !last_size);
+    Placement placement;
+    placement.length = sizeof(placement);
+    CHECK(GetWindowPlacement(parent, &placement) && placement.show == 2 && placement.normal.left == 31);
+    CHECK(ShowWindow(parent, 9) && type == 0 && last_size == ((100u << 16) | 200));
+    CHECK(ShowWindow(parent, 0) && hidden == 1 && !IsWindowVisible(child));
+    CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x57) && IsWindowVisible(child));
+    CHECK(SetWindowPos(parent, 0, 0, 0, 0, 0, 0x97) && !IsWindowVisible(parent));
+    CHECK(DestroyWindow(parent));
+    CHECK(!MoveWindow(parent, 1, 2, 3, 4, 0) && GetLastError() == 1400);
+    CHECK(UnregisterClassW(name, instance));
+    test_out("user_position ok\n");
+    ExitProcess(0);
+}

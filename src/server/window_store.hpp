@@ -16,11 +16,14 @@ public:
                         const std::shared_ptr<Object>& desktop);
     void release_thread(UserTable&, u64 tid);
     bool owns_windows(u64 tid) const;
+    const WindowInfo* get(u64 hwnd) const;
+    bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
 
 private:
     using Order = std::list<u64>;
     struct Node {
         WindowInfo info;
+        struct { i32 x, y, width, height; } normal;
         std::shared_ptr<Object> desktop;
         Order children, owned;
         Order::iterator position, owner_position;

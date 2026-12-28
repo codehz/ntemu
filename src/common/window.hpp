@@ -6,7 +6,7 @@ namespace nt {
 
 enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
-    GetProp, SetProp, RemoveProp, SetText, SetParent
+    GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready
 };
 
 struct WindowInfo {

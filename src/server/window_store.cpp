@@ -55,6 +55,16 @@ void WindowStore::release_thread(UserTable& table, u64 tid) {
     }
 }
 
+const WindowInfo* WindowStore::get(u64 hwnd) const {
+    auto it = nodes_.find(hwnd);
+    return it == nodes_.end() ? nullptr : &it->second.info;
+}
+
+bool WindowStore::on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const {
+    auto it = nodes_.find(hwnd);
+    return it != nodes_.end() && it->second.desktop == desktop;
+}
+
 bool WindowStore::owns_windows(u64 tid) const {
     return std::any_of(nodes_.begin(), nodes_.end(), [tid](const auto& entry) {
         return entry.second.info.tid == tid;
@@ -82,6 +92,8 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         w.pid = pid;
         w.tid = tid;
         w.hwnd = 0;
+        w.width = std::max(0, w.width);
+        w.height = std::max(0, w.height);
         if ((w.style & (child | popup)) == child) {
             if (!w.parent) return failure(1406); // ERROR_TLW_WITH_WSCHILD
             w.owner = 0;
@@ -94,6 +106,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];
         node.info = w;
+        node.normal = {w.x, w.y, w.width, w.height};
         node.desktop = desktop;
         node.extra.resize(req.flags);
         auto& order = siblings(w.parent);
@@ -218,7 +231,28 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return 0;
     };
 
-    if (req.op == SetParent) {
+    if (req.op == Position) {
+        if (!(req.flags & 4) && req.value != w.hwnd) { // SWP_NOZORDER
+            auto& order = siblings(w.parent);
+            auto before = order.begin();
+            if (req.value == 1) before = order.end(); // HWND_BOTTOM
+            else if (req.value && req.value != ~0ull && req.value != ~1ull) {
+                auto* after = lookup(req.value);
+                if (!after || after->info.parent != w.parent) return failure(invalid_window);
+                before = std::next(after->position);
+            }
+            order.splice(before, order, node->position);
+            table.reorder_window(w.hwnd, node->position == order.begin() ? 0 : *std::prev(node->position));
+        }
+        w.x = in.x;
+        w.y = in.y;
+        w.width = std::max(0, in.width);
+        w.height = std::max(0, in.height);
+        w.style = in.style;
+        w.exstyle = in.exstyle;
+        if (!(w.style & 0x21000000)) node->normal = {w.x, w.y, w.width, w.height};
+        reply.value = 1;
+    } else if (req.op == SetParent) {
         reply.value = w.parent;
         if (auto error = relink(in.parent, false)) return failure(error);
     } else if (req.op == SetText) {
@@ -260,7 +294,29 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return failure(invalid_parameter);
     }
     if (req.op != Lookup) table.update_window(w);
+    // Child coordinates in WindowInfo are parent-client relative; shared WNDs
+    // keep screen rectangles. Refresh ancestors before their descendants.
+    if (req.op == Position || req.op == SetParent ||
+        (req.op == SetLong && (req.index == -16 || req.index == -20))) {
+        std::vector<u64> pending(node->children.begin(), node->children.end());
+        while (!pending.empty()) {
+            auto& descendant = nodes_.at(pending.back());
+            pending.pop_back();
+            table.update_window(descendant.info);
+            pending.insert(pending.end(), descendant.children.begin(), descendant.children.end());
+        }
+    }
     reply.window = w;
+    if (req.op == Lookup && (req.flags & 1)) {
+        reply.window.x = node->normal.x;
+        reply.window.y = node->normal.y;
+        reply.window.width = node->normal.width;
+        reply.window.height = node->normal.height;
+    } else if (req.op == Lookup && (req.flags & 2)) {
+        auto rect = table.screen_rect(w.hwnd);
+        reply.window.x = rect.left;
+        reply.window.y = rect.top;
+    }
     return reply;
 }
 

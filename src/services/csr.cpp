@@ -192,6 +192,8 @@ NTSTATUS connect_user(u64 info, u32 size) {
     *gp<u64>(info + 8) = user_view;
     *gp<u64>(info + 16) = user_view + offsetof(UserShared, entries);
     *gp<u32>(info + 24) = sizeof(UserEntry);
+    *gp<u64>(info + 32) = user_view + offsetof(UserShared, display);
+    *gp<u64>(info + 40) = user_view; // monitor links are section offsets
     // SHAREDINFO +0x218/+0x228: inclusive maximum and byte bitmap.
     // Even an empty client mask needs a readable byte for WM_NULL.
     *gp<u32>(info + 0x220) = UserShared::def_max;

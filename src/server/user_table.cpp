@@ -1,11 +1,14 @@
 #include "user_table.hpp"
 
+#include <algorithm>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include "log.hpp"
 #include "window.hpp"
+#include "frame_geometry.hpp"
+#include <algorithm>
 
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
@@ -48,12 +51,59 @@ UserTable::UserTable() {
     messages.self = window_offset(UserShared::capacity);
     messages.handle = ~2ull; // HWND_MESSAGE
     messages.parent = desktop.self;
-    // DefWindowProc forwards text, WM_CLOSE and WM_NCCREATE to win32k.
-    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x10, 0x81})
+    // Messages handled by the win32k side of DefWindowProc.
+    for (u32 msg : {0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x14, 0x81, 0x83, 0x84, 0x85, 0x86, 0xa1, 0xa3, 0x112})
         view_->def_messages[msg / 8] |= 1u << (msg % 8);
     // CharToOemA translates in place; ANSI and OEM are both CP936.
     auto* ansi_to_oem = static_cast<u8*>(host) + 0x664;
     for (unsigned i = 0; i < 256; ++i) ansi_to_oem[i] = static_cast<u8>(i);
+    set_monitor(0, 0, 0, 1920, 1080, 96);
+}
+
+// Publish a primary-first snapshot. USER32 follows section-relative links
+// directly from SHAREDINFO, without a syscall even for MonitorFromRect.
+void UserTable::set_monitor(u32 index, i32 x, i32 y, i32 width, i32 height, u32 dpi) {
+    auto& d = view_->display;
+    if (index >= UserShared::monitor_limit || index > d.count) return;
+    u32 slot = UserShared::first_monitor + index;
+    auto& m = view_->monitors[index];
+    auto& entry = view_->entries[slot];
+    m.handle = 0x10000u | slot;
+    m.self = offsetof(UserShared, monitors) + index * sizeof(m);
+    m.next = 0;
+    m.flags = 1;
+    m.work = m.bounds = {x, y, static_cast<i32>(static_cast<u32>(x) + width),
+                         static_cast<i32>(static_cast<u32>(y) + height)};
+    m.dpi = static_cast<u16>(dpi);
+    m.system_dpi = view_->monitors[0].dpi;
+    entry.offset = m.self;
+    __atomic_store_n(&entry.state, 0x10000u | UserShared::monitor_type, __ATOMIC_RELEASE);
+    if (!index) {
+        for (u32 i = 1; i < d.count; ++i)
+            __atomic_store_n(&view_->entries[slot + i].state, 0, __ATOMIC_RELEASE);
+        d.first = d.primary = m.self;
+        d.bounds = m.bounds;
+        view_->metrics[0] = width;
+        view_->metrics[1] = height;
+        ++view_->dpi_serial;
+    } else {
+        view_->monitors[index - 1].next = m.self;
+        d.bounds.left = std::min(d.bounds.left, x);
+        d.bounds.top = std::min(d.bounds.top, y);
+        d.bounds.right = std::max(d.bounds.right, m.bounds.right);
+        d.bounds.bottom = std::max(d.bounds.bottom, m.bounds.bottom);
+    }
+    view_->windows[0].window = view_->windows[0].client = d.bounds;
+    view_->metrics[80] = index + 1;
+    __atomic_store_n(&d.count, index + 1, __ATOMIC_RELEASE);
+}
+
+void UserTable::set_dpi(u64 hwnd, u32 dpi) {
+    auto at = offset(hwnd, UserShared::window_type);
+    if (!at) return;
+    auto& w = window_at(at);
+    w.dpi = static_cast<u16>(dpi);
+    view_->foreign[static_cast<u16>(hwnd)].dpi = w.dpi;
 }
 
 UserTable::~UserTable() {
@@ -62,7 +112,7 @@ UserTable::~UserTable() {
 }
 
 u32 UserTable::allocate() {
-    if (!free_ && next_ == UserShared::capacity) return 0;
+    if (!free_ && next_ == UserShared::first_monitor) return 0;
     u32 index = free_ ? free_ : next_++;
     auto& entry = view_->entries[index];
     if (free_) free_ = static_cast<u16>(entry.offset);
@@ -110,6 +160,23 @@ void UserTable::unlink_window(UserWindow& w) {
     if (w.next) set_link(window_at(w.next), &UserWindow::previous, w.previous);
 }
 
+UserWindow::Rect UserTable::screen_rect(u64 hwnd) {
+    return window_at(offset(hwnd, UserShared::window_type)).window;
+}
+
+void UserTable::reorder_window(u64 hwnd, u64 previous) {
+    auto& w = window_at(offset(hwnd, UserShared::window_type));
+    auto prev = offset(previous, UserShared::window_type);
+    if (prev == w.previous) return;
+    unlink_window(w);
+    auto& anchor = window_at(prev ? prev : w.parent);
+    auto field = prev ? &UserWindow::next : &UserWindow::child;
+    set_link(w, &UserWindow::previous, prev);
+    set_link(w, &UserWindow::next, anchor.*field);
+    if (w.next) set_link(window_at(w.next), &UserWindow::previous, w.self);
+    set_link(anchor, field, w.self);
+}
+
 void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     u16 index = static_cast<u16>(w.handle);
     u64 parent = info.parent == ~2ull ? window_offset(UserShared::capacity)
@@ -133,9 +200,13 @@ void UserTable::populate(UserWindow& w, const WindowInfo& info) {
     w.state = info.proc ? 0 : server_proc;
     w.id = info.menu;
     w.menu = (info.style & 0xc0000000u) == 0x40000000u ? 0 : offset(info.menu, UserShared::menu_type);
-    w.window = {info.x, info.y, static_cast<i32>(static_cast<u32>(info.x) + info.width),
-                static_cast<i32>(static_cast<u32>(info.y) + info.height)};
-    w.client = w.window;
+    const auto& origin = window_at(parent).client;
+    const auto frame = frame_insets(info.style, info.exstyle);
+    const u32 x = u32(origin.left) + info.x, y = u32(origin.top) + info.y;
+    w.window = {i32(x), i32(y), i32(x + info.width), i32(y + info.height)};
+    const u32 cx = x + frame.left, cy = y + frame.top;
+    w.client = {i32(cx), i32(cy), i32(cx + std::max(0, info.width - frame.left - frame.right)),
+                i32(cy + std::max(0, info.height - frame.top - frame.bottom))};
 
     auto& foreign = view_->foreign[index];
     foreign.parent = w.parent;
@@ -164,6 +235,8 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra) {
     w.pid = static_cast<u32>(info.pid);
     w.tid = static_cast<u32>(info.tid);
     w.band = 1;
+    w.dpi = view_->monitors[0].dpi;
+    w.dpi_context = 0x12; // per-monitor aware, no coordinate virtualization
     w.extra = extra;
     w.cls = offsetof(UserShared, classes) + index * sizeof(UserWindowClass);
     auto& foreign = view_->foreign[index];
