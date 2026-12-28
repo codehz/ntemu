@@ -685,6 +685,26 @@ const LogFont* selected_font(DC* d) {
     return o ? o->font.get() : nullptr;
 }
 
+NTSYS(NtGdiGetDeviceCaps) {
+    {
+        std::lock_guard guard(lock);
+        if (!lookup_dc(c.arg(0))) return 0;
+    }
+    switch (c.arg32(1)) {
+    case 2: return 1; // DT_RASDISPLAY
+    case 12: return 32;
+    case 14: return 1;
+    case 24: return invalid; // NUMCOLORS for true color
+    case 8: case 10: case 88: case 90: case 117: case 118: {
+        auto display = client().window(WindowRequest{WindowOp::Monitor});
+        if (display.error) return 0;
+        if (c.arg32(1) == 88 || c.arg32(1) == 90) return display.value;
+        return c.arg32(1) == 8 || c.arg32(1) == 118 ? display.window.width : display.window.height;
+    }
+    default: return 0;
+    }
+}
+
 NTSYS(NtGdiGetTextMetricsW) {
     // Win11 GDI32 requests TEXTMETRICW followed by an eight-byte extension.
     auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);

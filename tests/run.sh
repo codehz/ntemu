@@ -70,6 +70,9 @@ run user_gdi "user_gdi ok"
 run user_metrics "user_metrics ok"
 run user_icons "user_icons ok"
 run user_font "user_font ok"
+if [ -f "${NTEMU_ROOT:-rootfs}/Windows/Fonts/segoeui.ttf" ]; then
+    run user_enumfont "user_enumfont ok"
+fi
 run user_dib "user_dib ok"
 if [ -f "${NTEMU_ROOT:-rootfs}/Windows/System32/comctl32.dll" ]; then
     run user_control "user_control ok"

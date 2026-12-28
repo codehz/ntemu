@@ -12,7 +12,8 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-LDLIBS += -lcairo
+INCLUDES += $(shell pkg-config --cflags freetype2)
+LDLIBS += -lcairo $(shell pkg-config --libs freetype2)
 WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon 'wayland-protocols >= 1.31' && echo yes)
 ifeq ($(WAYLAND),yes)
 WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
@@ -142,6 +143,7 @@ GUI_TESTS := user_position user_gdi user_paint user_monitor user_seamless user_s
 GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
 GUI_TESTS += user_font
+GUI_TESTS += user_enumfont
 GUI_TESTS += user_dib
 GUI_TESTS += user_control
 $(addprefix build/tests/,$(addsuffix .exe,user_metrics user_icons user_dib user_control)): tests/guest/user_window.h

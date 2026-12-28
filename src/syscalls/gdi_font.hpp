@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cairo/cairo.h>
+#include <cairo/cairo-ft.h>
+#include "font_catalog.hpp"
 #include <cmath>
 #include "nt.hpp"
 
@@ -33,9 +35,17 @@ inline LogFont stock_font(u32 id) {
 inline TextMetric realize_font(cairo_t* cr, const LogFont& f) {
     auto face = upcase(std::u16string(f.face));
     bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
-    auto family = fixed ? "monospace" : face.empty() || face == u"SEGOE UI" ? "sans-serif" : narrow(face);
-    cairo_select_font_face(cr, family.c_str(), f.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-                           f.weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    if (auto ft = font_face(f.face, f.weight, f.italic)) {
+        auto font = cairo_ft_font_face_create_for_ft_face(ft, 0);
+        cairo_set_font_face(cr, font);
+        cairo_font_face_destroy(font);
+        fixed = FT_IS_FIXED_WIDTH(ft);
+    } else {
+        // Minimal console roots have no Windows font files.
+        auto family = fixed ? "monospace" : "sans-serif";
+        cairo_select_font_face(cr, family, f.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
+                               f.weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    }
     double size = f.height ? std::clamp(std::abs(double(f.height)), 1., 1024.) : 14.;
     cairo_font_extents_t e{};
     if (f.height > 0) { // Positive heights specify the cell, negative heights specify the em.
