@@ -46,6 +46,9 @@ with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
             finally:
                 if first.poll() is None:
                     first.kill()
+        if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+            raise RuntimeError('themed common controls failed')
+        print('user_common6 Aero ok')
         run(publisher + ['--stop'])
         if process.wait(timeout=10):
             raise RuntimeError('publisher shutdown failed')

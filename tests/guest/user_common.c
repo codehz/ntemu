@@ -21,6 +21,10 @@ __declspec(dllimport) HANDLE OpenThemeData(HWND, const WORD*);
 __declspec(dllimport) HANDLE GetWindowTheme(HWND);
 __declspec(dllimport) DWORD GetThemeSysColor(HANDLE, int);
 __declspec(dllimport) DWORD GetSysColor(int);
+__declspec(dllimport) long SetWindowTheme(HWND, const WORD*, const WORD*);
+__declspec(dllimport) const char* GetCommandLineA(void);
+__declspec(dllimport) int lstrcmpA(const char*, const char*);
+static BOOL themed;
 
 static HWND control(HWND parent, const WORD* name, DWORD style, int id) {
     HWND hwnd = CreateWindowExW(0, name, L"", WS_CHILD | style, 0, 0, 320, 180,
@@ -80,6 +84,10 @@ static LONG_PTR parent_proc(HWND hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) 
 
 static void test_tree(HWND parent, HANDLE images) {
     HWND tree = control(parent, L"SysTreeView32", 3, 1); // TVS_HASBUTTONS | TVS_HASLINES
+    if (themed) {
+        CHECK(GetWindowTheme(tree));
+        CHECK(SetWindowTheme(tree, L"Explorer", 0) == 0 && GetWindowTheme(tree));
+    }
     CHECK(!SendMessageW(tree, 0x1109, 0, (LONG_PTR)images)); // TVM_SETIMAGELIST
     CHECK(SendMessageW(tree, 0x1108, 0, 0) == (LONG_PTR)images);
     struct { HANDLE parent, after; TVITEMW node; } insert;
@@ -149,6 +157,7 @@ static void test_list(HWND parent, HANDLE images) {
     CHECK(SendMessageW(list, 0x1061, 1, (LONG_PTR)&col) == 1);
     HWND header = (HWND)SendMessageW(list, 0x101f, 0, 0); // LVM_GETHEADER
     CHECK(header && IsWindow(header));
+    if (themed) CHECK(GetWindowTheme(list) && GetWindowTheme(header));
     CHECK(SendMessageW(header, 0x1200, 0, 0) == 2); // HDM_GETITEMCOUNT
     CHECK(SendMessageW(list, 0x101e, 1, 140)); // LVM_SETCOLUMNWIDTH
     struct { int left, top, right, bottom; } rect;
@@ -184,10 +193,22 @@ void mainCRTStartup(void) {
     initialize_controls();
     register_class(L"CommonParent", parent_proc);
     HWND parent = create_window(L"CommonParent", L"", 0);
-    CHECK(!IsThemeActive());
-    CHECK(!OpenThemeData(parent, L"ListView") && !GetWindowTheme(parent));
-    CHECK(GetThemeSysColor(0, 5) == GetSysColor(5)); // COLOR_WINDOW
-    CHECK(GetThemeSysColor(0, 8) == GetSysColor(8)); // COLOR_WINDOWTEXT
+    const char* args = GetCommandLineA();
+    unsigned length = test_strlen(args);
+    themed = length >= 7 && !lstrcmpA(args + length - 7, " --aero");
+    if (themed) {
+        CHECK(IsThemeActive());
+        HWND button = control(parent, L"Button", 0, 3);
+        CHECK(GetWindowTheme(button));
+        CHECK(SetWindowTheme(button, L"", L"") == 0 && !GetWindowTheme(button));
+        CHECK(SetWindowTheme(button, 0, 0) == 0 && GetWindowTheme(button));
+        CHECK(DestroyWindow(button));
+    } else {
+        CHECK(!IsThemeActive());
+        CHECK(!OpenThemeData(parent, L"ListView") && !GetWindowTheme(parent));
+        CHECK(GetThemeSysColor(0, 5) == GetSysColor(5)); // COLOR_WINDOW
+        CHECK(GetThemeSysColor(0, 8) == GetSysColor(8)); // COLOR_WINDOWTEXT
+    }
     HANDLE images = make_images();
     test_tree(parent, images);
     test_list(parent, images);

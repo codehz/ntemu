@@ -129,6 +129,8 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 96 DPI、80×24、32 位自顶向下 DIB，底色 `0xffd0d0d0`。Windows 26300.10251 的 SSH 会话没有活动主题；对照值来自在 Windows GDI 回放原版 DLL 生成的五条绘制流及源位图，不是 Windows 交互会话的独立 UxTheme 截图。Xvfb 使用 `NTEMU_DISPLAY=x11 xvfb-run -a make user-theme`，仍然回读离屏像素，不代表宿主可见窗口或人工视觉验收。尚未覆盖运行中应用热切换、完整 Themes 服务、通用 API Hook、菜单和非客户区样式。
 
+**UxTheme 公共控件**：`make user-theme` 在主题发布期间另跑 `user_common6 --aero`，覆盖按钮按窗口禁用与恢复主题、Explorer 树视图、列表与表头。原版 v6 对话框的 Button 和 Static 使用与 Edit、ComboBox 相同的按需类注册路径。Xvfb 96 DPI 检查注册表编辑器的树、值列表与表头，以及记事本的编辑区、状态栏和查找对话框。菜单、标题栏和滚动条仍有经典绘制路径，不代表完整主题桌面或实体显示器人工验收。
+
 Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优先使用同尺寸的 16 色版本。`user_icons` 覆盖同尺寸 4/8/32 位资源选择和不同尺寸的匹配。
 
 未指定字体的对话框按中文版 Windows 11 的默认单位布局（96 DPI 下 8×16），消息框使用微软雅黑 UI，编辑框保留字符外伸余量。`user_dialog` 检查默认按钮尺寸及消息框交互，`user_metrics` 检查系统字体选择、焦点框及插入符宽度。非 96 DPI 的布局按比例推算，System 位图字体仍用替代字体绘制。
