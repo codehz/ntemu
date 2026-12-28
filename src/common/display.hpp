@@ -34,8 +34,8 @@ struct DisplayPacket {
 // Clipboard is session-wide. revision echoes the latest guest publication;
 // wp is total UTF-16 units including NUL (zero releases), lp the chunk offset.
 constexpr size_t clipboard_limit = 59000 / sizeof(char16_t);
-inline bool clipboard_enabled() {
-    auto value = std::getenv("NTEMU_X11_CLIPBOARD");
+inline bool clipboard_enabled(bool wayland = false) {
+    auto value = std::getenv(wayland ? "NTEMU_WAYLAND_CLIPBOARD" : "NTEMU_X11_CLIPBOARD");
     return value && value[0] == '1' && !value[1];
 }
 template<class Send> void clipboard_send(std::u16string_view text, u64 revision, Send send) {

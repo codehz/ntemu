@@ -7,6 +7,7 @@
 #include "display_input.hpp"
 #include "display_outputs.hpp"
 #include "display_roles.hpp"
+#include "display_wayland_clipboard.hpp"
 
 namespace nt {
 namespace {
@@ -24,6 +25,7 @@ struct Host {
     wl_cursor_theme* theme{};
     wl_surface* cursor{};
     DisplayInput input;
+    WaylandClipboard clipboard;
     DisplayIdentity identity;
     DisplayOutputs outputs;
     std::map<u64, Window> windows;
@@ -41,6 +43,9 @@ struct Host {
             xdg_wm_base_add_listener(wm, &events, this);
         } else if (!strcmp(type, wl_seat_interface.name)) {
             input.bind(registry, id, version);
+            clipboard.attach(input.current_seat());
+        } else if (!strcmp(type, wl_data_device_manager_interface.name)) {
+            clipboard.bind(registry, id, version, input.current_seat());
         } else {
             outputs.bind(registry, id, type, version);
             identity.bind(registry, id, type);
@@ -49,6 +54,7 @@ struct Host {
 
     void remove(u32 id) {
         input.remove(id);
+        clipboard.remove(id, input.current_seat());
         auto it = outputs.screens.find(id);
         if (it == outputs.screens.end()) return;
         for (auto& [hwnd, win] : windows) win.scale.entered.erase(it->second.output);
@@ -132,6 +138,7 @@ struct Host {
 
     bool receive() {
         return receive_packet([&](const DisplayPacket& p, int fd) {
+            if (p.kind == DisplayPacket::Clipboard) return clipboard.receive(p);
             if (p.kind == DisplayPacket::Hide) hide(p.hwnd);
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
@@ -172,14 +179,17 @@ struct Host {
                 if (!present(win)) return 1;
                 ++it;
             }
+            clipboard.update(input.selection_serial);
             if (!flush_events()) return 1;
-            pollfd fds[] = {{wl_display_get_fd(display), POLLIN, 0}, {channel, POLLIN, 0}};
+            pollfd fds[2 + WaylandClipboard::slots] = {{wl_display_get_fd(display), POLLIN, 0}, {channel, POLLIN, 0}};
+            int timeout = input.timeout();
+            auto count = clipboard.prepare(fds + 2, timeout);
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
             if (wl_display_flush(display) < 0) {
                 if (errno != EAGAIN) return 1;
                 fds[0].events |= POLLOUT;
             }
-            if (poll(fds, 2, input.timeout()) < 0) {
+            if (poll(fds, 2 + count, timeout) < 0) {
                 if (errno == EINTR) continue;
                 return 1;
             }
@@ -187,11 +197,13 @@ struct Host {
             if ((fds[0].revents & POLLIN) && wl_display_dispatch(display) < 0) return 1;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
             if ((fds[1].revents & POLLIN) && !receive()) return 0;
+            clipboard.dispatch(fds + 2, count, input.selection_serial.has_value());
         }
     }
 
     ~Host() {
         while (!windows.empty()) hide(windows.begin()->first);
+        clipboard.shutdown();
         input.shutdown();
         if (cursor) wl_surface_destroy(cursor);
         if (theme) wl_cursor_theme_destroy(theme);

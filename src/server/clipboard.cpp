@@ -8,7 +8,7 @@ constexpr u32 unicode_text = 13;
 
 void Presentation::host_clipboard(const DisplayPacket& p) {
     if (p.flags == 1) {
-        clip_connected = clipboard_enabled();
+        clip_connected = clipboard_enabled(p.message == 1);
         // Restore a lost guest selection, never claim a host import or
         // overwrite a new external owner after display reconnection.
         if (clip_connected && clip_exported && !p.owner) clip_dirty = true;

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <optional>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -16,6 +17,8 @@ namespace nt {
 class DisplayInput {
 public:
     std::function<void(wl_pointer*, u32)> cursor;
+    wl_seat* current_seat() const { return seat; }
+    std::optional<u32> selection_serial;
 private:
     using Clock = std::chrono::steady_clock;
     using Ms = std::chrono::milliseconds;
@@ -97,6 +100,7 @@ private:
         .leave = [](void* data, wl_pointer*, u32, wl_surface*) { self(data).leave(); },
         .motion = [](void* data, wl_pointer*, u32, wl_fixed_t sx, wl_fixed_t sy) { self(data).motion(sx, sy); },
         .button = [](void* data, wl_pointer*, u32 id, u32, u32 code, u32 action) {
+            if (self(data).focus) self(data).selection_serial = id;
             self(data).button(code, id, action == WL_POINTER_BUTTON_STATE_PRESSED);
         },
         .axis = [](void* data, wl_pointer*, u32, u32 axis, wl_fixed_t distance) {
@@ -160,14 +164,19 @@ private:
         translation.reset();
         message(focus, 8);
         focus = s;
+        selection_serial.reset();
         message(focus, 7);
     }
 
     static inline const wl_keyboard_listener keyboard_events{
         .keymap = [](void* data, wl_keyboard*, u32 format, int fd, u32 size) { self(data).keymap(format, fd, size); },
-        .enter = [](void* data, wl_keyboard*, u32, wl_surface* s, wl_array*) { self(data).set_focus(s); },
+        .enter = [](void* data, wl_keyboard*, u32 id, wl_surface* s, wl_array*) {
+            self(data).set_focus(s);
+            if (s) self(data).selection_serial = id;
+        },
         .leave = [](void* data, wl_keyboard*, u32, wl_surface*) { self(data).set_focus(nullptr); },
-        .key = [](void* data, wl_keyboard*, u32, u32, u32 code, u32 action) {
+        .key = [](void* data, wl_keyboard*, u32 id, u32, u32 code, u32 action) {
+            if (self(data).focus) self(data).selection_serial = id;
             self(data).key(code, action == WL_KEYBOARD_KEY_STATE_PRESSED, false);
         },
         .modifiers = [](void* data, wl_keyboard*, u32, u32 depressed, u32 latched, u32 locked, u32 group) {
