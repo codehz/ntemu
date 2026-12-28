@@ -227,7 +227,7 @@ public:
     bool read_proxy(u64 caller, ProxyConfig& cfg);
     u32 live_endpoints();
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
-    NTSTATUS watch_endpoints(std::span<EndpointState> states, int& fd);
+    NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);
     // SCM only. Success means spawned, not attached. Poll fd for exit, then close it.
     NTSTATUS launch_service(const std::u16string& image, u32& pid, int& fd);
     NTSTATUS terminate_service(u32 pid);

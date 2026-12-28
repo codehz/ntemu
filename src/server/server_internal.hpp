@@ -30,8 +30,10 @@ struct Server {
         int exit_fd;
     };
     std::map<u64, ServiceChild> services;
+    Clock::time_point service_deadline{};
+    bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
-    void monitor_services();
+    void monitor_services(Clock::time_point now);
     int spawn_detached(const char* host_kind, u64 pid, u64 auth);
     Reservation* reservation(u64 pid) {
         for (auto& [id, h] : hosts) if (pid && pid == h.pid) return &h;

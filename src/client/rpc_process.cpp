@@ -325,18 +325,19 @@ u32 KernelClient::live_endpoints() {
     return in.r32() == st::SUCCESS ? in.r32() : 0;
 }
 
-NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, int& fd) {
+NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd) {
     fd = -1;
     if (states.size() != std::size(endpoints)) return st::INVALID_PARAMETER;
     std::vector<u8> rsp;
     call(Op::WatchEndpoints, {}, rsp, -1, &fd);
     BufIn in(rsp);
     auto status = in.r32();
-    if (status != st::SUCCESS || fd < 0 || in.n != sizeof(u32) + states.size() * (sizeof(u32) + sizeof(u64))) {
+    if (status != st::SUCCESS || fd < 0 || in.n != 2 * sizeof(u32) + states.size() * (sizeof(u32) + sizeof(u64))) {
         if (fd >= 0) ::close(fd);
         fd = -1;
         return in.ok && status != st::SUCCESS ? status : st::UNSUCCESSFUL;
     }
+    drain = in.r32() != 0;
     for (auto& state : states) state = {in.r32(), in.r64()};
     return st::SUCCESS;
 }

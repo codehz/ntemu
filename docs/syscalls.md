@@ -119,6 +119,10 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 
 本地 `CreateServiceW`、`ChangeServiceConfigW` 和 `DeleteService` 通过注册表保存配置；已标记删除的服务在停止且最后一个管理句柄关闭后删除。独立进程服务支持 LocalSystem、绝对 DOS 可执行文件路径、无参数、无依赖的按需启动。`StartServiceCtrlDispatcherW` 接收启动和停止控制，`RegisterServiceCtrlHandlerExW` 注册处理器，`SetServiceStatus` 报告状态，客户端用 `ControlService` 请求停止。`tests/service_pe.sh` 在临时 Windows 根目录验证这条路径。
 
+同一 Windows 根目录的不同 server 共享服务配置，不共享运行状态或 PID。另一实例修改或删除配置不会终止本实例中已启动的 PE；原有句柄仍可查询运行状态，新打开按当前配置处理。删除标记和管理句柄计数只在本实例内协调。
+
+启动者退出不会中止其他本地应用正在使用的服务。最后一个普通应用退出后有 300 毫秒重连宽限期，随后 SCM 向接受停止控制的独立 PE 发送 STOP，2 秒后强制回收尚未退出的服务进程，再关闭原生宿主。已开始的停止不会因重连撤销。其他 server 的注册表连接只保留注册表 owner，不保留其本地服务。
+
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`

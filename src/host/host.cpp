@@ -195,6 +195,13 @@ int run_host(Identity identity, u64 pid, u64 auth) {
             }
         }
     }
+    if (runtime) {
+        // The broker reaps PE children before signalling the host. Consume
+        // final exits so a pending DeleteService survives instance shutdown.
+        peers.clear();
+        std::vector<pollfd> unused;
+        runtime->monitor(unused);
+    }
     return 0;
 }
 } // namespace nt

@@ -201,13 +201,13 @@ int run_server(const std::string& socket_path, const std::string& root) {
     };
 
     auto started = Clock::now();
-    auto external_keepalive = [&] {
-        for (auto& entry : srv->ss.conns) {
-            auto& c = *entry.second;
-            if (c.registry_peer || !c.host_socket) return true;
-        }
+    // Registry clients retain the root owner, not its local service hosts.
+    auto has_clients = [&](bool registry) {
+        for (auto& [fd, c] : srv->ss.conns)
+            if (!c->host_socket && c->registry_peer == registry) return true;
         return false;
     };
+    constexpr auto grace = std::chrono::milliseconds(300);
     auto had_client = false;
     Clock::time_point idle_since;
     for (;;) {
@@ -219,23 +219,17 @@ int run_server(const std::string& socket_path, const std::string& root) {
             running |= host.child != 0;
             draining |= host.draining;
         }
-        srv->monitor_services();
+        srv->monitor_services(now);
         if (!srv->services.empty()) {
             running = true;
             next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
         }
-        if (!external_keepalive()) {
-            if (had_client && !draining) {
-                if (idle_since == Clock::time_point{}) idle_since = now;
-                next_wake = std::min(next_wake, idle_since + std::chrono::milliseconds(300));
-            } else {
-                if (!had_client) next_wake = std::min(next_wake, started + std::chrono::seconds(5));
-            }
-        } else {
-            idle_since = Clock::time_point{};
+        if (has_clients(false)) idle_since = {};
+        else if (!draining && !srv->stopping_services()) {
+            if (had_client && idle_since == Clock::time_point{}) idle_since = now;
+            if (running || !has_clients(true))
+                next_wake = std::min(next_wake, had_client ? idle_since + grace : started + std::chrono::seconds(5));
         }
-        if (!running && idle_since != Clock::time_point{})
-            next_wake = std::min(next_wake, idle_since + std::chrono::milliseconds(300));
         arm_timer(next_wake);
 
         epoll_event events[64];
@@ -331,15 +325,24 @@ int run_server(const std::string& socket_path, const std::string& root) {
         // epoll batch. Admit queued elections before deciding to drain. The
         // peer receives its ack only after insertion in ss.conns.
         auto now2 = Clock::now();
-        if (srv->registry.listener >= 0 && !external_keepalive() &&
-            (had_client ? idle_since != Clock::time_point{} && now2 - idle_since >= std::chrono::milliseconds(300)
+        if (srv->registry.listener >= 0 && !has_clients(false) &&
+            (had_client ? idle_since != Clock::time_point{} && now2 - idle_since >= grace
                         : now2 - started >= std::chrono::seconds(5)))
             srv->registry.accept_peer(*srv);
-        if (!external_keepalive()) {
+        if (!has_clients(false)) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
-                if (now2 - idle_since >= std::chrono::milliseconds(300)) {
-                    if (!running) break;
+                if (now2 - idle_since >= grace) {
+                    // Keep the dispatcher and its ALPC dependencies live until
+                    // all PE children exit. Once STOP is sent it cannot be undone.
+                    if (!srv->services.empty()) {
+                        if (!srv->stopping_services()) {
+                            srv->service_deadline = now2 + std::chrono::seconds(2);
+                            srv->ss.invalidate_endpoints();
+                        }
+                        continue;
+                    }
+                    if (!running && !has_clients(true)) break;
                     for (auto& [id, host] : srv->hosts) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
@@ -349,7 +352,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                         ::kill(host.child, SIGTERM);
                     }
                 }
-            } else if (now2 - started > std::chrono::seconds(5)) {
+            } else if (!has_clients(true) && now2 - started >= std::chrono::seconds(5)) {
                 break;
             }
         } else {

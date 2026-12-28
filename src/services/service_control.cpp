@@ -87,11 +87,7 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
             else if (!(handle->access & (0x20 | 0x32000000))) error = 5;
             else if (status[1] == 1) error = 1062;
             else if (!target || !(status[2] & 1)) error = 1052;
-            else if (status[1] != 4 || target->command) error = 1061;
-            else {
-                target->command = 1;
-                error = 0;
-            }
+            else error = target->request_stop() ? 0 : 1061;
         }
         std::memcpy(output.data(), status.data(), 28);
         written = 28;

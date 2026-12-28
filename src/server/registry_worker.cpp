@@ -114,7 +114,7 @@ void RegistryWorker::accept_peer(Server& srv) {
     conn->fd = fd;
     conn->serial = srv.next_connection++;
     conn->registry_peer = true;
-    // Peers are real connections for both idle checks, but never processes.
+    // Keep the registry owner alive without keeping its local services running.
     srv.ss.conns[fd] = std::move(conn);
     srv.watch_fd(fd);
     char ack = 1;

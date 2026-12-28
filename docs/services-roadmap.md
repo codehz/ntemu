@@ -2,7 +2,7 @@
 
 **状态：P0–P4 已实施并通过验证。** 原生宿主通过普通 ALPC 提供 SCM、EPM 和 WinHTTP，合并并发冷启动请求，空闲后排空退出；代理配置按进程隔离，PAC 下载不阻塞 SCM 查询。验证基于 `931a7b2`，使用 `make test`、`make check`、`tests/baseline.sh`、`tests/host_lifecycle.sh`、`tests/server_orphan.sh`、`tests/proxy_isolation.py` 和 `tests/pac_scm.py`。
 
-**P5.1 已验证独立 PE 服务闭环。** 接下来优先统一运行状态、消除阻塞启动并验证实例回收。P6 可独立推进，不等待完整 SCM 功能；P7、P8 按应用需求启动。
+**P5.1–P5.4 已接入独立 PE、统一状态、非阻塞激活及默认空闲停服。** 运行状态按实例隔离，安装配置按 root 共享。跨实例删除标记协调、显式持久模式和关机入口尚未实现。P6 可独立推进，不等待完整 SCM 功能；P7、P8 按应用需求启动。
 
 ## 1. 目标与边界
 

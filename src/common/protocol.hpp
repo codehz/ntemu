@@ -93,7 +93,7 @@ enum class Op : u32 {
     LiveEndpoints = 89,
     RegisterProxy = 90,
     ReadProxy = 91,
-    // Empty SCM request: status, then (u32 pid, u64 generation) per endpoint and one eventfd.
+    // Empty SCM request: status, u32 drain flag, (u32 pid, u64 generation) per endpoint and one eventfd.
     WatchEndpoints = 92,
     LaunchService = 93,     // SCM: DOS image -> status, guest pid, exit notification fd
     TerminateService = 94,  // SCM: guest pid -> status

@@ -38,7 +38,7 @@ bool ServiceRuntime::refresh() {
     // Snapshot and rearm are one broker operation. A replacement can publish
     // before the previous generation's exit has been observed by this thread.
     std::array<EndpointState, std::size(endpoints)> snapshot;
-    if (!ok(client().watch_endpoints(snapshot, watch_))) return false;
+    if (!ok(client().watch_endpoints(snapshot, drain_, watch_))) return false;
     for (size_t i = 0; i < snapshot.size(); ++i) {
         if (endpoints[i].service_name.empty()) continue;
         std::u16string key(endpoints[i].service_name);
@@ -104,6 +104,13 @@ ServiceRuntime::Instance* ServiceRuntime::find_process(u64 pid) {
     return nullptr;
 }
 
+bool ServiceRuntime::Instance::request_stop() {
+    if (status[1] != running || !(status[2] & 1) || command || stop_requested) return false;
+    command = 1;
+    stop_requested = true;
+    return true;
+}
+
 bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
     bool completed = false;
     for (auto it = instances_.begin(); it != instances_.end();) {
@@ -118,6 +125,7 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
         }
         pollfd exit{process.exit_fd, POLLIN, 0};
         if (::poll(&exit, 1, 0) <= 0) {
+            if (drain_ && process.request_stop()) completed = true;
             if (process.status[1] != running && std::chrono::steady_clock::now() >= process.deadline) {
                 client().terminate_service(process.pid);
                 process.deadline = std::chrono::steady_clock::time_point::max();

@@ -47,7 +47,8 @@ public:
         u32 pid = 0, command = 0;
         u64 dispatcher_nonce = 0;
         int exit_fd = -1;
-        bool connected = false, registered = false;
+        bool connected = false, registered = false, stop_requested = false;
+        bool request_stop();
         std::chrono::steady_clock::time_point deadline;
     };
     Instance* find_process(u64 pid);
@@ -58,6 +59,7 @@ private:
     void finish_delete(const std::u16string& key);
     std::map<std::u16string, Instance> instances_;
     int watch_ = -1;
+    bool drain_ = false;
 };
 ServiceRuntime& service_runtime();
 } // namespace nt

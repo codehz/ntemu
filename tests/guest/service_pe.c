@@ -25,6 +25,12 @@ static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) 
     if (code == 4) return 0; // INTERROGATE
     if (code != 1) return 120; // ERROR_CALL_NOT_IMPLEMENTED
     report(STOP_PENDING, 0, "service_pe: STOP_PENDING failed\n");
+    BOOL stuck = GetFileAttributesA("C:\\stuck") != 0xffffffff;
+    HANDLE marker = CreateFileA("C:\\stop.marker", 0x40000000, 0, 0, 2, 0, 0);
+    DWORD written;
+    if (marker == INVALID_HANDLE_VALUE || !WriteFile(marker, stuck ? "stuck" : "grace", 5, &written, 0) ||
+        written != 5 || !CloseHandle(marker)) test_fail("service_pe: STOP marker failed\n", 1);
+    if (stuck) return 0; // Leave service_main blocked in STOP_PENDING until forced teardown.
     if (!SetEvent(event)) return GetLastError();
     return 0;
 }
@@ -38,7 +44,7 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     if (!registration) test_fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
     report(RUNNING, 0, "service_pe: RUNNING failed\n");
-    DWORD result = WaitForSingleObject(event, 15000);
+    DWORD result = WaitForSingleObject(event, 60000);
     DWORD error = result == 0xffffffff ? GetLastError() : result;
     CloseHandle(event);
     if (error) test_out("service_pe: stop event wait failed or timed out\n");

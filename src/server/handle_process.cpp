@@ -130,11 +130,12 @@ bool Server::is_scm(const Conn& conn) {
 
 // Keep the fork result independent of ProcState: exec or boot may fail before
 // AttachProcess, and the last connection may close before the child exits.
-void Server::monitor_services() {
+void Server::monitor_services(Clock::time_point now) {
+    const bool expired = stopping_services() && now >= service_deadline;
     for (auto it = services.begin(); it != services.end();) {
         auto& [pid, service] = *it;
         auto owner = ss.procs.find(service.owner);
-        if (owner == ss.procs.end() || owner->second->exited || !reservation(service.owner))
+        if (expired || owner == ss.procs.end() || owner->second->exited || !reservation(service.owner))
             ::kill(service.child, SIGKILL);
         if (::waitpid(service.child, nullptr, WNOHANG) != service.child) {
             ++it;
@@ -151,6 +152,10 @@ void Server::monitor_services() {
         while (::eventfd_write(service.exit_fd, 1) < 0 && errno == EINTR) {}
         ::close(service.exit_fd);
         it = services.erase(it);
+    }
+    if (services.empty() && stopping_services()) {
+        service_deadline = {};
+        ss.invalidate_endpoints();
     }
 }
 
@@ -491,6 +496,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
+            if (service && stopping_services()) {
+                reply_status(conn, st::UNSUCCESSFUL);
+                break;
+            }
             std::u16string image = in.rstr();
             if (service && (!in.ok || in.at != in.n || !service_image(image))) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -727,6 +736,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 break;
             }
+            out.w32(stopping_services());
             for (size_t i = 0; i < std::size(endpoints); ++i) {
                 auto it = hosts.find(endpoints[i].identity);
                 out.w32((mask & (1u << i)) ? static_cast<u32>(it->second.pid) : 0);
