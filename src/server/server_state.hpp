@@ -390,6 +390,12 @@ struct ServerTimer : Object {
 };
 
 struct Session {
+    int endpoint_event = -1;
+    void invalidate_endpoints();
+    void mark_exited(ProcState& ps) {
+        ps.exited = true;
+        if (!ps.system_kind.empty()) invalidate_endpoints();
+    }
     struct Endpoint;
     std::map<u64, std::shared_ptr<Endpoint>> ipc_ports;
     u32 next_ipc_transaction = 1;

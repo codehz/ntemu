@@ -35,6 +35,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::RegisterProxy:
         case Op::ReadProxy:
         case Op::LiveEndpoints:
+        case Op::WatchEndpoints:
         case Op::PublishHost:
         case Op::AttachProcess:
         case Op::SetProcessReady:
@@ -334,6 +335,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
                         host.listening = false;
+                        srv->ss.invalidate_endpoints();
                         host.deadline = now2 + std::chrono::milliseconds(500);
                         ::kill(host.child, SIGTERM);
                     }

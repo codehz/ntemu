@@ -15,6 +15,14 @@ static u64 make_token() {
 
 }  // namespace
 
+// All snapshots taken between transitions share one poll-only latch.
+void Session::invalidate_endpoints() {
+    if (endpoint_event < 0) return;
+    while (::eventfd_write(endpoint_event, 1) < 0 && errno == EINTR) {}
+    ::close(endpoint_event);
+    endpoint_event = -1;
+}
+
 void Server::wake_host(Reservation& host) {
     if (host.event < 0) return;
     while (::eventfd_write(host.event, 1) < 0 && errno == EINTR) {}
@@ -61,6 +69,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     ss.procs[pid] = std::move(ps);
     host.pid = pid;
     ++host.generation;
+    ss.invalidate_endpoints();
     host.deadline = Clock::now() + std::chrono::seconds(10);
     host.child = spawn_host(ep->identity, pid, ss.procs.at(pid)->auth);
     LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), kind(ep->identity),
@@ -90,6 +99,7 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         host.listening = false;
         host.draining = false;
         host.published = 0;
+        ss.invalidate_endpoints();
         return Clock::time_point::max();
     }
     if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
@@ -346,7 +356,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     abandon_mutants(tid);
                 }
                 if (!ps.exited) {
-                    ps.exited = true;
+                    ss.mark_exited(ps);
                     ps.proc->exit_status = status;
                     signal_ready(ps);
                 }
@@ -596,33 +606,43 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply(conn, out);
             break;
         }
-        case Op::LiveEndpoints: {
+        case Op::LiveEndpoints:
+        case Op::WatchEndpoints: {
             close_in_fd();
-            const bool named = in.at != in.n;
-            u32 bit = 0;
-            if (named) {
-                auto name = in.rstr();
-                if (!in.ok || in.at != in.n) {
-                    reply_status(conn, st::INVALID_PARAMETER);
-                    break;
-                }
-                for (size_t i = 0; i < std::size(endpoints); ++i)
-                    if (name == endpoints[i].name) bit = 1u << i;
+            if (in.at != in.n) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
             }
-            u32 result = 0;
+            u32 mask = 0;
             for (auto& [id, h] : hosts) {
                 auto it = ss.procs.find(h.pid);
-                if (!h.listening || it == ss.procs.end() || it->second->exited) continue;
-                if (!named) result |= h.published;
-                else if (h.published & bit) {
-                    result = static_cast<u32>(h.pid);
-                    break;
-                }
+                if (h.listening && it != ss.procs.end() && !it->second->exited) mask |= h.published;
             }
             BufOut out;
             out.w32(st::SUCCESS);
-            out.w32(result);
-            reply(conn, out);
+            if (op == Op::LiveEndpoints) {
+                out.w32(mask);
+                reply(conn, out);
+                break;
+            }
+            auto scm = hosts.find(Identity::System);
+            auto caller = ss.procs.find(conn.pid);
+            if (!conn.pid || scm == hosts.end() || scm->second.pid != conn.pid || scm->second.draining ||
+                caller == ss.procs.end() || caller->second->exited) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            if (ss.endpoint_event < 0) ss.endpoint_event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+            if (ss.endpoint_event < 0) {
+                reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                break;
+            }
+            for (size_t i = 0; i < std::size(endpoints); ++i) {
+                auto it = hosts.find(endpoints[i].identity);
+                out.w32((mask & (1u << i)) ? static_cast<u32>(it->second.pid) : 0);
+                out.w64(it == hosts.end() ? 0 : it->second.generation);
+            }
+            reply(conn, out, ss.endpoint_event);
             break;
         }
         case Op::PublishHost: {
@@ -648,6 +668,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     host.published = mask;
                     host.listening = true;
                     wake_host(host);
+                    ss.invalidate_endpoints();
                 }
             }
             reply_status(conn, s);

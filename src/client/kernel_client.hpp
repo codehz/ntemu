@@ -2,6 +2,7 @@
 // (one socket per client thread in the final threading design).
 #pragma once
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,11 @@
 #include "proxy.hpp"
 
 namespace nt {
+
+struct EndpointState {
+    u32 pid = 0;
+    u64 generation = 0;
+};
 
 struct ProcIds {
     NTSTATUS status = 0;
@@ -219,7 +225,8 @@ public:
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     bool read_proxy(u64 caller, ProxyConfig& cfg);
     u32 live_endpoints();
-    u32 endpoint_pid(std::u16string_view name);
+    // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
+    NTSTATUS watch_endpoints(std::span<EndpointState> states, int& fd);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
     ProcessStateInfo process_state(u64 proc_obj);

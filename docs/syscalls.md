@@ -115,6 +115,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenServiceW`、`QueryServiceConfigW`、`QueryServiceStatus[Ex]` 和 `EnumServicesStatus[Ex]W` 的本地查询。配置存在不表示已启动：仅已发布的内置服务端点报告运行和实际宿主 PID。打开 `WinHttpAutoProxySvc` 仍会按需启动代理宿主；枚举不会启动服务。
 
+`StartServiceW` 支持以 `SERVICE_START` 权限无参数启动已实现的原生服务。重复启动返回 `ERROR_SERVICE_ALREADY_RUNNING`。同一 SCM 实例中的查询与枚举共享运行状态；运行宿主异常退出后，旧句柄可查询到停止、PID 为零和 `ERROR_PROCESS_ABORTED`，重新启动后指向新宿主。
+
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`

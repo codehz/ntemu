@@ -3,6 +3,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "host.hpp"
 #include "object.hpp"
 
 namespace nt {
@@ -324,14 +325,20 @@ u32 KernelClient::live_endpoints() {
     return in.r32() == st::SUCCESS ? in.r32() : 0;
 }
 
-u32 KernelClient::endpoint_pid(std::u16string_view name) {
-    if (name.empty() || name.size() > (proto::kMaxMessage - sizeof(u32)) / sizeof(char16_t)) return 0;
-    BufOut out;
-    out.wstr(std::u16string(name));
+NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, int& fd) {
+    fd = -1;
+    if (states.size() != std::size(endpoints)) return st::INVALID_PARAMETER;
     std::vector<u8> rsp;
-    call(Op::LiveEndpoints, out.b, rsp);
+    call(Op::WatchEndpoints, {}, rsp, -1, &fd);
     BufIn in(rsp);
-    return in.r32() == st::SUCCESS ? in.r32() : 0;
+    auto status = in.r32();
+    if (status != st::SUCCESS || fd < 0 || in.n != sizeof(u32) + states.size() * (sizeof(u32) + sizeof(u64))) {
+        if (fd >= 0) ::close(fd);
+        fd = -1;
+        return in.ok && status != st::SUCCESS ? status : st::UNSUCCESSFUL;
+    }
+    for (auto& state : states) state = {in.r32(), in.r64()};
+    return st::SUCCESS;
 }
 
 NTSTATUS KernelClient::publish_host(u32 mask) {

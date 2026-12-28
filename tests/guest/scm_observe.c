@@ -171,6 +171,8 @@ static void observe(const char* role) {
                 number(retry.state);
                 text(" retry_pid=");
                 number(retry.pid);
+                text(" retry_exit=");
+                number(retry.win32_exit);
             }
         }
         CloseServiceHandle(service);

@@ -328,7 +328,7 @@ def wsplit():
             kill(local[0])
             result = finish(held)
             check(' old=ok ' in result and f'service_pid={first}' in result.split() and
-                  ' retry_state=1 retry_pid=0 ' in result, result)
+                  ' retry_state=1 retry_pid=0 retry_exit=1067 ' in result, result)
             after = hosts()
             check(all(after.get(key) == before[key] for key in (system, network)) and
                   not any(k == 'LocalService' for k, _ in after), f'hosts={before}->{after}')

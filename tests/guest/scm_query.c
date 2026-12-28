@@ -8,6 +8,7 @@ API DWORD GetLastError(void);
 API HANDLE OpenSCManagerW(WORD*, WORD*, DWORD);
 API HANDLE OpenServiceW(HANDLE, WORD*, DWORD);
 API BOOL CloseServiceHandle(HANDLE);
+API BOOL StartServiceW(HANDLE, DWORD, WORD**);
 API BOOL QueryServiceConfigW(HANDLE, Config*, DWORD, DWORD*);
 API BOOL QueryServiceStatusEx(HANDLE, DWORD, BYTE*, DWORD, DWORD*);
 API BOOL EnumServicesStatusExW(HANDLE, DWORD, DWORD, DWORD, BYTE*, DWORD, DWORD*, DWORD*, DWORD*, WORD*);
@@ -37,6 +38,7 @@ void mainCRTStartup(void) {
     CHECK(CloseServiceHandle(service));
     service = OpenServiceW(scm, L"Spooler", 4);
     CHECK(service && !QueryServiceConfigW(service, config, 4096, &need) && GetLastError() == 5);
+    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 5);
     CHECK(CloseServiceHandle(service));
     DWORD count = 0, resume = 0;
     BYTE* bytes = (BYTE*)buffer;
@@ -63,6 +65,19 @@ void mainCRTStartup(void) {
     CHECK(denied && !EnumServicesStatusExW(denied, 0, 0x30, 3, bytes, 256, &need, &count, 0, 0));
     CHECK(GetLastError() == 5 && CloseServiceHandle(denied));
     CHECK(EnumServicesStatusW(scm, 0x30, 1, bytes, sizeof(buffer), &need, &count, 0));
+    // The NetworkService host may already be live from a preceding guest.
+    // Opening a second handle must not change the observed generation.
+    HANDLE dns = OpenServiceW(scm, L"Dnscache", 0x14);
+    HANDLE observer = OpenServiceW(scm, L"DNSCACHE", 4);
+    CHECK(dns && observer);
+    CHECK(QueryServiceStatusEx(observer, 0, (BYTE*)&status, sizeof(status), &need));
+    if (status.state == 1) CHECK(StartServiceW(dns, 0, 0));
+    CHECK(QueryServiceStatusEx(observer, 0, (BYTE*)&status, sizeof(status), &need));
+    CHECK(status.state == 4 && status.pid && !status.exit);
+    DWORD pid = status.pid;
+    CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1056);
+    CHECK(QueryServiceStatusEx(dns, 0, (BYTE*)&status, sizeof(status), &need) && status.pid == pid);
+    CHECK(CloseServiceHandle(observer) && CloseServiceHandle(dns));
     CHECK(CloseServiceHandle(scm));
     test_out("scm query ok\n");
     ExitProcess(0);

@@ -89,11 +89,12 @@ enum class Op : u32 {
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
-    // Empty request: live listener mask. With wstr endpoint name: live NT PID or zero.
-    // Both replies are (status, u32).
+    // Empty request: status, live listener mask.
     LiveEndpoints = 89,
     RegisterProxy = 90,
     ReadProxy = 91,
+    // Empty SCM request: status, then (u32 pid, u64 generation) per endpoint and one eventfd.
+    WatchEndpoints = 92,
 };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).

@@ -285,7 +285,7 @@ bool Server::mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thre
         }
     }
     if (last && !ps.exited) {
-        ps.exited = true;
+        ss.mark_exited(ps);
         ps.proc->exit_status = status;
         signal_ready(ps);
     }
@@ -312,7 +312,7 @@ void Server::cleanup_process(ProcState& ps) {
             }
             abandon_mutants(tid);
         }
-        ps.exited = true;
+        ss.mark_exited(ps);
         ps.proc->exit_status = st::ACCESS_VIOLATION;
         signal_ready(ps);
     }
@@ -395,7 +395,7 @@ void Server::handle_pidfd(int fd) {
                 abandon_mutants(tid);
             }
             if (!ps.exited) {
-                ps.exited = true;
+                ss.mark_exited(ps);
                 ps.proc->exit_status = st::ACCESS_VIOLATION;
             }
             signal_ready(ps);

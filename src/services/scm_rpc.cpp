@@ -1,13 +1,9 @@
 #include "scm_rpc.hpp"
-#include "host.hpp"
-#include "kernel_client.hpp"
+#include "service_runtime.hpp"
 #include "service_config.hpp"
 #include <algorithm>
-#include <array>
 #include <cstring>
-#include <poll.h>
 #include <sys/random.h>
-#include <unistd.h>
 
 namespace nt {
 namespace {
@@ -53,35 +49,6 @@ struct Request {
         return true;
     }
 };
-
-// Preserve the demand start expected by WinHTTP before its EPM lookup. Merely
-// reading a registry entry never launches a PE or activates other listeners.
-u32 demand_proxy() {
-    u64 generation = 0;
-    int fd;
-    auto status = client().bootstrap(winhttp_endpoint, generation, fd);
-    if (status == st::PENDING) {
-        pollfd ready{fd, POLLIN, 0};
-        int n = ::poll(&ready, 1, 11000);
-        ::close(fd);
-        if (n <= 0) return 1722;
-        status = client().bootstrap(winhttp_endpoint, generation, fd);
-    }
-    return status == st::SUCCESS ? 0 : 1722;
-}
-
-using Status = std::array<u32, 9>;
-Status service_status(const std::u16string& name, u32 type) {
-    auto key = upcase(name);
-    u32 pid = 0;
-    if (key == proxy_name) pid = client().endpoint_pid(winhttp_endpoint);
-    else if (key == u"DNSCACHE" || key == u"RPCEPTMAPPER") {
-        auto kind = key == u"DNSCACHE" ? ServiceKind::DnsResolver : ServiceKind::EndpointMapper;
-        for (const auto& ep : endpoints)
-            if (ep.service == kind) pid = client().endpoint_pid(ep.name);
-    }
-    return {type, pid ? 4u : 1u, 0, 0, 0, 0, 0, pid, 0};
-}
 
 // QUERY_SERVICE_CONFIGW has five deferred string pointers on the NDR32 wire.
 // The caller allocates the native x64 structure, not the 36-byte wire prefix.
@@ -137,6 +104,7 @@ NTSTATUS enumerate(Request& req, bool extended, u32 error, std::span<u8> out, u3
     if (!error && (!types || !states || states > 3)) error = 87;
     std::vector<ServiceConfig> services;
     if (!error) error = list_services(services);
+    if (!error && !service_runtime().refresh()) error = 1722;
     group = upcase(std::move(group));
     auto data = out.data() + 4;
     std::memset(data, 0, padded);
@@ -149,7 +117,7 @@ NTSTATUS enumerate(Request& req, bool extended, u32 error, std::span<u8> out, u3
     for (size_t i = resume; i < services.size() && (!error || error == more_data); ++i) {
         auto& cfg = services[i];
         if (!(cfg.type & types) || (group_ptr && upcase(cfg.group) != group)) continue;
-        auto status = service_status(cfg.name, cfg.type);
+        auto status = service_runtime().status(cfg.name, cfg.type);
         if (!(states & (status[1] == 1 ? 2 : 1))) continue;
         u32 bytes = native_stride + (cfg.name.size() + cfg.display.size() + 2) * 2;
         if (error == more_data || bytes > end - count * native_stride) {
@@ -195,7 +163,8 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (key != context(key.id) || it == contexts.end() || it->second.name.empty() == service)
             return invalid_handle;
         handle = &it->second;
-        return handle->access & (required | generic_read | generic_all | maximum_allowed) ? 0 : access_denied;
+        u32 generic = required == 0x10 ? 0x20000000u : generic_read;
+        return handle->access & (required | generic | generic_all | maximum_allowed) ? 0 : access_denied;
     };
     auto put = [&](const auto& value) {
         std::memcpy(output.data() + written, &value, sizeof(value));
@@ -218,7 +187,7 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!req.take(key) || !req.name(name) || !req.take(access) || !req.bytes.empty()) return st::INVALID_PARAMETER;
         error = lookup(false, 1);
         if (!error) error = read_service(name, cfg);
-        if (!error && upcase(cfg.name) == proxy_name) error = demand_proxy();
+        if (!error && upcase(cfg.name) == proxy_name) error = service_runtime().start(cfg, true);
         break;
     }
     case 0: // RCloseServiceHandle
@@ -237,11 +206,23 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!error) error = read_service(handle->name, cfg);
         return query_config(cfg, size, error, output, written);
     }
+    case 19: { // RStartServiceW: native hosts have no service argument vector.
+        u32 count, argv;
+        if (!req.take(key) || !req.take(count) || !req.take(argv)) return st::INVALID_PARAMETER;
+        if (output.size() < 4) return st::BUFFER_TOO_SMALL;
+        error = lookup(true, 0x10); // SERVICE_START
+        if (!error && (count || argv || !req.bytes.empty())) error = 87;
+        if (!error) error = read_service(handle->name, cfg);
+        if (!error) error = service_runtime().start(cfg, false);
+        put(error);
+        return st::SUCCESS;
+    }
     case 6: // RQueryServiceStatus
     case 40: { // RQueryServiceStatusEx
         if (!req.take(key)) return st::INVALID_PARAMETER;
         error = lookup(true, 4);
-        Status status = error ? Status{} : service_status(handle->name, handle->type);
+        if (!error && !service_runtime().refresh()) error = 1722;
+        auto status = error ? ServiceStatus{} : service_runtime().status(handle->name, handle->type);
         if (method == 6) {
             if (!req.bytes.empty()) return st::INVALID_PARAMETER;
             if (output.size() < 32) return st::BUFFER_TOO_SMALL;

@@ -6,7 +6,7 @@ void Session::terminate_job(ServerJob& job, u32 status) {
         auto& ps = *procs.at(pid);
         if (ps.exited) continue;
         ps.proc->exit_status = status;
-        ps.exited = true;
+        mark_exited(ps);
         // Before AttachProcess there is no connection whose close will reap this member.
         if (!ps.host_pid) aborted_starts.push_back(pid);
         if (ps.proc_pidfd >= 0) ::syscall(SYS_pidfd_send_signal, ps.proc_pidfd, SIGKILL, nullptr, 0);

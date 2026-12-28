@@ -6,6 +6,7 @@
 #include "ipc.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "service_runtime.hpp"
 #include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -80,6 +81,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         waits[i].fd = -1;
     }
     if (!ok(client().publish_host(endpoint_mask(identity)))) return 70;
+    auto* runtime = identity == Identity::System ? &service_runtime() : nullptr;
     std::map<u64, Connection> peers;
     size_t active = 0;
     while (!stopping) {
@@ -158,6 +160,10 @@ int run_host(Identity identity, u64 pid, u64 auth) {
             ++it;
         }
         for (size_t i = 0; i < count; ++i) busy |= endpoints[i].identity == identity && waits[i].fd < 0;
+        if (runtime) {
+            if (!runtime->refresh()) return 70;
+            pollset.push_back({runtime->watch_fd(), POLLIN, 0});
+        }
         if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
             if (errno != EINTR) return 70;
             continue;

@@ -16,6 +16,7 @@ struct EndpointConfig {
     Identity identity;
     ServiceKind service;
     Execution execution;
+    std::u16string_view service_name{};
     std::span<const u32> service_sid{};
 };
 inline constexpr char16_t winhttp_endpoint[] = u"\\RPC CONTROL\\NTEMU-WINHTTP";
@@ -26,11 +27,11 @@ inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
      Identity::System, ServiceKind::Scm, Execution::Inline},
     {u"\\RPC CONTROL\\EPMAPPER", {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3},
-     Identity::NetworkService, ServiceKind::EndpointMapper, Execution::Inline},
+     Identity::NetworkService, ServiceKind::EndpointMapper, Execution::Inline, u"RPCEPTMAPPER"},
     {winhttp_endpoint, {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005},
-     Identity::LocalService, ServiceKind::WinHttp, Execution::ProxyWorker},
+     Identity::LocalService, ServiceKind::WinHttp, Execution::ProxyWorker, u"WINHTTPAUTOPROXYSVC"},
     {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2},
-     Identity::NetworkService, ServiceKind::DnsResolver, Execution::Inline, dns_sid},
+     Identity::NetworkService, ServiceKind::DnsResolver, Execution::Inline, u"DNSCACHE", dns_sid},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
 inline u32 endpoint_mask(Identity id) {
