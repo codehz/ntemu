@@ -156,6 +156,12 @@ build/tests/user_timer.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_atoms.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a \
     /usr/lib/wine/x86_64-windows/libntdll.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 GUI_TESTS := user_position user_gdi user_paint user_monitor user_seamless user_shape
+GUI_TESTS += user_dpi user_dpi_pmv2
+TEST_EXES += build/tests/user_dpi_pmv2.exe
+build/tests/user_dpi_pmv2.exe: tests/guest/user_dpi.c tests/guest/win.h tests/guest/user_dpi.manifest
+	@mkdir -p build/tests
+	$(TEST_CLANG_WIN) -DDPI_PMV2 $< -o build/tests/user_dpi_pmv2.obj
+	$(LLD_WIN) build/tests/user_dpi_pmv2.obj /manifest:embed /manifestinput:tests/guest/user_dpi.manifest /out:$@
 GUI_TESTS += user_shortcut
 GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
@@ -414,7 +420,7 @@ registry-persistence-host: build/tests/cm_store build/tests/cm_manager build/tes
 registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
-build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/server/user_table.hpp
+build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/server/user_table.hpp src/common/dpi.hpp src/user/position.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 

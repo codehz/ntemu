@@ -1,4 +1,5 @@
 #include "image.hpp"
+#include "dpi.hpp"
 #include "fs.hpp"
 #include "log.hpp"
 #include "vm.hpp"
@@ -53,6 +54,9 @@ struct Dependency {
     XML_Parser parser = nullptr;
     int depth = 0, assembly = 0;
     std::string token;
+    int settings = 0, capture = 0;
+    std::string aware, awareness;
+    std::string* text = nullptr;
 };
 
 void start(void* data, const char* tag, const char** attrs) {
@@ -60,6 +64,13 @@ void start(void* data, const char* tag, const char** attrs) {
     ++dep.depth;
     if (auto colon = std::strrchr(tag, ':')) tag = colon + 1;
     if (!std::strcmp(tag, "dependentAssembly")) dep.assembly = dep.depth;
+    if (!std::strcmp(tag, "windowsSettings")) dep.settings = dep.depth;
+    if (dep.settings && dep.depth == dep.settings + 1 &&
+        (!std::strcmp(tag, "dpiAware") || !std::strcmp(tag, "dpiAwareness"))) {
+        dep.capture = dep.depth;
+        dep.text = !std::strcmp(tag, "dpiAware") ? &dep.aware : &dep.awareness;
+        dep.text->clear();
+    }
     if (!dep.assembly || dep.depth != dep.assembly + 1 || std::strcmp(tag, "assemblyIdentity")) return;
     auto attr = [&](const char* key) {
         for (auto a = attrs; *a; a += 2) if (!std::strcmp(*a, key)) return a[1];
@@ -77,7 +88,36 @@ void start(void* data, const char* tag, const char** attrs) {
 
 void end(void* data, const char*) {
     auto& dep = *static_cast<Dependency*>(data);
+    if (dep.depth == dep.capture) dep.text = nullptr;
+    if (dep.depth == dep.settings) dep.settings = 0;
     if (dep.depth-- == dep.assembly) dep.assembly = 0;
+}
+
+u32 manifest_context(const Dependency& dep) {
+    auto trim = [](std::string_view s) {
+        constexpr auto spaces = " \r\n\t";
+        s.remove_prefix(std::min(s.size(), s.find_first_not_of(spaces)));
+        return s.substr(0, s.find_last_not_of(spaces) + 1);
+    };
+    auto equal = [](std::string_view s, std::string_view name) {
+        return s.size() == name.size() && !strncasecmp(s.data(), name.data(), s.size());
+    };
+    // Newer manifests specify ordered fallbacks, independent of XML tag order.
+    std::string_view list = dep.awareness;
+    while (!list.empty()) {
+        auto comma = list.find(',');
+        auto value = trim(list.substr(0, comma));
+        if (equal(value, "PerMonitorV2")) return dpi_monitor_v2;
+        if (equal(value, "PerMonitor")) return dpi_monitor;
+        if (equal(value, "System")) return dpi_system;
+        if (equal(value, "Unaware")) return dpi_unaware;
+        if (comma == list.npos) break;
+        list.remove_prefix(comma + 1);
+    }
+    auto value = trim(dep.aware);
+    if (equal(value, "true/pm") || equal(value, "pm")) return dpi_monitor;
+    if (equal(value, "true")) return dpi_system;
+    return equal(value, "false") ? dpi_unaware : 0;
 }
 }  // namespace
 
@@ -90,12 +130,18 @@ void activate_manifest(u64 base, const ImageInfo& img) {
     dep.parser = parser;
     XML_SetUserData(parser, &dep);
     XML_SetElementHandler(parser, start, end);
+    XML_SetCharacterDataHandler(parser, [](void* data, const char* text, int size) {
+        auto& dep = *static_cast<Dependency*>(data);
+        if (dep.text && dep.depth == dep.capture) dep.text->append(text, size);
+    });
     XML_SetStartDoctypeDeclHandler(parser, [](void* p, const char*, const char*, const char*, int) {
         XML_StopParser(static_cast<Dependency*>(p)->parser, XML_FALSE);
     });
     bool parsed = XML_Parse(parser, xml.data(), xml.size(), XML_TRUE) == XML_STATUS_OK;
     XML_ParserFree(parser);
-    if (!parsed || dep.token.empty()) return;
+    if (!parsed) return;
+    if (auto context = manifest_context(dep)) set_manifest_dpi(context);
+    if (dep.token.empty()) return;
     namespace fs = std::filesystem;
     fs::path store = fs::path(fs_root()) / "Windows/WinSxS";
     std::string prefix = "amd64_microsoft.windows.common-controls_" + dep.token + "_6.0.";

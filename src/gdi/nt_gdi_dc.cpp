@@ -86,13 +86,13 @@ NTSYS(NtGdiGetAndSetDCDword) {
     if (!d || c.arg32(1) != 8 || mode < 1 || mode > 8 || !AddressSpace::get().writable(c.arg(3),4)) return 0;
     auto& a = *d->attr;
     *gp<i32>(c.arg(3)) = std::exchange(a.mapping,mode);
-    // Fixed mapping modes: logical units per ten inches, 96 device dpi.
+    // Physical modes use logical units per ten inches. MM_TEXT stays 1:1.
     constexpr int units[] = {0,0,2540,25400,1000,10000,14400,2540};
     if (mode == 1) a.ww = a.wh = a.vw = a.vh = 1;
     else if (mode <= 7) {
         a.ww = a.wh = units[mode];
-        a.vw = 960;
-        a.vh = -960;
+        a.vw = int(d->dpi) * 10;
+        a.vh = -a.vw;
     }
     return 1;
 }

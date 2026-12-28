@@ -19,13 +19,16 @@ void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width) {
     if (width <= 0) return;
     cairo_rectangle(cr, 0, 0, width, m.caption);
     cairo_clip(cr);
+    // Clip in device pixels; draw glyphs in 96-DPI units around scaled centers.
+    double scale = w.dpi / 96.;
+    cairo_scale(cr, scale, scale);
     cairo_set_line_width(cr, 1.25);
     auto line = [cr](double x, double y, double end_x, double end_y) {
         cairo_move_to(cr, x, y);
         cairo_line_to(cr, end_x, end_y);
     };
     for (int i = 0; i < m.buttons; ++i) {
-        int x = width - i * m.button - m.button / 2, y = m.caption / 2;
+        double x = (width - i * m.button - m.button / 2) / scale, y = (m.caption / 2) / scale;
         bool enabled = !i || (w.style & (i == 1 ? 0x10000 : 0x20000));
         cairo_set_source_rgba(cr, 1, 1, 1, enabled ? 1 : 0.35);
         if (!i) {
@@ -44,13 +47,13 @@ void draw_caption(cairo_t* cr, const WindowInfo& w, FrameMetrics m, int width) {
         }
         cairo_stroke(cr);
     }
-    int available = width - m.buttons * m.button - 8;
+    double available = (width - m.buttons * m.button) / scale - 8;
     if (available <= 0 || w.title.empty()) return;
-    cairo_rectangle(cr, 0, 0, available, m.caption);
+    cairo_rectangle(cr, 0, 0, available, m.caption / scale);
     cairo_clip(cr);
     cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_set_font_size(cr, 13);
-    cairo_move_to(cr, 6, m.caption / 2 + 5);
+    cairo_move_to(cr, 6, m.caption / (2 * scale) + 5);
     cairo_show_text(cr, narrow(w.title).c_str());
 }
 
@@ -79,7 +82,7 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
         case 0xf000: { // SC_SIZE: WMSZ_* to xdg_toplevel_resize_edge
             static constexpr u32 edges[] = {0, 4, 8, 1, 5, 9, 2, 6, 10};
             unsigned side = wp & 15;
-            if (!side || side > 8 || !frame_metrics(w.style, w.exstyle).sizing) return 0;
+            if (!side || side > 8 || !frame_metrics(w.style, w.exstyle, w.dpi).sizing) return 0;
             req.flags = 2;
             req.value = edges[side];
             break;
@@ -97,7 +100,7 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 }  // namespace
 
 u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done) {
-    auto m = frame_metrics(w.style, w.exstyle);
+    auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
     if (w.parent || (!m.border && !m.caption && !has_menu(w))) return done(c, 0);
     auto s = surface(w.hwnd);

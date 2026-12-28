@@ -104,16 +104,17 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     auto f = frame_insets(w);
     int right = w.width - f.right, bottom = w.height - f.bottom;
     int x = vertical ? right : f.left, y = vertical ? f.top : bottom;
-    int r = vertical ? x + scroll_thickness : right, b = vertical ? bottom : y + scroll_thickness;
+    int thickness = frame_px(scroll_thickness, w.dpi);
+    int r = vertical ? x + thickness : right, b = vertical ? bottom : y + thickness;
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
-            if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom);
+            if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom, thickness);
             // During a line/page notification USER32 owns the button faces.
             // Repaint the thumb without raising a held button on SetScrollInfo.
             auto state = active_track(hwnd);
             if (state && bool(state->flags & 2) == vertical && state->command < 4) {
-                if (vertical) y += scroll_thickness, b -= scroll_thickness;
-                else x += scroll_thickness, r -= scroll_thickness;
+                if (vertical) y += thickness, b -= thickness;
+                else x += thickness, r -= thickness;
             }
             clip_dc(dc, x, y, r, b);
             DrawScrollPacket packet{hwnd, dc, vertical, 0};

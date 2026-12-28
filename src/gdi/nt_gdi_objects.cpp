@@ -1,3 +1,4 @@
+#include "dpi.hpp"
 #include <cmath>
 #include <utility>
 #include "gdi_dc.hpp"
@@ -135,7 +136,7 @@ NTSYS(NtGdiSelectPen) { return select(c, pen); }
 NTSYS(NtGdiSelectFont) {
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    if (!d || !lookup_font(c.arg(1))) return 0;
+    if (!d || !lookup_font(c.arg(1), d->dpi)) return 0;
     d->attr->font = c.arg32(1);
     return std::exchange(d->selected, c.arg32(1));
 }
@@ -159,7 +160,7 @@ NTSYS(NtGdiExtGetObjectW) {
         std::memcpy(gp<void>(dest), data, size);
         return size;
     }
-    auto o = lookup_font(h);
+    auto o = lookup_font(h, current_dpi());
     if (!o || i32(size) < 0) return 0;
     if (!dest) return sizeof(LogFont);
     size = std::min<u32>(size, sizeof(LogFont));
@@ -169,20 +170,28 @@ NTSYS(NtGdiExtGetObjectW) {
 }
 
 NTSYS(NtGdiGetDeviceCaps) {
+    u32 dpi;
     {
         auto guard = lock_gdi();
-        if (!lookup_dc(c.arg(0))) return 0;
+        auto d = lookup_dc(c.arg(0));
+        if (!d) return 0;
+        dpi = d->dpi;
     }
     switch (c.arg32(1)) {
     case 2: return 1; // DT_RASDISPLAY
     case 12: return 32;
     case 14: return 1;
     case 24: return invalid; // NUMCOLORS for true color
-    case 8: case 10: case 88: case 90: case 117: case 118: {
+    case 88: case 90: return dpi; // LOGPIXELSX/Y
+    case 4: case 6: case 8: case 10: case 117: case 118: {
         auto display = client().window(WindowRequest{WindowOp::Monitor});
         if (display.error) return 0;
-        if (c.arg32(1) == 88 || c.arg32(1) == 90) return display.value;
-        return c.arg32(1) == 8 || c.arg32(1) == 118 ? display.window.width : display.window.height;
+        auto cap = c.arg32(1);
+        i64 pixels = cap == 4 || cap == 8 || cap == 118 ? display.window.width : display.window.height;
+        if (cap >= 117) return pixels; // DESKTOP*RES is never virtualized.
+        i64 physical = system_dpi();
+        if (cap <= 6) return (pixels * 254 + physical * 5) / (physical * 10); // millimeters
+        return (pixels * dpi + physical / 2) / physical;
     }
     default: return 0;
     }

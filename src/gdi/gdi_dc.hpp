@@ -65,6 +65,7 @@ struct DC {
     std::vector<SavedDC> saved{};
     u64 hwnd = 0;
     i64 screen_x = 0, screen_y = 0;
+    u32 dpi = 96;
 };
 
 DC* lookup_dc(u64 h);

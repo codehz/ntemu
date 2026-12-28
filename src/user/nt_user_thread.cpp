@@ -1,6 +1,7 @@
 #include "boot.hpp"
 #include "callback.hpp"
 #include "csr.hpp"
+#include "dpi.hpp"
 #include "syscall.hpp"
 #include "gdi/gdi.hpp"
 #include "window_call.hpp"
@@ -34,7 +35,7 @@ NTSYS(NtUserGetThreadState) {
             // __ClientThreadSetup runs GdiProcessSetup and registers LPK.
             // Publish Win32ThreadInfo first so nested USER calls see it.
             if (first && info && ok(dispatch_user_callback(c, 84, nullptr, 0,
-                [info](Call&, NTSTATUS, u64, u32) { return info; }))) return 0;
+                [info](Call& next, NTSTATUS, u64, u32) { return initialize_dpi_context(next, info); }))) return 0;
             return info;
         }
         default: return 0;

@@ -8,11 +8,12 @@ struct Server;
 struct Presentation {
     int socket = -1;
     ~Presentation();
+    bool await_output(Server&, NtSession&, Conn&);
     WindowReply request(Server&, NtSession&, Conn&, const WindowRequest&);
     void surface(Server&, NtSession&, Conn&, BufIn&);
     void dispatch(Server&, NtSession&, u32 events);
     void collect(Server&, NtSession&, Clock::time_point& wake);
-    void stamp_cursor(PostedMessage& msg) const { msg.x = cursor_x; msg.y = cursor_y; }
+    void stamp_cursor(const NtSession&, PostedMessage&) const;
 
 private:
     static bool projectable(Server&, NtSession&, const WindowInfo&);
@@ -24,15 +25,18 @@ private:
         bool saved_active = false;
         int fd = -1;
         i32 width = 0, height = 0;
+        u32 render_dpi = 96;
         bool resizing = false;
         ~View() { if (fd >= 0) ::close(fd); }
     };
     std::map<u64, View> views;
     std::map<u64, DisplayPacket> outputs;
     std::map<u64, u64> output_for;
-    std::map<u64, u32> dpi;
+    std::map<int, u64> output_waiters; // connection fd -> serial
+    Clock::time_point output_deadline{};
     u64 focus = 0, capture = 0, active = 0;
     i32 cursor_x = 0, cursor_y = 0;
+    u32 cursor_dpi = 96;
     u8 keys[256]{};
     struct Caret {
         u64 hwnd;

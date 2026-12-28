@@ -36,6 +36,7 @@ void report_x11(u32 xid, int x, int y, int width, int height, const char* event 
 struct XWindow {
     xcb_window_t xid{};
     bool unmanaged{};
+    XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
 };
@@ -43,9 +44,9 @@ struct XWindow {
 struct XHost {
     xcb_connection_t* c;
     xcb_screen_t* screen;
-    XDpi dpi{c, screen};
+    const XDpi desktop{c, screen};
     XInput input;
-    XOutputs outputs{c, screen, dpi};
+    XOutputs outputs{c, screen, desktop};
     const i32& origin_x = outputs.origin_x;
     const i32& origin_y = outputs.origin_y;
     std::map<u64, XWindow> windows;
@@ -60,7 +61,7 @@ struct XHost {
     u8 present_opcode{};
 #endif
     XHost(xcb_connection_t* connection, xcb_screen_t* root, int index)
-        : c(connection), screen(root), input(c, dpi, index) {
+        : c(connection), screen(root), input(c, index) {
 #ifdef HAVE_XCB_PRESENT
         auto ext = xcb_get_extension_data(c, &xcb_present_id);
         if (ext && ext->present) {
@@ -104,6 +105,7 @@ struct XHost {
     }
 
     void hints(XWindow& w, const DisplayPacket& p) {
+        const auto& dpi = w.dpi;
         std::string identity(p.app);
         identity += '\0';
         identity += p.app;
@@ -166,6 +168,7 @@ struct XHost {
     }
 
     void shape(XWindow& w, const DisplayPacket& p) {
+        const auto& dpi = w.dpi;
         auto ext = xcb_get_extension_data(c, &xcb_shape_id);
         if (!ext || !ext->present) return;
         xcb_rectangle_t rects[kMaxWindowRects];
@@ -174,8 +177,12 @@ struct XHost {
             auto r = p.region[i];
             int x = std::max(0, r.left), y = std::max(0, r.top);
             int right = std::min(p.width, r.right), bottom = std::min(p.height, r.bottom);
-            if (right > x && bottom > y) rects[n++] = {i16(dpi.host(x)), i16(dpi.host(y)),
-                u16(dpi.host(right) - dpi.host(x)), u16(dpi.host(bottom) - dpi.host(y))};
+            if (right <= x || bottom <= y) continue;
+            x = dpi.edge(x);
+            y = dpi.edge(y);
+            right = std::min(dpi.edge(right), dpi.host(p.width));
+            bottom = std::min(dpi.edge(bottom), dpi.host(p.height));
+            if (right > x && bottom > y) rects[n++] = {i16(x), i16(y), u16(right - x), u16(bottom - y)};
         }
         if (p.shaped) xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
                                           w.xid, 0, 0, n, rects);
@@ -186,8 +193,11 @@ struct XHost {
     }
 
     void show(const DisplayPacket& p) {
+        const auto dpi = desktop.window(p.render_dpi);
         if (p.width <= 0 || p.height <= 0 || dpi.host(p.width) > 32768 || dpi.host(p.height) > 32768) return;
         auto& w = windows[p.hwnd];
+        bool rescale = w.dpi.render != dpi.render;
+        w.dpi = dpi;
         bool create = !w.xid;
         if (create) {
             w.xid = xcb_generate_id(c);
@@ -205,7 +215,7 @@ struct XHost {
 #endif
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
         }
-        if (create || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
+        if (create || rescale || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
             hints(w, p);
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, atom("_NET_WM_NAME"), atom("UTF8_STRING"),
                             8, strlen(p.title), p.title);
@@ -227,8 +237,8 @@ struct XHost {
             }
         }
         if (!create && !(p.flags & 2) && !wm_transition) {
-            bool move = p.x != w.state.x || p.y != w.state.y;
-            bool size = p.width != w.state.width || p.height != w.state.height;
+            bool move = rescale || p.x != w.state.x || p.y != w.state.y;
+            bool size = rescale || p.width != w.state.width || p.height != w.state.height;
             u32 values[] = {u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y,
                             u32(dpi.host(p.width)), u32(dpi.host(p.height))};
             if (move || size) xcb_configure_window(c, w.xid, (move ? 3 : 0) | (size ? 12 : 0), values + (move ? 0 : 2));
@@ -248,7 +258,7 @@ struct XHost {
 #ifdef HAVE_XIM
         w.state.caret = caret; // Only Pixels carries the surface-local caret.
 #endif
-        outputs.scale(p);
+        outputs.scale(p, dpi);
         if (create) xcb_map_window(c, w.xid);
         if (owner_changed) transient(w);
         if (create || (changed & 0x08000000)) {
@@ -271,6 +281,7 @@ struct XHost {
         if (p.kind == DisplayPacket::Show) return show(p);
         auto it = windows.find(p.hwnd);
         if (it == windows.end() || it->second.state.projection != p.projection) return;
+        const auto& dpi = it->second.dpi;
         auto& w = it->second;
         if (p.kind == DisplayPacket::Stack) {
             if (p.wp == ~0ull || p.wp == ~1ull || p.wp == 1)
@@ -298,9 +309,11 @@ struct XHost {
         if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
-        if (p.kind == DisplayPacket::Pixels && w.state.width == p.width && w.state.height == p.height) {
+        if (p.kind == DisplayPacket::Pixels && p.render_dpi == w.state.render_dpi &&
+            w.state.width == p.width && w.state.height == p.height) {
 #ifdef HAVE_XIM
-            input.xim.caret(w.xid, w.state, p.caret);
+            input.xim.caret(w.xid, w.state, {dpi.edge(p.caret.left), dpi.edge(p.caret.top),
+                                             dpi.edge(p.caret.right), dpi.edge(p.caret.bottom)});
 #endif
             w.surface.update(c, w.xid, depth, p, fd, dpi);
         }
@@ -343,6 +356,7 @@ struct XHost {
         }
         if (outputs.event(e)) {
             for (auto& [id, w] : windows) {
+                const auto& dpi = w.dpi;
                 auto pos = xcb_translate_coordinates_reply(c, xcb_translate_coordinates(c, w.xid, screen->root, 0, 0), nullptr);
                 if (!pos) continue;
                 auto p = w.state;
@@ -352,7 +366,7 @@ struct XHost {
                 p.y = dpi.guest(pos->dst_y - origin_y);
                 free(pos);
                 display_send(p);
-                outputs.scale(p);
+                outputs.scale(p, dpi);
             }
             return;
         }
@@ -374,14 +388,15 @@ struct XHost {
             auto& w = windows.at(dest->second);
             if (type == XCB_BUTTON_PRESS && w.unmanaged && !temporary(w.state.role) && !(w.state.exstyle & 0x08000000))
                 xcb_set_input_focus(c, XCB_INPUT_FOCUS_PARENT, target, XCB_CURRENT_TIME);
-            if (input.event(e, w.state, origin_x, origin_y)) return;
-        } else if (input.event(e, {}, 0, 0)) return;
+            if (input.event(e, w.state, origin_x, origin_y, w.dpi)) return;
+        } else if (input.event(e, {}, 0, 0, desktop)) return;
         if (type == XCB_CONFIGURE_NOTIFY || type == XCB_MAP_NOTIFY) {
             auto id = type == XCB_CONFIGURE_NOTIFY ? reinterpret_cast<xcb_configure_notify_event_t*>(e)->window
                                                    : reinterpret_cast<xcb_map_notify_event_t*>(e)->window;
             auto it = handles.find(id);
             if (it == handles.end()) return;
             auto& w = windows.at(it->second);
+            const auto& dpi = w.dpi;
             // Reparenting WMs report frame-relative coordinates.
             auto translate = xcb_translate_coordinates(c, id, screen->root, 0, 0);
             auto geometry = xcb_get_geometry(c, id);

@@ -14,6 +14,7 @@ constexpr bool temporary(WindowRole role) {
 // Local SOCK_SEQPACKET protocol. Pixels carries a shared backing-store fd;
 // x,y and wp,lp bound the changed region. Coordinates are surface-local.
 struct DisplayPacket {
+    static constexpr u32 DevicePixels = 1; // Output geometry is not compositor-logical.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
                       Capture, CaptureLost, Stack, Activate, Warp, Clipboard };
     Kind kind;
@@ -24,6 +25,7 @@ struct DisplayPacket {
     u32 flags;
     i32 x, y, width, height;
     u32 style, exstyle, message, scale;
+    u32 render_dpi = 96;
     u32 layer_flags, color_key, alpha, shaped, count;
     WindowRect region[kMaxWindowRects];
     u64 wp, lp;

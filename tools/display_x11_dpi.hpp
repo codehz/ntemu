@@ -10,6 +10,14 @@ namespace nt {
 // resource instead of inferring its logical scale from panel millimetres.
 struct XDpi {
     int dpi = 96;
+    int render = 96;
+    XDpi() = default;
+    XDpi window(u32 render_dpi) const {
+        auto result = *this;
+        result.render = render_dpi ? int(render_dpi) : 96;
+        return result;
+    }
+    u32 units() const { return (dpi * 120 + 48) / 96; }
     XDpi(xcb_connection_t* c, xcb_screen_t* screen) {
         if (auto value = getenv("NTEMU_X11_DPI"); value && parse(value)) return;
         auto cookie = xcb_get_property(c, false, screen->root, XCB_ATOM_RESOURCE_MANAGER,
@@ -33,9 +41,13 @@ struct XDpi {
         return true;
     }
     int host(int x) const {
-        return int(std::clamp<i64>((i64(x) * dpi + (x < 0 ? -48 : 48)) / 96, INT32_MIN, INT32_MAX));
+        return int(std::clamp<i64>((i64(x) * dpi + (x < 0 ? -render : render) / 2) / render, INT32_MIN, INT32_MAX));
     }
-    int guest(int x) const { return int((i64(x) * 96 + (x < 0 ? -dpi : dpi) / 2) / dpi); }
-    int sample(int x) const { return int((i64(x) * 96 - (x < 0 ? dpi - 1 : 0)) / dpi); }
+    int guest(int x) const { return int((i64(x) * render + (x < 0 ? -dpi : dpi) / 2) / dpi); }
+    int sample(int x) const { return int((i64(x) * render - (x < 0 ? dpi - 1 : 0)) / dpi); }
+    // Invert floor(dst * render / dpi) for half-open source regions.
+    int edge(int x) const {
+        return int(std::clamp<i64>((i64(x) * dpi + (x > 0 ? render - 1 : 0)) / render, INT32_MIN, INT32_MAX));
+    }
 };
 } // namespace nt

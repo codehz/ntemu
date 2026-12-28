@@ -477,7 +477,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             }
             if (it->second->messages.size() >= queue_limit) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
             if (auto display = displays.find(session.id); display != displays.end())
-                display->second.stamp_cursor(r.msg);
+                display->second.stamp_cursor(session, r.msg);
             it->second->post(r.msg, false);
             break;
         }
@@ -521,7 +521,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             else result = queue.take(r, msg, session.windows);
             if (result == 1 && msg.message == systimer) {
                 if (auto display = displays.find(session.id); display != displays.end())
-                    display->second.stamp_cursor(msg);
+                    display->second.stamp_cursor(session, msg);
             }
             if (!result && r.op == QueueOp::Get) {
                 if (!queue.arm(ntsync_device(), post_bits | sent | input_bits | qs_paint | qs_timer, false,

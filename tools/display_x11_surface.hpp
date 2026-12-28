@@ -25,7 +25,7 @@ class XSurface {
     u8 depth{};
     int width{}, height{};
     int source_width{}, source_height{};
-    const XDpi* scale{};
+    XDpi scale;
     u64 generation{};
     dev_t device{};
     ino_t inode{};
@@ -214,14 +214,14 @@ public:
     u32 caret_mask{};
     void snapshot(int x, int y, int w, int h) {
         for (int row = y; row < y + h; ++row) {
-            auto src = source + scale->sample(row) * source_width;
+            auto src = source + scale.sample(row) * source_width;
             auto dst = image + row * width;
-            if (depth == 24 && scale->dpi == 96) memcpy(dst + x, src + x, w * sizeof(u32));
-            else if (scale->dpi == 192 && depth == 24 && !(x & 1) && !(w & 1)) {
+            if (depth == 24 && scale.dpi == scale.render) memcpy(dst + x, src + x, w * sizeof(u32));
+            else if (scale.dpi == 2 * scale.render && depth == 24 && !(x & 1) && !(w & 1)) {
                 // Damage edges at 2x cover whole pairs. Copying the previous
                 // row would also duplicate a caret drawn over that row.
                 for (int i = x; i < x + w; i += 2) dst[i] = dst[i+1] = src[i/2];
-            } else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale->sample(i)]);
+            } else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale.sample(i)]);
             if (caret_mask && row >= caret.top && row < caret.bottom)
                 for (int i = std::max(x, caret.left); i < std::min(x + w, caret.right); ++i)
                     dst[i] ^= caret_mask;
@@ -242,7 +242,9 @@ public:
         auto columns = dpi.host(p.width), rows = dpi.host(p.height);
         if (columns > 32768 || rows > 32768 || u64(columns) * rows > (1ull << 26)) return;
         size_t staging = size_t(columns) * rows * sizeof(u32);
-        bool resize = changed || !image || width != columns || height != rows;
+        bool resize = changed || !image || width != columns || height != rows ||
+                      source_width != p.width || source_height != p.height ||
+                      scale.dpi != dpi.dpi || scale.render != dpi.render;
         if (resize || generation != p.generation || device != info.st_dev || inode != info.st_ino) {
             auto mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
             if (mapping == MAP_FAILED) return;
@@ -257,7 +259,7 @@ public:
                 drawable = target;
                 depth = bits;
                 gc = id;
-                scale = &dpi;
+                scale = dpi;
                 source_width = p.width;
                 source_height = p.height;
                 width = columns;
@@ -282,8 +284,7 @@ public:
             h = p.height;
         }
 
-        // Invert floor(dst * 96 / dpi) with ceil at both damage edges.
-        auto edge = [&](int n) { return (n * dpi.dpi + 95) / 96; };
+        auto edge = [&](int n) { return dpi.edge(n); };
         caret = {edge(p.caret.left), edge(p.caret.top), edge(p.caret.right), edge(p.caret.bottom)};
         caret_mask = p.caret_mask;
         int right = std::min(width, edge(x + int(w))), bottom = std::min(height, edge(y + int(h)));

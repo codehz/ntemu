@@ -91,13 +91,13 @@ struct Paint {
     std::shared_ptr<Surface> target;
     std::vector<MenuRun> runs;
     WindowCompletion done;
-    u32 dc;
+    u32 dc, dpi;
     size_t index = 0;
     void fallback(const MenuRun& r) {
         auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(target->pixels),
             CAIRO_FORMAT_RGB24, target->width, target->height, target->width * 4);
         auto cr = cairo_create(image);
-        menu_text_draw(cr, r.text, r.x, r.y, r.color, r.underline);
+        menu_text_draw(cr, r.text, r.x, r.y, r.color, r.underline, dpi);
         cairo_destroy(cr);
         cairo_surface_destroy(image);
     }
@@ -156,13 +156,14 @@ MenuLabel::MenuLabel(std::u16string_view raw) {
 }
 
 u64 measure_menu(Call& c, MenuLabel label, MenuMeasured done) {
-    u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(0, false) : 0;
+    // Shared HMENUs retain canonical extents, independent of the drawing HWND.
+    u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(0, false, 96) : 0;
     return measure(c, std::make_shared<Measure>(Measure{std::move(label), std::move(done), dc}), 0);
 }
 
-u64 paint_menu_text(Call& c, std::shared_ptr<Surface> s, bool frame, std::vector<MenuRun> runs,
+u64 paint_menu_text(Call& c, std::shared_ptr<Surface> s, bool frame, u32 dpi, std::vector<MenuRun> runs,
                     WindowCompletion done) {
-    u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(s->hwnd, frame) : 0;
-    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done), dc}));
+    u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(s->hwnd, frame, dpi) : 0;
+    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done), dc, dpi}));
 }
 } // namespace nt

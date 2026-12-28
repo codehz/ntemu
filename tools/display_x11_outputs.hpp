@@ -39,14 +39,14 @@ struct XOutputs {
         return refresh();
     }
 
-    void scale(const DisplayPacket& state) const {
+    void scale(const DisplayPacket& state, const XDpi& projection) const {
+        int x = projection.host(state.x), y = projection.host(state.y);
+        int width = projection.host(state.width), height = projection.host(state.height);
         const Output* best = nullptr;
         int64_t area = -1, distance = 0;
         for (const auto& o : active) {
-            auto dx = std::min<int64_t>(int64_t(state.x) + std::max(1, state.width), o.x + o.width)
-                    - std::max(state.x, o.x);
-            auto dy = std::min<int64_t>(int64_t(state.y) + std::max(1, state.height), o.y + o.height)
-                    - std::max(state.y, o.y);
+            auto dx = std::min<int64_t>(int64_t(x) + std::max(1, width), o.x + o.width) - std::max(x, o.x);
+            auto dy = std::min<int64_t>(int64_t(y) + std::max(1, height), o.y + o.height) - std::max(y, o.y);
             auto overlap = dx > 0 && dy > 0 ? dx * dy : 0;
             auto gap = (dx < 0 ? -dx : 0) + (dy < 0 ? -dy : 0);
             if (overlap > area || (overlap == area && gap < distance)) {
@@ -60,7 +60,7 @@ struct XOutputs {
         p.hwnd = state.hwnd;
         p.projection = state.projection;
         p.owner = best->id;
-        p.scale = best->scale;
+        p.scale = dpi.units();
         display_send(p);
     }
 
@@ -68,7 +68,6 @@ private:
     struct Output {
         u64 id;
         i32 x, y, width, height;
-        u32 scale;
         bool operator==(const Output&) const = default;
     };
     xcb_connection_t* c;
@@ -76,13 +75,6 @@ private:
     int base{};
     bool monitors{};
     std::vector<Output> active;
-
-    static u32 factor(u32 pixels, u32 mm) {
-        if (!mm) return 120;
-        // 120 protocol units per 96 DPI. Ignore implausible physical sizes.
-        u64 units = (u64(pixels) * 127 + 2ull * mm) / (4ull * mm);
-        return units > 600 ? 120 : std::max<u32>(120, units);
-    }
 
     bool refresh() {
         std::vector<Output> next;
@@ -95,9 +87,7 @@ private:
                      xcb_randr_monitor_info_next(&it)) {
                     const auto& m = *it.data;
                     if (!m.width || !m.height) continue;
-                    u32 scale = m.width_in_millimeters ? factor(m.width, m.width_in_millimeters)
-                                                       : factor(m.height, m.height_in_millimeters);
-                    next.push_back({m.name, m.x, m.y, m.width, m.height, scale});
+                    next.push_back({m.name, m.x, m.y, m.width, m.height});
                     if (m.primary) std::swap(next.front(), next.back());
                 }
                 std::free(reply);
@@ -106,7 +96,7 @@ private:
         if (next.empty()) {
             auto* g = xcb_get_geometry_reply(c, xcb_get_geometry(c, root->root), nullptr);
             next.push_back({1, 0, 0, g ? g->width : root->width_in_pixels,
-                            g ? g->height : root->height_in_pixels, 120});
+                            g ? g->height : root->height_in_pixels});
             std::free(g);
         }
         // The server treats the smallest output key as primary. Keep the
@@ -114,12 +104,8 @@ private:
         i32 x = next.front().x, y = next.front().y;
         for (auto& o : next) {
             if (&o != &next.front()) o.id |= u64(1) << 32;
-            int right = dpi.guest(o.x + o.width - x), bottom = dpi.guest(o.y + o.height - y);
-            o.x = dpi.guest(o.x - x);
-            o.y = dpi.guest(o.y - y);
-            o.width = right - o.x;
-            o.height = bottom - o.y;
-            if (dpi.dpi != 96) o.scale = 120;
+            o.x -= x;
+            o.y -= y;
         }
         std::sort(next.begin(), next.end(), [](const Output& a, const Output& b) { return a.id < b.id; });
         if (next == active && x == origin_x && y == origin_y) return false;
@@ -129,6 +115,7 @@ private:
             if (std::any_of(next.begin(), next.end(), [&](const Output& o) { return o.id == old.id; })) continue;
             DisplayPacket removed{};
             removed.kind = DisplayPacket::Output;
+            removed.flags |= DisplayPacket::DevicePixels;
             removed.hwnd = old.id;
             display_send(removed);
         }
@@ -136,12 +123,13 @@ private:
             if (std::find(active.begin(), active.end(), o) != active.end()) continue;
             DisplayPacket p{};
             p.kind = DisplayPacket::Output;
+            p.flags |= DisplayPacket::DevicePixels;
             p.hwnd = o.id;
             p.x = o.x;
             p.y = o.y;
             p.width = o.width;
             p.height = o.height;
-            p.scale = o.scale;
+            p.scale = dpi.units();
             display_send(p);
         }
         active.swap(next);

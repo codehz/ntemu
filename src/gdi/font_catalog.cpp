@@ -1,3 +1,4 @@
+#include "gdi_dc.hpp"
 #include "font_catalog.hpp"
 #include FT_TRUETYPE_TABLES_H
 #include <algorithm>
@@ -31,6 +32,7 @@ struct Entry {
     long index;
     std::u16string key;
     EnumRecord record;
+    int ascent, descent, height, maximum;
 };
 
 struct Library {
@@ -76,17 +78,8 @@ EnumRecord describe(FT_Face face) {
     m.pitch = fixed ? 0x36 : 0x27;
     m.weight = f.weight = os && os->usWeightClass ? os->usWeightClass : (face->style_flags & FT_STYLE_FLAG_BOLD ? 700 : 400);
     m.italic = f.italic = !!(face->style_flags & FT_STYLE_FLAG_ITALIC);
-    m.xdpi = m.ydpi = 96;
     m.replacement = u'?';
     m.space = u' ';
-    auto px = [face](int n) { return int(std::lround(n * 16.0 / face->units_per_EM)); };
-    m.ascent = std::max(1, px(face->ascender));
-    m.descent = std::max(0, px(-face->descender));
-    m.height = f.height = m.ascent + m.descent;
-    m.internal = std::max(0, m.height - 16);
-    m.external = std::max(0, px(face->height) - m.height);
-    m.maximum = std::max(1, px(face->max_advance_width));
-    m.average = f.width = std::max(1, os ? px(os->xAvgCharWidth) : m.maximum / 2);
     r.flags = (m.italic ? 1 : 0) | (m.weight >= 700 ? 32 : 0);
     if (!r.flags) r.flags = 64;
     r.em = face->units_per_EM;
@@ -111,7 +104,8 @@ std::vector<Entry> discover() {
             count = face->num_faces;
             if (face->family_name && FT_IS_SCALABLE(face) && face->units_per_EM) {
                 auto record = describe(face);
-                fonts.push_back({it->path().string(), index, upcase(record.font.face), record});
+                fonts.push_back({it->path().string(), index, upcase(record.font.face), record,
+                                 face->ascender, -face->descender, face->height, face->max_advance_width});
             }
             FT_Done_Face(face);
         }
@@ -179,6 +173,14 @@ FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) 
 }
 
 NTSYS(NtGdiEnumFonts) {
+    u32 dpi;
+    {
+        auto guard = gdi_detail::lock_gdi();
+        auto d = gdi_detail::lookup_dc(c.arg(0));
+        if (!d) return 0;
+        dpi = d->dpi;
+    }
+    const int em = font_px(16, dpi);
     auto& vm = AddressSpace::get();
     u32 mode = c.arg32(1), count = c.arg32(3);
     u64 name = c.arg(4), size = c.arg(6), out = c.arg(7);
@@ -200,6 +202,17 @@ NTSYS(NtGdiEnumFonts) {
             if (charset != 1 && charset != s.charset) continue;
             if (!(e.record.codepages[0] & (1u << s.bit))) continue;
             auto& r = records.emplace_back(e.record);
+            // Cache design units, not metrics rounded at the first caller's DPI.
+            auto px = [&](int n) { return int(std::lround(double(n) * em / r.em)); };
+            auto& m = r.metric;
+            m.xdpi = m.ydpi = dpi;
+            m.ascent = std::max(1, px(e.ascent));
+            m.descent = std::max(0, px(e.descent));
+            m.height = r.font.height = m.ascent + m.descent;
+            m.internal = std::max(0, m.height - em);
+            m.external = std::max(0, px(e.height) - m.height);
+            m.maximum = std::max(1, px(e.maximum));
+            m.average = r.font.width = std::max(1, px(r.average));
             r.font.charset = r.metric.charset = s.charset;
             copy_name(r.script, s.script);
             previous = e.key;

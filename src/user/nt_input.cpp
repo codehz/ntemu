@@ -1,5 +1,6 @@
 #include <cstring>
 #include "boot.hpp"
+#include "dpi.hpp"
 #include "kernel_client.hpp"
 #include "keyboard.hpp"
 #include "syscall.hpp"
@@ -18,6 +19,7 @@ u64 fail(u32 error) {
 
 WindowReply query(u32 index, u32 value = 0) {
     WindowRequest request{WindowOp::Input};
+    if (index == Cursor) request.window.dpi = current_dpi();
     request.index = index;
     request.value = value;
     return client().window(request);
@@ -103,6 +105,7 @@ NTSYS(NtUserGetCursorPos) {
 NTSYS(NtUserSetCursorPos) {
     WindowRequest request{WindowOp::Input};
     request.index = Cursor;
+    request.window.dpi = current_dpi();
     request.flags = 1;
     request.window.x = c.arg32(0);
     request.window.y = c.arg32(1);

@@ -3,6 +3,8 @@
 #include "boot.hpp"
 #include "gdi/gdi_font.hpp"
 #include "kernel_client.hpp"
+#include "dpi.hpp"
+#include "position.hpp"
 #include "syscall.hpp"
 #include "system_colors.hpp"
 #include "vm.hpp"
@@ -55,14 +57,13 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x30: case 0x1f: case 0x29: case 0x2d: break;
     default: return fail(50);
     }
-    if (!dpi || action == 0x30) {
+    if (!dpi) dpi = current_dpi();
+    if (action == 0x30) { // SPI_GETWORKAREA: no reserved taskbar on the emulated desktop
         auto primary = client().window(WindowRequest{WindowOp::Monitor});
         if (primary.error) return fail(primary.error);
-        if (action == 0x30) { // SPI_GETWORKAREA: no reserved taskbar on the emulated desktop
-            const auto& w = primary.window;
-            return output(ptr, WindowRect{w.x, w.y, i32(u32(w.x) + w.width), i32(u32(w.y) + w.height)});
-        }
-        dpi = static_cast<u32>(primary.value);
+        const auto& w = primary.window;
+        WindowRect bounds{w.x, w.y, i32(u32(w.x) + w.width), i32(u32(w.y) + w.height)};
+        return output(ptr, monitor_bounds(bounds, primary.value, dpi));
     }
     auto font = menu_font(dpi);
     if (action == 0x1f) return output(ptr, font);

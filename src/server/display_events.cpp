@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "boot.hpp"
+#include "dpi.hpp"
 #include "frame_geometry.hpp"
 #include "keyboard.hpp"
 #include <algorithm>
@@ -110,6 +111,13 @@ void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hw
     }
 }
 
+void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) const {
+    auto window = session.windows.get(msg.hwnd);
+    auto dpi = window ? window->dpi : cursor_dpi;
+    msg.x = monitor_edge(cursor_x, cursor_dpi, dpi);
+    msg.y = monitor_edge(cursor_y, cursor_dpi, dpi);
+}
+
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     if (req.index >= ClipOpen) return clip(session, conn, req);
@@ -153,18 +161,21 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         }
     } else if (req.index == 3) {
         if (set) {
+            cursor_dpi = req.window.dpi;
             cursor_x = req.window.x;
             cursor_y = req.window.y;
             DisplayPacket p{};
             p.kind = DisplayPacket::Warp;
             p.hwnd = root(session.windows, active);
-            p.x = cursor_x;
-            p.y = cursor_y;
-            if (views.contains(p.hwnd) && views.at(p.hwnd).mapped && session.windows.on_desktop(p.hwnd, conn.thread->desktop))
+            auto view = views.find(p.hwnd);
+            if (view != views.end() && view->second.mapped && session.windows.on_desktop(p.hwnd, conn.thread->desktop)) {
+                p.x = monitor_edge(cursor_x, cursor_dpi, view->second.render_dpi);
+                p.y = monitor_edge(cursor_y, cursor_dpi, view->second.render_dpi);
                 send(srv, p);
+            }
         }
-        reply.window.x = cursor_x;
-        reply.window.y = cursor_y;
+        reply.window.x = monitor_edge(cursor_x, cursor_dpi, req.window.dpi);
+        reply.window.y = monitor_edge(cursor_y, cursor_dpi, req.window.dpi);
     } else if (req.index == 4 && req.value < sizeof(keys)) {
         auto key = keys[req.value];
         reply.value = ((key & 0x80) << 8) | (key & 1);
@@ -194,8 +205,6 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
         auto binding = output_for.find(top);
         if (binding != output_for.end()) selected = outputs.find(binding->second);
         if (selected == outputs.end()) selected = outputs.begin();
-        auto scale = dpi.find(top);
-        if (scale != dpi.end()) reply.value = scale->second;
     } else if (req.flags >= UserShared::monitor_limit || (req.flags && req.flags >= outputs.size())) {
         reply.error = 1461; // ERROR_INVALID_MONITOR_HANDLE
         return reply;
@@ -223,14 +232,16 @@ void Presentation::lost(NtSession& session, u64 hwnd) {
         capture = 0;
         session.user_table->set_capture(0);
     }
-    dpi.erase(hwnd);
     output_for.erase(hwnd);
 }
 
 void Presentation::event(NtSession& session, const DisplayPacket& p) {
     if (p.kind == DisplayPacket::Output) {
-        if (p.width > 0 && p.height > 0) outputs[p.hwnd] = p;
-        else {
+        if (p.width > 0 && p.height > 0) {
+            auto& out = outputs[p.hwnd] = p;
+            // Wayland still supplies logical coordinates and scales at commit.
+            if (!(out.flags & DisplayPacket::DevicePixels)) out.scale = 120;
+        } else {
             outputs.erase(p.hwnd);
             std::erase_if(output_for, [&](const auto& item) { return item.second == p.hwnd; });
         }
@@ -246,15 +257,10 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
     if (!w) return;
     if (p.kind == DisplayPacket::Scale) {
         output_for[p.hwnd] = p.owner;
-        auto next = scale_dpi(p.scale);
-        auto it = dpi.try_emplace(p.hwnd, 96).first;
+        // Static-DPI projections retain the creating context's render density.
+        // Mapping a window is not itself a WM_DPICHANGED transition.
         auto output = outputs.find(p.owner);
-        session.user_table->set_dpi(p.hwnd, next, std::distance(outputs.begin(), output));
-        if (it->second != next) {
-            it->second = next;
-            // The receiving guest supplies a process-local suggested RECT.
-            post(session, p.hwnd, 0x2e0, next | (next << 16));
-        }
+        session.user_table->set_dpi(p.hwnd, w->dpi, std::distance(outputs.begin(), output));
         return;
     }
     if (p.kind == DisplayPacket::CaptureLost && root(session.windows, capture) == p.hwnd) {
@@ -317,11 +323,12 @@ void Presentation::event(NtSession& session, const DisplayPacket& p) {
         for (u32 vk = 0xa0; vk <= 0xa5; ++vk)
             if (keys[vk] & 128) modifiers |= keyboard::modifier_bit(vk);
         PostedMessage key{msg, 0, p.wp, p.lp, target, modifiers};
-        stamp_cursor(key);
+        stamp_cursor(session, key);
         post_display_message(session, session.windows.get(target)->tid, key);
         return;
     }
     if (msg >= 0x200 && msg <= 0x20e) {
+        cursor_dpi = w->dpi;
         cursor_x = (p.flags & 1) ? p.root_x : i32(i64(w->x) + p.x);
         cursor_y = (p.flags & 1) ? p.root_y : i32(i64(w->y) + p.y);
         // Motion and wheel packets also carry the current button mask.

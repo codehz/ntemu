@@ -1,3 +1,5 @@
+#include "dpi.hpp"
+#include "position.hpp"
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
@@ -335,8 +337,9 @@ u64 query_rect(Call& c, bool client_area) {
     if (!AddressSpace::get().writable(c.arg(1), sizeof(Rect))) return fail(998);
     auto& w = reply.window;
     auto frame = frame_insets(w);
-    *gp<Rect>(c.arg(1)) = client_area ? Rect{0, 0, std::max(0, w.width - frame.left - frame.right),
-                                            std::max(0, w.height - frame.top - frame.bottom)} : bounds(w);
+    auto rect = client_area ? Rect{0, 0, std::max(0, w.width - frame.left - frame.right),
+                                  std::max(0, w.height - frame.top - frame.bottom)} : bounds(w);
+    *gp<Rect>(c.arg(1)) = monitor_bounds(rect, w.dpi, current_dpi());
     return 1;
 }
 
@@ -355,7 +358,7 @@ NTSYS(NtUserGetWindowPlacement) {
     if (out->length != sizeof(Placement)) return fail(87);
     auto& w = reply.window;
     u32 show = (w.style & 0x20000000) ? 2 : (w.style & 0x01000000) ? 3 : 1;
-    *out = {sizeof(Placement), 0, show, -1, -1, -1, -1, bounds(w)};
+    *out = {sizeof(Placement), 0, show, -1, -1, -1, -1, monitor_bounds(bounds(w), w.dpi, current_dpi())};
     return 1;
 }
 

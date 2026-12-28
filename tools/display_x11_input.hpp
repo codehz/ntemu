@@ -16,7 +16,10 @@ class XInput {
     static constexpr u32 pointer_mask = XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
         XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_ENTER_WINDOW | XCB_EVENT_MASK_LEAVE_WINDOW;
     xcb_connection_t* conn;
-    const XDpi& dpi;
+#ifdef HAVE_XIM
+    // XWindow stores the XIM spot in host pixels, including across focus changes.
+    const XDpi identity{};
+#endif
     xkb_context* context = nullptr;
     xkb_state* state = nullptr;
     uint8_t base = 0;
@@ -49,7 +52,7 @@ class XInput {
     }
 
     template<class Event>
-    void pointer(DisplayPacket& p, const Event& e, int type, i32 ox, i32 oy) {
+    void pointer(DisplayPacket& p, const Event& e, int type, i32 ox, i32 oy, const XDpi& dpi) {
         p.flags |= 1;
         p.x = dpi.sample(e.event_x);
         p.y = dpi.sample(e.event_y);
@@ -98,9 +101,9 @@ public:
 #ifdef HAVE_XIM
     Xim xim;
 #endif
-    XInput(xcb_connection_t* c, const XDpi& scale, [[maybe_unused]] int screen) : conn(c), dpi(scale)
+    XInput(xcb_connection_t* c, [[maybe_unused]] int screen) : conn(c)
 #ifdef HAVE_XIM
-        , xim(c, screen, scale)
+        , xim(c, screen, identity)
 #endif
     {
 #ifdef HAVE_XIM
@@ -153,7 +156,7 @@ public:
         }
     }
 
-    bool event(const xcb_generic_event_t* raw, const DisplayPacket& win, i32 origin_x, i32 origin_y) {
+    bool event(const xcb_generic_event_t* raw, const DisplayPacket& win, i32 origin_x, i32 origin_y, const XDpi& dpi) {
         int type = raw->response_type & 127;
         if (context && type == base) {
             reload();
@@ -197,16 +200,16 @@ public:
             }
             case XCB_BUTTON_PRESS:
             case XCB_BUTTON_RELEASE:
-                pointer(p, *reinterpret_cast<const xcb_button_press_event_t*>(raw), type, origin_x, origin_y);
+                pointer(p, *reinterpret_cast<const xcb_button_press_event_t*>(raw), type, origin_x, origin_y, dpi);
                 return true;
             case XCB_MOTION_NOTIFY:
-                pointer(p, *reinterpret_cast<const xcb_motion_notify_event_t*>(raw), type, origin_x, origin_y);
+                pointer(p, *reinterpret_cast<const xcb_motion_notify_event_t*>(raw), type, origin_x, origin_y, dpi);
                 return true;
             case XCB_ENTER_NOTIFY:
             case XCB_LEAVE_NOTIFY: {
                 auto& e = *reinterpret_cast<const xcb_enter_notify_event_t*>(raw);
                 if (e.mode != XCB_NOTIFY_MODE_GRAB && e.detail != XCB_NOTIFY_DETAIL_INFERIOR)
-                    pointer(p, e, type, origin_x, origin_y);
+                    pointer(p, e, type, origin_x, origin_y, dpi);
                 return true;
             }
             case XCB_UNMAP_NOTIFY:

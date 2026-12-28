@@ -1,12 +1,20 @@
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
+#include "csr.hpp"
+#include "dpi.hpp"
+#include "position.hpp"
 #include "kernel_client.hpp"
 #include "user_table.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
 namespace nt {
+u32 system_dpi() {
+    auto shared = user_view();
+    return shared ? shared->primary_dpi : 96;
+}
+
 namespace {
 using Rect = UserWindow::Rect;
 
@@ -23,9 +31,25 @@ WindowReply monitor(u32 index) {
 
 constexpr u32 first = 0x10000u | UserShared::first_monitor;
 
+// USER32's GetWindowRect and coordinate fast paths pass target then source
+// contexts. Per-monitor contexts have no embedded DPI, unlike system/unaware.
+u64 transform(Call& c, unsigned count) {
+    if (!AddressSpace::get().writable(c.arg(0), count * sizeof(i32))) return fail(998);
+    auto density = [](u32 context) {
+        auto encoded = (context >> 8) & 0x1ff;
+        return encoded ? encoded : system_dpi();
+    };
+    auto target = density(c.arg32(1)), source = density(c.arg32(2));
+    auto coords = gp<i32>(c.arg(0));
+    for (unsigned i = 0; i < count; ++i) coords[i] = monitor_edge(coords[i], source, target);
+    return 1;
+}
+
+NTSYS(NtUserTransformPoint) { return transform(c, 2); }
+NTSYS(NtUserTransformRect) { return transform(c, 4); }
+
 NTSYS(NtUserGetDpiForCurrentProcess) {
-    auto reply = monitor(0);
-    return reply.error ? fail(reply.error) : reply.value;
+    return system_dpi(); // USER32 virtualizes this cached value for unaware callers.
 }
 
 NTSYS(NtUserGetDpiForMonitor) {
@@ -36,7 +60,7 @@ NTSYS(NtUserGetDpiForMonitor) {
     if (reply.error) return fail(1461);
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), 4) || !vm.writable(c.arg(3), 4)) return fail(998);
-    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = static_cast<u32>(reply.value);
+    *gp<u32>(c.arg(2)) = *gp<u32>(c.arg(3)) = c.arg32(1) ? static_cast<u32>(reply.value) : current_dpi();
     return 1;
 }
 
@@ -64,6 +88,15 @@ u64 enumerate(Call& c, Enumeration state) {
         auto reply = monitor(state.index);
         if (reply.error) return state.index ? 1 : fail(reply.error);
         auto& w = reply.window;
+        const auto dpi = current_dpi();
+        if (dpi != reply.value) {
+            auto logical = [&](i64 x) { return monitor_edge(x, reply.value, dpi); };
+            auto right = logical(i64(w.x) + w.width), bottom = logical(i64(w.y) + w.height);
+            w.x = logical(w.x);
+            w.y = logical(w.y);
+            w.width = right - w.x;
+            w.height = bottom - w.y;
+        }
         Rect rect{std::max(w.x, state.clip.left), std::max(w.y, state.clip.top),
                   std::min(static_cast<i32>(static_cast<u32>(w.x) + w.width), state.clip.right),
                   std::min(static_cast<i32>(static_cast<u32>(w.y) + w.height), state.clip.bottom)};

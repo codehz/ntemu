@@ -2,7 +2,7 @@
 #include <utility>
 #include "boot.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "dpi.hpp"
 #include "frame_geometry.hpp"
 #include "gdi.hpp"
 #include "gdi_dc.hpp"
@@ -25,6 +25,7 @@ struct GdiObject {
     RegionObject shape;
     std::unique_ptr<DC> dc;
     std::unique_ptr<LogFont> font;
+    std::unique_ptr<LogFont> system_dpi_font;
 };
 
 std::mutex lock;
@@ -69,11 +70,16 @@ DC* lookup_dc(u64 h) {
 }
 
 namespace {
-LogFont stock_font(u32 id) {
-    if (id == 13) return system_font;
+LogFont stock_font(u32 id, u32 dpi) {
+    if (id == 13) {
+        auto f = system_font;
+        f.height = font_px(f.height, dpi);
+        f.width = font_px(f.width, dpi);
+        return f;
+    }
     bool fixed = id == 10 || id == 11 || id == 16;
     LogFont f{};
-    f.height = id == 17 ? -12 : -14;
+    f.height = -font_px(id == 17 ? 12 : 14, dpi);
     f.weight = 400;
     f.charset = id == 10 ? 255 : 0;
     f.pitch = fixed ? 0x31 : 0x22;
@@ -117,16 +123,11 @@ const GraphicObject* lookup_paint(u64 h, u32 type) {
     return o ? &o->graphic : nullptr;
 }
 
-const LogFont* lookup_font(u64 h) {
+const LogFont* lookup_font(u64 h, u32 dpi) {
     auto o = find(h, font_type);
-    // Only row zero follows primary monitor changes. Access is serialized
-    // by the GDI lock, like all other selected font lookups.
-    if (o && h == stock_font_handle(message_font_slot)) {
-        if (auto view = user_view()) {
-            auto current = message_font(view->primary_dpi);
-            if (o->font->height != current.height) *o->font = current;
-        }
-    }
+    // Static desktop: only stock objects have separate unaware and aware
+    // realizations. Explicit LOGFONTs and message rows are already sized.
+    if (o && dpi != 96 && o->system_dpi_font) return o->system_dpi_font.get();
     return o ? o->font.get() : nullptr;
 }
 
@@ -223,6 +224,7 @@ u64 init_gdi() {
     // GdiProcessSetup checks this DEVCAPS flag before initializing the
     // language pack and its script properties used by COMCTL32 v6 Edit.
     *gp<u32>(table + metadata + 0x94) = 1;
+    const u32 dpi = system_dpi();
     constexpr u32 colors[] = {white,0xc0c0c0,0x808080,0x404040,0,invalid,white,0,invalid};
     for (unsigned id = 0; id <= 21; ++id) {
         if (id == 9 || id == 20) continue;
@@ -231,7 +233,10 @@ u64 init_gdi() {
         GdiObject o;
         if (id <= 8) o.graphic.color = colors[id];
         if (type == bitmap) o.graphic.bits.resize(1);
-        if (type == font_type) o.font = std::make_unique<LogFont>(stock_font(id));
+        if (type == font_type) {
+            o.font = std::make_unique<LogFont>(stock_font(id, 96));
+            if (dpi != 96) o.system_dpi_font = std::make_unique<LogFont>(stock_font(id, dpi));
+        }
         stock[id] = publish(id + 1, type | 128, std::move(o));
         gp<u64>(table + metadata + 0xb0)[id] = stock[id];
     }
@@ -252,17 +257,22 @@ u64 init_gdi() {
     static_assert(message_font_slot == gray_pattern_slot + 1 && font_type == 10);
     for (u32 row = 0; row < dpi_rows; ++row) {
         GdiObject o;
-        o.font = std::make_unique<LogFont>(message_font(row_dpi(row, 96)));
+        o.font = std::make_unique<LogFont>(message_font(row_dpi(row, dpi)));
         publish(message_font_slot + row, font_type | 128, std::move(o));
     }
-    GdiObject menu;
-    menu.font = std::make_unique<LogFont>(menu_font(96));
-    publish(menu_font_slot, font_type | 128, std::move(menu));
+    // LPK caches linked CJK fallback fonts by HFONT. A measurement at 96
+    // must not populate the cache for subsequent native-density drawing.
+    for (u32 slot = 0; slot < (dpi == 96 ? 1u : 2u); ++slot) {
+        GdiObject menu;
+        menu.font = std::make_unique<LogFont>(menu_font(slot ? dpi : 96));
+        publish(menu_font_slot + slot, font_type | 128, std::move(menu));
+    }
     return table;
 }
 
 u64 acquire_dc(u64 hwnd, bool window) {
     DC d{};
+    d.dpi = current_dpi();
     if (!hwnd) {
         // A screen DC provides display font metrics and compatible objects.
         // Seamless mode has no writable desktop surface, so its clip is empty.
@@ -280,6 +290,7 @@ u64 acquire_dc(u64 hwnd, bool window) {
         auto reply = client().window(req);
         if (reply.error) return 0;
         auto& w = reply.window;
+        if (!depth) d.dpi = w.dpi;
         auto f = !depth && window ? FrameInsets{} : frame_insets(w);
         Box bounds{0,0,i64(w.width)-f.left-f.right,i64(w.height)-f.top-f.bottom};
         d.clip = depth ? d.clip.intersect(bounds.shift(-d.x,-d.y)) : bounds;
@@ -311,13 +322,14 @@ u64 acquire_dc(u64 hwnd, bool window) {
     return 0;
 }
 
-u32 acquire_menu_dc(u64 hwnd, bool frame) {
+u32 acquire_menu_dc(u64 hwnd, bool frame, u32 dpi) {
     auto h = acquire_dc(hwnd, frame);
     auto guard = lock_gdi();
     auto d = lookup_dc(h);
     if (!d) return 0;
     d->submit = DC::Submit::MenuOwner;
-    d->attr->font = d->selected = stock_font_handle(menu_font_slot);
+    d->dpi = dpi;
+    d->attr->font = d->selected = stock_font_handle(menu_font_slot + (dpi != 96));
     d->attr->bk_mode = d->attr->opaque = 1; // TRANSPARENT
     return u32(h);
 }
@@ -354,8 +366,11 @@ bool release_dc(u64 h) {
 
 NTSYS(NtGdiCreateCompatibleDC) {
     auto guard = lock_gdi();
-    if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
-    return new_dc({nullptr, {}, stock[21], 0, 0, {0,0,1,1}});
+    auto source = c.arg(0) ? lookup_dc(c.arg(0)) : nullptr;
+    if (c.arg(0) && !source) return 0;
+    DC d{nullptr, {}, stock[21], 0, 0, {0,0,1,1}};
+    d.dpi = source ? source->dpi : current_dpi();
+    return new_dc(std::move(d));
 }
 
 NTSYS(NtGdiGetDCforBitmap) {

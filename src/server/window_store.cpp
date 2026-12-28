@@ -138,6 +138,12 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             w.parent = 0;
         }
         if (!valid_parent(w.parent) || (w.owner && !lookup(w.owner))) return failure(invalid_window);
+        // Child windows paint directly into their parent's backing store.
+        if (w.parent && w.parent != message) {
+            const auto& parent = lookup(w.parent)->info;
+            w.dpi = parent.dpi;
+            w.dpi_context = parent.dpi_context;
+        }
         w.hwnd = table.create_window(w, req.flags, req.value);
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];

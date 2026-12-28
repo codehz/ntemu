@@ -17,7 +17,7 @@ namespace {
 using namespace gdi_detail;
 
 // Both measurement and drawing realize the same logical font on a Cairo image DC.
-TextMetric realize_font(cairo_t* cr, const LogFont& f) {
+TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
     auto face = upcase(std::u16string(f.face));
     bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
     if (auto ft = font_face(f.face, f.weight, f.italic)) {
@@ -31,7 +31,7 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f) {
         cairo_select_font_face(cr, family, f.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
                                f.weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     }
-    double size = f.height ? std::clamp(std::abs(double(f.height)), 1., 1024.) : 14.;
+    double size = f.height ? std::clamp(std::abs(double(f.height)), 1., 1024.) : font_px(14, dpi);
     cairo_font_extents_t e{};
     if (f.height > 0) { // Positive heights specify the cell, negative heights specify the em.
         cairo_set_font_size(cr, 100);
@@ -48,9 +48,9 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f) {
         cairo_text_extents(cr, "x", &a);
     }
     cairo_font_extents(cr, &e);
-    if (f.height == system_font.height && f.width == system_font.width &&
+    if (f.height == font_px(system_font.height, dpi) && f.width == font_px(system_font.width, dpi) &&
         f.weight == system_font.weight && face == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
-        return system_text_metric;
+        return scaled_system_metric(dpi);
     TextMetric m{};
     m.ascent = std::ceil(e.ascent);
     m.descent = std::ceil(e.descent);
@@ -60,7 +60,7 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f) {
     m.average = std::max(1, int(std::round(a.x_advance)));
     m.maximum = std::max(m.average, int(std::ceil(e.max_x_advance)));
     m.weight = f.weight ? f.weight : 400;
-    m.xdpi = m.ydpi = 96;
+    m.xdpi = m.ydpi = dpi;
     m.space = m.first = u' ';
     m.last = 0xfffd;
     m.replacement = u'?';
@@ -75,11 +75,11 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f) {
 struct FontMeasure {
     cairo_t* cr;
     TextMetric metric;
-    explicit FontMeasure(const LogFont& f) {
+    FontMeasure(const LogFont& f, u32 dpi) {
         auto surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
         cr = cairo_create(surface);
         cairo_surface_destroy(surface);
-        metric = realize_font(cr, f);
+        metric = realize_font(cr, f, dpi);
     }
     ~FontMeasure() { cairo_destroy(cr); }
     FontMeasure(const FontMeasure&) = delete;
@@ -144,15 +144,16 @@ int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32
 }
 
 const LogFont* selected_font(DC* d) {
-    return d ? lookup_font(d->attr->font) : nullptr;
+    return d ? lookup_font(d->attr->font, d->dpi) : nullptr;
 }
 
 FT_Face glyph_face(Call& c) {
-    auto f = selected_font(lookup_dc(c.arg(0)));
+    auto d = lookup_dc(c.arg(0));
+    auto f = selected_font(d);
     if (!f) return nullptr;
     auto face = font_face(f->face, f->weight, f->italic);
     if (!face) return nullptr;
-    double size = f->height ? std::abs(double(f->height)) : 14;
+    double size = f->height ? std::abs(double(f->height)) : font_px(14, d->dpi);
     if (f->height > 0 && face->ascender > face->descender)
         size *= double(face->units_per_EM) / (face->ascender - face->descender);
     return FT_Set_Pixel_Sizes(face, 0, std::clamp(std::round(size), 1., 1024.)) ? nullptr : face;
@@ -314,7 +315,8 @@ static_assert(sizeof(OutlineMetric) == 232);
 
 NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     auto guard = lock_gdi();
-    auto f = selected_font(lookup_dc(c.arg(0)));
+    auto d = lookup_dc(c.arg(0));
+    auto f = selected_font(d);
     if (!f) return 0;
     std::u16string_view name = f->face[0] ? f->face : u"Segoe UI";
     std::u16string_view style = f->weight >= 700 ? (f->italic ? u"Bold Italic" : u"Bold") :
@@ -326,7 +328,7 @@ NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     if (!c.arg(2)) return m.size;
     u32 size = std::min(c.arg32(1), m.size);
     if (!size || !AddressSpace::get().writable(c.arg(2), size)) return 0;
-    FontMeasure measure(*f);
+    FontMeasure measure(*f, d->dpi);
     auto ft = glyph_face(c);
     if (!ft || !FT_IS_SCALABLE(ft) || cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
     m.text = measure.metric;
@@ -371,9 +373,10 @@ NTSYS(NtGdiGetTextMetricsW) {
     auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);
     if (size < sizeof(TextMetric) || !AddressSpace::get().writable(c.arg(1), size)) return 0;
     auto guard = lock_gdi();
-    auto f = selected_font(lookup_dc(c.arg(0)));
+    auto d = lookup_dc(c.arg(0));
+    auto f = selected_font(d);
     if (!f) return 0;
-    FontMeasure measure(*f);
+    FontMeasure measure(*f, d->dpi);
     if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
     auto out = gp<u8>(c.arg(1));
     memcpy(out, &measure.metric, sizeof(TextMetric));
@@ -407,7 +410,7 @@ bool text_extent(Call& c, bool extended) {
     auto d = lookup_dc(c.arg(0));
     auto f = selected_font(d);
     if (!f) return false;
-    FontMeasure measure(*f);
+    FontMeasure measure(*f, d->dpi);
     if (d && d->submit == DC::Submit::MenuOwner)
         LOG_TRACE("[menu] height=%d ascent=%d descent=%d", measure.metric.height,
                   measure.metric.ascent, measure.metric.descent);
@@ -450,7 +453,7 @@ NTSYS(NtGdiExtTextOutW) {
         if (!f) return 0;
         auto text = gp<char16_t>(c.arg(5));
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
-        auto font = realize_font(cr, *f);
+        auto font = realize_font(cr, *f, d->dpi);
         int width = 0;
         // Qt rasterizes individual glyphs into tight DIBs with TA_BASELINE.
         if ((a.alignment & 24) == 24) y -= font.ascent;
@@ -479,19 +482,19 @@ MenuExtent menu_text_extent(std::u16string_view text) {
     if (text.empty()) return {};
     auto guard = lock_gdi();
     constexpr auto font = menu_font(96);
-    FontMeasure measure(font);
+    FontMeasure measure(font, 96);
     return {text_run(measure.cr, font, text.data(), text.size()), measure.metric.height};
 }
 
-void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline) {
+void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline, u32 dpi) {
     if (text.empty()) return;
     auto guard = lock_gdi();
-    constexpr auto font = menu_font(96);
+    auto font = menu_font(dpi);
     cairo_save(cr);
     // The current path is not part of Cairo's saved graphics state.
     auto path = cairo_has_current_point(cr) ? cairo_copy_path(cr) : nullptr;
     cairo_new_path(cr);
-    auto metric = realize_font(cr, font);
+    auto metric = realize_font(cr, font, dpi);
     color_source(cr, color);
     text_run(cr, font, text.data(), text.size(), nullptr, nullptr, 0, true, x, double(y) + metric.ascent,
              false, nullptr, false, underline);

@@ -25,7 +25,7 @@ void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
     if (auto w = s.windows.get(hwnd)) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
         PostedMessage msg{message, u32(ms.count()), wp, lp, hwnd};
-        stamp_cursor(msg);
+        stamp_cursor(s, msg);
         post_display_message(s, w->tid, msg);
     }
 }
@@ -91,6 +91,7 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
 
 void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
+    v.render_dpi = w.dpi;
     bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height);
     if (v.width != w.width || v.height != w.height) {
         v.resizing = v.visible && visible && !w.parent;

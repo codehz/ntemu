@@ -154,7 +154,7 @@ make gui-baseline
 
 `NTEMU_DISPLAY=auto`（默认）优先连接现有 `$DISPLAY`，其次为原生 Wayland；也可指定 `x11`、`wayland` 或 `headless`。显示环境由共享服务器启动时读取，需要隔离时给 `NTEMU_SERVER` 指定独立的 socket 路径。X11 默认 `NTEMU_X11_WINDOW_MODE=hybrid`，主窗口与对话框由宿主管理，菜单、下拉列表和提示使用 override-redirect。`managed` 和 `unmanaged` 可强制切换策略，后者通常没有任务栏或 Alt+Tab 集成。原生 Wayland 的窗口位置由合成器决定。
 
-X11 后端按 `Xft.dpi` 将 96 DPI 应用的窗口、绘图和输入统一缩放。可用 `NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时使用 `NTEMU_X11_DPI=96`。该比例在启动时确定，整个 X 屏幕共用。
+X11/XWayland 按 `Xft.dpi` 选择桌面缩放。通过清单或 API 声明 DPI 感知的程序按目标分辨率绘制，未声明的窗口继续按 96 DPI 绘制并放大。`NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时用 `NTEMU_X11_DPI=96`。整个 X 屏幕共用启动时的比例；暂不支持跨屏动态 DPI。可为有兼容问题的程序设置 `NTEMU_DPI_MODE=legacy` 强制使用 96 DPI 绘制。`NTEMU_DISPLAY=headless` 下可用 `NTEMU_HEADLESS_DPI=192` 测试 1920×1080 虚拟屏幕。
 
 - 网络：默认 rootfs 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。

@@ -3,6 +3,7 @@
 #include <tuple>
 #include "csr.hpp"
 #include "frame_geometry.hpp"
+#include "dpi.hpp"
 #include "gdi.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
@@ -12,7 +13,6 @@
 #include "syscall.hpp"
 #include "system_colors.hpp"
 #include "user/scroll.hpp"
-#include "user_table.hpp"
 #include "vm.hpp"
 
 namespace nt {
@@ -143,8 +143,7 @@ bool scroll_image(u32 image) { return image >= arrow_base && image < arrow_base 
 
 void draw_arrow(DC& d, i64 x, i64 y, int length, bool vertical, bool back, bool pushed, bool disabled) {
     Raster out(d);
-    int width = vertical ? scroll_thickness : length;
-    int height = vertical ? length : scroll_thickness;
+    int width = length, height = length;
     Box box{x, y, x + width, y + height};
     auto bounds = box.intersect(d.clip);
     int radius = std::min(width, height) / 4;
@@ -159,7 +158,7 @@ void draw_arrow(DC& d, i64 x, i64 y, int length, bool vertical, bool back, bool 
             else {
                 int along = (vertical ? dy : dx) - pushed, across = (vertical ? dx : dy) - pushed;
                 int depth = (back ? along : length - 1 - along) - (length - radius - 1) / 2;
-                if (depth <= radius && std::abs(across - scroll_thickness / 2) <= depth)
+                if (depth <= radius && std::abs(across - length / 2) <= depth)
                     color = disabled ? 17 : 18;
             }
             *out.at(i, j) = swap_rb(system_colors[color]);
@@ -168,15 +167,14 @@ void draw_arrow(DC& d, i64 x, i64 y, int length, bool vertical, bool back, bool 
     out.damage(bounds);
 }
 
-int indicator_size(u32 image) {
-    if (scroll_image(image)) return scroll_thickness;
+int indicator_size(u32 image, u32 dpi) {
+    if (scroll_image(image)) return frame_px(scroll_thickness, dpi);
     if (image < radio_mask || image >= mixed_base + 5) return 0;
-    auto view = user_view();
-    return view ? view->metrics[71] : 0; // SM_CXMENUCHECK
+    return frame_px(15, dpi); // SM_CXMENUCHECK
 }
 
 NTSYS(NtUserGetOemBitmapSize) {
-    int side = indicator_size(c.arg32(0));
+    int side = indicator_size(c.arg32(0), current_dpi());
     if (!side || !AddressSpace::get().writable(c.arg(1), 8)) return 0;
     auto size = gp<i32>(c.arg(1));
     size[0] = size[1] = side;
@@ -185,11 +183,11 @@ NTSYS(NtUserGetOemBitmapSize) {
 
 NTSYS(NtUserBitBltSysBmp) {
     u32 image = c.arg32(3);
-    int side = indicator_size(image);
-    if (!side) return 0;
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
     if (!d) return 0;
+    int side = indicator_size(image, d->dpi);
+    if (!side) return 0;
     if (d->clip.empty()) return 1;
     if (scroll_image(image)) {
         u32 direction = (image - arrow_base) / 4, state = (image - arrow_base) % 4;
@@ -318,10 +316,10 @@ bool erase_background(u64 dc, u64 background) {
     return pattern(*d, d->clip, 0x00f00021, background);
 }
 
-void paint_scroll_corner(u64 dc, int x, int y) {
+void paint_scroll_corner(u64 dc, int x, int y, int thickness) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(dc)) {
-        Box box{x, y, x + scroll_thickness, y + scroll_thickness};
+        Box box{x, y, x + thickness, y + thickness};
         pattern(*d, box, 0x00f00021, ((brush | 128) << 16) | (32 + 15)); // COLOR_BTNFACE
     }
 }

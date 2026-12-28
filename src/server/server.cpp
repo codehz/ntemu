@@ -85,6 +85,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             BufOut out;
             if (op == Op::UserShared) {
                 if (table.fd() < 0) return reply_status(conn, st::NO_MEMORY);
+                if (displays[session.id].await_output(*this, session, conn)) return;
                 out.w32(st::SUCCESS);
                 return reply(conn, out, table.fd());
             }

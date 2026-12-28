@@ -1,3 +1,4 @@
+#include "dpi.hpp"
 #include "frame_geometry.hpp"
 #include <map>
 #include <set>
@@ -219,6 +220,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
         return ok(status) ? 0 : fail(1814);
     }
     if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
+    w.dpi_context = current_dpi_context();
+    w.dpi = current_dpi();
     if (auto error = resolve_initial_bounds(w)) return fail(error);
     request.flags = cls->extra_bytes;
     const auto rsp = c.rsp();
@@ -246,6 +249,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     request.value = pending.extra;
     auto result = client().window(request);
     if (result.error) return fail(result.error);
+    lock_process_dpi();
     const u64 hwnd = result.window.hwnd;
     // The callback uses a client pointer, unlike GetScrollPos's desktop offset.
     auto internal = gp<WindowExtraInternal>(pending.extra + extra_size - sizeof(WindowExtraInternal));

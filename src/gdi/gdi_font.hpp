@@ -20,11 +20,22 @@ static_assert(sizeof(LogFont) == 92 && sizeof(TextMetric) == 60);
 inline constexpr LogFont system_font{16,7,0,0,700,0,0,0,134,1,2,2,0x22,u"System"};
 inline constexpr TextMetric system_text_metric{
     16,13,3,0,0,7,14,700,0,96,96,0x20,0xffff,0x20ac,0x20,0,0,0,0x21,134,{}};
+inline constexpr int font_px(int n, u32 dpi) { return int((u64(n)*dpi + 48)/96); }
+inline constexpr TextMetric scaled_system_metric(u32 dpi) {
+    auto m = system_text_metric;
+    m.height = font_px(m.height, dpi);
+    m.ascent = font_px(m.ascent, dpi);
+    m.descent = m.height - m.ascent;
+    m.average = font_px(m.average, dpi);
+    m.maximum = font_px(m.maximum, dpi);
+    m.xdpi = m.ydpi = dpi;
+    return m;
+}
 inline constexpr LogFont menu_font(u32 dpi) {
-    return {-i32((12ull*dpi+48)/96),0,0,0,400,0,0,0,1,0,0,0,0,u"Segoe UI"};
+    return {-font_px(12,dpi),0,0,0,400,0,0,0,1,0,0,0,0,u"Segoe UI"};
 }
 inline constexpr LogFont message_font(u32 dpi) {
-    return {-i32((12ull*dpi+48)/96),0,0,0,400,0,0,0,1,0,0,0,0,u"Microsoft YaHei UI"};
+    return {-font_px(12,dpi),0,0,0,400,0,0,0,1,0,0,0,0,u"Microsoft YaHei UI"};
 }
 
 // Fixed stock slots following the system brushes, identical in every process.

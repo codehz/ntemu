@@ -8,6 +8,18 @@
 #include "window_call.hpp"
 
 namespace nt {
+namespace {
+void logical_area(WindowReply& monitor, u32 dpi) {
+    auto& w = monitor.window;
+    auto edge = [&](i64 x) { return monitor_edge(x, monitor.value, dpi); };
+    auto right = edge(i64(w.x) + w.width), bottom = edge(i64(w.y) + w.height);
+    w.x = edge(w.x);
+    w.y = edge(w.y);
+    w.width = right - w.x;
+    w.height = bottom - w.y;
+}
+} // namespace
+
 // A saved outer rectangle can be smaller than its own nonclient frame.
 // Recover before WM_CREATE so controls lay out against a usable client area.
 u32 resolve_initial_bounds(WindowInfo& w) {
@@ -24,6 +36,7 @@ u32 resolve_initial_bounds(WindowInfo& w) {
         req.window.hwnd = w.hwnd;
         auto monitor = client().window(req);
         if (monitor.error) return monitor.error;
+        logical_area(monitor, w.dpi);
         area = std::move(monitor.window);
     }
     // CW_USEDEFAULT applies to coordinate pairs.
@@ -240,6 +253,7 @@ u64 maximize(Call& c, const WindowInfo& w, WindowCompletion done = {}) {
     req.window.hwnd = w.hwnd;
     auto monitor = client().window(req);
     if (monitor.error) return fail(monitor.error);
+    logical_area(monitor, w.dpi);
     auto& m = monitor.window;
     return position(c, w, {w.hwnd, 0, m.x, m.y, m.width, m.height, no_order | show}, 3, std::move(done));
 }
@@ -257,6 +271,7 @@ NTSYS(NtUserSetWindowPlacement) {
     auto hwnd = current.window.hwnd;
     WindowInfo normal{};
     normal.hwnd = hwnd;
+    normal.dpi = current.window.dpi;
     normal.style = current.window.style & ~(minimized | maximized);
     normal.exstyle = current.window.exstyle;
     normal.menu = current.window.menu;

@@ -43,7 +43,7 @@ void init_metrics(UserShared& view, u16 dpi) {
         // Scale the measured 96-DPI zh-CN cells, not the bitmap stock font.
         auto px = [scale](u32 n) { return i32((n*scale + 48)/96); };
         view.dpi_info[row] = {row > 1, px(1), stock_font_handle(message_font_slot + row), px(7), px(17),
-                              stock_font_handle(13 + 1),px(8),px(16),system_text_metric,0};
+                              stock_font_handle(13 + 1),px(8),px(16),scaled_system_metric(scale),0};
     }
     sm[5] = sm[6] = 1; // border
     sm[7] = sm[8] = 3; // fixed frame
@@ -354,9 +354,9 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     w.pid = static_cast<u32>(info.pid);
     w.tid = static_cast<u32>(info.tid);
     w.band = 1;
-    w.dpi = view_->monitors[0].dpi;
+    w.dpi = w.effective_dpi = static_cast<u16>(info.dpi);
     w.monitor = view_->monitors[0].handle;
-    w.dpi_context = 0x12; // per-monitor aware, no coordinate virtualization
+    w.dpi_context = info.dpi_context;
     w.extra = client_extra ? window_extra_size(extra) : extra;
     w.fnid = static_cast<u16>(info.fnid);
     w.cls = offsetof(UserShared, classes) + index * sizeof(UserWindowClass);

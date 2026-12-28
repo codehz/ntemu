@@ -23,6 +23,7 @@ struct WindowInfo {
     u64 hwnd = 0, parent = 0, owner = 0, pid = 0, tid = 0, instance = 0, proc = 0, menu = 0, userdata = 0;
     u32 atom = 0, style = 0, exstyle = 0;
     u32 fnid = 0, class_style = 0;
+    u32 dpi = 96, dpi_context = 0;
     u64 class_instance = 0;
     u64 class_small_icon = 0, class_large_icon = 0, class_cursor = 0, class_background = 0;
     u64 class_menu = 0; // Resource ID only; named menus stay in the registering process.

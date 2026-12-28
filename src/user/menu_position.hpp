@@ -2,28 +2,28 @@
 #include <algorithm>
 #include <span>
 #include "csr.hpp"
+#include "position.hpp"
 #include "user_table.hpp"
 
 namespace nt {
 namespace menu_position {
-// USER monitor rectangles and popup dimensions are already in desktop logical
-// coordinates. Applying the output DPI here would scale them a second time.
+// Anchors and popup sizes are already in the owner's coordinate space.
 inline void place(std::span<const UserMonitor> monitors, int& x, int& y,
-                  int width, int height, u32 flags, int parent_width) {
+                  int width, int height, u32 flags, int parent_width, u32 dpi = 0) {
     // An exclusive parent edge on a monitor seam belongs to the parent's side.
     const i64 px = i64(x) - (parent_width > 0);
     const i64 py = y;
     UserWindow::Rect work{};
     unsigned __int128 best = -1;
     for (const auto& monitor : monitors) {
-        auto b = monitor.bounds;
+        auto b = dpi ? monitor_bounds(monitor.bounds, monitor.dpi, dpi) : monitor.bounds;
         if (b.left >= b.right || b.top >= b.bottom) continue;
         i64 dx = px - std::clamp<i64>(px, b.left, b.right - 1);
         i64 dy = py - std::clamp<i64>(py, b.top, b.bottom - 1);
         auto distance = __int128(dx) * dx + __int128(dy) * dy;
         if (static_cast<unsigned __int128>(distance) >= best) continue;
         best = distance;
-        work = monitor.work;
+        work = dpi ? monitor_bounds(monitor.work, monitor.dpi, dpi) : monitor.work;
         if (work.left >= work.right || work.top >= work.bottom) work = b;
         if (!distance) break;
     }
@@ -50,10 +50,10 @@ inline void place(std::span<const UserMonitor> monitors, int& x, int& y,
 }
 }  // namespace menu_position
 
-inline void place_menu(int& x, int& y, int width, int height, u32 flags, int parent_width) {
+inline void place_menu(int& x, int& y, int width, int height, u32 flags, int parent_width, u32 dpi) {
     auto view = user_view();
     if (!view) return;
     auto count = std::min(view->display.count, UserShared::monitor_limit);
-    menu_position::place({view->monitors, count}, x, y, width, height, flags, parent_width);
+    menu_position::place({view->monitors, count}, x, y, width, height, flags, parent_width, dpi);
 }
 }  // namespace nt

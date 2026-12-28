@@ -42,7 +42,35 @@ void Presentation::start(Server& srv) {
         return;
     }
     socket = pair[0];
+    output_deadline = Clock::now() + std::chrono::seconds(2);
     srv.watch_fd(socket);
+}
+
+// USER32 reads SERVERINFO directly, including before the first CreateWindow.
+// Defer just this client's mapping reply, never the server's epoll loop.
+bool Presentation::await_output(Server& srv, NtSession& s, Conn& conn) {
+    if (!s.id || s.id != srv.ss.sessions.active_console_id || !outputs.empty()) return false;
+    start(srv);
+    if (retry == Clock::time_point::max()) {
+        auto backend = getenv("NTEMU_DISPLAY"), value = getenv("NTEMU_HEADLESS_DPI");
+        if (backend && !strcmp(backend, "headless") && value) {
+            char* end;
+            long dpi = strtol(value, &end, 10);
+            if (!*end && dpi >= 96 && dpi <= 480) {
+                DisplayPacket p{};
+                p.kind = DisplayPacket::Output;
+                p.flags = DisplayPacket::DevicePixels;
+                p.hwnd = 1;
+                p.width = 1920;
+                p.height = 1080;
+                p.scale = (dpi * 120 + 48) / 96;
+                event(s, p);
+            }
+        }
+    }
+    if (socket < 0 || Clock::now() >= output_deadline) return false;
+    output_waiters[conn.fd] = conn.serial;
+    return true;
 }
 
 void Presentation::disconnect(Server& srv) {
@@ -70,6 +98,7 @@ void Presentation::send(Server& srv, DisplayPacket p) {
         ++view.revision;
     }
     p.projection = view.projection;
+    p.render_dpi = view.render_dpi;
     p.revision = view.revision;
     p.generation = view.generation;
     if (p.kind == DisplayPacket::Pixels && p.hwnd == caret_view) {
@@ -179,6 +208,20 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
 }
 
 void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
+    if (!output_waiters.empty()) {
+        if (socket >= 0 && outputs.empty() && Clock::now() < output_deadline) {
+            wake = std::min(wake, output_deadline);
+        } else {
+            for (auto [fd, serial] : output_waiters) {
+                auto it = srv.ss.conns.find(fd);
+                if (it == srv.ss.conns.end() || it->second->serial != serial) continue;
+                BufOut out;
+                out.w32(st::SUCCESS);
+                srv.reply(*it->second, out, s.user_table->fd());
+            }
+            output_waiters.clear();
+        }
+    }
     collect_clipboard(srv);
     if (child && socket < 0) {
         if (waitpid(child, nullptr, WNOHANG) == child) child = 0;

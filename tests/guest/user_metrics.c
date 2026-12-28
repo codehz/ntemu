@@ -69,7 +69,8 @@ static void check_fonts(void) {
         CHECK(old && SelectObject(dc, system) == message);
         int metrics[15];
         CHECK(GetTextMetricsW(dc, metrics) && metrics[0] == 16 && metrics[5] == 7);
-        CHECK(metrics[0] == *(int*)(row + 40) && SelectObject(dc, old) == system);
+        CHECK(*(int*)(row + 40) == (int)((16 * scale + 48) / 96));
+        CHECK(SelectObject(dc, old) == system);
     }
     CHECK(ReleaseDC(0, dc));
 }
