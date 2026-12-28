@@ -94,7 +94,10 @@ bool dc_transfer(Call& c, Transfer mode) {
                                           .intersect(blit_bounds(d)).empty();
     if (mode == Transfer::alpha && (overlap || s.l < extent.l || s.r > extent.r ||
                                     s.t < extent.t || s.b > extent.b)) return false;
-    if (!dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
+    auto source = find(src->image, bitmap);
+    auto target = find(dst->image, bitmap);
+    bool expand = source && source->monochrome && (!target || !target->monochrome);
+    if (!expand && !dst->mapping.clip && (copy || mode == Transfer::stretch) && !d.empty() &&
         d.r-d.l == s.r-s.l && d.b-d.t == s.b-s.t) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
@@ -107,7 +110,10 @@ bool dc_transfer(Call& c, Transfer mode) {
         out.damage(b);
         return true;
     }
-    return transfer(out,d,s,extent,[&](i64 sx, i64 sy) { return *in.at(sx,sy); },overlap,mode,param);
+    return transfer(out,d,s,extent,[&](i64 sx, i64 sy) {
+        auto p = *in.at(sx,sy);
+        return expand ? swap_rb(p ? dst->attr->background : dst->attr->text) : p;
+    },overlap,mode,param);
 }
 
 NTSYS(NtGdiBitBlt) { return dc_transfer(c,Transfer::copy); }
@@ -119,6 +125,12 @@ struct DibInput {
     BitmapInfoHeader h;
     const u8* bits;
     int height, stride, first, count;
+    const u8* palette;
+    u32 colors;
+
+    static bool supported(u16 depth) {
+        return depth == 1 || depth == 4 || depth == 8 || depth == 24 || depth == 32;
+    }
 
     bool init(u64 info, u32 info_size, u64 data, u32 data_size, u32 start, u32 lines) {
         auto& vm = AddressSpace::get();
@@ -126,11 +138,17 @@ struct DibInput {
         std::memcpy(&h,gp<void>(info),sizeof(h));
         if (h.size < sizeof(h) || h.size > info_size || h.planes != 1 ||
             h.width <= 0 || h.width > 32767 || !h.height || h.height < -32767 || h.height > 32767 ||
-            (h.depth != 1 && h.depth != 24 && h.depth != 32)) return false;
+            !supported(h.depth)) return false;
         if (h.compression == 3 && h.depth == 32) {
             constexpr u32 rgb[] = {0xff0000,0xff00,0xff};
             if (info_size < 52 || !vm.readable(info,52) || std::memcmp(gp<void>(info+40),rgb,12)) return false;
         } else if (h.compression) return false;
+        if (h.depth == 4 || h.depth == 8) {
+            colors = h.used ? h.used : 1u << h.depth;
+            if (colors > (1u << h.depth) || colors * 4 > info_size - h.size ||
+                !vm.readable(info, u64(h.size) + colors * 4)) return false;
+            palette = gp<u8>(info + h.size);
+        }
         height = std::abs(h.height);
         if (start >= u32(height) || !lines) return false;
         first = start;
@@ -146,6 +164,13 @@ struct DibInput {
         i64 line = h.height > 0 ? height-1-y : y;
         if (h.depth == 1) return bits[(line-first)*stride+x/8] & (0x80 >> (x%8)) ? white : 0;
         u32 value = 0;
+        if (h.depth == 4 || h.depth == 8) {
+            auto row = bits + (line-first)*stride;
+            // Packed pixels start in the high nibble. RGBQUAD's fourth byte is reserved.
+            u32 index = h.depth == 8 ? row[x] : (row[x/2] >> (x%2 ? 0 : 4)) & 15;
+            if (index < colors) std::memcpy(&value, palette + index*4, 3);
+            return value;
+        }
         std::memcpy(&value,bits+(line-first)*stride + x*(h.depth/8),h.depth/8);
         return value;
     }
@@ -159,7 +184,7 @@ NTSYS(NtGdiCreateDIBitmapInternal) {
         if (!(c.arg32(3) & 2)) return make_bitmap(width, height, 0);
         if (!AddressSpace::get().readable(c.arg(5), sizeof(BitmapInfoHeader))) return 0;
         auto h = *gp<BitmapInfoHeader>(c.arg(5));
-        if (h.planes != 1 || (h.depth != 1 && h.depth != 24 && h.depth != 32)) return 0;
+        if (h.planes != 1 || !DibInput::supported(h.depth)) return 0;
         auto handle = make_bitmap(width, height, 0);
         if (handle) find(handle, bitmap)->monochrome = h.depth == 1;
         return handle;

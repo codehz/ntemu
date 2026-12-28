@@ -64,6 +64,18 @@ void mainCRTStartup(void) {
     CHECK(!GdiAlphaBlend(dst, 0, 0, 2, 1, dst, 1, 0, 2, 1, 0x00ff0000));
     CHECK(!GdiAlphaBlend(dst, 0, 0, 1, 1, src, 3, 0, 2, 1, 0x00ff0000));
 
+    // Odd-width packed rows, high nibble first, RGBQUAD padding is not alpha.
+    struct { Info header; DWORD palette[3]; } indexed = {
+        {sizeof(Info), 3, 2, 1, 4, 0, 0, 0, 0, 3, 0}, {0, 0xff112233, 0x445566}};
+    DWORD packed[] = {0x1021, 0x2012};
+    CHECK(SetDIBitsToDevice(dst, 0, 0, 3, 2, 0, 0, 0, 2, packed, &indexed.header, 0) == 2);
+    CHECK(GdiFlush() && d[0] == 0x445566 && d[1] == 0x112233 && d[2] == 0x112233);
+    indexed.header.bpp = 8;
+    indexed.header.height = -1;
+    DWORD indices = 0x020001;
+    CHECK(StretchDIBits(dst, 0, 0, 3, 1, 0, 0, 3, 1, &indices, &indexed.header, 0, COPY) == 1);
+    CHECK(GdiFlush() && d[4] == 0x112233 && !d[5] && d[6] == 0x445566);
+
     // A three-byte scan padded to four; the padding is not alpha.
     DWORD rows[] = {0xaabbccdd, 0xee123456};
     info.width = 1;
