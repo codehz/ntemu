@@ -44,19 +44,39 @@ using Transparent = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, void*, v
 using Alpha = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, void*, void*, Rect*, Rect*, Blend*);
 using Gradient = int (__attribute__((ms_abi)) *)(SurfObj*, void*, void*, Vertex*, u32, u32*, u32, Rect*, Point*, u32);
 using Stretch = int (__attribute__((ms_abi)) *)(SurfObj*, SurfObj*, SurfObj*, void*, void*, void*, Point*, Rect*, Rect*, Point*, u32);
-struct Engine { Copy copy; Blt blt; Transparent transparent; Alpha alpha; Gradient gradient; Stretch stretch; };
+struct Xlate;
+struct Clip;
+using GetPalette = u32 (__attribute__((ms_abi)) *)(Xlate*,u32,u32,u32*);
+using EnumStart = u32 (__attribute__((ms_abi)) *)(Clip*,int,u32,u32,u32);
+using EnumNext = int (__attribute__((ms_abi)) *)(Clip*,u32,void*);
+struct Engine {
+    Copy copy; Blt blt; Transparent transparent; Alpha alpha; Gradient gradient; Stretch stretch;
+    GetPalette palette; EnumStart start; EnumNext next;
+};
 
-// The default XLATEOBJ at Gre::Base::Globals()+0x11c8 needs XO_TRIVIAL.
-struct Session {
-    u8 prefix[0x11c8];
+struct Palette {
+    u64 header[3];
+    u32 flags, entries;
+    u8 reserved[0x70-0x20];
+    u32* channels;
+};
+static_assert(offsetof(Palette,channels) == 0x70);
+struct Xlate {
     u32 unique;
     u16 flags = 1, src_type, dst_type;
     u32 entries;
     void* table;
-    void* private_tables[3];
+    u64 reserved[2];
     void* source_palette;
     void* target_palette;
+    void* extra_palette;
 };
+static_assert(offsetof(Xlate,source_palette) == 0x28 && offsetof(Xlate,target_palette) == 0x30);
+struct Session {
+    u8 prefix[0x11c8];
+    Xlate xlate;
+};
+static_assert(offsetof(Session,xlate) == 0x11c8);
 static thread_local Session session{};
 static std::atomic<unsigned> syncs, globals, thread_queries;
 void* __attribute__((ms_abi)) base_rust_globals() { return nullptr; } // C++ scan storage
@@ -174,8 +194,25 @@ Engine load(const char* file) {
     auto alpha = reinterpret_cast<Alpha>(pe_export(img.image_base,"EngAlphaBlend"));
     auto gradient = reinterpret_cast<Gradient>(pe_export(img.image_base,"EngGradientFill"));
     auto stretch = reinterpret_cast<Stretch>(pe_export(img.image_base,"EngStretchBlt"));
-    if (!copy || !blt || !transparent || !alpha || !gradient || !stretch) fail("export not found");
-    return {copy,blt,transparent,alpha,gradient,stretch};
+    auto palette = reinterpret_cast<GetPalette>(pe_export(img.image_base,"XLATEOBJ_cGetPalette"));
+    auto start = reinterpret_cast<EnumStart>(pe_export(img.image_base,"CLIPOBJ_cEnumStart"));
+    auto next = reinterpret_cast<EnumNext>(pe_export(img.image_base,"CLIPOBJ_bEnum"));
+    if (!copy || !blt || !transparent || !alpha || !gradient || !stretch || !palette || !start || !next)
+        fail("export not found");
+    return {copy,blt,transparent,alpha,gradient,stretch,palette,start,next};
+}
+
+void check_palettes(GetPalette palette) {
+    std::array<u32,3> rgb565{0xf800,0x07e0,0x001f}, rgb888{0xff0000,0xff00,0xff}, masks{};
+    Palette src{{},2,0,{},rgb565.data()}, dst{{},8,0,{},rgb888.data()};
+    Xlate xlate{};
+    xlate.flags = 0;
+    xlate.source_palette = &src;
+    xlate.target_palette = &dst;
+    // XO_SRCBITFIELDS and XO_DESTBITFIELDS must not alias or swap palettes.
+    if (palette(&xlate,4,3,masks.data()) != 3 || masks != rgb565) fail("source bitfields");
+    if (palette(&xlate,5,3,masks.data()) != 3 || masks != rgb888) fail("destination bitfields");
+    std::puts("PASS XLATEOBJ distinct RGB565 / RGB888 masks");
 }
 
 constexpr int width = 37, height = 19, pitch = 40;
@@ -183,14 +220,7 @@ using Pixels = std::array<u32,pitch*height>;
 Surface bitmap(Pixels& data) {
     Surface s{};
     static u32 masks[] = {0xff0000,0xff00,0xff};
-    struct Palette {
-        u64 header[3];
-        u32 flags;
-        u8 reserved[0x70-0x1c];
-        u32* channels;
-    };
-    static_assert(offsetof(Palette,channels) == 0x70);
-    static Palette bgr{{},8,{},masks}; // PAL_BGR: 0x00RRGGBB
+    static Palette bgr{{},8,0,{},masks}; // PAL_BGR: 0x00RRGGBB
     s.palette = &bgr;
     s.obj.hsurf = reinterpret_cast<u64>(data.data()); // Distinguish disjoint storage from self-blits.
     s.obj.size = {width,height};
@@ -315,8 +345,8 @@ struct Transfer {
 struct Region {
     u64 header[3]{};
     int* first;
-    int* end;
     u64 reserved{};
+    u64 scan_bytes; // Reverse enumeration starts at first + byte length, not an end pointer.
     u32 count;
 };
 struct Clip {
@@ -327,19 +357,56 @@ struct Clip {
     Region* region{};
     u8 cursor[0x50]{};
 };
-static_assert(offsetof(Clip,region) == 0x38 && offsetof(Region,count) == 0x30);
+static_assert(offsetof(Clip,region) == 0x38 && offsetof(Region,first) == 0x18);
+static_assert(offsetof(Region,scan_bytes) == 0x28 && offsetof(Region,count) == 0x30);
 
-void check_clip(Copy copy, Blt blt) {
+void check_directions(Clip& clip, EnumStart start, EnumNext next, Copy copy) {
+    constexpr Rect bands[] = {{6,4,10,6},{15,4,20,6},{8,8,18,10}};
+    constexpr int order[][3] = {{0,1,2},{1,0,2},{2,0,1},{2,1,0}};
+    for (unsigned dir = 0; dir < 4; ++dir) {
+        start(&clip,0,0,dir,0);
+        unsigned seen = 0;
+        int more;
+        do {
+            struct { u32 count; Rect rects[2]; } batch{};
+            more = next(&clip,sizeof(batch),&batch);
+            if (batch.count > 2 || (!batch.count && more)) fail("invalid clip enumeration batch");
+            for (unsigned i = 0; i < batch.count; ++i) {
+                if (seen >= 3 || std::memcmp(&batch.rects[i],&bands[order[dir][seen]],sizeof(Rect)))
+                    fail("clip enumeration order");
+                ++seen;
+            }
+        } while (more);
+        if (seen != 3) fail("missing clip rectangles");
+
+        // Read from an immutable snapshot so incorrect traversal corrupts the comparison.
+        Transfer t;
+        for (unsigned i = 0; i < t.output.size(); ++i) t.output[i] = i*701;
+        auto expected = t.output;
+        int dx = dir & 1 ? -1 : 1, dy = dir & 2 ? -1 : 1;
+        Point src{t.dst.left+dx,t.dst.top+dy};
+        for (auto r : bands)
+            for (int y = r.top; y < r.bottom; ++y)
+                for (int x = r.left; x < r.right; ++x)
+                    expected[y*pitch+x] = t.output[(y+dy)*pitch+x+dx];
+        if (!copy(&t.out.obj,&t.out.obj,&clip,nullptr,&t.dst,&src) || t.output != expected)
+            fail("clipped overlapping copy");
+    }
+    std::puts("PASS CLIPOBJ four enumeration orders and overlapping copies");
+}
+
+void check_clip(Copy copy, Blt blt, EnumStart start, EnumNext next) {
     Transfer t;
     for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*701;
     int scans[] = {0,0,4,0, 4,4,6,6,10,15,20,4, 0,6,8,0, 2,8,10,8,18,2, 0,10,height,0};
-    Region region{{},scans,std::end(scans),0,5};
+    Region region{{},scans,0,sizeof(scans),5};
     for (bool complex : {false,true}) {
         Clip clip;
         if (complex) {
             clip.complexity = 3;
             clip.fill = 3;
             clip.region = &region;
+            check_directions(clip,start,next,copy);
         }
         Point src{t.src.left,t.src.top};
         for (bool invert : {false,true}) {
@@ -405,13 +472,14 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
         return transparent(&t.out.obj,&t.in.obj,nullptr,nullptr,&t.dst,&t.src,key,0);
     },[&](int x, int y) { auto p = t.source(x,y); return p == key ? background : p; });
 
-    session.source_palette = t.in.palette;
-    session.target_palette = t.out.palette;
-    Blend blend{0,0,255,1,{},&session.unique}; // AC_SRC_OVER, AC_SRC_ALPHA
+    auto& xlate = session.xlate;
+    xlate.source_palette = t.in.palette;
+    xlate.target_palette = t.out.palette;
+    Blend blend{0,0,255,1,{},&xlate}; // AC_SRC_OVER, AC_SRC_ALPHA
     t.output.fill(0xff00ff00);
     for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = (i%4)*85*0x01010000u;
     t.verify("EngAlphaBlend",[&] {
-        return alpha(&t.out.obj,&t.in.obj,nullptr,&session.unique,&t.dst,&t.src,&blend);
+        return alpha(&t.out.obj,&t.in.obj,nullptr,&xlate,&t.dst,&t.src,&blend);
     },[&](int x, int y) {
         u32 a = t.source(x,y) >> 24;
         return 0xff000000 | (a << 16) | ((255-a) << 8);
@@ -421,29 +489,29 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
     u32 mesh[] = {0,1};
     t.output.fill(background);
     t.verify("EngGradientFill",[&] {
-        return gradient(&t.out.obj,nullptr,&session.unique,vertices,2,mesh,1,&t.dst,&t.origin,0);
+        return gradient(&t.out.obj,nullptr,&xlate,vertices,2,mesh,1,&t.dst,&t.origin,0);
     },[](int x, int) { return x*0x0c0804u; });
     t.output.fill(background);
     t.verify("EngGradientFill vertical",[&] {
-        return gradient(&t.out.obj,nullptr,&session.unique,vertices,2,mesh,1,&t.dst,&t.origin,1);
+        return gradient(&t.out.obj,nullptr,&xlate,vertices,2,mesh,1,&t.dst,&t.origin,1);
     },[](int, int y) { return y*0x181008u; });
 
     t.output.fill(background);
     for (unsigned i = 0; i < t.input.size(); ++i) t.input[i] = i*701;
     t.src = {2,1,10,5};
     t.verify("EngStretchBlt 2x",[&] {
-        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
+        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&xlate,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
     },[&](int x, int y) { return t.source(x/2,y/2); });
     Rect mirror{t.dst.right,t.dst.top,t.dst.left,t.dst.bottom};
     t.output.fill(background);
     t.verify("horizontal mirror 2x",[&] {
-        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&mirror,&t.src,nullptr,3);
+        return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&xlate,nullptr,&t.origin,&mirror,&t.src,nullptr,3);
     },[&](int x, int y) { return t.source(7-x/2,y/2); });
     for (int n : {7,25}) {
         t.src = {2,1,2+n,9};
         t.output.fill(background);
         t.verify(n == 7 ? "fractional stretch" : "fractional shrink",[&] {
-            return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&session.unique,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
+            return stretch(&t.out.obj,&t.in.obj,nullptr,nullptr,&xlate,nullptr,&t.origin,&t.dst,&t.src,nullptr,3);
         },[&](int x, int y) { return t.source((2*x+1)*n/32,y); });
     }
     if (guarded_region) fail("unreleased stretch region");
@@ -455,7 +523,8 @@ void check_effects(Transparent transparent, Alpha alpha, Gradient gradient, Stre
 int main(int argc, char** argv) {
     using namespace nt;
     if (argc != 2) fail("usage: build/engcopybits <trusted win32kfull.sys>");
-    auto [copy,blt,transparent,alpha,gradient,stretch] = load(argv[1]);
+    auto [copy,blt,transparent,alpha,gradient,stretch,palette,start,next] = load(argv[1]);
+    check_palettes(palette);
     check(copy,"full",{0,0,width,height},{0,0},false);
     check(copy,"offset",{3,4,27,16},{7,1},false);
     check(copy,"overlap down",{3,4,27,16},{1,1},true);
@@ -465,7 +534,7 @@ int main(int argc, char** argv) {
     for (unsigned rop4 : {0xaacc,0xccaa,0x8866,0xf0cc}) check_blt(blt,rop4);
     std::puts("PASS EngBitBlt 4 masked ROP4");
     check_effects(transparent,alpha,gradient,stretch);
-    check_clip(copy,blt);
+    check_clip(copy,blt,start,next);
     check_packed(copy);
     check_pattern(blt);
     auto worker = [&] { check_effects(transparent,alpha,gradient,stretch); };
