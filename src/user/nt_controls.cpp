@@ -8,6 +8,8 @@
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "image.hpp"
+#include "theme_paint.hpp"
+#include "system_colors.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 #include "window.hpp"
@@ -58,6 +60,8 @@ struct WindowBar {
     i32 min = 0, max = 100, pos = 0;
     u32 page = 0;
     i32 last() const { return i64(max) - std::max(1u, page) + 1; }
+    bool dirty = true;
+    bool operator==(const WindowBar&) const = default;
 };
 thread_local std::unordered_map<u64, WindowBar> bars;
 
@@ -93,22 +97,25 @@ struct DrawScrollPacket {
 };
 static_assert(sizeof(DrawScrollPacket) == 24);
 
-// USER32 callback 137 paints only the classic bar. The v6 assembly exports
-// the corresponding theme painter, using HWND rather than a desktop WND.
-struct ScrollExports {
-    u64 draw, detach;
+bool themed_bar() {
+    return theme_available() && session_color_mode() != ColorMode::HighContrast;
+}
+
+struct Thumb {
+    int start, length;
+    bool operator==(const Thumb&) const = default;
 };
 
-ScrollExports scroll_exports() {
-    if (common_controls_path().empty() || !(user_view()->flags & 0x10)) return {};
-    auto& vm = AddressSpace::get();
-    for (const auto& section : vm.sections()) {
-        if (!section->image || section->nt_path != common_controls_path() ||
-            vm.section_at(section->mapped_base) != section) continue;
-        return {pe_export(section->mapped_base, "DrawScrollBar"),
-                pe_export(section->mapped_base, "DetachScrollBars")};
-    }
-    return {};
+// Keep the full USER32 hit target even when the visible thumb is narrow.
+Thumb thumb(const WindowBar& bar, int extent, int button, u32 dpi) {
+    int track = extent - 2 * button;
+    i64 travel = i64(bar.last()) - bar.min;
+    if (track <= 0 || !travel) return {};
+    i64 count = i64(bar.max) - bar.min + 1;
+    int size = bar.page ? int((i64(track) * bar.page + count / 2) / count) : button;
+    size = std::min(track, std::max(frame_px(8, dpi), size));
+    int offset = int(((i64(bar.pos) - bar.min) * (track - size) + travel / 2) / travel);
+    return {button + offset, size};
 }
 
 u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
@@ -125,10 +132,19 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     int x = vertical ? right : f.left, y = vertical ? f.top : bottom;
     int thickness = frame_px(scroll_thickness, w.dpi);
     int r = vertical ? x + thickness : right, b = vertical ? bottom : y + thickness;
-    UserWindow::Rect bounds{x, y, r, b};
+    bool themed = themed_bar();
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
+            bars[hwnd * 2 + vertical].dirty = false;
             if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom, thickness);
+            if (themed) {
+                int extent = vertical ? b - y : r - x;
+                auto grip = thumb(bars[hwnd * 2 + vertical], extent, thickness, w.dpi);
+                clip_dc(dc, x, y, r, b);
+                paint_thin_scrollbar(dc, vertical, x, y, extent, thickness, grip.start, grip.length);
+                release_dc(dc);
+                return draw_axis(c, hwnd, axes, result, std::move(done));
+            }
             // During a line/page notification USER32 owns the button faces.
             // Repaint the thumb without raising a held button on SetScrollInfo.
             auto state = active_track(hwnd);
@@ -137,26 +153,6 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
                 else x += thickness, r -= thickness;
             }
             clip_dc(dc, x, y, r, b);
-            auto api = scroll_exports();
-            auto rsp = c.rsp();
-            auto rect = align_down(rsp - sizeof(bounds), 16);
-            if (api.draw && api.detach && AddressSpace::get().writable(rect, sizeof(bounds))) {
-                *gp<UserWindow::Rect>(rect) = bounds;
-                c.reg(REG_RSP) = rect;
-                auto entry = w;
-                entry.proc = api.draw;
-                // DrawScrollBar seeds its private range from GetScrollInfo.
-                // The system bar remains owned and tracked by USER32, so
-                // release the temporary control state before the next change.
-                return call_window_proc(c, entry, dc, rect, vertical, [=](Call& next, u64) mutable {
-                    next.reg(REG_RSP) = rsp;
-                    release_dc(dc);
-                    entry.proc = api.detach;
-                    return call_window_proc(next, entry, 0, 0, 0, [=](Call& last, u64) {
-                        return draw_axis(last, hwnd, axes, result, done);
-                    });
-                });
-            }
             DrawScrollPacket packet{hwnd, dc, vertical, 0};
             auto finish = [=](Call& next, NTSTATUS, u64, u32) {
                 release_dc(dc);
@@ -234,6 +230,7 @@ u64 scroll_info(Call& c, bool set) {
         }
         return 1;
     }
+    auto previous = bar;
     if (si.mask & 1) bar.min = si.min, bar.max = std::max(si.min, si.max);
     if (si.mask & 2) bar.page = si.page;
     if (si.mask & 4) bar.pos = si.pos;
@@ -246,19 +243,40 @@ u64 scroll_info(Call& c, bool set) {
     publish.window.x = bar.min;
     publish.window.y = bar.max;
     publish.value = bar.page | (u64(u32(bar.pos)) << 32);
-    if (client().window(publish).error) return 0;
+    if (previous != bar && client().window(publish).error) {
+        bar = previous;
+        return 0;
+    }
     u32 flag = c.arg32(1) ? vertical_scroll : horizontal_scroll;
     if (si.mask & 3) {
         bool show = bar.last() > bar.min || (si.mask & 8);
         if (show != bool(w.style & flag)) return show_bars(c, w, flag, show, bar.pos);
     }
-    if (c.arg32(3) && (w.style & flag) && (w.style & 0x10000000))
+    if (c.arg32(3) && (w.style & flag) && (w.style & 0x10000000)) {
+        // Inserting thousands of tree items changes the range far more
+        // often than it changes the visible thumb. Never skip WM_NCPAINT.
+        if (themed_bar() && !bar.dirty) {
+            auto f = frame_insets(w);
+            int length = c.arg32(1) ? w.height - f.top - f.bottom : w.width - f.left - f.right;
+            int button = frame_px(scroll_thickness, w.dpi);
+            if (thumb(previous, length, button, w.dpi) == thumb(bar, length, button, w.dpi)) return bar.pos;
+        }
         return draw_axis(c, w.hwnd, flag, bar.pos, {});
+    }
+    if (previous != bar) bar.dirty = true;
     return bar.pos;
 }
 NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
 NTSYS(NtUserSBGetParms) { return scroll_info(c, false); }
 } // namespace
+
+bool tracking_theme_dc(Call& c, u64 hwnd) {
+    if (!tracking_window || hwnd != tracking_window || !themed_bar()) return false;
+    // Callback 139 also requests window DCs to draw classic tracking
+    // feedback. Application DCs inside WM_*SCROLL must stay usable.
+    auto caller = AddressSpace::get().section_at(guest_caller(c));
+    return caller && caller->image && upcase(caller->nt_path).ends_with(u"\\SYSTEM32\\USER32.DLL");
+}
 
 u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion done) {
     return draw_axis(c, w.hwnd, w.style & (horizontal_scroll | vertical_scroll), result, std::move(done));

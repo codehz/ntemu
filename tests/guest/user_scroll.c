@@ -27,8 +27,10 @@ __declspec(dllimport) HANDLE GetWindowDC(HANDLE);
 __declspec(dllimport) BOOL ClientToScreen(HANDLE, int*);
 
 static HANDLE vertical, horizontal;
+__declspec(dllimport) DWORD GetSysColor(int);
 static int tracks, ends, commits, lines;
 static BOOL interactive;
+static BOOL themed;
 static int held_lines, checks, nc_down;
 static DWORD raised, down;
 __declspec(dllimport) BOOL SetCursorPos(int, int);
@@ -44,6 +46,16 @@ static ScrollInfo info(HANDLE bar) {
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == 0xa1) ++nc_down;
     if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
+    if (msg == 0x8002) {
+        HANDLE dc = GetWindowDC(hwnd);
+        CHECK(dc && GetCapture() == hwnd);
+        CHECK(GetPixel(dc, 191, 121) == GetSysColor(15));
+        CHECK(GetPixel(dc, 191, 21) == GetSysColor(17));
+        CHECK(GetPixel(dc, 186, 21) == GetSysColor(15));
+        CHECK(ReleaseDC(hwnd, dc));
+        ++checks;
+        return 0;
+    }
     if (msg == 0x8001) {
         CHECK(GetCapture() == hwnd);
         HANDLE dc = GetWindowDC(hwnd);
@@ -153,6 +165,7 @@ static BOOL interactive_mode(void) {
         ++p;
     }
     while (*p == ' ' || *p == '\t') ++p;
+    themed = same_text(p, L"--aero") || same_text(p, L"\"--aero\"");
     return same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
 }
 
@@ -175,7 +188,6 @@ static void drag(HANDLE bar, int destination) {
     CHECK(tracks >= 2 && commits == 1 && ends == 1 && !GetCapture());
 }
 
-__declspec(dllimport) DWORD GetSysColor(int);
 
 // A solid brush makes USER32 inset the track. Check both outer edges as
 // well as the interior, without assuming which color starts the tile.
@@ -239,6 +251,23 @@ static HANDLE long_list(HANDLE frame) {
 }
 
 __declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
+
+static void thin_bars(HANDLE pane) {
+    HANDLE dc = GetWindowDC(pane);
+    CHECK(dc && GetPixel(dc, 191, 121) == GetSysColor(17));
+    CHECK(GetPixel(dc, 186, 121) == GetSysColor(15));
+    CHECK(GetPixel(dc, 196, 121) == GetSysColor(15));
+    mouse(pane, 0x200, 191, 21);
+    CHECK(PostMessageW(pane, 0x8002, 0, 0));
+    mouse(pane, 0x202, 191, 0);
+    press(pane, 7, 191, 121);
+    CHECK(checks == 1 && GetScrollPos(pane, 1) == 0);
+    ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
+    CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
+    CHECK(GetPixel(dc, 91, 233) == GetSysColor(17));
+    CHECK(GetPixel(dc, 91, 228) == GetSysColor(15));
+    CHECK(ReleaseDC(pane, dc));
+}
 
 static void embedded(HANDLE pane) {
     tracks = commits = ends = 0;
@@ -370,6 +399,9 @@ void mainCRTStartup(void) {
             DispatchMessageW(&msg);
         }
         CHECK(!result);
+    } else if (themed) {
+        thin_bars(long_list(frame));
+        CHECK(DestroyWindow(frame));
     } else {
         embedded(long_list(frame));
         window_bars(frame);

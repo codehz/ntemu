@@ -276,6 +276,7 @@ NTSTATUS query(Call& c, Command op) {
     if (!writable(result, sizeof(u32)) || !writable(buf, len)) return st::ACCESS_VIOLATION;
     if (value && cls >= 3 && (buf & 7)) return st::DATATYPE_MISALIGNMENT;
     if (indexed) req.index = c.arg32(1);
+    if (op == Command::EnumKey && cls < 2) req.options = cm::kEnumWithoutStats;
     if (op == Command::QueryValue) {
         s = string_arg(c.arg(1), req.name);
         if (!ok(s)) return s;

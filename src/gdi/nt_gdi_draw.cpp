@@ -335,6 +335,44 @@ bool erase_background(u64 dc, u64 background) {
     return fill_background(*d, background);
 }
 
+void paint_thin_scrollbar(u64 dc, bool vertical, int x, int y, int extent, int width, int start, int length) {
+    auto guard = lock_gdi();
+    auto d = lookup_dc(dc);
+    if (!d || d->clip.empty()) return;
+    Canvas out(*d);
+    auto cr = out.cr;
+    const auto& colors = session_colors();
+    out.source(colors[15]);
+    cairo_paint(cr);
+    cairo_translate(cr, x, y);
+    if (!vertical) {
+        cairo_rotate(cr, -M_PI_2);
+        cairo_translate(cr, -width, 0);
+    }
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_GRAY);
+    out.source(colors[17]);
+    double center = width * .5, unit = width / 17.;
+    if (extent >= 2 * width) {
+        for (int sign : {-1, 1}) {
+            double cy = sign < 0 ? center : extent - center;
+            cairo_move_to(cr, center, cy + sign * 2.5 * unit);
+            cairo_line_to(cr, center - 4 * unit, cy - sign * 1.5 * unit);
+            cairo_line_to(cr, center + 4 * unit, cy - sign * 1.5 * unit);
+            cairo_close_path(cr);
+        }
+        cairo_fill(cr);
+    }
+    if (length) {
+        double radius = std::min(1.5 * unit, length * .5);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_width(cr, 2 * radius);
+        cairo_move_to(cr, center, start + radius);
+        cairo_line_to(cr, center, start + length - radius);
+        cairo_stroke(cr);
+    }
+    out.finish(d->clip);
+}
+
 void paint_scroll_corner(u64 dc, int x, int y, int thickness) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(dc)) {

@@ -6,6 +6,7 @@ namespace nt::cm {
 // Internal Open/QueryKey probe: Reply::granted on QueryKey indicates a
 // guest override. No process-specific data travels to the registry owner.
 inline constexpr u32 kInternetView = 0x80000000;
+inline constexpr u32 kEnumWithoutStats = 1; // EnumKey: Basic/Node information
 inline const std::u16string user_internet = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid +
     u"\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
 inline const std::u16string user_connections = user_internet + u"\\Connections";

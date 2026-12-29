@@ -202,7 +202,8 @@ NTSTATUS Tree::read(const Request& req, Reply& out) {
         auto status = index(req.key, idx);
         if (status != st::SUCCESS) return status;
         if (req.index >= idx->children.size()) return st::NO_MORE_ENTRIES;
-        return info(idx->children[req.index], out.key, true);
+        // Basic/Node enumeration must not index the next level of a large tree.
+        return info(idx->children[req.index], out.key, req.options != kEnumWithoutStats);
     }
     case Command::QueryValue:
     case Command::EnumValue: {

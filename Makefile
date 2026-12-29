@@ -211,7 +211,7 @@ build/theme_host.o: src/user/theme_host.c Makefile
 	    --rename-section .data=.rodata,alloc,load,readonly,data,contents theme_host.pe theme_host.o
 
 .PHONY: user-theme
-user-theme: all build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe
+user-theme: all build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe build/tests/user_scroll.exe
 	python3 tests/user_theme.py
 
 GUI_TESTS += user_theme
