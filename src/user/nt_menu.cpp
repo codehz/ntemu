@@ -8,6 +8,8 @@
 #include "menu_layout.hpp"
 #include <cairo/cairo.h>
 #include <unistd.h>
+#include "callback.hpp"
+#include "image.hpp"
 #include "menu.hpp"
 #include "menu_text.hpp"
 #include "system_colors.hpp"
@@ -22,6 +24,18 @@
 #include "vm.hpp"
 
 namespace nt {
+// Win11 x64 __ClientLoadMenu. USER32 selects the MUI resource and parses
+// the template; names are either integer IDs or guest string pointers.
+u64 load_menu_resource(Call& c, u64 module, u64 name, WindowCompletion done) {
+    struct LoadMenu { u64 capture[5], module, reserved, name; } packet{{}, module, 0, name};
+    auto complete = [done = std::move(done)](Call& next, NTSTATUS status, u64 output, u32 size) {
+        if (!ok(status) || size != 24 || !AddressSpace::get().readable(output, size)) return done(next, 0);
+        return done(next, *gp<u64>(output));
+    };
+    auto status = dispatch_user_callback(c, 76, &packet, sizeof(packet), complete);
+    return ok(status) ? 0 : complete(c, status, 0, 0);
+}
+
 namespace {
 u64 fail(u32 error) {
     *gp<u32>(t_self->teb + 0x68) = error;
@@ -820,12 +834,7 @@ NTSYS(NtUserEndMenu) {
     return 1;
 }
 
-struct SystemItem { u32 id; const char16_t* text; };
-constexpr SystemItem system_items[] = {
-    {0xf120, u"&Restore"}, {0xf010, u"&Move"}, {0xf000, u"&Size"},
-    {0xf020, u"Mi&nimize"}, {0xf030, u"Ma&ximize"}, {0, u""},
-    {0xf060, u"&Close\tAlt+F4"},
-};
+constexpr u32 system_commands[] = {0xf120, 0xf010, 0xf000, 0xf020, 0xf030, 0xf060};
 
 bool available(const WindowInfo& w, u32 id) {
     bool iconic = w.style & (1u << 29), zoomed = w.style & 0x01000000;
@@ -844,67 +853,69 @@ bool available(const WindowInfo& w, u32 id) {
 struct SystemMenu { u64 handle; u32 style; };
 thread_local std::map<u64, SystemMenu> system_menus;
 
-// Measurements can call back into the guest. Allocate the HMENU only after
-// the last callback and recheck the owner before publishing anything.
-struct SystemBuild {
-    u64 hwnd;
-    WindowCompletion done;
-    UserMenuItem items[std::size(system_items)]{};
-};
-
-u64 build_system(Call& c, const std::shared_ptr<SystemBuild>& build, size_t i) {
-    if (i < std::size(system_items)) {
-        auto& v = build->items[i];
-        v.id = system_items[i].id;
-        if (!v.id) {
-            v.type = 0x800;
-            return build_system(c, build, i + 1);
-        }
-        return measure_menu(c, MenuLabel(system_items[i].text),
-            [build, i](Call& next, int caption, int shortcut, int height) {
-                auto& item = build->items[i];
-                item.caption_width = caption;
-                item.shortcut_width = shortcut;
-                item.text_height = height;
-                return build_system(next, build, i + 1);
-            });
-    }
-    auto target = window(build->hwnd);
-    auto& w = target.window;
-    if (target.error || !(w.style & 0x80000)) return 0;
-    auto found = system_menus.find(w.hwnd);
-    if (found != system_menus.end() && valid_menu(found->second.handle))
-        return build->done(c, found->second.handle);
-    auto handle = client().create_menu(true);
-    if (!handle) return fail(1456);
-    for (size_t j = 0; j < std::size(system_items); ++j) {
-        auto& item = build->items[j];
-        item.state = available(w, item.id) ? 0 : 3;
-        if (item.id == 0xf060) item.state |= 0x1000; // MFS_DEFAULT
-        if (client().change_menu(handle, 1, j, 0x543, item, system_items[j].text) == UINT32_MAX) {
-            client().destroy_menu(handle);
-            return fail(1456);
+u64 load_system_menu(Call& c, u64 hwnd, WindowCompletion done) {
+    auto& vm = AddressSpace::get();
+    u64 module = 0;
+    for (const auto& s : vm.sections()) {
+        if (s->image && upcase(s->nt_path).ends_with(u"\\SYSTEM32\\USER32.DLL") &&
+            vm.section_at(s->mapped_base) == s) {
+            module = s->mapped_base;
+            break;
         }
     }
-    system_menus[w.hwnd] = {handle, w.style};
-    return build->done(c, handle);
+    if (!module) return fail(126);
+    // USER32 RT_MENU 16 wraps the window system popup in a menu bar.
+    // Detach it before destroying the wrapper, just like RemoveMenu(pos=0).
+    return load_menu_resource(c, module, 16, [hwnd, done = std::move(done)](Call& next, u64 bar) -> u64 {
+        if (!valid_menu(bar)) return fail(1814);
+        auto target = window(hwnd);
+        auto& w = target.window;
+        auto found = system_menus.find(hwnd);
+        if (target.error || !(w.style & 0x80000) || w.tid != t_self->tid) {
+            client().destroy_menu(bar);
+            return 0;
+        }
+        // Text measurement can reenter the owner during LoadMenu.
+        if (found != system_menus.end() && valid_menu(found->second.handle)) {
+            client().destroy_menu(bar);
+            return done(next, found->second.handle);
+        }
+        auto shared = user_view();
+        auto base = reinterpret_cast<const u8*>(shared);
+        const auto& root = shared->menus[u16(bar)];
+        auto first = reinterpret_cast<const UserMenuItem*>(base + root.items);
+        u64 popup = root.count && first->submenu ? reinterpret_cast<const UserMenu*>(base + first->submenu)->handle : 0;
+        if (!valid_menu(popup) || client().change_menu(bar, 4, 0, 0x400, {}, {}) == UINT32_MAX) {
+            client().destroy_menu(bar);
+            return fail(1814);
+        }
+        client().destroy_menu(bar);
+        for (u32 id : system_commands) {
+            UserMenuItem item{};
+            item.state = available(w, id) ? 0 : 3;
+            if (id == 0xf060) item.state |= 0x1000; // MFS_DEFAULT
+            client().change_menu(popup, 0, id, 1, item, {}); // MIIM_STATE only
+        }
+        system_menus[hwnd] = {popup, w.style};
+        return done(next, popup);
+    });
 }
 
 u64 system_menu(Call& c, const WindowInfo& w, WindowCompletion done) {
     if (!(w.style & 0x80000) || w.tid != t_self->tid) return 0;
     auto found = system_menus.find(w.hwnd);
     if (found == system_menus.end() || !valid_menu(found->second.handle))
-        return build_system(c, std::make_shared<SystemBuild>(SystemBuild{w.hwnd, std::move(done)}), 0);
+        return load_system_menu(c, w.hwnd, std::move(done));
     auto& cached = found->second;
     // Preserve application overrides unless the corresponding capability changed.
     if (cached.style != w.style) {
         WindowInfo old;
         old.style = cached.style;
         old.class_style = w.class_style;
-        for (auto& item : system_items) {
-            bool enabled = available(w, item.id);
-            if (enabled != available(old, item.id))
-                client().change_menu(cached.handle, 2, item.id, enabled ? 0 : 3, {}, {});
+        for (u32 id : system_commands) {
+            bool enabled = available(w, id);
+            if (enabled != available(old, id))
+                client().change_menu(cached.handle, 2, id, enabled ? 0 : 3, {}, {});
         }
         cached.style = w.style;
     }

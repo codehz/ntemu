@@ -223,17 +223,9 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     w.parent = c.arg(9);
     w.menu = loaded_menu ? loaded_menu : c.arg(10);
     if (!w.menu && cls->menu_wide && (w.style & 0xc0000000u) != 0x40000000u) {
-        // Win11 x64 __ClientLoadMenu: pass the registered resource name
-        // in the guest address space. USER32 resolves MUI and template format.
-        struct LoadMenu { u64 capture[5], module, reserved, name; };
-        LoadMenu packet{{}, cls->instance, 0, cls->menu_wide};
-        auto complete = [](Call& next, NTSTATUS status, u64 output, u32 size) -> u64 {
-            if (!ok(status) || size != 24 || !AddressSpace::get().readable(output, size)) return 0;
-            auto handle = *gp<u64>(output);
+        return load_menu_resource(c, cls->instance, cls->menu_wide, [](Call& next, u64 handle) -> u64 {
             return handle ? create_window(next, false, handle) : 0;
-        };
-        auto status = dispatch_user_callback(c, 76, &packet, sizeof(packet), complete);
-        return ok(status) ? 0 : fail(1814);
+        });
     }
     if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
     w.dpi_context = current_dpi_context();

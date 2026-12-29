@@ -468,8 +468,26 @@ void mainCRTStartup(void) {
     HANDLE system = GetSystemMenu(hwnd, 0);
     CHECK(system && system != bar && system == GetSystemMenu(hwnd, 0));
     CHECK(GetMenuItemID(system, 0) == 0xf120 && GetMenuItemID(system, 6) == 0xf060);
+    // Compare the complete labels, including mnemonic markers and shortcuts,
+    // with the current UI language rather than assuming an English menu.
+    HANDLE template_bar = LoadMenuW(user, (const WORD*)16);
+    HANDLE reference = GetSubMenu(template_bar, 0);
+    CHECK(reference && reference != system && count(system) == count(reference));
+    WORD expected[128], actual[128], close_key = 0;
+    for (int i = 0; i < count(reference); ++i) {
+        DWORD id = GetMenuItemID(reference, i);
+        CHECK(GetMenuItemID(system, i) == id);
+        if (!id) continue;
+        CHECK(GetMenuStringW(reference, id, expected, 128, 0) > 0);
+        CHECK(GetMenuStringW(system, id, actual, 128, 0) > 0 && same_text(actual, expected));
+        if (id == 0xf060) {
+            for (int j = 0; expected[j] && expected[j] != '\t'; ++j)
+                if (expected[j] == '&') { close_key = expected[j + 1]; break; }
+        }
+    }
+    CHECK(destroy(template_bar) && valid(system));
     CHECK(EnableMenuItem(system, 0xf030, 3) == 3); // No WS_MAXIMIZEBOX.
-    CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
+    CHECK(close_key && PostMessageW(hwnd, 0x100, close_key, 0));
     DefWindowProcW(child, 0x106, ' ', 0);
     CHECK(close_requests == 2 && !GetCapture() && GetMenu(hwnd) == bar);
     CHECK(!GetSystemMenu(hwnd, 1) && !valid(system));
