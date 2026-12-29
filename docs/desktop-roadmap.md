@@ -125,7 +125,9 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 32 位图标的半透明边缘按覆盖率与背景混合，避免浅色背景上出现粉绿杂边。`user_icons` 无头回读白底上的透明、半透明像素，并检查单独绘制图像时保留原始颜色。
 
-**UxTheme 首个里程碑（独立会话、离屏按钮）**：`make user-theme` 使用同镜像 x64 UxTheme 10.0.26100.9444、Aero 和中文 MUI；旧 rootfs 需要重新提取主题资源。`build/nttheme.exe` 在 Console 会话发布原版主题，两个 v6 客户端同时打开 BUTTON、读取背景类型与文字色、绘制普通、悬停、按下、禁用和默认按钮。发布进程 `--stop` 后新进程验证经典回退，默认桌面仍为经典模式。
+**UxTheme 首个里程碑（独立会话、离屏按钮）**：默认使用经典模式。运行 `NTEMU_THEME=1 build/ntemu notepad.exe` 即可启用内置主题发布者，无需另启程序。开关只在新建 server 时读取，同一 `NTEMU_SERVER` 的所有应用共享设置；要并行比较两种模式，请指定不同的 socket 路径。首个应用等待主题就绪，加载失败或超时（15 秒）则继续使用经典模式。发布者不阻止 server 空闲退出。
+
+`make user-theme` 使用同镜像 x64 UxTheme 10.0.26100.9444、Aero 和中文 MUI；旧 rootfs 需要重新提取主题资源。离屏测试覆盖默认经典模式、首个应用自动启用、两个 v6 客户端同时打开 BUTTON、读取背景类型与文字色、绘制普通、悬停、按下、禁用和默认按钮，以及最后一个应用退出后的自动清理。
 
 96 DPI、80×24、32 位自顶向下 DIB，底色 `0xffd0d0d0`。Windows 26300.10251 的 SSH 会话没有活动主题；对照值来自在 Windows GDI 回放原版 DLL 生成的五条绘制流及源位图，不是 Windows 交互会话的独立 UxTheme 截图。Xvfb 使用 `NTEMU_DISPLAY=x11 xvfb-run -a make user-theme`，仍然回读离屏像素，不代表宿主可见窗口或人工视觉验收。尚未覆盖运行中应用热切换、完整 Themes 服务、通用 API Hook、菜单和非客户区样式。
 
@@ -133,15 +135,15 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX5 标准控件与滚动条**：v6 清单下的 ListBox 和 ScrollBar 支持按需注册。主题活动时窗口滚动条交给原版 COMCTL32 绘制，保留 USER32 的滚动范围、捕获和跟踪；未启用主题仍使用经典路径。`user_common6 --aero` 检查独立滚动条位置和列表选中项。Xvfb 96/192 DPI 检查原版注册表编辑器和记事本的窗口、滚动条及查找对话框，不代表真实桌面人工验收。
 
-**UX6 会话主题切换**：在同一 `NTEMU_SERVER` 下启动 `build/ntemu build/nttheme.exe`，另用 `--classic`、`--aero` 切换，`--stop` 退出。发布进程输出 `Classic ready` 或 `Aero ready` 后表示已发布，应用随后处理通知。`make user-theme` 检查同一进程父子窗口的主题变更、重新打开 BUTTON、五种状态像素及停用回退。Xvfb 使用同一个记事本查找窗口检查切换前后外观。仅在已装载的 Aero 和经典模式之间切换，不是 SCM 托管的完整 Themes 服务或任意样式文件热替换。
+**UX6 会话主题切换**：`make user-theme` 用会话内的控制事件切换经典模式、恢复 Aero、停止发布，检查同一进程父子窗口的主题变更、重新打开 BUTTON、五种状态像素及停用回退。Xvfb 使用同一个记事本查找窗口检查切换前后外观。仅在已装载的 Aero 和经典模式之间切换，不是 SCM 托管的完整 Themes 服务或任意样式文件热替换。
 
 **UX7 菜单和非客户区**：活动主题下使用原版 MENU 与 WINDOW 部件绘制菜单栏、弹窗、选中项、分隔线、勾选及子菜单标记、标题栏、边框与系统按钮。保留菜单文字、快捷键、命中区域和经典回退。Xvfb 在 96/192 DPI 检查原版记事本和注册表编辑器的菜单展开及窗口装饰；不含 DWM 合成、阴影或实体桌面人工验收。
 
-**UX8 个性化**：启动 `build/ntemu build/nttheme.exe`，在同一 `NTEMU_SERVER` 下用 `--light`、`--dark`、`--high-contrast` 临时切换，`--reload` 重新读取模拟 HKCU，不修改注册表。启动时 `NTEMU_COLOR_MODE=light|dark|high-contrast` 优先于注册表。`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` 控制应用配色，`SystemUsesLightTheme` 控制窗口装饰；`Control Panel\Accessibility\High Contrast` 的 `Flags` 低位优先启用高对比度并停用 Aero。发布者监听 HKCU 的配色变化，应用随后异步刷新。
+**UX8 个性化**：`NTEMU_THEME=1 NTEMU_COLOR_MODE=dark build/ntemu notepad.exe` 启用深色主题。启动时 `NTEMU_COLOR_MODE=light|dark|high-contrast` 优先于注册表；单设配色不会启动主题发布者。`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 的 `AppsUseLightTheme` 控制应用配色，`SystemUsesLightTheme` 控制窗口装饰；`Control Panel\Accessibility\High Contrast` 的 `Flags` 低位优先启用高对比度并停用 Aero。发布者监听 HKCU 的配色变化，应用随后异步刷新。
 
 深色窗口使用原版 UxTheme 沉浸式偏好、Explorer 树和列表、DarkTheme 控件及 `DarkMode::Menu` 弹窗。`make user-theme` 检查原版按钮、窗口授权、应用覆盖、同窗口通知和既有画刷的像素变化。Xvfb 在 96/192 DPI 验证运行中的记事本切换，区别于实体桌面验收。
 
-**UX8 动态强调色**：`nttheme.exe` 监听模拟 HKCU `Software\Microsoft\Windows\DWM\AccentColor`（DWORD，AABBGGRR）。文本选区和系统菜单高亮跟随强调色，文字按亮度选择黑白；删除值恢复当前模式默认色。高对比度保留专用黄底黑字，退出后使用最新强调色。Xvfb 在 96/192 DPI 检查记事本选区和查找窗口禁用按钮文字。未改写 `.msstyles` 中固定颜色的图像资源。
+**UX8 动态强调色**：内置发布者监听模拟 HKCU `Software\Microsoft\Windows\DWM\AccentColor`（DWORD，AABBGGRR）。文本选区和系统菜单高亮跟随强调色，文字按亮度选择黑白；删除值恢复当前模式默认色。高对比度保留专用黄底黑字，退出后使用最新强调色。Xvfb 在 96/192 DPI 检查记事本选区和查找窗口禁用按钮文字。未改写 `.msstyles` 中固定颜色的图像资源。
 
 **UX8 沉浸式颜色与高 DPI**：模拟 HKCU `Software\Microsoft\Windows\CurrentVersion\Explorer\Accent` 下有完整的 32 字节 `AccentPalette` 时，使用原版 UxTheme 的 `ImmersiveSystemAccentDark1`（浅色应用）和 `ImmersiveSystemAccentLight1`（深色应用）选择选区资源，缺失时沿用 DWM 强调色。高对比度仍使用专用配色。Xvfb 在 96/192 DPI 验证选区切换及 Aero 标题按钮和滚动条箭头的居中图符，不改写主题文件。
 

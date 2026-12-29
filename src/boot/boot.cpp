@@ -189,6 +189,9 @@ static void put_ustr(u64 at, u64& pool, const std::u16string& s, u16 capacity = 
     pool += align_up(std::max<size_t>(capacity, s.size() * 2 + 2), 8);
 }
 
+static std::shared_ptr<SectionImage> image_from_fd(int fd, const std::string& host,
+                                                   const std::u16string& nt_path, NTSTATUS& status);
+
 std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status) {
     ResolvedPath rp;
     status = resolve_nt_path(nt_path, rp);
@@ -202,11 +205,16 @@ std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, 
         status = st::ACCESS_DENIED;
         return nullptr;
     }
+    return image_from_fd(fd, rp.host, nt_path, status);
+}
+
+static std::shared_ptr<SectionImage> image_from_fd(int fd, const std::string& host,
+                                                   const std::u16string& nt_path, NTSTATUS& status) {
     auto sec = std::make_shared<SectionImage>();
     sec->image = true;
     sec->fd = fd;
     sec->owns_fd = true;
-    sec->host_path = rp.host;
+    sec->host_path = host;
     sec->nt_path = nt_path;
     sec->attrs = SEC_IMAGE;
     sec->prot = PAGE_EXECUTE_WRITECOPY;
@@ -499,7 +507,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
 
     // The program.
     std::u16string image_nt = dos_to_nt(spec.image);
-    g_exe = open_image_section(image_nt, s);
+    g_exe = spec.image_fd >= 0 ? image_from_fd(spec.image_fd, {}, image_nt, s)
+                               : open_image_section(image_nt, s);
     if (!g_exe) {
         logf("fatal: cannot open %s (0x%x)", narrow(spec.image).c_str(), s);
         _exit(70);
@@ -672,7 +681,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         } else env = default_environment();
         for (auto& e : env) env_chars += e.size() + 1;
     }
-    const std::u16string image_dos = host_to_dos(g_exe->host_path);
+    const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);
     u64 pp_extra = env_chars * 2 + (cmdline.size() + image_dos.size() * 3 + cwd.size() + ids.desktop.size() + 32) * 2 + 0x1000;
     u64 pp = alloc_guest(align_up(upp::Size + pp_extra, 0x1000));
     u64 pool = pp + align_up(upp::Size, 16);

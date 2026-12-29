@@ -2,6 +2,7 @@
 // standing in for the NT kernel.
 #include <limits.h>
 #include <sys/prctl.h>
+#include <sys/mman.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -31,13 +32,29 @@ static void usage() {
                  "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
                  "  -v, -vv        same as --log 2 / --log 3\n"
                  "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
-                 "Environment: NTEMU_ROOT, NTEMU_LOG.\n");
+                 "Environment: NTEMU_ROOT, NTEMU_LOG, NTEMU_THEME=1 (enable Aero on server startup).\n");
     std::exit(2);
 }
 
 static bool host_file(const std::string& p) {
     struct stat sb;
     return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
+}
+
+extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
+
+static int theme_host(const char* root) {
+    fs_init(root);
+    AddressSpace::get().init();
+    trap_init();
+    BootSpec spec;
+    spec.image = spec.cmdline = u"C:\\Windows\\System32\\themehost.exe";
+    spec.cwd = u"C:\\Windows\\System32";
+    spec.console_decided = true;
+    spec.image_fd = ::memfd_create("ntemu-theme", MFD_CLOEXEC);
+    auto size = _binary_theme_host_pe_end - _binary_theme_host_pe_start;
+    if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_theme_host_pe_start, size) != size) return 70;
+    boot(spec);
 }
 
 int main(int argc, char** argv) {
@@ -68,6 +85,7 @@ int main(int argc, char** argv) {
 #define PR_SET_PTRACER_ANY ((unsigned long)-1)
 #endif
     ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (argc == 3 && !std::strcmp(argv[1], "--theme-host")) return theme_host(argv[2]);
     if (argc >= 6 && std::string(argv[1]) == "--child") {
         signal(SIGPIPE, SIG_IGN);
         g_verbose = std::atoi(argv[5]);

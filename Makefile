@@ -73,6 +73,7 @@ build/ntpac: tools/pac.cpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape $(if $(GIO_FLAGS),-DHAVE_GIO $(GIO_FLAGS))
 
+OBJS += build/theme_host.o
 build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll build/ntpac
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
@@ -194,14 +195,17 @@ build/tests/user_common6.exe: tests/guest/user_common.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_common6.obj
 	$(LLD_WIN) build/tests/user_common6.obj /out:$@
-build/nttheme.exe: tools/nttheme.c tests/guest/win.h
+# The publisher is data in ntemu, not a separately installed program.
+build/theme_host.o: src/user/theme_host.c Makefile
 	@mkdir -p build
-	$(TEST_CLANG_WIN) $< -o build/nttheme.obj
-	$(LLD_WIN) build/nttheme.obj /usr/lib/wine/x86_64-windows/libntdll.a \
-	    /usr/lib/wine/x86_64-windows/libadvapi32.a /out:$@
+	$(CLANG_WIN) -ffreestanding $< -o build/theme_host.obj
+	$(LLD_WIN) build/theme_host.obj /usr/lib/wine/x86_64-windows/libntdll.a \
+	    /usr/lib/wine/x86_64-windows/libadvapi32.a /out:build/theme_host.pe
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+	    --rename-section .data=.rodata,alloc,load,readonly,data,contents theme_host.pe theme_host.o
 
 .PHONY: user-theme
-user-theme: all build/nttheme.exe build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe
+user-theme: all build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe
 	python3 tests/user_theme.py
 
 GUI_TESTS += user_theme

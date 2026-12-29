@@ -34,6 +34,7 @@ struct BootSpec {
     u32 console_group = 0;
     u64 std_handle[3] = {};    // 0: host fd, 1/2: console in/out, ~0: absent, else inherited handle
     bool console_decided = false;  // child process: console_sock empty means detached
+    int image_fd = -1;  // optional embedded PE; boot takes ownership
 };
 
 struct NtdllEntry {

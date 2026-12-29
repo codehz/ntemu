@@ -209,7 +209,7 @@ struct UserShared {
     ColorMode color_mode;
     bool system_dark;
     u32 color_generation;
-    // Family order matches nttheme's BUTTON, SCROLLBAR, WINDOW and MENU.
+    // Family order matches the theme host's BUTTON, SCROLLBAR, WINDOW and MENU.
     static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
     static constexpr unsigned menu_start = 11 * plateaus, image_count = 13 * plateaus;
     u32 theme_images[image_count];

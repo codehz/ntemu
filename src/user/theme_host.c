@@ -1,8 +1,27 @@
 // Session Aero publisher. Retain the atlas across classic intervals so
 // existing clients can release their old theme handles asynchronously.
-#include "../tests/guest/win.h"
+typedef unsigned long DWORD;
+typedef void* HANDLE;
+typedef int BOOL;
+typedef unsigned long long ULONG_PTR;
+typedef unsigned short WORD;
+typedef unsigned char BYTE;
+
+#define INVALID_HANDLE_VALUE ((HANDLE)-1)
+#define INFINITE ((DWORD)-1)
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
+#define STD_ERROR_HANDLE ((DWORD)-12)
 
 #define API __declspec(dllimport)
+API HANDLE GetStdHandle(DWORD);
+API BOOL WriteFile(HANDLE, const void*, DWORD, DWORD*, void*);
+API __declspec(noreturn) void ExitProcess(DWORD);
+API BOOL CloseHandle(HANDLE);
+API DWORD GetEnvironmentVariableW(const WORD*, WORD*, DWORD);
+API DWORD WaitForMultipleObjects(DWORD, HANDLE*, BOOL, DWORD);
+API HANDLE CreateEventA(void*, BOOL, BOOL, const char*);
+API HANDLE GetModuleHandleA(const char*);
+API void* GetProcAddress(HANDLE, const char*);
 API HANDLE LoadLibraryExW(const WORD*, HANDLE, DWORD);
 API HANDLE CreateFileW(const WORD*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 API void* MapViewOfFile(HANDLE, DWORD, DWORD, DWORD, ULONG_PTR);
@@ -10,8 +29,6 @@ API BOOL UnmapViewOfFile(void*);
 API DWORD NtCreateSection(HANDLE*, DWORD, void*, ULONG_PTR*, DWORD, DWORD, HANDLE);
 API DWORD GetCurrentProcessId(void);
 API BOOL ProcessIdToSessionId(DWORD, DWORD*);
-API const char* GetCommandLineA(void);
-API int lstrcmpA(const char*, const char*);
 API int lstrcmpW(const WORD*, const WORD*);
 API long RegOpenCurrentUser(DWORD, HANDLE*);
 API long RegOpenKeyExW(HANDLE, const WORD*, DWORD, DWORD, HANDLE*);
@@ -34,14 +51,14 @@ _Static_assert(sizeof(ThemeSection) == 0x414, "ThemeSection prefix");
 static ThemeSection names;
 static const WORD path[] = L"C:\\Windows\\Resources\\Themes\\aero\\aero.msstyles";
 enum { STOP, CLASSIC, AERO, RELOAD, SET_LIGHT, SET_DARK, SET_CONTRAST, COMMAND_COUNT };
-static const struct { const char *arg, *event; } commands[COMMAND_COUNT] = {
-    {"--stop", "Local\\ntemu.theme.stop"},
-    {"--classic", "Local\\ntemu.theme.classic"},
-    {"--aero", "Local\\ntemu.theme.aero"},
-    {"--reload", "Local\\ntemu.theme.reload"},
-    {"--light", "Local\\ntemu.theme.light"},
-    {"--dark", "Local\\ntemu.theme.dark"},
-    {"--high-contrast", "Local\\ntemu.theme.high-contrast"},
+static const char* const events[COMMAND_COUNT] = {
+    [STOP] = "Local\\ntemu.theme.stop",
+    [CLASSIC] = "Local\\ntemu.theme.classic",
+    [AERO] = "Local\\ntemu.theme.aero",
+    [RELOAD] = "Local\\ntemu.theme.reload",
+    [SET_LIGHT] = "Local\\ntemu.theme.light",
+    [SET_DARK] = "Local\\ntemu.theme.dark",
+    [SET_CONTRAST] = "Local\\ntemu.theme.high-contrast",
 };
 
 enum { LIGHT, DARK, CONTRAST, LIGHT_APPS, DARK_APPS };
@@ -142,11 +159,22 @@ static BOOL watch(HANDLE key, HANDLE event) {
     return key && event && !RegNotifyChangeKeyValue(key, 1, 1 | 4, event, 1);
 }
 
+static void diagnostic(const char* text) {
+    DWORD length = 0, written;
+    while (text[length]) ++length;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, length, &written, 0);
+}
+
+static void fatal(const char* message) {
+    diagnostic(message);
+    ExitProcess(1);
+}
+
 static void fail(const char* what, DWORD status) {
     char code[] = " 0x00000000\n";
     for (int i = 10; i >= 3; --i, status >>= 4) code[i] = "0123456789abcdef"[status & 15];
-    test_out(what);
-    test_fail(code, 1);
+    diagnostic(what);
+    fatal(code);
 }
 
 typedef BOOL (*Parameters)(DWORD, DWORD, void*, DWORD);
@@ -155,24 +183,24 @@ static HANDLE publish(Parameters set) {
     // The server currently runs desktop applications in Console (1).
     DWORD id;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &id) || id != 1)
-        test_fail("nttheme requires console session 1\n", 1);
+        fatal("theme host requires console session 1\n");
     BYTE* ux = LoadLibraryExW(L"uxtheme.dll", 0, 0x800);
     if (!ux || *(DWORD*)(ux + *(DWORD*)(ux + 60) + 8) != 0x2bcdff75)
-        test_fail("nttheme requires x64 UxTheme 10.0.26100.9444\n", 1);
+        fatal("theme host requires x64 UxTheme 10.0.26100.9444\n");
     LoadTheme load = (LoadTheme)GetProcAddress(ux, (const char*)92);
     HANDLE file = CreateFileW(path, 0x80000000, 1, 0, 3, 0, 0);
     HANDLE resources = LoadLibraryExW(path, 0, 0x22); // data file + image resource
     if (!load || file == INVALID_HANDLE_VALUE || !resources)
-        test_fail("nttheme: missing Aero resources or loader\n", 1);
+        fatal("theme host: missing Aero resources or loader\n");
     HANDLE data, session, images;
-    if (!set(0x10003, 1, 0, 0)) test_fail("nttheme: cannot request DPI resources\n", 1);
+    if (!set(0x10003, 1, 0, 0)) fatal("theme host: cannot request DPI resources\n");
     long hr = load(file, resources, path, L"NormalColor", L"NormalSize", &data, names.data, 260,
                    &session, names.session, 260, 0, &images, 0, 1);
     set(0x10003, 0, 0, 0);
     if (hr < 0) fail("Aero load (check msstyles and matching MUI)", hr);
     DWORD* header = MapViewOfFile(session, 2, 0, 0, 0);
     if (!header || !(header[0] & 1) || !header[2] || !names.data[0] || !names.session[0])
-        test_fail("nttheme: incomplete theme sections\n", 1);
+        fatal("theme host: incomplete theme sections\n");
     names.change = 0; // server assigns the generation when registering
     UnmapViewOfFile(header);
 
@@ -185,7 +213,7 @@ static HANDLE publish(Parameters set) {
     DWORD status = NtCreateSection(&section, 0xf001f, &attr, &size, 4, 0x8000000, 0);
     if (status) fail("ThemeSection create", status);
     volatile ThemeSection* view = MapViewOfFile(section, 2, 0, 0, 0);
-    if (!view) test_fail("ThemeSection map failed\n", 1);
+    if (!view) fatal("ThemeSection map failed\n");
     // Readers first check data[0]. Publish it last (x64 store ordering).
     for (int i = 259; i >= 0; --i) view->session[i] = names.session[i];
     view->change = names.change;
@@ -200,7 +228,7 @@ static void activate(void) {
     const WORD* dll = L"C:\\Windows\\System32\\uxtheme.dll";
     const WORD* entry = L"ThemeInitApiHook";
     struct { DWORD size; const WORD *dll, *entry, *dll32, *entry32; } hook = {40, dll, entry, dll, entry};
-    if (!reg || !reg(&hook)) test_fail("nttheme: USER hook failed\n", 1);
+    if (!reg || !reg(&hook)) fatal("theme host: USER hook failed\n");
 }
 
 // The pinned UxTheme exposes seven image properties per family. Holes
@@ -228,7 +256,7 @@ static void publish_images(Parameters set) {
             if (published[i][scale]) continue;
             HANDLE image = 0;
             if (bitmap(theme, families[i].part, 1, properties[scale], 1, &image) || !image) continue;
-            if (!set(0x10002, i*slots + scale, image, 0)) test_fail("nttheme: theme resource rejected\n", 1);
+            if (!set(0x10002, i*slots + scale, image, 0)) fatal("theme host: theme resource rejected\n");
             published[i][scale] = 1;
         }
         close(theme);
@@ -236,29 +264,16 @@ static void publish_images(Parameters set) {
 }
 
 void mainCRTStartup(void) {
-    const char* arg = GetCommandLineA();
-    BOOL quoted = 0;
-    while (*arg && (quoted || (*arg != ' ' && *arg != '\t'))) {
-        if (*arg++ == '"') quoted = !quoted;
-    }
-    while (*arg == ' ' || *arg == '\t') ++arg;
-    for (int i = 0; i < COMMAND_COUNT; ++i) {
-        if (!lstrcmpA(arg, commands[i].arg)) {
-            HANDLE event = OpenEventA(2, 0, commands[i].event);
-            ExitProcess(!event || !SetEvent(event));
-        }
-    }
-    if (*arg) test_fail("usage: nttheme [--stop|--classic|--aero|--reload|--light|--dark|--high-contrast]\n", 1);
     Parameters set_mode = GetProcAddress(LoadLibraryExW(L"win32u.dll", 0, 0x800), "NtUserSystemParametersInfo");
-    if (!set_mode) test_fail("nttheme: missing system parameters entry\n", 1);
+    if (!set_mode) fatal("theme host: missing system parameters entry\n");
     HANDLE section = publish(set_mode);
     HANDLE requests[COMMAND_COUNT + 1];
     for (int i = 0; i < COMMAND_COUNT; ++i) {
-        requests[i] = CreateEventA(0, 0, 0, commands[i].event);
-        if (!requests[i]) test_fail("nttheme: control event failed\n", 1);
+        requests[i] = CreateEventA(0, 0, 0, events[i]);
+        if (!requests[i]) fatal("theme host: control event failed\n");
     }
     BOOL (*deactivate)(void) = GetProcAddress(GetModuleHandleA("user32.dll"), "UnregisterUserApiHook");
-    if (!deactivate) test_fail("nttheme: missing hook removal\n", 1);
+    if (!deactivate) fatal("theme host: missing hook removal\n");
     HANDLE root = 0;
     HANDLE changed = requests[COMMAND_COUNT] = CreateEventA(0, 0, 0, 0);
     BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
@@ -266,22 +281,25 @@ void mainCRTStartup(void) {
     DWORD mode = startup_mode(observed);
     DWORD accent = immersive_accent(mode);
     activate();
-    if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
-    if (!set_mode(0x10001, accent, 0, 0)) test_fail("nttheme: accent failed\n", 1);
+    if (!set_mode(0x10000, mode, 0, 0)) fatal("theme host: color mode failed\n");
+    if (!set_mode(0x10001, accent, 0, 0)) fatal("theme host: accent failed\n");
     if (mode != CONTRAST) publish_images(set_mode);
-    test_out("Aero ready\n");
+
+    // The server closes its end of the readiness pipe after this byte.
+    DWORD written;
+    if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "R", 1, &written, 0) || written != 1)
+        fatal("theme host: readiness signal failed\n");
+
     for (;;) {
         DWORD count = COMMAND_COUNT + watching;
         DWORD command = WaitForMultipleObjects(count, requests, 0, INFINITE);
-        if (command >= count) fail("nttheme: wait", command);
+        if (command >= count) fail("theme host: wait", command);
         if (command == STOP || command == CLASSIC) {
-            if (!deactivate()) test_fail("nttheme: deactivation failed\n", 1);
+            if (!deactivate()) fatal("theme host: deactivation failed\n");
             if (command == STOP) break;
-            test_out("Classic ready\n");
         } else if (command == AERO) {
             activate();
             if (mode != CONTRAST) publish_images(set_mode);
-            test_out("Aero ready\n");
         } else {
             BOOL apply = 1;
             if (command == COMMAND_COUNT || command == RELOAD) {
@@ -295,15 +313,12 @@ void mainCRTStartup(void) {
             }
             DWORD next = immersive_accent(mode);
             if (accent != next) {
-                if (!set_mode(0x10001, next, 0, 0)) test_fail("nttheme: accent failed\n", 1);
+                if (!set_mode(0x10001, next, 0, 0)) fatal("theme host: accent failed\n");
                 accent = next;
-                if (!apply) test_out("Accent ready\n");
             }
             if (!apply) continue;
-            if (!set_mode(0x10000, mode, 0, 0)) test_fail("nttheme: color mode failed\n", 1);
+            if (!set_mode(0x10000, mode, 0, 0)) fatal("theme host: color mode failed\n");
             if (mode != CONTRAST) publish_images(set_mode);
-            test_out(mode == CONTRAST ? "High contrast ready\n" :
-                     mode == DARK || mode == DARK_APPS ? "Dark ready\n" : "Light ready\n");
         }
     }
     if (root) RegCloseKey(root);

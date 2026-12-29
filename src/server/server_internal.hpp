@@ -18,6 +18,14 @@ struct Server {
     u64 next_connection = 1;
     KernelState ss;
     std::map<u32, Presentation> displays;
+    // One interactive publisher, never a LocalSystem service. Hold ordinary
+    // connections out of epoll until its first complete atlas is available.
+    pid_t theme_child = 0;
+    int theme_ready = -1, theme_exit = -1;
+    Clock::time_point theme_deadline{};
+    void start_theme();
+    void finish_theme_start(bool ready);
+    void stop_theme();
     struct Reservation {
         u32 published = 0;
         u64 pid = 0, generation = 0;

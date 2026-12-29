@@ -162,11 +162,19 @@ static void watch_dpi(void) {
     ExitProcess(0);
 }
 
+static void signal_event(const char* name) {
+    HANDLE event = OpenEventA(2 /* EVENT_MODIFY_STATE */, 0, name);
+    CHECK(event && SetEvent(event) && CloseHandle(event));
+    ExitProcess(0);
+}
+
 static void watch(void) {
     register_class(L"ThemeWatcher", DefWindowProcW);
     HANDLE parent = create_window(L"ThemeWatcher", L"", 0);
     HANDLE child = create_window(L"ThemeWatcher", L"", parent);
     HANDLE theme = open_button();
+    HANDLE done = CreateEventA(0, 0, 0, "Local\\ntemu.user_theme.finish");
+    CHECK(done);
     test_out("watching\n");
     for (int step = 0; step < 3; ++step) {
         unsigned notified = 0;
@@ -191,6 +199,8 @@ static void watch(void) {
             test_out("classic\n");
         }
     }
+    // Keep the stopped session alive for fresh classic clients.
+    CHECK(WaitForSingleObject(done, 120000) == 0 && CloseHandle(done));
     CHECK(DestroyWindow(parent));
     ExitProcess(0);
 }
@@ -264,6 +274,13 @@ void mainCRTStartup(void) {
         ++arg;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!lstrcmpA(arg, "--signal-classic")) signal_event("Local\\ntemu.theme.classic");
+    if (!lstrcmpA(arg, "--signal-aero")) signal_event("Local\\ntemu.theme.aero");
+    if (!lstrcmpA(arg, "--signal-stop")) signal_event("Local\\ntemu.theme.stop");
+    if (!lstrcmpA(arg, "--signal-light")) signal_event("Local\\ntemu.theme.light");
+    if (!lstrcmpA(arg, "--signal-high-contrast")) signal_event("Local\\ntemu.theme.high-contrast");
+    if (!lstrcmpA(arg, "--signal-dark")) signal_event("Local\\ntemu.theme.dark");
+    if (!lstrcmpA(arg, "--finish")) signal_event("Local\\ntemu.user_theme.finish");
     if (!lstrcmpA(arg, "--watch")) watch();
     if (!lstrcmpA(arg, "--watch-dpi")) watch_dpi();
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();

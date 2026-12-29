@@ -1,35 +1,54 @@
-"""Exercise the original v6 controls and UxTheme in one isolated server."""
+"""Exercise classic controls and automatic UxTheme startup in isolated sessions."""
 import os
 import select
 import subprocess as sp
+import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 
-env = dict(os.environ, NTEMU_SERVER=str(Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'),
-           NTEMU_X11_DPI='96')
-env['NTEMU_COLOR_MODE'] = 'light'
-env.setdefault('NTEMU_DISPLAY', 'headless')
+def session(mode='light', themed=False):
+    socket = Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'
+    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_COLOR_MODE=mode)
+    env.setdefault('NTEMU_DISPLAY', 'headless')
+    env.pop('NTEMU_THEME', None)
+    if themed:
+        env['NTEMU_THEME'] = '1'
+    return env
+
+
 base = ['build/ntemu', '--log', '0']
-publisher = base + ['build/nttheme.exe']
 consumer = base + ['build/tests/user_theme.exe']
 
 
-def run(cmd):
+def run(env, cmd):
     result = sp.run(cmd, env=env, text=True, stdout=sp.PIPE, timeout=40)
     if result.returncode:
         raise RuntimeError(f'{cmd}: exit {result.returncode}: {result.stdout}')
     return result.stdout
 
 
-def expect(proc, line):
-    if not select.select([proc.stdout], [], [], 10)[0]:
+def expect(proc, line, timeout=10):
+    if not select.select([proc.stdout], [], [], timeout)[0]:
         raise TimeoutError(f'waiting for {line}')
-    actual = proc.stdout.readline().strip()
-    if isinstance(actual, bytes):
-        actual = actual.decode()
+    actual = proc.stdout.readline().strip().decode()
     if actual != line:
         raise RuntimeError(f'expected {line!r}, got {actual!r}')
+
+
+@contextmanager
+def watch(env, option, ready):
+    # The watcher is the first guest and pins this server across client launches.
+    with sp.Popen(consumer + [option], env=env, stdout=sp.PIPE, bufsize=0) as proc:
+        try:
+            expect(proc, ready, timeout=40)
+            yield proc
+            if proc.wait(timeout=10):
+                raise RuntimeError(f'{option} failed: exit {proc.returncode}')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 # Windows 26300.10251 GdiDrawStream replay of the original Aero 13x66 atlas,
@@ -38,92 +57,69 @@ reference = ('f2b02d1334062792', '6eeb8c7d5a460269', 'c27d4a0a9b891470',
              '4f5d993016142ba6', '446d1f9054dcd901')
 expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1)) + 'user_theme ok\n'
 
-if run(consumer + ['--classic']) != 'user_theme classic ok\n':
+if run(session(), consumer + ['--classic']) != 'user_theme classic ok\n':
     raise RuntimeError('expected classic initial state')
-with sp.Popen(publisher, env=env, text=True, stdout=sp.PIPE) as process:
-    try:
-        if not select.select([process.stdout], [], [], 30)[0]:
-            raise TimeoutError('theme publisher')
-        line = process.stdout.readline()
-        if line != 'Aero ready\n':
-            raise RuntimeError(f'theme publisher failed: {line}')
-        print(run(consumer + ['--immersive']), end='')
-        with sp.Popen(consumer + ['--first'], env=env, text=True, stdout=sp.PIPE) as first:
-            try:
-                second = run(consumer + ['--second'])
-                output = first.communicate(timeout=40)[0]
-                if first.returncode or output != expected or second != expected:
-                    raise RuntimeError(f'Windows replay mismatch: {output!r} vs {second!r}')
-                print(output, end='')
-            finally:
-                if first.poll() is None:
-                    first.kill()
-        if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
-            raise RuntimeError('themed common controls failed')
-        print('user_common6 Aero ok')
-        print(run(base + ['build/tests/user_menu.exe']), end='')
-        with sp.Popen(consumer + ['--watch'], env=env, stdout=sp.PIPE, bufsize=0) as watcher:
-            try:
-                expect(watcher, 'watching')
-                run(publisher + ['--classic'])
-                expect(process, 'Classic ready')
-                expect(watcher, 'classic')
-                run(consumer + ['--classic'])
-                run(publisher + ['--aero'])
-                expect(process, 'Aero ready')
-                for line in expected.splitlines()[:-1]:
-                    expect(watcher, line)
-                expect(watcher, 'restored')
-                run(publisher + ['--stop'])
-                if process.wait(timeout=10):
-                    raise RuntimeError('publisher shutdown failed')
-                expect(watcher, 'classic')
-                if watcher.wait(timeout=10):
-                    raise RuntimeError('watcher shutdown failed')
-                print('live Aero -> classic -> Aero -> stopped ok')
-            finally:
-                if watcher.poll() is None:
-                    watcher.kill()
-    finally:
-        if process.poll() is None:
-            process.kill()
 
-classic = run(consumer + ['--classic'])
-if classic != 'user_theme classic ok\n':
-    raise RuntimeError(f'classic fallback failed: {classic!r}')
-print(classic, end='')
-for control in ('user_common', 'user_common6'):
-    print(run(base + [f'build/tests/{control}.exe']), end='')
+light = session(themed=True)
+with watch(light, '--watch', 'watching') as watcher:
+    print(run(light, consumer + ['--immersive']), end='')
+    with sp.Popen(consumer + ['--first'], env=light, text=True, stdout=sp.PIPE) as first:
+        try:
+            second = run(light, consumer + ['--second'])
+            output = first.communicate(timeout=40)[0]
+            if first.returncode or output != expected or second != expected:
+                raise RuntimeError(f'Windows replay mismatch: {output!r} vs {second!r}')
+            print(output, end='')
+        finally:
+            if first.poll() is None:
+                first.kill()
+    if run(light, base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+        raise RuntimeError('themed common controls failed')
+    print('user_common6 Aero ok')
+    print(run(light, base + ['build/tests/user_menu.exe']), end='')
+
+    run(light, consumer + ['--signal-classic'])
+    expect(watcher, 'classic')
+    run(light, consumer + ['--classic'])
+    run(light, consumer + ['--signal-aero'])
+    for line in expected.splitlines()[:-1]:
+        expect(watcher, line)
+    expect(watcher, 'restored')
+    run(light, consumer + ['--signal-stop'])
+    expect(watcher, 'classic')
+    print('live Aero -> classic -> Aero -> stopped ok')
+
+    classic = run(light, consumer + ['--classic'])
+    if classic != 'user_theme classic ok\n':
+        raise RuntimeError(f'classic fallback failed: {classic!r}')
+    print(classic, end='')
+    for control in ('user_common', 'user_common6'):
+        print(run(light, base + [f'build/tests/{control}.exe']), end='')
+    run(light, consumer + ['--finish'])
 
 for mode in ('dark', 'high-contrast'):
-    env.update(NTEMU_COLOR_MODE=mode, NTEMU_SERVER=str(Path('build').resolve() / f'{uuid.uuid4().hex}.sock'))
-    if run(consumer + ['--' + mode]) != 'palette ok\n':
+    if run(session(mode), consumer + ['--' + mode]) != 'palette ok\n':
         raise RuntimeError(f'{mode} system colors failed')
     print(mode, 'palette ok')
-    if mode == 'dark':
-        with sp.Popen(publisher, env=env, stdout=sp.PIPE) as process:
-            try:
-                expect(process, 'Aero ready')
-                print(run(consumer + ['--native-dark']), end='')
-                if run(base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
-                    raise RuntimeError('immersive controls failed')
-                print('immersive Explorer and application override ok')
-                with sp.Popen(consumer + ['--watch-colors'], env=env, stdout=sp.PIPE, bufsize=0) as watcher:
-                    try:
-                        expect(watcher, 'watching colors')
-                        for cmd, label in [('light', 'Light'), ('high-contrast', 'High contrast'), ('dark', 'Dark')]:
-                            run(publisher + ['--' + cmd])
-                            expect(process, label + ' ready')
-                            expect(watcher, 'colors ok')
-                        if watcher.wait(timeout=10):
-                            raise RuntimeError('palette watcher failed')
-                        print('live dark -> light -> high contrast -> dark ok')
-                    finally:
-                        if watcher.poll() is None:
-                            watcher.kill()
-                run(publisher + ['--stop'])
-                if process.wait(timeout=10):
-                    raise RuntimeError('dark publisher shutdown failed')
-            finally:
-                if process.poll() is None:
-                    process.kill()
+
+dark = session('dark', themed=True)
+socket = Path(dark['NTEMU_SERVER'])
+with watch(dark, '--watch-colors', 'watching colors') as watcher:
+    if not socket.is_socket():
+        raise RuntimeError(f'missing active server socket: {socket}')
+    print(run(dark, consumer + ['--native-dark']), end='')
+    if run(dark, base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+        raise RuntimeError('immersive controls failed')
+    print('immersive Explorer and application override ok')
+    for mode in ('light', 'high-contrast', 'dark'):
+        run(dark, consumer + ['--signal-' + mode])
+        expect(watcher, 'colors ok')
+print('live dark -> light -> high contrast -> dark ok')
+
+# No stop request: the built-in publisher must not keep an idle server alive.
+deadline = time.monotonic() + 10
+while socket.exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError(f'themed server did not idle out: {socket}')
+    time.sleep(0.05)
+print('themed server idle shutdown ok')

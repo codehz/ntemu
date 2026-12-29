@@ -361,6 +361,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
     if (srv->registry.listener >= 0) srv->watch_fd(srv->registry.listener);
     srv->watch_fd(lfd);
     srv->watch_fd(srv->timer_fd);
+    srv->start_theme();
 
     auto arm_timer = [&](Clock::time_point wake) {
         itimerspec its{};
@@ -386,6 +387,10 @@ int run_server(const std::string& socket_path, const std::string& root) {
     for (;;) {
         auto now = Clock::now();
         Clock::time_point next_wake = srv->ss.expire_timers(now);
+        if (srv->theme_ready >= 0) {
+            if (now >= srv->theme_deadline) srv->finish_theme_start(false);
+            else next_wake = std::min(next_wake, srv->theme_deadline);
+        }
         bool running = false, draining = false;
         for (auto& [id, host] : srv->hosts) {
             next_wake = std::min(next_wake, srv->monitor_host(host, now));
@@ -417,6 +422,16 @@ int run_server(const std::string& socket_path, const std::string& root) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            if (fd == srv->theme_ready) {
+                char byte;
+                srv->finish_theme_start(::read(fd, &byte, 1) == 1 && byte == 'R');
+                continue;
+            }
+            if (fd == srv->theme_exit) {
+                srv->finish_theme_start(false);
+                srv->stop_theme();
+                continue;
+            }
             bool display_event = false;
             for (auto& [id, display] : srv->displays) {
                 if (fd != display.socket) continue;
@@ -444,13 +459,14 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     ucred peer{};
                     socklen_t len = sizeof(peer);
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
+                        if (peer.pid == srv->theme_child) c->host_socket = true;
                         for (const auto& [identity, host] : srv->hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [pid, service] : srv->services)
                             if (service.child == peer.pid) c->host_socket = true;
                     }
                     c->serial = srv->next_connection++;
-                    srv->watch_fd(cfd);
+                    if (srv->theme_ready < 0 || c->host_socket) srv->watch_fd(cfd);
                     srv->ss.conns[cfd] = std::move(c);
                 }
                 continue;
@@ -547,6 +563,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
 
     ::close(lfd);
     ::unlink(socket_path.c_str());
+    srv->stop_theme();
     delete srv;
     return 0;
 }
