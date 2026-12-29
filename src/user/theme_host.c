@@ -1,5 +1,7 @@
 // Session Aero publisher. Retain the atlas across classic intervals so
 // existing clients can release their old theme handles asynchronously.
+#include "../common/theme_image.hpp"
+
 typedef unsigned long DWORD;
 typedef void* HANDLE;
 typedef int BOOL;
@@ -177,7 +179,7 @@ static void fail(const char* what, DWORD status) {
     fatal(code);
 }
 
-typedef BOOL (*Parameters)(DWORD, DWORD, void*, DWORD);
+typedef BOOL (*Parameters)(DWORD, DWORD, void*, ULONG_PTR);
 
 static HANDLE publish(Parameters set) {
     // The server currently runs desktop applications in Console (1).
@@ -231,6 +233,29 @@ static void activate(void) {
     if (!reg || !reg(&hook)) fatal("theme host: USER hook failed\n");
 }
 
+// Aero SBP_ARROWBTN has a prefix selected by MINSIZE, then larger
+// images gated by MINDPI. LoadTheme compacts MINDPI independently of
+// IMAGEFILE: its first entry belongs to the first DPI-gated image.
+static void arrow_rules(HANDLE ux, HANDLE theme, ThemeSizeRule* rules) {
+    long (*integer)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemeInt");
+    long (*enumeration)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemeEnumValue");
+    long (*position)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemePosition");
+    int type, states;
+    if (!integer || !enumeration || !position || enumeration(theme, 1, 1, 4013, &type) || type != 1 ||
+        integer(theme, 1, 1, 2401, &states) || states <= 0) return;
+    static const int sizes[] = {3404, 3405, 3406, 3407, 3408, 3410, 3411};
+    static const int dpis[] = {2420, 2421, 2422, 2423, 2424, 2433, 2434};
+    unsigned gated = 0;
+    for (unsigned i = 0; i < sizeof(sizes)/sizeof(sizes[0]); ++i) {
+        int size[2], dpi;
+        if (!position(theme, 1, 1, sizes[i], size)) {
+            rules[i] = (ThemeSizeRule){states, size[0], size[1], 0};
+        } else if (!integer(theme, 1, 1, dpis[gated++], &dpi)) {
+            rules[i] = (ThemeSizeRule){states, 0, 0, dpi};
+        }
+    }
+}
+
 // The pinned UxTheme exposes seven image properties per family. Holes
 // are legal: keep the slot stable even when the resource is absent.
 static void publish_images(Parameters set) {
@@ -258,11 +283,14 @@ static void publish_images(Parameters set) {
     for (unsigned i = 0; i < sizeof(families)/sizeof(families[0]); ++i) {
         HANDLE theme = open(0, families[i].name, 96);
         if (!theme) continue;
+        ThemeSizeRule rules[slots] = {0};
+        if (families[i].part == 1) arrow_rules(ux, theme, rules);
         for (DWORD scale = 0; scale < slots; ++scale) {
             if (published[i][scale]) continue;
             HANDLE image = 0;
             if (bitmap(theme, families[i].part, 1, properties[scale], 1, &image) || !image) continue;
-            if (!set(0x10002, i*slots + scale, image, 0)) fatal("theme host: theme resource rejected\n");
+            ULONG_PTR rule = rules[scale].states ? (ULONG_PTR)&rules[scale] : 0;
+            if (!set(0x10002, i*slots + scale, image, rule)) fatal("theme host: theme resource rejected\n");
             published[i][scale] = 1;
         }
         close(theme);

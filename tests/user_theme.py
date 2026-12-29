@@ -60,6 +60,20 @@ expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1
 if run(session(), consumer + ['--classic']) != 'user_theme classic ok\n':
     raise RuntimeError('expected classic initial state')
 
+for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
+    arrows = dict(session(themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+    if run(arrows, consumer + ['--arrows']) != f'arrow pixels ok ({dpi} DPI)\n':
+        raise RuntimeError(f'offscreen scrollbar arrow pixels failed at {dpi} DPI')
+    print(f'light/dark scrollbar arrow pixels ok ({dpi} DPI)')
+    if dpi in (96, 192):
+        for mode in ('light', 'dark'):
+            env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+            for exe in ('user_scroll', 'user_scroll6'):
+                output = run(env, base + [f'build/tests/{exe}.exe', '--arrow-size'])
+                if output != f'arrow-size {dpi} DPI\nuser_scroll ok\n':
+                    raise RuntimeError(f'{exe} {mode} {dpi} arrow bounds: {output!r}')
+        print(f'light/dark window arrows ok ({dpi} DPI, default and v6 manifests)')
+
 light = session(themed=True)
 with watch(light, '--watch', 'watching') as watcher:
     print(run(light, consumer + ['--immersive']), end='')

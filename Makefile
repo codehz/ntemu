@@ -206,7 +206,7 @@ build/tests/user_scroll6.exe: tests/guest/user_scroll.c tests/guest/win.h tests/
 	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_scroll6.obj
 	$(LLD_WIN) build/tests/user_scroll6.obj /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a /out:$@
 # The publisher is data in ntemu, not a separately installed program.
-build/theme_host.o: src/user/theme_host.c Makefile
+build/theme_host.o: src/user/theme_host.c src/common/theme_image.hpp Makefile
 	@mkdir -p build
 	$(CLANG_WIN) -ffreestanding $< -o build/theme_host.obj
 	$(LLD_WIN) build/theme_host.obj /usr/lib/wine/x86_64-windows/libntdll.a \

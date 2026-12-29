@@ -130,9 +130,55 @@ unsigned image_slot(u32 handle) {
     auto view = user_view();
     if (view && handle) {
         for (unsigned slot = 0; slot < UserShared::image_count; ++slot)
-            if (view->theme_images[slot] == handle) return slot;
+            if (__atomic_load_n(&view->theme_images[slot], __ATOMIC_ACQUIRE) == handle) return slot;
     }
     return UserShared::image_count;
+}
+
+// LoadTheme retains the highest MINDPI not exceeding each real display's
+// DPI. The publisher additionally caches every plateau for future outputs;
+// those extra strips must not participate in IST_SIZE selection yet.
+bool visible_plateau(const UserShared& view, unsigned dpi, unsigned next) {
+    if (!dpi) return true;
+    auto count = std::min(__atomic_load_n(&view.display.count, __ATOMIC_ACQUIRE), UserShared::monitor_limit);
+    for (unsigned i = 0; i < count; ++i) {
+        auto physical = view.monitors[i].dpi;
+        if (dpi <= physical && physical < next) return true;
+    }
+    return false;
+}
+
+const GraphicObject* arrow_strip(const GraphicObject& source, unsigned slot, Box cell, Grid& g) {
+    const auto& view = *user_view();
+    auto frame = g.bottom - g.sy;
+    unsigned states = source.height / frame;
+    const auto& original = view.arrow_rules[slot - UserShared::arrow_start];
+    // UxTheme has already done the size comparison. Never replace a
+    // non-gated image or promote a smaller glyph to fill the button.
+    if (original.states != states || !original.min_dpi) return &source;
+    unsigned base = slot - slot % UserShared::plateaus;
+    unsigned next = UINT32_MAX;
+    for (unsigned i = base + UserShared::plateaus; i-- > base;) {
+        auto handle = __atomic_load_n(&view.theme_images[i], __ATOMIC_ACQUIRE);
+        const auto& rule = view.arrow_rules[i - UserShared::arrow_start];
+        if (!handle || rule.states != states) continue;
+        unsigned upper = next;
+        if (rule.min_dpi) next = rule.min_dpi;
+        if (i > slot || rule.min_width > cell.r-cell.l || rule.min_height > cell.b-cell.t ||
+            !visible_plateau(view, rule.min_dpi, upper)) continue;
+        if (i == slot) return &source;
+        auto image = lookup_bitmap(handle);
+        if (!image || !image->dib || !image->dib->session || image->height % states) continue;
+        int height = image->height / states;
+        if (image->width > cell.r-cell.l || height > cell.b-cell.t) continue;
+        g.right = image->width;
+        g.sy = (g.sy / frame) * height;
+        g.bottom = g.sy + height;
+        LOG_TRACE("[theme] arrow slot=%u -> %u state=%d source=%dx%d", slot, i,
+                  g.sy / height + 1, image->width, height);
+        return image;
+    }
+    return &source;
 }
 
 // Sample premultiplied channels at pixel centers, clamping to this frame
@@ -168,12 +214,12 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
     // successive streams. Match the state strips, not particular atlas sizes.
     auto& dc = out.d;
     int states = std::exchange(dc.theme_states, 0);
-    if (source.dib && source.dib->session && dc.dpi > 96 && !reversed &&
+    if (source.dib && source.dib->session &&
         source.width == w && source.height % h == 0 && source.height > h && g.sy % h == 0) {
         if (!(g.flags & direct) && (g.l || g.r || g.t || g.b)) {
             dc.theme_grid = {l,t,r,b};
             dc.theme_states = source.height / h;
-        } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b) {
+        } else if (dc.dpi > 96 && !reversed && g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b) {
             unsigned slot = image_slot(handle);
             if (slot >= UserShared::menu_start && slot < UserShared::thumb_start) {
                 // Depending on system DPI, UxTheme either centers the native
@@ -192,30 +238,36 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                     glyph = true;
                 }
             }
-        } else if (states == source.height / h && g.flags == (direct | alpha) &&
-                   r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
-            // UxTheme already selected a DPI-specific glyph. Only the
-            // size-selected scrollbar and caption families need their
-            // logical size restored, relative to the first (96 DPI) strip.
+        } else if (states == source.height / h && (g.flags & ~mirror) == (direct | alpha) &&
+                   r-l == w && b-t == h) {
             unsigned slot = image_slot(handle);
-            auto native = slot >= UserShared::square_end && slot < UserShared::menu_start
-                          ? user_view()->theme_widths[slot - slot % UserShared::plateaus] : 0;
             bool glyph_clip = clip.l == l && clip.t == t && clip.r == r && clip.b == b;
             auto cell = dc.theme_grid;
             auto width = cell.r-cell.l, height = cell.b-cell.t;
+            auto native = slot >= UserShared::caption_start && slot < UserShared::menu_start
+                          ? user_view()->theme_widths[slot - slot % UserShared::plateaus] : 0;
             i64 gw = (i64(native)*dc.dpi + 48)/96, gh = gw;
             // UxTheme can round either way when the cell and the glyph
             // differ in parity. Compare doubled centers, not truncated offsets.
             bool centered = std::abs(l + r - cell.l - cell.r) <= 1;
             bool middle = std::abs(t + b - cell.t - cell.b) <= 1;
-            if (native && middle && centered && gw <= width && gh <= height + 1) {
+            if (UserShared::arrow_slot(slot) && middle && centered) {
+                image = arrow_strip(source, slot, cell, g);
+                if (image != &source) {
+                    // Preserve the original direct alpha operation and application clip.
+                    l = cell.l + (width - image->width) / 2;
+                    t = cell.t + (height - (g.bottom-g.sy)) / 2;
+                    r = l + image->width;
+                    b = t + (g.bottom-g.sy);
+                }
+            } else if (native && dc.dpi > 96 && !reversed && !(g.flags & mirror) && middle && centered &&
+                       clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b && gw <= width && gh <= height + 1) {
                 gh = std::min(gh, height);
                 l = cell.l + (width-gw)/2;
                 t = cell.t + (height-gh)/2;
                 r = l + gw;
                 b = t + gh;
-                // Captions clip to the original glyph. Scrollbars may clip
-                // to the entire cell; retain that wider application clip.
+                // Only expand the caption's own glyph clip, never an application clip.
                 if (glyph_clip) clip = dc.clip.intersect({l,t,r,b});
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;

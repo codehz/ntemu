@@ -62,10 +62,16 @@ SectionInfo KernelClient::open_section(const std::u16string& name, u32 flags) {
     return parse_section(in, rfd);
 }
 
-NTSTATUS KernelClient::set_theme_hook(u8 command, u32 value) {
+NTSTATUS KernelClient::set_theme_hook(u8 command, u32 value, ThemeSizeRule rule) {
     BufOut o;
     o.w8(command);
     if (command >= 7) o.w32(value);
+    if (command >= 8) {
+        o.w32(rule.states);
+        o.w32(rule.min_width);
+        o.w32(rule.min_height);
+        o.w32(rule.min_dpi);
+    }
     std::vector<u8> rsp;
     call(Op::RegisterThemeHook, o.b, rsp);
     return BufIn(rsp).r32();

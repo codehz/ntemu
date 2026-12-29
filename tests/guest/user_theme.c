@@ -114,6 +114,7 @@ API BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
 API LONG_PTR DispatchMessageW(const MSG*);
 API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 API HANDLE SetThreadDpiAwarenessContext(HANDLE);
+API DWORD GetDpiForSystem(void);
 API DWORD GetDpiForWindow(HANDLE);
 API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
 API HANDLE BeginPaint(HANDLE, void*);
@@ -273,6 +274,93 @@ static void check_glyph(const WORD* name, int part, int dpi, int width, int heig
     CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
 }
 
+static DWORD over_background(DWORD pixel, DWORD background) {
+    DWORD result = 0, rest = 255 - (pixel >> 24);
+    for (int shift = 0; shift < 32; shift += 8) {
+        DWORD channel = ((pixel >> shift) & 255) + (((background >> shift & 255) * rest + 127) / 255);
+        result |= channel << shift;
+    }
+    return result;
+}
+
+static void check_arrows(BOOL dark, int dpi, int frame) {
+    enum { SBP_ARROWBTN = 1, states = 20 };
+    static DWORD strip[52 * 52 * states];
+    static DWORD backgrounds[17 * 17 * states];
+    int rows = frame * states;
+    int side = (17 * dpi + 48) / 96, inset = (side - frame) / 2;
+    Bounds box = {0, 0, side, side}, clip = {0, 0, side / 2, side};
+    HANDLE theme = OpenThemeDataForDpi(0, dark ? L"DarkMode_DarkTheme::ScrollBar" : L"ScrollBar", dpi);
+    HANDLE dc = CreateCompatibleDC(0);
+    CHECK(theme && dc);
+    HANDLE native = native_strip(theme, dc, SBP_ARROWBTN, frame, rows);
+    CHECK(native && frame * rows <= (int)(sizeof(strip)/sizeof(strip[0])));
+    Info info = {sizeof(info), frame, -rows, 1, 32};
+    CHECK(GetDIBits(dc, native, 0, rows, strip, &info, 0) == rows);
+    HANDLE background = 0;
+    CHECK(!GetThemeBitmap(theme, SBP_ARROWBTN, 1, 2, 1, &background) && background);
+    Info bg = {sizeof(bg), 17, -17 * states, 1, 32};
+    CHECK(GetDIBits(dc, background, 0, 17 * states, backgrounds, &bg, 0) == 17 * states);
+    Info target = {sizeof(target), side, -side, 1, 32};
+    DWORD* pixels = 0;
+    HANDLE image = CreateDIBSection(dc, &target, 0, (void**)&pixels, 0, 0);
+    CHECK(image && pixels && SelectObject(dc, image));
+    // Up/down/left/right each have normal, hot, pressed, disabled. Hover is 17..20.
+    for (int state = 1; state <= states; ++state) {
+        const DWORD* source = strip + (state - 1) * frame * frame;
+        const DWORD* tile = backgrounds + (state - 1) * 17 * 17;
+        for (int clipped = 0; clipped <= 1; ++clipped) {
+            // The 17px background has 8px margins and a single stretch texel.
+            test_zero(pixels, side * side * sizeof(DWORD));
+            CHECK(!DrawThemeBackground(theme, dc, SBP_ARROWBTN, state, &box, clipped ? &clip : 0));
+            CHECK(GdiFlush());
+            for (int y = 0; y < side; ++y) {
+                for (int x = 0; x < side; ++x) {
+                    int sx = x - inset, sy = y - inset;
+                    int bx = x < 8 ? x : x >= side - 8 ? x - side + 17 : 8;
+                    int by = y < 8 ? y : y >= side - 8 ? y - side + 17 : 8;
+                    DWORD expected = tile[by * 17 + bx];
+                    if (sx >= 0 && sx < frame && sy >= 0 && sy < frame)
+                        expected = over_background(source[sy * frame + sx], expected);
+                    if (clipped && x >= clip.right) expected = 0;
+                    DWORD actual = pixels[y * side + x];
+                    if (actual != expected) {
+                        char line[160];
+                        wsprintfA(line, "%s dpi=%d state=%d clipped=%d (%d,%d) got=%08x expected=%08x\n",
+                                  dark ? "dark" : "light", dpi, state, clipped, x, y, actual, expected);
+                        test_out(line);
+                        ExitProcess(1);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
+}
+
+static void arrow_pixels(void) {
+    // A larger offscreen box alone cannot select the 240+ system DPI resources.
+    static const struct { DWORD dpi; int frame; } cases[] = {
+        {96, 13}, {120, 16}, {144, 20}, {168, 20}, {192, 20},
+        {240, 32}, {288, 39}, {384, 52}
+    };
+    CHECK(SetThreadDpiAwarenessContext((HANDLE)-4));
+    DWORD system_dpi = GetDpiForSystem();
+    BOOL checked = 0;
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        DWORD dpi = cases[i].dpi;
+        if (system_dpi == 96 ? dpi > 192 : dpi != system_dpi) continue;
+        check_arrows(0, dpi, cases[i].frame);
+        check_arrows(1, dpi, cases[i].frame);
+        checked = 1;
+    }
+    CHECK(checked);
+    char line[64];
+    wsprintfA(line, "arrow pixels ok (%u DPI)\n", system_dpi);
+    test_out(line);
+    ExitProcess(0);
+}
+
 static void watch_colors(void) {
     register_class(L"PaletteWatcher", DefWindowProcW);
     HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
@@ -327,6 +415,7 @@ void mainCRTStartup(void) {
     if (!lstrcmpA(arg, "--watch-dpi")) watch_dpi();
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
     if (!lstrcmpA(arg, "--menu-audit")) audit_menu();
+    if (!lstrcmpA(arg, "--arrows")) arrow_pixels();
     if (!lstrcmpA(arg, "--immersive")) {
         HANDLE ux = GetModuleHandleA("uxtheme.dll");
         DWORD (*lookup)(const WORD*) = GetProcAddress(ux, (const char*)96);

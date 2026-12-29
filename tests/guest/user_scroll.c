@@ -26,6 +26,8 @@ __declspec(dllimport) void PostQuitMessage(int);
 
 __declspec(dllimport) HANDLE GetWindowDC(HANDLE);
 __declspec(dllimport) BOOL ClientToScreen(HANDLE, int*);
+__declspec(dllimport) BOOL SetProcessDpiAwarenessContext(HANDLE);
+__declspec(dllimport) unsigned GetDpiForWindow(HANDLE);
 
 static HANDLE vertical, horizontal;
 __declspec(dllimport) DWORD GetSysColor(int);
@@ -34,6 +36,7 @@ static DWORD track_color;
 static int tracks, ends, commits, lines;
 static BOOL interactive;
 static BOOL themed;
+static BOOL arrow_size;
 static int held_lines, checks, nc_down;
 static int style_changes;
 static DWORD raised, down;
@@ -175,6 +178,7 @@ static BOOL interactive_mode(void) {
     }
     while (*p == ' ' || *p == '\t') ++p;
     themed = same_text(p, L"--aero") || same_text(p, L"\"--aero\"");
+    arrow_size = same_text(p, L"--arrow-size") || same_text(p, L"\"--arrow-size\"");
     return same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
 }
 
@@ -269,6 +273,69 @@ static void motion(HANDLE pane, int hit, int x, int y) {
     MSG msg;
     CHECK(PeekMessageW(&msg, pane, code, code, 1));
     DispatchMessageW(&msg);
+}
+
+static BOOL arrow_ink(DWORD pixel, DWORD track) {
+    CHECK(pixel != 0xffffffff);
+    for (int shift = 0; shift < 24; shift += 8) {
+        int delta = (int)((pixel >> shift) & 255) - (int)((track >> shift) & 255);
+        if (delta < -10 || delta > 10) return 1;
+    }
+    return 0;
+}
+
+static void check_arrow(HANDLE dc, int x, int y, int side, DWORD track, int vert, BOOL hover) {
+    int left = side, top = side, right = 0, bottom = 0;
+    // Exclude the one-pixel seam between the cell and the client.
+    for (int j = 1; j < side - 1; ++j) {
+        for (int i = 1; i < side - 1; ++i) {
+            if (!arrow_ink(GetPixel(dc, x + i, y + j), track)) continue;
+            if (i < left) left = i;
+            if (j < top) top = j;
+            if (i >= right) right = i + 1;
+            if (j >= bottom) bottom = j + 1;
+        }
+    }
+    if (!hover) {
+        CHECK(left == side);
+        return;
+    }
+    // Aero states 17/18 and 19/20 in the 13px and 20px strips. The up
+    // stroke in the 20px frame is centered 1.5px below the frame center.
+    int wide = side == 17 ? 8 : 11, narrow = side == 17 ? 6 : 9;
+    CHECK(right - left == (vert ? wide : narrow));
+    CHECK(bottom - top == (vert ? narrow : wide));
+    CHECK(left + right >= side - 3 && left + right <= side + 3);
+    CHECK(top + bottom >= side - 3 && top + bottom <= side + 3);
+}
+
+static void arrow_bars(HANDLE pane) {
+    unsigned dpi = GetDpiForWindow(pane);
+    CHECK(dpi == 96 || dpi == 192);
+    test_out(dpi == 96 ? "arrow-size 96 DPI\n" : "arrow-size 192 DPI\n");
+    int side = dpi == 96 ? 17 : 34;
+    ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
+    for (int axis = 0; axis < 2; ++axis) CHECK(SetScrollInfo(pane, axis, &si, 1) == 40);
+    int client[4];
+    CHECK(GetClientRect(pane, client));
+    int w = client[2], h = client[3];
+    CHECK(w + side == 200 && h + side == 242);
+    HANDLE dc = GetWindowDC(pane);
+    CHECK(dc);
+    for (int vert = 0; vert < 2; ++vert) {
+        int x = vert ? w + side / 2 : w / 2;
+        int y = vert ? h / 2 : h + side / 2;
+        // Hover the thumb, not the arrows, then return to the client.
+        motion(pane, vert ? 7 : 6, x, y);
+        for (int hover = 1; hover >= 0; --hover) {
+            if (!hover) motion(pane, 0, 20, 20);
+            DWORD track = GetPixel(dc, vert ? x : side + 4, vert ? side + 4 : y);
+            CHECK(track != 0xffffffff);
+            check_arrow(dc, vert ? w : 0, vert ? 0 : h, side, track, vert, hover);
+            check_arrow(dc, vert ? w : w - side, vert ? h - side : h, side, track, vert, hover);
+        }
+    }
+    CHECK(ReleaseDC(pane, dc));
 }
 
 static void check_thumb(HANDLE dc, int vert, int start, int end) {
@@ -443,7 +510,8 @@ static void regression(void) {
 
 void mainCRTStartup(void) {
     interactive = interactive_mode();
-    if (themed) CHECK(LoadLibraryW(L"uxtheme.dll"));
+    if (arrow_size) CHECK(SetProcessDpiAwarenessContext((HANDLE)-4)); // PMv2
+    if (themed || arrow_size) CHECK(LoadLibraryW(L"uxtheme.dll"));
 #ifdef COMMON_V6
     CHECK(LoadLibraryW(L"comctl32.dll"));
 #endif
@@ -466,6 +534,9 @@ void mainCRTStartup(void) {
             DispatchMessageW(&msg);
         }
         CHECK(!result);
+    } else if (arrow_size) {
+        arrow_bars(long_list(frame));
+        CHECK(DestroyWindow(frame));
     } else if (themed) {
         themed_bars(long_list(frame));
         CHECK(DestroyWindow(frame));

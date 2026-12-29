@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nt.hpp"
+#include "theme_image.hpp"
 
 namespace nt {
 
@@ -150,7 +151,7 @@ enum class Op : u32 {
     PublishSessionBitmap = 109,
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
-    RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + u32 accent, 8 + slot + u32 theme bitmap
+    RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + u32 accent, 8 + slot + u32 bitmap + size rule
     OleWindowOwner = 113, // EPM: caller, HWND, optional registration update -> status, owner
 };
 

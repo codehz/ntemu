@@ -52,9 +52,16 @@ u64 parameters(Call& c, u32 dpi) {
     case 0x10001: // theme host accent; CLR_INVALID restores the profile default
         if ((size > 0xffffff && size != UINT32_MAX) || ptr) return fail(87);
         return ok(client().set_theme_hook(7, size)) ? 1 : fail(5);
-    case 0x10002: // publisher's borrowed theme bitmap handle, not a pointer
+    case 0x10002: { // Publisher's borrowed bitmap and optional IST_SIZE rule.
         if (size >= UserShared::image_count || ptr > UINT32_MAX) return fail(87);
-        return ok(client().set_theme_hook(8 + size, u32(ptr))) ? 1 : fail(5);
+        ThemeSizeRule rule{};
+        if (auto address = c.arg(3)) {
+            if (!UserShared::arrow_slot(size)) return fail(87);
+            if (!AddressSpace::get().readable(address, sizeof(rule))) return fail(998);
+            std::memcpy(&rule, gp<void>(address), sizeof(rule));
+        }
+        return ok(client().set_theme_hook(8 + size, u32(ptr), rule)) ? 1 : fail(5);
+    }
     case 0x10003: // theme host: scope extra resource enumeration to LoadTheme
         if (size > 1 || ptr) return fail(87);
         preload_theme_dpi = size != 0;

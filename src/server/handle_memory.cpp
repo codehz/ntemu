@@ -340,7 +340,18 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                     auto it = table.find(u16(handle));
                     if (!in.ok || it == table.end() || it->second.handle != handle || it->second.producer != conn.pid)
                         return reply_status(conn, st::INVALID_HANDLE);
-                    session.user_table->set_theme_image(command - 8, handle, it->second.info.width);
+                    ThemeSizeRule rule{in.r32(), in.r32(), in.r32(), in.r32()};
+                    if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
+                    if (rule.states) {
+                        const auto& info = it->second.info;
+                        i64 rows = std::abs(i64(info.height));
+                        if (!UserShared::arrow_slot(command - 8) || rows % rule.states ||
+                            rule.min_width > INT32_MAX || rule.min_height > INT32_MAX || rule.min_dpi > UINT16_MAX)
+                            return reply_status(conn, st::INVALID_PARAMETER);
+                        if (!rule.min_width) rule.min_width = info.width;
+                        if (!rule.min_height) rule.min_height = rows / rule.states;
+                    }
+                    session.user_table->set_theme_image(command - 8, handle, it->second.info.width, rule);
                     return reply_status(conn, st::SUCCESS);
                 }
                 if (command == 7) {

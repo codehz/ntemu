@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include "nt.hpp"
 #include "system_colors.hpp"
+#include "theme_image.hpp"
 #include "gdi/gdi_font.hpp"
 
 namespace nt {
@@ -212,12 +213,15 @@ struct UserShared {
     // caption glyphs, submenu arrows, scrollbar thumbs, then single-image grids.
     static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
     static constexpr unsigned square_end = button_end + 2 * plateaus;
-    static constexpr unsigned menu_start = square_end + 7 * plateaus, thumb_start = menu_start + 2 * plateaus;
+    static constexpr unsigned arrow_start = square_end, caption_start = arrow_start + 2 * plateaus;
+    static constexpr unsigned menu_start = caption_start + 5 * plateaus, thumb_start = menu_start + 2 * plateaus;
+    static constexpr bool arrow_slot(unsigned slot) { return slot >= arrow_start && slot < caption_start; }
     static constexpr unsigned grid_start = thumb_start + 4 * plateaus;
     static constexpr unsigned image_count = grid_start + 3;
     u32 theme_images[image_count];
     u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;
+    ThemeSizeRule arrow_rules[caption_start - arrow_start];
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -248,7 +252,8 @@ public:
     ColorMode color_mode() const { return view_->color_mode; }
     bool system_dark() const { return view_->system_dark; }
     void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
-    void set_theme_image(unsigned slot, u32 handle, u32 width = 0) {
+    void set_theme_image(unsigned slot, u32 handle, u32 width = 0, ThemeSizeRule rule = {}) {
+        if (UserShared::arrow_slot(slot)) view_->arrow_rules[slot - UserShared::arrow_start] = rule;
         view_->theme_widths[slot] = width;
         __atomic_store_n(&view_->theme_images[slot], handle, __ATOMIC_RELEASE);
     }
