@@ -49,6 +49,15 @@ struct GridAxis {
         }
     }
 
+    void scale_margins(i64 numerator, i64 denominator) {
+        i64 a = (first * numerator + denominator/2) / denominator;
+        i64 b = (last * numerator + denominator/2) / denominator;
+        if (a + b < dst && first + last < src) {
+            left = a;
+            right = b;
+        }
+    }
+
     i64 sample(i64 p) const {
         i64 end = dst-right;
         if (p < left) return scale(p,left,first);
@@ -208,7 +217,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
                 unsigned slot = image_slot(handle);
-                if (slot < UserShared::image_count) image = select_strip(source, slot, g, gw);
+                if (slot < UserShared::grid_start) image = select_strip(source, slot, g, gw);
                 glyph = true;
             }
         }
@@ -220,7 +229,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
         g.l && g.r && g.t && g.b && w == source.width && h * 5 == source.height && g.sy % h == 0) {
         unsigned slot = image_slot(handle);
         LOG_TRACE("[theme] grid slot=%u dpi=%u source=%dx%d", slot, dc.dpi, source.width, source.height);
-        if (slot >= UserShared::thumb_start && slot < UserShared::image_count) {
+        if (slot >= UserShared::thumb_start && slot < UserShared::grid_start) {
             thumb = true;
             vert = ((slot - UserShared::thumb_start) / UserShared::plateaus) % 2 != 0;
             i64 width = vert ? r-l : ((b-t)*w + h/2)/h;
@@ -260,11 +269,16 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
     if (thumb) {
         auto& cross = vert ? horizontal : vertical;
         auto& axis = vert ? vertical : horizontal;
-        i64 first = (axis.first * cross.dst + cross.src/2) / cross.src;
-        i64 last = (axis.last * cross.dst + cross.src/2) / cross.src;
-        if (first + last < axis.dst && axis.first + axis.last < axis.src) {
-            axis.left = first;
-            axis.right = last;
+        axis.scale_margins(cross.dst, cross.src);
+    } else if (dc.dpi > 96 && source.dib && source.dib->session && g.l && g.r && g.t && g.b) {
+        // Only publisher-identified popup borders and bar items have fixed
+        // logical edges. Other streams may already carry scaled margins.
+        auto view = user_view();
+        for (unsigned i = UserShared::grid_start; view && handle && i < UserShared::image_count; ++i) {
+            if (__atomic_load_n(&view->theme_images[i], __ATOMIC_ACQUIRE) != handle) continue;
+            horizontal.scale_margins(dc.dpi, 96);
+            vertical.scale_margins(dc.dpi, 96);
+            break;
         }
     }
     const u32* pixels = src.dib ? src.dib->pixels : src.bits.data();

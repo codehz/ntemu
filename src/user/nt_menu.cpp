@@ -201,18 +201,16 @@ struct Canvas {
     ~Canvas() { cairo_destroy(cr); }
 };
 
-// Keep menu geometry and input identical in both modes. Draw decoration
-// first, then use the same LPK text path for labels and accelerators.
+// Decoration and text use the same item state, even when two system
+// colors coincide. Classic colors remain available if UxTheme fails.
 u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vector<ThemePart> parts,
                 std::vector<MenuRun> runs, WindowCompletion done) {
     return paint_theme(c, s, dpi, false, parts,
         [s, bar, dpi, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
             if (ink) {
-                const auto& system_colors = session_colors();
                 for (auto& run : runs) {
-                    if (run.color == system_colors[17]) run.color = ink->disabled;
-                    else if (run.color == system_colors[14]) run.color = ink->hot;
-                    else run.color = ink->normal;
+                    run.color = run.enabled ? (run.selected ? ink->hot : ink->normal)
+                                            : (run.selected ? ink->disabled_hot : ink->disabled);
                 }
             }
             return paint_menu_text(next, s, bar, dpi, std::move(runs), std::move(done));
@@ -228,8 +226,8 @@ struct Popup {
     u32 dpi;
     bool themed;
     int px(int n) const { return frame_px(n, dpi); }
-    // Aero keeps a device-pixel outline and separator stroke. Scale the
-    // padding around them, not the stroke itself, even in a long menu.
+    // Popup content has a fixed one-pixel inset in addition to scaled
+    // padding. The separator's actual stroke also stays one device pixel.
     int inset_x() const { return themed ? 1 + px(4) : px(menu_inset); }
     int inset_y() const { return themed ? 1 + px(1) : px(menu_inset); }
     int gutter() const { return themed ? 29 : menu_gutter; }
@@ -286,12 +284,7 @@ struct Popup {
             auto& item = items[i];
             int h = row_height(item), mid = y + h / 2;
             if (item.separator) {
-                if (themed) {
-                    // Center the five-pixel Aero strip across the entire row,
-                    // including the check column, with equal end margins.
-                    int pad = px(3);
-                    parts.push_back({15, 0, left + pad, mid - 2, right - pad, mid + 3});
-                }
+                if (themed) parts.push_back({15, 0, left, y, right, y + h});
                 color(cr, 16);
                 cairo_rectangle(cr, left, mid, right - left, 1);
                 cairo_fill(cr);
@@ -305,7 +298,7 @@ struct Popup {
                 int state = (item.enabled ? 1 : 3) + (selected == i);
                 parts.push_back({14, state, left, y, right, y + h}); // MENU_POPUPITEM
                 if (item.checked) {
-                    int mark_right = left + px(menu_height);
+                    int mark_right = left + h;
                     parts.push_back({12, item.enabled ? 2 : 1, left, y, mark_right, y + h});
                     // MENU_POPUPCHECK: checkmark (1/2) or radio bullet (3/4).
                     int mark = (item.radio ? 3 : 1) + !item.enabled;
@@ -318,12 +311,12 @@ struct Popup {
                 cairo_rectangle(cr, left, y, right - left, h);
                 cairo_fill(cr);
             }
-            int ink = selected == i && !themed ? 14 : !item.enabled ? 17 : selected == i ? 14 : 7;
+            int ink = selected == i ? 14 : item.enabled ? 7 : 17;
             int top = item.text_top(y, h);
             runs.push_back({item.label.caption, left + px(gutter()), top, system_colors[ink],
-                            cues ? item.label.mnemonic : -1});
+                            item.enabled, selected == i, cues ? item.label.mnemonic : -1});
             if (item.shortcut) runs.push_back({item.label.shortcut, right - px(menu_arrow + item.shortcut),
-                                               top, system_colors[ink]});
+                                               top, system_colors[ink], item.enabled, selected == i});
             color(cr, ink);
             if (item.checked && item.radio) {
                 cairo_arc(cr, left + px(10), mid, px(3), 0, 2 * std::numbers::pi);
@@ -816,12 +809,10 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
     std::vector<ThemePart> parts;
-    // DarkMode::Menu only supplies dark popup parts; bar parts inherit light MENU.
     // The themed bar's item cell (SM_CYMENUSIZE) excludes the bottom
     // spacing of the non-client band. Dark bars use the same text layout.
-    bool aero = theme_available();
-    int item_height = aero ? dpi_metrics[26].scale(w.dpi) : height;
-    bool themed = aero && session_color_mode() != ColorMode::Dark;
+    bool themed = theme_available();
+    int item_height = themed ? dpi_metrics[26].scale(w.dpi) : height;
     if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;
@@ -836,7 +827,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
             cairo_fill(cr);
         }
         runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), item.text_top(y, item_height),
-                        system_colors[!item.enabled ? 17 : selected ? 14 : 7],
+                        system_colors[!item.enabled ? 17 : selected ? 14 : 7], item.enabled, selected,
                         active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();
     }

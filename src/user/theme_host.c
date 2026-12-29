@@ -251,6 +251,9 @@ static void publish_images(Parameters set) {
         {L"DarkMode_DarkTheme::ScrollBar", 2}, {L"DarkMode_DarkTheme::ScrollBar", 3},
     };
     enum { slots = sizeof(properties)/sizeof(properties[0]) };
+    static const struct { const WORD* name; DWORD part; } grids[] = {
+        {L"Menu", 10}, {L"DarkMode::Menu", 10}, {L"Menu", 8},
+    };
     static BYTE published[sizeof(families)/sizeof(families[0])][slots];
     for (unsigned i = 0; i < sizeof(families)/sizeof(families[0]); ++i) {
         HANDLE theme = open(0, families[i].name, 96);
@@ -262,6 +265,16 @@ static void publish_images(Parameters set) {
             if (!set(0x10002, i*slots + scale, image, 0)) fatal("theme host: theme resource rejected\n");
             published[i][scale] = 1;
         }
+        close(theme);
+    }
+    // These grids only have one IMAGEFILE. Scale their destination margins,
+    // not the source atlas or the one-device-pixel separator.
+    for (unsigned i = 0; i < sizeof(grids)/sizeof(grids[0]); ++i) {
+        HANDLE theme = open(0, grids[i].name, 96), image = 0;
+        if (!theme) continue;
+        DWORD slot = sizeof(families)/sizeof(families[0]) * slots + i;
+        if (!bitmap(theme, grids[i].part, 1, 2, 1, &image) && image && !set(0x10002, slot, image, 0))
+            fatal("theme host: menu grid rejected\n");
         close(theme);
     }
 }

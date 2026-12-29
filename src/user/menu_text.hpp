@@ -14,6 +14,7 @@ struct MenuRun {
     std::u16string text;
     int x, y;
     u32 color;
+    bool enabled, selected;
     int underline = -1;
 };
 using MenuMeasured = std::function<u64(Call&, int caption, int shortcut, int height)>;

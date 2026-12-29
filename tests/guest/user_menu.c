@@ -44,6 +44,11 @@ __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) BOOL GetMessageW(void*, HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL TranslateMessage(void*);
 __declspec(dllimport) void PostQuitMessage(int);
+__declspec(dllimport) BOOL SetProcessDPIAware(void);
+__declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
+__declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+static int pixel_test, dark;
 static HANDLE child, context_target, dynamic, hover_menu, captured;
 static LONG_PTR context_point;
 static DWORD hover_start;
@@ -67,7 +72,35 @@ static void popup_rect(HANDLE menu, DWORD index, long* r) {
 
 enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup };
 
+static void check_popup_pixels(void) {
+    HANDLE popup = GetCapture(), dc = GetDC(popup);
+    CHECK(popup && dc);
+    // 192 DPI, first row checked, third row disabled and under the pointer.
+    DWORD edge = dark ? 0x808080 : 0xe5e5e5, fill = dark ? 0x2c2c2c : 0xf9f9f9;
+    DWORD line = dark ? 0x3e3e3e : 0xd7d7d7, hot = dark ? 0x353535 : 0xf0f0f0;
+    CHECK(GetPixel(dc, 0, 20) == edge && GetPixel(dc, 1, 20) == edge);
+    CHECK(GetPixel(dc, 2, 20) == fill && GetPixel(dc, 10, 15) == fill);
+    CHECK(GetPixel(dc, 14, 53) == fill && GetPixel(dc, 15, 53) == line);
+    CHECK(GetPixel(dc, 15, 52) == fill && GetPixel(dc, 15, 54) == fill);
+    CHECK(GetPixel(dc, 9, 60) == fill && GetPixel(dc, 20, 60) == hot);
+    CHECK(GetPixel(dc, 9, 70) == hot && GetPixel(dc, 8, 70) == fill);
+    CHECK(ReleaseDC(popup, dc));
+    pixel_test = 0;
+    CHECK(EndMenu());
+}
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (pixel_test && msg == 0x113) {
+        CHECK(KillTimer(hwnd, wp));
+        if (wp == 46) {
+            CHECK(PostMessageW(GetCapture(), 0x200, 0, point(30, 70)));
+            CHECK(SetTimer(hwnd, 47, 20, 0));
+        } else {
+            CHECK(wp == 47);
+            check_popup_pixels();
+        }
+        return 0;
+    }
     if (msg == WM_NCCREATE) return 1;
     if (msg == 0x7b && hwnd != child) {
         context_target = (HANDLE)wp;
@@ -250,10 +283,23 @@ void mainCRTStartup(void) {
     CHECK(RemoveMenu(file, 104, 0) && count(file) == 4);
     for (const WORD* p = GetCommandLineW(); *p; ++p) {
         if (*p == ' ' && same_text(p + 1, L"--interactive")) interactive = 1;
+        if (*p == ' ' && (same_text(p + 1, L"--pixels") || same_text(p + 1, L"--pixels-dark"))) {
+            pixel_test = 1;
+            dark = same_text(p + 1, L"--pixels-dark");
+        }
         if (*p == ' ' && same_text(p + 1, L"--aero")) {
             inset_x = 5;
             inset_y = 2;
         }
+    }
+    if (pixel_test) {
+        CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));
+        HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
+        CHECK(host && CheckMenuItem(file, 101, 8) == 0 && SetTimer(host, 46, 20, 0));
+        CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, host, 0) && !pixel_test);
+        CHECK(DestroyWindow(host));
+        test_out("menu pixels ok\n");
+        ExitProcess(0);
     }
     if (interactive) {
         CHECK(CheckMenuItem(file, 103, 8) == 0);

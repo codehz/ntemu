@@ -209,11 +209,12 @@ struct UserShared {
     bool system_dark;
     u32 color_generation;
     // Match publish_images: square BUTTON and MENU marks, scrollbar arrows,
-    // caption glyphs, submenu arrows, then scrollbar thumbs.
+    // caption glyphs, submenu arrows, scrollbar thumbs, then single-image grids.
     static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
     static constexpr unsigned square_end = button_end + 2 * plateaus;
     static constexpr unsigned menu_start = square_end + 7 * plateaus, thumb_start = menu_start + 2 * plateaus;
-    static constexpr unsigned image_count = thumb_start + 4 * plateaus;
+    static constexpr unsigned grid_start = thumb_start + 4 * plateaus;
+    static constexpr unsigned image_count = grid_start + 3;
     u32 theme_images[image_count];
     u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;

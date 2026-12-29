@@ -158,7 +158,7 @@ build/tests/user_menu.res: tests/guest/user_menu.rc
 	@mkdir -p build/tests
 	llvm-rc /fo $@ $<
 build/tests/user_menu.exe: tests/guest/user_window.h build/tests/user_menu.res
-build/tests/user_menu.exe: LLD_WIN += build/tests/user_menu.res
+build/tests/user_menu.exe: LLD_WIN += build/tests/user_menu.res /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/desktop.exe build/tests/user_queue.exe build/tests/user_menu.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_class.exe build/tests/user_layout.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a
 build/tests/user_timer.exe: tests/guest/user_window.h

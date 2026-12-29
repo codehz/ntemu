@@ -16,6 +16,9 @@ struct Batch {
     i32 (__attribute__((ms_abi)) *draw)(u64, u64, int, int, const int*, const int*);
     i32 (__attribute__((ms_abi)) *color)(u64, int, int, int, u32*);
     i32 (__attribute__((ms_abi)) *close)(u64);
+    i32 (__attribute__((ms_abi)) *defined)(u64, int, int);
+    i32 (__attribute__((ms_abi)) *margins)(u64, u64, int, int, int, const int*, int*);
+    i32 (__attribute__((ms_abi)) *size)(u64, u64, int, int, const int*, int, int*);
     char16_t name[32];
     u64 hwnd;
     ThemeInk ink;
@@ -28,9 +31,52 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     auto theme = b->open(b->hwnd, b->name, dpi);
     if (!theme) return 0;
     auto parts = reinterpret_cast<const ThemePart*>(b + 1);
+    bool menu = !b->hwnd && b->name[0] != u'W';
+    bool bar = menu && parts[0].part == 7;
+    bool dark_bar = bar && b->name[0] == u'D';
+    // Win11's extended MENU item has its own rounded, opaque state strip.
+    // DarkMode::Menu inherits the light bar, not a dark bar image.
+    constexpr int rounded_item = 27;
+    bool modern = menu && (!bar || dark_bar) && b->defined && b->defined(theme, rounded_item, 0);
+    if (dark_bar && !modern) {
+        b->close(theme);
+        return 0;
+    }
+    int item = modern ? rounded_item : bar ? 8 : 14;
+    int padding[4], separator[2];
+    int left = 3, right = 3, height = 5;
+    if (menu && !bar) {
+        // TMT_CONTENTMARGINS is in logical units. TS_TRUE returns the
+        // actual separator strip height, including its transparent rows.
+        if (b->margins && !b->margins(theme, 0, item, 1, 3602, nullptr, padding)) {
+            left = padding[0];
+            right = padding[1];
+        }
+        if (b->size && !b->size(theme, 0, 15, 0, nullptr, 1, separator)) height = separator[1];
+        left = (left * dpi + 48) / 96;
+        right = (right * dpi + 48) / 96;
+    }
     bool painted = true;
     for (u32 i = 0; i < count; ++i) {
-        const auto& p = parts[i];
+        auto p = parts[i];
+        if (modern) {
+            if (p.part == 13 || p.part == 12) continue; // No legacy gutter or square check tile.
+            if (p.part == 9 || p.part == 7) {
+                p.part = item;
+                p.state = 1;
+            } else if (p.part == 14 || p.part == 8) {
+                // MBI has separate hot and pushed states; MPI has only hot.
+                if (dark_bar) p.state = 1 + 2 * (p.state >= 4) + (p.state == 3 || p.state == 6);
+                if (p.state == 1 || p.state == 3) continue; // Same fill as the normal background.
+                p.part = item;
+            }
+        }
+        if (menu && p.part == 15) {
+            p.left += left;
+            p.right -= right;
+            p.top += (p.bottom - p.top - height) / 2;
+            p.bottom = p.top + height;
+        }
         if (p.right <= p.left || p.bottom <= p.top) continue;
         if (b->draw(theme, dc, p.part, p.state, &p.left, nullptr) < 0) painted = false;
     }
@@ -42,8 +88,7 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     if (b->name[0] == u'W') {
         b->color(theme, parts[0].part, parts[0].state, 3803, &b->ink.normal);
     } else {
-        bool bar = parts[0].part == 7;
-        int item = bar ? 8 : 14;
+        bar = item == 8;
         b->color(theme, item, 1, 3803, &b->ink.normal);
         b->color(theme, item, bar ? 3 : 2, 3803, &b->ink.hot);
         b->color(theme, item, bar ? 4 : 3, 3803, &b->ink.disabled);
@@ -200,6 +245,11 @@ u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool captio
     b.draw = reinterpret_cast<decltype(b.draw)>(pe_export(base, "DrawThemeBackground"));
     b.color = reinterpret_cast<decltype(b.color)>(pe_export(base, "GetThemeColor"));
     b.close = reinterpret_cast<decltype(b.close)>(pe_export(base, "CloseThemeData"));
+    if (!caption) {
+        b.defined = reinterpret_cast<decltype(b.defined)>(pe_export(base, "IsThemePartDefined"));
+        b.margins = reinterpret_cast<decltype(b.margins)>(pe_export(base, "GetThemeMargins"));
+        b.size = reinterpret_cast<decltype(b.size)>(pe_export(base, "GetThemePartSize"));
+    }
     if (!b.open || !b.draw || !b.color || !b.close) return done(c, nullptr);
     std::u16string_view name = caption ? u"WINDOW" : dark ? u"DarkMode::Menu" : u"MENU";
     std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
