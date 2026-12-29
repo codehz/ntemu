@@ -189,8 +189,16 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
             auto cell = dc.theme_grid;
             auto width = cell.r-cell.l, height = cell.b-cell.t;
             i64 gw = (w*dc.dpi + 48)/96, gh = (h*dc.dpi + 48)/96;
-            if (gw <= width && gh <= height && l == cell.l + (width-w)/2 && t == cell.t + (height-h)/2) {
-                l = cell.l + (width-gw)/2;
+            // UxTheme can round either way when the cell and the glyph
+            // differ in parity. Compare doubled centers, not truncated offsets.
+            bool centered = std::abs(l + r - cell.l - cell.r) <= 1;
+            bool middle = std::abs(t + b - cell.t - cell.b) <= 1;
+            // A toolbar dropdown shares the background with the button
+            // image. Keep its own horizontal center in the trailing segment.
+            bool trailing = width > height && l - (gw-w)/2 >= cell.l + width/2 && r <= cell.r;
+            if (middle && (centered || trailing) && gw <= width && gh <= height + 1) {
+                gh = std::min(gh, height);
+                l = centered ? cell.l + (width-gw)/2 : std::min(l - (gw-w)/2, cell.r-gw);
                 t = cell.t + (height-gh)/2;
                 r = l + gw;
                 b = t + gh;
