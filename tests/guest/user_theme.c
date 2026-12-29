@@ -28,6 +28,7 @@ API long DrawThemeBackground(HANDLE, HANDLE, int, int, const Bounds*, const Boun
 API long CloseThemeData(HANDLE);
 API HANDLE CreateCompatibleDC(HANDLE);
 API HANDLE CreateDIBSection(HANDLE, const Info*, unsigned, void**, HANDLE, DWORD);
+API int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, Info*, unsigned);
 API HANDLE SelectObject(HANDLE, HANDLE);
 API BOOL GdiFlush(void);
 API BOOL DeleteObject(HANDLE);
@@ -231,6 +232,30 @@ static void check_plateaus(const WORD* name) {
     CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
 }
 
+static void check_menu_marks(const WORD* name) {
+    // Compare each state against the actual 200% Aero strip, not an
+    // interpolated 96 DPI frame. Transparent black preserves premultiplied pixels.
+    enum { part = 11, side = 32, rows = 4 * side };
+    static DWORD strip[side * rows];
+    HANDLE theme = OpenThemeDataForDpi(0, name, 192), dc = CreateCompatibleDC(0), native = 0;
+    CHECK(theme && dc && !GetThemeBitmap(theme, part, 1, 4, 1, &native) && native);
+    Info info = {sizeof(info), side, -rows, 1, 32};
+    CHECK(GetDIBits(dc, native, 0, rows, strip, &info, 0) == rows);
+    info.height = -side;
+    info.image_size = 0;
+    DWORD* pixels = 0;
+    HANDLE image = CreateDIBSection(dc, &info, 0, (void**)&pixels, 0, 0);
+    CHECK(image && pixels && SelectObject(dc, image));
+    Bounds box = {0, 0, side, side};
+    for (int state = 1; state <= 4; ++state) {
+        test_zero(pixels, side * side * sizeof(DWORD));
+        CHECK(!DrawThemeBackground(theme, dc, part, state, &box, 0) && GdiFlush());
+        for (int i = 0; i < side * side; ++i)
+            CHECK(pixels[i] == strip[(state-1) * side * side + i]);
+    }
+    CHECK(!CloseThemeData(theme) && DeleteDC(dc) && DeleteObject(image));
+}
+
 static void watch_colors(void) {
     register_class(L"PaletteWatcher", DefWindowProcW);
     HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
@@ -295,6 +320,8 @@ void mainCRTStartup(void) {
         CHECK(white != 0xffffffff && (color(100, white, 1, 0) & 0xffffff) == 0xffffff);
         check_plateaus(L"Button");
         check_plateaus(L"DarkMode_DarkTheme::Button");
+        check_menu_marks(L"Menu");
+        check_menu_marks(L"DarkMode::Menu");
         test_out("immersive colors ok\n");
         ExitProcess(0);
     }

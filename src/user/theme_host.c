@@ -243,6 +243,7 @@ static void publish_images(Parameters set) {
     static const struct { const WORD* name; DWORD part; } families[] = {
         {L"Button", 2}, {L"Button", 3},
         {L"DarkMode_DarkTheme::Button", 2}, {L"DarkMode_DarkTheme::Button", 3},
+        {L"Menu", 11}, {L"DarkMode::Menu", 11}, // MENU_POPUPCHECK: checkmarks and radio bullets
         {L"ScrollBar", 1}, {L"DarkMode_DarkTheme::ScrollBar", 1},
         {L"Window", 15}, {L"Window", 17}, {L"Window", 18}, {L"Window", 21}, {L"Window", 23},
         {L"Menu", 16}, {L"DarkMode::Menu", 16},

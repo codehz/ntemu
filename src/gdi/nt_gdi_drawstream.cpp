@@ -73,7 +73,7 @@ const GraphicObject* select_strip(const GraphicObject& src, unsigned slot, Grid&
     if (src.height % frame || g.sy % frame) return &src;
     int count = src.height / frame, state = g.sy / frame;
     unsigned base = slot - slot % UserShared::plateaus;
-    bool button = base < UserShared::button_end;
+    bool square = base < UserShared::square_end;
     {
         // A window can cross outputs after launch. Score metadata first:
         // only import the winning section on demand, not every intermediate
@@ -82,8 +82,8 @@ const GraphicObject* select_strip(const GraphicObject& src, unsigned slot, Grid&
         unsigned tried = 1u << (slot - base);
         for (;;) {
             auto score = [&](i64 size) {
-                // Prefer downsampling the smallest covering BUTTON strip.
-                if (button && size < width) return i64(INT32_MAX) + width - size;
+                // Downsample the smallest covering check/radio strip.
+                if (square && size < width) return i64(INT32_MAX) + width - size;
                 return std::abs(width - size);
             };
             i64 best = score(src.width);
@@ -104,7 +104,7 @@ const GraphicObject* select_strip(const GraphicObject& src, unsigned slot, Grid&
             tried |= 1u << pick;
             auto candidate = lookup_bitmap(sibling);
             if (!candidate || !candidate->dib || !candidate->dib->session || candidate->height % count ||
-                (button && candidate->height / count != candidate->width)) continue;
+                (square && candidate->height / count != candidate->width)) continue;
             image = candidate;
             break;
         }
@@ -317,14 +317,31 @@ void draw_part(Raster& out, Box clip, const GraphicObject& src, u32 handle, Grid
     auto view = user_view();
     if (!view) return draw_grid(out, clip, src, g);
     unsigned slot = image_slot(handle);
-    if (slot >= UserShared::button_end) return draw_grid(out, clip, src, g, handle);
+    if (slot >= UserShared::square_end) return draw_grid(out, clip, src, g, handle);
 
     int state = g.sy / side;
     auto image = &src;
     if (!(g.flags & direct)) {
-        image = select_strip(src, slot, g, std::min(i64(g.x1)-g.x0, i64(g.y1)-g.y0));
+        i64 width = i64(g.x1)-g.x0, height = i64(g.y1)-g.y0;
+        i64 size = std::min(width, height);
+        if (slot >= UserShared::button_end) {
+            // MENU_POPUPCHECK can cover the entire gutter cell instead of
+            // just the centered glyph. An offscreen DC may instead receive
+            // an already sized frame from OpenThemeDataForDpi.
+            unsigned base = slot - slot % UserShared::plateaus;
+            auto native = view->theme_widths[base];
+            if (native && (out.d.target || out.d.dpi > 96))
+                size = std::min(size, (i64(native)*out.d.dpi + 48)/96);
+            if (size <= 0) return;
+            g.x0 += (width-size)/2;
+            g.y0 += (height-size)/2;
+            g.x1 = g.x0 + size;
+            g.y1 = g.y0 + size;
+        }
+        image = select_strip(src, slot, g, size);
         side = image->width;
     }
+    if (slot >= UserShared::button_end) return draw_grid(out, clip, *image, g, 0, true);
     u32 accent = view->theme_accent;
     LOG_TRACE("[theme] button slot=%u state=%d side=%d accent=%x", slot, state+1, side, accent);
     if (accent == UINT32_MAX || state < 4 || state % 4 == 3 || side > 128)
