@@ -118,7 +118,7 @@ Thumb thumb(const WindowBar& bar, int extent, int button, u32 dpi) {
     return {button + offset, size};
 }
 
-u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
+u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bool classic = false) {
     if (!axes) return done ? done(c, result) : result;
     WindowRequest request{WindowOp::Lookup};
     request.window.hwnd = hwnd;
@@ -132,7 +132,7 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
     int x = vertical ? right : f.left, y = vertical ? f.top : bottom;
     int thickness = frame_px(scroll_thickness, w.dpi);
     int r = vertical ? x + thickness : right, b = vertical ? bottom : y + thickness;
-    bool themed = themed_bar();
+    bool themed = !classic && themed_bar();
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
             bars[hwnd * 2 + vertical].dirty = false;
@@ -141,9 +141,15 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done) {
                 int extent = vertical ? b - y : r - x;
                 auto grip = thumb(bars[hwnd * 2 + vertical], extent, thickness, w.dpi);
                 clip_dc(dc, x, y, r, b);
-                paint_thin_scrollbar(dc, vertical, x, y, extent, thickness, grip.start, grip.length);
-                release_dc(dc);
-                return draw_axis(c, hwnd, axes, result, std::move(done));
+                auto track = active_track(hwnd);
+                int pressed = track && bool(track->flags & 2) == vertical ? int(track->command) : -1;
+                return paint_scroll_theme(c, w, dc, vertical, {0, 0, x, y, r, b}, grip.start, grip.length,
+                    pressed, [=](Call& next, u64 painted) {
+                        release_dc(dc);
+                        if (!painted) return draw_axis(next, hwnd, axes | (vertical ? vertical_scroll : horizontal_scroll),
+                                                       result, done, true);
+                        return draw_axis(next, hwnd, axes, result, done);
+                    });
             }
             // During a line/page notification USER32 owns the button faces.
             // Repaint the thumb without raising a held button on SetScrollInfo.

@@ -6,6 +6,7 @@ u64 init_gdi();
 u64 acquire_dc(u64 hwnd, bool window);
 struct QueueReply;
 QueueReply begin_dc_paint(u64 dc);
+bool dc_painted(u64 dc);
 void clip_dc(u64 dc, int left, int top, int right, int bottom);
 bool release_dc(u64 dc, bool end_paint = false);
 bool set_update_region(u64 handle, i32 left, i32 top, i32 right, i32 bottom);

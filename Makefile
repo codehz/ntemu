@@ -201,6 +201,10 @@ build/tests/user_common6.exe: tests/guest/user_common.c tests/guest/win.h
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_common6.obj
 	$(LLD_WIN) build/tests/user_common6.obj /out:$@
+build/tests/user_scroll6.exe: tests/guest/user_scroll.c tests/guest/win.h tests/guest/user_window.h
+	@mkdir -p build/tests
+	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_scroll6.obj
+	$(LLD_WIN) build/tests/user_scroll6.obj /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a /out:$@
 # The publisher is data in ntemu, not a separately installed program.
 build/theme_host.o: src/user/theme_host.c Makefile
 	@mkdir -p build
@@ -211,13 +215,14 @@ build/theme_host.o: src/user/theme_host.c Makefile
 	    --rename-section .data=.rodata,alloc,load,readonly,data,contents theme_host.pe theme_host.o
 
 .PHONY: user-theme
+user-theme: build/tests/user_scroll6.exe
 user-theme: all build/tests/user_theme.exe build/tests/user_common.exe build/tests/user_common6.exe build/tests/user_menu.exe build/tests/user_scroll.exe
 	python3 tests/user_theme.py
 
 GUI_TESTS += user_theme
 build/tests/user_theme.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuxtheme.a
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): tests/guest/user_window.h
-build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_file_dialog.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \
+build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_scroll6.exe build/tests/user_file_dialog.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \
     "/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): LLD_WIN += /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a
 build/tests/user_window.exe build/tests/user_destroy.exe build/tests/user_find.exe build/tests/user_shape.exe: tests/guest/user_window.h

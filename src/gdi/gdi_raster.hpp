@@ -29,7 +29,7 @@ struct Raster {
     void damage(Box b) const {
         b = b.intersect(d.clip);
         if (!d.target || b.empty()) return;
-        if (d.paint_cookie) d.painted = true;
+        d.painted = true;
         if (d.submit == DC::Submit::Immediate)
             present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
     }

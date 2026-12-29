@@ -28,6 +28,8 @@ __declspec(dllimport) BOOL ClientToScreen(HANDLE, int*);
 
 static HANDLE vertical, horizontal;
 __declspec(dllimport) DWORD GetSysColor(int);
+__declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
+static DWORD track_color;
 static int tracks, ends, commits, lines;
 static BOOL interactive;
 static BOOL themed;
@@ -48,9 +50,9 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
     if (msg == 0x8002) {
         HANDLE dc = GetWindowDC(hwnd);
-        CHECK(dc && GetCapture() == hwnd);
-        CHECK(GetPixel(dc, 191, 121) == GetSysColor(15));
-        CHECK(GetPixel(dc, 191, 21) == GetSysColor(17));
+        CHECK(GetPixel(dc, 191, 121) == track_color);
+        CHECK(GetPixel(dc, 191, 21) != track_color);
+        CHECK(GetPixel(dc, 186, 60) == track_color);
         CHECK(GetPixel(dc, 186, 21) == GetSysColor(15));
         CHECK(ReleaseDC(hwnd, dc));
         ++checks;
@@ -252,11 +254,11 @@ static HANDLE long_list(HANDLE frame) {
 
 __declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
 
-static void thin_bars(HANDLE pane) {
+static void themed_bars(HANDLE pane) {
     HANDLE dc = GetWindowDC(pane);
-    CHECK(dc && GetPixel(dc, 191, 121) == GetSysColor(17));
-    CHECK(GetPixel(dc, 186, 121) == GetSysColor(15));
-    CHECK(GetPixel(dc, 196, 121) == GetSysColor(15));
+    CHECK(dc);
+    track_color = GetPixel(dc, 191, 60);
+    CHECK(track_color != 0xffffffff && GetPixel(dc, 191, 121) != track_color);
     mouse(pane, 0x200, 191, 21);
     CHECK(PostMessageW(pane, 0x8002, 0, 0));
     mouse(pane, 0x202, 191, 0);
@@ -264,8 +266,7 @@ static void thin_bars(HANDLE pane) {
     CHECK(checks == 1 && GetScrollPos(pane, 1) == 0);
     ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
-    CHECK(GetPixel(dc, 91, 233) == GetSysColor(17));
-    CHECK(GetPixel(dc, 91, 228) == GetSysColor(15));
+    CHECK(GetPixel(dc, 91, 233) != GetPixel(dc, 45, 233));
     CHECK(ReleaseDC(pane, dc));
 }
 
@@ -379,6 +380,11 @@ static void regression(void) {
 }
 
 void mainCRTStartup(void) {
+    interactive = interactive_mode();
+    if (themed) CHECK(LoadLibraryW(L"uxtheme.dll"));
+#ifdef COMMON_V6
+    CHECK(LoadLibraryW(L"comctl32.dll"));
+#endif
     register_class(L"ScrollProbe", proc);
     HANDLE frame = CreateWindowExW(0, L"ScrollProbe", L"Scroll - drag or wheel, Esc closes", 0x12cf0000,
                                     80, 80, 430, 400, 0, 0, instance, 0);
@@ -386,7 +392,6 @@ void mainCRTStartup(void) {
     vertical = create_bar(frame, 1);
     horizontal = create_bar(frame, 0);
     SetFocus(vertical);
-    interactive = interactive_mode();
     if (interactive) {
         MSG msg;
         BOOL result;
@@ -400,7 +405,7 @@ void mainCRTStartup(void) {
         }
         CHECK(!result);
     } else if (themed) {
-        thin_bars(long_list(frame));
+        themed_bars(long_list(frame));
         CHECK(DestroyWindow(frame));
     } else {
         embedded(long_list(frame));

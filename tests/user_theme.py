@@ -77,6 +77,7 @@ with watch(light, '--watch', 'watching') as watcher:
         raise RuntimeError('themed common controls failed')
     print('user_common6 Aero ok')
     print(run(light, base + ['build/tests/user_scroll.exe', '--aero']), end='')
+    print(run(light, base + ['build/tests/user_scroll6.exe', '--aero']), end='')
     print(run(light, base + ['build/tests/user_menu.exe']), end='')
 
     run(light, consumer + ['--signal-classic'])

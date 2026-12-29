@@ -550,6 +550,12 @@ QueueReply begin_dc_paint(u64 h) {
     return reply;
 }
 
+bool dc_painted(u64 h) {
+    auto guard = lock_gdi();
+    auto d = lookup_dc(h);
+    return d && d->painted;
+}
+
 void clip_dc(u64 h, int l, int t, int r, int b) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(h)) {
