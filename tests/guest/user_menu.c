@@ -48,6 +48,7 @@ static HANDLE child, context_target, dynamic, hover_menu, captured;
 static LONG_PTR context_point;
 static DWORD hover_start;
 static int interactive, sequence, checked, hover;
+static int inset_x = 3, inset_y = 3;
 static unsigned command, initialized;
 static int timed_out;
 static HANDLE measuring;
@@ -96,7 +97,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         popup_rect(edit, 0, parent);
         popup_rect(edit, 1, trigger);
         popup_rect(hover_menu, 0, item);
-        CHECK(item[1] == trigger[1] && item[0] == trigger[2] + 6);
+        CHECK(item[1] == trigger[1] && item[0] == trigger[2] + 2 * inset_x);
         parent[0] = parent[1] = 0;
         CHECK(ClientToScreen(captured, parent));
         LONG_PTR edge = point(trigger[2] - 1 - parent[0], middle(trigger[1], trigger[3]) - parent[1]);
@@ -159,12 +160,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         HANDLE file = GetSubMenu(GetMenu(hwnd), 0);
         for (int i = 0; i < 4; ++i) {
             popup_rect(file, i, rows[i]);
-            CHECK(rows[i][0] == 33 && rows[i][2] == rows[0][2]);
-            CHECK(rows[i][1] == (i ? rows[i - 1][3] : 53));
+            CHECK(rows[i][0] == 30 + inset_x && rows[i][2] == rows[0][2]);
+            CHECK(rows[i][1] == (i ? rows[i - 1][3] : 50 + inset_y));
         }
         long bounds[4];
         CHECK(GetClientRect(GetCapture(), bounds));
-        CHECK(bounds[2] == rows[0][2] - 30 + 3 && bounds[3] == rows[3][3] - 50 + 3);
+        CHECK(bounds[2] == rows[0][2] - 30 + inset_x && bounds[3] == rows[3][3] - 50 + inset_y);
         long separator = rows[1][3] - rows[1][1];
         CHECK(separator < rows[0][3] - rows[0][1] && separator < rows[2][3] - rows[2][1]);
         CHECK(!GetMenuItemRect(0, file, 4, invalid));
@@ -247,8 +248,13 @@ void mainCRTStartup(void) {
     CHECK(CheckMenuItem(file, 103, 8) == 0 && CheckMenuItem(file, 103, 0) == 8);
     CHECK(AppendMenuW(file, 0, 104, L"Extra"));
     CHECK(RemoveMenu(file, 104, 0) && count(file) == 4);
-    for (const WORD* p = GetCommandLineW(); *p; ++p)
+    for (const WORD* p = GetCommandLineW(); *p; ++p) {
         if (*p == ' ' && same_text(p + 1, L"--interactive")) interactive = 1;
+        if (*p == ' ' && same_text(p + 1, L"--aero")) {
+            inset_x = 5;
+            inset_y = 2;
+        }
+    }
     if (interactive) {
         CHECK(CheckMenuItem(file, 103, 8) == 0);
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"Menu tracking - Esc to exit", 0x10cf0000,

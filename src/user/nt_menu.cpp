@@ -40,8 +40,7 @@ struct Item {
     int caption, shortcut, text_height;
     u32 dpi;
     int width() const { return frame_px(menu_tab_width(caption), dpi); }
-    int height() const { return frame_px(menu_row_height(separator), dpi); }
-    int text_top(int y) const { return y + (height() - text_height) / 2; }
+    int text_top(int y, int height) const { return y + (height - text_height) / 2; }
     bool operator==(const Item&) const = default;
     bool matches(u32 key) const {
         auto upper = [](u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32 : ch; };
@@ -227,31 +226,40 @@ struct Popup {
     bool dirty = false;
     std::vector<Item> items;
     u32 dpi;
+    bool themed;
     int px(int n) const { return frame_px(n, dpi); }
-    int inset() const { return px(menu_inset); }
+    // Aero keeps a device-pixel outline and separator stroke. Scale the
+    // padding around them, not the stroke itself, even in a long menu.
+    int inset_x() const { return themed ? 1 + px(4) : px(menu_inset); }
+    int inset_y() const { return themed ? 1 + px(1) : px(menu_inset); }
+    int gutter() const { return themed ? 29 : menu_gutter; }
+    int row_height(const Item& item) const {
+        if (themed && item.separator) return 2 * px(3) + 1;
+        return px(menu_row_height(item.separator));
+    }
 
     int measured_width() const {
         MenuColumns columns;
         for (auto& item : items) columns.include(item.caption, item.shortcut);
-        return px(columns.width()) + 2 * inset();
+        return px(columns.width(gutter())) + 2 * inset_x();
     }
     // Row offsets are content-relative, so cascading aligns first-row baselines.
     int row_offset(int index) const {
         int y = 0;
-        for (int i = 0; i < index; ++i) y += items[i].height();
+        for (int i = 0; i < index; ++i) y += row_height(items[i]);
         return y;
     }
-    int height() const { return row_offset(items.size()) + 2 * inset(); }
+    int height() const { return row_offset(items.size()) + 2 * inset_y(); }
     void place(u32 flags, int parent_width, int h) {
         x = anchor_x;
         y = anchor_y;
         place_menu(x, y, width, h, flags, parent_width, dpi);
     }
     int hit(int sx, int sy) const {
-        if (sx < x + inset() || sx >= x + width - inset() || sy < y + inset()) return -1;
-        int dy = sy - y - inset();
+        if (sx < x + inset_x() || sx >= x + width - inset_x() || sy < y + inset_y()) return -1;
+        int dy = sy - y - inset_y();
         for (int i = 0; i < int(items.size()); ++i)
-            if ((dy -= items[i].height()) < 0) return i;
+            if ((dy -= row_height(items[i])) < 0) return i;
         return -1;
     }
 
@@ -265,21 +273,25 @@ struct Popup {
         cairo_paint(cr);
         std::vector<MenuRun> runs;
         const auto& system_colors = session_colors();
-        int left = inset(), right = width - left, y = left;
+        int left = inset_x(), right = width - left, y = inset_y();
         std::vector<ThemePart> parts;
-        bool themed = theme_available();
         if (themed) {
             int edge = px(1);
             parts.push_back({10, 0, 0, 0, width, s->height}); // MENU_POPUPBORDERS
             parts.push_back({9, 0, edge, edge, width - edge, s->height - edge});
-            parts.push_back({13, 0, left, y, left + px(menu_gutter - 2), s->height - left});
+            parts.push_back({13, 0, left, y, left + px(gutter() - 2), s->height - y});
         }
         cairo_set_line_width(cr, px(2));
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
-            int h = item.height(), mid = y + h / 2;
+            int h = row_height(item), mid = y + h / 2;
             if (item.separator) {
-                if (themed) parts.push_back({15, 0, left + px(menu_gutter), y, right, y + h});
+                if (themed) {
+                    // Center the five-pixel Aero strip across the entire row,
+                    // including the check column, with equal end margins.
+                    int pad = px(3);
+                    parts.push_back({15, 0, left + pad, mid - 2, right - pad, mid + 3});
+                }
                 color(cr, 16);
                 cairo_rectangle(cr, left, mid, right - left, 1);
                 cairo_fill(cr);
@@ -293,10 +305,11 @@ struct Popup {
                 int state = (item.enabled ? 1 : 3) + (selected == i);
                 parts.push_back({14, state, left, y, right, y + h}); // MENU_POPUPITEM
                 if (item.checked) {
-                    parts.push_back({12, item.enabled ? 2 : 1, left, y, left + px(20), y + h});
+                    int mark_right = left + px(menu_height);
+                    parts.push_back({12, item.enabled ? 2 : 1, left, y, mark_right, y + h});
                     // MENU_POPUPCHECK: checkmark (1/2) or radio bullet (3/4).
                     int mark = (item.radio ? 3 : 1) + !item.enabled;
-                    parts.push_back({11, mark, left, y, left + px(20), y + h});
+                    parts.push_back({11, mark, left, y, mark_right, y + h});
                 }
                 if (item.submenu) parts.push_back({16, item.enabled ? 1 : 2, right - px(menu_arrow), y, right, y + h});
             }
@@ -306,8 +319,8 @@ struct Popup {
                 cairo_fill(cr);
             }
             int ink = selected == i && !themed ? 14 : !item.enabled ? 17 : selected == i ? 14 : 7;
-            int top = item.text_top(y);
-            runs.push_back({item.label.caption, left + px(menu_gutter), top, system_colors[ink],
+            int top = item.text_top(y, h);
+            runs.push_back({item.label.caption, left + px(gutter()), top, system_colors[ink],
                             cues ? item.label.mnemonic : -1});
             if (item.shortcut) runs.push_back({item.label.shortcut, right - px(menu_arrow + item.shortcut),
                                                top, system_colors[ink]});
@@ -386,6 +399,7 @@ struct Tracking {
         auto& p = levels.emplace_back();
         p.menu = menu;
         p.dpi = owner.dpi;
+        p.themed = theme_available();
         p.anchor_x = left;
         p.anchor_y = top;
         notify(0x117, menu, index);
@@ -427,11 +441,11 @@ NTSYS(NtUserGetMenuItemRect) {
     if (tracking) {
         for (auto& p : tracking->levels) {
             if (p.menu != handle || !p.popup) continue;
-            rect.left = p.x + p.inset();
+            rect.left = p.x + p.inset_x();
             if (index >= p.items.size()) return fail(1456);
-            rect.top = p.y + p.inset() + p.row_offset(index);
-            rect.right = p.x + p.width - p.inset();
-            rect.bottom = rect.top + p.items[index].height();
+            rect.top = p.y + p.inset_y() + p.row_offset(index);
+            rect.right = p.x + p.width - p.inset_x();
+            rect.bottom = rect.top + p.row_height(p.items[index]);
             break;
         }
     }
@@ -803,7 +817,11 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     const auto& system_colors = session_colors();
     std::vector<ThemePart> parts;
     // DarkMode::Menu only supplies dark popup parts; bar parts inherit light MENU.
-    bool themed = theme_available() && session_color_mode() != ColorMode::Dark;
+    // The themed bar's item cell (SM_CYMENUSIZE) excludes the bottom
+    // spacing of the non-client band. Dark bars use the same text layout.
+    bool aero = theme_available();
+    int item_height = aero ? dpi_metrics[26].scale(w.dpi) : height;
+    bool themed = aero && session_color_mode() != ColorMode::Dark;
     if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;
@@ -817,7 +835,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
             cairo_rectangle(cr, x, y, item.width(), height);
             cairo_fill(cr);
         }
-        runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), y + (height - item.text_height) / 2,
+        runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), item.text_top(y, item_height),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7],
                         active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();
