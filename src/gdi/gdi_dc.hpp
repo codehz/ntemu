@@ -15,7 +15,9 @@ namespace nt::gdi_detail {
 struct Attr {
     u8 reserved[0x68];
     i32 mapping;
-    u8 padding[0x34];
+    u8 padding[0x1c];
+    u32 dpi_scale;
+    u8 padding8c[0x14];
     u64 brush, pen;
     u32 background, raw_background, text, raw_text, fill, raw_fill, stroke, raw_stroke;
     i32 graphics;
@@ -31,6 +33,7 @@ struct Attr {
     i32 brush_x, brush_y;
     u8 tail[1024-0x160];
 };
+static_assert(offsetof(Attr, dpi_scale) == 0x88);
 static_assert(offsetof(Attr, font) == 0x128);
 static_assert(offsetof(Attr, brush_x) == 0x158);
 static_assert(sizeof(Attr) == 1024 && offsetof(Attr, transform_flags) == 0x154);

@@ -386,6 +386,9 @@ u32 new_dc(DC d) {
     a.background = a.raw_background = a.fill = a.raw_fill = white;
     a.bk_mode = a.opaque = 2;
     a.graphics = a.mapping = a.ww = a.wh = a.vw = a.vh = 1;
+    // GetDCDpiScaleValue is an extra bitmap multiplier, not LOGPIXELSX.
+    // Zero makes UxTheme compare every image threshold against zero.
+    a.dpi_scale = 1;
     // Force GDI32 to request TransformPoints rather than use stale cached matrices.
     a.transform_flags = 0xe010;
     GdiObject obj;

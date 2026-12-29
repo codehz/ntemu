@@ -32,7 +32,7 @@ WindowReply monitor(u32 index) {
 
 constexpr u32 first = 0x10000u | UserShared::first_monitor;
 constexpr u32 resource_monitor = first + UserShared::monitor_limit;
-constexpr u32 resource_dpis[] = {192, 240, 288, 384};
+constexpr u32 resource_dpis[] = {120, 144, 192, 240, 288, 384};
 
 // USER32's GetWindowRect and coordinate fast paths pass target then source
 // contexts. Per-monitor contexts have no embedded DPI, unlike system/unaware.

@@ -194,20 +194,23 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
             }
         } else if (states == source.height / h && g.flags == (direct | alpha) &&
                    r-l == w && b-t == h && clip.l <= l && clip.t <= t && clip.r >= r && clip.b >= b) {
+            // UxTheme already selected a DPI-specific glyph. Only the
+            // size-selected scrollbar and caption families need their
+            // logical size restored, relative to the first (96 DPI) strip.
+            unsigned slot = image_slot(handle);
+            auto native = slot >= UserShared::square_end && slot < UserShared::menu_start
+                          ? user_view()->theme_widths[slot - slot % UserShared::plateaus] : 0;
             bool glyph_clip = clip.l == l && clip.t == t && clip.r == r && clip.b == b;
             auto cell = dc.theme_grid;
             auto width = cell.r-cell.l, height = cell.b-cell.t;
-            i64 gw = (w*dc.dpi + 48)/96, gh = (h*dc.dpi + 48)/96;
+            i64 gw = (i64(native)*dc.dpi + 48)/96, gh = gw;
             // UxTheme can round either way when the cell and the glyph
             // differ in parity. Compare doubled centers, not truncated offsets.
             bool centered = std::abs(l + r - cell.l - cell.r) <= 1;
             bool middle = std::abs(t + b - cell.t - cell.b) <= 1;
-            // A toolbar dropdown shares the background with the button
-            // image. Keep its own horizontal center in the trailing segment.
-            bool trailing = width > height && l - (gw-w)/2 >= cell.l + width/2 && r <= cell.r;
-            if (middle && (centered || trailing) && gw <= width && gh <= height + 1) {
+            if (native && middle && centered && gw <= width && gh <= height + 1) {
                 gh = std::min(gh, height);
-                l = centered ? cell.l + (width-gw)/2 : std::min(l - (gw-w)/2, cell.r-gw);
+                l = cell.l + (width-gw)/2;
                 t = cell.t + (height-gh)/2;
                 r = l + gw;
                 b = t + gh;
@@ -216,8 +219,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
                 if (glyph_clip) clip = dc.clip.intersect({l,t,r,b});
                 g.flags &= ~direct;
                 g.l = g.r = g.t = g.b = 0;
-                unsigned slot = image_slot(handle);
-                if (slot < UserShared::grid_start) image = select_strip(source, slot, g, gw);
+                image = select_strip(source, slot, g, gw);
                 glyph = true;
             }
         }
