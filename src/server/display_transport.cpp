@@ -104,7 +104,13 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     p.render_dpi = view.render_dpi;
     p.revision = view.revision;
     p.generation = view.generation;
-    if (p.kind == DisplayPacket::Pixels && view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
+    if (p.kind == DisplayPacket::Pixels) {
+        if (view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
+        p.frame_mode = view.painted_mode;
+        p.style = view.frame_style;
+        p.exstyle = view.frame_exstyle;
+        p.frame_color = view.frame_color;
+    }
     if (p.kind == DisplayPacket::Pixels && p.hwnd == caret_view) {
         p.caret = caret_rect;
         p.caret_mask = caret_mask;
@@ -161,6 +167,11 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         if (count != sizeof(p)) return disconnect(srv);
         if (p.kind == DisplayPacket::Clipboard) {
             host_clipboard(p);
+            continue;
+        }
+        if (p.kind == DisplayPacket::Composition) {
+            s.composition_available = p.flags & 1;
+            s.resolve_frame();
             continue;
         }
         if (p.kind == DisplayPacket::Output) {
@@ -259,6 +270,8 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             it = views.erase(it);
             continue;
         }
+        if (view.mapped && view.requested != window_frame(*w, s.user_table->frame_mode()))
+            update(srv, s, *w, view);
         if (view.resizing) collect_resize(srv, s, *w, view);
         if (view.resize_deadline != Clock::time_point{}) {
             if (!view.mapped) view.resize_deadline = {};

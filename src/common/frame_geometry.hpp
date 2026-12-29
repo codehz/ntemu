@@ -37,6 +37,27 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     return {border, caption ? caption_height(dpi) : 0, px(tool ? 26 : 42), buttons, sizing};
 }
 
+// Only system-decorated toplevels own a composited outline. Do not replace
+// an application's shape or its per-pixel/constant alpha policy.
+constexpr FrameMode window_frame(const WindowInfo& w, FrameMode mode) {
+    if (mode != FrameMode::Composited) return mode;
+    if (w.parent || (w.style & 0x40000000) || (w.style & 0xc00000) != 0xc00000 ||
+        w.shaped || w.layer_flags || (w.exstyle & 0x80000)) return FrameMode::Basic;
+    return mode;
+}
+
+// Invisible left/right/bottom margins. The top edge is visible, and a
+// sunken WS_EX_CLIENTEDGE is inside the outline, never part of the margin.
+constexpr int frame_margin(u32 style, u32 exstyle, u32 dpi) {
+    if ((style & 0x21000000) || (style & 0xc00000) != 0xc00000) return 0;
+    return frame_metrics(style, exstyle & ~0x200u, dpi).border - 1;
+}
+
+constexpr int caption_button_width(FrameMetrics m, u32 exstyle, u32 dpi, FrameMode mode) {
+    if (mode == FrameMode::Composited) return frame_px(exstyle & 0x80 ? 32 : 46, dpi);
+    return mode == FrameMode::Basic ? m.button : frame_px(20, dpi);
+}
+
 constexpr FrameInsets frame_insets(u32 style, u32 exstyle, u32 dpi = 96) {
     auto m = frame_metrics(style, exstyle, dpi);
     return {m.border, m.border + m.caption, m.border, m.border};
@@ -61,25 +82,33 @@ struct CaptionLayout {
     WindowRect icon{}, text{}, buttons[3]{}; // close, maximize/restore, minimize
 };
 
-constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, bool themed) {
+constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, FrameMode mode) {
+    bool themed = mode != FrameMode::Classic, flat = mode == FrameMode::Composited;
     CaptionLayout c{};
     int gap = frame_px(2, w.dpi), side = frame_px(16, w.dpi);
     int b = m.border, top = b + gap, bottom = b + m.caption - 1 - gap;
     int right = w.width - b - (themed ? 0 : gap);
     if (themed) top = b, bottom = b + m.caption;
+    if (flat) {
+        top = w.style & 0x01000000 ? 0 : 1;
+        if (!top) right = w.width;
+    }
     for (int i = 0; i < m.buttons; ++i) {
-        int left = right - (themed ? m.button : frame_px(20, w.dpi));
+        int left = right - caption_button_width(m, w.exstyle, w.dpi, mode);
         if (left < b) { right = b; break; }
         c.buttons[i] = {left, top, right, bottom};
         right = left - (!themed && i == 0 ? gap : 0);
     }
     int left = b + gap;
+    c.text.top = flat ? top : b;
+    c.text.bottom = b + m.caption - !flat;
     if (m.buttons && !(w.exstyle & 0x81) && left + side <= right) {
-        int y = b + (m.caption - 1 - side) / 2;
+        int y = c.text.top + (c.text.bottom - c.text.top - side) / 2;
         c.icon = {left, y, left + side, y + side};
         left += side + gap;
     }
-    c.text = {left, b, right - gap, b + m.caption - 1};
+    c.text.left = left;
+    c.text.right = right - gap;
     return c;
 }
 
@@ -101,13 +130,17 @@ constexpr int frame_edge(FrameMetrics m, int width, int height, i64 x, i64 y) {
 }
 
 // Windows HT* values. Keep the right and bottom edges exclusive like RECT.
-inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, bool themed) {
+inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, FrameMode mode) {
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     const auto x = i64(screen_x) - w.x, y = i64(screen_y) - w.y;
     if (x < 0 || y < 0 || x >= w.width || y >= w.height) return 0;
     const auto right = w.width - x, bottom = w.height - y;
     const int b = m.border;
-    if (int edge = frame_edge(m, w.width, w.height, x, y)) return edge;
+    // Maximized composited buttons reach the screen edges. Restored
+    // windows retain all eight sizing hits, including transparent pixels.
+    if (!(mode == FrameMode::Composited && (w.style & 0x01000000) && y < b + m.caption)) {
+        if (int edge = frame_edge(m, w.width, w.height, x, y)) return edge;
+    }
     if (y >= b + m.caption) {
         if (has_menu(w) && y < b + m.caption + menu_bar_height(w.dpi)) return 5;
         int thickness = frame_px(scroll_thickness, w.dpi);
@@ -117,7 +150,7 @@ inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, bool 
         return v ? 7 : h ? 6 : 1;
     }
     if (!w.parent) {
-        auto c = caption_layout(w, m, themed);
+        auto c = caption_layout(w, m, mode);
         if (x < c.icon.right) return 3; // HTSYSMENU
         for (int i = 0; i < m.buttons; ++i) {
             auto r = c.buttons[i];

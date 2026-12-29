@@ -31,6 +31,10 @@ struct XOutputs {
                 std::free(v);
             }
         }
+    }
+
+    // The backend must publish composition capabilities before any Output.
+    void start() {
         refresh();
     }
 

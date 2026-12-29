@@ -46,7 +46,8 @@ struct Host {
         } else if (!strcmp(type, wl_shm_interface.name)) {
             shm = static_cast<wl_shm*>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
         } else if (!strcmp(type, xdg_wm_base_interface.name)) {
-            wm = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface, 1));
+            wm = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface,
+                                                           std::min(version, 2u))); // tiled edges
             static const xdg_wm_base_listener events = {
                 [](void*, xdg_wm_base* wm, u32 serial) { xdg_wm_base_pong(wm, serial); }
             };
@@ -103,6 +104,11 @@ struct Host {
         };
         wl_registry_add_listener(registry, &events, this);
         if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm) return false;
+        // ARGB8888 is mandatory for wl_shm. Report before publishing outputs.
+        DisplayPacket capability{};
+        capability.kind = DisplayPacket::Composition;
+        capability.flags = 1;
+        display_send(capability);
         theme = wl_cursor_theme_load(nullptr, 24, shm);
         input.cursor = [this](wl_pointer* pointer, u32 serial, u64 hwnd, int x, int y) {
             auto& p = windows.at(hwnd).state;
@@ -210,6 +216,8 @@ struct Host {
                 }
             }
         }
+        // Default (null) input covers the entire surface, including invisible
+        // resize margins and clipped corners outside the visible frame.
         // An overflow label covers the pointer. Keep motion and clicks on
         // the underlying control without disabling interactive tooltips.
         if (win.state.transparent_tooltip() != p.transparent_tooltip()) {

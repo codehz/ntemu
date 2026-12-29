@@ -5,6 +5,7 @@
 #define WS_CLIPCHILDREN 0x02000000u
 #define WS_CAPTION 0x00c00000u
 #define WS_SYSMENU 0x00080000u
+#define WS_EX_TOOLWINDOW 0x80u
 #define WM_PAINT 0x0f
 #define WM_CLOSE 0x10
 #define WM_QUIT 0x12
@@ -35,6 +36,8 @@ __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, RECT*);
 __declspec(dllimport) BOOL GetWindowRect(HANDLE, RECT*);
+__declspec(dllimport) BOOL ClientToScreen(HANDLE, long*);
+__declspec(dllimport) BOOL ShowWindow(HANDLE, int);
 __declspec(dllimport) HANDLE GetWindowDC(HANDLE);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 __declspec(dllimport) DWORD GetSysColor(int);
@@ -60,7 +63,7 @@ static const WORD frame_class[] = L"NtemuFrame", tile_class[] = L"NtemuTile";
 static HANDLE frame, dialog, tile;
 static unsigned frame_paints, dialog_paints, tile_paints;
 static BOOL alternate, clicked;
-static BOOL hold_paint, resize_probe, themed;
+static BOOL hold_paint, resize_probe, themed, composited;
 __declspec(dllimport) HANDLE GetDC(HANDLE);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 
@@ -123,18 +126,60 @@ static LONG_PTR point(int x, int y) {
     return (WORD)x | ((DWORD)(WORD)y << 16);
 }
 
+static int hit_at(HANDLE hwnd, RECT r, int x, int y) {
+    return (int)DefWindowProcW(hwnd, 0x84, 0, point(r.left+x, r.top+y));
+}
+
+// The DPI-unaware guest sees logical insets, not the visible frame margin.
+static void check_composited(HANDLE hwnd, BOOL maximized) {
+    RECT r, c;
+    long origin[2] = {0, 0};
+    CHECK(GetWindowRect(hwnd, &r) && GetClientRect(hwnd, &c) && ClientToScreen(hwnd, origin));
+    int w = r.right-r.left, h = r.bottom-r.top;
+    int border = 8, top = border+23;
+    CHECK(origin[0] == r.left+border && origin[1] == r.top+top);
+    CHECK(!c.left && !c.top && c.right == w-2*border && c.bottom == h-top-border);
+    CHECK(hit_at(hwnd, r, border, top) == 1 && hit_at(hwnd, r, w-border-1, h-border-1) == 1);
+    CHECK(hit_at(hwnd, r, w, h/2) == 0 && hit_at(hwnd, r, w/2, h) == 0);
+    if (hwnd == frame && !maximized) {
+        CHECK(hit_at(hwnd, r, 0, h/2) == 10 && hit_at(hwnd, r, w-1, h/2) == 11);
+        CHECK(hit_at(hwnd, r, w/2, 0) == 12 && hit_at(hwnd, r, w/2, h-1) == 15);
+        CHECK(hit_at(hwnd, r, w-1, 0) == 14 && hit_at(hwnd, r, 0, h-1) == 16);
+        CHECK(hit_at(hwnd, r, w-border, 18) == 11);
+        CHECK(hit_at(hwnd, r, w-border-23, 1) == 12);
+    }
+    int right = w - (maximized ? 0 : border);
+    int width = hwnd == dialog ? 32 : 46;
+    for (int i = 0; i < (hwnd == dialog ? 1 : 3); ++i) {
+        int hit = i == 0 ? 20 : 10-i;
+        CHECK(hit_at(hwnd, r, right-1, top-1) == hit);
+        CHECK(hit_at(hwnd, r, right-width, border) == hit);
+        if (maximized) CHECK(hit_at(hwnd, r, right-width, 1) == hit);
+        right -= width;
+    }
+    CHECK(hit_at(hwnd, r, right-1, top-1) == 2);
+}
+
 static void check_frame(void) {
     RECT r, moved;
     CHECK(GetWindowRect(frame, &r));
     // Default DPI-unaware probe: window coordinates stay at 96 DPI.
+    if (composited) {
+        check_composited(frame, 0);
+        check_composited(dialog, 0);
+    }
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+2, r.top+2)) == 13);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.right-2, r.bottom-2)) == 17);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+16, r.top+18)) == 3);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+140, r.top+18)) == 2);
     HANDLE dc = GetWindowDC(frame);
     CHECK(dc && DefWindowProcW(frame, 0x86, 1, 0));
-    DWORD active = GetPixel(dc, 8, 12);
-    if (!themed) {
+    int sample = composited ? 300 : 8;
+    DWORD active = GetPixel(dc, sample, 12);
+    if (composited) {
+        CHECK(active == 0xffffff || active == 0x202020);
+        CHECK(GetPixel(dc, 8, 31) == 0x40271c);
+    } else if (!themed) {
         CHECK(active == GetSysColor(2));
         CHECK(GetPixel(dc, 2, 140) == GetSysColor(15));
     } else {
@@ -143,8 +188,12 @@ static void check_frame(void) {
     }
     CHECK(GetPixel(dc, 200, 40) == 0x40271c);
     CHECK(DefWindowProcW(frame, 0x86, 0, 0));
-    DWORD inactive = GetPixel(dc, 8, 12);
-    CHECK((themed ? inactive != active : inactive == GetSysColor(3)) && ReleaseDC(frame, dc));
+    DWORD inactive = GetPixel(dc, sample, 12);
+    if (composited) {
+        CHECK(inactive == (active == 0xffffff ? 0xf3f3f3 : 0x2b2b2b));
+        CHECK(GetPixel(dc, 8, 31) == 0x40271c);
+    } else CHECK(themed ? inactive != active : inactive == GetSysColor(3));
+    CHECK(ReleaseDC(frame, dc));
 
     intercept = 1;
     LONG_PTR close = point(r.right-20, r.top+18);
@@ -152,7 +201,8 @@ static void check_frame(void) {
     DefWindowProcW(frame, 0xa1, 20, close);
     CHECK(!frame_command && !GetCapture());
     for (int i = 0; i < 3; ++i) {
-        LONG_PTR pos = point(r.right-(themed ? 29+i*42 : 20+i*21), r.top+18);
+        int offset = composited ? 8+23+i*46 : themed ? 29+i*42 : 20+i*21;
+        LONG_PTR pos = point(r.right-offset, r.top+18);
         int hit = i == 0 ? 20 : 10-i;
         CHECK(DefWindowProcW(frame, 0x84, 0, pos) == hit);
         CHECK(PostMessageW(frame, 0xa2, hit, pos));
@@ -170,10 +220,24 @@ static void check_frame(void) {
     CHECK(PostMessageW(frame, WM_KEYDOWN, 40, 0) && PostMessageW(frame, WM_KEYDOWN, 27, 0));
     DefWindowProcW(frame, 0x112, 0xf000, 0);
     CHECK(!GetCapture() && GetWindowRect(frame, &moved) && moved.bottom == r.bottom);
+    if (composited) {
+        CHECK(ShowWindow(frame, 3));
+        check_composited(frame, 1);
+        CHECK(ShowWindow(frame, 9));
+        check_composited(frame, 0);
+    }
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     switch (msg) {
+    case 0xa1: // Report real sizing presses without starting a modal drag under Xvfb.
+        if (hwnd == frame && composited && resize_probe && wp >= 10 && wp <= 17) {
+            char text[] = "hit 10\n";
+            text[5] += wp - 10;
+            test_out(text);
+            return 0;
+        }
+        break;
     case 0x112:
         if (intercept && hwnd == frame) {
             CHECK(!GetCapture());
@@ -222,10 +286,24 @@ static BOOL interactive_mode(void) {
         if (*p == '"') quoted = !quoted;
         ++p;
     }
-    while (*p == ' ' || *p == '\t') ++p;
-    themed = same_text(p, L"--aero") || same_text(p, L"\"--aero\"");
-    resize_probe = same_text(p, L"--resize-probe") || same_text(p, L"\"--resize-probe\"");
-    return resize_probe || same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
+    BOOL interactive = 0;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') ++p;
+        const WORD* start = p;
+        while (*p && *p != ' ' && *p != '\t') ++p;
+        const WORD* end = p;
+        if (end-start >= 2 && *start == '"' && end[-1] == '"') ++start, --end;
+        WORD arg[32];
+        if (end-start >= 32) continue;
+        unsigned n = 0;
+        while (start != end) arg[n++] = *start++;
+        arg[n] = 0;
+        if (same_text(arg, L"--interactive")) interactive = 1;
+        if (same_text(arg, L"--resize-probe")) resize_probe = 1;
+        if (same_text(arg, L"--aero")) themed = 1;
+        if (same_text(arg, L"--composited")) composited = 1;
+    }
+    return interactive || resize_probe;
 }
 
 void mainCRTStartup(void) {
@@ -239,7 +317,7 @@ void mainCRTStartup(void) {
     tile = CreateWindowExW(0, tile_class, L"Color tile", WS_VISIBLE | WS_CHILD,
                            24, 64, 240, 120, frame, (HANDLE)101, instance, 0);
     CHECK(tile && GetParent(tile) == frame && IsChild(frame, tile));
-    dialog = CreateWindowExW(0, frame_class, L"ntemu - palette",
+    dialog = CreateWindowExW(composited ? WS_EX_TOOLWINDOW : 0, frame_class, L"ntemu - palette",
                              WS_VISIBLE | WS_POPUP | WS_CAPTION | WS_SYSMENU,
                              580, 120, 240, 180, frame, 0, instance, 0);
     CHECK(dialog && GetParent(dialog) == frame && !IsChild(frame, dialog));

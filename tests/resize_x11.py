@@ -58,49 +58,76 @@ def sync_request(win):
     return acknowledged
 
 
-def sample(win, w, h, scale):
+def sample(win, w, h, scale, composited):
     image = c.c_void_p(x.XGetImage(d, win, 0, 0, w, h, -1, 2))
     if not image:
         raise RuntimeError('XGetImage')
     try:
         def pixel(a, b):
             return x.XGetPixel(image, a, b) & 0xffffff
+        content = (pixel(scale(56), scale(130)), pixel(scale(230), scale(130)),
+                   pixel(w - scale(18), h - scale(18)))
+        if composited:
+            # The probe renders at 96 DPI. Scale the whole logical sizing
+            # band, then leave just one device pixel visible.
+            margin = scale(8) - 1
+            def alpha(a, b):
+                return x.XGetPixel(image, a, b) >> 24
+            left, right, bottom = margin, w-1-margin, h-1-margin
+            clear = [(a, b) for a in (left, right) for b in (0, bottom)]
+            for i in range(margin):
+                clear.extend(((i, h//2), (w-1-i, h//2), (w//2, h-1-i)))
+            stroke = [(left, h//2), (right, h//2), (w//2, bottom), (w//2, 0)]
+            fill = pixel(w//4, scale(4))
+            return content + (all(alpha(*p) == 0 for p in clear),
+                              all(alpha(*p) == 255 and pixel(*p) not in (0, fill) for p in stroke),
+                              bool(fill and alpha(w//4, scale(4)) == 255),
+                              alpha(w//2, h//2) == 255)
         # Sample the inner bevel on each side in guest pixels. Top/left
         # are highlights, bottom/right are shadows, not one flat color.
         inset = scale(1)
-        return (pixel(scale(56), scale(130)), pixel(scale(230), scale(130)),
-                pixel(w - scale(18), h - scale(18)), pixel(w // 2, inset),
-                pixel(w // 2, h - 1 - inset), pixel(inset, h // 2), pixel(w - 1 - inset, h // 2),
-                x.XGetPixel(image, 0, 0) >> 24, x.XGetPixel(image, w-1, 0) >> 24,
-                x.XGetPixel(image, w//2, h//2) >> 24)
+        return content + (pixel(w // 2, inset), pixel(w // 2, h - 1 - inset),
+                          pixel(inset, h // 2), pixel(w - 1 - inset, h // 2),
+                          x.XGetPixel(image, 0, 0) >> 24, x.XGetPixel(image, w-1, 0) >> 24,
+                          x.XGetPixel(image, w//2, h//2) >> 24,
+                          x.XGetPixel(image, 0, h-1) >> 24, x.XGetPixel(image, w-1, h-1) >> 24)
     finally:
         x.XDestroyImage(image)
 
 
-def corners_hit(win, w):
-    # Transparency is visual only: both resize corners still own mouse input.
+def corners_hit(win, w, h):
+    # Transparency is visual only: all resize corners still own mouse input.
     root = x.XDefaultRootWindow(d)
     def hit(px, py):
         a, b, child = c.c_int(), c.c_int(), c.c_ulong()
         assert x.XTranslateCoordinates(d, win, root, px, py, c.byref(a), c.byref(b), c.byref(child))
         return child.value == win
-    return hit(0, 0) and hit(w-1, 0)
+    return all(hit(a, b) for a in (0, w-1) for b in (0, h-1))
 
 
-def run(dpi, tmp, basic):
+def run(dpi, tmp, mode):
+    composited = mode == 'composited'
+    def capture(w, h):
+        return sample(win, w, h, scale, composited)
+
     def scale(n):
         return (n * dpi + 48) // 96
     env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_SERVER=tmp+'/s',
                NTEMU_X11_OBSERVER=tmp+'/obs', NTEMU_COLOR_MODE='light')
-    if basic:
+    env.pop('NTEMU_FRAME', None)
+    if mode in ('composited', 'fallback'):
+        env['NTEMU_FRAME'] = 'composited'
+    if mode:
         env['NTEMU_THEME'] = '1'
     else:
         env.pop('NTEMU_THEME', None)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)
-        guest = sp.Popen(['build/ntemu', '--log', '0', 'build/tests/user_seamless.exe', '--resize-probe'],
-                         env=env, stdin=sp.PIPE, stdout=sp.PIPE)
+        args = ['build/ntemu', '--log', '0', 'build/tests/user_seamless.exe', '--resize-probe']
+        if composited:
+            args.append('--composited')
+        guest = sp.Popen(args, env=env, stdin=sp.PIPE, stdout=sp.PIPE)
         try:
             windows = {}
             while len(windows) < 2:
@@ -111,16 +138,27 @@ def run(dpi, tmp, basic):
             x.XRaiseWindow(d, win)
             initial = (scale(480), scale(320))
             def ready():
-                pixels = sample(win, *initial, scale)
+                pixels = capture(*initial)
                 top, bottom, left, right = pixels[3:7]
-                if basic:
-                    if not all(pixels[3:7]) or pixels[7:] != (0, 0, 255):
+                if composited:
+                    if not all(pixels[3:]):
+                        return False
+                elif mode:
+                    if not all(pixels[3:7]) or pixels[7:] != (0, 0, 255, 255, 255):
                         return False
                 elif not (top == left and bottom == right and top > bottom > 0):
                     return False
-                return pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and corners_hit(win, initial[0])
+                return pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and corners_hit(win, *initial)
             wait(ready, 'initial frame')
-            reference = sample(win, *initial, scale)
+            if composited and dpi == 96:
+                w, h = initial
+                for hit, (a, b) in enumerate([(1, h//2), (w-2, h//2), (w//2, 1), (1, 1),
+                                              (w-2, 1), (w//2, h-2), (1, h-2), (w-2, h-2)], 10):
+                    sp.run(['xdotool', 'mousemove', '--window', str(win), str(a), str(b),
+                            'click', '1'], check=True)
+                    assert select.select([guest.stdout], [], [], 2)[0], f'missing hit {hit}'
+                    assert guest.stdout.readline() == f'hit {hit}\n'.encode()
+            reference = capture(*initial)
             guest.send_signal(signal.SIGSTOP)
             os.waitpid(guest.pid, os.WUNTRACED)
             ack = sync_request(win)
@@ -131,7 +169,7 @@ def run(dpi, tmp, basic):
                 w, h = scale(w), scale(h)
                 x.XMoveResizeWindow(d, win, scale(a), scale(b), w, h)
                 x.XSync(d, 0)
-                wait(lambda: sample(win, w, h, scale) == reference and corners_hit(win, w), f'preview {w}x{h}')
+                wait(lambda: capture(w, h) == reference and corners_hit(win, w, h), f'preview {w}x{h}')
                 if ack:
                     wait(ack, 'WM sync counter')
                     ack = None
@@ -139,16 +177,18 @@ def run(dpi, tmp, basic):
             assert select.select([guest.stdout], [], [], 4)[0] and guest.stdout.readline() == b'painting\n'
             # Hold the incomplete tile across several Present cycles.
             time.sleep(.08)
-            assert sample(win, w, h, scale) == reference, 'nested DC leaked before EndPaint'
+            assert capture(w, h) == reference, 'nested DC leaked before EndPaint'
             guest.stdin.write(b'\n')
             guest.stdin.flush()
             # Trigger an actual paint with a different background. Seeing it
             # at the new bottom edge distinguishes final content from preview.
             sp.run(['xdotool', 'key', '--window', str(win), 'a'], check=True)
-            wait(lambda: sample(win, w, h, scale)[2] == 0x713d54, 'final frame')
-            assert corners_hit(win, w)
-            if basic:
-                assert sample(win, w, h, scale)[7:] == (0, 0, 255)
+            wait(lambda: capture(w, h)[2] == 0x713d54, 'final frame')
+            assert corners_hit(win, w, h)
+            if composited:
+                assert all(capture(w, h)[3:]), 'final composited frame'
+            elif mode:
+                assert capture(w, h)[7:] == (0, 0, 255, 255, 255)
             print('X11', dpi, 'preview and final frame ok')
         finally:
             if guest.poll() is None:
@@ -157,9 +197,14 @@ def run(dpi, tmp, basic):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--basic', action='store_true')
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument('--basic', dest='mode', action='store_const', const='basic')
+modes.add_argument('--composited', dest='mode', action='store_const', const='composited',
+                   help='requires a running X compositor')
+modes.add_argument('--fallback', dest='mode', action='store_const', const='fallback',
+                   help='request composited without an X compositor and expect Basic')
 args = parser.parse_args()
 for dpi in (96, 144, 192, 288):
     with tempfile.TemporaryDirectory() as folder:
-        run(dpi, folder, args.basic)
+        run(dpi, folder, args.mode)
 x.XCloseDisplay(d)

@@ -480,7 +480,7 @@ build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp sr
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 
-build/tests/resize_preview: tests/resize_preview.cpp tools/display_preview.hpp src/common/frame_geometry.hpp src/common/system_colors.hpp src/common/display.hpp src/common/window.hpp src/common/nt.hpp
+build/tests/resize_preview: tests/resize_preview.cpp tools/display_preview.hpp tools/display_frame.hpp src/common/frame_geometry.hpp src/common/system_colors.hpp src/common/display.hpp src/common/window.hpp src/common/nt.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Itools -Isrc/common $< -o $@
 

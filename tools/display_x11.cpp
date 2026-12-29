@@ -38,6 +38,7 @@ void report_x11(u32 xid, int x, int y, int width, int height, const char* event 
 struct XWindow {
     xcb_window_t xid{};
     bool unmanaged{};
+    int margin{};
     bool configure{}, mapped{}, expose{};
     int actual_width{}, actual_height{};
     int cursor_edge{};
@@ -62,6 +63,9 @@ struct XHost {
     u64 guest_effect{};
 
     XExtensions extensions;
+    xcb_atom_t compositor{};
+    u8 selection_event{};
+    bool composited{}, gtk_extents{};
     u8 depth = screen->root_depth;
     xcb_visualid_t visual = screen->root_visual;
     xcb_colormap_t colormap = screen->default_colormap;
@@ -78,19 +82,50 @@ struct XHost {
             free(version);
         }
 #endif
+        select_visual();
+        extensions.init(c, visual);
+        gtk_extents = supports_extents();
+        if (depth == 32 && extensions.argb) {
+            compositor = atom(("_NET_WM_CM_S" + std::to_string(index)).c_str());
+#ifdef HAVE_XCB_XFIXES
+            // Subscribe before querying ownership, independently of clipboard support.
+            auto fixes = xcb_get_extension_data(c, &xcb_xfixes_id);
+            if (compositor && fixes && fixes->present) {
+                auto version = xcb_xfixes_query_version_reply(c, xcb_xfixes_query_version(c, 2, 0), nullptr);
+                if (version && version->major_version >= 2) {
+                    selection_event = fixes->first_event + XCB_XFIXES_SELECTION_NOTIFY;
+                    xcb_xfixes_select_selection_input(c, screen->root, compositor,
+                        XCB_XFIXES_SELECTION_EVENT_MASK_SET_SELECTION_OWNER |
+                        XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_WINDOW_DESTROY |
+                        XCB_XFIXES_SELECTION_EVENT_MASK_SELECTION_CLIENT_CLOSE);
+                }
+                free(version);
+            }
+#endif
+        }
+        auto owner = compositor ? xcb_get_selection_owner_reply(c, xcb_get_selection_owner(c, compositor), nullptr) : nullptr;
+        composition(owner && owner->owner, true);
+        free(owner);
+        outputs.start();
+    }
+
+    void select_visual() {
         for (auto d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
             if (d.data->depth != 32) continue;
             for (auto v = xcb_depth_visuals_iterator(d.data); v.rem; xcb_visualtype_next(&v)) {
-                if (v.data->_class != XCB_VISUAL_CLASS_TRUE_COLOR || v.data->red_mask != 0xff0000) continue;
+                if (v.data->_class != XCB_VISUAL_CLASS_TRUE_COLOR || v.data->red_mask != 0xff0000 ||
+                    v.data->green_mask != 0xff00 || v.data->blue_mask != 0xff) continue;
+                auto id = xcb_generate_id(c);
+                auto error = xcb_request_check(c, xcb_create_colormap_checked(c, XCB_COLORMAP_ALLOC_NONE,
+                                                                             id, screen->root, v.data->visual_id));
+                if (error) { free(error); continue; }
                 visual = v.data->visual_id;
                 depth = 32;
-                colormap = xcb_generate_id(c);
-                xcb_create_colormap(c, XCB_COLORMAP_ALLOC_NONE, colormap, screen->root, visual);
-                extensions.init(c, visual);
+                colormap = id;
+                extensions.argb = true;
                 return;
             }
         }
-        extensions.init(c, visual);
     }
 
     xcb_atom_t atom(const char* name) {
@@ -202,6 +237,40 @@ struct XHost {
         else xcb_shape_mask(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, w.xid, 0, 0, XCB_NONE);
     }
 
+    bool supports_extents() {
+        auto query = xcb_get_property(c, false, screen->root, atom("_NET_SUPPORTED"), XCB_ATOM_ATOM, 0, 1024);
+        auto reply = xcb_get_property_reply(c, query, nullptr);
+        if (!reply) return false;
+        auto list = static_cast<u32*>(xcb_get_property_value(reply));
+        auto end = list + xcb_get_property_value_length(reply) / 4;
+        bool supported = std::find(list, end, atom("_GTK_FRAME_EXTENTS")) != end;
+        free(reply);
+        return supported;
+    }
+
+    void extents(XWindow& w) {
+        const auto& p = w.state;
+        int margin = composited && gtk_extents && !w.unmanaged && p.frame_mode == FrameMode::Composited
+            ? pixel_margin(p, w.dpi.dpi) : 0;
+        if (margin == w.margin) return;
+        w.margin = margin;
+        if (margin) property(w.xid, "_GTK_FRAME_EXTENTS", XCB_ATOM_CARDINAL, {u32(margin), u32(margin), 0, u32(margin)});
+        else xcb_delete_property(c, w.xid, atom("_GTK_FRAME_EXTENTS"));
+    }
+
+    void composition(bool active, bool initial = false) {
+        if (!initial && active == composited) return;
+        composited = active;
+        DisplayPacket p{};
+        p.kind = DisplayPacket::Composition;
+        p.flags = active;
+        display_send(p);
+        for (auto& [id, w] : windows) {
+            w.surface.composition(active);
+            extents(w);
+        }
+    }
+
     void show(const DisplayPacket& p) {
         const auto dpi = desktop.window(p.render_dpi);
         if (p.width <= 0 || p.height <= 0 || dpi.host(p.width) > 32768 || dpi.host(p.height) > 32768) return;
@@ -281,6 +350,8 @@ struct XHost {
 #ifdef HAVE_XIM
         w.state.caret = caret; // Only Pixels carries the surface-local caret.
 #endif
+        if (create) w.surface.composition(composited);
+        extents(w);
         outputs.scale(p, dpi);
         if (create) xcb_map_window(c, w.xid);
         if (owner_changed) transient(w);
@@ -361,6 +432,23 @@ struct XHost {
     }
 
     void event(xcb_generic_event_t* e) {
+#ifdef HAVE_XCB_XFIXES
+        if (selection_event && e->response_type == selection_event) {
+            auto change = reinterpret_cast<xcb_xfixes_selection_notify_event_t*>(e);
+            if (change->window == screen->root && change->selection == compositor) {
+                composition(change->owner != XCB_NONE);
+                return;
+            }
+        }
+#endif
+        if (e->response_type == XCB_PROPERTY_NOTIFY) {
+            auto change = reinterpret_cast<xcb_property_notify_event_t*>(e);
+            if (change->window == screen->root && change->atom == atom("_NET_SUPPORTED")) {
+                gtk_extents = supports_extents();
+                for (auto& [id, w] : windows) extents(w);
+                return;
+            }
+        }
 #ifdef HAVE_XIM
         if (input.xim.filter(e)) return;
 #endif

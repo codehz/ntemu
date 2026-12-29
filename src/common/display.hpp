@@ -18,7 +18,7 @@ struct DisplayPacket {
     static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     static constexpr u32 CaptionAlpha = 1; // Pixels: premultiplied top corners, XRGB elsewhere.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
-                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop };
+                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop, Composition };
     static constexpr u32 DragSurface = 2, DragOutside = 4; // Message: compositor DND coordinates
     Kind kind;
     WindowRole role;
@@ -29,6 +29,8 @@ struct DisplayPacket {
     i32 x, y, width, height;
     u32 style, exstyle, message, scale;
     u32 render_dpi = 96;
+    FrameMode frame_mode{}; // Show: geometry policy. Pixels: completed nonclient paint.
+    u32 frame_color{}; // Pixels: RGB stroke, not COLORREF.
     u32 layer_flags, color_key, alpha, shaped, count;
     WindowRect region[kMaxWindowRects];
     u64 wp, lp;

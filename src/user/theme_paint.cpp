@@ -1,4 +1,5 @@
 #include "theme_paint.hpp"
+#include "frame_geometry.hpp"
 #include "boot.hpp"
 #include "csr.hpp"
 #include "gdi/menu_gdi.hpp"
@@ -131,6 +132,10 @@ u64 theme_module() {
 bool theme_available() {
     auto shared = user_view();
     return shared && (shared->flags & 0x10);
+}
+
+FrameMode frame_visual(const WindowInfo& w) {
+    return window_frame(w, user_view()->frame_mode);
 }
 
 // Update the process once per palette generation, and opt in each control.

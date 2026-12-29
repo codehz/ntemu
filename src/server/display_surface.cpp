@@ -89,8 +89,22 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
             }
             return srv.reply_status(conn, 0);
         }
-        if (update == SurfaceUpdate::Frame && cookie)
-            v.caption_alpha = cookie == static_cast<u64>(FrameAlpha::Corners);
+        // Only a completed, unclipped nonclient paint changes the format.
+        // Hover, caret and ordinary client updates inherit this generation's
+        // outline even if a newer Show has already changed the target size.
+        if (update == SurfaceUpdate::Frame && cookie) {
+            auto alpha = static_cast<FrameAlpha>(cookie);
+            v.caption_alpha = alpha == FrameAlpha::Corners;
+            v.frame_style = w->style;
+            v.frame_exstyle = w->exstyle;
+            bool active = alpha == FrameAlpha::CompositedActive;
+            v.painted_mode = active || alpha == FrameAlpha::CompositedInactive ?
+                             window_frame(*w, s.user_table->frame_mode()) : FrameMode::Basic;
+            bool dark = s.user_table->system_dark();
+            v.frame_color = active ? (dark ? 0x606060 : 0x808080) : (dark ? 0x414141 : 0xbfbfbf);
+            if (active && s.accent != UINT32_MAX)
+                v.frame_color = ((s.accent & 255) << 16) | (s.accent & 0xff00) | ((s.accent >> 16) & 255);
+        }
         if (v.resizing) {
             auto f = frame_insets(*w);
             if (update == SurfaceUpdate::Frame) {
@@ -137,6 +151,8 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         v.height = w->height;
         v.generation = next_generation++;
         v.caption_alpha = false;
+        v.painted_mode = FrameMode::Classic;
+        v.frame_style = v.frame_exstyle = v.frame_color = 0;
     }
     BufOut out;
     out.w64(v.generation);

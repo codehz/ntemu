@@ -11,6 +11,7 @@ import struct
 import subprocess as sp
 import tempfile
 import time
+from wayland_dpi import virtual_pointer
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
@@ -90,7 +91,7 @@ def screenshot(path):
             yield width, height, pixel
 
 
-def inspect_frame(path, scale, probe, settled, basic):
+def inspect_frame(path, scale, probe, settled, mode):
     with screenshot(path) as (width, height, pixel):
         # No compositor decorations, wallpaper or other visible windows. Find
         # both edges independently of IPC geometry, avoiding rounded corners.
@@ -104,8 +105,17 @@ def inspect_frame(path, scale, probe, settled, basic):
         y, h = span(height, lambda i: pixel(x+w//2, i))
         if w <= 0 or h <= 0:
             return (0, 0), 'no visible window'
-        if basic and (pixel(x, y) != bg or pixel(x+w-1, y) != bg):
-            return (w, h), 'opaque Basic caption corner'
+        if mode and (pixel(x, y) != bg or pixel(x+w-1, y) != bg):
+            return (w, h), 'opaque caption corner'
+        if mode == 'composited':
+            bottom = y+h-1
+            if pixel(x, bottom) != bg or pixel(x+w-1, bottom) != bg:
+                return (w, h), 'opaque bottom corner'
+            # Screencopy sees the visible stroke, not transparent resize bands.
+            fill = pixel(x+w//4, y+round(4*scale))
+            edges = (pixel(x, y+h//2), pixel(x+w-1, y+h//2), pixel(x+w//2, bottom))
+            if fill == bg or any(p in (bg, fill) for p in edges):
+                return (w, h), f'missing frame stroke/fill: {edges}, {fill}'
         samples = [pixel(x+w*i//40, y+h*j//30) for j in range(8, 26) for i in range(3, 38)]
         if not probe:
             # Both stock programs have large white document/tree panes.
@@ -119,7 +129,13 @@ def inspect_frame(path, scale, probe, settled, basic):
             return (w, h), f'frame/tile samples={counts}/{len(samples)}'
         if settled:
             # A stretched preview is not a repaint: the child stays 240x120.
-            row = [pixel(x+i, y+round(150*scale)) for i in range(w)]
+            pad = round(16*scale)  # exclude frame and scrollbar colors
+            row = [pixel(x+i, y+round(150*scale)) for i in range(pad, w-pad)]
+            # Pixman interpolates at both boundaries of an upscaled 96 DPI
+            # buffer. Count the nearest source color, including mixed texels.
+            def nearest(p):
+                return min(colors, key=lambda c: sum((a-b)**2 for a, b in zip(p, c)))
+            row = [p if p in colors else nearest(p) for p in row]
             halves = [row.count(c) for c in colors[1:]]
             if any(abs(n-120*scale) > 2 for n in halves):
                 return (w, h), f'child half widths={halves}'
@@ -151,11 +167,14 @@ def process(args, env):
                 p.wait()
 
 
-def run(tmp, app, scale, basic):
+def run(tmp, app, scale, mode):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='1', NTEMU_DISPLAY='wayland',
                NTEMU_SERVER=str(tmp / 'nt.sock'), NTEMU_COLOR_MODE='light')
-    if basic:
+    env.pop('NTEMU_FRAME', None)
+    if mode == 'composited':
+        env['NTEMU_FRAME'] = mode
+    if mode:
         env['NTEMU_THEME'] = '1'
     else:
         env.pop('NTEMU_THEME', None)
@@ -208,14 +227,19 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
                 nonlocal last
                 if guest.poll() is not None:
                     raise RuntimeError(f'{app} exited: {guest.returncode}')
-                size, error = last = inspect_frame(path, scale, probe, settled, basic)
+                size, error = last = inspect_frame(path, scale, probe, settled, mode)
                 if stage != 'initial' and error and not error.startswith('child half'):
                     raise AssertionError(f'{stage} {size}: {error}')
-                return size == expected and not error
+                # Sway rounds xdg window geometry in logical units before
+                # placing the buffer, whose invisible margins are physical.
+                tolerance = round(scale) if mode == 'composited' else 0
+                return all(abs(a-b) <= tolerance for a, b in zip(size, expected)) and not error
             until(check, lambda: f'{app} {stage}: expected {expected}, saw {last}')
             print(app, scale*96, 'dpi', stage, expected, flush=True)
 
-        if not probe:
+        # Request the visible size explicitly: the probe creates a 480x320
+        # outer window, which includes invisible sizing bands.
+        if not probe or mode == 'composited':
             resize(480, 320)
         verify('initial', 480, 320, True)
         guest.send_signal(signal.SIGSTOP)
@@ -231,15 +255,33 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         verify('resumed', 600, 400, True)
         time.sleep(.25)
         verify('settled', 600, 400, True)
+        if probe and mode == 'composited':
+            rect = next(windows(ipc('-t', 'get_tree')))['rect']
+            a, b = rect['x']+72, rect['y']+150
+            pointer, click = virtual_pointer(path)
+            with pointer:
+                def toggle(x, y, color):
+                    ipc(f'seat seat0 cursor set {x} {y}')
+                    click()
+                    def clicked():
+                        with screenshot(path) as (_, _, pixel):
+                            return pixel(round(a*scale), round(b*scale)) == bytes.fromhex(color)
+                    until(clicked, lambda: f'click at {x},{y} after resize')
+                toggle(a, b, 'ffcc66')
+                # The bottom-left client pixel is cut away by the outline,
+                # but remains part of the original rectangular client.
+                toggle(rect['x']+1, rect['y']+rect['height']-2, '305074')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', choices=APPS, action='append')
-    parser.add_argument('--basic', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--basic', dest='mode', action='store_const', const='basic')
+    modes.add_argument('--composited', dest='mode', action='store_const', const='composited')
     parser.add_argument('--scale', type=float, choices=(1, 1.5, 2, 3), action='append')
     args = parser.parse_args()
     for app in args.app or ['user_seamless']:
         for scale in args.scale or [1, 1.5, 2, 3]:
             with tempfile.TemporaryDirectory(prefix='ntemu-resize-') as folder:
-                run(Path(folder), app, scale, args.basic)
+                run(Path(folder), app, scale, args.mode)

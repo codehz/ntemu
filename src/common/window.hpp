@@ -3,6 +3,7 @@
 #include "nt.hpp"
 
 namespace nt {
+enum class FrameMode : u32 { Classic, Basic, Composited };
 
 enum ClipboardInput : i32 {
     ClipOpen = 6, ClipClose, ClipEmpty, ClipSet, ClipGet, ClipAvailable,

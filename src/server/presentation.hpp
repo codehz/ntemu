@@ -33,6 +33,8 @@ private:
         u32 render_dpi = 96;
         bool resizing = false;
         bool caption_alpha = false;
+        FrameMode requested{}, painted_mode{};
+        u32 frame_style{}, frame_exstyle{}, frame_color{};
         struct Paint { u64 hwnd; bool damage; };
         std::map<u64, Paint> paints;
         bool client_ready = false, frame_ready = false, painted = false;

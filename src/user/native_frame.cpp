@@ -4,6 +4,7 @@
 #include "csr.hpp"
 #include "frame.hpp"
 #include "frame_geometry.hpp"
+#include "gdi/dib.hpp"
 #include "gdi/menu_gdi.hpp"
 #include "image.hpp"
 #include "kernel_client.hpp"
@@ -27,6 +28,7 @@ struct Api {
     i32 (__attribute__((ms_abi)) *icon)(u64, int, int, u64, int, int, u32, u64, u32);
     i32 (__attribute__((ms_abi)) *gradient)(u64, Vertex*, u32, u32*, u32, u32);
     int (__attribute__((ms_abi)) *pat)(u64, int, int, int, int, u32);
+    int (__attribute__((ms_abi)) *dib)(u64, int, int, int, int, int, int, int, int, const void*, const void*, u32, u32);
     u64 (__attribute__((ms_abi)) *brush)(u32);
     int (__attribute__((ms_abi)) *remove)(u64);
     int (__attribute__((ms_abi)) *leave)(MouseTrack*);
@@ -53,6 +55,7 @@ Api resolve_api() {
         if (name.ends_with(u"\\SYSTEM32\\GDI32.DLL")) {
             a.gradient = reinterpret_cast<decltype(a.gradient)>(pe_export(base, "GdiGradientFill"));
             a.pat = reinterpret_cast<decltype(a.pat)>(pe_export(base, "PatBlt"));
+            a.dib = reinterpret_cast<decltype(a.dib)>(pe_export(base, "StretchDIBits"));
             a.brush = reinterpret_cast<decltype(a.brush)>(pe_export(base, "CreateSolidBrush"));
             a.remove = reinterpret_cast<decltype(a.remove)>(pe_export(base, "DeleteObject"));
         }
@@ -115,9 +118,76 @@ Basic basic_style(const WindowInfo& w, bool active) {
 struct Hover { u64 hwnd; int button; };
 thread_local Hover hover{};
 
+// A two-color DIB publishes the background and symbol together, even on
+// the immediate GetWindowDC used during capture. Its palette is RGB, not BGR.
+struct Modern {
+    u32 background, ink, disabled, hot, pressed;
+    int side, stroke, inset;
+    bool active;
+    u8* bits;
+};
+
+Modern modern_style(const WindowInfo& w, bool active, u8* bits) {
+    bool dark = system_dark();
+    return {dark ? (active ? 0x202020u : 0x2b2b2bu) : (active ? 0xffffffu : 0xf3f3f3u),
+            dark ? (active ? 0xffffffu : 0xaaaaaau) : (active ? 0x171717u : 0x707070u),
+            dark ? 0x606060u : 0xbababau, dark ? 0x393939u : 0xe5e5e5u,
+            dark ? 0x484848u : 0xccccccu, frame_px(10, w.dpi), frame_px(1, w.dpi),
+            w.exstyle & 0x200 ? client_edge : 0, active, bits};
+}
+
+size_t button_bytes(Rect r) {
+    return size_t((r.right-r.left+31)/32)*4*(r.bottom-r.top);
+}
+
+__attribute__((ms_abi, no_stack_protector))
+void modern_button(const Api& a, const Modern& m, u64 dc, Rect r, u32 flags, int state) {
+    int width = r.right-r.left, height = r.bottom-r.top-m.inset;
+    int stride = ((width+31)/32)*4, n = m.side, t = m.stroke;
+    u32 face = m.background, ink = m.ink;
+    int glyph = flags & 15;
+    if (flags & 0x100) ink = m.disabled;
+    else if (state != 1) {
+        if (!glyph) {
+            face = state == 3 ? 0xc42b1c : 0xe81123;
+            ink = 0xffffff;
+        }
+        else face = state == 3 ? m.pressed : m.hot;
+    }
+    struct { BitmapInfoHeader header; u32 palette[2]; } image{
+        {sizeof(BitmapInfoHeader), width, -height, 1, 1, 0, u32(stride*height), 0, 0, 2, 0}, {face, ink}};
+    // No libc calls from the guest stack.
+    volatile u8* bits = m.bits;
+    for (int i = 0; i < stride*height; ++i) bits[i] = 0;
+    int dx = (width-n)/2, dy = (height-n)/2;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            bool on;
+            if (!glyph) {
+                int d = x-y, e = x+y+1-n;
+                on = (d > -t && d < t) || (e > -t && e < t);
+            } else if (glyph == 1) on = y >= (n-t)/2 && y < (n-t)/2+t;
+            else if (glyph == 2) on = x < t || y < t || x >= n-t || y >= n-t;
+            else {
+                int gap = n/5;
+                if (x < n-gap && y >= gap)
+                    on = x < t || y < gap+t || x >= n-gap-t || y >= n-t;
+                else on = x >= gap && y < n-gap && (x < gap+t || y < t || x >= n-t || y >= n-gap-t);
+            }
+            if (on) {
+                int index = (dy+y)*stride+(dx+x)/8;
+                bits[index] = bits[index] | (0x80 >> ((dx+x)&7));
+            }
+        }
+    }
+    a.dib(dc, r.left, r.top, width, height, 0, 0, width, height, m.bits, &image, 0, 0xcc0020);
+}
+
 struct Frame {
     Api api;
     Basic basic;
+    Modern modern;
+    Rect client_edge;
     CaptionLayout layout;
     Rect outer, bands[4];
     Vertex ramp[2];
@@ -180,7 +250,14 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
         b.close(theme);
         theme = 0;
     }
-    if (!theme) {
+    if (p->modern.background) {
+        auto brush = api.brush(p->modern.background);
+        if (!brush) return 0;
+        for (auto& r : p->bands)
+            if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, brush);
+        api.remove(brush);
+        if (p->client_edge.right) api.edge(dc, &p->client_edge, 10, 15); // EDGE_SUNKEN
+    } else if (!theme) {
         for (auto& r : p->bands)
             if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, p->edge ? 16 : 7);
         if (p->edge) api.edge(dc, &p->outer, p->edge, 15); // BF_RECT
@@ -206,13 +283,18 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
         if (!theme || b.background || !b.text || b.text(theme, dc, b.caption, b.state, title, length, flags, 0, &c.text) < 0)
             api.text(dc, title, length, &c.text, flags);
     }
-    for (int i = 0; i < 3 && c.buttons[i].right; ++i)
-        draw_button(api, b, theme, dc, c.buttons[i], p->states[i], p->hot == i ? 2 : 1);
+    for (int i = 0; i < 3 && c.buttons[i].right; ++i) {
+        int state = p->hot == i ? 2 : 1;
+        if (p->modern.background) modern_button(api, p->modern, dc, c.buttons[i], p->states[i], state);
+        else draw_button(api, b, theme, dc, c.buttons[i], p->states[i], state);
+    }
     if (theme) b.close(theme);
     if (p->hot >= 0 && api.leave) {
         MouseTrack event{sizeof(event), 0x12, hwnd, 0, 0}; // TME_NONCLIENT | TME_LEAVE
         api.leave(&event);
     }
+    if (p->modern.background)
+        return static_cast<u64>(p->modern.active ? FrameAlpha::CompositedActive : FrameAlpha::CompositedInactive);
     return static_cast<u64>(theme && corners ? FrameAlpha::Corners : FrameAlpha::Opaque);
 }
 
@@ -223,6 +305,7 @@ struct Track {
     u32 state;
     Basic basic;
     Rect caption;
+    Modern modern;
 };
 
 __attribute__((ms_abi, no_stack_protector))
@@ -248,7 +331,8 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
                         api.remove(brush);
                     }
                 }
-                draw_button(api, b, theme, dc, r, p->state, pressed ? 3 : 1);
+                if (p->modern.background) modern_button(api, p->modern, dc, r, p->state, pressed ? 3 : 1);
+                else draw_button(api, b, theme, dc, r, p->state, pressed ? 3 : 1);
                 api.release_dc(hwnd, dc);
             }
         }
@@ -352,7 +436,12 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     int b = m.border, width = w.width, height = w.height;
     auto length = std::min<size_t>(w.title.size(), 8192);
-    u64 rsp = c.rsp(), size = sizeof(Frame) + (length+1)*2, ptr = align_down(rsp-size, 16);
+    auto mode = frame_visual(w);
+    bool modern = mode == FrameMode::Composited;
+    if (modern && (!api.dib || !api.brush || !api.remove)) return done(c, 0);
+    auto layout = caption_layout(w, m, mode);
+    size_t scratch = modern ? button_bytes(layout.buttons[0]) : 0;
+    u64 rsp = c.rsp(), size = sizeof(Frame) + align_up((length+1)*2, 4) + scratch, ptr = align_down(rsp-size, 16);
     if (!api.fill || !api.edge || !api.text || !api.icon || !api.button || rsp < size ||
         !AddressSpace::get().writable(ptr, size)) return done(c, 0);
     auto dc = acquire_menu_dc(w.hwnd, true, w.dpi);
@@ -366,25 +455,35 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
     f.bands[1] = {0, b + m.caption, b, height-b};
     f.bands[2] = {width-b, b + m.caption, width, height-b};
     f.bands[3] = {0, height-b, width, height};
+    f.hot = -1;
+    if (modern) {
+        f.modern = modern_style(w, active, gp<u8>(ptr+size-scratch));
+        menu_dc_color(dc, f.modern.ink);
+        if (w.exstyle & 0x200) {
+            int inset = b-client_edge;
+            f.client_edge = {inset, inset+m.caption, width-inset, height-inset};
+        }
+    }
     if (m.caption && width > 2*b && height >= b + m.caption) {
-        bool themed = theme_available();
-        if (themed) f.basic = basic_style(w, active);
-        f.layout = caption_layout(w, m, themed);
-        f.hot = themed && hover.hwnd == w.hwnd ? hover.button : -1;
+        if (mode == FrameMode::Basic) f.basic = basic_style(w, active);
+        f.layout = layout;
+        if (mode != FrameMode::Classic && hover.hwnd == w.hwnd) f.hot = hover.button;
         const auto& wnd = user_view()->windows[u16(w.hwnd)];
         f.icon = wnd.small_icon ? wnd.small_icon : wnd.large_icon;
         if (!f.icon) f.icon = w.class_small_icon ? w.class_small_icon : w.class_large_icon;
         if (!f.icon) f.icon = user_view()->default_small_icon;
         for (int i = 0; i < m.buttons; ++i)
             f.states[i] = button_state(w, i) | (button_enabled(w, i) ? 0 : 0x100);
-        const auto& colors = f.basic.background ? dark_colors : session_colors();
-        menu_dc_color(dc, colors[active ? 9 : 19]);
-        auto vertex = [](int x, int y, u32 color) -> Vertex {
-            return {x, y, u16(color << 8), u16(color & 0xff00), u16((color >> 8) & 0xff00), 0};
-        };
-        f.brush = active ? 3 : 4;
-        f.ramp[0] = vertex(b, b, colors[active ? 2 : 3]);
-        f.ramp[1] = vertex(width-b, b + m.caption - 1, colors[active ? 27 : 28]);
+        if (!modern) {
+            const auto& colors = f.basic.background ? dark_colors : session_colors();
+            menu_dc_color(dc, colors[active ? 9 : 19]);
+            auto vertex = [](int x, int y, u32 color) -> Vertex {
+                return {x, y, u16(color << 8), u16(color & 0xff00), u16((color >> 8) & 0xff00), 0};
+            };
+            f.brush = active ? 3 : 4;
+            f.ramp[0] = vertex(b, b, colors[active ? 2 : 3]);
+            f.ramp[1] = vertex(width-b, b + m.caption - 1, colors[active ? 27 : 28]);
+        }
     }
     *gp<Frame>(ptr) = f;
     auto title = gp<char16_t>(ptr + sizeof(Frame));
@@ -407,27 +506,38 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
 u64 frame_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
     auto next = [=](Call& call, u64) { return scroll_motion(call, hwnd, hit, point); };
     int i = hit == 20 ? 0 : hit == 9 ? 1 : hit == 8 ? 2 : -1;
-    if (!theme_available() || user_view()->capture) {
-        hover = {};
-        return next(c, 0);
-    }
+    if (user_view()->capture) i = -1;
     if ((i < 0 && !hover.hwnd) || (hover.hwnd == hwnd && hover.button == i)) return next(c, 0);
+    auto old = hover;
+    hover = {};
+    bool switching = old.hwnd && i >= 0 && old.hwnd != hwnd;
     WindowRequest req{WindowOp::Lookup};
-    req.window.hwnd = i < 0 ? hover.hwnd : hwnd;
+    req.window.hwnd = old.hwnd ? old.hwnd : hwnd;
     auto reply = client().window(req);
     auto& w = reply.window;
-    hover = {};
-    if (reply.error || w.parent || w.tid != t_self->tid) return next(c, 0);
+    auto resume = [=](Call& call) {
+        return switching ? frame_motion(call, hwnd, hit, point) : next(call, 0);
+    };
+    if (reply.error || w.parent || w.tid != t_self->tid) return resume(c);
+    auto mode = frame_visual(w);
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
-    if (!m.buttons) return next(c, 0);
-    if (i >= 0 && i < m.buttons) hover = {hwnd, i};
+    if (mode == FrameMode::Classic || !m.buttons) return resume(c);
+    auto layout = caption_layout(w, m, mode);
+    Rect damage = old.hwnd ? layout.buttons[old.button] : Rect{};
+    if (!switching && i >= 0 && i < m.buttons && layout.buttons[i].right && button_enabled(w, i)) {
+        hover = {hwnd, i};
+        auto r = layout.buttons[i];
+        if (!damage.right) damage = r;
+        damage.left = std::min(damage.left, r.left);
+        damage.right = std::max(damage.right, r.right);
+    }
+    if (!damage.right) return resume(c);
     auto s = surface(w.hwnd);
-    if (!s) return next(c, 0);
-    auto clip = std::make_shared<std::vector<Rect>>();
-    clip->push_back({w.width-m.border-m.buttons*m.button, m.border, w.width-m.border, m.border+m.caption});
-    return paint_native_frame(c, w, user_view()->foreground == w.hwnd, [s, next](Call& call, u64) {
-        finish_surface(*s, SurfaceUpdate::Frame);
-        return next(call, 0);
+    if (!s) return resume(c);
+    auto clip = std::make_shared<std::vector<Rect>>(1, damage);
+    return paint_native_frame(c, w, user_view()->foreground == w.hwnd, [s, damage, resume](Call& call, u64) {
+        present(*s, damage.left, damage.top, damage.right-damage.left, damage.bottom-damage.top);
+        return resume(call);
     }, clip);
 }
 
@@ -436,15 +546,19 @@ u64 track_caption_button(Call& c, const WindowInfo& w, int hit, u64 point) {
     int i = hit == 20 ? 0 : 10-hit;
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     if (w.tid != t_self->tid || i >= m.buttons || !button_enabled(w, i)) return 0;
-    bool themed = theme_available();
-    auto r = caption_layout(w, m, themed).buttons[i];
+    auto mode = frame_visual(w);
+    bool modern = mode == FrameMode::Composited;
+    if (modern && !api.dib) return 0;
+    auto r = caption_layout(w, m, mode).buttons[i];
     auto client_area = frame_insets(w);
-    u64 rsp = c.rsp(), ptr = align_down(rsp-sizeof(Track), 16);
+    size_t size = sizeof(Track) + (modern ? button_bytes(r) : 0);
+    u64 rsp = c.rsp(), ptr = align_down(rsp-size, 16);
     if (!r.right || !api.button || !api.capture || !api.owner || !api.release || !api.get || !api.quit ||
-        !api.dispatch || !api.window_dc || !api.release_dc || !AddressSpace::get().writable(ptr, sizeof(Track))) return 0;
+        !api.dispatch || !api.window_dc || !api.release_dc || !AddressSpace::get().writable(ptr, size)) return 0;
     hover = {};
     *gp<Track>(ptr) = {api, r, w.x, w.y, client_area.left, client_area.top, button_state(w, i),
-                       themed ? basic_style(w, true) : Basic{}, {0, 0, w.width, m.border+m.caption}};
+                       mode == FrameMode::Basic ? basic_style(w, true) : Basic{}, {0, 0, w.width, m.border+m.caption},
+                       modern ? modern_style(w, user_view()->foreground == w.hwnd, gp<u8>(ptr+sizeof(Track))) : Modern{}};
     auto entry = w;
     entry.proc = reinterpret_cast<u64>(track);
     c.reg(REG_RSP) = ptr;

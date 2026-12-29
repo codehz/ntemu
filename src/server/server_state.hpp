@@ -420,6 +420,8 @@ struct NtSession {
     u32 theme_generation = 0, theme_flags = 0;
     char16_t theme_initial = 0;
     bool theme_active = false;
+    bool request_composition = false, composition_available = false;
+    bool resolve_frame();
     bool switch_theme(bool active, int profile = -1);
     u32 accent = UINT32_MAX;
     void set_accent(u32 value);

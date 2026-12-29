@@ -13,6 +13,7 @@ def session(mode='light', themed=False):
     env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_COLOR_MODE=mode)
     env.setdefault('NTEMU_DISPLAY', 'headless')
     env.pop('NTEMU_THEME', None)
+    env.pop('NTEMU_FRAME', None)
     if themed:
         env['NTEMU_THEME'] = '1'
     return env
@@ -59,6 +60,12 @@ expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1
 
 if run(session(), consumer + ['--classic']) != 'user_theme classic ok\n':
     raise RuntimeError('expected classic initial state')
+
+seamless = base + ['build/tests/user_seamless.exe']
+for themed, frame, arg in [(False, 'composited', []), (True, 'basic', ['--aero']),
+                            (True, 'unknown', ['--aero']), (True, 'composited', ['--composited'])]:
+    env = dict(session(themed=themed), NTEMU_DISPLAY='headless', NTEMU_FRAME=frame)
+    print(frame, run(env, seamless + arg), end='')
 
 for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
     arrows = dict(session(themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
@@ -132,11 +139,13 @@ for mode, arg in [('light', '--pixels'), ('dark', '--pixels-dark')]:
         raise RuntimeError(f'{mode} popup pixels failed')
     print(mode, 'menu pixels ok')
 
-dark = session('dark', themed=True)
+dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
 socket = Path(dark['NTEMU_SERVER'])
 with watch(dark, '--watch-colors', 'watching colors') as watcher:
     if not socket.is_socket():
         raise RuntimeError(f'missing active server socket: {socket}')
+    # A later client cannot override the session's frame preference.
+    print(run(dict(dark, NTEMU_FRAME='basic'), seamless + ['--composited']), end='')
     print(run(dark, consumer + ['--native-dark']), end='')
     if run(dark, base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
         raise RuntimeError('immersive controls failed')
@@ -144,6 +153,8 @@ with watch(dark, '--watch-colors', 'watching colors') as watcher:
     for mode in ('light', 'high-contrast', 'dark'):
         run(dark, consumer + ['--signal-' + mode])
         expect(watcher, 'colors ok')
+        if mode != 'dark':
+            print(run(dark, seamless + ([] if mode == 'high-contrast' else ['--composited'])), end='')
 print('live dark -> light -> high contrast -> dark ok')
 
 # No stop request: the built-in publisher must not keep an idle server alive.

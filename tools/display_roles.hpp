@@ -10,8 +10,38 @@ struct DisplayRole {
     bool awaiting_ack{}, resizing{}, properties{};
     u32 latest_serial{};
     int target_width{}, target_height{};
+    bool tiled{}, maximized{};
 
+    // Targets, buffers and input include the resize margins. Only xdg-shell
+    // sizes and parent-relative origins use the visible window rectangle.
+    static int margin(const DisplayPacket& p, bool maximized) {
+        if (p.frame_mode != FrameMode::Composited || maximized) return 0;
+        SurfaceUnits units(p);
+        return units.logical(frame_margin(p.style & ~0x01000000u, p.exstyle, units.dpi));
+    }
+    int inset() const {
+        return std::min({margin(state, maximized), (target_width - 1) / 2, target_height - 1});
+    }
+
+    int fixed_width = -1, fixed_height = -1;
     void commit() {
+        if (top) {
+            int w = 0, h = 0;
+            if (!(state.style & 0x40000)) {
+                SurfaceUnits units(state);
+                w = units.size(state.width);
+                h = units.size(state.height);
+                int m = std::min({margin(state, maximized), (w - 1) / 2, h - 1});
+                w -= 2 * m;
+                h -= m;
+            }
+            if (fixed_width != w || fixed_height != h) {
+                xdg_toplevel_set_min_size(top, w, h);
+                xdg_toplevel_set_max_size(top, w, h);
+                fixed_width = w;
+                fixed_height = h;
+            }
+        }
         if (awaiting_ack) xdg_surface_ack_configure(shell, latest_serial);
         awaiting_ack = properties = false;
         wl_surface_commit(surface);
@@ -44,6 +74,12 @@ struct DisplayRole {
                     SurfaceUnits units(role.state);
                     // Keep the compositor's logical request separate from the
                     // rounded guest echo. Zero leaves that axis to the client.
+                    int m = margin(role.state, role.maximized);
+                    auto expand = [](int& size, int extra) {
+                        if (size > 0) size = std::min(size, INT_MAX - extra) + extra;
+                    };
+                    expand(role.configure.width, 2 * m);
+                    expand(role.configure.height, m);
                     if (role.configure.width > 0) role.target_width = role.configure.width;
                     if (role.configure.height > 0) role.target_height = role.configure.height;
                     if (role.popup) {
@@ -54,7 +90,7 @@ struct DisplayRole {
                             return logical == units.logical(previous) ? previous : density_edge(logical, 96, units.dpi);
                         };
                         role.configure.flags = 1;
-                        role.configure.x = desktop(role.configure.x, parent.x, role.state.x);
+                        role.configure.x = desktop(role.configure.x + role.popup_parent->inset(), parent.x, role.state.x);
                         role.configure.y = desktop(role.configure.y, parent.y, role.state.y);
                     }
                     role.configure.width = units.guest(role.configure.width, role.state.width);
@@ -74,7 +110,7 @@ struct DisplayRole {
             xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
             xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
             // Show carries desktop coordinates; xdg offsets are parent-local.
-            xdg_positioner_set_offset(pos, units.logical(p.x) - owner.logical(parent->state.x),
+            xdg_positioner_set_offset(pos, units.logical(p.x) - owner.logical(parent->state.x) - parent->inset(),
                                            units.logical(p.y) - owner.logical(parent->state.y));
             xdg_positioner_set_constraint_adjustment(pos, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
                                                          XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
@@ -101,6 +137,7 @@ struct DisplayRole {
                     auto& role = *static_cast<DisplayRole*>(data);
                     auto& p = role.configure;
                     role.resizing = false;
+                    role.tiled = false;
                     p.width = w;
                     p.height = h;
                     p.wp = 0;
@@ -110,7 +147,10 @@ struct DisplayRole {
                         if (values[i] == XDG_TOPLEVEL_STATE_MAXIMIZED) p.wp |= 1;
                         if (values[i] == XDG_TOPLEVEL_STATE_FULLSCREEN) p.wp |= 2;
                         if (values[i] == XDG_TOPLEVEL_STATE_ACTIVATED) p.wp |= 4;
+                        if (values[i] >= XDG_TOPLEVEL_STATE_TILED_LEFT &&
+                            values[i] <= XDG_TOPLEVEL_STATE_TILED_BOTTOM) role.tiled = true;
                     }
+                    role.maximized = p.wp & 3;
                 },
                 [](void* data, xdg_toplevel*) { static_cast<DisplayRole*>(data)->request_close(); },
                 nullptr, nullptr
@@ -119,6 +159,7 @@ struct DisplayRole {
         }
     }
     void show(const DisplayPacket& p, DisplayRole* parent, DisplayIdentity& identity) {
+        if (!configured) maximized = p.style & 0x01000000;
         if (top) {
             identity.apply(top, p, state);
             if (p.owner != state.owner) xdg_toplevel_set_parent(top, parent ? parent->top : nullptr);
@@ -127,14 +168,6 @@ struct DisplayRole {
                 else xdg_toplevel_unset_maximized(top);
             }
             if ((p.style & ~state.style) & 0x20000000) xdg_toplevel_set_minimized(top);
-            if (!state.hwnd || ((p.style ^ state.style) & 0x40000) ||
-                state.width != p.width || state.height != p.height || state.render_dpi != p.render_dpi) {
-                bool fixed = !(p.style & 0x40000);
-                SurfaceUnits units(p);
-                int w = fixed ? units.size(p.width) : 0, h = fixed ? units.size(p.height) : 0;
-                xdg_toplevel_set_min_size(top, w, h);
-                xdg_toplevel_set_max_size(top, w, h);
-            }
         }
         // Host echoes may describe an earlier step of the drag. Only an
         // independent guest resize can replace the compositor's destination.

@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include "nt.hpp"
 #include "system_colors.hpp"
+#include "window.hpp"
 #include "theme_image.hpp"
 #include "gdi/gdi_font.hpp"
 
@@ -222,6 +223,7 @@ struct UserShared {
     u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;
     ThemeSizeRule arrow_rules[caption_start - arrow_start];
+    FrameMode frame_mode;
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -251,6 +253,8 @@ public:
     int fd() const { return fd_; }
     ColorMode color_mode() const { return view_->color_mode; }
     bool system_dark() const { return view_->system_dark; }
+    FrameMode frame_mode() const { return view_->frame_mode; }
+    void set_frame_mode(FrameMode mode) { view_->frame_mode = mode; }
     void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
     void set_theme_image(unsigned slot, u32 handle, u32 width = 0, ThemeSizeRule rule = {}) {
         if (UserShared::arrow_slot(slot)) view_->arrow_rules[slot - UserShared::arrow_start] = rule;

@@ -73,7 +73,9 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
     return paint_native_frame(c, w, active, [w, s, done = std::move(done), clip](Call& next, u64 result) mutable {
         if (!clip) s->frame_alpha = static_cast<FrameAlpha>(result);
         if (has_menu(w)) return draw_menu(next, w, s, std::move(done), clip);
-        finish_surface(*s, SurfaceUpdate::Frame);
+        if (clip && frame_visual(w) == FrameMode::Composited) {
+            for (auto r : *clip) present(*s, r.left, r.top, r.right-r.left, r.bottom-r.top);
+        } else finish_surface(*s, SurfaceUpdate::Frame);
         return done(next, 0);
     }, clip);
 }
@@ -82,7 +84,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
     switch (message) {
         case 0x1f: return cancel_scrollbar(c, w.hwnd); // WM_CANCELMODE
         case 0x83: calc_client(w, lp); break;
-        case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16), theme_available());
+        case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16), frame_visual(w));
         case 0x85:
         case 0x86: {
             if (message == 0x86 && lp == UINT64_MAX) return 1;

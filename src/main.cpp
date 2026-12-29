@@ -32,7 +32,8 @@ static void usage() {
                  "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
                  "  -v, -vv        same as --log 2 / --log 3\n"
                  "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
-                 "Environment: NTEMU_ROOT, NTEMU_LOG, NTEMU_THEME=1 (enable Aero on server startup).\n");
+                 "Environment: NTEMU_ROOT, NTEMU_LOG, NTEMU_THEME=1 (enable Aero on server startup),\n"
+                 "             NTEMU_FRAME=basic|composited (Aero only, default basic).\n");
     std::exit(2);
 }
 

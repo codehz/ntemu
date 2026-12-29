@@ -26,6 +26,7 @@ namespace nt {
 
 struct XExtensions {
     u8 shm_event{};
+    bool argb{};
 #ifdef HAVE_XCB_RENDER
     xcb_render_pictformat_t format{};
 #endif
@@ -61,6 +62,16 @@ struct XExtensions {
             for (auto d = xcb_render_pictscreen_depths_iterator(screen.data); d.rem; xcb_render_pictdepth_next(&d))
                 for (auto p = xcb_render_pictdepth_visuals_iterator(d.data); p.rem; xcb_render_pictvisual_next(&p))
                     if (p.data->visual == visual) format = p.data->format;
+        if (argb) {
+            argb = false;
+            for (auto f = xcb_render_query_pict_formats_formats_iterator(formats); f.rem; xcb_render_pictforminfo_next(&f)) {
+                if (f.data->id != format || f.data->type != XCB_RENDER_PICT_TYPE_DIRECT || f.data->depth != 32) continue;
+                const auto& d = f.data->direct;
+                argb = d.alpha_shift == 24 && d.alpha_mask == 255 && d.red_shift == 16 && d.green_shift == 8 &&
+                       d.blue_shift == 0 && d.red_mask == 255 && d.green_mask == 255 && d.blue_mask == 255;
+                break;
+            }
+        }
         free(formats);
 #endif
     }
@@ -111,6 +122,10 @@ class XSurface {
 #endif
     u32 key = ~0u;
     int alpha_side{};
+    FrameMask frame;
+    bool composited{};
+    u32 frame_style{}, frame_exstyle{}, frame_color{};
+    FrameMode frame_mode{};
     u32 pixel(u32 raw) const { return (raw & 0xffffff) == key ? 0 : raw | 0xff000000u; }
 
     static bool success(xcb_connection_t* c, xcb_void_cookie_t cookie) {
@@ -447,6 +462,15 @@ public:
         if (source) munmap(const_cast<u32*>(source), size_t(source_width) * source_height * sizeof(u32));
     }
 
+    void composition(bool active) {
+        if (active == composited) return;
+        composited = active;
+        if (image && frame.enabled()) {
+            snapshot(0, 0, width, height);
+            put(0, 0, width, height);
+        }
+    }
+
     void color_key(const DisplayPacket& p) {
         u32 color = p.color_key;
         u32 next = (p.layer_flags & 1) ? ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255) : ~0u;
@@ -480,6 +504,7 @@ public:
             if (caret_mask && row >= caret.top && row < caret.bottom)
                 for (int i = std::max(x, caret.left); i < std::min(x + w, caret.right); ++i)
                     dst[i] ^= caret_mask;
+            if (composited && frame.enabled()) frame.apply(dst, row, x, w);
         }
     }
 
@@ -532,7 +557,23 @@ public:
             w = p.width;
             h = p.height;
         }
-        alpha_side = caption_alpha_side(*state, p);
+        // Mask only fresh samples from the guest. Retained pixels (including
+        // both preview paths) are already premultiplied and must not be masked twice.
+        if (resize || frame_mode != p.frame_mode || frame_style != p.style || frame_exstyle != p.exstyle ||
+            frame_color != p.frame_color) {
+            bool previous = frame.enabled();
+            frame.reset(p, width, height, dpi.dpi);
+            frame_mode = p.frame_mode;
+            frame_style = p.style;
+            frame_exstyle = p.exstyle;
+            frame_color = p.frame_color;
+            if (previous || frame.enabled()) {
+                x = y = 0;
+                w = p.width;
+                h = p.height;
+            }
+        }
+        alpha_side = frame.enabled() ? 0 : caption_alpha_side(*state, p);
 
         auto edge = [&](int n) { return dpi.edge(n); };
         caret = {edge(p.caret.left), edge(p.caret.top), edge(p.caret.right), edge(p.caret.bottom)};

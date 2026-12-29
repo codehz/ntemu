@@ -31,6 +31,16 @@ int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth) {
 }
 
 void Server::start_theme() {
+    auto& session = ss.sessions.entries.at(ss.sessions.active_console_id);
+    const char* frame = std::getenv("NTEMU_FRAME");
+    if (frame && !std::strcmp(frame, "composited")) {
+        session.request_composition = true;
+        const char* backend = std::getenv("NTEMU_DISPLAY");
+        session.composition_available = backend && !std::strcmp(backend, "headless");
+        LOG_INFO("[frame] composited requested; using classic until Aero is active");
+    } else if (frame && std::strcmp(frame, "basic")) {
+        LOG_INFO("[frame] invalid NTEMU_FRAME; using basic when Aero is active");
+    }
     const char* enabled = std::getenv("NTEMU_THEME");
     if (!enabled || std::strcmp(enabled, "1")) return;
     int pipe[2];

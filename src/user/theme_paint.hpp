@@ -14,6 +14,7 @@ struct ThemeInk {
 };
 using ThemeCompletion = std::function<u64(Call&, const ThemeInk*)>;
 bool theme_available();
+FrameMode frame_visual(const WindowInfo& w);
 u64 theme_module();
 // Axis-relative geometry, with the button and thumb lengths in window pixels.
 struct ScrollLayout {

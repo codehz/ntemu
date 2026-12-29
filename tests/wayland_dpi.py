@@ -146,5 +146,6 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         stop(sway)
 
 
-with tempfile.TemporaryDirectory(prefix='ntemu-sway-') as folder:
-    run(Path(folder))
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(prefix='ntemu-sway-') as folder:
+        run(Path(folder))

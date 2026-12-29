@@ -92,6 +92,11 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
 void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
     bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height || v.render_dpi != w.dpi);
+    auto mode = window_frame(w, s.user_table->frame_mode());
+    bool switched = mode != v.requested &&
+                    (mode == FrameMode::Composited || v.requested == FrameMode::Composited);
+    v.requested = mode;
+    if (!repaint && visible && switched) post(s, w.hwnd, 0x85, 1);
     if (repaint || !visible) v.resize_deadline = {};
     v.render_dpi = w.dpi;
     if (v.width != w.width || v.height != w.height) {
@@ -146,6 +151,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.height = w.height;
     p.style = w.style;
     p.exstyle = w.exstyle;
+    p.frame_mode = mode;
     p.role = role_of(w);
     // COMCTL32 may create an ownerless tooltip. Wayland needs a parent
     // to place it as a popup rather than a new focusable toplevel. This is

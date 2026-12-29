@@ -382,6 +382,19 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
 }
 
+bool NtSession::resolve_frame() {
+    FrameMode mode = FrameMode::Classic;
+    if (theme_active && user_table->color_mode() != ColorMode::HighContrast)
+        mode = request_composition && composition_available ? FrameMode::Composited : FrameMode::Basic;
+    if (user_table->frame_mode() == mode) return false;
+    user_table->set_frame_mode(mode);
+    if (request_composition) {
+        LOG_INFO("[frame] %s", mode == FrameMode::Classic ? "classic (theme inactive or high contrast)" :
+                 mode == FrameMode::Basic ? "basic (composition unavailable)" : "composited");
+    }
+    return true;
+}
+
 bool NtSession::switch_theme(bool active, int profile) {
     // 0/1/2 = light/dark/high contrast, 3/4 = dark system/apps only.
     auto mode = profile == 2 ? ColorMode::HighContrast :
@@ -403,6 +416,7 @@ bool NtSession::switch_theme(bool active, int profile) {
     theme_active = active;
     if (colors) user_table->set_colors(mode, system_dark, accent);
     user_table->set_theme_hook(active);
+    resolve_frame();
     notify_theme(colors, true);
     return true;
 }

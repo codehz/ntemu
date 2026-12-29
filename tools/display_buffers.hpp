@@ -26,6 +26,23 @@ struct DisplayBuffers {
         }
     };
 
+    struct Visual {
+        FrameMode mode{};
+        u32 style{}, exstyle{}, color{};
+        int alpha_side{};
+        bool square{};
+        bool operator==(const Visual&) const = default;
+        bool composed() const { return mode == FrameMode::Composited; }
+        void setup(FrameMask& mask, int w, int h, int dpi) const {
+            DisplayPacket p{};
+            p.frame_mode = mode;
+            p.render_dpi = dpi;
+            p.style = style;
+            p.exstyle = exstyle;
+            p.frame_color = color;
+            mask.reset(p, w, h, dpi, square);
+        }
+    };
     struct Mapping {
         u32* pixels{};
         size_t size{};
@@ -50,6 +67,9 @@ struct DisplayBuffers {
         bool busy{}, painted{}, argb{};
         int width{}, height{};
         Damage stale;
+        Visual visual{};
+        bool masked{};
+        int mask_dpi{};
 
         // Only released slots reach here. Keep the pool across stride changes;
         // grow geometrically without truncating any compositor-owned mapping.
@@ -101,7 +121,9 @@ struct DisplayBuffers {
     Damage pending;
     WindowRect caret{};
     u32 caret_mask{};
-    int alpha_side{};
+    Visual source_visual{}, presented{};
+    int inset{};
+    FrameMask mask;
 
     ~DisplayBuffers() { if (frame) wl_callback_destroy(frame); }
 
@@ -125,7 +147,8 @@ struct DisplayBuffers {
             pending = {};
             for (auto& slot : slots) slot.stale = {};
         }
-        alpha_side = caption_alpha_side(state, p);
+        source_visual = {p.frame_mode, p.style, p.exstyle, p.frame_color,
+                         p.frame_mode == FrameMode::Composited ? 0 : caption_alpha_side(state, p)};
         caret = p.caret;
         caret_mask = p.caret_mask;
         Damage d = first ? Damage{0, 0, width, height} :
@@ -137,7 +160,12 @@ struct DisplayBuffers {
 
     void paint(Slot& slot) {
         int w = slot.width, h = slot.height;
-        auto d = slot.painted ? slot.stale : Damage{0, 0, width, height};
+        // The pinned snapshot is always unmasked, including caret inversion.
+        int alpha_side = source_visual.alpha_side;
+        auto d = slot.painted && !slot.masked && slot.visual == source_visual ?
+                 slot.stale : Damage{0, 0, width, height};
+        slot.visual = source_visual;
+        slot.masked = false;
         auto x_pixel = [&](int x) { return (int64_t(x) * w + width - 1) / width; };
         auto y_pixel = [&](int y) { return (int64_t(y) * h + height - 1) / height; };
         int left = x_pixel(d.left), right = x_pixel(d.right);
@@ -164,6 +192,26 @@ struct DisplayBuffers {
         front = &slot;
     }
 
+    void compose(Slot& slot, const Visual& visual, int dpi, bool exact) {
+        int w = slot.width, h = slot.height;
+        // Exact frames can reuse undamaged *output* pixels. Never blend onto
+        // them: restore each changed span from the pristine snapshot first.
+        auto d = exact && slot.painted && slot.masked && slot.visual == visual &&
+                 dpi == slot.mask_dpi ? slot.stale : Damage{0, 0, w, h};
+        visual.setup(mask, w, h, dpi);
+        for (int y = d.top; y < d.bottom; ++y) {
+            auto row = slot.storage.pixels + y * w;
+            if (exact) memcpy(row + d.left, front->storage.pixels + y * w + d.left,
+                              (d.right - d.left) * sizeof(u32));
+            if (mask.enabled()) mask.apply(row, y, d.left, d.right - d.left);
+        }
+        slot.visual = visual;
+        slot.mask_dpi = dpi;
+        slot.masked = true;
+        slot.painted = exact;
+        slot.stale = {};
+    }
+
     void pace(wl_surface* surface) {
         if (frame) return;
         frame = wl_surface_frame(surface);
@@ -186,6 +234,16 @@ struct DisplayBuffers {
         // refresh the preview but must never move the destination backwards.
         bool ready = pending.right && source_dpi == state.render_dpi &&
                      width == state.width && height == state.height;
+        Visual visual = ready ? source_visual : front ? front->visual :
+                        Visual{state.frame_mode, state.style, state.exstyle};
+        if (visual.composed()) {
+            visual.square = role.tiled || role.maximized;
+            if (role.maximized) visual.style |= 0x01000000;
+            else visual.style &= ~0x01000000u;
+        }
+        int m = role.inset();
+        geometry |= inset != m || presented != visual || (ready && !front);
+        auto changed = pending;
         bool exact = ready && units.size(width) == lw && units.size(height) == lh;
         if (!geometry && !ready) {
             if (role.awaiting_ack || role.properties) role.commit();
@@ -199,18 +257,21 @@ struct DisplayBuffers {
         // Store an intermediate paint at its native resolution. It need not
         // be attached: use it as the unscaled source of the next preview.
         bool refreshed = false;
-        if (ready && !exact) {
+        if (ready && (!exact || visual.composed())) {
             for (auto& slot : slots) {
-                if (slot.busy || &slot == front) continue;
-                if (!slot.allocate(shm, width, height, alpha_side != 0)) return false;
+                // A composited snapshot is never attached. Keep updating the
+                // same slot so the other two retain their damage history.
+                if (slot.busy || (visual.composed() && front && !front->busy && &slot != front) ||
+                    (!visual.composed() && &slot == front)) continue;
+                if (!slot.allocate(shm, width, height, visual.composed() || visual.alpha_side)) return false;
                 paint(slot);
-                front_dpi = int(source_dpi);
+                front_dpi = int(units.dpi);
                 if (scale.viewport) dpi = front_dpi;
                 refreshed = true;
                 break;
             }
             if (!refreshed) return true;
-            ready = false;
+            ready = exact;
         }
         int w = 1, h = 1;
         if (!scale.viewport) {
@@ -220,17 +281,18 @@ struct DisplayBuffers {
         } else if (ready) {
             w = width;
             h = height;
-        } else if (front) {
+        } else if (front || visual.composed()) {
+            if (!front) dpi = units.dpi;
             w = std::max(1, density_edge(lw, 96, dpi));
             h = std::max(1, density_edge(lh, 96, dpi));
         }
         PreviewGrid grid{};
-        bool attach = ready || !scale.viewport || !role.mapped;
+        bool attach = ready || !scale.viewport || !role.mapped || visual.composed() || presented.composed();
         if (!ready && front) {
             grid = preview_grid(state, front->width, front->height, w, h, front_dpi);
             // A small target can cease to admit a partition. Don't stretch
             // an earlier CPU preview in place of the original guest frame.
-            attach = !scale.viewport || grid.partitioned || cpu_preview || refreshed;
+            attach |= grid.partitioned || cpu_preview || refreshed;
         }
         auto surface = role.surface;
         Damage damage{0, 0, lw, lh};
@@ -247,20 +309,30 @@ struct DisplayBuffers {
                 if (refreshed) factor = 0;
                 return true;
             }
-            if (!slot->allocate(shm, w, h, ready ? alpha_side != 0 : front && front->argb)) return false;
+            if (!slot->allocate(shm, w, h, visual.composed() || visual.alpha_side)) return false;
             if (ready) {
-                if (!geometry && front && !cpu_preview) {
-                    damage = {int(int64_t(pending.left) * lw / width), int(int64_t(pending.top) * lh / height),
-                              int((int64_t(pending.right) * lw + width - 1) / width),
-                              int((int64_t(pending.bottom) * lh + height - 1) / height)};
+                if (!geometry && !cpu_preview) {
+                    damage = {int(int64_t(changed.left) * lw / width), int(int64_t(changed.top) * lh / height),
+                              int((int64_t(changed.right) * lw + width - 1) / width),
+                              int((int64_t(changed.bottom) * lh + height - 1) / height)};
                 }
-                paint(*slot);
-                front_dpi = scale.viewport ? int(source_dpi ? source_dpi : 96) : dpi;
+                if (!visual.composed()) {
+                    paint(*slot);
+                    front_dpi = scale.viewport ? int(units.dpi) : dpi;
+                } else if (w != front->width || h != front->height) {
+                    grid = preview_grid(state, front->width, front->height, w, h, front_dpi);
+                    grid.partitioned = false;
+                    preview_copy(grid, front->storage.pixels, slot->storage.pixels);
+                }
             } else {
                 slot->painted = false;
                 if (front) preview_copy(grid, front->storage.pixels, slot->storage.pixels);
-                else std::fill_n(slot->storage.pixels, w * h, 0xf0f0f0);
+                else std::fill_n(slot->storage.pixels, w * h, 0xfff0f0f0);
             }
+            if (visual.composed()) {
+                compose(*slot, visual, dpi, ready && w == front->width && h == front->height);
+            }
+            presented = visual;
             wl_surface_attach(surface, slot->buffer, 0, 0);
             slot->busy = true;
             cpu_preview = !ready && front;
@@ -271,7 +343,8 @@ struct DisplayBuffers {
             factor = f;
             if (scale.viewport) wp_viewport_set_destination(scale.viewport, lw, lh);
             else wl_surface_set_buffer_scale(surface, f);
-            xdg_surface_set_window_geometry(role.shell, 0, 0, lw, lh);
+            inset = m;
+            xdg_surface_set_window_geometry(role.shell, m, 0, lw - 2 * m, lh - m);
         }
         wl_surface_damage(surface, damage.left, damage.top, damage.right - damage.left, damage.bottom - damage.top);
         if (!ready && front && role.resizing) pace(surface);

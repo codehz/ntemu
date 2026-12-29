@@ -1,6 +1,7 @@
 #pragma once
 #include "display.hpp"
 #include "frame_geometry.hpp"
+#include "display_frame.hpp"
 #include <cstring>
 
 namespace nt {
@@ -28,7 +29,9 @@ inline PreviewGrid preview_grid(const DisplayPacket& state, int sw, int sh, int 
     // document. Keep a control-sized strip attached to each trailing edge.
     int right = m.border + frame_px(scroll_thickness + 4, dpi);
     int bottom = right + menu_bar_height(dpi);
-    int caption = m.border + m.caption, buttons = m.border + m.buttons * m.button;
+    int caption = m.border + m.caption;
+    int buttons = m.border + m.buttons * (state.frame_mode == FrameMode::Composited ?
+                  caption_button_width(m, state.exstyle, dpi, state.frame_mode) : m.button);
     bool standard = m.sizing && m.caption && !state.shaped && !state.layer_flags &&
                     !(state.exstyle & 0x80000) && !temporary(state.role) &&
                     std::min(sw, dw) > m.border + std::max(right, buttons) &&
