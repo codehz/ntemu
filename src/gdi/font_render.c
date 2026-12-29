@@ -140,13 +140,14 @@ static BOOL bitmap(FontMessage* m, unsigned i, unsigned* used) {
     const int* a = m->matrix;
     DWRITE_MATRIX matrix = {a[0]/65536.f * sx, -(a[1]/65536.f) * sx, -(a[2]/65536.f), a[3]/65536.f, 0, 0};
     DWRITE_GLYPH_RUN run = {.fontFace = face, .fontEmSize = m->em, .glyphCount = 1, .glyphIndices = &index};
-    DWRITE_RENDERING_MODE render = m->mono ? DWRITE_RENDERING_MODE_ALIASED : m->unhinted ? DWRITE_RENDERING_MODE_NATURAL
-        : m->natural ? DWRITE_RENDERING_MODE_GDI_NATURAL : DWRITE_RENDERING_MODE_GDI_CLASSIC;
+    // Fitting horizontal strokes to whole rows defeats symmetric smoothing.
+    // Keep GDI advances for layout, but fit the outline only for 1-bit masks.
+    DWRITE_RENDERING_MODE render = m->mono ? DWRITE_RENDERING_MODE_ALIASED : DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
     DWRITE_MEASURING_MODE mode = m->unhinted ? DWRITE_MEASURING_MODE_NATURAL
         : m->natural ? DWRITE_MEASURING_MODE_GDI_NATURAL : DWRITE_MEASURING_MODE_GDI_CLASSIC;
     IDWriteGlyphRunAnalysis* analysis;
     if (FAILED(IDWriteFactory2_CreateGlyphRunAnalysis(factory, &run, &matrix, render, mode,
-            m->unhinted ? DWRITE_GRID_FIT_MODE_DISABLED : DWRITE_GRID_FIT_MODE_ENABLED,
+            m->mono && !m->unhinted ? DWRITE_GRID_FIT_MODE_ENABLED : DWRITE_GRID_FIT_MODE_DISABLED,
             DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, 0, 0, &analysis))) return FALSE;
     RECT r;
     DWRITE_TEXTURE_TYPE type = DWRITE_TEXTURE_ALIASED_1x1;

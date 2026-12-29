@@ -36,7 +36,7 @@ P9.4 字体基线：默认 rootfs 包含 Segoe UI 常规、粗体、中文和符
 
 GDI 文字使用 rootfs 中的原版 `DWrite.dll`。同一 `NTEMU_SERVER` 下的应用按需共享一个字体宿主；不同 server 独立。`make user-font-host` 在 headless 下检查并发绘制、客户端退出、宿主异常退出后沿用已选字体及空闲回收。中断时正在执行的请求可能失败，下次使用时重新连接。
 
-`dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字用灰度抗锯齿，单色位图保留二值覆盖，不启用 ClearType 子像素混合。
+`dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字在水平和垂直方向均使用灰度抗锯齿，保留 GDI 字宽和对齐；不启用 ClearType 子像素混合。`user_glyph` 检查微软雅黑 UI 的 H 横竖笔画边缘，单色位图和指定不抗锯齿的文字保留二值覆盖。
 
 同一会话中的窗口可复用已绘制的文字。`user_glyph` 检查跨批次的中英文、代理对、逐字纵横间距、右对齐及旋转后的字形增量；`make user-font-host` 对照不同进程在缓存回收前后的字形像素。`python3 tests/user_font_host.py --bench build/ntemu` 可测首次及跨进程重绘 256 个汉字的耗时。
 

@@ -47,8 +47,8 @@ static void inspect(const WCHAR* path, UINT32 index, const BYTE* expected) {
     }
     DWRITE_GLYPH_RUN run = {.fontFace = face, .fontEmSize = 24, .glyphCount = 1, .glyphIndices = &glyph};
     IDWriteGlyphRunAnalysis* analysis;
-    HR(IDWriteFactory2_CreateGlyphRunAnalysis(factory, &run, NULL, DWRITE_RENDERING_MODE_GDI_CLASSIC,
-        DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    HR(IDWriteFactory2_CreateGlyphRunAnalysis(factory, &run, NULL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+        DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
         0, 0, &analysis));
     RECT r;
     HR(IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(analysis, DWRITE_TEXTURE_ALIASED_1x1, &r));

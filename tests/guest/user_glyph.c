@@ -95,6 +95,30 @@ static void fallback(HANDLE dc) {
     CHECK(SelectObject(dc,old)==font && DeleteObject(font));
 }
 
+static void smoothing(HANDLE dc, DWORD quality) {
+    HANDLE font = CreateFontW(-24,0,0,0,400,0,0,0,1,0,0,quality,0,L"Microsoft YaHei UI");
+    HANDLE old = SelectObject(dc,font);
+    CHECK(font && old);
+    int size[2];
+    CHECK(GetTextExtentPoint32W(dc,L"H",1,size) && size[0]>0 && size[1]<=32);
+    CHECK(TextOutW(dc,0,0,L"H",1));
+    // At the center column only the crossbar can contribute gray. A row
+    // above the crossbar samples the vertical stems instead.
+    int crossbar=0, stems=0, ink=0;
+    for (int y=0;y<size[1];y++) for (int x=0;x<size[0];x++) {
+        DWORD p=GetPixel(dc,x,y);
+        CHECK(p==(p&255)*0x010101);
+        ink+=p!=0xffffff;
+        if (p && p!=0xffffff) {
+            CHECK(quality!=3); // NONANTIALIASED_QUALITY
+            crossbar+=x==size[0]/2;
+            stems+=y==size[1]/3;
+        }
+    }
+    CHECK(ink && (quality==3 || (crossbar && stems)));
+    CHECK(SelectObject(dc,old)==font && DeleteObject(font));
+}
+
 void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     HANDLE bm = CreateCompatibleBitmap(dc,192,32), old = SelectObject(dc,bm);
@@ -136,6 +160,9 @@ void mainCRTStartup(void) {
     CHECK(ink>0);
     CHECK(SetTextAlign(dc,0)==24);
     fallback(dc);
+    smoothing(dc,0);
+    smoothing(dc,3);
+    smoothing(dc,6);
     CHECK(SelectObject(dc,old)==bm && DeleteObject(bm) && DeleteDC(dc));
     test_out("user_glyph ok\n");
     ExitProcess(0);
