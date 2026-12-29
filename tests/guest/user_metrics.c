@@ -99,6 +99,7 @@ void mainCRTStartup(void) {
     CHECK(m.padding == GetSystemMetrics(92) && m.message.height < 0 && m.message.face[0]);
     CHECK(SystemParametersInfoForDpi(0x29, sizeof(m), &m, 0, 192));
     CHECK(m.scroll_height == GetSystemMetricsForDpi(3, 192) && m.caption.face[0]);
+    CHECK(m.menu.height == -24 && same_text(m.menu.face, L"Microsoft YaHei UI"));
     CHECK(m.message.height == -24 && same_text(m.message.face, L"Microsoft YaHei UI"));
     m.size = sizeof(m) - 4;
     m.padding = 0x12345678;

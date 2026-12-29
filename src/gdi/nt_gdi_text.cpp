@@ -519,6 +519,15 @@ MenuExtent menu_text_extent(std::u16string_view text) {
     return {text_run(measure.cr, font, text.data(), text.size()), measure.metric.height};
 }
 
+int menu_text_height(u32 dpi) {
+    auto guard = lock_gdi();
+    TextMetric metric{};
+    int em, x_em;
+    auto font = menu_font(dpi);
+    if (sized_font_face(font, dpi, em, x_em, &metric)) return metric.height;
+    return FontMeasure(font, dpi).metric.height;
+}
+
 void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline, u32 dpi) {
     if (text.empty()) return;
     auto guard = lock_gdi();

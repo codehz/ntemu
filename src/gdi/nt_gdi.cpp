@@ -20,7 +20,6 @@ namespace nt {
 namespace gdi_detail {
 namespace {
 constexpr u32 dc_type = 1, region_type = 4;
-constexpr u32 menu_font_slot = message_font_slot + dpi_rows;
 struct GdiObject {
     GraphicObject graphic;
     RegionObject shape;
@@ -454,13 +453,6 @@ u64 init_gdi() {
         o.font = std::make_unique<LogFont>(message_font(row_dpi(row, dpi)));
         publish(message_font_slot + row, font_type | 128, std::move(o));
     }
-    // LPK caches linked CJK fallback fonts by HFONT. A measurement at 96
-    // must not populate the cache for subsequent native-density drawing.
-    for (u32 slot = 0; slot < (dpi == 96 ? 1u : 2u); ++slot) {
-        GdiObject menu;
-        menu.font = std::make_unique<LogFont>(menu_font(slot ? dpi : 96));
-        publish(menu_font_slot + slot, font_type | 128, std::move(menu));
-    }
     return table;
 }
 
@@ -523,7 +515,11 @@ u32 acquire_menu_dc(u64 hwnd, bool frame, u32 dpi) {
     if (!d) return 0;
     d->submit = DC::Submit::MenuOwner;
     d->dpi = dpi;
-    d->attr->font = d->selected = stock_font_handle(menu_font_slot + (dpi != 96));
+    // LPK caches linked faces by HFONT. Use the matching desktop font row
+    // rather than reusing a primary-monitor realization after a DPI change.
+    u32 row = 0;
+    if (dpi >= 96 && dpi % 24 == 0 && dpi / 24 - 3 < dpi_rows) row = dpi / 24 - 3;
+    d->attr->font = d->selected = stock_font_handle(message_font_slot + row);
     d->attr->bk_mode = d->attr->opaque = 1; // TRANSPARENT
     return u32(h);
 }

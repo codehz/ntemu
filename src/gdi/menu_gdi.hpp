@@ -8,6 +8,7 @@ namespace nt {
 // Measure in canonical 96 DPI units; draw at the target DPI in target coordinates.
 struct MenuExtent { i32 width, height; };
 MenuExtent menu_text_extent(std::u16string_view text);
+int menu_text_height(u32 dpi);
 void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline, u32 dpi);
 
 // Use hwnd = 0 for measurement. The caller presents after releasing the DC.

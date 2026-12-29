@@ -45,7 +45,8 @@ constexpr int padded_frame(u32 dpi) {
     return fixed_frame + frame_px(1, dpi) + frame_px(4, dpi);
 }
 constexpr int caption_height(u32 dpi) { return frame_px(22, dpi) + 1; }
-constexpr int menu_bar_height(u32 dpi) { return frame_px(19, dpi) + 1; }
+constexpr int menu_item_height(u32 dpi) { return frame_px(19, dpi); }
+constexpr int menu_bar_height(u32 dpi) { return menu_item_height(dpi) + 1; }
 
 struct SystemMetric {
     u32 index;

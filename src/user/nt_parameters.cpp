@@ -103,7 +103,7 @@ u64 parameters(Call& c, u32 dpi) {
         WindowRect bounds{w.x, w.y, i32(u32(w.x) + w.width), i32(u32(w.y) + w.height)};
         return output(ptr, monitor_bounds(bounds, primary.value, dpi));
     }
-    auto font = menu_font(dpi);
+    auto font = icon_font(dpi);
     if (action == 0x1f) return output(ptr, font);
     constexpr auto legacy = offsetof(NonClientMetrics, padding);
     if (action == 0x29 ? (size != sizeof(NonClientMetrics) && size != legacy) : size != sizeof(IconMetrics))
@@ -115,7 +115,7 @@ u64 parameters(Call& c, u32 dpi) {
     auto px = [dpi](u32 slot) { return dpi_metrics[slot].scale(dpi); };
     if (action == 0x2d) return output(ptr, IconMetrics{size, px(18), px(19), 1, font});
     NonClientMetrics metrics{size, frame_px(1, dpi), px(0), px(1), px(12), px(13), font,
-                             px(23), px(24), font, px(25), px(26), font, font, message_font(dpi), px(29)};
+                             px(23), px(24), font, px(25), px(26), menu_font(dpi), font, message_font(dpi), px(29)};
     if (size == legacy) metrics.border += metrics.padding;
     return output(ptr, metrics, size);
 }

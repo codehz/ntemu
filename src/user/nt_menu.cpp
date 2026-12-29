@@ -12,6 +12,7 @@
 #include "image.hpp"
 #include "menu.hpp"
 #include "menu_text.hpp"
+#include "gdi/menu_gdi.hpp"
 #include "system_colors.hpp"
 #include "theme_paint.hpp"
 #include "frame.hpp"
@@ -74,6 +75,8 @@ std::vector<Item> entries(u64 handle, u32 dpi) {
     result.reserve(m.count);
     auto base = reinterpret_cast<const u8*>(shared);
     auto items = reinterpret_cast<const UserMenuItem*>(base + m.items);
+    // A hinted device cell is not the scaled 96-DPI cell (17 -> 31 at 200%).
+    int text_height = dpi == 96 ? 0 : menu_text_height(dpi);
     for (u32 i = 0; i < m.count; ++i) {
         auto& v = items[i];
         bool separator = v.type & 0x800;
@@ -81,7 +84,7 @@ std::vector<Item> entries(u64 handle, u32 dpi) {
         auto text = reinterpret_cast<const char16_t*>(base + v.text);
         result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), bool(v.type & 0x200), separator, sub,
                           MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width),
-                          frame_px(v.text_height, dpi), dpi});
+                          text_height ? text_height : int(v.text_height), dpi});
     }
     return result;
 }
@@ -470,8 +473,8 @@ NTSYS(NtUserGetMenuItemRect) {
         rect.left = target.window.x + f.left;
         // Round each tab separately, exactly as painting and tracking do.
         for (u32 i = 0; i < index; ++i) rect.left += frame_px(menu_tab_width(items[i].caption_width), dpi);
-        rect.bottom = target.window.y + f.top;
-        rect.top = rect.bottom - menu_bar_height(dpi);
+        rect.top = target.window.y + f.top - menu_bar_height(dpi);
+        rect.bottom = rect.top + menu_item_height(dpi);
         rect.right = rect.left + frame_px(menu_tab_width(items[index].caption_width), dpi);
     }
     if (!AddressSpace::get().writable(c.arg(3), sizeof(rect))) return fail(998);
@@ -606,7 +609,8 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
         sy += target.window.y + f.top;
     }
     bool down = m.message == 0x201 || m.message == 0x204;
-    if (!t.context && sy >= t.y - menu_bar_height(t.owner.dpi) && sy < t.y) {
+    int bar_top = t.y - menu_bar_height(t.owner.dpi);
+    if (!t.context && sy >= bar_top && sy < bar_top + menu_item_height(t.owner.dpi)) {
         int left = t.x;
         for (int j = 0; j < int(t.tabs.size()); ++j) {
             auto& item = t.tabs[j];
@@ -980,21 +984,27 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
     std::vector<ThemePart> parts;
-    // The themed bar's item cell (SM_CYMENUSIZE) excludes the bottom
-    // spacing of the non-client band. Dark bars use the same text layout.
+    // UxTheme paints the bar and items into rcBar, then fills the remaining
+    // SM_CYMENU - SM_CYMENUSIZE strip independently. Never stretch the
+    // background's own bottom edge into that strip.
     bool themed = theme_available();
-    int item_height = themed ? dpi_metrics[26].scale(w.dpi) : height;
-    if (themed) parts.push_back({7, 1, x, y, w.width - f.left, y + height}); // MENU_BARBACKGROUND
+    int item_height = menu_item_height(w.dpi);
+    if (themed) {
+        color(cr, 4); // COLOR_MENU
+        cairo_rectangle(cr, x, y + item_height, w.width - 2 * f.left, height - item_height);
+        cairo_fill(cr);
+        parts.push_back({7, 1, x, y, w.width - f.left, y + item_height});
+    }
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;
         ++index;
         if (themed) {
             int state = (item.enabled ? 1 : 4) + (selected ? 2 : 0);
-            parts.push_back({8, state, x, y, std::min(x + item.width(), w.width - f.left), y + height});
+            parts.push_back({8, state, x, y, std::min(x + item.width(), w.width - f.left), y + item_height});
         }
         if (selected) {
             color(cr, 29);
-            cairo_rectangle(cr, x, y, item.width(), height);
+            cairo_rectangle(cr, x, y, item.width(), item_height);
             cairo_fill(cr);
         }
         runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), item.text_top(y, item_height),

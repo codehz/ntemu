@@ -31,12 +31,14 @@ inline constexpr TextMetric scaled_system_metric(u32 dpi) {
     m.xdpi = m.ydpi = dpi;
     return m;
 }
-inline constexpr LogFont menu_font(u32 dpi) {
+inline constexpr LogFont icon_font(u32 dpi) {
     return {-font_px(12,dpi),0,0,0,400,0,0,0,1,0,0,0,0,u"Segoe UI"};
 }
 inline constexpr LogFont message_font(u32 dpi) {
     return {-font_px(12,dpi),0,0,0,400,0,0,0,1,0,0,0,0,u"Microsoft YaHei UI"};
 }
+// Win11 zh-CN NONCLIENTMETRICS uses the message face and size for menus.
+inline constexpr LogFont menu_font(u32 dpi) { return message_font(dpi); }
 
 // Fixed stock slots following the system brushes, identical in every process.
 inline constexpr u32 message_font_slot = 64;

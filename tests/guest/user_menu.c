@@ -47,6 +47,12 @@ __declspec(dllimport) BOOL TranslateMessage(void*);
 __declspec(dllimport) void PostQuitMessage(int);
 __declspec(dllimport) BOOL SetProcessDPIAware(void);
 __declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) HANDLE GetWindowDC(HANDLE);
+__declspec(dllimport) DWORD GetSysColor(int);
+__declspec(dllimport) HANDLE CreateFontW(int,int,int,int,int,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,const WORD*);
+__declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
+__declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) BOOL TextOutW(HANDLE, int, int, const WORD*, int);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 static int pixel_test, dark;
@@ -73,6 +79,36 @@ static void popup_rect(HANDLE menu, DWORD index, long* r) {
 }
 
 enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup };
+
+static void check_bar_pixels(HANDLE host, HANDLE bar) {
+    long tab[4], client[2] = {0};
+    CHECK(GetMenuItemRect(host, bar, 0, tab) && ClientToScreen(host, client));
+    CHECK(tab[3] - tab[1] == 38 && tab[3] + 1 == client[1]);
+    HANDLE dc = GetWindowDC(host);
+    CHECK(dc && DefWindowProcW(host, 0x86, 1, 0));
+    CHECK(GetPixel(dc, 300, tab[3]) == GetSysColor(4));
+    if (!dark) {
+        CHECK(GetPixel(dc, 300, tab[3] - 1) == 0xf2f2f2);
+        CHECK(GetPixel(dc, 300, tab[3] - 2) == 0xffffff);
+        // Win11 zh-CN menu: 31px cell at 192 DPI, not twice the 17px cell.
+        // Compare ink rows against a direct draw on the unused half of the bar.
+        HANDLE font = CreateFontW(-24, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, L"Microsoft YaHei UI");
+        HANDLE old = SelectObject(dc, font);
+        CHECK(font && old && TextOutW(dc, 260, tab[1] + 3, L"File", 4));
+        int rows = 0;
+        for (int y = tab[1]; y < tab[3]; ++y) {
+            int actual = 0, reference = 0;
+            for (int x = 0; x < 44; ++x) {
+                actual |= (GetPixel(dc, tab[0] + 16 + x, y) & 255) < 128;
+                reference |= (GetPixel(dc, 260 + x, y) & 255) < 128;
+            }
+            CHECK(actual == reference);
+            rows += actual;
+        }
+        CHECK(rows > 10 && SelectObject(dc, old) == font && DeleteObject(font));
+    }
+    CHECK(ReleaseDC(host, dc));
+}
 
 static void check_popup_pixels(void) {
     HANDLE popup = GetCapture(), dc = GetDC(popup);
@@ -308,6 +344,7 @@ void mainCRTStartup(void) {
         CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
         CHECK(host && CheckMenuItem(file, 101, 8) == 0 && SetTimer(host, 46, 20, 0));
+        check_bar_pixels(host, bar);
         CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, host, 0) && !pixel_test);
         CHECK(DestroyWindow(host));
         test_out("menu pixels ok\n");
