@@ -236,7 +236,9 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
         g.l && g.r && g.t && g.b) {
         auto slot = image_slot(handle);
         if (slot >= UserShared::thumb_start && slot < UserShared::image_count) {
-            bool vert = (slot / UserShared::plateaus) & 1;
+            // Each light/dark pair starts with SBP_THUMBBTNHORZ. Only the
+            // cross-axis thickness scales the caps, never the page length.
+            bool vert = ((slot - UserShared::thumb_start) / UserShared::plateaus) % 2 != 0;
             i64 dst = vert ? r-l : b-t, src_size = vert ? w : h;
             auto scale_caps = [=](GridAxis& a) {
                 i64 first = (a.first * dst + src_size/2) / src_size;
