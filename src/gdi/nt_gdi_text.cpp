@@ -24,7 +24,10 @@ constexpr FT_Int32 device_hint = FT_LOAD_FORCE_AUTOHINT;
 TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
     auto face = upcase(std::u16string(f.face));
     bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
-    if (auto ft = font_face(f.face, f.weight, f.italic)) {
+    TextMetric m{};
+    int em;
+    auto ft = sized_font_face(f, dpi, em, &m);
+    if (ft) {
         auto font = cairo_ft_font_face_create_for_ft_face(ft, device_hint);
         cairo_set_font_face(cr, font);
         cairo_font_face_destroy(font);
@@ -35,9 +38,9 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
         cairo_select_font_face(cr, family, f.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
                                f.weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     }
-    double size = f.height ? std::clamp(std::abs(double(f.height)), 1., 1024.) : font_px(14, dpi);
+    double size = em;
     cairo_font_extents_t e{};
-    if (f.height > 0) { // Positive heights specify the cell, negative heights specify the em.
+    if (!ft && f.height > 0) {
         cairo_set_font_size(cr, 100);
         cairo_font_extents(cr, &e);
         size *= 100 / std::max(1., e.ascent + e.descent);
@@ -55,12 +58,13 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
     if (f.height == font_px(system_font.height, dpi) && f.width == font_px(system_font.width, dpi) &&
         f.weight == system_font.weight && face == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
         return scaled_system_metric(dpi);
-    TextMetric m{};
-    m.ascent = std::ceil(e.ascent);
-    m.descent = std::ceil(e.descent);
-    m.height = m.ascent + m.descent;
-    m.internal = std::max(0, m.height - int(std::round(size)));
-    m.external = std::max(0, int(std::ceil(e.height)) - m.height);
+    if (!ft) {
+        m.ascent = std::ceil(e.ascent);
+        m.descent = std::ceil(e.descent);
+        m.height = m.ascent + m.descent;
+        m.internal = std::max(0, m.height - int(std::round(size)));
+        m.external = std::max(0, int(std::ceil(e.height)) - m.height);
+    }
     m.average = std::max(1, int(std::round(a.x_advance)));
     m.maximum = std::max(m.average, int(std::ceil(e.max_x_advance)));
     m.weight = f.weight ? f.weight : 400;
@@ -155,12 +159,9 @@ FT_Face glyph_face(Call& c) {
     auto d = lookup_dc(c.arg(0));
     auto f = selected_font(d);
     if (!f) return nullptr;
-    auto face = font_face(f->face, f->weight, f->italic);
-    if (!face) return nullptr;
-    double size = f->height ? std::abs(double(f->height)) : font_px(14, d->dpi);
-    if (f->height > 0 && face->ascender > face->descender)
-        size *= double(face->units_per_EM) / (face->ascender - face->descender);
-    return FT_Set_Pixel_Sizes(face, 0, std::clamp(std::round(size), 1., 1024.)) ? nullptr : face;
+    int em;
+    auto face = sized_font_face(*f, d->dpi, em);
+    return face && !FT_Set_Pixel_Sizes(face, 0, em) ? face : nullptr;
 }
 
 NTSYS(NtGdiGetFontData) {

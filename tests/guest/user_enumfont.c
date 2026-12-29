@@ -25,6 +25,10 @@ static int __stdcall collect(const struct EnumFont* e, const struct Metric* m, D
     for (int i = 0; i < 9; i++) CHECK(e->font.face[i] == L"Segoe UI"[i]);
     CHECK(!e->font.charset && !m->charset && (m->codepages[0] & 1));
     CHECK(m->height == m->ascent + m->descent && m->ascent > 0 && m->em > 0);
+    if (m->weight == 400 && !m->italic && m->ydpi == 96) {
+        CHECK(m->ascent == 17 && m->descent == 4 && m->internal == 5);
+        CHECK(e->font.height == m->height);
+    }
     CHECK(m->weight == e->font.weight);
     regular |= m->weight == 400;
     bold |= m->weight == 700;

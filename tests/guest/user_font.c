@@ -29,10 +29,33 @@ API DWORD SetTextColor(HANDLE, DWORD);
 API BOOL DeleteObject(HANDLE);
 API BOOL DeleteDC(HANDLE);
 
+static void device_cells(HANDLE dc) {
+    // Win11 VDMX v1 and multi-ratio v0 fonts. A 24px em and its positive
+    // cell height must select the same baseline and line spacing.
+    static struct Font fonts[] = {{.face = L"Microsoft YaHei UI"}, {.face = L"Segoe UI"}, {.face = L"Arial"}};
+    const int ascent[] = {25, 26, 21}, descent[] = {6, 6, 6};
+    for (int i = 0; i < 3; ++i) {
+        for (int positive = 0; positive < 2; ++positive) {
+            fonts[i].height = positive ? ascent[i] + descent[i] : -24;
+            HANDLE font = CreateFontIndirectW(&fonts[i]);
+            CHECK(font);
+            HANDLE old = SelectObject(dc, font);
+            struct Metric m;
+            struct Size size;
+            CHECK(old && GetTextMetricsW(dc, &m));
+            CHECK(m.ascent == ascent[i] && m.descent == descent[i]);
+            CHECK(m.internal == m.height - 24 && m.external == (i == 2));
+            CHECK(GetTextExtentPoint32W(dc, L"Ag", 2, &size) && size.y == m.height);
+            CHECK(SelectObject(dc, old) == font && DeleteObject(font));
+        }
+    }
+}
+
 void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     HANDLE gui = GetStockObject(17);
     CHECK(dc && gui);
+    device_cells(dc);
     HANDLE original = SelectObject(dc, gui);
     CHECK(original && GetCurrentObject(dc, 6) == gui);
     struct Font lf;

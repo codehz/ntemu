@@ -27,12 +27,56 @@ struct EnumRecord {
 };
 static_assert(offsetof(EnumRecord, font) == 12 && offsetof(EnumRecord, metric) == 360 && sizeof(EnumRecord) == 460);
 
+struct DeviceCell { u16 ascent, descent; };
+
+// VDMX v0/v1, square pixels. Cache only the selected ratio group, indexed
+// by ppem. A missing size uses the scalable OS/2 metrics instead.
+std::vector<DeviceCell> device_cells(FT_Face face) {
+    constexpr auto tag = FT_MAKE_TAG('V', 'D', 'M', 'X');
+    FT_ULong size = 0;
+    if (FT_Load_Sfnt_Table(face, tag, 0, nullptr, &size) || size < 6 || size > 65536 + 4 + 256*6) return {};
+    std::vector<u8> data(size);
+    if (FT_Load_Sfnt_Table(face, tag, 0, data.data(), &size)) return {};
+    auto word = [&](size_t at) { return u16(data[at] << 8 | data[at+1]); };
+    size_t count = word(4);
+    if (word(0) > 1 || 6 + 6*count > size) return {};
+    for (size_t i = 0; i < count; ++i) {
+        auto ratio = data.data() + 6 + 4*i;
+        if (!ratio[0] || ratio[1] < ratio[2] || ratio[1] > ratio[3]) continue;
+        size_t group = word(6 + 4*count + 2*i);
+        if (group < 6 + 6*count || group + 4 > size) return {};
+        size_t rows = word(group), end = data[group+3];
+        if (rows > end + 1 || group + 4 + 6*rows > size) return {};
+        std::vector<DeviceCell> cells(end + 1);
+        for (size_t j = 0; j < rows; ++j) {
+            size_t at = group + 4 + 6*j;
+            auto em = word(at);
+            int top = i16(word(at+2)), bottom = i16(word(at+4));
+            if (em > end || top <= 0 || bottom > 0) return {};
+            cells[em] = {u16(top), u16(-bottom)};
+        }
+        return cells;
+    }
+    return {};
+}
+
 struct Entry {
     std::string path;
     long index;
     std::u16string key;
     EnumRecord record;
-    int ascent, descent, height, maximum;
+    int ascent, descent, leading, maximum;
+    std::vector<DeviceCell> cells;
+
+    void vertical(TextMetric& m, int em) const {
+        auto px = [&](int n) { return int(std::lround(double(n) * em / record.em)); };
+        auto cell = size_t(em) < cells.size() ? cells[em] : DeviceCell{};
+        m.ascent = cell.ascent ? cell.ascent : std::max(1, px(ascent));
+        m.descent = cell.ascent ? cell.descent : std::max(0, px(descent));
+        m.height = m.ascent + m.descent;
+        m.internal = std::max(0, m.height - em);
+        m.external = std::max(0, px(leading));
+    }
 };
 
 struct Library {
@@ -104,8 +148,15 @@ std::vector<Entry> discover() {
             count = face->num_faces;
             if (face->family_name && FT_IS_SCALABLE(face) && face->units_per_EM) {
                 auto record = describe(face);
+                int ascent = face->ascender, descent = -face->descender;
+                auto os = static_cast<TT_OS2*>(FT_Get_Sfnt_Table(face, ft_sfnt_os2));
+                if (os && os->version != 0xffff && os->usWinAscent) {
+                    ascent = os->usWinAscent;
+                    descent = os->usWinDescent;
+                }
                 fonts.push_back({it->path().string(), index, upcase(record.font.face), record,
-                                 face->ascender, -face->descender, face->height, face->max_advance_width});
+                                 ascent, descent, face->height - ascent - descent, face->max_advance_width,
+                                 device_cells(face)});
             }
             FT_Done_Face(face);
         }
@@ -146,9 +197,8 @@ constexpr struct { int bit; u8 charset; const char16_t* script; } scripts[] = {
     {18, 134, u"Chinese GB2312"}, {19, 129, u"Hangul"}, {20, 136, u"Chinese Big5"},
     {21, 130, u"Johab"}, {31, 2, u"Symbol"}
 };
-}  // namespace
 
-FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) {
+FT_Face match_face(const char16_t* name, int weight, bool italic, u32 codepoint, const Entry*& selected) {
     // Access serialized by the GDI table lock. Cairo can retain a scaled
     // font beyond the lifetime of the guest thread that created it.
     static Faces cache;
@@ -166,10 +216,42 @@ FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) 
         auto face = cache.get(e);
         if (!face || (codepoint && !font_glyph(face, codepoint))) continue;
         match = face;
+        selected = &e;
         best = score;
         if (!score) break;
     }
     return match;
+}
+} // namespace
+
+FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) {
+    const Entry* selected;
+    return match_face(name, weight, italic, codepoint, selected);
+}
+
+FT_Face sized_font_face(const LogFont& f, u32 dpi, int& em, TextMetric* metric) {
+    const Entry* selected;
+    auto face = match_face(f.face, f.weight, f.italic, 0, selected);
+    em = f.height ? std::abs(std::clamp(f.height, -1024, 1024)) : font_px(14, dpi);
+    if (!face) return nullptr;
+    const auto& e = *selected;
+    if (f.height > 0 && e.ascent + e.descent > 0) {
+        // Positive lfHeight requests a cell, not an em. Prefer a device
+        // strike fitting that cell; beyond the group use the design ratio.
+        int cell = em;
+        em = std::clamp(int(std::lround(double(cell) * e.record.em / (e.ascent + e.descent))), 1, 1024);
+        for (size_t i = 1; i < e.cells.size(); ++i) {
+            auto c = e.cells[i];
+            if (!c.ascent) continue;
+            if (c.ascent + c.descent >= cell) {
+                if (c.ascent + c.descent == cell) em = int(i);
+                else if (e.cells[i-1].ascent) em = int(i-1);
+                break;
+            }
+        }
+    }
+    if (metric) e.vertical(*metric, em);
+    return face;
 }
 
 NTSYS(NtGdiEnumFonts) {
@@ -206,11 +288,8 @@ NTSYS(NtGdiEnumFonts) {
             auto px = [&](int n) { return int(std::lround(double(n) * em / r.em)); };
             auto& m = r.metric;
             m.xdpi = m.ydpi = dpi;
-            m.ascent = std::max(1, px(e.ascent));
-            m.descent = std::max(0, px(e.descent));
-            m.height = r.font.height = m.ascent + m.descent;
-            m.internal = std::max(0, m.height - em);
-            m.external = std::max(0, px(e.height) - m.height);
+            e.vertical(m, em);
+            r.font.height = m.height;
             m.maximum = std::max(1, px(e.maximum));
             m.average = r.font.width = std::max(1, px(r.average));
             r.font.charset = r.metric.charset = s.charset;

@@ -76,6 +76,10 @@ void mainCRTStartup(void) {
         CHECK(-adj[0] == border[i] && -adj[1] == top[i]);
         CHECK(GetSystemMetricsForDpi(32, dpi) + GetSystemMetricsForDpi(92, dpi) == border[i]);
         CHECK(GetSystemMetricsForDpi(4, dpi) == top[i] - border[i]);
+        static const int ascent[] = {13, 16, 19, 22, 25}, descent[] = {4, 4, 5, 6, 6};
+        CHECK(tm[1] == ascent[i] && tm[2] == descent[i]);
+        CHECK(tm[3] == tm[0] + lf[0] && !tm[4]);
+        CHECK(map[3] == (84 * (ascent[i] + descent[i]) + 4) / 8);
     }
     static const struct { DWORD style, ex; } cases[] = {
         {0x80cf0000, 0}, {0x80c80000, 0x80}, {0x80c80000, 0x200},
