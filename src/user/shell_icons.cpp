@@ -9,6 +9,7 @@
 #include "dir_notify.hpp"
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
 
 namespace nt::messages {
 namespace {
@@ -39,6 +40,7 @@ struct Layout {
     std::u16string bag;
     std::vector<Position> items;
     std::vector<IconFile> files;
+    std::u16string path;
     std::shared_ptr<DirectoryWatch> watch;
     bool dirty = false;
     bool pending = false;
@@ -146,6 +148,9 @@ struct Api {
     Quit quit;
     Point start;
     i32 width, height;
+    bool manual, external;
+    Point drop;
+    u32 modifiers;
     u32 count;
     Member members[limit];
 };
@@ -197,7 +202,7 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
     i32 left = 0, top = 0, right = 0, bottom = 0;
     for (unsigned i = 0; i < api->count; ++i) {
         auto& member = api->members[i];
-        if (!send(list, 0x1010, member.index, reinterpret_cast<u64>(&member.original))) return 0;
+        if (api->manual && !send(list, 0x1010, member.index, reinterpret_cast<u64>(&member.original))) return 0;
         Item item{1, member.index, 0, 0, 0, 0, member.pos.name, 260, {}};
         send(list, 0x1073, member.index, reinterpret_cast<u64>(&item));
         auto [x, y] = member.original;
@@ -207,7 +212,7 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
         if (!i || y > bottom) bottom = y;
     }
     auto spacing = send(list, 0x1033, 0, 0);
-    i32 cx = grid ? u16(spacing) : 1, cy = grid ? u16(spacing >> 16) : 1;
+    i32 cx = grid && api->manual ? u16(spacing) : 1, cy = grid && api->manual ? u16(spacing >> 16) : 1;
     if (!cx || !cy) return 0;
     bool dropped = false;
     {
@@ -225,7 +230,14 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
                 i32 x = i16(msg.lp), y = i16(msg.lp >> 16);
                 if (x < 0 || y < 0 || x >= api->width || y >= api->height) {
                     if (msg.code == 0x200) continue;
+                    api->drop = msg.pt;
+                    api->modifiers = msg.wp;
+                    api->external = true;
                     break;
+                }
+                if (!api->manual) {
+                    if (msg.code == 0x202) break;
+                    continue;
                 }
                 if (grid && msg.code == 0x200) continue;
                 // Clamp a single delta in whole grid steps, including for
@@ -250,12 +262,12 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
         }
         if (api->owner() == list) api->release();
     }
-    for (unsigned i = 0; i < api->count; ++i) {
+    for (unsigned i = 0; api->manual && i < api->count; ++i) {
         auto& m = api->members[i];
         if (dropped) send(list, 0x1010, m.index, reinterpret_cast<u64>(&m.pos.point));
         else send(list, 0x1031, m.index, reinterpret_cast<u64>(&m.original));
     }
-    return dropped;
+    return api->external ? 2 : dropped;
 }
 
 u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next, u64 result) {
@@ -286,6 +298,7 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
     }
     api.width = list.width;
     api.height = list.height;
+    api.manual = !(list.style & 0x103);
     if (drag) {
         api.start = drag->start;
     } else {
@@ -314,6 +327,33 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
                 return result;
             }
             auto& vm = AddressSpace::get();
+            if (success == 2 && it != layouts.end() && vm.readable(ptr, sizeof(Api))) {
+                auto& snapshot = *gp<Api>(ptr);
+                auto point = snapshot.drop;
+                bool copy = snapshot.modifiers & 8;
+                auto& layout = it->second;
+                std::vector<std::u16string> names;
+                for (unsigned i = 0; i < std::min(snapshot.count, limit); ++i) {
+                    auto p = snapshot.members[i].pos;
+                    if (!p.name[0] || p.name[259]) break;
+                    identify(layout, p);
+                    auto file = std::find_if(layout.files.begin(), layout.files.end(), [&](auto& f) {
+                        return f.volume == p.volume && f.id == p.id && f.name.size() < 260;
+                    });
+                    if (file == layout.files.end() || !layout.watch) break;
+                    struct stat info{};
+                    auto name = narrow(file->name);
+                    if (::fstatat(layout.watch->retained, name.c_str(), &info, AT_SYMLINK_NOFOLLOW) ||
+                        !S_ISREG(info.st_mode) || info.st_dev != file->volume || info.st_ino != file->id) break;
+                    names.push_back(file->name);
+                }
+                bool complete = names.size() == snapshot.count;
+                u64 base = ptr, size = 0;
+                vm.free(base, size, 0x8000);
+                auto source = lookup(hwnd);
+                if (source.error || !complete) return result;
+                return drop_files(end, source.window, layout.path, names, point.x, point.y, copy);
+            }
             if (success && it != layouts.end() && vm.readable(ptr, sizeof(Api))) {
                 auto& layout = it->second;
                 auto& snapshot = *gp<Api>(ptr);
@@ -346,7 +386,8 @@ u64 icon_drag(Call& c, const WindowInfo& view, u64 wp, u64 lp) {
         if (drag.code == -109 && drag.item >= 0 && layouts.contains(drag.list)) {
             auto list = lookup(drag.list);
             if (!list.error && list.window.parent == view.hwnd && list.window.tid == t_self->tid &&
-                !(list.window.style & 0x103)) return invoke(c, list.window, &drag, 0, 0);
+                (!(list.window.style & 0x103) || !layouts.at(drag.list).path.empty()))
+                return invoke(c, list.window, &drag, 0, 0);
         }
     }
     return call_window_proc(c, view, 0x4e, wp, lp, [](Call&, u64 r) { return r; });
@@ -365,6 +406,16 @@ void attach_icons(u64 hwnd, FolderFlags& folder) {
     layout.files = std::move(folder.files);
     layout.watch = std::move(folder.watch);
     if (layout.watch && layout.watch->fd >= 0) {
+        char path[4096];
+        auto link = "/proc/self/fd/" + std::to_string(layout.watch->retained);
+        auto length = ::readlink(link.c_str(), path, sizeof(path));
+        if (length > 0 && size_t(length) < sizeof(path)) {
+            layout.path = host_to_dos(std::string(path, length));
+            WindowRequest target{WindowOp::SetDropFolder};
+            target.window.hwnd = hwnd;
+            target.name = layout.path;
+            client().window(target);
+        }
         QueueRequest timer{QueueOp::SetTimer};
         timer.flags = 1;
         timer.msg.hwnd = hwnd;

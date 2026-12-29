@@ -13,6 +13,7 @@
 ### 文件、设备与 Section
 
 - `NtClose` `NtCreateFile` `NtOpenFile` `NtReadFile` `NtWriteFile`
+- `NtCopyFileChunk`：普通磁盘文件按显式偏移复制，内联完成并通知事件；不支持 oplock key。
 - `NtCreateNamedPipeFile`：基础管道创建、读写与对端关闭，见 `tests/guest/pipes.c`。
 - `NtFlushBuffersFile` `NtFlushBuffersFileEx` `NtCancelIoFile`
 - `NtCancelIoFileEx`：提交取消后返回，原请求独立完成；调用方须等到通知后再重用缓冲区。达到挂起请求上限时，新请求返回 `STATUS_INSUFFICIENT_RESOURCES`，已提交请求仍可取消。
@@ -193,7 +194,7 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 
 ### 文件、目录、设备与管道
 
-`NtCancelSynchronousIoFile` `NtCopyFileChunk` `NtCreateMailslotFile`
+`NtCancelSynchronousIoFile` `NtCreateMailslotFile`
 `NtDeleteFile` `NtNotifyChangeDirectoryFile`
 `NtNotifyChangeDirectoryFileEx` `NtQueryEaFile`
 `NtSetEaFile` `NtQueryQuotaInformationFile` `NtSetQuotaInformationFile`

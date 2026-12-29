@@ -20,6 +20,8 @@ struct FolderFlags {
     void observe(const std::u16string& key, const RegValue& value, u64 object);
 };
 extern thread_local FolderFlags initializing_folder;
+void begin_navigation(u64 view, u64 dialog);
+void finish_navigation(u64 destroyed);
 void collect_files(std::vector<IconFile>& batch, bool restart, int fd);
 bool folder_changed(u64 hwnd);
 bool watches_folder(u64 hwnd);

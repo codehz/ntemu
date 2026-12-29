@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include "dir_notify.hpp"
+#include <utility>
 
 namespace nt::messages {
 namespace {
@@ -20,6 +21,7 @@ std::mutex enumeration_lock;
 std::atomic<unsigned> enumerating;
 std::vector<IconFile> enumeration;
 std::shared_ptr<DirectoryWatch> directory_watch;
+thread_local u64 replacing, replacement, owner;
 
 void restore(u64 dialog, FolderFlags& folder) {
     auto flags = folder.flags;
@@ -106,8 +108,7 @@ void remember_grid(const std::u16string& key, u64 object, u8 flags) {
     cm::call(write, reply);
 }
 
-u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
-    auto previous = std::move(initializing_folder);
+static void begin_capture() {
     initializing_folder = {};
     initializing_folder.active = true;
     {
@@ -116,16 +117,53 @@ u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
         enumeration.clear();
         directory_watch.reset();
     }
+}
+
+static FolderFlags end_capture() {
+    std::lock_guard lock(enumeration_lock);
+    if (--enumerating == 0) {
+        initializing_folder.files = std::move(enumeration);
+        initializing_folder.watch = std::move(directory_watch);
+    }
+    return std::exchange(initializing_folder, {});
+}
+
+// DefView creates and enumerates the new list while the previous view
+// still exists. Commit on retirement, or discard a failed navigation.
+void begin_navigation(u64 view, u64 dialog) {
+    if (initializing_folder.active || !dialog) return;
+    auto parent = lookup(dialog);
+    if (parent.error || parent.window.atom != 0x8002) return;
+    WindowRequest req{WindowOp::Find};
+    req.window.parent = dialog;
+    req.window.class_name = u"SHELLDLL_DefView";
+    auto old = client().window(req).value;
+    if (old == view) {
+        req.value = view;
+        old = client().window(req).value;
+    }
+    if (!old) return;
+    replacing = old;
+    replacement = view;
+    owner = dialog;
+    begin_capture();
+}
+
+void finish_navigation(u64 destroyed) {
+    if (!replacing || (destroyed != replacing && destroyed != replacement && destroyed != owner)) return;
+    auto pending = end_capture();
+    bool commit = destroyed == replacing;
+    replacing = replacement = 0;
+    if (commit) restore(owner, pending);
+    owner = 0;
+}
+
+u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
+    auto previous = std::move(initializing_folder);
+    begin_capture();
     return call_window_proc(c, w, 0x110, wp, lp,
         [previous = std::move(previous), dialog = w.hwnd](Call&, u64 result) mutable {
-            {
-                std::lock_guard lock(enumeration_lock);
-                if (--enumerating == 0) {
-                    initializing_folder.files = std::move(enumeration);
-                    initializing_folder.watch = std::move(directory_watch);
-                }
-            }
-            auto pending = std::move(initializing_folder);
+            auto pending = end_capture();
             initializing_folder = std::move(previous);
             restore(dialog, pending);
             return result;

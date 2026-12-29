@@ -33,6 +33,7 @@ private:
         Order::iterator position, owner_position;
         std::map<u32, u64> properties;
         std::vector<u8> extra;
+        std::u16string drop_folder;
     };
     std::map<u64, Node> nodes_;
     Order roots_, messages_;

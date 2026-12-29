@@ -1,5 +1,6 @@
 // File share modes, atomic rename replace/no-replace, and delete-on-close.
 #include "win.h"
+__declspec(dllimport) BOOL CopyFileA(const char*, const char*, BOOL);
 
 static void check_identity(const char* a, const char* b) {
     DWORD (*set)(HANDLE, void*, void*, DWORD, DWORD) = GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtSetInformationFile");
@@ -61,6 +62,17 @@ void mainCRTStartup(void) {
     BOOL moved_replace = MoveFileExA(b, a, 1 /*REPLACE_EXISTING*/);
     CloseHandle(hc);
     BOOL c_deleted = GetFileAttributesA(c) == 0xFFFFFFFF;
+    CloseHandle(ha);
+    DeleteFileA(a);
+    hb = CreateFileA(b, 0x40000000, 7, 0, 2, 0, 0);
+    if (hb == INVALID_HANDLE_VALUE || !WriteFile(hb, "hello", 5, &written, 0) || !CloseHandle(hb))
+        test_fail("file: copy source\n", 19);
+    if (!CopyFileA(b, a, 1) || CopyFileA(b, a, 1)) test_fail("file: copy collision\n", 17);
+    ha = CreateFileA(a, 0x80000000, 7, 0, 3, 0, 0);
+    char copied[6];
+    if (!ReadFile(ha, copied, sizeof(copied), &written, 0) || written != 5 ||
+        copied[0] != 'h' || copied[1] != 'e' || copied[2] != 'l' || copied[3] != 'l' || copied[4] != 'o')
+        test_fail("file: copy content\n", 18);
     CloseHandle(ha);
     DeleteFileA(a);
     DeleteFileA(b);

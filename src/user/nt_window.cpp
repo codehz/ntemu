@@ -73,6 +73,7 @@ u64 forget(u64 hwnd) {
     auto result = client().window(r);
     release_control_state(hwnd);
     messages::forget_icons(hwnd);
+    messages::finish_navigation(hwnd);
     live_classes.erase(hwnd);
     return result.error ? fail(result.error) : 1;
 }
@@ -274,6 +275,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     pending.extra = 0;
     LOG_TRACE("[window] creating %llx class=%s parent=%llx", (unsigned long long)hwnd,
               narrow(w.class_name).c_str(), (unsigned long long)w.parent);
+    if (w.class_name == u"SHELLDLL_DefView") messages::begin_navigation(hwnd, w.parent);
     c.reg(REG_RSP) = cs;
     return call_window_proc(c, result.window, wm_nccreate, 0, cs, [hwnd, cs, rsp](Call& c, u64 accepted) -> u64 {
         if (accepted && live_classes.contains(hwnd)) {

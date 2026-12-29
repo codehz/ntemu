@@ -228,6 +228,16 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == SetDropFolder || req.op == GetDropFolder) {
+        if (w.class_name != u"SysListView32") return failure(invalid_window);
+        if (req.op == SetDropFolder) {
+            if (pid != w.pid || tid != w.tid) return failure(denied);
+            node->drop_folder = req.name;
+        } else if ((w.style & 0x18000000) == 0x10000000) {
+            reply.window.title = node->drop_folder;
+        }
+        return reply;
+    }
     if (req.op == SetIcon || req.op == SetHelpId) {
         if (pid != w.pid) return failure(denied);
         if (req.op == SetIcon) {

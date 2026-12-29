@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <memory>
 #include <mutex>
+#include <cstring>
 
 #include "file_completion.hpp"
 #include "file_handle.hpp"
@@ -228,6 +229,41 @@ NTSYS(NtReadFile) {
     }
     complete_io(f, event_raw, apc_routine, apc_context, iosb, st::SUCCESS, static_cast<u64>(n), async_handle);
     return st::SUCCESS;
+}
+
+// CopyFileW uses explicit offsets even for synchronous disk handles.
+// Complete inline without changing either handle's current file position.
+NTSYS(NtCopyFileChunk) {
+    NTSTATUS status;
+    auto source = file_of(c.arg(0), status, nullptr, 1);
+    if (!source) return status;
+    auto destination = file_of(c.arg(1), status, nullptr, 2);
+    if (!destination) return status;
+    if (source->dev != File::Dev::Disk || destination->dev != File::Dev::Disk ||
+        source->directory || destination->directory) return st::INVALID_DEVICE_REQUEST;
+    auto& vm = AddressSpace::get();
+    u64 event = c.arg(2), iosb = c.arg(3);
+    if (!vm.writable(iosb, 16) || !vm.readable(c.arg(5), 8) || !vm.readable(c.arg(6), 8))
+        return st::ACCESS_VIOLATION;
+    if (event && !ref_as<Event>(event & ~1ull, ObjType::Event, status)) return status;
+    if (c.arg(7) || c.arg(8)) return st::NOT_SUPPORTED;
+    if (c.arg32(9)) return st::INVALID_PARAMETER;
+    off_t from, to;
+    std::memcpy(&from, gp<void>(c.arg(5)), sizeof(from));
+    std::memcpy(&to, gp<void>(c.arg(6)), sizeof(to));
+    u32 length = c.arg32(4);
+    if (from < 0 || to < 0 || from > INT64_MAX-length || to > INT64_MAX-length) return st::INVALID_PARAMETER;
+    u32 done = 0;
+    status = st::SUCCESS;
+    while (done < length) {
+        auto n = ::copy_file_range(source->fd, &from, destination->fd, &to, length-done, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { status = errno_status(errno); break; }
+        if (!n) break;
+        done += n;
+    }
+    complete_io(destination, event, 0, 0, iosb, status, done, !file_is_sync(*destination));
+    return status;
 }
 
 NTSYS(NtWriteFile) {
