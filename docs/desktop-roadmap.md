@@ -71,6 +71,8 @@ Windows 仍枚举单一美式 HKL；扫描码、左右修饰键、字符转换�
 
 `user_controls` 在原版 Edit 上覆盖鼠标定位、多行换行、撤销和只读，使用 66,000 个 UTF-16 码元验证跨 64K 的选区及滚动到末行。原版 ListBox 覆盖单选、多选，以及程序设置不通知、鼠标选择发送 `LBN_SELCHANGE` 的区别。
 
+多行 Edit 按当前字体的左右悬伸量自动留白。中文字体可按本地化族名选择。`user_font` 对照 Win11 的字宽与字高，`user_common6 --edit` 在 headless 下检查换字体和显式调整边距后的格式矩形、字符定位与插入光标。原生 32 像素 em 的微软雅黑字高 41 像素、左侧留白 5 像素；其他字体和字号不使用固定缩进。
+
 实际 XWayland 200% 缩放下，`user_controls --preview` 显示多选列表的两行同时高亮。选择操作由 guest 发送鼠标消息，未做宿主手动拖选验收。
 
 `user_controls` 还验证 ListBox 子类转发、Owner Draw 测量和两项像素回读，以及在 `LBN_SELCHANGE` 内销毁控件时 `WM_DESTROY`、`WM_NCDESTROY` 的顺序。

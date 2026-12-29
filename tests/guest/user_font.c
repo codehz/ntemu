@@ -29,6 +29,36 @@ API DWORD SetTextColor(HANDLE, DWORD);
 API BOOL DeleteObject(HANDLE);
 API BOOL DeleteDC(HANDLE);
 
+static void width_info(HANDLE dc) {
+    BOOL (*query)(HANDLE, int*) = GetProcAddress(GetModuleHandleA("win32u.dll"), "NtGdiGetCharWidthInfo");
+    int info[4] = {1, 2, 3, 4};
+    CHECK(query && !query(0, info) && !query(GetStockObject(17), info));
+    CHECK(info[0] == 1 && info[1] == 2 && info[2] == 3);
+    CHECK(!query(dc, 0) && !query(dc, (int*)1));
+    // Win11: signed hhea bearings and the smallest nonzero hmtx advance.
+    static const struct Font fonts[] = {
+        {.height = -12, .face = L"Microsoft YaHei UI"},
+        {.height = -24, .face = L"Segoe UI"},
+        {.height = -32, .face = L"Microsoft YaHei UI"},
+        {.height = 41, .face = L"Microsoft YaHei UI"},
+        {.height = -16, .face = L"Consolas"},
+        {.height = -32, .face = L"Arial"},
+    };
+    static const int expected[][3] = {{-2,-11,1}, {-14,-16,2}, {-5,-30,3}, {-5,-30,3}, {-7,-3,9}, {-21,-22,3}};
+    for (unsigned i = 0; i < sizeof(fonts) / sizeof(fonts[0]); ++i) {
+        HANDLE font = CreateFontIndirectW(&fonts[i]);
+        HANDLE old = SelectObject(dc, font);
+        CHECK(font && old && query(dc, info));
+        CHECK(info[0] == expected[i][0] && info[1] == expected[i][1]);
+        CHECK(info[2] == expected[i][2] && info[3] == 4);
+        if (i == 2 || i == 3) {
+            struct Metric m;
+            CHECK(GetTextMetricsW(dc, &m) && m.height == 41 && m.average == 15);
+        }
+        CHECK(SelectObject(dc, old) == font && DeleteObject(font));
+    }
+}
+
 static void device_cells(HANDLE dc) {
     // Win11 VDMX v1 and multi-ratio v0 fonts. A 24px em and its positive
     // cell height must select the same baseline and line spacing.
@@ -55,6 +85,7 @@ void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     HANDLE gui = GetStockObject(17);
     CHECK(dc && gui);
+    width_info(dc);
     device_cells(dc);
     HANDLE original = SelectObject(dc, gui);
     CHECK(original && GetCurrentObject(dc, 6) == gui);

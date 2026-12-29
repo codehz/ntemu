@@ -8,8 +8,11 @@ namespace nt {
 FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint = 0);
 struct LogFont;
 struct TextMetric;
-// Resolve both the rasterizer's em and the optional GDI line metrics.
-FT_Face sized_font_face(const LogFont&, u32 dpi, int& em, TextMetric* metric = nullptr);
+struct CharWidthInfo { i32 min_a, min_c, min_d; };
+static_assert(sizeof(CharWidthInfo) == 12);
+// Resolve both dimensions of the em and optional device metrics in one lookup.
+FT_Face sized_font_face(const LogFont&, u32 dpi, int& em, int& x_em, TextMetric* metric = nullptr,
+                        CharWidthInfo* widths = nullptr);
 
 // GDI accepts both the low byte and the U+F0xx mapping of a symbol font.
 inline u32 font_glyph(FT_Face face, u32 ch) {

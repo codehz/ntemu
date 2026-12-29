@@ -25,8 +25,8 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
     auto face = upcase(std::u16string(f.face));
     bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
     TextMetric m{};
-    int em;
-    auto ft = sized_font_face(f, dpi, em, &m);
+    int em, x_em;
+    auto ft = sized_font_face(f, dpi, em, x_em, &m);
     if (ft) {
         auto font = cairo_ft_font_face_create_for_ft_face(ft, device_hint);
         cairo_set_font_face(cr, font);
@@ -45,16 +45,24 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
         cairo_font_extents(cr, &e);
         size *= 100 / std::max(1., e.ascent + e.descent);
     }
-    cairo_set_font_size(cr, size);
-    cairo_text_extents_t a{};
-    cairo_text_extents(cr, "x", &a);
-    if (f.width && a.x_advance > 0) {
+    if (ft) {
         cairo_matrix_t matrix;
-        cairo_matrix_init_scale(&matrix, size * std::min(1024., std::abs(double(f.width))) / a.x_advance, size);
+        cairo_matrix_init_scale(&matrix, x_em, em);
         cairo_set_font_matrix(cr, &matrix);
+    } else {
+        cairo_set_font_size(cr, size);
+        cairo_text_extents_t a{};
         cairo_text_extents(cr, "x", &a);
+        if (f.width && a.x_advance > 0) {
+            cairo_matrix_t matrix;
+            cairo_matrix_init_scale(&matrix, size * std::min(1024., std::abs(double(f.width))) / a.x_advance, size);
+            cairo_set_font_matrix(cr, &matrix);
+            cairo_text_extents(cr, "x", &a);
+        }
+        cairo_font_extents(cr, &e);
+        m.average = std::max(1, int(std::round(a.x_advance)));
+        m.maximum = std::max(m.average, int(std::ceil(e.max_x_advance)));
     }
-    cairo_font_extents(cr, &e);
     if (f.height == font_px(system_font.height, dpi) && f.width == font_px(system_font.width, dpi) &&
         f.weight == system_font.weight && face == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
         return scaled_system_metric(dpi);
@@ -65,8 +73,6 @@ TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
         m.internal = std::max(0, m.height - int(std::round(size)));
         m.external = std::max(0, int(std::ceil(e.height)) - m.height);
     }
-    m.average = std::max(1, int(std::round(a.x_advance)));
-    m.maximum = std::max(m.average, int(std::ceil(e.max_x_advance)));
     m.weight = f.weight ? f.weight : 400;
     m.xdpi = m.ydpi = dpi;
     m.space = m.first = u' ';
@@ -159,9 +165,9 @@ FT_Face glyph_face(Call& c) {
     auto d = lookup_dc(c.arg(0));
     auto f = selected_font(d);
     if (!f) return nullptr;
-    int em;
-    auto face = sized_font_face(*f, d->dpi, em);
-    return face && !FT_Set_Pixel_Sizes(face, 0, em) ? face : nullptr;
+    int em, x_em;
+    auto face = sized_font_face(*f, d->dpi, em, x_em);
+    return face && !FT_Set_Pixel_Sizes(face, x_em, em) ? face : nullptr;
 }
 
 NTSYS(NtGdiGetFontData) {
@@ -192,6 +198,18 @@ NTSYS(NtGdiGetGlyphIndicesW) {
         gp<u16>(c.arg(3))[i] = !id && (c.arg32(4) & 1) ? 0xffff : id;
     }
     return n;
+}
+
+NTSYS(NtGdiGetCharWidthInfo) {
+    CharWidthInfo widths;
+    if (!AddressSpace::get().writable(c.arg(1), sizeof(widths))) return 0;
+    auto guard = lock_gdi();
+    auto d = lookup_dc(c.arg(0));
+    auto f = selected_font(d);
+    int em, x_em;
+    if (!f || !sized_font_face(*f, d->dpi, em, x_em, nullptr, &widths)) return 0;
+    memcpy(gp<void>(c.arg(1)), &widths, sizeof(widths));
+    return 1;
 }
 
 bool char_widths(Call& c, bool abc) {

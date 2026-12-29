@@ -1,6 +1,8 @@
 #include "gdi_dc.hpp"
 #include "font_catalog.hpp"
 #include FT_TRUETYPE_TABLES_H
+#include FT_SFNT_NAMES_H
+#include FT_TRUETYPE_IDS_H
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -60,6 +62,47 @@ std::vector<DeviceCell> device_cells(FT_Face face) {
     return {};
 }
 
+// hmtx repeats the final long metric's advance for all trailing glyphs.
+// MinD excludes zero-width marks. Read only long metrics, without loading outlines.
+int minimum_advance(FT_Face face, const TT_HoriHeader& h) {
+    if (!h.number_Of_HMetrics || h.number_Of_HMetrics > face->num_glyphs) return 0;
+    constexpr auto tag = FT_MAKE_TAG('h', 'm', 't', 'x');
+    int minimum = 0;
+    u8 data[4096];
+    for (unsigned offset = 0, end = 4u * h.number_Of_HMetrics; offset < end;) {
+        FT_ULong bytes = std::min<size_t>(sizeof(data), end - offset);
+        auto len = bytes;
+        if (FT_Load_Sfnt_Table(face, tag, offset, data, &len) || len != bytes) return 0;
+        for (unsigned i = 0; i < bytes; i += 4) {
+            int width = data[i] << 8 | data[i+1];
+            if (width && (!minimum || width < minimum)) minimum = width;
+        }
+        offset += bytes;
+    }
+    return minimum;
+}
+
+// FreeType exposes one preferred family. LOGFONT and EnumFontFamiliesEx
+// also accept localized Windows family names from the same face's name table.
+std::vector<std::u16string> family_aliases(FT_Face face, std::u16string_view key) {
+    std::vector<std::u16string> names;
+    auto count = FT_Get_Sfnt_Name_Count(face);
+    for (FT_UInt i = 0; i < count; ++i) {
+        FT_SfntName name;
+        if (FT_Get_Sfnt_Name(face, i, &name) || name.platform_id != TT_PLATFORM_MICROSOFT ||
+            name.name_id != TT_NAME_ID_FONT_FAMILY || !name.string_len || name.string_len >= 64 ||
+            name.string_len % 2 || (name.encoding_id != TT_MS_ID_UNICODE_CS && name.encoding_id != TT_MS_ID_UCS_4))
+            continue;
+        std::u16string family;
+        for (unsigned j = 0; j < name.string_len; j += 2)
+            family += char16_t(name.string[j] << 8 | name.string[j + 1]);
+        auto alias = upcase(family);
+        if (alias != key && std::find(names.begin(), names.end(), alias) == names.end())
+            names.push_back(std::move(alias));
+    }
+    return names;
+}
+
 struct Entry {
     std::string path;
     long index;
@@ -67,6 +110,12 @@ struct Entry {
     EnumRecord record;
     int ascent, descent, leading, maximum;
     std::vector<DeviceCell> cells;
+    std::vector<std::u16string> aliases;
+    mutable int min_advance = -1; // lazy under the GDI lock, always in design units
+
+    bool matches(std::u16string_view family) const {
+        return family == key || std::find(aliases.begin(), aliases.end(), family) != aliases.end();
+    }
 
     void vertical(TextMetric& m, int em) const {
         auto px = [&](int n) { return int(std::lround(double(n) * em / record.em)); };
@@ -128,7 +177,7 @@ EnumRecord describe(FT_Face face) {
     if (!r.flags) r.flags = 64;
     r.em = face->units_per_EM;
     r.cell = face->ascender - face->descender;
-    r.average = os ? os->xAvgCharWidth : face->max_advance_width / 2;
+    r.average = os && os->xAvgCharWidth > 0 ? os->xAvgCharWidth : std::max(1, face->max_advance_width / 2);
     return r;
 }
 
@@ -154,9 +203,11 @@ std::vector<Entry> discover() {
                     ascent = os->usWinAscent;
                     descent = os->usWinDescent;
                 }
-                fonts.push_back({it->path().string(), index, upcase(record.font.face), record,
+                auto key = upcase(record.font.face);
+                auto aliases = family_aliases(face, key);
+                fonts.push_back({it->path().string(), index, std::move(key), record,
                                  ascent, descent, face->height - ascent - descent, face->max_advance_width,
-                                 device_cells(face)});
+                                 device_cells(face), std::move(aliases)});
             }
             FT_Done_Face(face);
         }
@@ -210,7 +261,7 @@ FT_Face match_face(const char16_t* name, int weight, bool italic, u32 codepoint,
     int best = 10000;
     for (const auto& e : catalog()) {
         auto& f = e.record.font;
-        int score = (e.key == key ? 0 : e.key == u"SEGOE UI" ? 2000 : 4000)
+        int score = (e.matches(key) ? 0 : e.key == u"SEGOE UI" ? 2000 : 4000)
                     + (italic != bool(f.italic) ? 1000 : 0) + std::abs(f.weight - weight);
         if (score >= best) continue;
         auto face = cache.get(e);
@@ -229,7 +280,7 @@ FT_Face font_face(const char16_t* name, int weight, bool italic, u32 codepoint) 
     return match_face(name, weight, italic, codepoint, selected);
 }
 
-FT_Face sized_font_face(const LogFont& f, u32 dpi, int& em, TextMetric* metric) {
+FT_Face sized_font_face(const LogFont& f, u32 dpi, int& em, int& x_em, TextMetric* metric, CharWidthInfo* widths) {
     const Entry* selected;
     auto face = match_face(f.face, f.weight, f.italic, 0, selected);
     em = f.height ? std::abs(std::clamp(f.height, -1024, 1024)) : font_px(14, dpi);
@@ -250,7 +301,25 @@ FT_Face sized_font_face(const LogFont& f, u32 dpi, int& em, TextMetric* metric) 
             }
         }
     }
-    if (metric) e.vertical(*metric, em);
+    // lfWidth is a requested average, not the advance of an arbitrary glyph.
+    x_em = em;
+    if (f.width) {
+        int width = std::abs(std::clamp(f.width, -1024, 1024));
+        x_em = std::clamp(int(std::lround(double(width) * e.record.em / e.record.average)), 1, 65535);
+    }
+    auto px = [&](int n) { return int(std::lround(double(n) * x_em / e.record.em)); };
+    if (metric) {
+        e.vertical(*metric, em);
+        metric->average = std::max(1, px(e.record.average));
+        metric->maximum = std::max(metric->average, px(e.maximum));
+    }
+    if (widths) {
+        auto h = static_cast<TT_HoriHeader*>(FT_Get_Sfnt_Table(face, ft_sfnt_hhea));
+        if (!h) return nullptr;
+        if (e.min_advance < 0) e.min_advance = minimum_advance(face, *h);
+        if (!e.min_advance) return nullptr;
+        *widths = {px(h->min_Left_Side_Bearing), px(h->min_Right_Side_Bearing), std::max(1, px(e.min_advance))};
+    }
     return face;
 }
 
@@ -279,7 +348,7 @@ NTSYS(NtGdiEnumFonts) {
     std::vector<EnumRecord> records;
     std::u16string_view previous;
     for (auto& e : catalog()) {
-        if (key.empty() ? previous == e.key : key != e.key) continue;
+        if (key.empty() ? previous == e.key : !e.matches(key)) continue;
         for (auto& s : scripts) {
             if (charset != 1 && charset != s.charset) continue;
             if (!(e.record.codepages[0] & (1u << s.bit))) continue;

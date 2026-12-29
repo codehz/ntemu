@@ -323,6 +323,73 @@ __declspec(dllimport) BOOL EnableWindow(HWND, BOOL);
 __declspec(dllimport) BOOL SetProcessDpiAwarenessContext(HANDLE);
 __declspec(dllimport) unsigned GetDpiForWindow(HWND);
 __declspec(dllimport) BOOL GetClientRect(HWND, int*);
+__declspec(dllimport) BOOL GetCaretPos(int*);
+__declspec(dllimport) HANDLE CreateFontW(int, int, int, int, int, DWORD, DWORD, DWORD, DWORD,
+                                       DWORD, DWORD, DWORD, DWORD, const WORD*);
+__declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
+__declspec(dllimport) BOOL GetTextExtentPoint32W(HANDLE, const WORD*, int, int*);
+
+enum { EM_GETRECT = 0xb2, EM_SETSEL = 0xb1, EM_SETMARGINS = 0xd3, EM_GETMARGINS = 0xd4,
+       EM_POSFROMCHAR = 0xd6, EM_CHARFROMPOS = 0xd7 };
+
+static void edit_layout(HWND edit, int left, int right, int advance) {
+    int client[4], rect[4], caret[2];
+    CHECK(SendMessageW(edit, EM_GETMARGINS, 0, 0) == (left | (right << 16)));
+    CHECK(GetClientRect(edit, client));
+    SendMessageW(edit, EM_GETRECT, 0, (LONG_PTR)rect);
+    CHECK(rect[0] == left && rect[2] == client[2] - right && rect[1] == 0);
+    CHECK(SendMessageW(edit, EM_POSFROMCHAR, 0, 0) == left);
+    CHECK(SendMessageW(edit, EM_POSFROMCHAR, 1, 0) == left + advance);
+    CHECK(SendMessageW(edit, EM_CHARFROMPOS, 0, left + advance) == 1);
+    // EM_SETSEL alone need not scroll the new selection into view.
+    SendMessageW(edit, EM_SETSEL, 1, 1);
+    SendMessageW(edit, 0xb7, 0, 0); // EM_SCROLLCARET
+    CHECK(GetCaretPos(caret) && caret[0] == left + advance && caret[1] == rect[1]);
+    SendMessageW(edit, EM_SETSEL, 0, 0);
+    SendMessageW(edit, 0xb7, 0, 0);
+    CHECK(GetCaretPos(caret) && caret[0] == left && caret[1] == rect[1]);
+}
+
+static void edit_font_margins(HWND parent) {
+    // Multiline EDIT only positions its caret when all ancestors are visible.
+    CHECK(MoveWindow(parent, 0, 0, 180, 80, 0));
+    ShowWindow(parent, 5);
+    HWND edit = CreateWindowExW(0, L"Edit", L"WW", WS_CHILD | 0x10000084, 0, 0, 160, 60,
+                                parent, 0, instance, 0);
+    CHECK(edit);
+    HANDLE previous = 0;
+    for (int i = 0; i < 2; ++i) {
+        HANDLE font = CreateFontW(i ? -32 : -12, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0,
+                                  i ? L"微软雅黑" : L"Segoe UI");
+        CHECK(font);
+        SetFocus(parent);
+        SendMessageW(edit, 0x30, (ULONG_PTR)font, 1); // WM_SETFONT
+        SetFocus(edit);
+        if (previous) CHECK(DeleteObject(previous));
+        previous = font;
+        HANDLE dc = GetWindowDC(edit);
+        HANDLE old = SelectObject(dc, font);
+        int alphabet[2], size[2];
+        CHECK(old && GetTextExtentPoint32W(dc, L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 52, alphabet));
+        CHECK(GetTextExtentPoint32W(dc, L"W", 1, size));
+        CHECK(SelectObject(dc, old) == font && ReleaseDC(edit, dc));
+        // At 32px YaHei has a smaller left overhang (5px vs 30px right).
+        int margin = ((alphabet[0] / 26 + 1) / 2) / 2;
+        int left = i ? 5 : margin;
+        CHECK(margin > 0 && (!i || margin > left));
+        edit_layout(edit, left, margin, size[0]);
+        SendMessageW(edit, EM_SETMARGINS, 3, 0x00090002);
+        edit_layout(edit, 2, 9, size[0]);
+        SendMessageW(edit, EM_SETMARGINS, 1, 0);
+        edit_layout(edit, 0, 9, size[0]);
+        SendMessageW(edit, EM_SETMARGINS, 2, 0xffff0000u);
+        edit_layout(edit, 0, margin, size[0]);
+        SendMessageW(edit, EM_SETMARGINS, 1, 0xffff);
+        edit_layout(edit, left, margin, size[0]);
+    }
+    SetFocus(parent);
+    CHECK(DestroyWindow(edit) && DeleteObject(previous));
+}
 
 static DWORD edit_edge(HWND edit) {
     HANDLE dc = GetWindowDC(edit);
@@ -378,6 +445,7 @@ void mainCRTStartup(void) {
         unsigned dpi = GetDpiForWindow(parent);
         CHECK(IsThemeActive());
         edit_borders(parent);
+        edit_font_margins(parent);
         CHECK(DestroyWindow(parent) && UnregisterClassW(L"CommonParent", instance));
         CHECK(dpi == 96 || dpi == 144 || dpi == 192);
         test_out(dpi == 96 ? "Edit 96 DPI ok\n" : dpi == 144 ? "Edit 144 DPI ok\n" : "Edit 192 DPI ok\n");
