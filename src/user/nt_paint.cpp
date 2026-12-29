@@ -19,7 +19,7 @@ struct PaintStruct {
     u8 reserved[32];
 };
 static_assert(sizeof(PaintStruct) == 72 && offsetof(PaintStruct, rect) == 12);
-constexpr u32 invalidate = 1, erase = 4, validate = 8, update_now = 0x100;
+constexpr u32 invalidate = 1, erase = 4, validate = 8, update_now = 0x100, erase_now = 0x200;
 thread_local u64 serial;
 
 u64 fail(u32 error) {
@@ -33,9 +33,10 @@ Rect unpack(const PostedMessage& msg) {
     return {i32(msg.wparam), i32(msg.wparam >> 32), i32(msg.lparam), i32(msg.lparam >> 32)};
 }
 
-QueueReply region(u64 hwnd, QueueOp op) {
+QueueReply region(u64 hwnd, QueueOp op, u32 flags = 0) {
     QueueRequest request{op};
     request.msg.hwnd = hwnd;
+    request.flags = flags;
     return client().user_queue(request);
 }
 
@@ -54,9 +55,21 @@ u64 redraw(Call& c, u64 hwnd, u64 ptr, u32 flags) {
     if ((flags & 0x3f) || !(flags & update_now)) {
         if (!ok(client().user_queue(req).status)) return fail(1400);
     }
-    if (!(flags & update_now)) return 1;
-    auto reply = region(hwnd, QueueOp::UpdateRegion);
+    if (!(flags & (update_now | erase_now))) return 1;
+    auto reply = region(hwnd, QueueOp::UpdateRegion, flags);
     if (!ok(reply.status)) return fail(1400);
+    if (reply.msg.message & 2) {
+        WindowRequest lookup{WindowOp::Lookup};
+        lookup.window.hwnd = reply.msg.hwnd;
+        auto target = client().window(lookup);
+        if (target.error) return fail(target.error);
+        return call_window_proc(c, target.window, 0x85, 1, 0, [hwnd, flags](Call& next, u64) -> u64 {
+            if (!(flags & update_now)) return 1;
+            auto pending = region(hwnd, QueueOp::UpdateRegion);
+            return pending.result ? send_paint(next, pending.msg.hwnd) : 1;
+        });
+    }
+    if (!(flags & update_now)) return 1;
     return reply.result ? send_paint(c, reply.msg.hwnd) : 1;
 }
 
@@ -146,11 +159,15 @@ u64 begin(Call& c, u64 hwnd, u64 ptr) {
     ps.rect = unpack(reply.msg);
     ++serial;
     clip_dc(ps.dc, ps.rect.left, ps.rect.top, ps.rect.right, ps.rect.bottom);
-    if (!reply.msg.message) return finish_begin(ptr, ps);
-    return call_window_proc(c, target.window, 0x14, ps.dc, 0, [ptr, ps](Call&, u64 erased) mutable {
-        ps.erase = !erased;
-        return finish_begin(ptr, ps);
-    });
+    auto finish = [ptr, ps, w = target.window, erase = reply.msg.message & 1](Call& next, u64) {
+        if (!erase) return finish_begin(ptr, ps);
+        return call_window_proc(next, w, 0x14, ps.dc, 0, [ptr, ps](Call&, u64 erased) mutable {
+            ps.erase = !erased;
+            return finish_begin(ptr, ps);
+        });
+    };
+    if (reply.msg.message & 2) return call_window_proc(c, target.window, 0x85, 1, 0, std::move(finish));
+    return finish(c, 0);
 }
 
 NTSYS(NtUserBeginPaint) {

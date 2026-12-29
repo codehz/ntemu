@@ -287,17 +287,83 @@ static void overflow_tips(HWND parent) {
     CHECK(GetForegroundWindow() == parent);
     CHECK(DestroyWindow(tree) && DestroyWindow(list));
 }
+
+__declspec(dllimport) HANDLE GetWindowDC(HWND);
+__declspec(dllimport) int ReleaseDC(HWND, HANDLE);
+__declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
+__declspec(dllimport) HWND SetFocus(HWND);
+__declspec(dllimport) BOOL EnableWindow(HWND, BOOL);
+__declspec(dllimport) BOOL SetProcessDpiAwarenessContext(HANDLE);
+__declspec(dllimport) unsigned GetDpiForWindow(HWND);
+__declspec(dllimport) BOOL GetClientRect(HWND, int*);
+
+static DWORD edit_edge(HWND edit) {
+    HANDLE dc = GetWindowDC(edit);
+    CHECK(dc && SetPixel(dc, 32, 12, 0x135724) == 0x135724);
+    SendMessageW(edit, 0x85, 1, 0);
+    CHECK(GetPixel(dc, 32, 12) == 0x135724);
+    DWORD bottom = GetPixel(dc, 32, 23);
+    CHECK(bottom != 0xffffffff && ReleaseDC(edit, dc));
+    return bottom;
+}
+
+static void edit_borders(HWND parent) {
+    HWND edit = CreateWindowExW(0x200, L"Edit", L"", WS_CHILD | 0x10000080, 4, 2, 64, 24, parent, 0, instance, 0);
+    HWND ro = CreateWindowExW(0x200, L"Edit", L"Name", WS_CHILD | 0x10000880, 4, 30, 64, 24, parent, 0, instance, 0);
+    CHECK(edit && ro && GetWindowTheme(edit) && GetWindowTheme(ro));
+    int rect[4];
+    CHECK(GetClientRect(edit, rect) && rect[2] == 60 && rect[3] == 20);
+    DWORD normal = edit_edge(edit);
+    CHECK(edit_edge(ro) == normal);
+    SetFocus(edit);
+    DWORD focused = edit_edge(edit);
+    CHECK(focused != normal);
+    SetFocus(parent);
+    CHECK(edit_edge(edit) == normal);
+    SendMessageW(edit, 0x200, 0, 0x50005);
+    edit_edge(edit);
+    SendMessageW(edit, 0x2a3, 0, 0);
+    CHECK(edit_edge(edit) == normal);
+    EnableWindow(edit, 0);
+    CHECK(edit_edge(edit) != focused);
+    EnableWindow(edit, 1);
+    CHECK(SetWindowTheme(edit, L"", L"") == 0 && edit_edge(edit) == GetSysColor(20));
+    // Clearing an application override selects the default (light) class.
+    // Restore the original per-window class, including the dark opt-in.
+    const WORD* original = GetSysColor(5) == 0x202020 ? L"DarkTheme" : 0;
+    CHECK(SetWindowTheme(edit, original, 0) == 0 && edit_edge(edit) == normal);
+    CHECK(DestroyWindow(edit) && DestroyWindow(ro));
+}
 #endif
 
 void mainCRTStartup(void) {
+    const char* args = GetCommandLineA();
+    unsigned length = test_strlen(args);
+#ifdef COMMON_V6
+    BOOL edit_only = length >= 7 && !lstrcmpA(args + length - 7, " --edit");
+    if (edit_only) CHECK(SetProcessDpiAwarenessContext((HANDLE)-4)); // PMv2
+#endif
     initialize_controls();
     register_class(L"CommonParent", parent_proc);
     HWND parent = create_window(L"CommonParent", L"", 0);
-    const char* args = GetCommandLineA();
-    unsigned length = test_strlen(args);
+#ifdef COMMON_V6
+    if (edit_only) {
+        unsigned dpi = GetDpiForWindow(parent);
+        CHECK(IsThemeActive());
+        edit_borders(parent);
+        CHECK(DestroyWindow(parent) && UnregisterClassW(L"CommonParent", instance));
+        CHECK(dpi == 96 || dpi == 144 || dpi == 192);
+        test_out(dpi == 96 ? "Edit 96 DPI ok\n" : dpi == 144 ? "Edit 144 DPI ok\n" : "Edit 192 DPI ok\n");
+        ExitProcess(0);
+    }
+#endif
     themed = length >= 7 && !lstrcmpA(args + length - 7, " --aero");
     if (themed) {
         CHECK(IsThemeActive());
+#ifdef COMMON_V6
+        edit_borders(parent);
+#endif
         HWND button = control(parent, L"Button", 0, 3);
         CHECK(GetWindowTheme(button));
         CHECK(SetWindowTheme(button, L"", L"") == 0 && !GetWindowTheme(button));

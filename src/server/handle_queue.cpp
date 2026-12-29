@@ -30,7 +30,7 @@ u64 pair32(i32 x, i32 y) { return u32(x) | (u64(u32(y)) << 32); }
 // not generate a third paint. PAINTSTRUCT receives their bounding box.
 struct Damage {
     std::vector<DamageRect> pieces;
-    bool erase = false, internal = false;
+    bool erase = false, internal = false, frame = false;
 
     void subtract(DamageRect cut) {
         auto add = [&](DamageRect r) { if (!r.empty()) pieces.push_back(r); };
@@ -159,11 +159,13 @@ struct MessageQueue {
             d.subtract(rect);
             if (flags & 1) d.pieces.push_back(rect);
         }
+        if ((flags & 0x401) == 0x401) d.frame = true; // RDW_INVALIDATE | RDW_FRAME
+        if ((flags & 0x808) == 0x808) d.frame = false; // RDW_VALIDATE | RDW_NOFRAME
         if (flags & 2) d.internal = true;
         if (flags & 0x10) d.internal = false;
         if ((flags & 5) == 5 && !rect.empty()) d.erase = true;
         if (d.pieces.empty() || (flags & 0x20)) d.erase = false;
-        if (d.pieces.empty() && !d.internal) return validate(hwnd);
+        if (d.pieces.empty() && !d.internal && !d.frame) return validate(hwnd);
         if (flags & 3) {
             changed |= qs_paint;
             if ((mask & qs_paint) && matches(paint, first, last)) wake();
@@ -276,7 +278,7 @@ struct MessageQueue {
         // PM_REMOVE consumes internal paints, never the update region.
         if (r.op == QueueOp::Get || (r.flags & 1)) {
             it->second.internal = false;
-            if (it->second.pieces.empty()) validate(it->first);
+            if (it->second.pieces.empty() && !it->second.frame) validate(it->first);
         }
         return true;
     }
@@ -484,9 +486,16 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                 // beyond the new client boundary after a resize.
                 if (r.op == QueueOp::Validate && !r.first && !(r.flags & 1))
                     client = {0, 0, INT32_MAX, INT32_MAX};
-                if (r.first) client = client.intersect({i32(r.msg.wparam), i32(r.msg.wparam >> 32),
-                                                       i32(r.msg.lparam), i32(r.msg.lparam >> 32)});
-                q.redraw(w.hwnd, client, r.flags);
+                auto flags = r.flags;
+                if (r.first) {
+                    DamageRect requested{i32(r.msg.wparam), i32(r.msg.wparam >> 32),
+                                         i32(r.msg.lparam), i32(r.msg.lparam >> 32)};
+                    if (requested.empty() || (requested.left >= 0 && requested.top >= 0 &&
+                        requested.right <= client.right && requested.bottom <= client.bottom))
+                        flags &= ~0xc00u; // A client-only update cannot invalidate or validate the frame.
+                    client = client.intersect(requested);
+                }
+                q.redraw(w.hwnd, client, flags);
                 session.user_table->set_dirty(w.hwnd, q.dirty.contains(w.hwnd));
                 break;
             }
@@ -506,6 +515,15 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                 break;
             }
             msg = {it->second.erase, 0, pair32(b.left, b.top), pair32(b.right, b.bottom), w.hwnd, cookie};
+            // Only the owner can claim the pending frame. Consume before
+            // reentering the window procedure so a nested redraw survives.
+            if (it->second.frame && w.tid == conn.tid &&
+                (r.op == QueueOp::BeginPaint || (r.flags & 0x300))) {
+                msg.message |= 2;
+                it->second.frame = false;
+                if (r.op == QueueOp::UpdateRegion && !it->second.internal && it->second.pieces.empty())
+                    clear_window_paint(session, w.tid, w.hwnd);
+            }
             result = 1;
             if (r.op == QueueOp::BeginPaint) {
                 clear_window_paint(session, w.tid, w.hwnd);

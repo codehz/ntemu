@@ -140,6 +140,10 @@ static HANDLE popup(HANDLE ctx) {
     Rect r;
     CHECK(GetClientRect(hwnd, &r));
     CHECK(!r.left && !r.top && r.right == 288 && r.bottom == 192);
+    HANDLE edge = CreateWindowExW(0x200, L"NtemuDpi", L"", WS_CHILD, 5, 6, 100, 50, hwnd, 0, instance, 0);
+    CHECK(edge && GetSystemMetrics(45) == 2 && GetSystemMetrics(46) == 2);
+    CHECK(GetClientRect(edge, &r) && r.right == 96 && r.bottom == 46);
+    CHECK(DestroyWindow(edge));
     return hwnd;
 }
 

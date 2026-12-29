@@ -13,16 +13,21 @@ constexpr int frame_px(int pixels, u32 dpi) {
     return int((pixels * u64(dpi) + 48) / 96);
 }
 
+// SM_CXEDGE/SM_CYEDGE and AdjustWindowRectExForDpi stay at two device
+// pixels on Win11, even when caption and sizing metrics scale.
+constexpr int client_edge = 2;
+
 constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     auto px = [dpi](int n) { return frame_px(n, dpi); };
     bool caption = (style & 0xc00000) == 0xc00000;
     bool tool = exstyle & 0x80;
     bool sizing = (style & 0x40000) && !(style & 0x21000000);
     int border = sizing ? 8 : style & 0x400000 ? 3 : style & 0x800000 ? 1 : 0;
-    if (exstyle & 0x200) border += 2; // WS_EX_CLIENTEDGE
     if (exstyle & 0x20000) ++border; // WS_EX_STATICEDGE
+    border = px(border);
+    if (exstyle & 0x200) border += client_edge; // WS_EX_CLIENTEDGE
     int buttons = caption && (style & 0x80000) ? (!tool && (style & 0x30000) ? 3 : 1) : 0;
-    return {px(border), caption ? px(tool ? 22 : 30) : 0, px(tool ? 26 : 42), buttons, sizing};
+    return {border, caption ? px(tool ? 22 : 30) : 0, px(tool ? 26 : 42), buttons, sizing};
 }
 
 constexpr FrameInsets frame_insets(u32 style, u32 exstyle, u32 dpi = 96) {

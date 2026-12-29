@@ -54,7 +54,7 @@ void init_metrics(UserShared& view, u16 dpi) {
     sm[35] = sm[29];
     sm[36] = sm[37] = sm[68] = sm[69] = 4; // double-click and drag distances
     sm[43] = 3; // mouse buttons
-    sm[45] = sm[46] = 2; // edge
+    sm[45] = sm[46] = client_edge;
     sm[83] = sm[84] = focus_border;
     sm[47] = sm[57] = 160;
     sm[48] = sm[58] = sm[4] + 2 * sm[8];

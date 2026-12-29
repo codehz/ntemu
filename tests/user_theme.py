@@ -65,6 +65,13 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
     if run(arrows, consumer + ['--arrows']) != f'arrow pixels ok ({dpi} DPI)\n':
         raise RuntimeError(f'offscreen scrollbar arrow pixels failed at {dpi} DPI')
     print(f'light/dark scrollbar arrow pixels ok ({dpi} DPI)')
+    if dpi in (96, 144, 192):
+        for mode in ('light', 'dark'):
+            env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+            output = run(env, base + ['build/tests/user_common6.exe', '--edit'])
+            if output != f'Edit {dpi} DPI ok\n':
+                raise RuntimeError(f'{mode} Edit {dpi} geometry and borders: {output!r}')
+        print(f'light/dark Edit borders ok ({dpi} DPI)')
     if dpi in (96, 192):
         for mode in ('light', 'dark'):
             env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))

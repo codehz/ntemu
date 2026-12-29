@@ -37,12 +37,17 @@ __declspec(dllimport) DWORD GetMessagePos(void);
 static const WORD name[] = L"NtemuPaint";
 static const RECT first = {-3, 2, 12, 16}, second = {30, 20, 91, 80};
 static RECT painted;
-static unsigned paints, erases;
+static unsigned paints, erases, frames;
 static BOOL reinvalidate;
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     (void)lp;
     if (message == WM_NCCREATE) return 1;
+    if (message == 0x85) {
+        CHECK(wp == 1);
+        ++frames;
+        return 0;
+    }
     if (message == 0x14) {
         CHECK(wp != 0);
         ++erases;
@@ -103,6 +108,17 @@ void mainCRTStartup(void) {
     CHECK(r.left == 0 && r.top == 2 && r.right == 12 && r.bottom == 16);
     CHECK(GetUpdateRect(w, &r, 0) && r.top == 2 && r.bottom == 16);
     CHECK(UpdateWindow(w));
+    unsigned before = paints;
+    CHECK(RedrawWindow(w, 0, 0, 0x401) && RedrawWindow(w, 0, 0, 0x401));
+    CHECK(!frames && PeekMessageW(&m, w, 15, 15, 1));
+    DispatchMessageW(&m);
+    CHECK(frames == 1 && paints == before + 1);
+    CHECK(RedrawWindow(w, 0, 0, 0x401) && RedrawWindow(w, 0, 0, 0x808));
+    CHECK(UpdateWindow(w) && frames == 1 && paints == before + 1);
+    CHECK(RedrawWindow(w, 0, 0, 0x601) && frames == 2 && paints == before + 1);
+    CHECK(UpdateWindow(w) && frames == 2 && paints == before + 2);
+    CHECK(RedrawWindow(w, &left, 0, 0x501) && frames == 2 && paints == before + 3);
+    CHECK(RedrawWindow(w, 0, 0, 0x501) && frames == 3 && paints == before + 4);
     HANDLE front = create_window(name, L"front", w);
     HANDLE back = create_window(name, L"back", w);
     CHECK(InvalidateRect(front, 0, 1) && InvalidateRect(back, 0, 1));
