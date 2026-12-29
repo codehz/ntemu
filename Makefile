@@ -220,6 +220,11 @@ user-theme: all build/tests/user_theme.exe build/tests/user_common.exe build/tes
 	python3 tests/user_theme.py
 
 GUI_TESTS += user_theme
+build/tests/user_theme.exe: tests/guest/user_theme_audit.h
+.PHONY: menu-audit
+menu-audit: all build/tests/user_theme.exe
+	@NTEMU_THEME=1 NTEMU_DISPLAY=headless NTEMU_SERVER="$$PWD/build/menu-audit-$$$$.sock" \
+		build/ntemu --log 0 build/tests/user_theme.exe --menu-audit
 build/tests/user_theme.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libuxtheme.a
 $(addprefix build/tests/,$(addsuffix .exe,$(GUI_TESTS))): tests/guest/user_window.h
 build/tests/user_control.exe build/tests/user_common6.exe build/tests/user_scroll6.exe build/tests/user_file_dialog.exe build/tests/user_theme.exe: LLD_WIN += /manifest:embed \

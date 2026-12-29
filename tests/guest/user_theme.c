@@ -39,6 +39,8 @@ API BOOL SystemParametersInfoW(unsigned, unsigned, void*, unsigned);
 API int FillRect(HANDLE, const Bounds*, HANDLE);
 API BOOL DrawStateW(HANDLE, HANDLE, void*, LONG_PTR, ULONG_PTR, int, int, int, int, unsigned);
 
+#include "user_theme_audit.h"
+
 enum { BP_PUSHBUTTON = 1, TMT_TEXTCOLOR = 3803, TMT_BGTYPE = 4001,
        BT_IMAGEFILE = 0, WIDTH = 80, HEIGHT = 24 };
 
@@ -309,6 +311,7 @@ void mainCRTStartup(void) {
     if (!lstrcmpA(arg, "--watch")) watch();
     if (!lstrcmpA(arg, "--watch-dpi")) watch_dpi();
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
+    if (!lstrcmpA(arg, "--menu-audit")) audit_menu();
     if (!lstrcmpA(arg, "--immersive")) {
         HANDLE ux = GetModuleHandleA("uxtheme.dll");
         DWORD (*lookup)(const WORD*) = GetProcAddress(ux, (const char*)96);
