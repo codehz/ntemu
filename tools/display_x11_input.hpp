@@ -5,6 +5,9 @@
 #include "display_xim.hpp"
 #include <cstdlib>
 #include <xcb/xcb.h>
+#ifdef HAVE_XCB_CURSOR
+#include <xcb/xcb_cursor.h>
+#endif
 #include <xkbcommon/xkbcommon-x11.h>
 // xcb-xkb exposes a protocol field named after a C++ keyword.
 #define explicit explicit_field
@@ -26,6 +29,46 @@ class XInput {
     DisplayKeyboard translation;
     xcb_window_t grabbed = 0;
     u32 extra_buttons = 0;
+    xcb_cursor_t cursors[3]{};
+    bool cursors_loaded = false;
+
+    void load_cursors([[maybe_unused]] xcb_screen_t* screen) {
+        cursors_loaded = true;
+#ifdef HAVE_XCB_CURSOR
+        xcb_cursor_context_t* theme = nullptr;
+        if (xcb_cursor_context_new(conn, screen, &theme) == 0) {
+            static constexpr const char* names[][3] = {
+                {"dnd-none", "no-drop", "not-allowed"},
+                {"dnd-copy", "copy", "plus"},
+                {"dnd-move", "move", "fleur"},
+            };
+            for (unsigned i = 0; i < 3; ++i) {
+                for (auto name : names[i]) {
+                    cursors[i] = xcb_cursor_load_cursor(theme, name);
+                    if (cursors[i]) break;
+                }
+            }
+            xcb_cursor_context_free(theme);
+            if (cursors[0] && cursors[1] && cursors[2]) return;
+        }
+#endif
+        // Core cursor font: X_cursor, plus, fleur; each mask follows its glyph.
+        static constexpr u16 glyphs[] = {0, 90, 52};
+        auto font = xcb_generate_id(conn);
+        if (auto* error = xcb_request_check(conn, xcb_open_font_checked(conn, font, 6, "cursor"))) {
+            std::free(error);
+            return;
+        }
+        for (unsigned i = 0; i < 3; ++i) {
+            if (cursors[i]) continue;
+            auto id = xcb_generate_id(conn);
+            auto request = xcb_create_glyph_cursor_checked(conn, id, font, font, glyphs[i], glyphs[i] + 1,
+                                                           0, 0, 0, 65535, 65535, 65535);
+            if (auto* error = xcb_request_check(conn, request)) std::free(error);
+            else cursors[i] = id;
+        }
+        xcb_close_font(conn, font);
+    }
 
     void reload() {
         int device = xkb_x11_get_core_keyboard_device_id(conn);
@@ -131,16 +174,27 @@ public:
     XInput(const XInput&) = delete;
     XInput& operator=(const XInput&) = delete;
     ~XInput() {
+        for (auto cursor : cursors) if (cursor) xcb_free_cursor(conn, cursor);
         xkb_state_unref(state);
         xkb_context_unref(context);
     }
 
+    void drag_cursor(xcb_window_t xid, xcb_screen_t* screen, u64 effect) {
+        if (!grabbed || grabbed != xid) return;
+        if (effect < 3 && !cursors_loaded) load_cursors(screen);
+        // None restores normal cursor selection without changing the window cursor.
+        xcb_cursor_t cursor = effect < 3 ? cursors[effect] : 0;
+        xcb_change_active_pointer_grab(conn, cursor, XCB_CURRENT_TIME, pointer_mask);
+    }
+
+    void ungrab() {
+        xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
+        grabbed = 0;
+    }
+
     void capture(xcb_window_t xid, const DisplayPacket& win, bool enable) {
         if (!enable) {
-            if (grabbed && (!xid || grabbed == xid)) {
-                xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
-                grabbed = 0;
-            }
+            if (grabbed && (!xid || grabbed == xid)) ungrab();
             return;
         }
         if (xid && grabbed == xid) return;

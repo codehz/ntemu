@@ -65,6 +65,7 @@ u64 receive(Call& c, bool blocking) {
     QueueRequest request{blocking ? QueueOp::Get : QueueOp::Peek, 0, c.arg32(2), c.arg32(3),
                          blocking ? 0 : c.arg32(4)};
     request.msg.hwnd = hwnd;
+    update_drag_cursor();
     for (;;) {
         int fd;
         auto reply = client().user_queue(request, &fd);

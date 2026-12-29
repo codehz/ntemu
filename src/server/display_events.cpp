@@ -159,6 +159,22 @@ void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     if (req.index >= ClipOpen) return clip(session, conn, req);
+    if (req.index == 3 && req.flags == 3) {
+        auto owner = session.windows.get(capture);
+        if (!owner || owner->tid != conn.tid || req.value > 2) return reply;
+        auto origin = root(session.windows, req.window.hwnd);
+        auto source = session.windows.get(origin);
+        if (!source || source->tid != conn.tid || !views.contains(origin) || !views.at(origin).mapped) return reply;
+        if (!capture_surface) capture_surface = origin;
+        if (capture_surface != origin) return reply;
+        DisplayPacket cursor{};
+        cursor.kind = DisplayPacket::DragCursor;
+        cursor.hwnd = capture_surface;
+        cursor.wp = req.value;
+        send(srv, cursor);
+        reply.value = 1;
+        return reply;
+    }
     const bool set = req.flags == 1;
     if (req.index >= 0 && req.index <= 2) {
         auto& slot = req.index == 0 ? focus : req.index == 1 ? capture : active;
@@ -416,6 +432,21 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         auto tick = input_tick();
         session.user_table->record_input(tick, changed);
         auto* held = session.windows.on_desktop(capture, session.input_desktop) ? session.windows.get(capture) : nullptr;
+        if (p.flags & DisplayPacket::DragSurface) {
+            if (!held || (msg != 0x200 && msg != 0x202)) return;
+            // Wayland knows the actual top-level under the pointer. Never
+            // re-hit-test against guessed desktop positions after enqueue.
+            u64 target = 0;
+            if (!(p.flags & DisplayPacket::DragOutside) && mouse_target(session, w, cursor_x, cursor_y))
+                target = w->hwnd;
+            auto rect = session.user_table->screen_rect(held->hwnd);
+            auto frame = frame_insets(*held);
+            PostedMessage drag{msg, tick, p.wp, 0, held->hwnd, target ? target : UINT64_MAX};
+            stamp_cursor(session, drag);
+            drag.lparam = point(i64(drag.x) - rect.left - frame.left, i64(drag.y) - rect.top - frame.top);
+            post_display_message(session, held->tid, drag);
+            return;
+        }
         if (held) w = held;
         // Wheel messages follow the hovered child without changing keyboard focus.
         int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);

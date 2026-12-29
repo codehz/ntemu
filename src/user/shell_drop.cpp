@@ -28,6 +28,7 @@ struct Source {
     void*** data;
     u32 accepted;
     bool cancelled;
+    bool folder;
 };
 
 __attribute__((ms_abi, no_stack_protector))
@@ -124,6 +125,8 @@ struct Drop {
 };
 thread_local Drop* active_drag;
 thread_local u32 drag_dpi;
+thread_local u32 last_cursor;
+thread_local u64 drag_list;
 
 __attribute__((ms_abi, no_stack_protector))
 u64 deliver(Drop* d, u32, u64, u64) {
@@ -192,6 +195,23 @@ u64 finish(Drop* d, u32, u64, u64) {
 }
 } // namespace
 
+void update_drag_cursor() {
+    if (!active_drag) return;
+    auto& s = active_drag->source;
+    u32 effect = s.folder ? 3 : s.accepted;
+    if (effect == 3) effect = s.keys & 8 ? 1 : 2;
+    if (effect == last_cursor) return;
+    WindowRequest request{WindowOp::Input};
+    request.index = 3;
+    request.flags = 3;
+    request.window.hwnd = drag_list;
+    request.value = effect;
+    if (client().window(request).value) {
+        LOG_TRACE("[shell] drag cursor %u", effect);
+        last_cursor = effect;
+    }
+}
+
 void drag_motion(const PostedMessage& msg) {
     if (!active_drag) return;
     if (msg.message == 0x100) {
@@ -205,19 +225,21 @@ void drag_motion(const PostedMessage& msg) {
     hit.window.x = msg.x;
     hit.window.y = msg.y;
     WindowRequest target{WindowOp::GetDropFolder};
-    target.window.hwnd = client().window(hit).value;
+    if (msg.cookie != UINT64_MAX)
+        target.window.hwnd = msg.cookie ? msg.cookie : client().window(hit).value;
     auto result = client().window(target);
     auto& d = *active_drag;
     auto& s = d.source;
     s.point = u32(msg.x) | (u64(u32(msg.y)) << 32);
     auto& folder = result.window.title;
+    s.folder = !folder.empty() && folder.size() < 1024 && folder != d.folder;
     u64 hover = folder.empty() && result.handles.size() == 5 ? result.value : 0;
     if (s.hover != hover) {
         LOG_TRACE("[shell] OLE hover %lx -> %lx at %d,%d", s.hover, hover, msg.x, msg.y);
         s.hover = hover;
         if (hover) std::copy(result.handles.begin(), result.handles.end(), s.reference.standard);
     }
-    if (msg.message == 0x202 && !folder.empty() && folder.size() < 1024 && folder != d.folder) {
+    if (msg.message == 0x202 && s.folder) {
         std::copy(folder.begin(), folder.end(), d.destination);
         d.prefix = folder.size();
         d.destination[d.prefix++] = u'\\';
@@ -267,6 +289,8 @@ u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
     entry.proc = reinterpret_cast<u64>(deliver);
     d.source.reference = {0x574f454d, 1, {0x160, 0, 0xc0, 0x46000000}, {}, 0};
     drag_dpi = list.dpi;
+    drag_list = list.hwnd;
+    last_cursor = UINT32_MAX;
     active_drag = &d;
     return call_window_proc(c, entry, 0, 0, 0, [ptr, entry](Call& next, u64 result) mutable -> u64 {
         active_drag = nullptr;

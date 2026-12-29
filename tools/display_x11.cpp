@@ -301,12 +301,13 @@ struct XHost {
             static constexpr u32 directions[] = {8, 1, 5, 8, 7, 0, 6, 8, 3, 2, 4};
             auto pos = xcb_query_pointer_reply(c, xcb_query_pointer(c, w.xid), nullptr);
             if (pos && p.wp < std::size(directions)) {
-                xcb_ungrab_pointer(c, XCB_CURRENT_TIME);
+                input.ungrab();
                 wm(w.xid, "_NET_WM_MOVERESIZE", {u32(pos->root_x), u32(pos->root_y), directions[p.wp], 1, 1});
             }
             free(pos);
         }
         if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
+        if (p.kind == DisplayPacket::DragCursor) input.drag_cursor(w.xid, screen, p.wp);
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
         if (p.kind == DisplayPacket::Pixels && p.render_dpi == w.state.render_dpi &&

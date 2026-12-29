@@ -26,6 +26,10 @@ struct Host {
     xdg_wm_base* wm{};
     wl_cursor_theme* theme{};
     wl_surface* cursor{};
+    wl_surface* drag_icon{};
+    wl_cursor_theme* drag_theme{};
+    int drag_scale{};
+    int hotspot_x{}, hotspot_y{};
     DisplayInput input;
     WaylandClipboard clipboard;
     DisplayTextInput text_input;
@@ -81,6 +85,7 @@ struct Host {
             [](void* data, wl_registry*, u32 id) { static_cast<Host*>(data)->remove(id); }
         };
         input.send = display_send;
+        clipboard.input = &input;
         text_input.send = [this](wl_surface* surface, u32 unit) { input.commit(surface, unit); };
         input.lookup = [this](wl_surface* s, u32& dpi) -> u64 {
             for (auto& [hwnd, win] : windows) if (win.surface == s) {
@@ -105,6 +110,46 @@ struct Host {
         return wl_display_roundtrip(display) >= 0;
     }
 
+    void stop_drag() {
+        clipboard.stop_drag();
+        if (drag_icon) wl_surface_destroy(drag_icon);
+        drag_icon = nullptr;
+        hotspot_x = hotspot_y = 0;
+    }
+
+    void drag_cursor(Window& origin, u64 effect) {
+        if (!drag_icon) {
+            drag_icon = wl_compositor_create_surface(compositor);
+            if (!clipboard.start_drag(origin.surface, drag_icon)) {
+                stop_drag();
+                return;
+            }
+            int scale = std::clamp(int(origin.scale.current + 60) / 120, 1, 8);
+            if (scale != drag_scale) {
+                if (drag_theme) wl_cursor_theme_destroy(drag_theme);
+                drag_theme = wl_cursor_theme_load(nullptr, 24 * scale, shm);
+                drag_scale = scale;
+            }
+        }
+        if (!drag_theme) return;
+        const char* names[][3] = {{"dnd-none", "not-allowed", "crossed_circle"},
+                                  {"dnd-copy", "copy", "plus"}, {"dnd-move", "move", "fleur"}};
+        for (auto name : names[effect]) {
+            auto shape = wl_cursor_theme_get_cursor(drag_theme, name);
+            if (!shape || !shape->image_count) continue;
+            auto image = shape->images[0];
+            int scale = image->width % drag_scale || image->height % drag_scale ? 1 : drag_scale;
+            int x = image->hotspot_x / scale, y = image->hotspot_y / scale;
+            wl_surface_set_buffer_scale(drag_icon, scale);
+            wl_surface_attach(drag_icon, wl_cursor_image_get_buffer(image), hotspot_x - x, hotspot_y - y);
+            wl_surface_damage(drag_icon, 0, 0, image->width, image->height);
+            wl_surface_commit(drag_icon);
+            hotspot_x = x;
+            hotspot_y = y;
+            break;
+        }
+    }
+
     void hide(u64 hwnd) {
         auto it = windows.find(hwnd);
         if (it == windows.end()) return;
@@ -115,6 +160,7 @@ struct Host {
             if (child == windows.end()) break;
             hide(child->first);
         }
+        if (input.drag_origin == it->second.surface) stop_drag();
         text_input.forget(it->second.surface);
         input.forget(it->second.surface);
         windows.erase(it);
@@ -152,10 +198,12 @@ struct Host {
     bool receive() {
         return receive_packet([&](const DisplayPacket& p, int fd) {
             if (p.kind == DisplayPacket::Clipboard) return clipboard.receive(p);
+            if (p.kind == DisplayPacket::Capture && !p.wp) stop_drag();
             if (p.kind == DisplayPacket::Hide) hide(p.hwnd);
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
+                if (p.kind == DisplayPacket::DragCursor && p.wp <= 2) drag_cursor(win, p.wp);
                 if (p.caret_mask) {
                     SurfaceUnits units(win.state);
                     auto r = p.caret;
@@ -221,6 +269,8 @@ struct Host {
     }
 
     ~Host() {
+        stop_drag();
+        if (drag_theme) wl_cursor_theme_destroy(drag_theme);
         while (!windows.empty()) hide(windows.begin()->first);
         text_input.shutdown();
         clipboard.shutdown();

@@ -23,6 +23,7 @@ u64 icon_drag(Call& c, const WindowInfo& view, u64 wp, u64 lp);
 u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
                const std::vector<std::u16string>& files);
 void drag_motion(const PostedMessage& msg);
+void update_drag_cursor();
 u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only);
 u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp);
 void observe_removed_message(const PostedMessage& msg);

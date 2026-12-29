@@ -41,6 +41,46 @@ struct WaylandClipboard {
     std::u16string assembling, buffer;
     std::string incoming, published;
 
+    // Only negotiate pointer routing. The clipboard and file bytes never
+    // travel through this offer; the guest OLE proxy owns the transfer.
+    static constexpr auto drag_type = "application/x-ntemu-internal-drag";
+    DisplayInput* input{};
+    wl_data_source* drag_source{};
+    wl_data_offer* drag_offer{};
+    wl_fixed_t dx{}, dy{};
+
+    void stop_drag() {
+        if (drag_offer) wl_data_offer_destroy(drag_offer);
+        if (drag_source) wl_data_source_destroy(drag_source);
+        drag_offer = nullptr;
+        drag_source = nullptr;
+        if (input) input->end_drag();
+    }
+
+    bool start_drag(wl_surface* origin, wl_surface* icon) {
+        if (!device || drag_source) return false;
+        auto serial = input->begin_drag(origin);
+        if (!serial) return false;
+        static const wl_data_source_listener events{
+            .target = [](void*, wl_data_source*, const char*) {},
+            .send = [](void*, wl_data_source*, const char*, int fd) { close(fd); },
+            .cancelled = [](void* data, wl_data_source*) {
+                auto& c = self(data);
+                c.input->drag_event(nullptr, 0, 0, true);
+                c.stop_drag();
+            },
+            .dnd_drop_performed = [](void*, wl_data_source*) {},
+            .dnd_finished = [](void* data, wl_data_source*) { self(data).stop_drag(); },
+            .action = [](void*, wl_data_source*, u32) {},
+        };
+        drag_source = wl_data_device_manager_create_data_source(manager);
+        wl_data_source_add_listener(drag_source, &events, this);
+        wl_data_source_offer(drag_source, drag_type);
+        wl_data_source_set_actions(drag_source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        wl_data_device_start_drag(device, drag_source, origin, icon, serial);
+        return true;
+    }
+
     static WaylandClipboard& self(void* data) { return *static_cast<WaylandClipboard*>(data); }
 
     static bool nonblocking(int fd) {
@@ -109,15 +149,43 @@ struct WaylandClipboard {
             c.preferred = nullptr;
             wl_data_offer_add_listener(offer, &offer_events, data);
         },
-        .enter = [](void* data, wl_data_device*, u32, wl_surface*, wl_fixed_t, wl_fixed_t, wl_data_offer* offer) {
-            if (offer) wl_data_offer_destroy(offer);
-            self(data).announced = nullptr;
+        .enter = [](void* data, wl_data_device*, u32 serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y,
+                    wl_data_offer* offer) {
+            auto& c = self(data);
+            c.announced = nullptr;
+            if (c.drag_source && offer) {
+                c.drag_offer = offer;
+                wl_data_offer_set_actions(offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+                wl_data_offer_accept(offer, serial, drag_type);
+                c.input->drag_event(surface, c.dx = x, c.dy = y);
+            } else if (offer) wl_data_offer_destroy(offer);
         },
-        .leave = [](void*, wl_data_device*) {},
-        .motion = [](void*, wl_data_device*, u32, wl_fixed_t, wl_fixed_t) {},
-        .drop = [](void*, wl_data_device*) {},
+        .leave = [](void* data, wl_data_device*) {
+            auto& c = self(data);
+            if (!c.drag_offer) return;
+            wl_data_offer_destroy(c.drag_offer);
+            c.drag_offer = nullptr;
+            c.input->drag_event(nullptr, 0, 0);
+        },
+        .motion = [](void* data, wl_data_device*, u32, wl_fixed_t x, wl_fixed_t y) {
+            auto& c = self(data);
+            if (c.drag_offer) c.input->drag_event(c.input->drag_target, c.dx = x, c.dy = y);
+        },
+        .drop = [](void* data, wl_data_device*) {
+            auto& c = self(data);
+            if (!c.drag_offer) return;
+            c.input->drag_event(c.input->drag_target, c.dx, c.dy, true);
+            wl_data_offer_finish(c.drag_offer);
+            wl_data_offer_destroy(c.drag_offer);
+            c.drag_offer = nullptr;
+        },
         .selection = [](void* data, wl_data_device*, wl_data_offer* offer) {
             auto& c = self(data);
+            if (!c.connected) {
+                if (offer) wl_data_offer_destroy(offer);
+                c.announced = nullptr;
+                return;
+            }
             c.cancel();
             c.selection = offer;
             c.mime = offer ? c.preferred : nullptr;
@@ -127,7 +195,7 @@ struct WaylandClipboard {
     };
 
     void bind(wl_registry* registry, u32 id, u32 version, wl_seat* seat) {
-        if (manager || version < 3 || !clipboard_enabled(true)) return;
+        if (manager || version < 3) return;
         global = id;
         manager = static_cast<wl_data_device_manager*>(
             wl_registry_bind(registry, id, &wl_data_device_manager_interface, 3));
@@ -138,7 +206,7 @@ struct WaylandClipboard {
         if (!manager || !seat || device) return;
         device = wl_data_device_manager_get_data_device(manager, seat);
         wl_data_device_add_listener(device, &device_events, this);
-        if (connected) return;
+        if (connected || !clipboard_enabled(true)) return;
         connected = true;
         std::signal(SIGPIPE, SIG_IGN);
         DisplayPacket ready{};
@@ -150,6 +218,7 @@ struct WaylandClipboard {
     }
 
     void detach() {
+        stop_drag();
         cancel();
         release();
         pending = false;

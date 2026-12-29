@@ -19,6 +19,9 @@ public:
     std::function<void(wl_pointer*, u32)> cursor;
     wl_seat* current_seat() const { return seat; }
     std::optional<u32> selection_serial;
+    wl_surface* drag_origin{};
+    wl_surface* drag_target{};
+    u32 enter_serial{};
 private:
     using Clock = std::chrono::steady_clock;
     using Ms = std::chrono::milliseconds;
@@ -86,6 +89,10 @@ private:
     }
 
     void leave() {
+        if (drag_origin) {
+            hover = nullptr;
+            return;
+        }
         // An interactive compositor grab can swallow the release event.
         for (unsigned i = 0; i < 5; ++i) {
             if (buttons & (i < 2 ? 1u << i : 4u << i)) button(0x110 + i, 0, false);
@@ -97,6 +104,7 @@ private:
     static inline const wl_pointer_listener pointer_events{
         .enter = [](void* data, wl_pointer* p, u32 id, wl_surface* s, wl_fixed_t sx, wl_fixed_t sy) {
             auto& in = self(data);
+            in.enter_serial = id;
             in.hover = s;
             if (in.cursor) in.cursor(p, id);
             in.motion(sx, sy);
@@ -223,6 +231,38 @@ private:
     }
 
 public:
+    u32 begin_drag(wl_surface* origin) {
+        if (!serial || hover != origin || !(buttons & 1)) return 0;
+        drag_origin = origin;
+        if (pointer) wl_pointer_set_cursor(pointer, enter_serial, nullptr, 0, 0);
+        return serial;
+    }
+
+    void drag_event(wl_surface* target, wl_fixed_t sx, wl_fixed_t sy, bool end = false) {
+        if (!drag_origin) return;
+        drag_target = target;
+        u32 dpi;
+        DisplayPacket p{};
+        p.hwnd = lookup(target ? target : drag_origin, dpi);
+        if (!p.hwnd) return;
+        p.kind = DisplayPacket::Message;
+        p.flags = DisplayPacket::DragSurface | (target ? 0 : DisplayPacket::DragOutside);
+        p.message = end ? 0x202 : 0x200;
+        p.wp = (end ? 0 : 1) | (mod(XKB_MOD_NAME_SHIFT) ? 4 : 0) | (mod(XKB_MOD_NAME_CTRL) ? 8 : 0);
+        p.x = std::floor(wl_fixed_to_double(sx) * dpi / 96);
+        p.y = std::floor(wl_fixed_to_double(sy) * dpi / 96);
+        send(p);
+        if (end) end_drag();
+    }
+
+    void end_drag() {
+        if (!drag_origin) return;
+        drag_origin = drag_target = nullptr;
+        buttons &= ~1u;
+        serial = 0;
+        if (hover && pointer && cursor) cursor(pointer, enter_serial);
+    }
+
     void commit(wl_surface* surface, u32 unit) {
         if (surface == focus) message(surface, 0x102, unit, 1);
     }
@@ -254,6 +294,8 @@ public:
     }
 
     void forget(wl_surface* s) {
+        if (s == drag_origin) end_drag();
+        if (s == drag_target) drag_event(nullptr, 0, 0);
         if (s == focus) set_focus(nullptr);
         if (s == hover) leave();
     }

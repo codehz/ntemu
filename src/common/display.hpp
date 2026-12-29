@@ -17,7 +17,8 @@ struct DisplayPacket {
     static constexpr u32 DevicePixels = 1; // Output geometry is not compositor-logical.
     static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
-                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard };
+                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor };
+    static constexpr u32 DragSurface = 2, DragOutside = 4; // Message: compositor DND coordinates
     Kind kind;
     WindowRole role;
     u64 hwnd, owner;
