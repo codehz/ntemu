@@ -213,6 +213,33 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
             }
         }
     }
+    // COMCTL32 also draws into compatible memory DCs. Match the native
+    // strip to the track thickness, independent of the page length.
+    bool thumb = false, vert = false;
+    if (source.dib && source.dib->session && !(g.flags & direct) &&
+        g.l && g.r && g.t && g.b && w == source.width && h * 5 == source.height && g.sy % h == 0) {
+        unsigned slot = image_slot(handle);
+        LOG_TRACE("[theme] grid slot=%u dpi=%u source=%dx%d", slot, dc.dpi, source.width, source.height);
+        if (slot >= UserShared::thumb_start && slot < UserShared::image_count) {
+            thumb = true;
+            vert = ((slot - UserShared::thumb_start) / UserShared::plateaus) % 2 != 0;
+            i64 width = vert ? r-l : ((b-t)*w + h/2)/h;
+            image = select_strip(source, slot, g, width);
+            // Stretch only along the scroll axis. Sample the complete
+            // cross section instead of expanding its center texel.
+            auto scale = [](int& a, int& b, i64 from, i64 to) {
+                a = (a*to + from/2)/from;
+                b = std::min<i64>((b*to + from/2)/from, to-a);
+            };
+            if (vert) {
+                g.l = g.r = 0;
+                scale(g.t, g.b, h, image->height / 5);
+            } else {
+                g.t = g.b = 0;
+                scale(g.l, g.r, w, image->width);
+            }
+        }
+    }
     const auto& src = *image;
     w = g.right-g.sx;
     h = g.bottom-g.sy;
@@ -230,29 +257,14 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
     if (area.empty()) return;
     GridAxis horizontal(r-l,w,g.l,g.r,g.flags,false);
     GridAxis vertical(b-t,h,g.t,g.b,g.flags,true);
-    // Aero's thumb uses a single stretchable center pixel. Scale the
-    // destination caps, not the source indices, for a logical-DPI strip.
-    if (dc.dpi > 96 && source.dib && source.dib->session && !(g.flags & direct) &&
-        g.l && g.r && g.t && g.b) {
-        auto slot = image_slot(handle);
-        if (slot >= UserShared::thumb_start && slot < UserShared::image_count) {
-            // Each light/dark pair starts with SBP_THUMBBTNHORZ. Only the
-            // cross-axis thickness scales the caps, never the page length.
-            bool vert = ((slot - UserShared::thumb_start) / UserShared::plateaus) % 2 != 0;
-            i64 dst = vert ? r-l : b-t, src_size = vert ? w : h;
-            auto scale_caps = [=](GridAxis& a) {
-                i64 first = (a.first * dst + src_size/2) / src_size;
-                i64 last = (a.last * dst + src_size/2) / src_size;
-                if (first + last < a.dst) {
-                    a.left = first;
-                    a.right = last;
-                } else {
-                    a.left = a.dst * a.first / (a.first + a.last);
-                    a.right = a.dst - a.left;
-                }
-            };
-            scale_caps(horizontal);
-            scale_caps(vertical);
+    if (thumb) {
+        auto& cross = vert ? horizontal : vertical;
+        auto& axis = vert ? vertical : horizontal;
+        i64 first = (axis.first * cross.dst + cross.src/2) / cross.src;
+        i64 last = (axis.last * cross.dst + cross.src/2) / cross.src;
+        if (first + last < axis.dst && axis.first + axis.last < axis.src) {
+            axis.left = first;
+            axis.right = last;
         }
     }
     const u32* pixels = src.dib ? src.dib->pixels : src.bits.data();

@@ -269,6 +269,8 @@ static void themed_bars(HANDLE pane) {
     ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
     CHECK(GetPixel(dc, 91, 233) != GetPixel(dc, 45, 233));
+    CHECK(GetPixel(dc, 91, 229) == GetPixel(dc, 45, 229));
+    CHECK(GetPixel(dc, 91, 237) == GetPixel(dc, 45, 237));
     CHECK(ReleaseDC(pane, dc));
 }
 
