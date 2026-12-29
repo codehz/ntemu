@@ -104,6 +104,7 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     p.render_dpi = view.render_dpi;
     p.revision = view.revision;
     p.generation = view.generation;
+    if (p.kind == DisplayPacket::Pixels && view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
     if (p.kind == DisplayPacket::Pixels && p.hwnd == caret_view) {
         p.caret = caret_rect;
         p.caret_mask = caret_mask;

@@ -61,6 +61,7 @@ void present(const Surface& s, int x, int y, int width, int height) {
 void finish_surface(const Surface& s, SurfaceUpdate update, u64 cookie) {
     u64 generation = s.generation;
     int width = s.width, height = s.height;
+    if (update == SurfaceUpdate::Frame) cookie = static_cast<u64>(s.frame_alpha);
     client().window_surface(s.hwnd, generation, width, height, 0, 0, update, cookie);
 }
 }  // namespace nt

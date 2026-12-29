@@ -110,6 +110,7 @@ class XSurface {
     WindowRect damage{};
 #endif
     u32 key = ~0u;
+    int alpha_side{};
     u32 pixel(u32 raw) const { return (raw & 0xffffff) == key ? 0 : raw | 0xff000000u; }
 
     static bool success(xcb_connection_t* c, xcb_void_cookie_t cookie) {
@@ -462,13 +463,19 @@ public:
     void snapshot(int x, int y, int w, int h) {
         writable();
         for (int row = y; row < y + h; ++row) {
-            auto src = source + scale.sample(row) * source_width;
+            int sy = scale.sample(row);
+            auto src = source + sy * source_width;
             auto dst = image + row * width;
             if (depth == 24 && scale.dpi == scale.render) memcpy(dst + x, src + x, w * sizeof(u32));
             else if (scale.dpi == 2 * scale.render && depth == 24 && !(x & 1) && !(w & 1)) {
                 // Damage edges at 2x cover whole pairs. Copying the previous
                 // row would also duplicate a caret drawn over that row.
                 for (int i = x; i < x + w; i += 2) dst[i] = dst[i+1] = src[i/2];
+            } else if (sy < alpha_side) {
+                for (int i = x; i < x + w; ++i) {
+                    int sx = scale.sample(i);
+                    dst[i] = sx < alpha_side || sx >= source_width-alpha_side ? src[sx] : pixel(src[sx]);
+                }
             } else for (int i = x; i < x + w; ++i) dst[i] = pixel(src[scale.sample(i)]);
             if (caret_mask && row >= caret.top && row < caret.bottom)
                 for (int i = std::max(x, caret.left); i < std::min(x + w, caret.right); ++i)
@@ -525,6 +532,7 @@ public:
             w = p.width;
             h = p.height;
         }
+        alpha_side = caption_alpha_side(*state, p);
 
         auto edge = [&](int n) { return dpi.edge(n); };
         caret = {edge(p.caret.left), edge(p.caret.top), edge(p.caret.right), edge(p.caret.bottom)};

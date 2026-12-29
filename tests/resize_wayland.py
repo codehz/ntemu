@@ -90,7 +90,7 @@ def screenshot(path):
             yield width, height, pixel
 
 
-def inspect_frame(path, scale, probe, settled):
+def inspect_frame(path, scale, probe, settled, basic):
     with screenshot(path) as (width, height, pixel):
         # No compositor decorations, wallpaper or other visible windows. Find
         # both edges independently of IPC geometry, avoiding rounded corners.
@@ -104,6 +104,8 @@ def inspect_frame(path, scale, probe, settled):
         y, h = span(height, lambda i: pixel(x+w//2, i))
         if w <= 0 or h <= 0:
             return (0, 0), 'no visible window'
+        if basic and (pixel(x, y) != bg or pixel(x+w-1, y) != bg):
+            return (w, h), 'opaque Basic caption corner'
         samples = [pixel(x+w*i//40, y+h*j//30) for j in range(8, 26) for i in range(3, 38)]
         if not probe:
             # Both stock programs have large white document/tree panes.
@@ -149,11 +151,14 @@ def process(args, env):
                 p.wait()
 
 
-def run(tmp, app, scale):
+def run(tmp, app, scale, basic):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='1', NTEMU_DISPLAY='wayland',
                NTEMU_SERVER=str(tmp / 'nt.sock'), NTEMU_COLOR_MODE='light')
-    env.pop('NTEMU_THEME', None)
+    if basic:
+        env['NTEMU_THEME'] = '1'
+    else:
+        env.pop('NTEMU_THEME', None)
     for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK'):
         env.pop(key, None)
     config = tmp / 'config'
@@ -203,7 +208,7 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
                 nonlocal last
                 if guest.poll() is not None:
                     raise RuntimeError(f'{app} exited: {guest.returncode}')
-                size, error = last = inspect_frame(path, scale, probe, settled)
+                size, error = last = inspect_frame(path, scale, probe, settled, basic)
                 if stage != 'initial' and error and not error.startswith('child half'):
                     raise AssertionError(f'{stage} {size}: {error}')
                 return size == expected and not error
@@ -231,9 +236,10 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', choices=APPS, action='append')
+    parser.add_argument('--basic', action='store_true')
     parser.add_argument('--scale', type=float, choices=(1, 1.5, 2, 3), action='append')
     args = parser.parse_args()
     for app in args.app or ['user_seamless']:
         for scale in args.scale or [1, 1.5, 2, 3]:
             with tempfile.TemporaryDirectory(prefix='ntemu-resize-') as folder:
-                run(Path(folder), app, scale)
+                run(Path(folder), app, scale, args.basic)

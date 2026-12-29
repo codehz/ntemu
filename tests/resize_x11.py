@@ -1,4 +1,5 @@
 """xvfb-run -a -s '-screen 0 3200x2200x24' python3 tests/resize_x11.py"""
+import argparse
 import ctypes as c
 import os
 import select
@@ -69,17 +70,32 @@ def sample(win, w, h, scale):
         inset = scale(1)
         return (pixel(scale(56), scale(130)), pixel(scale(230), scale(130)),
                 pixel(w - scale(18), h - scale(18)), pixel(w // 2, inset),
-                pixel(w // 2, h - 1 - inset), pixel(inset, h // 2), pixel(w - 1 - inset, h // 2))
+                pixel(w // 2, h - 1 - inset), pixel(inset, h // 2), pixel(w - 1 - inset, h // 2),
+                x.XGetPixel(image, 0, 0) >> 24, x.XGetPixel(image, w-1, 0) >> 24,
+                x.XGetPixel(image, w//2, h//2) >> 24)
     finally:
         x.XDestroyImage(image)
 
 
-def run(dpi, tmp):
+def corners_hit(win, w):
+    # Transparency is visual only: both resize corners still own mouse input.
+    root = x.XDefaultRootWindow(d)
+    def hit(px, py):
+        a, b, child = c.c_int(), c.c_int(), c.c_ulong()
+        assert x.XTranslateCoordinates(d, win, root, px, py, c.byref(a), c.byref(b), c.byref(child))
+        return child.value == win
+    return hit(0, 0) and hit(w-1, 0)
+
+
+def run(dpi, tmp, basic):
     def scale(n):
         return (n * dpi + 48) // 96
     env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_SERVER=tmp+'/s',
                NTEMU_X11_OBSERVER=tmp+'/obs', NTEMU_COLOR_MODE='light')
-    env.pop('NTEMU_THEME', None)
+    if basic:
+        env['NTEMU_THEME'] = '1'
+    else:
+        env.pop('NTEMU_THEME', None)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)
@@ -96,9 +112,13 @@ def run(dpi, tmp):
             initial = (scale(480), scale(320))
             def ready():
                 pixels = sample(win, *initial, scale)
-                top, bottom, left, right = pixels[3:]
-                return (pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and
-                        top == left and bottom == right and top > bottom > 0)
+                top, bottom, left, right = pixels[3:7]
+                if basic:
+                    if not all(pixels[3:7]) or pixels[7:] != (0, 0, 255):
+                        return False
+                elif not (top == left and bottom == right and top > bottom > 0):
+                    return False
+                return pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and corners_hit(win, initial[0])
             wait(ready, 'initial frame')
             reference = sample(win, *initial, scale)
             guest.send_signal(signal.SIGSTOP)
@@ -111,7 +131,7 @@ def run(dpi, tmp):
                 w, h = scale(w), scale(h)
                 x.XMoveResizeWindow(d, win, scale(a), scale(b), w, h)
                 x.XSync(d, 0)
-                wait(lambda: sample(win, w, h, scale) == reference, f'preview {w}x{h}')
+                wait(lambda: sample(win, w, h, scale) == reference and corners_hit(win, w), f'preview {w}x{h}')
                 if ack:
                     wait(ack, 'WM sync counter')
                     ack = None
@@ -126,6 +146,9 @@ def run(dpi, tmp):
             # at the new bottom edge distinguishes final content from preview.
             sp.run(['xdotool', 'key', '--window', str(win), 'a'], check=True)
             wait(lambda: sample(win, w, h, scale)[2] == 0x713d54, 'final frame')
+            assert corners_hit(win, w)
+            if basic:
+                assert sample(win, w, h, scale)[7:] == (0, 0, 255)
             print('X11', dpi, 'preview and final frame ok')
         finally:
             if guest.poll() is None:
@@ -133,7 +156,10 @@ def run(dpi, tmp):
             guest.wait()
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--basic', action='store_true')
+args = parser.parse_args()
 for dpi in (96, 144, 192, 288):
     with tempfile.TemporaryDirectory() as folder:
-        run(dpi, folder)
+        run(dpi, folder, args.basic)
 x.XCloseDisplay(d)

@@ -239,7 +239,7 @@ struct Host {
                                                   units.logical(r.right), units.logical(r.bottom)});
                 }
                 if (fd >= 0 && p.render_dpi == win.state.render_dpi &&
-                    p.width == win.state.width && p.height == win.state.height) win.buffers.update(p, fd);
+                    p.width == win.state.width && p.height == win.state.height) win.buffers.update(win.state, p, fd);
                 else if (win.top && (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize))
                     input.drag(win.top, p);
             }

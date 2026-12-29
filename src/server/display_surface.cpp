@@ -89,6 +89,8 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
             }
             return srv.reply_status(conn, 0);
         }
+        if (update == SurfaceUpdate::Frame && cookie)
+            v.caption_alpha = cookie == static_cast<u64>(FrameAlpha::Corners);
         if (v.resizing) {
             auto f = frame_insets(*w);
             if (update == SurfaceUpdate::Frame) {
@@ -134,6 +136,7 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         v.width = w->width;
         v.height = w->height;
         v.generation = next_generation++;
+        v.caption_alpha = false;
     }
     BufOut out;
     out.w64(v.generation);

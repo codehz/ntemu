@@ -4,6 +4,15 @@
 #include <cstring>
 
 namespace nt {
+// Only the two upper border squares contain premultiplied theme pixels.
+// The rest of the surface is ordinary XRGB, including the caption text.
+inline int caption_alpha_side(const DisplayPacket& state, const DisplayPacket& pixels) {
+    if (!(pixels.flags & DisplayPacket::CaptionAlpha) || state.shaped ||
+        (state.exstyle & 0x80000) || (state.style & 0x21000000)) return 0;
+    auto m = frame_metrics(state.style, state.exstyle, pixels.render_dpi);
+    return m.caption && pixels.width > 2*m.border && pixels.height >= m.border + m.caption ? m.border : 0;
+}
+
 // Source coordinates always refer to a real frame, never to a previous preview.
 // Keep the caption buttons anchored independently of the client right edge.
 struct PreviewGrid {

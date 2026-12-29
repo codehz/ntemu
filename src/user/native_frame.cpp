@@ -26,6 +26,7 @@ struct Api {
     i32 (__attribute__((ms_abi)) *text)(u64, const char16_t*, int, Rect*, u32);
     i32 (__attribute__((ms_abi)) *icon)(u64, int, int, u64, int, int, u32, u64, u32);
     i32 (__attribute__((ms_abi)) *gradient)(u64, Vertex*, u32, u32*, u32, u32);
+    int (__attribute__((ms_abi)) *pat)(u64, int, int, int, int, u32);
     u64 (__attribute__((ms_abi)) *brush)(u32);
     int (__attribute__((ms_abi)) *remove)(u64);
     int (__attribute__((ms_abi)) *leave)(MouseTrack*);
@@ -51,6 +52,7 @@ Api resolve_api() {
         auto base = s->mapped_base;
         if (name.ends_with(u"\\SYSTEM32\\GDI32.DLL")) {
             a.gradient = reinterpret_cast<decltype(a.gradient)>(pe_export(base, "GdiGradientFill"));
+            a.pat = reinterpret_cast<decltype(a.pat)>(pe_export(base, "PatBlt"));
             a.brush = reinterpret_cast<decltype(a.brush)>(pe_export(base, "CreateSolidBrush"));
             a.remove = reinterpret_cast<decltype(a.remove)>(pe_export(base, "DeleteObject"));
         }
@@ -166,6 +168,14 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
     auto& api = p->api;
     auto& b = p->basic;
     auto theme = open_window(b);
+    // DrawThemeBackground uses source-over. Start both corners on transparent
+    // black on every repaint, otherwise activation accumulates edge coverage.
+    bool corners = theme && !b.background && b.caption <= 2 && api.pat;
+    if (corners) {
+        int side = p->bands[1].right;
+        corners = api.pat(dc, 0, 0, side, side, 0x42) && // BLACKNESS, respects the DC clip
+                  api.pat(dc, p->outer.right-side, 0, side, side, 0x42);
+    }
     if (theme && !draw_basic(p, theme, dc)) {
         b.close(theme);
         theme = 0;
@@ -203,7 +213,7 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
         MouseTrack event{sizeof(event), 0x12, hwnd, 0, 0}; // TME_NONCLIENT | TME_LEAVE
         api.leave(&event);
     }
-    return 1;
+    return static_cast<u64>(theme && corners ? FrameAlpha::Corners : FrameAlpha::Opaque);
 }
 
 struct Track {

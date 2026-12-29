@@ -47,16 +47,16 @@ struct DisplayBuffers {
         Mapping storage;
         wl_shm_pool* pool{};
         wl_buffer* buffer{};
-        bool busy{}, painted{};
+        bool busy{}, painted{}, argb{};
         int width{}, height{};
         Damage stale;
 
         // Only released slots reach here. Keep the pool across stride changes;
         // grow geometrically without truncating any compositor-owned mapping.
-        bool allocate(wl_shm* shm, int w, int h) {
+        bool allocate(wl_shm* shm, int w, int h, bool alpha) {
             size_t bytes = size_t(w) * h * 4;
             bool trim = storage.size > (16u << 20) && storage.size / 4 > bytes;
-            if (!trim && buffer && width == w && height == h) return true;
+            if (!trim && buffer && width == w && height == h && argb == alpha) return true;
             if (trim || bytes > storage.size) {
                 size_t capacity = std::min<size_t>(INT_MAX, bytes + bytes / 4);
                 int fd = memfd_create("ntemu-present", MFD_CLOEXEC);
@@ -69,7 +69,8 @@ struct DisplayBuffers {
                 pool = next;
             }
             if (buffer) wl_buffer_destroy(buffer);
-            buffer = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+            buffer = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4,
+                                               alpha ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888);
             if (!buffer) return false;
             static const wl_buffer_listener listener = {
                 [](void* data, wl_buffer*) { static_cast<Slot*>(data)->busy = false; }
@@ -77,6 +78,7 @@ struct DisplayBuffers {
             wl_buffer_add_listener(buffer, &listener, this);
             width = w;
             height = h;
+            argb = alpha;
             painted = false;
             return true;
         }
@@ -99,10 +101,11 @@ struct DisplayBuffers {
     Damage pending;
     WindowRect caret{};
     u32 caret_mask{};
+    int alpha_side{};
 
     ~DisplayBuffers() { if (frame) wl_callback_destroy(frame); }
 
-    void update(const DisplayPacket& p, int fd) {
+    void update(const DisplayPacket& state, const DisplayPacket& p, int fd) {
         if (p.generation < generation) return;
         if (p.x < 0 || p.y < 0 || p.x >= p.width || p.y >= p.height || !p.wp || !p.lp) return;
         size_t bytes = size_t(p.width) * p.height * 4;
@@ -122,6 +125,7 @@ struct DisplayBuffers {
             pending = {};
             for (auto& slot : slots) slot.stale = {};
         }
+        alpha_side = caption_alpha_side(state, p);
         caret = p.caret;
         caret_mask = p.caret_mask;
         Damage d = first ? Damage{0, 0, width, height} :
@@ -139,8 +143,17 @@ struct DisplayBuffers {
         int left = x_pixel(d.left), right = x_pixel(d.right);
         for (int y = y_pixel(d.top); y < y_pixel(d.bottom); ++y) {
             auto dst = slot.storage.pixels + y * w;
-            auto src = source.pixels + (int64_t(y) * height / h) * width;
-            if (w == width) memcpy(dst + left, src + left, (right - left) * 4);
+            int sy = int64_t(y) * height / h;
+            auto src = source.pixels + sy * width;
+            if (slot.argb && w == width && sy >= alpha_side) {
+                for (int x = left; x < right; ++x) dst[x] = src[x] | 0xff000000u;
+            } else if (slot.argb) {
+                int side = sy < alpha_side ? alpha_side : 0;
+                for (int x = left; x < right; ++x) {
+                    int sx = w == width ? x : int64_t(x) * width / w;
+                    dst[x] = sx < side || sx >= width-side ? src[sx] : src[sx] | 0xff000000u;
+                }
+            } else if (w == width) memcpy(dst + left, src + left, (right - left) * 4);
             else for (int x = left; x < right; ++x) dst[x] = src[int64_t(x) * width / w];
             if (caret_mask && y >= y_pixel(caret.top) && y < y_pixel(caret.bottom))
                 for (int x = std::max<int>(left, x_pixel(caret.left)); x < std::min<int>(right, x_pixel(caret.right)); ++x)
@@ -189,7 +202,7 @@ struct DisplayBuffers {
         if (ready && !exact) {
             for (auto& slot : slots) {
                 if (slot.busy || &slot == front) continue;
-                if (!slot.allocate(shm, width, height)) return false;
+                if (!slot.allocate(shm, width, height, alpha_side != 0)) return false;
                 paint(slot);
                 front_dpi = int(source_dpi);
                 if (scale.viewport) dpi = front_dpi;
@@ -234,7 +247,7 @@ struct DisplayBuffers {
                 if (refreshed) factor = 0;
                 return true;
             }
-            if (!slot->allocate(shm, w, h)) return false;
+            if (!slot->allocate(shm, w, h, ready ? alpha_side != 0 : front && front->argb)) return false;
             if (ready) {
                 if (!geometry && front && !cpu_preview) {
                     damage = {int(int64_t(pending.left) * lw / width), int(int64_t(pending.top) * lh / height),

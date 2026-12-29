@@ -70,7 +70,8 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
     auto s = surface(w.hwnd);
     if (!s) return done(c, 0);
     if (!m.border && !m.caption) return draw_menu(c, w, s, std::move(done), clip);
-    return paint_native_frame(c, w, active, [w, s, done = std::move(done), clip](Call& next, u64) mutable {
+    return paint_native_frame(c, w, active, [w, s, done = std::move(done), clip](Call& next, u64 result) mutable {
+        if (!clip) s->frame_alpha = static_cast<FrameAlpha>(result);
         if (has_menu(w)) return draw_menu(next, w, s, std::move(done), clip);
         finish_surface(*s, SurfaceUpdate::Frame);
         return done(next, 0);
