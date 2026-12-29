@@ -30,6 +30,7 @@ FILES = [
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll", "kbdus.dll",
     "TextShaping.dll",  # GDI32Full script cache used by headless USER controls
     "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)
+    "DataExchange.dll",  # OLE DoDragDrop
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
     "dhcpcsvc.dll", "dhcpcsvc6.dll",

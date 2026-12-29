@@ -7,6 +7,9 @@ __declspec(dllimport) void OleUninitialize(void);
 __declspec(dllimport) DWORD RegisterDragDrop(HANDLE, void*);
 __declspec(dllimport) DWORD RevokeDragDrop(HANDLE);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) HANDLE SetCapture(HANDLE);
+__declspec(dllimport) HANDLE GetCapture(void);
+__declspec(dllimport) BOOL ReleaseCapture(void);
 
 static unsigned refs = 1;
 static unsigned retain(void* self) { return ++refs; }
@@ -34,6 +37,13 @@ void mainCRTStartup(void) {
     CHECK(!OleInitialize(0));
     register_class(L"OleFixture", DefWindowProcW);
     HANDLE hwnd = create_window(L"OleFixture", L"Drop", 0);
+    // OLE transfers capture to a message-only helper while pumping mouse input.
+    HANDLE helper = create_window(L"OleFixture", L"Capture", HWND_MESSAGE);
+    SetCapture(hwnd);
+    CHECK(SetCapture(helper) == hwnd && GetCapture() == helper);
+    CHECK(ReleaseCapture() && !GetCapture());
+    SetCapture(helper);
+    CHECK(DestroyWindow(helper) && !GetCapture());
     for (int i = 0; i < 2; ++i) {
         CHECK(!RegisterDragDrop(hwnd, &target));
         CHECK(refs > 1);

@@ -173,7 +173,9 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX8 文件夹切换与拖放**：Xvfb 和 Sway headless 检查进入子目录、返回上级后的自动刷新，以及同一桌面两个经典文件对话框之间的文件移动；Xvfb 检查 Ctrl 拖动复制。通过 Shell `IDataObject` 的 `CF_HDROP` 传递本地文件选择，不覆盖同名文件。虚拟文件及实体桌面未验收。
 
-**UX8 原生 OLE**：`user_ole` 检查原版 `RegisterDragDrop`、重复注册、撤销和重新注册。经典对话框释放鼠标时，经原版 COM 代理向第三方窗口的 `IDropTarget` 发送 `DragEnter`、`DragOver` 和 `Drop` 或 `DragLeave`。Xvfb 和 Sway headless 用独立进程的 Windows 7-Zip 25.01 接收文件，确认“添加到压缩包”后核对解压内容和原文件。持续悬停反馈、完整 `DoDragDrop` 消息循环和实体桌面未验收。
+**UX8 原生 OLE**：`user_ole` 检查原版 `RegisterDragDrop`、重复注册、撤销和重新注册。经典对话框释放鼠标时，经原版 COM 代理向第三方窗口的 `IDropTarget` 发送 `DragEnter`、`DragOver` 和 `Drop` 或 `DragLeave`。Xvfb 和 Sway headless 用独立进程的 Windows 7-Zip 25.01 接收文件，确认“添加到压缩包”后核对解压内容和原文件。持续悬停反馈未验收。
+
+**UX8 原生拖放循环**：`user_ole` 覆盖消息专用窗口接管、释放和销毁时的鼠标捕获。独立 PE 直接调用 Windows `DoDragDrop`，在 Xvfb 和 Sway headless 检查拖出源窗口后松键返回，在 Xvfb 检查 Esc 取消。经典文件对话框仍走上一项的释放时交付路径；未验收原生循环下的跨目标文件交付及实体桌面。
 
 **UX8 下拉箭头**：Xvfb 与 Sway headless 在 300% 下对照“查找范围”“文件名”“文件类型”和工具栏视图选择按钮，检查箭头尺寸和位置。
 

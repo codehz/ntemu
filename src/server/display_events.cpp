@@ -27,9 +27,10 @@ u64 root(const WindowStore& windows, u64 hwnd) {
 
 // A modal popup owns its input independently of the disabled owner.
 // Only WS_CHILD descendants inherit the input restriction.
-bool enabled(const WindowStore& windows, u64 hwnd) {
+bool enabled(const WindowStore& windows, u64 hwnd, bool for_capture = false) {
     while (auto* w = windows.get(hwnd)) {
         if (w->style & 0x08000000) return false;
+        if (w->parent == ~2ull) return for_capture; // HWND_MESSAGE
         if (!w->parent) return true;
         hwnd = w->parent;
     }
@@ -104,7 +105,7 @@ void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hw
         post(s, active, 6);
         active = 0;
     }
-    if (capture && !enabled(windows, capture)) {
+    if (capture && !enabled(windows, capture, true)) {
         WindowRequest release{WindowOp::Input};
         release.index = release.flags = 1;
         input(srv, s, conn, release);
@@ -124,9 +125,26 @@ void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
     session.user_table->set_capture(next);
     DisplayPacket p{};
     p.kind = DisplayPacket::Capture;
-    p.hwnd = root(session.windows, next ? next : old);
-    p.wp = next != 0;
-    if (views.contains(p.hwnd) && views.at(p.hwnd).mapped) send(srv, p);
+    // OLE captures to a message-only HWND. Keep that as the queue destination,
+    // but grab the foreground surface of the same thread for host input.
+    auto surface = root(session.windows, next);
+    if (next && !surface) {
+        auto owner = session.windows.get(next);
+        for (auto candidate : {root(session.windows, focus), active}) {
+            auto w = session.windows.get(candidate);
+            if (w && w->tid == owner->tid && views.contains(candidate) && views.at(candidate).mapped) {
+                surface = candidate;
+                break;
+            }
+        }
+    }
+    if (surface && (!views.contains(surface) || !views.at(surface).mapped)) surface = 0;
+    if (surface != capture_surface) {
+        p.hwnd = surface ? surface : capture_surface;
+        p.wp = surface != 0;
+        send(srv, p);
+        capture_surface = surface;
+    }
     if (old) post(session, old, 0x215, 0, next);
 }
 
@@ -152,7 +170,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             reply.error = 1400; // ERROR_INVALID_WINDOW_HANDLE
             return reply;
         }
-        if (next && !enabled(session.windows, next)) {
+        if (next && !enabled(session.windows, next, req.index == 1)) {
             reply.error = 87;
             return reply;
         }
@@ -259,14 +277,11 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
     return reply;
 }
 
-void Presentation::lost(NtSession& session, u64 hwnd) {
+void Presentation::lost(Server& srv, NtSession& session, u64 hwnd) {
     if (click.hwnd == hwnd) click = {};
     if (focus == hwnd) focus = 0;
     if (active == hwnd) active = 0;
-    if (capture == hwnd) {
-        capture = 0;
-        session.user_table->set_capture(0);
-    }
+    if (capture == hwnd || capture_surface == hwnd) change_capture(srv, session, 0);
     output_for.erase(hwnd);
 }
 
@@ -321,10 +336,9 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         update(srv, session, *w, view, true);
         return;
     }
-    if (p.kind == DisplayPacket::CaptureLost && root(session.windows, capture) == p.hwnd) {
-        post(session, capture, 0x215);
-        capture = 0;
-        session.user_table->set_capture(0);
+    if (p.kind == DisplayPacket::CaptureLost && capture_surface == p.hwnd && capture) {
+        capture_surface = 0;
+        change_capture(srv, session, 0);
         return;
     }
     if (p.kind != DisplayPacket::Message || !session.windows.on_desktop(p.hwnd, session.input_desktop)) return;
@@ -356,11 +370,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             for (auto& key : keys) key &= 1;
             session.user_table->invalidate_keys();
         }
-        if (root(session.windows, capture) == p.hwnd) {
-            post(session, capture, 0x215);
-            capture = 0;
-            session.user_table->set_capture(0);
-        }
+        if (capture_surface == p.hwnd && capture) change_capture(srv, session, 0);
         return;
     }
     if (msg >= 0x100 && msg <= 0x109) {

@@ -34,7 +34,7 @@ private:
     std::map<u64, u64> output_for;
     std::map<int, u64> output_waiters; // connection fd -> serial
     Clock::time_point output_deadline{};
-    u64 focus = 0, capture = 0, active = 0;
+    u64 focus = 0, capture = 0, capture_surface = 0, active = 0;
     i32 cursor_x = 0, cursor_y = 0;
     u32 cursor_dpi = 96;
     struct Click {
@@ -87,6 +87,6 @@ private:
     void reconcile_input(Server&, NtSession&, Conn&, u64 hwnd, bool was_disabled);
     WindowReply monitor(NtSession&, const WindowRequest&);
     void event(Server&, NtSession&, const DisplayPacket&);
-    void lost(NtSession&, u64 hwnd);
+    void lost(Server&, NtSession&, u64 hwnd);
 };
 }  // namespace nt::server

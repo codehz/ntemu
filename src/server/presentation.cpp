@@ -103,7 +103,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     if (!visible && v.visible) {
         v.resizing = false;
         clear_window_paint(s, w.tid, w.hwnd);
-        lost(s, w.hwnd);
+        lost(srv, s, w.hwnd);
     }
     v.visible = visible;
     if (repaint) {

@@ -238,7 +238,7 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
                 send(srv, p);
             }
             forget_window_messages(s, view.tid, hwnd);
-            lost(s, hwnd);
+            lost(srv, s, hwnd);
             it = views.erase(it);
             continue;
         }
