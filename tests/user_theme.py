@@ -100,6 +100,7 @@ with watch(light, '--watch', 'watching') as watcher:
     print(run(light, base + ['build/tests/user_scroll.exe', '--aero']), end='')
     print(run(light, base + ['build/tests/user_scroll6.exe', '--aero']), end='')
     print(run(light, base + ['build/tests/user_menu.exe', '--aero']), end='')
+    print(run(light, base + ['build/tests/user_seamless.exe', '--aero']), end='')
 
     run(light, consumer + ['--signal-classic'])
     expect(watcher, 'classic')

@@ -221,7 +221,7 @@ struct Canvas {
 // colors coincide. Classic colors remain available if UxTheme fails.
 u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vector<ThemePart> parts,
                 std::vector<MenuRun> runs, WindowCompletion done, FrameClip clip = {}) {
-    return paint_theme(c, s, dpi, false, parts,
+    return paint_menu_theme(c, s, dpi, parts,
         [s, bar, dpi, clip, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
             if (ink) {
                 for (auto& run : runs) {

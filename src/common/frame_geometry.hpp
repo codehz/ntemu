@@ -57,20 +57,21 @@ constexpr FrameInsets frame_insets(const WindowInfo& w) {
 
 // Keep the Win11 client insets even without visual styles. SM_CXSIZE and
 // SM_CYSIZE include the spacing around a classic push button.
-struct ClassicCaption {
+struct CaptionLayout {
     WindowRect icon{}, text{}, buttons[3]{}; // close, maximize/restore, minimize
 };
 
-constexpr ClassicCaption classic_caption(const WindowInfo& w, FrameMetrics m) {
-    ClassicCaption c{};
+constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, bool themed) {
+    CaptionLayout c{};
     int gap = frame_px(2, w.dpi), side = frame_px(16, w.dpi);
     int b = m.border, top = b + gap, bottom = b + m.caption - 1 - gap;
-    int right = w.width - b - gap;
+    int right = w.width - b - (themed ? 0 : gap);
+    if (themed) top = b, bottom = b + m.caption;
     for (int i = 0; i < m.buttons; ++i) {
-        int left = right - frame_px(20, w.dpi);
+        int left = right - (themed ? m.button : frame_px(20, w.dpi));
         if (left < b) { right = b; break; }
         c.buttons[i] = {left, top, right, bottom};
-        right = left - (i == 0 ? gap : 0);
+        right = left - (!themed && i == 0 ? gap : 0);
     }
     int left = b + gap;
     if (m.buttons && !(w.exstyle & 0x81) && left + side <= right) {
@@ -115,8 +116,8 @@ inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, bool 
         if (v && h) return 18;
         return v ? 7 : h ? 6 : 1;
     }
-    if (!themed && !w.parent) {
-        auto c = classic_caption(w, m);
+    if (!w.parent) {
+        auto c = caption_layout(w, m, themed);
         if (x < c.icon.right) return 3; // HTSYSMENU
         for (int i = 0; i < m.buttons; ++i) {
             auto r = c.buttons[i];

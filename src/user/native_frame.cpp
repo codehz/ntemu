@@ -8,6 +8,8 @@
 #include "image.hpp"
 #include "kernel_client.hpp"
 #include "menu.hpp"
+#include "scroll.hpp"
+#include "theme_paint.hpp"
 #include "user_table.hpp"
 #include "vm.hpp"
 
@@ -16,6 +18,7 @@ namespace {
 struct Vertex { int x, y; u16 red, green, blue, alpha; };
 struct Message { u64 hwnd; u32 code, pad; u64 wp, lp; u32 time; i32 x, y; u32 extra; };
 using Rect = WindowRect;
+struct MouseTrack { u32 size, flags; u64 hwnd; u32 time, pad; };
 struct Api {
     i32 (__attribute__((ms_abi)) *fill)(u64, const Rect*, u64);
     i32 (__attribute__((ms_abi)) *edge)(u64, Rect*, u32, u32);
@@ -23,6 +26,9 @@ struct Api {
     i32 (__attribute__((ms_abi)) *text)(u64, const char16_t*, int, Rect*, u32);
     i32 (__attribute__((ms_abi)) *icon)(u64, int, int, u64, int, int, u32, u64, u32);
     i32 (__attribute__((ms_abi)) *gradient)(u64, Vertex*, u32, u32*, u32, u32);
+    u64 (__attribute__((ms_abi)) *brush)(u32);
+    int (__attribute__((ms_abi)) *remove)(u64);
+    int (__attribute__((ms_abi)) *leave)(MouseTrack*);
     u64 (__attribute__((ms_abi)) *capture)(u64);
     u64 (__attribute__((ms_abi)) *owner)();
     i32 (__attribute__((ms_abi)) *release)();
@@ -43,13 +49,17 @@ Api resolve_api() {
         if (!s->image || vm.section_at(s->mapped_base) != s) continue;
         auto name = upcase(s->nt_path);
         auto base = s->mapped_base;
-        if (name.ends_with(u"\\SYSTEM32\\GDI32.DLL"))
+        if (name.ends_with(u"\\SYSTEM32\\GDI32.DLL")) {
             a.gradient = reinterpret_cast<decltype(a.gradient)>(pe_export(base, "GdiGradientFill"));
+            a.brush = reinterpret_cast<decltype(a.brush)>(pe_export(base, "CreateSolidBrush"));
+            a.remove = reinterpret_cast<decltype(a.remove)>(pe_export(base, "DeleteObject"));
+        }
         if (!name.ends_with(u"\\SYSTEM32\\USER32.DLL")) continue;
         a.fill = reinterpret_cast<decltype(a.fill)>(pe_export(base, "FillRect"));
         a.edge = reinterpret_cast<decltype(a.edge)>(pe_export(base, "DrawEdge"));
         a.button = reinterpret_cast<decltype(a.button)>(pe_export(base, "DrawFrameControl"));
         a.text = reinterpret_cast<decltype(a.text)>(pe_export(base, "DrawTextW"));
+        a.leave = reinterpret_cast<decltype(a.leave)>(pe_export(base, "TrackMouseEvent"));
         a.icon = reinterpret_cast<decltype(a.icon)>(pe_export(base, "DrawIconEx"));
         a.capture = reinterpret_cast<decltype(a.capture)>(pe_export(base, "SetCapture"));
         a.owner = reinterpret_cast<decltype(a.owner)>(pe_export(base, "GetCapture"));
@@ -70,28 +80,106 @@ const Api& frame_api() {
     return api;
 }
 
+// WINDOW is Aero's non-composited style. Resolve it per paint, since the
+// session can switch to classic and unload the USER API hook at runtime.
+struct Basic {
+    u64 (__attribute__((ms_abi)) *open)(u64, const char16_t*, u32);
+    int (__attribute__((ms_abi)) *draw)(u64, u64, int, int, const Rect*, const Rect*);
+    int (__attribute__((ms_abi)) *text)(u64, u64, int, int, const char16_t*, int, u32, u32, const Rect*);
+    int (__attribute__((ms_abi)) *close)(u64);
+    u32 dpi;
+    int caption, edge, state;
+    u32 background;
+};
+
+Basic basic_style(const WindowInfo& w, bool active) {
+    Basic b{};
+    auto base = theme_module();
+    if (!base) return b;
+    b.open = reinterpret_cast<decltype(b.open)>(pe_export(base, "OpenThemeDataForDpi"));
+    b.draw = reinterpret_cast<decltype(b.draw)>(pe_export(base, "DrawThemeBackground"));
+    b.text = reinterpret_cast<decltype(b.text)>(pe_export(base, "DrawThemeText"));
+    b.close = reinterpret_cast<decltype(b.close)>(pe_export(base, "CloseThemeData"));
+    if (!b.open || !b.draw || !b.close) return {};
+    b.dpi = w.dpi;
+    bool tool = w.exstyle & 0x80;
+    b.caption = (w.style & 0x01000000 ? 5 : w.style & (1u << 29) ? 3 : 1) + tool;
+    b.edge = tool ? 10 : 7;
+    b.state = active ? 1 : 2;
+    if (system_dark()) b.background = dark_colors[active ? 2 : 3];
+    return b;
+}
+
+struct Hover { u64 hwnd; int button; };
+thread_local Hover hover{};
+
 struct Frame {
     Api api;
-    ClassicCaption layout;
+    Basic basic;
+    CaptionLayout layout;
     Rect outer, bands[4];
     Vertex ramp[2];
     u64 icon;
     u32 states[3], edge, brush;
+    int hot;
 };
+
+// These helpers run inside the guest callback, with only packet and stack data.
+__attribute__((ms_abi, no_stack_protector))
+u64 open_window(const Basic& b) {
+    const char16_t name[] = u"WINDOW";
+    return b.open ? b.open(0, name, b.dpi) : 0;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+void draw_button(const Api& a, const Basic& b, u64 theme, u64 dc, Rect r, u32 flags, int state) {
+    if (theme) {
+        // WP_CLOSEBUTTON / SMALLCLOSEBUTTON, MINBUTTON, MAXBUTTON, RESTOREBUTTON.
+        int part = (flags & 15) == 0 ? (b.edge == 10 ? 19 : 18) :
+                   (flags & 15) == 1 ? 15 : (flags & 15) == 2 ? 17 : 21;
+        if (b.draw(theme, dc, part, flags & 0x100 ? 4 : state, &r, nullptr) >= 0) return;
+    }
+    a.button(dc, &r, 1, flags | (state == 3 ? 0x200 : 0));
+}
+
+__attribute__((ms_abi, no_stack_protector))
+bool draw_basic(Frame* p, u64 theme, u64 dc) {
+    auto& b = p->basic;
+    // Aero has no DarkMode::Window. Use the system caption color for the
+    // backing bands, retaining the native button strips in dark mode.
+    auto brush = b.background && p->api.brush && p->api.remove ? p->api.brush(b.background) : 0;
+    bool painted = true;
+    for (int i = 0; i < 4; ++i) {
+        auto& r = p->bands[i];
+        if (r.right <= r.left || r.bottom <= r.top) continue;
+        if (brush) painted &= p->api.fill(dc, &r, brush) != 0;
+        else if (b.draw(theme, dc, i ? b.edge+i-1 : b.caption, b.state, &r, nullptr) < 0) painted = false;
+    }
+    if (brush) p->api.remove(brush);
+    return painted;
+}
 
 // Scalar USER32 callbacks run on the guest stack. All data, including
 // writable RECTs and the UTF-16 title following the packet, lives there.
 __attribute__((ms_abi, no_stack_protector))
 u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
     auto& api = p->api;
-    for (auto& r : p->bands)
-        if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, p->edge ? 16 : 7);
-    if (p->edge) api.edge(dc, &p->outer, p->edge, 15); // BF_RECT
-    if (!p->brush) return 1;
-    u32 mesh[] = {0, 1};
-    if (!api.gradient || !api.gradient(dc, p->ramp, 2, mesh, 1, 0)) {
-        Rect r{p->ramp[0].x, p->ramp[0].y, p->ramp[1].x, p->ramp[1].y};
-        api.fill(dc, &r, p->brush);
+    auto& b = p->basic;
+    auto theme = open_window(b);
+    if (theme && !draw_basic(p, theme, dc)) {
+        b.close(theme);
+        theme = 0;
+    }
+    if (!theme) {
+        for (auto& r : p->bands)
+            if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, p->edge ? 16 : 7);
+        if (p->edge) api.edge(dc, &p->outer, p->edge, 15); // BF_RECT
+        if (!p->brush) return 1;
+        u32 mesh[] = {0, 1};
+        if (!api.gradient || !api.gradient(dc, p->ramp, 2, mesh, 1, 0)) {
+            Rect r{p->ramp[0].x, p->ramp[0].y, p->ramp[1].x, p->ramp[1].y};
+            api.fill(dc, &r, p->brush);
+        }
     }
     auto& c = p->layout;
     auto icon = c.icon;
@@ -102,10 +190,19 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
         Rect bar{icon.left+2, icon.top+2, icon.right-2, icon.top+(icon.bottom-icon.top)/3};
         api.fill(dc, &bar, 14);
     }
-    if (length && c.text.left < c.text.right)
-        api.text(dc, reinterpret_cast<const char16_t*>(p+1), length, &c.text, 0x8824); // SINGLELINE | VCENTER | NOPREFIX | END_ELLIPSIS
+    if (length && c.text.left < c.text.right) {
+        const auto title = reinterpret_cast<const char16_t*>(p+1);
+        constexpr u32 flags = 0x8824; // SINGLELINE | VCENTER | NOPREFIX | END_ELLIPSIS
+        if (!theme || b.background || !b.text || b.text(theme, dc, b.caption, b.state, title, length, flags, 0, &c.text) < 0)
+            api.text(dc, title, length, &c.text, flags);
+    }
     for (int i = 0; i < 3 && c.buttons[i].right; ++i)
-        api.button(dc, &c.buttons[i], 1, p->states[i]); // DFC_CAPTION
+        draw_button(api, b, theme, dc, c.buttons[i], p->states[i], p->hot == i ? 2 : 1);
+    if (theme) b.close(theme);
+    if (p->hot >= 0 && api.leave) {
+        MouseTrack event{sizeof(event), 0x12, hwnd, 0, 0}; // TME_NONCLIENT | TME_LEAVE
+        api.leave(&event);
+    }
     return 1;
 }
 
@@ -114,12 +211,16 @@ struct Track {
     Rect button;
     int x, y, client_x, client_y;
     u32 state;
+    Basic basic;
+    Rect caption;
 };
 
 __attribute__((ms_abi, no_stack_protector))
 u64 track(u64 hwnd, u32, Track* p, u64) {
     auto& api = p->api;
     api.capture(hwnd);
+    auto& b = p->basic;
+    auto theme = open_window(b);
     bool pressed = false, inside = true, finished = false;
     u64 result = 0;
     for (;;) {
@@ -128,7 +229,16 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
             pressed = inside;
             if (auto dc = api.window_dc(hwnd)) {
                 Rect r = p->button;
-                api.button(dc, &r, 1, p->state | (pressed ? 0x200 : 0)); // DFCS_PUSHED
+                // The button strip can be translucent. Restore its backing
+                // pixels before drawing a new state, not the entire title.
+                if (theme && !b.background) b.draw(theme, dc, b.caption, b.state, &p->caption, &r);
+                if (theme && b.background && api.brush && api.remove) {
+                    if (auto brush = api.brush(b.background)) {
+                        api.fill(dc, &r, brush);
+                        api.remove(brush);
+                    }
+                }
+                draw_button(api, b, theme, dc, r, p->state, pressed ? 3 : 1);
                 api.release_dc(hwnd, dc);
             }
         }
@@ -156,6 +266,7 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
             }
         } else api.dispatch(&m);
     }
+    if (theme) b.close(theme);
     if (api.owner() == hwnd) api.release();
     return result;
 }
@@ -226,7 +337,7 @@ u32 button_state(const WindowInfo& w, int i) {
 }
 } // namespace
 
-u64 paint_classic_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done, FrameClip clip) {
+u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done, FrameClip clip) {
     const auto& api = frame_api();
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     int b = m.border, width = w.width, height = w.height;
@@ -242,18 +353,21 @@ u64 paint_classic_frame(Call& c, const WindowInfo& w, bool active, WindowComplet
     f.outer = {0, 0, width, height};
     f.edge = b >= 2 ? (w.exstyle & 0x200 && !m.caption ? 10 : 5) : 0;
     f.bands[0] = {0, 0, width, b + m.caption};
-    f.bands[1] = {0, height-b, width, height};
-    f.bands[2] = {0, b + m.caption, b, height-b};
-    f.bands[3] = {width-b, b + m.caption, width, height-b};
+    f.bands[1] = {0, b + m.caption, b, height-b};
+    f.bands[2] = {width-b, b + m.caption, width, height-b};
+    f.bands[3] = {0, height-b, width, height};
     if (m.caption && width > 2*b && height >= b + m.caption) {
-        f.layout = classic_caption(w, m);
+        bool themed = theme_available();
+        if (themed) f.basic = basic_style(w, active);
+        f.layout = caption_layout(w, m, themed);
+        f.hot = themed && hover.hwnd == w.hwnd ? hover.button : -1;
         const auto& wnd = user_view()->windows[u16(w.hwnd)];
         f.icon = wnd.small_icon ? wnd.small_icon : wnd.large_icon;
         if (!f.icon) f.icon = w.class_small_icon ? w.class_small_icon : w.class_large_icon;
         if (!f.icon) f.icon = user_view()->default_small_icon;
         for (int i = 0; i < m.buttons; ++i)
             f.states[i] = button_state(w, i) | (button_enabled(w, i) ? 0 : 0x100);
-        const auto& colors = session_colors();
+        const auto& colors = f.basic.background ? dark_colors : session_colors();
         menu_dc_color(dc, colors[active ? 9 : 19]);
         auto vertex = [](int x, int y, u32 color) -> Vertex {
             return {x, y, u16(color << 8), u16(color & 0xff00), u16((color >> 8) & 0xff00), 0};
@@ -280,17 +394,47 @@ u64 paint_classic_frame(Call& c, const WindowInfo& w, bool active, WindowComplet
     });
 }
 
+u64 frame_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
+    auto next = [=](Call& call, u64) { return scroll_motion(call, hwnd, hit, point); };
+    int i = hit == 20 ? 0 : hit == 9 ? 1 : hit == 8 ? 2 : -1;
+    if (!theme_available() || user_view()->capture) {
+        hover = {};
+        return next(c, 0);
+    }
+    if ((i < 0 && !hover.hwnd) || (hover.hwnd == hwnd && hover.button == i)) return next(c, 0);
+    WindowRequest req{WindowOp::Lookup};
+    req.window.hwnd = i < 0 ? hover.hwnd : hwnd;
+    auto reply = client().window(req);
+    auto& w = reply.window;
+    hover = {};
+    if (reply.error || w.parent || w.tid != t_self->tid) return next(c, 0);
+    auto m = frame_metrics(w.style, w.exstyle, w.dpi);
+    if (!m.buttons) return next(c, 0);
+    if (i >= 0 && i < m.buttons) hover = {hwnd, i};
+    auto s = surface(w.hwnd);
+    if (!s) return next(c, 0);
+    auto clip = std::make_shared<std::vector<Rect>>();
+    clip->push_back({w.width-m.border-m.buttons*m.button, m.border, w.width-m.border, m.border+m.caption});
+    return paint_native_frame(c, w, user_view()->foreground == w.hwnd, [s, next](Call& call, u64) {
+        finish_surface(*s, SurfaceUpdate::Frame);
+        return next(call, 0);
+    }, clip);
+}
+
 u64 track_caption_button(Call& c, const WindowInfo& w, int hit, u64 point) {
     const auto& api = frame_api();
     int i = hit == 20 ? 0 : 10-hit;
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     if (w.tid != t_self->tid || i >= m.buttons || !button_enabled(w, i)) return 0;
-    auto r = classic_caption(w, m).buttons[i];
+    bool themed = theme_available();
+    auto r = caption_layout(w, m, themed).buttons[i];
     auto client_area = frame_insets(w);
     u64 rsp = c.rsp(), ptr = align_down(rsp-sizeof(Track), 16);
     if (!r.right || !api.button || !api.capture || !api.owner || !api.release || !api.get || !api.quit ||
         !api.dispatch || !api.window_dc || !api.release_dc || !AddressSpace::get().writable(ptr, sizeof(Track))) return 0;
-    *gp<Track>(ptr) = {api, r, w.x, w.y, client_area.left, client_area.top, button_state(w, i)};
+    hover = {};
+    *gp<Track>(ptr) = {api, r, w.x, w.y, client_area.left, client_area.top, button_state(w, i),
+                       themed ? basic_style(w, true) : Basic{}, {0, 0, w.width, m.border+m.caption}};
     auto entry = w;
     entry.proc = reinterpret_cast<u64>(track);
     c.reg(REG_RSP) = ptr;

@@ -31,7 +31,7 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     auto theme = b->open(b->hwnd, b->name, dpi);
     if (!theme) return 0;
     auto parts = reinterpret_cast<const ThemePart*>(b + 1);
-    bool menu = !b->hwnd && b->name[0] != u'W';
+    bool menu = !b->hwnd;
     bool bar = menu && parts[0].part == 7;
     bool dark_bar = bar && b->name[0] == u'D';
     // Win11's extended MENU item has its own rounded, opaque state strip.
@@ -81,13 +81,7 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
         if (b->draw(theme, dc, p.part, p.state, &p.left, nullptr) < 0) painted = false;
     }
     // TMT_TEXTCOLOR. Menu bar and popup states have different numbering.
-    if (b->hwnd) {
-        b->close(theme);
-        return painted;
-    }
-    if (b->name[0] == u'W') {
-        b->color(theme, parts[0].part, parts[0].state, 3803, &b->ink.normal);
-    } else {
+    if (menu) {
         bar = item == 8;
         b->color(theme, item, 1, 3803, &b->ink.normal);
         b->color(theme, item, bar ? 3 : 2, 3803, &b->ink.hot);
@@ -96,15 +90,6 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     }
     b->close(theme);
     return painted;
-}
-
-u64 theme_module() {
-    auto& vm = AddressSpace::get();
-    for (const auto& section : vm.sections()) {
-        if (section->image && upcase(section->nt_path).ends_with(u"\\UXTHEME.DLL") &&
-            vm.section_at(section->mapped_base) == section) return section->mapped_base;
-    }
-    return 0;
 }
 
 // Guest-only callback. Resolve the private ABI through the guest loader, not
@@ -133,6 +118,15 @@ u64 set_dark(u64 hwnd, u32 flags, u64 base, u64 loader) {
     return set_theme(hwnd, flags & 4 ? explorer : dark ? controls : nullptr, nullptr) == 0;
 }
 } // namespace
+
+u64 theme_module() {
+    auto& vm = AddressSpace::get();
+    for (const auto& section : vm.sections()) {
+        if (section->image && upcase(section->nt_path).ends_with(u"\\UXTHEME.DLL") &&
+            vm.section_at(section->mapped_base) == section) return section->mapped_base;
+    }
+    return 0;
+}
 
 bool theme_available() {
     auto shared = user_view();
@@ -231,13 +225,11 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
     });
 }
 
-u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool caption,
-                const std::vector<ThemePart>& parts, ThemeCompletion done, FrameClip clip) {
+u64 paint_menu_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi,
+                     const std::vector<ThemePart>& parts, ThemeCompletion done, FrameClip clip) {
     if (parts.empty() || !theme_available()) return done(c, nullptr);
     auto& vm = AddressSpace::get();
     bool dark = session_color_mode() == ColorMode::Dark;
-    // Aero has DarkMode::Menu but no DarkMode::Window.
-    if (caption && system_dark()) return done(c, nullptr);
     auto base = theme_module();
     if (!base) return done(c, nullptr);
     Batch b{};
@@ -245,13 +237,11 @@ u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool captio
     b.draw = reinterpret_cast<decltype(b.draw)>(pe_export(base, "DrawThemeBackground"));
     b.color = reinterpret_cast<decltype(b.color)>(pe_export(base, "GetThemeColor"));
     b.close = reinterpret_cast<decltype(b.close)>(pe_export(base, "CloseThemeData"));
-    if (!caption) {
-        b.defined = reinterpret_cast<decltype(b.defined)>(pe_export(base, "IsThemePartDefined"));
-        b.margins = reinterpret_cast<decltype(b.margins)>(pe_export(base, "GetThemeMargins"));
-        b.size = reinterpret_cast<decltype(b.size)>(pe_export(base, "GetThemePartSize"));
-    }
+    b.defined = reinterpret_cast<decltype(b.defined)>(pe_export(base, "IsThemePartDefined"));
+    b.margins = reinterpret_cast<decltype(b.margins)>(pe_export(base, "GetThemeMargins"));
+    b.size = reinterpret_cast<decltype(b.size)>(pe_export(base, "GetThemePartSize"));
     if (!b.open || !b.draw || !b.color || !b.close) return done(c, nullptr);
-    std::u16string_view name = caption ? u"WINDOW" : dark ? u"DarkMode::Menu" : u"MENU";
+    std::u16string_view name = dark ? u"DarkMode::Menu" : u"MENU";
     std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
     b.ink = {0, 0, 0x6d6d6d, 0x6d6d6d};
     u64 rsp = c.rsp(), bytes = sizeof(b) + parts.size() * sizeof(ThemePart);

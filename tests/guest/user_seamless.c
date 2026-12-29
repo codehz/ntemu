@@ -60,7 +60,7 @@ static const WORD frame_class[] = L"NtemuFrame", tile_class[] = L"NtemuTile";
 static HANDLE frame, dialog, tile;
 static unsigned frame_paints, dialog_paints, tile_paints;
 static BOOL alternate, clicked;
-static BOOL hold_paint, resize_probe;
+static BOOL hold_paint, resize_probe, themed;
 __declspec(dllimport) HANDLE GetDC(HANDLE);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 
@@ -133,11 +133,18 @@ static void check_frame(void) {
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+140, r.top+18)) == 2);
     HANDLE dc = GetWindowDC(frame);
     CHECK(dc && DefWindowProcW(frame, 0x86, 1, 0));
-    CHECK(GetPixel(dc, 8, 12) == GetSysColor(2));
-    CHECK(GetPixel(dc, 2, 140) == GetSysColor(15));
+    DWORD active = GetPixel(dc, 8, 12);
+    if (!themed) {
+        CHECK(active == GetSysColor(2));
+        CHECK(GetPixel(dc, 2, 140) == GetSysColor(15));
+    } else {
+        CHECK(active != GetSysColor(2) && active != 0xffffffff);
+        CHECK(GetPixel(dc, 2, 140) != GetSysColor(15));
+    }
     CHECK(GetPixel(dc, 200, 40) == 0x40271c);
     CHECK(DefWindowProcW(frame, 0x86, 0, 0));
-    CHECK(GetPixel(dc, 8, 12) == GetSysColor(3) && ReleaseDC(frame, dc));
+    DWORD inactive = GetPixel(dc, 8, 12);
+    CHECK((themed ? inactive != active : inactive == GetSysColor(3)) && ReleaseDC(frame, dc));
 
     intercept = 1;
     LONG_PTR close = point(r.right-20, r.top+18);
@@ -145,7 +152,7 @@ static void check_frame(void) {
     DefWindowProcW(frame, 0xa1, 20, close);
     CHECK(!frame_command && !GetCapture());
     for (int i = 0; i < 3; ++i) {
-        LONG_PTR pos = point(r.right-20-i*21, r.top+18);
+        LONG_PTR pos = point(r.right-(themed ? 29+i*42 : 20+i*21), r.top+18);
         int hit = i == 0 ? 20 : 10-i;
         CHECK(DefWindowProcW(frame, 0x84, 0, pos) == hit);
         CHECK(PostMessageW(frame, 0xa2, hit, pos));
@@ -216,6 +223,7 @@ static BOOL interactive_mode(void) {
         ++p;
     }
     while (*p == ' ' || *p == '\t') ++p;
+    themed = same_text(p, L"--aero") || same_text(p, L"\"--aero\"");
     resize_probe = same_text(p, L"--resize-probe") || same_text(p, L"\"--resize-probe\"");
     return resize_probe || same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
 }
