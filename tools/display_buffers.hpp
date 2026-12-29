@@ -158,7 +158,29 @@ struct DisplayBuffers {
         for (auto& slot : slots) slot.stale.add(d);
     }
 
-    void paint(Slot& slot) {
+    // A whole logical surface unit can span several guest pixels. Absorb
+    // round-trip error at the trailing edge, keeping the outermost border
+    // even when rounding down. Only a real DPI conversion resamples content.
+    struct Axis {
+        int src, dst;
+        bool native;
+
+        int edge(int n) const {
+            if (!native) return (int64_t(n) * dst + src - 1) / src;
+            return n >= src ? dst : std::min(n, dst - 1);
+        }
+        int sample(int n) const {
+            if (!native) return int64_t(n) * src / dst;
+            return n == dst - 1 ? src - 1 : std::min(n, src - 1);
+        }
+    };
+
+    Damage aligned(Damage d, int w, int h) const {
+        Axis x{width, w, true}, y{height, h, true};
+        return {x.edge(d.left), y.edge(d.top), x.edge(d.right), y.edge(d.bottom)};
+    }
+
+    void paint(Slot& slot, bool native) {
         int w = slot.width, h = slot.height;
         // The pinned snapshot is always unmasked, including caret inversion.
         int alpha_side = source_visual.alpha_side;
@@ -166,25 +188,27 @@ struct DisplayBuffers {
                  slot.stale : Damage{0, 0, width, height};
         slot.visual = source_visual;
         slot.masked = false;
-        auto x_pixel = [&](int x) { return (int64_t(x) * w + width - 1) / width; };
-        auto y_pixel = [&](int y) { return (int64_t(y) * h + height - 1) / height; };
-        int left = x_pixel(d.left), right = x_pixel(d.right);
-        for (int y = y_pixel(d.top); y < y_pixel(d.bottom); ++y) {
+        Axis horizontal{width, w, native}, vertical{height, h, native};
+        int left = horizontal.edge(d.left), right = horizontal.edge(d.right);
+        int bottom = vertical.edge(d.bottom);
+        for (int y = vertical.edge(d.top); y < bottom; ++y) {
             auto dst = slot.storage.pixels + y * w;
-            int sy = int64_t(y) * height / h;
+            int sy = vertical.sample(y);
             auto src = source.pixels + sy * width;
-            if (slot.argb && w == width && sy >= alpha_side) {
-                for (int x = left; x < right; ++x) dst[x] = src[x] | 0xff000000u;
-            } else if (slot.argb) {
-                int side = sy < alpha_side ? alpha_side : 0;
-                for (int x = left; x < right; ++x) {
-                    int sx = w == width ? x : int64_t(x) * width / w;
-                    dst[x] = sx < side || sx >= width-side ? src[sx] : src[sx] | 0xff000000u;
-                }
-            } else if (w == width) memcpy(dst + left, src + left, (right - left) * 4);
-            else for (int x = left; x < right; ++x) dst[x] = src[int64_t(x) * width / w];
-            if (caret_mask && y >= y_pixel(caret.top) && y < y_pixel(caret.bottom))
-                for (int x = std::max<int>(left, x_pixel(caret.left)); x < std::min<int>(right, x_pixel(caret.right)); ++x)
+            int side = sy < alpha_side ? alpha_side : 0;
+            auto pixel = [&](int x) {
+                return !slot.argb || x < side || x >= width-side ? src[x] : src[x] | 0xff000000u;
+            };
+            if (native || w == width) {
+                int end = right == w && w != width ? std::min(w, width) - 1 : right;
+                if (!slot.argb) memcpy(dst + left, src + left, (end - left) * 4);
+                else if (!side) {
+                    for (int x = left; x < end; ++x) dst[x] = src[x] | 0xff000000u;
+                } else for (int x = left; x < end; ++x) dst[x] = pixel(x);
+                if (end < right) std::fill(dst + end, dst + right, pixel(width - 1));
+            } else for (int x = left; x < right; ++x) dst[x] = pixel(horizontal.sample(x));
+            if (caret_mask && y >= vertical.edge(caret.top) && y < vertical.edge(caret.bottom))
+                for (int x = std::max(left, horizontal.edge(caret.left)); x < std::min(right, horizontal.edge(caret.right)); ++x)
                     dst[x] ^= caret_mask;
         }
         slot.painted = true;
@@ -197,7 +221,7 @@ struct DisplayBuffers {
         // Exact frames can reuse undamaged *output* pixels. Never blend onto
         // them: restore each changed span from the pristine snapshot first.
         auto d = exact && slot.painted && slot.masked && slot.visual == visual &&
-                 dpi == slot.mask_dpi ? slot.stale : Damage{0, 0, w, h};
+                 dpi == slot.mask_dpi ? aligned(slot.stale, w, h) : Damage{0, 0, w, h};
         visual.setup(mask, w, h, dpi);
         for (int y = d.top; y < d.bottom; ++y) {
             auto row = slot.storage.pixels + y * w;
@@ -254,6 +278,14 @@ struct DisplayBuffers {
         if (!exact && front && frame && role.resizing) return true;
 
         int dpi = scale.viewport ? front_dpi : f * 96;
+        bool native = scale.viewport || dpi == int(units.dpi);
+        int nw = width, nh = height;
+        if (exact && native) {
+            nw = std::max(1, density_edge(lw, 96, units.dpi));
+            nh = std::max(1, density_edge(lh, 96, units.dpi));
+            if (int64_t(nw) * nh > INT_MAX / 4) return false;
+            changed = aligned(changed, nw, nh);
+        }
         // Store an intermediate paint at its native resolution. It need not
         // be attached: use it as the unscaled source of the next preview.
         bool refreshed = false;
@@ -263,8 +295,8 @@ struct DisplayBuffers {
                 // same slot so the other two retain their damage history.
                 if (slot.busy || (visual.composed() && front && !front->busy && &slot != front) ||
                     (!visual.composed() && &slot == front)) continue;
-                if (!slot.allocate(shm, width, height, visual.composed() || visual.alpha_side)) return false;
-                paint(slot);
+                if (!slot.allocate(shm, nw, nh, visual.composed() || visual.alpha_side)) return false;
+                paint(slot, true);
                 front_dpi = int(units.dpi);
                 if (scale.viewport) dpi = front_dpi;
                 refreshed = true;
@@ -279,8 +311,8 @@ struct DisplayBuffers {
             w = lw * f;
             h = lh * f;
         } else if (ready) {
-            w = width;
-            h = height;
+            w = nw;
+            h = nh;
         } else if (front || visual.composed()) {
             if (!front) dpi = units.dpi;
             w = std::max(1, density_edge(lw, 96, dpi));
@@ -312,12 +344,12 @@ struct DisplayBuffers {
             if (!slot->allocate(shm, w, h, visual.composed() || visual.alpha_side)) return false;
             if (ready) {
                 if (!geometry && !cpu_preview) {
-                    damage = {int(int64_t(changed.left) * lw / width), int(int64_t(changed.top) * lh / height),
-                              int((int64_t(changed.right) * lw + width - 1) / width),
-                              int((int64_t(changed.bottom) * lh + height - 1) / height)};
+                    damage = {int(int64_t(changed.left) * lw / nw), int(int64_t(changed.top) * lh / nh),
+                              int((int64_t(changed.right) * lw + nw - 1) / nw),
+                              int((int64_t(changed.bottom) * lh + nh - 1) / nh)};
                 }
                 if (!visual.composed()) {
-                    paint(*slot);
+                    paint(*slot, native);
                     front_dpi = scale.viewport ? int(units.dpi) : dpi;
                 } else if (w != front->width || h != front->height) {
                     grid = preview_grid(state, front->width, front->height, w, h, front_dpi);

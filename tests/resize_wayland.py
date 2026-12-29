@@ -17,6 +17,7 @@ from wayland_dpi import virtual_pointer
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
 APPS = {
     'user_seamless': ['build/tests/user_seamless.exe', '--interactive'],
+    'user_dpi_pmv2': ['build/tests/user_dpi_pmv2.exe', '192', '--odd'],
     'notepad': [ROOT / 'Windows/System32/notepad.exe'],
     'regedit': [ROOT / 'Windows/regedit.exe'],
 }
@@ -167,6 +168,30 @@ def process(args, env):
                 p.wait()
 
 
+def verify_odd_pixels(path, ipc, rect):
+    # At 2x the 287x191 guest must occupy 288x192 physical pixels without
+    # filtering either stripe. The last column and row follow a partial paint.
+    x, y = rect['x'], rect['y']
+    red, green, blue = (bytes.fromhex(c) for c in ('ff0000', '00ff00', '0000ff'))
+
+    def check(right):
+        with screenshot(path) as (_, _, pixel):
+            def at(i, j):
+                return pixel(2*x+i, 2*y+j)
+            if at(287, 191) != right:
+                return False
+            assert [at(i, 100) for i in (71, 72, 73)] == [red, green, red]
+            assert [at(200, j) for j in (95, 96, 97)] == [right, green, right]
+            return True
+
+    until(lambda: check(blue), lambda: 'odd initial frame')
+    pointer, _ = virtual_pointer(path)
+    with pointer:
+        ipc(f'seat seat0 cursor set {x+100} {y+50}')
+        until(lambda: check(red), lambda: 'odd partial repaint')
+    print('user_dpi_pmv2 192 dpi odd stripes and hover ok')
+
+
 def run(tmp, app, scale, mode):
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='1', NTEMU_DISPLAY='wayland',
@@ -216,6 +241,9 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         win = until(lambda: next(windows(ipc('-t', 'get_tree')), None), lambda: app + ' window')
         target = f"[con_id={win['id']}]"
         ipc(target + ' focus, move position center')
+        if app == 'user_dpi_pmv2':
+            rect = next(windows(ipc('-t', 'get_tree')))['rect']
+            return verify_odd_pixels(path, ipc, rect)
 
         def resize(w, h):
             ipc(f'{target} resize set width {w} px height {h} px, move position center')
@@ -282,6 +310,6 @@ if __name__ == '__main__':
     parser.add_argument('--scale', type=float, choices=(1, 1.5, 2, 3), action='append')
     args = parser.parse_args()
     for app in args.app or ['user_seamless']:
-        for scale in args.scale or [1, 1.5, 2, 3]:
+        for scale in ([2] if app == 'user_dpi_pmv2' else args.scale or [1, 1.5, 2, 3]):
             with tempfile.TemporaryDirectory(prefix='ntemu-resize-') as folder:
                 run(Path(folder), app, scale, args.mode)

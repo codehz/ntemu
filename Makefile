@@ -191,6 +191,7 @@ build/tests/user_dpi_pmv2.exe: tests/guest/user_dpi.c tests/guest/win.h tests/gu
 .PHONY: wayland-dpi
 wayland-dpi: all build/tests/user_dpi.exe build/tests/user_dpi_pmv2.exe
 	python3 tests/wayland_dpi.py
+	python3 tests/resize_wayland.py --app user_dpi_pmv2
 
 GUI_TESTS += user_shortcut
 GUI_TESTS += user_metrics

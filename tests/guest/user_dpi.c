@@ -71,11 +71,11 @@ API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
 API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 
 static unsigned dpi = 96, paints;
-static BOOL interactive, flipped, done;
+static BOOL interactive, odd, flipped, done;
 static HANDLE child, grandchild;
 static unsigned phase;
 
-// [expected-system-dpi] [--interactive]; accept quoted arguments too.
+// [expected-system-dpi] [--interactive|--odd]; accept quoted arguments too.
 static void options(void) {
     const WORD* p = GetCommandLineW();
     BOOL have_dpi = 0;
@@ -93,7 +93,8 @@ static void options(void) {
         }
         if (!arg) continue;
         if (*start == '-') {
-            const WORD* flag = L"--interactive";
+            odd = end - start == 5;
+            const WORD* flag = odd ? L"--odd" : L"--interactive";
             while (start != end && *flag && *flag == *start) ++start, ++flag;
             CHECK(start == end && !*flag && !interactive);
             interactive = 1;
@@ -199,7 +200,13 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         fill(dc, 144, 288, right);
         // A native projection preserves the one-device-pixel stripe.
         fill(dc, 72, 73, 0x00ff00);
-        if (paint.rect.left == 0 && paint.rect.top == 0 &&
+        if (odd) {
+            Rect stripe = {0, 96, 288, 97};
+            HANDLE brush = CreateSolidBrush(0x00ff00);
+            CHECK(brush && FillRect(dc, &stripe, brush));
+            CHECK(DeleteObject(brush));
+        }
+        if (!odd && paint.rect.left == 0 && paint.rect.top == 0 &&
             paint.rect.right == 288 && paint.rect.bottom == 192) {
             CHECK(GetPixel(dc, 0, 0) == left && GetPixel(dc, 143, 96) == left);
             CHECK(GetPixel(dc, 72, 96) == 0x00ff00 && GetPixel(dc, 73, 96) == left);
@@ -209,6 +216,13 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         CHECK(EndPaint(hwnd, &paint));
         return 0;
     }
+    case 0x200: // WM_MOUSEMOVE
+        if (odd && !flipped && (unsigned short)lp == 200 && (unsigned short)(lp >> 16) == 100) {
+            Rect patch = {140, 90, 287, 191};
+            flipped = 1;
+            CHECK(InvalidateRect(hwnd, &patch, 0));
+        }
+        break;
     case WM_CLOSE:
         done = 1;
         return 0;
@@ -226,15 +240,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-void mainCRTStartup(void) {
-    options();
-    thread_context(INITIAL);
-    HANDLE screen = GetDC(0);
-    CHECK(screen && GetDeviceCaps(screen, 88) == (int)GetDpiForSystem());
-    CHECK(GetDeviceCaps(screen, 8) == GetSystemMetrics(0));
-    CHECK(ReleaseDC(0, screen));
-    register_class(L"NtemuDpi", proc);
-    HANDLE first = popup(INITIAL);
+static void check_contexts(HANDLE first) {
     CHECK(!SetProcessDpiAwarenessContext(OTHER));
     HANDLE original = SetThreadDpiAwarenessContext(OTHER);
     CHECK(AreDpiAwarenessContextsEqual(original, INITIAL));
@@ -266,15 +272,29 @@ void mainCRTStartup(void) {
     thread_context(INITIAL);
     window_context(first, INITIAL);
     geometry(first, 96);
+}
 
-    if (interactive && INITIAL == PMV2) {
+void mainCRTStartup(void) {
+    options();
+    thread_context(INITIAL);
+    HANDLE screen = GetDC(0);
+    CHECK(screen && GetDeviceCaps(screen, 88) == (int)GetDpiForSystem());
+    CHECK(GetDeviceCaps(screen, 8) == GetSystemMetrics(0));
+    CHECK(ReleaseDC(0, screen));
+    register_class(L"NtemuDpi", proc);
+    HANDLE first = popup(INITIAL);
+
+    if (odd) {
+        CHECK(SetWindowPos(first, 0, 0, 0, 287, 191, 0x16));
+    } else check_contexts(first);
+    if (interactive && !odd && INITIAL == PMV2) {
         child = create_window(L"NtemuDpi", L"child", first);
         grandchild = create_window(L"NtemuDpi", L"grandchild", child);
     }
     ShowWindow(first, 5);
     paints = 0;
     CHECK(InvalidateRect(first, 0, 0));
-    CHECK(UpdateWindow(first) && paints);
+    CHECK(UpdateWindow(first) && (odd || paints));
     if (interactive) test_out("DPI ready: Space/click swaps colors, Esc closes\n");
     while (interactive && !done) {
         Msg msg;

@@ -305,4 +305,6 @@ Regedit 可从 `HKLM\SOFTWARE\Classes` 和 `HKEY_CLASSES_ROOT` 继续展开子�
 
 原生 Wayland 将窗口绘制像素与合成器逻辑尺寸分开，按输出变化通知 Per-Monitor 窗口。PMv2 子树先自下而上通知 `WM_DPICHANGED_BEFOREPARENT`，再向顶层发送带建议矩形的 `WM_DPICHANGED`，最后自上而下通知 `WM_DPICHANGED_AFTERPARENT`。嵌套窗口过程按目标窗口切换 DPI 上下文，返回后恢复调用者。
 
+原生 Wayland 下，窗口尺寸换算为整数逻辑尺寸时，取整差额只在右边缘和下边缘处理。例如 200% 缩放时，奇数宽高的字体对话框和 `winver` 不再因多出一列或一行而整窗拉伸。`make wayland-dpi` 在隔离 Sway 中检查 287×191 窗口首次显示及鼠标悬停局部重绘后的横纵单像素线和右下角颜色。
+
 `make wayland-dpi` 用隔离 Sway headless 双屏检查 96 → 192 → 144 → 96 DPI 的缓冲区、逻辑尺寸、点击坐标及三层窗口消息顺序，并以未声明感知的窗口作对照。此测试不代表实体多屏视觉验收。X11 仍使用全屏统一 DPI；Wayland 缺少顶层窗口全局位置，不能保证建议矩形的屏幕原点与合成器一致。
