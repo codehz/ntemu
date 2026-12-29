@@ -187,7 +187,14 @@ GUI_TESTS += user_dib
 GUI_TESTS += user_blit user_gradient
 GUI_TESTS += user_dc
 GUI_TESTS += user_control
-GUI_TESTS += user_dialog user_file_dialog user_ole
+GUI_TESTS += user_dialog user_dlu user_file_dialog user_ole
+.PHONY: user-dlu
+user-dlu: all build/tests/user_dlu.exe
+	@set -e; for dpi in 96 120 144 168 192; do \
+		NTEMU_DISPLAY=headless NTEMU_HEADLESS_DPI=$$dpi \
+		NTEMU_SERVER="$$PWD/build/dlu-$$$$-$$dpi.sock" \
+		build/ntemu --log 0 build/tests/user_dlu.exe --dpi=$$dpi; \
+	done
 build/tests/user_ole.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libole32.a
 build/tests/user_file_dialog.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libcomdlg32.a /usr/lib/wine/x86_64-windows/libcomctl32.a
 GUI_TESTS += user_controls
