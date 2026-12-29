@@ -149,8 +149,6 @@ struct Api {
     Point start;
     i32 width, height;
     bool manual, external;
-    Point drop;
-    u32 modifiers;
     u32 count;
     Member members[limit];
 };
@@ -211,8 +209,9 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
         if (!i || x > right) right = x;
         if (!i || y > bottom) bottom = y;
     }
+    if (!api->manual) return 2;
     auto spacing = send(list, 0x1033, 0, 0);
-    i32 cx = grid && api->manual ? u16(spacing) : 1, cy = grid && api->manual ? u16(spacing >> 16) : 1;
+    i32 cx = grid ? u16(spacing) : 1, cy = grid ? u16(spacing >> 16) : 1;
     if (!cx || !cy) return 0;
     bool dropped = false;
     {
@@ -229,15 +228,8 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
                 if (api->owner() != list) break;
                 i32 x = i16(msg.lp), y = i16(msg.lp >> 16);
                 if (x < 0 || y < 0 || x >= api->width || y >= api->height) {
-                    if (msg.code == 0x200) continue;
-                    api->drop = msg.pt;
-                    api->modifiers = msg.wp;
-                    api->external = true;
+                    api->external = msg.code == 0x200;
                     break;
-                }
-                if (!api->manual) {
-                    if (msg.code == 0x202) break;
-                    continue;
                 }
                 if (grid && msg.code == 0x200) continue;
                 // Clamp a single delta in whole grid steps, including for
@@ -329,8 +321,6 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
             auto& vm = AddressSpace::get();
             if (success == 2 && it != layouts.end() && vm.readable(ptr, sizeof(Api))) {
                 auto& snapshot = *gp<Api>(ptr);
-                auto point = snapshot.drop;
-                bool copy = snapshot.modifiers & 8;
                 auto& layout = it->second;
                 std::vector<std::u16string> names;
                 for (unsigned i = 0; i < std::min(snapshot.count, limit); ++i) {
@@ -352,7 +342,7 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
                 vm.free(base, size, 0x8000);
                 auto source = lookup(hwnd);
                 if (source.error || !complete) return result;
-                return drop_files(end, source.window, layout.path, names, point.x, point.y, copy);
+                return drop_files(end, source.window, layout.path, names);
             }
             if (success && it != layouts.end() && vm.readable(ptr, sizeof(Api))) {
                 auto& layout = it->second;

@@ -95,6 +95,8 @@ u64 receive(Call& c, bool blocking) {
                 continue;
             }
             if (removed) observe_removed_message(m);
+            if (removed && (m.message == 0x200 || m.message == 0x202 || (m.message == 0x100 && m.wparam == 27)))
+                drag_motion(m);
             // Nonclient updates are sent, not posted. Let the guest override
             // the standard frame before resuming the interrupted message pump.
             if (removed && (m.message == 0x85 || m.message == 0xa1 || m.message == 0xa3)) {

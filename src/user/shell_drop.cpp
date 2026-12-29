@@ -6,14 +6,97 @@
 
 namespace nt::messages {
 namespace {
-// Only the STDOBJREF crosses the desktop boundary. Build a local OBJREF
-// stream in guest memory and let COMBASE resolve the exporter and proxy.
 struct Reference {
     u32 signature, kind, iid[4];
     u64 standard[5];
     u32 bindings;
 };
 static_assert(offsetof(Reference, bindings) == 64);
+
+using Release = u32 (__attribute__((ms_abi)) *)(void*);
+using DragMessage = i32 (__attribute__((ms_abi)) *)(void*, u64, u64, void*, u32, u32, u64, u32*, u32, void*);
+struct Source {
+    void** methods;
+    u32 refs, keys, effect, feedback;
+    using Stream = void*** (__attribute__((ms_abi)) *)(const void*, u32);
+    using Unmarshal = i32 (__attribute__((ms_abi)) *)(void*, const u32*, void*);
+    Stream stream;
+    Unmarshal unmarshal;
+    Reference reference;
+    u64 point, hover, current;
+    void*** proxy;
+    void*** data;
+    u32 accepted;
+    bool cancelled;
+};
+
+__attribute__((ms_abi, no_stack_protector))
+u32 retain(Source* s) { return ++s->refs; }
+
+__attribute__((ms_abi, no_stack_protector))
+u32 release(Source* s) { return --s->refs; }
+
+__attribute__((ms_abi, no_stack_protector))
+u32 query(Source* s, const u32* iid, void** out) {
+    *out = nullptr;
+    if ((iid[0] && iid[0] != 0x121) || iid[1] || iid[2] != 0xc0 || iid[3] != 0x46000000)
+        return 0x80004002;
+    retain(s);
+    *out = s;
+    return 0;
+}
+
+// The desktop broker supplies a Windows OLE window wrapper (IID 160).
+// Only the source STA calls it; the server never runs a guest callback.
+__attribute__((ms_abi, no_stack_protector))
+i32 notify(Source* s, u32 op) {
+    auto drag = reinterpret_cast<DragMessage>((*s->proxy)[3]);
+    u32 effect = 3;
+    auto hr = drag(s->proxy, 0, s->current, nullptr, op, s->keys, s->point, &effect, 0, op == 1 ? s->data : nullptr);
+    s->accepted = hr < 0 ? 0 : effect & 3;
+    if (op == 1 || op == 2) s->feedback |= s->accepted;
+    return hr;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+void detach(Source* s, bool drop) {
+    if (!s->proxy) return;
+    bool commit = drop && s->accepted;
+    notify(s, commit ? 4 : 3);
+    if (commit) s->effect = s->accepted;
+    reinterpret_cast<Release>((*s->proxy)[2])(s->proxy);
+    s->proxy = nullptr;
+    s->accepted = 0;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+u32 continue_drag(Source* s, int escape, u32 keys) {
+    s->keys = keys;
+    if (escape || s->cancelled || (keys & 2)) return 0x40101;
+    if (s->current != s->hover) {
+        detach(s, false);
+        s->current = s->hover;
+        if (s->current) {
+            auto stream = s->stream(&s->reference, 68);
+            if (stream) {
+                auto hr = s->unmarshal(stream, s->reference.iid, &s->proxy);
+                reinterpret_cast<Release>((*stream)[2])(stream);
+                if (hr >= 0 && notify(s, 1) < 0) {
+                    reinterpret_cast<Release>((*s->proxy)[2])(s->proxy);
+                    s->proxy = nullptr;
+                }
+            }
+        }
+    }
+    if (s->proxy) notify(s, 2);
+    return keys & 1 ? 0 : 0x40100;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+u32 feedback(Source* s, u32 effect) {
+    s->feedback |= effect | s->accepted;
+    return 0x40102; // DRAGDROP_S_USEDEFAULTCURSORS
+}
 
 struct Drop {
     using Parse = void* (__attribute__((ms_abi)) *)(const char16_t*);
@@ -23,12 +106,9 @@ struct Drop {
     using Query = u32 (__attribute__((ms_abi)) *)(u64, u32, char16_t*, u32);
     using Copy = int (__attribute__((ms_abi)) *)(const char16_t*, const char16_t*, int);
     using Move = int (__attribute__((ms_abi)) *)(const char16_t*, const char16_t*);
-    using Stream = void*** (__attribute__((ms_abi)) *)(const void*, u32);
-    using Unmarshal = i32 (__attribute__((ms_abi)) *)(void*, const u32*, void*);
-    Stream stream;
-    Unmarshal unmarshal;
-    Reference reference;
-    u64 point, hwnd;
+    using Drag = i32 (__attribute__((ms_abi)) *)(void*, Source*, u32, u32*);
+    Drag drag;
+    Source source;
     Parse parse;
     Last last;
     Free free, release;
@@ -42,13 +122,11 @@ struct Drop {
     void* children[256];
     char16_t names[256][260];
 };
+thread_local Drop* active_drag;
+thread_local u32 drag_dpi;
 
 __attribute__((ms_abi, no_stack_protector))
-u64 deliver(Drop* d, u32 copy, u64, u64) {
-    struct Format { u64 type, device; u32 aspect, index, medium, pad; };
-    struct Medium { u64 type, data, owner; };
-    using GetData = i32 (__attribute__((ms_abi)) *)(void*, Format*, Medium*);
-    using Release = u32 (__attribute__((ms_abi)) *)(void*);
+u64 deliver(Drop* d, u32, u64, u64) {
     auto parent = d->parse(d->folder);
     if (!parent) return 0x80070003;
     unsigned length = 0;
@@ -66,39 +144,37 @@ u64 deliver(Drop* d, u32 copy, u64, u64) {
     const u32 iid[] = {0x10e, 0, 0xc0, 0x46000000}; // IID_IDataObject
     void*** data = nullptr;
     i32 status = count == d->count ? d->create(parent, count, d->children, nullptr, iid, &data) : -1;
-    if (status >= 0 && d->reference.signature) {
-        // Windows 11 registers the OLE drag window wrapper (IID 160).
-        // Its STA owns IDropTarget and retains IDataObject until leave/drop.
-        using Drag = i32 (__attribute__((ms_abi)) *)(void*, u64, u64, void*, u32, u32, u64, u32*, u32, void*);
-        auto stream = d->stream(&d->reference, 68);
-        void*** target = nullptr;
-        status = stream ? d->unmarshal(stream, d->reference.iid, &target) : i32(0x8007000e);
-        if (stream) reinterpret_cast<Release>((*stream)[2])(stream);
-        if (status >= 0) {
-            u32 keys = copy ? 8 : 0, allowed = copy ? 1 : 3, effect = allowed;
-            auto drag = reinterpret_cast<Drag>((*target)[3]);
-            status = drag(target, 0, d->hwnd, nullptr, 1, keys | 1, d->point, &effect, 0, data);
-            if (status >= 0) {
-                effect = allowed;
-                status = drag(target, 0, d->hwnd, nullptr, 2, keys | 1, d->point, &effect, 0, nullptr);
-                if (status >= 0 && (effect & allowed)) {
-                    effect = allowed;
-                    status = drag(target, 0, d->hwnd, nullptr, 4, keys, d->point, &effect, 0, nullptr);
-                } else {
-                    drag(target, 0, d->hwnd, nullptr, 3, keys, d->point, &effect, 0, nullptr);
-                    if (status >= 0) status = 0x40101;
-                }
-            }
-            reinterpret_cast<Release>((*target)[2])(target);
-        }
-        reinterpret_cast<Release>((*data)[2])(data);
-    } else if (status >= 0) {
+    if (status >= 0) {
+        void* methods[]{reinterpret_cast<void*>(query), reinterpret_cast<void*>(retain),
+                        reinterpret_cast<void*>(release), reinterpret_cast<void*>(continue_drag),
+                        reinterpret_cast<void*>(feedback)};
+        d->source.methods = methods;
+        d->source.refs = 1;
+        d->source.data = data;
+        status = d->drag(data, &d->source, 3, &d->source.effect);
+        if (d->source.cancelled) status = 0x40101;
+        detach(&d->source, status == 0x40100 && !d->source.effect && d->source.current == d->source.hover);
+    }
+    while (count) d->free(d->absolute[--count]);
+    d->free(parent);
+    return u32(status);
+}
+
+__attribute__((ms_abi, no_stack_protector))
+u64 finish(Drop* d, u32, u64, u64) {
+    auto data = d->source.data;
+    bool copy = d->source.keys & 8;
+    i32 status = 0;
+    struct Format { u64 type, device; u32 aspect, index, medium, pad; };
+    struct Medium { u64 type, data, owner; };
+    using GetData = i32 (__attribute__((ms_abi)) *)(void*, Format*, Medium*);
+    if (d->prefix) {
         Format format{15, 0, 1, UINT32_MAX, 1, 0}; // CF_HDROP, DVASPECT_CONTENT, TYMED_HGLOBAL
         Medium medium{};
         status = reinterpret_cast<GetData>((*data)[3])(data, &format, &medium);
         if (status >= 0) {
-            if (d->query(medium.data, UINT32_MAX, nullptr, 0) != count) status = -2;
-            for (u32 i = 0; status >= 0 && i < count; ++i) {
+            if (d->query(medium.data, UINT32_MAX, nullptr, 0) != d->count) status = -2;
+            for (u32 i = 0; status >= 0 && i < d->count; ++i) {
                 auto n = d->query(medium.data, i, d->path, 1284);
                 if (!n || n >= 1283) { status = -3; break; }
                 auto end = n;
@@ -110,30 +186,48 @@ u64 deliver(Drop* d, u32 copy, u64, u64) {
             }
             d->release(&medium);
         }
-        reinterpret_cast<Release>((*data)[2])(data);
     }
-    while (count) d->free(d->absolute[--count]);
-    d->free(parent);
+    reinterpret_cast<Release>((*data)[2])(data);
     return u32(status);
 }
 } // namespace
 
-u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
-               const std::vector<std::u16string>& files, i32 x, i32 y, bool copy) {
+void drag_motion(const PostedMessage& msg) {
+    if (!active_drag) return;
+    if (msg.message == 0x100) {
+        active_drag->source.cancelled = true;
+        return;
+    }
     WindowRequest hit{WindowOp::Input};
     hit.index = 3;
     hit.flags = 2;
-    hit.window.dpi = list.dpi;
-    hit.window.x = x;
-    hit.window.y = y;
+    hit.window.dpi = drag_dpi;
+    hit.window.x = msg.x;
+    hit.window.y = msg.y;
     WindowRequest target{WindowOp::GetDropFolder};
     target.window.hwnd = client().window(hit).value;
-    if (!target.window.hwnd || target.window.hwnd == list.hwnd) return 0;
     auto result = client().window(target);
+    auto& d = *active_drag;
+    auto& s = d.source;
+    s.point = u32(msg.x) | (u64(u32(msg.y)) << 32);
     auto& folder = result.window.title;
-    bool native = folder.empty() && result.handles.size() == 5;
-    if ((!native && folder.empty()) || folder == source || source.empty() || folder.size() >= 1024 || source.size() >= 1024 ||
-        files.empty() || files.size() > 256) return 0;
+    u64 hover = folder.empty() && result.handles.size() == 5 ? result.value : 0;
+    if (s.hover != hover) {
+        LOG_TRACE("[shell] OLE hover %lx -> %lx at %d,%d", s.hover, hover, msg.x, msg.y);
+        s.hover = hover;
+        if (hover) std::copy(result.handles.begin(), result.handles.end(), s.reference.standard);
+    }
+    if (msg.message == 0x202 && !folder.empty() && folder.size() < 1024 && folder != d.folder) {
+        std::copy(folder.begin(), folder.end(), d.destination);
+        d.prefix = folder.size();
+        d.destination[d.prefix++] = u'\\';
+    }
+}
+
+u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
+               const std::vector<std::u16string>& files) {
+    if (source.empty() || source.size() >= 1024 || files.empty() || files.size() > 256) return 0;
+    if (active_drag) return 0;
     auto& vm = AddressSpace::get();
     u64 ptr = 0, bytes = sizeof(Drop);
     if (!ok(vm.allocate(ptr, bytes, 0x3000, 4))) return 0;
@@ -150,40 +244,43 @@ u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
             d.query = reinterpret_cast<Drop::Query>(pe_export(base, "DragQueryFileW"));
         } else if (path.ends_with(u"\\SYSTEM32\\OLE32.DLL")) {
             d.release = reinterpret_cast<Drop::Free>(pe_export(base, "ReleaseStgMedium"));
-        } else if (native && path.ends_with(u"\\SYSTEM32\\COMBASE.DLL")) {
-            d.unmarshal = reinterpret_cast<Drop::Unmarshal>(pe_export(base, "CoUnmarshalInterface"));
-        } else if (native && path.ends_with(u"\\SYSTEM32\\SHLWAPI.DLL")) {
-            d.stream = reinterpret_cast<Drop::Stream>(pe_export(base, "SHCreateMemStream"));
+            d.drag = reinterpret_cast<Drop::Drag>(pe_export(base, "DoDragDrop"));
+        } else if (path.ends_with(u"\\SYSTEM32\\COMBASE.DLL")) {
+            d.source.unmarshal = reinterpret_cast<Source::Unmarshal>(pe_export(base, "CoUnmarshalInterface"));
+        } else if (path.ends_with(u"\\SYSTEM32\\SHLWAPI.DLL")) {
+            d.source.stream = reinterpret_cast<Source::Stream>(pe_export(base, "SHCreateMemStream"));
         } else if (path.ends_with(u"\\SYSTEM32\\KERNEL32.DLL")) {
             d.copy = reinterpret_cast<Drop::Copy>(pe_export(base, "CopyFileW"));
             d.move = reinterpret_cast<Drop::Move>(pe_export(base, "MoveFileW"));
         }
     }
-    if (!d.parse || !d.last || !d.free || !d.create ||
-        (native ? (!d.stream || !d.unmarshal) : (!d.query || !d.release || !d.copy || !d.move))) {
+    if (!d.parse || !d.last || !d.free || !d.create || !d.drag || !d.query || !d.release || !d.copy || !d.move ||
+        !d.source.stream || !d.source.unmarshal) {
         bytes = 0;
         vm.free(ptr, bytes, 0x8000);
         return 0;
     }
     std::copy(source.begin(), source.end(), d.folder);
-    if (native) {
-        d.reference = {0x574f454d, 1, {0x160, 0, 0xc0, 0x46000000}, {}, 0};
-        d.hwnd = result.value;
-        std::copy(result.handles.begin(), result.handles.end(), d.reference.standard);
-        d.point = u32(x) | (u64(u32(y)) << 32);
-    }
-    std::copy(folder.begin(), folder.end(), d.destination);
-    d.prefix = folder.size();
-    d.destination[d.prefix++] = u'\\';
     for (auto& name : files) std::copy(name.begin(), name.end(), d.names[d.count++]);
     auto entry = list;
     entry.hwnd = ptr;
     entry.proc = reinterpret_cast<u64>(deliver);
-    return call_window_proc(c, entry, copy, 0, 0, [ptr](Call&, u64 result) {
-        LOG_TRACE("[shell] OLE file drop status %x", u32(result));
-        u64 base = ptr, size = 0;
-        AddressSpace::get().free(base, size, 0x8000);
-        return u64(0);
+    d.source.reference = {0x574f454d, 1, {0x160, 0, 0xc0, 0x46000000}, {}, 0};
+    drag_dpi = list.dpi;
+    active_drag = &d;
+    return call_window_proc(c, entry, 0, 0, 0, [ptr, entry](Call& next, u64 result) mutable -> u64 {
+        active_drag = nullptr;
+        auto& d = *gp<Drop>(ptr);
+        LOG_TRACE("[shell] DoDragDrop %x effect %x feedback %x", u32(result), d.source.effect, d.source.feedback);
+        auto cleanup = [ptr](Call&, u64) -> u64 {
+            u64 base = ptr, size = 0;
+            AddressSpace::get().free(base, size, 0x8000);
+            return 0;
+        };
+        if (!d.source.data) return cleanup(next, result);
+        if (u32(result) != 0x40100 || d.source.effect) d.prefix = 0;
+        entry.proc = reinterpret_cast<u64>(finish);
+        return call_window_proc(next, entry, 0, 0, 0, cleanup);
     });
 }
 } // namespace nt::messages
