@@ -1,4 +1,5 @@
 #include "fs.hpp"
+#include <filesystem>
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -303,6 +304,18 @@ std::u16string dos_to_nt(const std::u16string& dos) {
     return u"\\??\\C:\\" + dos;
 }
 
+std::u16string host_filename(const std::string& name) {
+    for (unsigned char c : name) {
+        if (c < 128) continue;
+        try {
+            return std::filesystem::path(name).u16string();
+        } catch (const std::filesystem::filesystem_error&) {
+            break;
+        }
+    }
+    return widen(name);
+}
+
 std::u16string host_to_dos(const std::string& host) {
     std::string trailing = host;
     while (trailing.size() > 1 && trailing.back() == '/') trailing.pop_back();
@@ -310,10 +323,10 @@ std::u16string host_to_dos(const std::string& host) {
     if (!g_root.empty() && trailing.compare(0, g_root.size(), g_root) == 0 &&
         (trailing.size() == g_root.size() || trailing[g_root.size()] == '/')) {
         out = u"C:";
-        out += widen(trailing.substr(g_root.size()));
+        out += host_filename(trailing.substr(g_root.size()));
     } else {
         out = u"Z:";
-        out += widen(trailing);
+        out += host_filename(trailing);
     }
     for (char16_t& c : out)
         if (c == u'/') c = u'\\';

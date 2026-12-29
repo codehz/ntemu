@@ -95,6 +95,13 @@ const WindowInfo* WindowStore::get(u64 hwnd) const {
     return it == nodes_.end() ? nullptr : &it->second.info;
 }
 
+u64 WindowStore::queue_drop(u64 hwnd, std::u16string uris) {
+    auto& drops = nodes_.at(hwnd).drops;
+    if (drops.size() >= 16) return 0;
+    drops.emplace(++next_drop_, std::move(uris));
+    return next_drop_;
+}
+
 void WindowStore::set_drop_target(u64 hwnd, const u8* reference) {
     auto& target = nodes_.at(hwnd).drop_target;
     target.resize(reference ? 5 : 0);
@@ -234,6 +241,12 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == TakeHostDrop) {
+        if (pid != w.pid || tid != w.tid) return failure(denied);
+        auto drop = node->drops.extract(req.value);
+        if (!drop.empty()) reply.window.title = std::move(drop.mapped());
+        return reply;
+    }
     if (req.op == SetDropFolder || req.op == GetDropFolder) {
         if (req.op == GetDropFolder) {
             // A registered ancestor can own the entire application client area.

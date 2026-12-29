@@ -198,7 +198,7 @@ NTSTATUS query_directory(Call& c, bool extended) {
                 resume = de->d_off;
                 continue;
             }
-            std::u16string name = widen(std::string(dname));
+            std::u16string name = host_filename(dname);
             if (!pattern.empty() && !wildcard_match(name, pattern)) {
                 resume = de->d_off;
                 continue;

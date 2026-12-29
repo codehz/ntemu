@@ -210,7 +210,10 @@ public:
         }
     }
 
-    bool event(const xcb_generic_event_t* raw, const DisplayPacket& win, i32 origin_x, i32 origin_y, const XDpi& dpi) {
+    bool captured(xcb_window_t xid) const { return grabbed == xid; }
+
+    bool event(const xcb_generic_event_t* raw, const DisplayPacket& win, i32 origin_x, i32 origin_y,
+               const XDpi& dpi, u32 flags = 0) {
         int type = raw->response_type & 127;
         if (context && type == base) {
             reload();
@@ -221,6 +224,7 @@ public:
         p.kind = DisplayPacket::Message;
         p.hwnd = win.hwnd;
         p.projection = win.projection;
+        p.flags = flags;
         switch (type) {
             case XCB_KEY_PRESS:
             case XCB_KEY_RELEASE: {

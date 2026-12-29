@@ -78,6 +78,8 @@ u64 receive(Call& c, bool blocking) {
             auto& m = reply.msg;
             input_message(m);
             bool removed = blocking || (request.flags & 1);
+            if (removed && !m.message && m.cookie)
+                return receive_drop(c, m, [blocking](Call& next, u64) { return receive(next, blocking); });
             bool timer = m.message == 0x118 && m.wparam == folder_timer;
             bool shortcut = m.message == 0x100 && (m.wparam == 0x71 || m.wparam == 0x74);
             if (removed && (timer || shortcut) && watches_folder(m.hwnd)) {

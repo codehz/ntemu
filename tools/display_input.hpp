@@ -73,7 +73,7 @@ private:
     void motion(wl_fixed_t sx, wl_fixed_t sy) {
         surface_x = sx;
         surface_y = sy;
-        mouse(0x200);
+        if (!drag_origin) mouse(0x200);
     }
 
     void button(u32 code, u32 id, bool down) {
@@ -82,6 +82,7 @@ private:
         static constexpr u32 messages[] = {0x201, 0x204, 0x207, 0x20b, 0x20b};
         unsigned index = code - 0x110;
         if (!hover || index >= 5) return;
+        if (!index && (drag_origin || (!down && !(buttons & 1)))) return;
         if (down) buttons |= masks[index];
         else buttons &= ~masks[index];
         if (!index) serial = down ? id : 0;

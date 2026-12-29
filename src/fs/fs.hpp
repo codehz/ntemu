@@ -34,6 +34,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_path, ResolvedPath& out);
 
 std::u16string dos_to_nt(const std::u16string& dos);
 std::u16string host_to_dos(const std::string& host);
+std::u16string host_filename(const std::string& name);
 std::u16string device_path(const std::u16string& nt);
 NTSTATUS namespace_path(u64 attrs, std::u16string& path);
 

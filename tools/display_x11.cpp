@@ -5,6 +5,7 @@
 #include "display_x11_surface.hpp"
 #include "display_backend.hpp"
 #include "display_x11_clipboard.hpp"
+#include "display_x11_drag.hpp"
 #include <xcb/xcb.h>
 #include <algorithm>
 #include <cstdio>
@@ -53,6 +54,8 @@ struct XHost {
     std::map<xcb_window_t, u64> handles;
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
     XClipboard clipboard{c, screen->root, [this](const char* name) { return atom(name); }};
+    XDrag drag{c, screen->root, [this](const char* name) { return atom(name); }};
+    u64 guest_effect{};
 
     u8 depth = screen->root_depth;
     xcb_visualid_t visual = screen->root_visual;
@@ -214,6 +217,7 @@ struct XHost {
             if (present_opcode) w.surface.subscribe(c, w.xid);
 #endif
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
+            drag.advertise(w.xid);
         }
         if (create || rescale || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
             hints(w, p);
@@ -301,13 +305,20 @@ struct XHost {
             static constexpr u32 directions[] = {8, 1, 5, 8, 7, 0, 6, 8, 3, 2, 4};
             auto pos = xcb_query_pointer_reply(c, xcb_query_pointer(c, w.xid), nullptr);
             if (pos && p.wp < std::size(directions)) {
+                drag.lost(w.xid);
                 input.ungrab();
                 wm(w.xid, "_NET_WM_MOVERESIZE", {u32(pos->root_x), u32(pos->root_y), directions[p.wp], 1, 1});
             }
             free(pos);
         }
-        if (p.kind == DisplayPacket::Capture) input.capture(w.xid, w.state, p.wp);
-        if (p.kind == DisplayPacket::DragCursor) input.drag_cursor(w.xid, screen, p.wp);
+        if (p.kind == DisplayPacket::Capture) {
+            if (!p.wp) drag.lost(w.xid);
+            input.capture(w.xid, w.state, p.wp);
+        }
+        if (p.kind == DisplayPacket::DragCursor) {
+            guest_effect = p.wp;
+            input.drag_cursor(w.xid, screen, drag.cursor(w.xid, p));
+        }
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
         if (p.kind == DisplayPacket::Pixels && p.render_dpi == w.state.render_dpi &&
@@ -319,6 +330,7 @@ struct XHost {
             w.surface.update(c, w.xid, depth, p, fd, dpi);
         }
         if (p.kind == DisplayPacket::Hide) {
+            drag.hide(w.xid);
 #ifdef HAVE_XIM
             input.xim.leave(w.xid);
 #endif
@@ -333,6 +345,10 @@ struct XHost {
 #ifdef HAVE_XIM
         if (input.xim.filter(e)) return;
 #endif
+        if (drag.event(e, [&](xcb_window_t xid) -> XWindow* {
+                auto it = handles.find(xid);
+                return it == handles.end() ? nullptr : &windows.at(it->second);
+            }, [&](xcb_window_t xid, bool accepted) { input.drag_cursor(xid, screen, accepted); })) return;
         if (clipboard.event(e)) return;
         auto type = e->response_type & 127;
 #ifdef HAVE_XCB_PRESENT
@@ -393,7 +409,16 @@ struct XHost {
             auto& w = windows.at(dest->second);
             if (type == XCB_BUTTON_PRESS && w.unmanaged && !temporary(w.state.role) && !(w.state.exstyle & 0x08000000))
                 xcb_set_input_focus(c, XCB_INPUT_FOCUS_PARENT, target, XCB_CURRENT_TIME);
-            if (input.event(e, w.state, origin_x, origin_y, w.dpi)) return;
+            if (type == XCB_UNMAP_NOTIFY || type == XCB_DESTROY_NOTIFY) drag.hide(target);
+            bool outside = drag.out.outside;
+            bool accepted = drag.out.accepted;
+            auto flags = drag.pointer(target, e, handles);
+            if (target == drag.out.origin && !drag.out.released &&
+                (outside != drag.out.outside || accepted != drag.out.accepted))
+                input.drag_cursor(target, screen, drag.out.outside ? drag.out.accepted : guest_effect);
+            bool handled = input.event(e, w.state, origin_x, origin_y, w.dpi, flags);
+            if (type == XCB_FOCUS_OUT && !input.captured(target)) drag.lost(target);
+            if (handled) return;
         } else if (input.event(e, {}, 0, 0, desktop)) return;
         if (type == XCB_CONFIGURE_NOTIFY || type == XCB_MAP_NOTIFY) {
             auto id = type == XCB_CONFIGURE_NOTIFY ? reinterpret_cast<xcb_configure_notify_event_t*>(e)->window
@@ -449,10 +474,11 @@ struct XHost {
                 event(e);
                 free(e);
             }
+            int timeout = drag.timeout(clipboard.timeout());
             if (!flush_events() || xcb_flush(c) <= 0) break;
             pollfd fds[] = {{xcb_get_file_descriptor(c), POLLIN, 0}, {channel, POLLIN, 0}};
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
-            if (poll(fds, 2, n == 128 ? 0 : clipboard.timeout()) < 0 && errno != EINTR) break;
+            if (poll(fds, 2, n == 128 ? 0 : timeout) < 0 && errno != EINTR) break;
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
             if ((fds[1].revents & POLLIN) && !receive_packet([&](auto& p, int fd) { receive(p, fd); })) return 0;

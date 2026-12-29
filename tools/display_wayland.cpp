@@ -86,6 +86,10 @@ struct Host {
         };
         input.send = display_send;
         clipboard.input = &input;
+        clipboard.window = [this](wl_surface* surface) -> const DisplayPacket* {
+            for (auto& [hwnd, win] : windows) if (win.surface == surface) return &win.state;
+            return nullptr;
+        };
         text_input.send = [this](wl_surface* surface, u32 unit) { input.commit(surface, unit); };
         input.lookup = [this](wl_surface* s, u32& dpi) -> u64 {
             for (auto& [hwnd, win] : windows) if (win.surface == s) {
@@ -117,10 +121,11 @@ struct Host {
         hotspot_x = hotspot_y = 0;
     }
 
-    void drag_cursor(Window& origin, u64 effect) {
+    void drag_cursor(Window& origin, const DisplayPacket& p) {
+        auto effect = p.wp;
         if (!drag_icon) {
             drag_icon = wl_compositor_create_surface(compositor);
-            if (!clipboard.start_drag(origin.surface, drag_icon)) {
+            if (!clipboard.start_drag(origin.surface, drag_icon, p)) {
                 stop_drag();
                 return;
             }
@@ -160,7 +165,8 @@ struct Host {
             if (child == windows.end()) break;
             hide(child->first);
         }
-        if (input.drag_origin == it->second.surface) stop_drag();
+        if (input.drag_origin == it->second.surface && !clipboard.awaiting_finish()) stop_drag();
+        clipboard.forget(it->second.surface);
         text_input.forget(it->second.surface);
         input.forget(it->second.surface);
         windows.erase(it);
@@ -198,12 +204,15 @@ struct Host {
     bool receive() {
         return receive_packet([&](const DisplayPacket& p, int fd) {
             if (p.kind == DisplayPacket::Clipboard) return clipboard.receive(p);
-            if (p.kind == DisplayPacket::Capture && !p.wp) stop_drag();
+            if (p.kind == DisplayPacket::Capture && !p.wp) {
+                if (clipboard.awaiting_finish()) input.end_drag();
+                else stop_drag();
+            }
             if (p.kind == DisplayPacket::Hide) hide(p.hwnd);
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
-                if (p.kind == DisplayPacket::DragCursor && p.wp <= 2) drag_cursor(win, p.wp);
+                if (p.kind == DisplayPacket::DragCursor && p.wp <= 2) drag_cursor(win, p);
                 if (p.caret_mask) {
                     SurfaceUnits units(win.state);
                     auto r = p.caret;
@@ -234,6 +243,7 @@ struct Host {
         if (!init(display)) return 1;
         for (;;) {
             if (wl_display_dispatch_pending(display) < 0) return 1;
+            if (drag_icon && !clipboard.drag_source) stop_drag();
             input.repeat();
             outputs.publish();
             for (auto it = windows.begin(); it != windows.end();) {

@@ -1,4 +1,5 @@
 #include "dir_notify.hpp"
+#include "fs.hpp"
 #include <sys/inotify.h>
 #include <unistd.h>
 #include <algorithm>
@@ -60,7 +61,7 @@ NTSTATUS DirectoryWatch::collect(u64 buffer, u32 size, u32 cls, u32& used) {
     bool lost = false;
     auto emit = [&](u32 action, const std::string& path, bool directory) {
         if (lost) return;
-        auto name = widen(path);
+        auto name = host_filename(path);
         std::replace(name.begin(), name.end(), u'/', u'\\');
         u32 header = cls == 2 ? 84 : 12;
         u32 bytes = name.size() * 2;

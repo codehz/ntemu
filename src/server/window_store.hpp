@@ -20,6 +20,7 @@ public:
     bool owns_windows(u64 tid) const;
     const WindowInfo* get(u64 hwnd) const;
     void set_drop_target(u64 hwnd, const u8* reference);
+    u64 queue_drop(u64 hwnd, std::u16string uris);
     std::vector<u64> set_dpi(UserTable&, u64 hwnd, u32 dpi, u32 monitor);
     bool paints_before(u64 hwnd, u64 other) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
@@ -36,8 +37,10 @@ private:
         std::vector<u8> extra;
         std::u16string drop_folder;
         std::vector<u64> drop_target;
+        std::map<u64, std::u16string> drops;
     };
     std::map<u64, Node> nodes_;
+    u64 next_drop_ = 0;
     Order roots_, messages_;
     Order& siblings(u64 parent);
     void destroy(UserTable&, u64 hwnd);

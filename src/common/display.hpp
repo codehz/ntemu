@@ -17,7 +17,7 @@ struct DisplayPacket {
     static constexpr u32 DevicePixels = 1; // Output geometry is not compositor-logical.
     static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
-                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor };
+                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop };
     static constexpr u32 DragSurface = 2, DragOutside = 4; // Message: compositor DND coordinates
     Kind kind;
     WindowRole role;
@@ -64,4 +64,23 @@ inline bool clipboard_receive(const DisplayPacket& p, std::u16string& buffer) {
     return buffer.size() == p.wp && (buffer.empty() || !buffer.back());
 }
 void display_send(const DisplayPacket&);
+
+constexpr size_t drag_limit = sizeof(DisplayPacket::region);
+inline bool host_drag_enabled() {
+    auto value = std::getenv("NTEMU_HOST_DRAG");
+    return value && !std::strcmp(value, "1");
+}
+
+inline void host_drop(const DisplayPacket& win, i32 x, i32 y, std::string_view uris) {
+    if (!host_drag_enabled() || uris.empty() || uris.size() > drag_limit) return;
+    DisplayPacket p{};
+    p.kind = DisplayPacket::HostDrop;
+    p.hwnd = win.hwnd;
+    p.projection = win.projection;
+    p.x = x;
+    p.y = y;
+    p.count = uris.size();
+    std::memcpy(p.region, uris.data(), p.count);
+    display_send(p);
+}
 }  // namespace nt

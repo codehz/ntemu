@@ -2,6 +2,7 @@
 #include "image.hpp"
 #include "vm.hpp"
 #include "log.hpp"
+#include "drop_paths.hpp"
 #include <algorithm>
 
 namespace nt::messages {
@@ -100,6 +101,8 @@ u32 feedback(Source* s, u32 effect) {
 }
 
 struct Drop {
+    struct Format { u64 type, device; u32 aspect, index, medium, pad; };
+    struct Medium { u64 type, data, owner; };
     using Parse = void* (__attribute__((ms_abi)) *)(const char16_t*);
     using Last = void* (__attribute__((ms_abi)) *)(void*);
     using Free = void (__attribute__((ms_abi)) *)(void*);
@@ -108,6 +111,10 @@ struct Drop {
     using Copy = int (__attribute__((ms_abi)) *)(const char16_t*, const char16_t*, int);
     using Move = int (__attribute__((ms_abi)) *)(const char16_t*, const char16_t*);
     using Drag = i32 (__attribute__((ms_abi)) *)(void*, Source*, u32, u32*);
+    using Alloc = void* (__attribute__((ms_abi)) *)(u32, u64);
+    Alloc alloc;
+    using Property = void*** (__attribute__((ms_abi)) *)(u64, const char16_t*);
+    Property property;
     Drag drag;
     Source source;
     Parse parse;
@@ -127,9 +134,10 @@ thread_local Drop* active_drag;
 thread_local u32 drag_dpi;
 thread_local u32 last_cursor;
 thread_local u64 drag_list;
+thread_local std::u16string outgoing;
 
 __attribute__((ms_abi, no_stack_protector))
-u64 deliver(Drop* d, u32, u64, u64) {
+i32 shell_data(Drop* d) {
     auto parent = d->parse(d->folder);
     if (!parent) return 0x80070003;
     unsigned length = 0;
@@ -145,21 +153,25 @@ u64 deliver(Drop* d, u32, u64, u64) {
         d->children[count] = d->last(item);
     }
     const u32 iid[] = {0x10e, 0, 0xc0, 0x46000000}; // IID_IDataObject
-    void*** data = nullptr;
-    i32 status = count == d->count ? d->create(parent, count, d->children, nullptr, iid, &data) : -1;
+    i32 status = count == d->count ? d->create(parent, count, d->children, nullptr, iid, &d->source.data) : -1;
+    while (count) d->free(d->absolute[--count]);
+    d->free(parent);
+    return status;
+}
+
+__attribute__((ms_abi, no_stack_protector))
+u64 deliver(Drop* d, u32, u64, u64) {
+    i32 status = shell_data(d);
     if (status >= 0) {
         void* methods[]{reinterpret_cast<void*>(query), reinterpret_cast<void*>(retain),
                         reinterpret_cast<void*>(release), reinterpret_cast<void*>(continue_drag),
                         reinterpret_cast<void*>(feedback)};
         d->source.methods = methods;
         d->source.refs = 1;
-        d->source.data = data;
-        status = d->drag(data, &d->source, 3, &d->source.effect);
+        status = d->drag(d->source.data, &d->source, 3, &d->source.effect);
         if (d->source.cancelled) status = 0x40101;
         detach(&d->source, status == 0x40100 && !d->source.effect && d->source.current == d->source.hover);
     }
-    while (count) d->free(d->absolute[--count]);
-    d->free(parent);
     return u32(status);
 }
 
@@ -168,12 +180,10 @@ u64 finish(Drop* d, u32, u64, u64) {
     auto data = d->source.data;
     bool copy = d->source.keys & 8;
     i32 status = 0;
-    struct Format { u64 type, device; u32 aspect, index, medium, pad; };
-    struct Medium { u64 type, data, owner; };
-    using GetData = i32 (__attribute__((ms_abi)) *)(void*, Format*, Medium*);
+    using GetData = i32 (__attribute__((ms_abi)) *)(void*, Drop::Format*, Drop::Medium*);
     if (d->prefix) {
-        Format format{15, 0, 1, UINT32_MAX, 1, 0}; // CF_HDROP, DVASPECT_CONTENT, TYMED_HGLOBAL
-        Medium medium{};
+        Drop::Format format{15, 0, 1, UINT32_MAX, 1, 0}; // CF_HDROP, DVASPECT_CONTENT, TYMED_HGLOBAL
+        Drop::Medium medium{};
         status = reinterpret_cast<GetData>((*data)[3])(data, &format, &medium);
         if (status >= 0) {
             if (d->query(medium.data, UINT32_MAX, nullptr, 0) != d->count) status = -2;
@@ -206,6 +216,7 @@ void update_drag_cursor() {
     request.flags = 3;
     request.window.hwnd = drag_list;
     request.value = effect;
+    if (last_cursor == UINT32_MAX) request.name = outgoing;
     if (client().window(request).value) {
         LOG_TRACE("[shell] drag cursor %u", effect);
         last_cursor = effect;
@@ -246,10 +257,7 @@ void drag_motion(const PostedMessage& msg) {
     }
 }
 
-u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
-               const std::vector<std::u16string>& files) {
-    if (source.empty() || source.size() >= 1024 || files.empty() || files.size() > 256) return 0;
-    if (active_drag) return 0;
+static Drop* allocate_drop() {
     auto& vm = AddressSpace::get();
     u64 ptr = 0, bytes = sizeof(Drop);
     if (!ok(vm.allocate(ptr, bytes, 0x3000, 4))) return 0;
@@ -271,7 +279,10 @@ u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
             d.source.unmarshal = reinterpret_cast<Source::Unmarshal>(pe_export(base, "CoUnmarshalInterface"));
         } else if (path.ends_with(u"\\SYSTEM32\\SHLWAPI.DLL")) {
             d.source.stream = reinterpret_cast<Source::Stream>(pe_export(base, "SHCreateMemStream"));
+        } else if (path.ends_with(u"\\SYSTEM32\\USER32.DLL")) {
+            d.property = reinterpret_cast<Drop::Property>(pe_export(base, "GetPropW"));
         } else if (path.ends_with(u"\\SYSTEM32\\KERNEL32.DLL")) {
+            d.alloc = reinterpret_cast<Drop::Alloc>(pe_export(base, "GlobalAlloc"));
             d.copy = reinterpret_cast<Drop::Copy>(pe_export(base, "CopyFileW"));
             d.move = reinterpret_cast<Drop::Move>(pe_export(base, "MoveFileW"));
         }
@@ -282,17 +293,135 @@ u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
         vm.free(ptr, bytes, 0x8000);
         return 0;
     }
+    d.source.reference = {0x574f454d, 1, {0x160, 0, 0xc0, 0x46000000}, {}, 0};
+    return &d;
+}
+
+// Supply Unicode DROPFILES without assuming a common Shell parent.
+__attribute__((ms_abi, no_stack_protector))
+static u64 import_files(Drop* d, u32, u64, u64) {
+    if (d->prefix) {
+        for (u32 i = 0; i < d->count; ++i) {
+            auto name = d->names[i];
+            for (auto p = name; *p; ++p) if (*p == u'\\') name = p + 1;
+            unsigned j = d->prefix;
+            do d->destination[j++] = *name; while (*name++);
+            if (!d->copy(d->names[i], d->destination, 1)) return 0x80004005;
+        }
+        return 0;
+    }
+    auto& s = d->source;
+    // Resolve the interface only on the registered HWND's owning STA.
+    if (!d->property || !d->alloc) return 0x80004001;
+    const u32 iid[] = {0x10e, 0, 0xc0, 0x46000000};
+    i32 hr = d->folder[0] ? shell_data(d) : d->create(nullptr, 0, nullptr, nullptr, iid, &s.data);
+    if (hr < 0) return u32(hr);
+    using SetData = i32 (__attribute__((ms_abi)) *)(void*, Drop::Format*, Drop::Medium*, int);
+    Drop::Format format{15, 0, 1, UINT32_MAX, 1, 0};
+    if (!d->folder[0]) {
+        auto header = static_cast<u32*>(d->alloc(0x40, 22 + d->count * sizeof(d->names[0])));
+        if (!header) {
+            reinterpret_cast<Release>((*s.data)[2])(s.data);
+            return 0x8007000e;
+        }
+        header[0] = 20;
+        header[4] = 1;
+        auto out = reinterpret_cast<char16_t*>(header + 5);
+        for (u32 i = 0; i < d->count; ++i) {
+            auto name = d->names[i];
+            do *out++ = *name; while (*name++);
+        }
+        Drop::Medium medium{1, reinterpret_cast<u64>(header), 0};
+        hr = reinterpret_cast<SetData>((*s.data)[7])(s.data, &format, &medium, 1);
+        if (hr < 0) d->release(&medium);
+    }
+    if (hr >= 0) {
+        char16_t property[] = u"OleDropTargetInterface";
+        auto target = d->property(s.hover, property);
+        if (target) {
+            using Transfer = i32 (__attribute__((ms_abi)) *)(void*, void*, u32, u64, u32*);
+            using Over = i32 (__attribute__((ms_abi)) *)(void*, u32, u64, u32*);
+            using Leave = i32 (__attribute__((ms_abi)) *)(void*);
+            reinterpret_cast<Release>((*target)[1])(target);
+            u32 effect = 1;
+            hr = reinterpret_cast<Transfer>((*target)[3])(target, s.data, 1, s.point, &effect);
+            if (hr >= 0) {
+                effect = 1;
+                hr = reinterpret_cast<Over>((*target)[4])(target, 1, s.point, &effect);
+                if (hr >= 0 && (effect & 1)) {
+                    effect = 1;
+                    hr = reinterpret_cast<Transfer>((*target)[6])(target, s.data, 0, s.point, &effect);
+                } else {
+                    reinterpret_cast<Leave>((*target)[5])(target);
+                    if (hr >= 0) hr = 0x80004004;
+                }
+            }
+            reinterpret_cast<Release>((*target)[2])(target);
+        } else hr = 0x80004002;
+    }
+    reinterpret_cast<Release>((*s.data)[2])(s.data);
+    return u32(hr);
+}
+
+u64 receive_drop(Call& c, const PostedMessage& msg, WindowCompletion done) {
+    WindowRequest req{WindowOp::TakeHostDrop};
+    req.window.hwnd = msg.hwnd;
+    req.value = msg.cookie;
+    auto paths = drag_paths(narrow(client().window(req).window.title));
+    if (paths.empty()) return done(c, 0);
+    req.op = WindowOp::GetDropFolder;
+    auto target = client().window(req);
+    auto& folder = target.window.title;
+    if (folder.size() >= 1024 || (folder.empty() && (target.value != msg.hwnd || target.handles.size() != 5)))
+        return done(c, 0);
+    auto d = allocate_drop();
+    if (!d) return done(c, 0);
+    auto parent = paths.front().substr(0, paths.front().rfind(u'\\'));
+    bool shared = folder.empty() && std::all_of(paths.begin(), paths.end(), [&](const auto& path) {
+        return path.rfind(u'\\') == parent.size() && path.starts_with(parent);
+    });
+    if (shared) std::copy(parent.begin(), parent.end(), d->folder);
+    for (auto& path : paths)
+        std::copy(path.begin() + (shared ? parent.size() + 1 : 0), path.end(), d->names[d->count++]);
+    if (!folder.empty()) {
+        std::copy(folder.begin(), folder.end(), d->destination);
+        d->prefix = folder.size();
+        d->destination[d->prefix++] = u'\\';
+    } else {
+        d->source.hover = msg.hwnd;
+        d->source.point = u32(msg.x) | (u64(u32(msg.y)) << 32);
+    }
+    auto entry = lookup(msg.hwnd).window;
+    entry.hwnd = reinterpret_cast<u64>(d);
+    entry.proc = reinterpret_cast<u64>(import_files);
+    return call_window_proc(c, entry, 0, 0, 0, [ptr = entry.hwnd, done](Call& next, u64 result) {
+        LOG_TRACE("[shell] host drop status %x", u32(result));
+        u64 base = ptr, bytes = 0;
+        AddressSpace::get().free(base, bytes, 0x8000);
+        return done(next, result);
+    });
+}
+
+u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
+               const std::vector<std::u16string>& files) {
+    if (source.empty() || source.size() >= 1024 || files.empty() || files.size() > 256) return 0;
+    if (active_drag) return 0;
+    auto allocated = allocate_drop();
+    if (!allocated) return 0;
+    auto& d = *allocated;
+    auto ptr = reinterpret_cast<u64>(allocated);
+    if (host_drag_enabled()) outgoing = drag_uris(source, files);
     std::copy(source.begin(), source.end(), d.folder);
     for (auto& name : files) std::copy(name.begin(), name.end(), d.names[d.count++]);
     auto entry = list;
     entry.hwnd = ptr;
     entry.proc = reinterpret_cast<u64>(deliver);
-    d.source.reference = {0x574f454d, 1, {0x160, 0, 0xc0, 0x46000000}, {}, 0};
     drag_dpi = list.dpi;
     drag_list = list.hwnd;
     last_cursor = UINT32_MAX;
     active_drag = &d;
     return call_window_proc(c, entry, 0, 0, 0, [ptr, entry](Call& next, u64 result) mutable -> u64 {
+        outgoing.clear();
         active_drag = nullptr;
         auto& d = *gp<Drop>(ptr);
         LOG_TRACE("[shell] DoDragDrop %x effect %x feedback %x", u32(result), d.source.effect, d.source.feedback);

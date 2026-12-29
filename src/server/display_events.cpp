@@ -169,6 +169,13 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         if (capture_surface != origin) return reply;
         DisplayPacket cursor{};
         cursor.kind = DisplayPacket::DragCursor;
+        if (host_drag_enabled() && req.name.size() <= drag_limit) {
+            auto uris = narrow(req.name);
+            if (uris.size() <= drag_limit) {
+                cursor.count = uris.size();
+                std::memcpy(cursor.region, uris.data(), cursor.count);
+            }
+        }
         cursor.hwnd = capture_surface;
         cursor.wp = req.value;
         send(srv, cursor);
@@ -320,6 +327,28 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
     }
     auto* w = session.windows.get(p.hwnd);
     if (!w) return;
+    if (p.kind == DisplayPacket::HostDrop) {
+        if (!host_drag_enabled() || !p.count || p.count > drag_limit || !p.projection ||
+            !session.windows.on_desktop(p.hwnd, session.input_desktop) || !enabled(session.windows, p.hwnd) ||
+            p.x < 0 || p.y < 0 || p.x >= w->width || p.y >= w->height) return;
+        i32 x = w->x + p.x, y = w->y + p.y;
+        if (mouse_target(session, w, x, y) != 1) return;
+        WindowRequest req{WindowOp::GetDropFolder};
+        req.window.hwnd = w->hwnd;
+        auto target = session.windows.request(req, *session.user_table, w->pid, w->tid, session.input_desktop);
+        if (target.window.title.empty()) w = session.windows.get(target.value);
+        if (!w) return;
+        cursor_x = x;
+        cursor_y = y;
+        cursor_dpi = w->dpi;
+        std::string bytes(reinterpret_cast<const char*>(p.region), p.count);
+        auto uris = widen(bytes);
+        if (narrow(uris) != bytes) return;
+        // WM_NULL wakes the target STA; only that thread can redeem the one-shot cookie.
+        if (auto id = session.windows.queue_drop(w->hwnd, std::move(uris)))
+            post_display_message(session, w->tid, {0, input_tick(), 0, 0, w->hwnd, id, x, y});
+        return;
+    }
     if (p.kind == DisplayPacket::Scale) {
         output_for[p.hwnd] = p.owner;
         auto output = outputs.find(p.owner);
