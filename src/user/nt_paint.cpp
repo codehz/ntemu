@@ -172,7 +172,7 @@ NTSYS(NtUserGetWindowDC) {
     return dc;
 }
 NTSYS(NtUserGetDCEx) {
-    if (c.arg32(2) & 0xc0) return fail(50); // DCX_EXCLUDERGN / DCX_INTERSECTRGN
+    if (c.arg32(2) & 0xc0) return acquire_region_dc(c.arg(0), c.arg32(1), c.arg32(2));
     return acquire_dc(c.arg(0), c.arg32(2) & 1);
 }
 NTSYS(NtUserReleaseDC) { return release_dc(c.arg(0)); }

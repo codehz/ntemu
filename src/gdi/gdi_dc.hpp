@@ -49,6 +49,8 @@ struct Box {
 struct Mapping {
     cairo_matrix_t world{1,0,0,1,0,0};
     std::optional<std::vector<WindowRect>> clip;
+    // Cached only when both the system and the application have complex clips.
+    std::vector<WindowRect> intersection;
 };
 struct SavedDC {
     Attr attr;
@@ -74,6 +76,12 @@ struct DC {
     // The next UxTheme stream can overlay a native-size glyph on this grid.
     Box theme_grid{};
     int theme_states = 0;
+    std::shared_ptr<const std::vector<WindowRect>> system_region{};
+    u32 owned_region = 0;
+    const std::vector<WindowRect>* mask() const {
+        if (!mapping.clip) return system_region.get();
+        return system_region ? &mapping.intersection : &*mapping.clip;
+    }
 };
 
 DC* lookup_dc(u64 h);

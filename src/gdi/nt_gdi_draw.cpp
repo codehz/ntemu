@@ -72,7 +72,7 @@ static bool pattern_device(DC& d, Raster& out, Box b, u32 rop, u64 h) {
     RasterOp op{code,code};
     if (op.needs_source()) return false;
     if (!realize_brush(op,d,h)) return h == stock_object(5);
-    ScanClip clip{d.mapping.clip ? &*d.mapping.clip : nullptr};
+    ScanClip clip{d.mask()};
     bool constant = !op.brush.pixels && (code == 0xf0 || code == 0 || code == 0xff);
     for (i64 y = b.t; y < b.b; ++y) {
         clip.row(y,b.l,b.r,false,[&](i64 left, i64 right) {
@@ -354,7 +354,7 @@ void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle
     if (!d) return;
     Raster out(*d);
     const auto& system_colors = session_colors();
-    ScanClip spans{d->mapping.clip ? &*d->mapping.clip : nullptr};
+    ScanClip spans{d->mask()};
     bool painted = false;
     auto fill = [&](Box box, unsigned index) {
         auto b = d->clip.intersect(box);

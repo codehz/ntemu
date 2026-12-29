@@ -347,7 +347,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
         pixels = saved.data();
         stride = w;
     }
-    ScanClip region{out.d.mapping.clip ? &*out.d.mapping.clip : nullptr};
+    ScanClip region{out.d.mask()};
     u32 key = swap_rb(g.key);
     bool filter = glyph && !(g.flags & direct) && ((r-l)%w || (b-t)%h);
     for (i64 y = area.t; y < area.b; ++y) {

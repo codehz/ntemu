@@ -35,6 +35,13 @@ API DWORD GetSysColor(int);
 API BOOL GetWindowRect(HANDLE, int*);
 API HANDLE CreateRectRgn(int, int, int, int);
 API int CombineRgn(HANDLE, HANDLE, HANDLE, int);
+API HANDLE GetDCEx(HANDLE, HANDLE, DWORD);
+API BOOL PtVisible(HANDLE, int, int);
+API int GetClipRgn(HANDLE, HANDLE);
+API int SelectClipRgn(HANDLE, HANDLE);
+API int IntersectClipRect(HANDLE, int, int, int, int);
+API int SaveDC(HANDLE);
+API BOOL RestoreDC(HANDLE, int);
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     return message == WM_NCCREATE;
@@ -74,7 +81,24 @@ static void clipped_edge(const WORD* name, const WORD* edge) {
     CHECK(GetPixel(dc, 3, 10) == GetSysColor(16) && GetPixel(dc, 3, 14) == GetSysColor(16));
     CHECK(GetPixel(dc, 3, 12) == mark && GetPixel(dc, 4, 10) == mark);
     CHECK(GetPixel(dc, 22, 10) == mark && GetPixel(dc, 5, 10) == mark);
+    // COMCTL32 borrows the WM_NCPAINT region until after ReleaseDC.
+    HANDLE clipped = GetDCEx(child, region, 0x50481);
+    CHECK(clipped && !GetClipRgn(clipped, lower) && SaveDC(clipped));
+    CHECK(IntersectClipRect(clipped, 0, 0, 20, 5) == 2 && !PtVisible(clipped, 0, 7));
+    CHECK(SelectClipRgn(clipped, 0) == 3 && PtVisible(clipped, 0, 7));
+    CHECK(RestoreDC(clipped, -1) && !PtVisible(clipped, 0, 5));
+    CHECK(PatBlt(clipped, 0, 0, 20, 16, 0x42));
+    CHECK(!GetPixel(dc, 3, 10) && !GetPixel(dc, 3, 14) && GetPixel(dc, 3, 12) == mark);
+    CHECK(ReleaseDC(child, clipped));
     CHECK(DeleteObject(lower) && DeleteObject(region));
+    HANDLE hole = CreateRectRgn(x + 3, y + 3, x + 5, y + 5);
+    clipped = GetDCEx(child, hole, 0x42); // DCX_CACHE | DCX_EXCLUDERGN, client origin (+2,+2)
+    CHECK(clipped && PtVisible(clipped, 0, 0) && !PtVisible(clipped, 1, 1) && PtVisible(clipped, 3, 3));
+    CHECK(ReleaseDC(child, clipped) && !DeleteObject(hole));
+    CHECK(!GetDCEx(child, hole, 0x82));
+    HANDLE empty = CreateRectRgn(0, 0, 0, 0);
+    clipped = GetDCEx(child, empty, 0x82);
+    CHECK(clipped && !PtVisible(clipped, 0, 0) && ReleaseDC(child, clipped));
     CHECK(ReleaseDC(parent, dc) && DestroyWindow(root));
 }
 

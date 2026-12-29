@@ -353,6 +353,7 @@ bool remove_object(u32 h) {
     if (h & 0x800000) return true;
     if (auto& d = it->second.dc) {
         if (d->paint_cookie) finish_surface(*d->target, SurfaceUpdate::Abort, d->paint_cookie);
+        if (d->owned_region && lookup_region(d->owned_region)) remove_object(d->owned_region);
         free_attrs.push_back(d->attr);
     } else if (it->second.shape.region) free_regions.push_back(it->second.shape.region);
     else {
@@ -567,7 +568,7 @@ void clip_dc(u64 h, const FrameClip& clip) {
         else if (clip->size() == 1) {
             auto r = clip->front();
             d->clip = d->clip.intersect({r.left, r.top, r.right, r.bottom});
-        } else d->mapping.clip = *clip;
+        } else d->system_region = clip;
     }
 }
 

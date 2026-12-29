@@ -50,8 +50,8 @@ struct Canvas : Raster {
         auto b = d.clip;
         cairo_rectangle(cr,b.l,b.t,b.r-b.l,b.b-b.t);
         cairo_clip(cr);
-        if (d.mapping.clip) {
-            for (auto r : *d.mapping.clip) cairo_rectangle(cr,r.left,r.top,r.right-r.left,r.bottom-r.top);
+        if (auto mask = d.mask()) {
+            for (auto r : *mask) cairo_rectangle(cr,r.left,r.top,r.right-r.left,r.bottom-r.top);
             cairo_clip(cr);
         }
         cairo_set_antialias(cr,CAIRO_ANTIALIAS_NONE);

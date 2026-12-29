@@ -1,4 +1,5 @@
 #include <cmath>
+#include "gdi.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_raster.hpp"
 #include "gdi_region.hpp"
@@ -195,8 +196,9 @@ NTSYS(NtGdiGetTransform) {
 
 bool dc_visible(const DC& d, i64 x, i64 y) {
     if (x < d.clip.l || x >= d.clip.r || y < d.clip.t || y >= d.clip.b) return false;
-    if (!d.mapping.clip) return true;
-    for (auto r : *d.mapping.clip)
+    auto mask = d.mask();
+    if (!mask) return true;
+    for (auto r : *mask)
         if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return true;
     return false;
 }
@@ -217,8 +219,9 @@ NTSYS(NtGdiRectVisible) {
     auto r = *gp<WindowRect>(c.arg(1));
     auto b = mapped_box(device_matrix(*d),{r.left,r.top,r.right,r.bottom}).intersect(d->clip);
     if (b.empty()) return 0;
-    if (!d->mapping.clip) return 1;
-    for (auto v : *d->mapping.clip) if (!b.intersect({v.left,v.top,v.right,v.bottom}).empty()) return 1;
+    auto mask = d->mask();
+    if (!mask) return 1;
+    for (auto v : *mask) if (!b.intersect({v.left,v.top,v.right,v.bottom}).empty()) return 1;
     return 0;
 }
 
@@ -230,9 +233,10 @@ Region box_region(Box b) {
 u32 clip_bounds(const DC& d, Box& bounds) {
     bounds = d.clip;
     if (bounds.empty()) return 1;
-    if (!d.mapping.clip) return 2;
+    auto mask = d.mask();
+    if (!mask) return 2;
     Region visible;
-    if (!combine_regions(visible,*d.mapping.clip,box_region(d.clip),1)) return 0;
+    if (!combine_regions(visible,*mask,box_region(d.clip),1)) return 0;
     if (visible.empty()) return 1;
     auto v = visible.front();
     bounds = {v.left,v.top,v.right,v.bottom};
@@ -258,16 +262,18 @@ NTSYS(NtGdiGetAppClipBox) {
 }
 
 u32 apply_clip(DC& d, const Region* r, u32 mode) {
-    auto& clip = d.mapping.clip;
-    if (mode == 5) {
-        if (r) clip = *r;
-        else clip.reset();
-    } else {
+    auto& app = d.mapping.clip;
+    Region combined;
+    if (mode != 5) {
         if (!mode || mode > 4 || !r) return shape_error(87);
-        Region result;
-        if (!combine_regions(result,clip ? *clip : box_region(d.clip),*r,mode)) return shape_error(8);
-        clip = std::move(result);
+        if (!combine_regions(combined, app ? *app : box_region(d.clip), *r, mode)) return shape_error(8);
+        r = &combined;
     }
+    if (r && d.system_region && !combine_regions(d.mapping.intersection, *d.system_region, *r, 1))
+        return shape_error(8);
+    if (!r) app.reset();
+    else if (mode == 5) app = *r;
+    else app = std::move(combined);
     Box b;
     return clip_bounds(d,b);
 }
@@ -304,12 +310,14 @@ NTSYS(NtGdiOffsetClipRgn) {
         for (auto r : *clip)
             if (r.left+x < -0x4000000 || r.top+y < -0x4000000 || r.right+x >= 0x4000000 || r.bottom+y >= 0x4000000)
                 return shape_error(87);
-        for (auto& r : *clip) {
+        Region shifted = *clip;
+        for (auto& r : shifted) {
             r.left += x;
             r.right += x;
             r.top += y;
             r.bottom += y;
         }
+        return apply_clip(*d, &shifted, 5);
     }
     Box b;
     return clip_bounds(*d,b);
@@ -325,7 +333,17 @@ NTSYS(NtGdiGetRandomRgn) {
             if (!d->mapping.clip) return 0;
             dest->rects = *d->mapping.clip;
             break;
-        case 4: dest->rects = box_region(d->clip.shift(d->screen_x, d->screen_y)); break;
+        case 4:
+            if (d->system_region) {
+                if (!combine_regions(dest->rects, *d->system_region, box_region(d->clip), 1)) return 0;
+                for (auto& r : dest->rects) {
+                    r.left += d->screen_x;
+                    r.right += d->screen_x;
+                    r.top += d->screen_y;
+                    r.bottom += d->screen_y;
+                }
+            } else dest->rects = box_region(d->clip.shift(d->screen_x, d->screen_y));
+            break;
         default: return 0;
     }
     publish_region(*dest);
@@ -354,4 +372,39 @@ NTSYS(NtGdiGetDCPoint) {
 }
 }  // namespace
 }  // namespace gdi_detail
+
+u64 acquire_region_dc(u64 hwnd, u32 region, u32 flags) {
+    using namespace gdi_detail;
+    constexpr u32 exclude = 0x40, intersect = 0x80, keep = 0x40000; // DCX_NODELETERGN
+    if ((flags & (exclude | intersect)) == (exclude | intersect)) return shape_error(87);
+    auto h = acquire_dc(hwnd, flags & 1);
+    if (!h) return 0;
+    auto guard = lock_gdi();
+    auto d = lookup_dc(h);
+    WindowReply storage;
+    auto source = region ? source_region(region, storage) : nullptr;
+    if (region && !source) {
+        remove_object(u32(h));
+        return shape_error(6);
+    }
+    // GetDCEx regions use screen coordinates, including for a client DC.
+    Region local;
+    if (source) {
+        for (auto r : *source) {
+            auto b = Box{r.left, r.top, r.right, r.bottom}.shift(-d->screen_x, -d->screen_y).intersect(d->clip);
+            if (!b.empty()) local.push_back({i32(b.l), i32(b.t), i32(b.r), i32(b.b)});
+        }
+    }
+    if ((flags & exclude) && !combine_regions(local, box_region(d->clip), local, 4)) {
+        remove_object(u32(h));
+        return shape_error(8);
+    }
+    if (local.empty()) d->clip = {};
+    else if (local.size() == 1) {
+        auto r = local.front();
+        d->clip = {r.left, r.top, r.right, r.bottom};
+    } else d->system_region = std::make_shared<Region>(std::move(local));
+    if (!(flags & keep) && lookup_region(region)) d->owned_region = region;
+    return h;
+}
 }  // namespace nt

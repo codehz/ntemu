@@ -69,7 +69,7 @@ bool transfer(Raster& out, Box dst, Box src, Box extent, Read read, bool alias,
         for (i64 y = valid.t; y < valid.b; ++y)
             for (i64 x = valid.l; x < valid.r; ++x) saved.push_back(read(x,y));
     }
-    ScanClip clip{out.d.mapping.clip ? &*out.d.mapping.clip : nullptr};
+    ScanClip clip{out.d.mask()};
     for (i64 y = b.t; y < b.b; ++y) {
         i64 sy = sample_axis(y,dst.t,dst.b,src.t,src.b);
         if (sy < valid.t || sy >= valid.b) continue;
@@ -152,7 +152,7 @@ bool dc_transfer(Call& c, Transfer mode) {
         i64 dx = s.l-d.l, dy = s.t-d.t;
         Box b = d.intersect(dst->clip).intersect(extent.shift(-dx,-dy));
         if (b.empty()) return true;
-        ScanClip clip{dst->mapping.clip ? &*dst->mapping.clip : nullptr};
+        ScanClip clip{dst->mask()};
         clip.copy(out.at(b.l,b.t),out.stride,in.at(b.l+dx,b.t+dy),in.stride,b.l,b.t,b.r,b.b,
                   overlap && src->x+dx < dst->x,overlap && src->y+dy < dst->y);
         out.damage(b);
