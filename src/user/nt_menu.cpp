@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <map>
 #include <numbers>
+#include <optional>
 #include "menu_position.hpp"
 #include "menu_layout.hpp"
 #include <cairo/cairo.h>
@@ -177,12 +179,12 @@ NTSYS(NtUserSetMenu) {
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     target.window.menu = req.value;
-    return paint_frame(c, target.window, true, [](Call&, u64) { return 1; });
+    return paint_frame(c, target.window, user_view()->foreground == target.window.hwnd, [](Call&, u64) { return 1; });
 }
 NTSYS(NtUserDrawMenuBar) {
     auto target = window(c.arg(0));
     if (target.error) return fail(target.error);
-    return paint_frame(c, target.window, true, [](Call&, u64) { return 1; });
+    return paint_frame(c, target.window, user_view()->foreground == target.window.hwnd, [](Call&, u64) { return 1; });
 }
 
 void color(cairo_t* cr, int index) {
@@ -350,6 +352,9 @@ struct Tracking {
     u32 flags;
     bool context, cancelled = false, closing = false, refresh = false;
     bool bar_dirty = false, cues = false;
+    bool system = false;
+    u32 command_point = 0;
+    std::optional<PostedMessage> outside_double;
     u32 command = 0;
     int tab = -1, x, y;
     std::vector<Item> tabs;
@@ -366,13 +371,14 @@ struct Tracking {
     void selection(u64 menu, int i, const Item& item, bool mouse) {
         u32 state = 0x80 | (mouse ? 0x8000 : 0) | (item.submenu ? 0x10 : 0) |
                     (item.enabled ? 0 : 3) | (item.checked ? 8 : 0);
+        if (system) state |= 0x2000; // MF_SYSMENU
         notify(0x11f, (state << 16) | u16(item.submenu ? i : item.id), menu);
     }
     void pop_to(size_t depth) {
         hover = {};
         while (levels.size() > depth) {
             auto& p = levels.back();
-            notify(0x125, p.menu, 0); // WM_UNINITMENUPOPUP
+            notify(0x125, p.menu, system ? (0x2000u << 16) : 0); // WM_UNINITMENUPOPUP
             if (p.popup) {
                 if (levels.size() == 1) {
                     WindowRequest capture{WindowOp::Input};
@@ -395,7 +401,7 @@ struct Tracking {
         p.themed = theme_available();
         p.anchor_x = left;
         p.anchor_y = top;
-        notify(0x117, menu, index);
+        notify(0x117, menu, index | (system ? 0x10000 : 0));
         action = Show;
     }
     void choose_tab(int i, bool expand, bool mouse) {
@@ -414,7 +420,7 @@ struct Tracking {
             bar_dirty = !window(owner.hwnd).error;
         }
         notify(0x11f, 0xffff0000, 0);
-        notify(0x212, context, 0);
+        notify(0x212, context && !system, 0);
     }
 };
 using Track = std::shared_ptr<Tracking>;
@@ -519,6 +525,7 @@ void select(Tracking& t, int i, bool mouse) {
 }
 
 void keyboard(Tracking& t, u32 key) {
+    if (t.system) t.command_point = UINT32_MAX;
     if (!t.cues) {
         t.cues = true;
         t.bar_dirty = !t.context;
@@ -610,7 +617,10 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
             t.pop_to(depth);
         }
         select(t, i, true);
-        if (m.message == 0x202 || ((t.flags & 2) && m.message == 0x205)) t.action = Tracking::Accept;
+        if (m.message == 0x202 || ((t.flags & 2) && m.message == 0x205)) {
+            t.command_point = u16(sx) | (u32(u16(sy)) << 16);
+            t.action = Tracking::Accept;
+        }
         return;
     }
     if (down) t.close();
@@ -630,6 +640,7 @@ u64 pump(Call& c, Track t) {
                 if (!t->closing) t->close();
                 t->notices.clear();
                 t->command = 0;
+                t->outside_double.reset();
             } else if (!t->closing) {
                 t->owner = owner.window;
                 if (!t->context) t->tabs = entries(t->root, t->owner.dpi);
@@ -664,7 +675,7 @@ u64 pump(Call& c, Track t) {
         if (!t->closing && (t->cancelled || !valid_menu(t->root))) t->close();
         if (t->bar_dirty) {
             t->bar_dirty = false;
-            return paint_frame(c, t->owner, true, resume);
+            return paint_frame(c, t->owner, user_view()->foreground == t->owner.hwnd, resume);
         }
         for (auto& level : t->levels)
             if (level.dirty) return level.draw(c, t->cues, resume);
@@ -675,6 +686,16 @@ u64 pump(Call& c, Track t) {
         }
         if (t->closing) {
             tracking.reset();
+            if (t->outside_double) {
+                auto& m = *t->outside_double;
+                return call_window_proc(c, t->owner, m.message, m.wparam, m.lparam,
+                                        [](Call&, u64) -> u64 { return 0; });
+            }
+            if (t->system) {
+                if (!t->command) return 0;
+                return call_window_proc(c, t->owner, 0x112, t->command, t->command_point,
+                                        [](Call&, u64) -> u64 { return 0; });
+            }
             if (t->flags & 0x100) return t->command;
             if (t->command && !(t->flags & 0x80)) {
                 QueueRequest post{QueueOp::Post, u32(t->owner.tid)};
@@ -691,6 +712,8 @@ u64 pump(Call& c, Track t) {
         t->action = Tracking::Idle;
         if (action == Tracking::Show) {
             if (!show(*t)) t->close();
+            else if (t->system && t->cues)
+                select(*t, step_item(t->levels.back().items, -1, 1), false);
             continue;
         }
         if (action == Tracking::OpenTab) {
@@ -738,6 +761,11 @@ u64 pump(Call& c, Track t) {
             quit.msg = m;
             client().user_queue(quit);
             t->close();
+        } else if (t->system && m.hwnd == t->owner.hwnd && m.message == 0xa3) {
+            // A fast second press can already be queued before capture.
+            // Deliver it only after capture and the modal loop are gone.
+            t->outside_double = m;
+            t->close();
         } else if (m.message == 0x100 || m.message == 0x104) keyboard(*t, m.wparam);
         else if (m.message >= 0x200 && m.message <= 0x206) pointer(*t, m, level);
         else if (m.message == 0x0f && level) {
@@ -758,18 +786,19 @@ u64 pump(Call& c, Track t) {
 }
 
 u64 start(Call& c, const WindowInfo& owner, u64 root, int x, int y, u32 flags, int tab = -1,
-          bool expand = true, bool cues = false) {
+          bool expand = true, bool cues = false, bool system = false) {
     if (tracking) return fail(1446);
     auto t = std::make_shared<Tracking>();
     tracking = t;
     t->owner = owner;
     t->root = root;
     t->context = tab < 0;
+    t->system = system;
     t->cues = cues;
     t->flags = flags;
     t->x = x;
     t->y = y;
-    t->notify(0x211, t->context, 0);
+    t->notify(0x211, t->context && !system, 0);
     t->notify(0x116, root, 0);
     if (t->context) t->open(root, 0, x, y);
     else {
@@ -790,7 +819,134 @@ NTSYS(NtUserEndMenu) {
     tracking->cancelled = true;
     return 1;
 }
+
+struct SystemItem { u32 id; const char16_t* text; };
+constexpr SystemItem system_items[] = {
+    {0xf120, u"&Restore"}, {0xf010, u"&Move"}, {0xf000, u"&Size"},
+    {0xf020, u"Mi&nimize"}, {0xf030, u"Ma&ximize"}, {0, u""},
+    {0xf060, u"&Close\tAlt+F4"},
+};
+
+bool available(const WindowInfo& w, u32 id) {
+    bool iconic = w.style & (1u << 29), zoomed = w.style & 0x01000000;
+    switch (id) {
+    case 0xf120: return iconic || zoomed;
+    case 0xf010: return !zoomed;
+    case 0xf000: return !iconic && !zoomed && (w.style & 0x40000);
+    case 0xf020: return !iconic && (w.style & 0x20000);
+    case 0xf030: return !zoomed && (w.style & 0x10000);
+    case 0xf060: return !(w.class_style & 0x200); // CS_NOCLOSE
+    default: return false;
+    }
+}
+
+// Like the window destruction walk, this cache belongs to the owning thread.
+struct SystemMenu { u64 handle; u32 style; };
+thread_local std::map<u64, SystemMenu> system_menus;
+
+// Measurements can call back into the guest. Allocate the HMENU only after
+// the last callback and recheck the owner before publishing anything.
+struct SystemBuild {
+    u64 hwnd;
+    WindowCompletion done;
+    UserMenuItem items[std::size(system_items)]{};
+};
+
+u64 build_system(Call& c, const std::shared_ptr<SystemBuild>& build, size_t i) {
+    if (i < std::size(system_items)) {
+        auto& v = build->items[i];
+        v.id = system_items[i].id;
+        if (!v.id) {
+            v.type = 0x800;
+            return build_system(c, build, i + 1);
+        }
+        return measure_menu(c, MenuLabel(system_items[i].text),
+            [build, i](Call& next, int caption, int shortcut, int height) {
+                auto& item = build->items[i];
+                item.caption_width = caption;
+                item.shortcut_width = shortcut;
+                item.text_height = height;
+                return build_system(next, build, i + 1);
+            });
+    }
+    auto target = window(build->hwnd);
+    auto& w = target.window;
+    if (target.error || !(w.style & 0x80000)) return 0;
+    auto found = system_menus.find(w.hwnd);
+    if (found != system_menus.end() && valid_menu(found->second.handle))
+        return build->done(c, found->second.handle);
+    auto handle = client().create_menu(true);
+    if (!handle) return fail(1456);
+    for (size_t j = 0; j < std::size(system_items); ++j) {
+        auto& item = build->items[j];
+        item.state = available(w, item.id) ? 0 : 3;
+        if (item.id == 0xf060) item.state |= 0x1000; // MFS_DEFAULT
+        if (client().change_menu(handle, 1, j, 0x543, item, system_items[j].text) == UINT32_MAX) {
+            client().destroy_menu(handle);
+            return fail(1456);
+        }
+    }
+    system_menus[w.hwnd] = {handle, w.style};
+    return build->done(c, handle);
+}
+
+u64 system_menu(Call& c, const WindowInfo& w, WindowCompletion done) {
+    if (!(w.style & 0x80000) || w.tid != t_self->tid) return 0;
+    auto found = system_menus.find(w.hwnd);
+    if (found == system_menus.end() || !valid_menu(found->second.handle))
+        return build_system(c, std::make_shared<SystemBuild>(SystemBuild{w.hwnd, std::move(done)}), 0);
+    auto& cached = found->second;
+    // Preserve application overrides unless the corresponding capability changed.
+    if (cached.style != w.style) {
+        WindowInfo old;
+        old.style = cached.style;
+        old.class_style = w.class_style;
+        for (auto& item : system_items) {
+            bool enabled = available(w, item.id);
+            if (enabled != available(old, item.id))
+                client().change_menu(cached.handle, 2, item.id, enabled ? 0 : 3, {}, {});
+        }
+        cached.style = w.style;
+    }
+    return done(c, cached.handle);
+}
+
+NTSYS(NtUserGetSystemMenu) {
+    auto target = window(c.arg(0));
+    if (target.error) return fail(1400);
+    if (c.flag(1)) {
+        forget_system_menu(target.window.hwnd);
+        return 0;
+    }
+    return system_menu(c, target.window, [](Call&, u64 menu) { return menu; });
+}
 }  // namespace
+
+void forget_system_menu(u64 hwnd) {
+    auto node = system_menus.extract(hwnd);
+    if (!node.empty() && valid_menu(node.mapped().handle)) client().destroy_menu(node.mapped().handle);
+}
+
+bool system_close_enabled(const WindowInfo& w) {
+    if (w.class_style & 0x200) return false;
+    auto it = system_menus.find(w.hwnd);
+    if (it == system_menus.end() || !valid_menu(it->second.handle)) return true;
+    auto shared = user_view();
+    const auto& menu = shared->menus[u16(it->second.handle)];
+    auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(shared) + menu.items);
+    for (u32 i = 0; i < menu.count; ++i)
+        if (items[i].id == 0xf060) return !(items[i].state & 3);
+    return false;
+}
+
+u64 open_system_menu(Call& c, const WindowInfo& w, int screen_x, int screen_y, bool keyboard) {
+    if (tracking) return 0;
+    return system_menu(c, w, [hwnd = w.hwnd, screen_x, screen_y, keyboard](Call& next, u64 menu) -> u64 {
+        auto target = window(hwnd);
+        if (target.error) return 0;
+        return start(next, target.window, menu, screen_x, screen_y, 2, -1, true, keyboard, true);
+    });
+}
 
 bool valid_menu(u64 handle) {
     auto shared = user_view();

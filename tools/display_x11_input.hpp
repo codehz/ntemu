@@ -29,7 +29,7 @@ class XInput {
     DisplayKeyboard translation;
     xcb_window_t grabbed = 0;
     u32 extra_buttons = 0;
-    xcb_cursor_t cursors[3]{};
+    xcb_cursor_t cursors[11]{}; // DND effects, then HTLEFT through HTBOTTOMRIGHT
     bool cursors_loaded = false;
 
     void load_cursors([[maybe_unused]] xcb_screen_t* screen) {
@@ -41,25 +41,29 @@ class XInput {
                 {"dnd-none", "no-drop", "not-allowed"},
                 {"dnd-copy", "copy", "plus"},
                 {"dnd-move", "move", "fleur"},
+                {"w-resize", "left_side", "ew-resize"}, {"e-resize", "right_side", "ew-resize"},
+                {"n-resize", "top_side", "ns-resize"}, {"nw-resize", "top_left_corner", "nwse-resize"},
+                {"ne-resize", "top_right_corner", "nesw-resize"}, {"s-resize", "bottom_side", "ns-resize"},
+                {"sw-resize", "bottom_left_corner", "nesw-resize"}, {"se-resize", "bottom_right_corner", "nwse-resize"},
             };
-            for (unsigned i = 0; i < 3; ++i) {
+            for (unsigned i = 0; i < std::size(names); ++i) {
                 for (auto name : names[i]) {
                     cursors[i] = xcb_cursor_load_cursor(theme, name);
                     if (cursors[i]) break;
                 }
             }
             xcb_cursor_context_free(theme);
-            if (cursors[0] && cursors[1] && cursors[2]) return;
+            if (std::all_of(std::begin(cursors), std::end(cursors), [](auto id) { return id != 0; })) return;
         }
 #endif
         // Core cursor font: X_cursor, plus, fleur; each mask follows its glyph.
-        static constexpr u16 glyphs[] = {0, 90, 52};
+        static constexpr u16 glyphs[] = {0, 90, 52, 70, 96, 138, 134, 136, 16, 12, 14};
         auto font = xcb_generate_id(conn);
         if (auto* error = xcb_request_check(conn, xcb_open_font_checked(conn, font, 6, "cursor"))) {
             std::free(error);
             return;
         }
-        for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned i = 0; i < std::size(glyphs); ++i) {
             if (cursors[i]) continue;
             auto id = xcb_generate_id(conn);
             auto request = xcb_create_glyph_cursor_checked(conn, id, font, font, glyphs[i], glyphs[i] + 1,
@@ -177,6 +181,12 @@ public:
         for (auto cursor : cursors) if (cursor) xcb_free_cursor(conn, cursor);
         xkb_state_unref(state);
         xkb_context_unref(context);
+    }
+
+    void frame_cursor(xcb_window_t xid, xcb_screen_t* screen, int edge) {
+        if (edge && !cursors_loaded) load_cursors(screen);
+        xcb_cursor_t id = edge ? cursors[3 + edge - 10] : 0;
+        xcb_change_window_attributes(conn, xid, XCB_CW_CURSOR, &id);
     }
 
     void drag_cursor(xcb_window_t xid, xcb_screen_t* screen, u64 effect) {

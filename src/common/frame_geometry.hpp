@@ -55,20 +55,58 @@ constexpr FrameInsets frame_insets(const WindowInfo& w) {
     return frame;
 }
 
+// Keep the Win11 client insets even without visual styles. SM_CXSIZE and
+// SM_CYSIZE include the spacing around a classic push button.
+struct ClassicCaption {
+    WindowRect icon{}, text{}, buttons[3]{}; // close, maximize/restore, minimize
+};
+
+constexpr ClassicCaption classic_caption(const WindowInfo& w, FrameMetrics m) {
+    ClassicCaption c{};
+    int gap = frame_px(2, w.dpi), side = frame_px(16, w.dpi);
+    int b = m.border, top = b + gap, bottom = b + m.caption - 1 - gap;
+    int right = w.width - b - gap;
+    for (int i = 0; i < m.buttons; ++i) {
+        int left = right - frame_px(20, w.dpi);
+        if (left < b) { right = b; break; }
+        c.buttons[i] = {left, top, right, bottom};
+        right = left - (i == 0 ? gap : 0);
+    }
+    int left = b + gap;
+    if (m.buttons && !(w.exstyle & 0x81) && left + side <= right) {
+        int y = b + (m.caption - 1 - side) / 2;
+        c.icon = {left, y, left + side, y + side};
+        left += side + gap;
+    }
+    c.text = {left, b, right - gap, b + m.caption - 1};
+    return c;
+}
+
+constexpr bool caption_enabled(const WindowInfo& w, int i) {
+    return i == 0 ? !(w.class_style & 0x200) : bool(w.style & (i == 1 ? 0x10000 : 0x20000));
+}
+
+// Surface-local geometry, shared with host cursors. Zero means interior.
+constexpr int frame_edge(FrameMetrics m, int width, int height, i64 x, i64 y) {
+    if (x < 0 || y < 0 || x >= width || y >= height) return 0;
+    const auto right = width - x, bottom = height - y;
+    const int b = m.border;
+    if (x >= b && right > b && y >= b && bottom > b) return 0;
+    if (!m.sizing) return 18; // HTBORDER
+    if (y < b) return x < b * 2 ? 13 : right <= b * 2 ? 14 : 12;
+    if (bottom <= b) return x < b * 2 ? 16 : right <= b * 2 ? 17 : 15;
+    if (x < b) return y < b * 2 ? 13 : bottom <= b * 2 ? 16 : 10;
+    return y < b * 2 ? 14 : bottom <= b * 2 ? 17 : 11;
+}
+
 // Windows HT* values. Keep the right and bottom edges exclusive like RECT.
-inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y) {
+inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, bool themed) {
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     const auto x = i64(screen_x) - w.x, y = i64(screen_y) - w.y;
     if (x < 0 || y < 0 || x >= w.width || y >= w.height) return 0;
     const auto right = w.width - x, bottom = w.height - y;
     const int b = m.border;
-    if (x < b || right <= b || y < b || bottom <= b) {
-        if (!m.sizing) return 18; // HTBORDER
-        if (y < b) return x < b * 2 ? 13 : right <= b * 2 ? 14 : 12;
-        if (bottom <= b) return x < b * 2 ? 16 : right <= b * 2 ? 17 : 15;
-        if (x < b) return y < b * 2 ? 13 : bottom <= b * 2 ? 16 : 10;
-        return y < b * 2 ? 14 : bottom <= b * 2 ? 17 : 11;
-    }
+    if (int edge = frame_edge(m, w.width, w.height, x, y)) return edge;
     if (y >= b + m.caption) {
         if (has_menu(w) && y < b + m.caption + menu_bar_height(w.dpi)) return 5;
         int thickness = frame_px(scroll_thickness, w.dpi);
@@ -76,6 +114,16 @@ inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y) {
         bool h = (w.style & horizontal_scroll) && bottom <= b + thickness;
         if (v && h) return 18;
         return v ? 7 : h ? 6 : 1;
+    }
+    if (!themed && !w.parent) {
+        auto c = classic_caption(w, m);
+        if (x < c.icon.right) return 3; // HTSYSMENU
+        for (int i = 0; i < m.buttons; ++i) {
+            auto r = c.buttons[i];
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                return i == 0 ? 20 : 10 - i;
+        }
+        return 2;
     }
     if (right <= b + m.buttons * m.button) {
         if (right <= b + m.button) return 20;

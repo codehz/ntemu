@@ -87,12 +87,16 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
         case 0xf000: { // SC_SIZE: WMSZ_* to xdg_toplevel_resize_edge
             static constexpr u32 edges[] = {0, 4, 8, 1, 5, 9, 2, 6, 10};
             unsigned side = wp & 15;
-            if (!side || side > 8 || !frame_metrics(w.style, w.exstyle, w.dpi).sizing) return 0;
+            if (side > 8 || !frame_metrics(w.style, w.exstyle, w.dpi).sizing) return 0;
+            if (!side) return keyboard_move_size(c, w, true);
             req.flags = 2;
             req.value = edges[side];
             break;
         }
-        case 0xf010: req.flags = 1; break; // SC_MOVE
+        case 0xf010: // SC_MOVE
+            if (!(wp & 15)) return keyboard_move_size(c, w, false);
+            req.flags = 1;
+            break;
         case 0xf020: show_window(c, w.hwnd, 6); return 0;
         case 0xf030: show_window(c, w.hwnd, 3); return 0;
         case 0xf120: show_window(c, w.hwnd, 9); return 0;
@@ -112,6 +116,13 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
     if (!s) return done(c, 0);
     int b = m.border, width = s->width, height = s->height;
     int top = std::min(height, b + m.caption);
+    if (!theme_available() && (b || m.caption)) {
+        return paint_classic_frame(c, w, active, [w, s, done = std::move(done), clip](Call& next, u64) mutable {
+            if (has_menu(w)) return draw_menu(next, w, s, std::move(done), clip);
+            finish_surface(*s, SurfaceUpdate::Frame);
+            return done(next, 0);
+        }, clip);
+    }
     std::vector<ThemePart> parts;
     if (theme_available() && m.caption && width > 2*b) {
         int state = active ? 1 : 2;
@@ -164,7 +175,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
     switch (message) {
         case 0x1f: return cancel_scrollbar(c, w.hwnd); // WM_CANCELMODE
         case 0x83: calc_client(w, lp); break;
-        case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16));
+        case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16), theme_available());
         case 0x85:
         case 0x86: {
             if (message == 0x86 && lp == UINT64_MAX) return 1;
@@ -176,7 +187,8 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
                 clip = frame_clip(wp, {r.left, r.top, r.right, r.bottom});
                 if (clip->empty()) return 0;
             }
-            return paint_frame(c, w, message == 0x85 || wp, [w, message, clip](Call& next, u64) {
+            bool active = message == 0x86 ? wp != 0 : user_view()->foreground == w.hwnd;
+            return paint_frame(c, w, active, [w, message, clip](Call& next, u64) {
                 return paint_scrollbars(next, w, message == 0x86, {}, clip);
             }, clip);
         }
@@ -185,16 +197,30 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
             if (wp >= 10 && wp <= 17) return notify(c, w, 0x112, 0xf001 + wp - 10, lp);
+            if (wp == 3 && (w.style & 0x80000)) {
+                auto f = frame_insets(w.style, w.exstyle, w.dpi);
+                return open_system_menu(c, w, w.x + f.left, w.y + f.top, false);
+            }
+            if (!theme_available() && (wp == 20 || wp == 8 || wp == 9))
+                return track_caption_button(c, w, wp, lp);
             if (wp == 20) return notify(c, w, 0x112, 0xf060, lp);
             if (wp == 8) return notify(c, w, 0x112, w.style & 0x20000000 ? 0xf120 : 0xf020, lp);
             if (wp != 9) break;
             [[fallthrough]];
         case 0xa3: // HTMAXBUTTON or caption double-click
             if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
+            if (wp == 3 && (w.style & 0x80000) && system_close_enabled(w))
+                return notify(c, w, 0x112, 0xf060, lp);
+            if (!theme_available() && (wp == 20 || wp == 8 || wp == 9))
+                return track_caption_button(c, w, wp, lp);
             if ((wp == 2 || wp == 9) && (w.style & 0x10000))
                 return notify(c, w, 0x112, w.style & 0x1000000 ? 0xf120 : 0xf030, lp);
             break;
         case 0x112:
+            if ((wp & 0xfff0) == 0xf100 && lp == ' ' && (w.style & 0x80000)) {
+                auto f = frame_insets(w.style, w.exstyle, w.dpi);
+                return open_system_menu(c, w, w.x + f.left, w.y + f.top, true);
+            }
             if ((wp & 0xfff0) == 0xf100 && has_menu(w)) // SC_KEYMENU
                 return open_menu(c, w, w.x + frame_insets(w).left, lp ? u16(lp) : menu_bar_key);
             return system_command(c, w, wp);

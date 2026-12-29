@@ -5,6 +5,7 @@
 #include <climits>
 #include "display_outputs.hpp"
 #include "display_identity.hpp"
+#include "frame_geometry.hpp"
 #include "display_input.hpp"
 #include "display_roles.hpp"
 #include "display_buffers.hpp"
@@ -26,6 +27,8 @@ struct Host {
     xdg_wm_base* wm{};
     wl_cursor_theme* theme{};
     wl_surface* cursor{};
+    u32 cursor_serial{};
+    int cursor_edge = -1;
     wl_surface* drag_icon{};
     wl_cursor_theme* drag_theme{};
     int drag_scale{};
@@ -101,8 +104,17 @@ struct Host {
         wl_registry_add_listener(registry, &events, this);
         if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm) return false;
         theme = wl_cursor_theme_load(nullptr, 24, shm);
-        input.cursor = [this](wl_pointer* pointer, u32 serial) {
-            auto arrow = theme ? wl_cursor_theme_get_cursor(theme, "left_ptr") : nullptr;
+        input.cursor = [this](wl_pointer* pointer, u32 serial, u64 hwnd, int x, int y) {
+            auto& p = windows.at(hwnd).state;
+            auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
+            int edge = m.sizing ? frame_edge(m, p.width, p.height, x, y) : 0;
+            if (cursor_serial == serial && cursor_edge == edge) return;
+            cursor_serial = serial;
+            cursor_edge = edge;
+            static constexpr const char* shapes[] = {"left_side", "right_side", "top_side", "top_left_corner",
+                                                     "top_right_corner", "bottom_side", "bottom_left_corner", "bottom_right_corner"};
+            auto arrow = theme && edge ? wl_cursor_theme_get_cursor(theme, shapes[edge - 10]) : nullptr;
+            if (theme && !arrow) arrow = wl_cursor_theme_get_cursor(theme, "left_ptr");
             if (!arrow || !arrow->image_count) return;
             auto image = arrow->images[0];
             if (!cursor) cursor = wl_compositor_create_surface(compositor);
@@ -115,6 +127,7 @@ struct Host {
     }
 
     void stop_drag() {
+        cursor_edge = -1;
         clipboard.stop_drag();
         if (drag_icon) wl_surface_destroy(drag_icon);
         drag_icon = nullptr;

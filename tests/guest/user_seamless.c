@@ -34,6 +34,11 @@ typedef struct {
 __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, RECT*);
+__declspec(dllimport) BOOL GetWindowRect(HANDLE, RECT*);
+__declspec(dllimport) HANDLE GetWindowDC(HANDLE);
+__declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) DWORD GetSysColor(int);
+__declspec(dllimport) HANDLE GetCapture(void);
 __declspec(dllimport) HANDLE GetParent(HANDLE);
 __declspec(dllimport) BOOL IsChild(HANDLE, HANDLE);
 __declspec(dllimport) HANDLE BeginPaint(HANDLE, PAINTSTRUCT*);
@@ -111,8 +116,64 @@ static void redraw(HANDLE hwnd) {
     CHECK(UpdateWindow(hwnd));
 }
 
+static unsigned frame_command;
+static BOOL intercept;
+
+static LONG_PTR point(int x, int y) {
+    return (WORD)x | ((DWORD)(WORD)y << 16);
+}
+
+static void check_frame(void) {
+    RECT r, moved;
+    CHECK(GetWindowRect(frame, &r));
+    // Default DPI-unaware probe: window coordinates stay at 96 DPI.
+    CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+2, r.top+2)) == 13);
+    CHECK(DefWindowProcW(frame, 0x84, 0, point(r.right-2, r.bottom-2)) == 17);
+    CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+16, r.top+18)) == 3);
+    CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+140, r.top+18)) == 2);
+    HANDLE dc = GetWindowDC(frame);
+    CHECK(dc && DefWindowProcW(frame, 0x86, 1, 0));
+    CHECK(GetPixel(dc, 8, 12) == GetSysColor(2));
+    CHECK(GetPixel(dc, 2, 140) == GetSysColor(15));
+    CHECK(GetPixel(dc, 200, 40) == 0x40271c);
+    CHECK(DefWindowProcW(frame, 0x86, 0, 0));
+    CHECK(GetPixel(dc, 8, 12) == GetSysColor(3) && ReleaseDC(frame, dc));
+
+    intercept = 1;
+    LONG_PTR close = point(r.right-20, r.top+18);
+    CHECK(PostMessageW(frame, 0x202, 0, point(100, 100)));
+    DefWindowProcW(frame, 0xa1, 20, close);
+    CHECK(!frame_command && !GetCapture());
+    for (int i = 0; i < 3; ++i) {
+        LONG_PTR pos = point(r.right-20-i*21, r.top+18);
+        int hit = i == 0 ? 20 : 10-i;
+        CHECK(DefWindowProcW(frame, 0x84, 0, pos) == hit);
+        CHECK(PostMessageW(frame, 0xa2, hit, pos));
+        DefWindowProcW(frame, 0xa1, hit, pos);
+        CHECK(frame_command == (i == 0 ? 0xf060 : i == 1 ? 0xf030 : 0xf020));
+        CHECK(!GetCapture());
+    }
+    DefWindowProcW(frame, 0xa3, 2, 0);
+    CHECK(frame_command == 0xf030);
+    intercept = 0;
+    CHECK(PostMessageW(frame, WM_KEYDOWN, 39, 0) && PostMessageW(frame, WM_KEYDOWN, 13, 0));
+    DefWindowProcW(frame, 0x112, 0xf010, 0);
+    CHECK(!GetCapture() && GetWindowRect(frame, &moved));
+    CHECK(moved.left > r.left && moved.right-r.right == moved.left-r.left);
+    CHECK(PostMessageW(frame, WM_KEYDOWN, 40, 0) && PostMessageW(frame, WM_KEYDOWN, 27, 0));
+    DefWindowProcW(frame, 0x112, 0xf000, 0);
+    CHECK(!GetCapture() && GetWindowRect(frame, &moved) && moved.bottom == r.bottom);
+}
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     switch (msg) {
+    case 0x112:
+        if (intercept && hwnd == frame) {
+            CHECK(!GetCapture());
+            frame_command = wp;
+            return 0;
+        }
+        break;
     case 5: // WM_SIZE
         if (resize_probe && hwnd == frame && tile && (lp & 0xffff) > 480) {
             hold_paint = 1;
@@ -178,6 +239,7 @@ void mainCRTStartup(void) {
     redraw(tile);
     redraw(dialog);
     CHECK(frame_paints && tile_paints && dialog_paints);
+    if (!interactive) check_frame();
 
     unsigned initial_frame = frame_paints, initial_tile = tile_paints;
     if (!interactive) {

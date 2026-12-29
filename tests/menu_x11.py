@@ -50,9 +50,16 @@ def run(dpi, tmp):
             expect(b'child down\n')
             expect(b'child up\n')
 
+            # Release away from the close button cancels even a fast press.
+            pointer(500, 20, 'mousedown', '1')
+            pointer(220, 90, 'mouseup', '1')
+            pointer(100, 20, 'click', '3')
+            assert mapped()[0] != win
+            pointer(220, 90, 'click', '1')
+
             pointer(25, 40, 'click', '1')
             assert mapped()[0] != win
-            pointer(490, 22, 'click', '1')
+            pointer(500, 20, 'click', '1')
             expect(b'user_menu ok\n')
             assert guest.wait(timeout=4) == 0
             print('X11', dpi, 'menu outside press, release and close ok')

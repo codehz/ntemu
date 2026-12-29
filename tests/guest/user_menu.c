@@ -13,6 +13,7 @@ __declspec(dllimport) BOOL SetMenuContextHelpId(HANDLE, DWORD);
 __declspec(dllimport) DWORD GetMenuContextHelpId(HANDLE);
 __declspec(dllimport) BOOL GetMenuItemRect(HANDLE, HANDLE, DWORD, long*);
 __declspec(dllimport) HANDLE LoadMenuW(HANDLE, const WORD*);
+__declspec(dllimport) HANDLE GetSystemMenu(HANDLE, BOOL);
 __declspec(dllimport) HANDLE GetMenu(HANDLE);
 __declspec(dllimport) HANDLE GetSubMenu(HANDLE, int);
 __declspec(dllimport) BOOL SetMenu(HANDLE, HANDLE);
@@ -329,7 +330,7 @@ void mainCRTStartup(void) {
         test_out("user_menu ok\n");
         ExitProcess(0);
     }
-    HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
+    HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, bar, instance, 0);
     CHECK(hwnd && GetMenu(hwnd) == bar);
     long attached[4], detached[4];
     CHECK(GetClientRect(hwnd, attached));
@@ -429,7 +430,8 @@ void mainCRTStartup(void) {
     CHECK(PeekMessageW(msg, child, 0x200, 0x206, 1) && msg[1] == 0x201 && msg[2] == 1 && msg[3] == point(10, 20));
     CHECK(PeekMessageW(msg, child, 0x200, 0x206, 1) && msg[1] == 0x202);
     CHECK(!PeekMessageW(msg, child, 0x200, 0x206, 1));
-    CHECK(PostMessageW(hwnd, 0xa1, 20, point(370, 17)));
+    CHECK(PostMessageW(hwnd, 0xa1, 20, point(380, 17)));
+    CHECK(PostMessageW(hwnd, 0xa2, 20, point(380, 17)));
     CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
     CHECK(!GetCapture() && !close_requests);
     // Removing a nonclient press calls the window procedure synchronously.
@@ -463,7 +465,20 @@ void mainCRTStartup(void) {
     CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));
     DispatchMessageW(msg);
     CHECK(command == 201);
+    HANDLE system = GetSystemMenu(hwnd, 0);
+    CHECK(system && system != bar && system == GetSystemMenu(hwnd, 0));
+    CHECK(GetMenuItemID(system, 0) == 0xf120 && GetMenuItemID(system, 6) == 0xf060);
+    CHECK(EnableMenuItem(system, 0xf030, 3) == 3); // No WS_MAXIMIZEBOX.
+    CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
+    DefWindowProcW(child, 0x106, ' ', 0);
+    CHECK(close_requests == 2 && !GetCapture() && GetMenu(hwnd) == bar);
+    CHECK(!GetSystemMenu(hwnd, 1) && !valid(system));
+    system = GetSystemMenu(hwnd, 0);
+    CHECK(system && PostMessageW(hwnd, 0x100, 27, 0));
+    DefWindowProcW(hwnd, 0xa5, 2, point(43, 18));
+    CHECK(close_requests == 2 && !GetCapture());
     CHECK(DestroyWindow(hwnd) && !valid(bar) && !valid(file));
+    CHECK(!valid(system));
     WNDCLASSEXW wc;
     test_zero(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);

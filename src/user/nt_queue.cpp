@@ -103,7 +103,7 @@ u64 receive(Call& c, bool blocking) {
                 drag_motion(m);
             // Nonclient updates are sent, not posted. Let the guest override
             // the standard frame before resuming the interrupted message pump.
-            if (removed && (m.message == 0x85 || m.message == 0xa1 || m.message == 0xa3)) {
+            if (removed && (m.message == 0x85 || m.message == 0x86 || m.message == 0xa1 || m.message == 0xa3)) {
                 auto target = lookup(m.hwnd);
                 if (target.error) continue;
                 message_time = m.time;

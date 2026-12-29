@@ -3,6 +3,9 @@
 #include "window_call.hpp"
 
 namespace nt {
+u64 paint_classic_frame(Call&, const WindowInfo&, bool active, WindowCompletion done, FrameClip clip);
+u64 track_caption_button(Call&, const WindowInfo&, int hit, u64 point);
+u64 keyboard_move_size(Call&, const WindowInfo&, bool sizing);
 u64 paint_frame(Call&, const WindowInfo&, bool active, WindowCompletion done, FrameClip clip = {});
 u64 frame_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp);
 }  // namespace nt

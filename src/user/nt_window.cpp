@@ -72,6 +72,7 @@ u64 forget(u64 hwnd) {
     r.window.hwnd = hwnd;
     auto result = client().window(r);
     release_control_state(hwnd);
+    forget_system_menu(hwnd);
     messages::forget_icons(hwnd);
     messages::finish_navigation(hwnd);
     live_classes.erase(hwnd);

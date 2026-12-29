@@ -44,7 +44,7 @@ u32 point(i64 x, i64 y) {
 // The shared WND already contains the accumulated ancestor client offsets.
 // Descend in Z order, stopping at the first non-client frame.
 int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
-    int hit = frame_hit_test(*target, x, y);
+    int hit = frame_hit_test(*target, x, y, session.theme_active);
     while (hit == 1) {
         WindowRequest req{WindowOp::Children};
         req.window.hwnd = target->hwnd;
@@ -58,7 +58,7 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
             if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
             target = child;
             hit = frame_hit_test(*child, i32(i64(x) - rect.left + child->x),
-                                 i32(i64(y) - rect.top + child->y));
+                                 i32(i64(y) - rect.top + child->y), session.theme_active);
             break;
         }
         if (target == parent) break;
@@ -68,6 +68,10 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
 }  // namespace
 
 void Presentation::set_active(NtSession& session, u64 hwnd) {
+    if (active != hwnd) {
+        if (active) post(session, active, 0x86, 0);
+        if (hwnd) post(session, hwnd, 0x86, 1);
+    }
     active = hwnd;
     session.user_table->set_foreground(session.windows.on_desktop(hwnd, session.input_desktop) ? hwnd : 0);
 }
@@ -547,7 +551,8 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             // Otherwise queue WM_CAPTURECHANGED before the original press and
             // hit-test normally, even if release arrives before the loop exits.
             bool popup = w->atom == 32768 && w->tid == held->tid && w->owner == held->owner;
-            bool bar = capture_menu_bar && w->hwnd == held->owner && frame_hit_test(*w, cursor_x, cursor_y) == 5;
+            bool bar = capture_menu_bar && w->hwnd == held->owner &&
+                       frame_hit_test(*w, cursor_x, cursor_y, session.theme_active) == 5;
             if (!popup && !bar) {
                 change_capture(srv, session, 0);
                 held = nullptr;

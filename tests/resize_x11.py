@@ -64,10 +64,12 @@ def sample(win, w, h, scale):
     try:
         def pixel(a, b):
             return x.XGetPixel(image, a, b) & 0xffffff
-        # Both halves of the child, the client and all four frame edges.
+        # Sample the inner bevel on each side in guest pixels. Top/left
+        # are highlights, bottom/right are shadows, not one flat color.
+        inset = scale(1)
         return (pixel(scale(56), scale(130)), pixel(scale(230), scale(130)),
-                pixel(w - scale(18), h - scale(18)), pixel(w // 2, 2),
-                pixel(w // 2, h - 2), pixel(2, h // 2), pixel(w - 2, h // 2))
+                pixel(w - scale(18), h - scale(18)), pixel(w // 2, inset),
+                pixel(w // 2, h - 1 - inset), pixel(inset, h // 2), pixel(w - 1 - inset, h // 2))
     finally:
         x.XDestroyImage(image)
 
@@ -94,7 +96,9 @@ def run(dpi, tmp):
             initial = (scale(480), scale(320))
             def ready():
                 pixels = sample(win, *initial, scale)
-                return pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and pixels[3] and len(set(pixels[3:])) == 1
+                top, bottom, left, right = pixels[3:]
+                return (pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and
+                        top == left and bottom == right and top > bottom > 0)
             wait(ready, 'initial frame')
             reference = sample(win, *initial, scale)
             guest.send_signal(signal.SIGSTOP)

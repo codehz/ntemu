@@ -16,7 +16,7 @@ namespace nt {
 // The host owns the surfaces and drives repeat from its display poll loop.
 class DisplayInput {
 public:
-    std::function<void(wl_pointer*, u32)> cursor;
+    std::function<void(wl_pointer*, u32, u64, int, int)> cursor;
     wl_seat* current_seat() const { return seat; }
     std::optional<u32> selection_serial;
     wl_surface* drag_origin{};
@@ -63,9 +63,12 @@ private:
     void mouse(u32 msg, int extra = 0) {
         // A stationary pointer can span a density transition without motion.
         u32 dpi;
-        if (!hover || !lookup(hover, dpi)) return;
+        if (!hover) return;
+        auto hwnd = lookup(hover, dpi);
+        if (!hwnd) return;
         x = std::floor(wl_fixed_to_double(surface_x) * dpi / 96);
         y = std::floor(wl_fixed_to_double(surface_y) * dpi / 96);
+        if (msg == 0x200 && cursor) cursor(pointer, enter_serial, hwnd, x, y);
         u32 flags = buttons | (mod(XKB_MOD_NAME_SHIFT) ? 4 : 0) | (mod(XKB_MOD_NAME_CTRL) ? 8 : 0);
         message(hover, msg, flags | (u32(extra) << 16), (x & 0xffff) | (u32(y) << 16));
     }
@@ -107,7 +110,6 @@ private:
             auto& in = self(data);
             in.enter_serial = id;
             in.hover = s;
-            if (in.cursor) in.cursor(p, id);
             in.motion(sx, sy);
         },
         .leave = [](void* data, wl_pointer*, u32, wl_surface*) { self(data).leave(); },
@@ -261,7 +263,7 @@ public:
         drag_origin = drag_target = nullptr;
         buttons &= ~1u;
         serial = 0;
-        if (hover && pointer && cursor) cursor(pointer, enter_serial);
+        if (hover && pointer) mouse(0x200);
     }
 
     void commit(wl_surface* surface, u32 unit) {

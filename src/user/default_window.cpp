@@ -89,7 +89,7 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             if (message == 0x104 && wp == 0x73 && (lp & (1u << 29))) { // Alt+F4
                 WindowReply parent;
                 auto owner = key_owner(window, parent);
-                if (owner && !(owner->class_style & 0x200) && !(owner->style & 0x08000000))
+                if (owner && system_close_enabled(*owner) && !(owner->style & 0x08000000))
                     post(owner->tid, 0x112, 0xf060, 0, owner->hwnd); // SC_CLOSE, unless CS_NOCLOSE
                 return 0;
             }
@@ -112,6 +112,13 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             return 0;
         case 0x106: // WM_SYSCHAR: XKB has already translated the mnemonic.
             pending_menu_key = 0;
+            if (wp == ' ') {
+                WindowReply parent;
+                auto owner = key_owner(window, parent);
+                if (!owner || !(owner->style & 0x80000) || (owner->style & 0x08000000)) return 0;
+                if (owner->tid != t_self->tid) return send_remote(c, owner->hwnd, 0x112, 0xf100, wp, false);
+                return call_window_proc(c, *owner, 0x112, 0xf100, wp, [](Call&, u64) { return 0; });
+            }
             if (wp > ' ' && wp < menu_bar_key) return keyboard_menu(c, window, wp);
             return 0;
         case 0x205: { // WM_RBUTTONUP: lookup requested screen coordinates below.
@@ -121,6 +128,8 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             return context_menu(c, window, x | (u32(y) << 16));
         }
         case 0xa5: // WM_NCRBUTTONUP already uses screen coordinates.
+            if ((wp == 2 || wp == 3) && (window.style & 0x80000))
+                return open_system_menu(c, window, i16(lp), i16(lp >> 16), false);
             return context_menu(c, window, lp);
         case 0x7b: // WM_CONTEXTMENU preserves the original target and screen point.
             if ((window.style & 0xc0000000u) != 0x40000000u) return 0;
@@ -147,7 +156,11 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             req.index = wp;
             req.value = lp;
             auto reply = client().window(req);
-            return reply.error ? fail(reply.error) : reply.value;
+            if (reply.error) return fail(reply.error);
+            if (!window.parent && (window.style & 0x10080000) == 0x10080000)
+                return paint_frame(c, window, user_view()->foreground == window.hwnd,
+                                   [old = reply.value](Call&, u64) { return old; });
+            return reply.value;
         }
         case 0x081: return 1; // WM_NCCREATE
         case 0x00f: return default_paint(c, window.hwnd);
@@ -183,7 +196,8 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
             auto reply = client().window(req);
             if (reply.error) return fail(reply.error);
             auto current = lookup(window.hwnd);
-            if (!current.error) return paint_frame(c, current.window, true, [](Call&, u64) { return 1; });
+            if (!current.error) return paint_frame(c, current.window, user_view()->foreground == window.hwnd,
+                                                   [](Call&, u64) { return 1; });
             return 1;
         }
         default: return frame_proc(c, window, message, wp, lp);

@@ -1,6 +1,7 @@
 #include "display_x11_dpi.hpp"
 #include "display_x11_outputs.hpp"
 #include <xcb/shape.h>
+#include "frame_geometry.hpp"
 #include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
 #include "display_backend.hpp"
@@ -39,6 +40,7 @@ struct XWindow {
     bool unmanaged{};
     bool configure{}, mapped{}, expose{};
     int actual_width{}, actual_height{};
+    int cursor_edge{};
     XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
@@ -433,6 +435,17 @@ struct XHost {
         auto dest = handles.find(target);
         if (dest != handles.end()) {
             auto& w = windows.at(dest->second);
+            if (type == XCB_MOTION_NOTIFY || type == XCB_ENTER_NOTIFY) {
+                auto& p = w.state;
+                auto event = reinterpret_cast<xcb_motion_notify_event_t*>(e);
+                auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
+                int edge = m.sizing ? frame_edge(m, p.width, p.height, w.dpi.sample(event->event_x),
+                                                   w.dpi.sample(event->event_y)) : 0;
+                if (w.cursor_edge != edge) {
+                    input.frame_cursor(target, screen, edge);
+                    w.cursor_edge = edge;
+                }
+            }
             if (type == XCB_BUTTON_PRESS && w.unmanaged && !temporary(w.state.role) && !(w.state.exstyle & 0x08000000))
                 xcb_set_input_focus(c, XCB_INPUT_FOCUS_PARENT, target, XCB_CURRENT_TIME);
             if (type == XCB_UNMAP_NOTIFY || type == XCB_DESTROY_NOTIFY) drag.hide(target);
