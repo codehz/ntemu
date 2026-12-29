@@ -246,6 +246,8 @@ static void publish_images(Parameters set) {
         {L"ScrollBar", 1}, {L"DarkMode_DarkTheme::ScrollBar", 1},
         {L"Window", 15}, {L"Window", 17}, {L"Window", 18}, {L"Window", 21}, {L"Window", 23},
         {L"Menu", 16}, {L"DarkMode::Menu", 16},
+        {L"ScrollBar", 2}, {L"ScrollBar", 3},
+        {L"DarkMode_DarkTheme::ScrollBar", 2}, {L"DarkMode_DarkTheme::ScrollBar", 3},
     };
     enum { slots = sizeof(properties)/sizeof(properties[0]) };
     static BYTE published[sizeof(families)/sizeof(families[0])][slots];

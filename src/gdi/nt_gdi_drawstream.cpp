@@ -166,7 +166,7 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
             dc.theme_states = source.height / h;
         } else if (g.flags == (alpha | 1) && !g.l && !g.r && !g.t && !g.b) {
             unsigned slot = image_slot(handle);
-            if (slot >= UserShared::menu_start && slot < UserShared::image_count) {
+            if (slot >= UserShared::menu_start && slot < UserShared::thumb_start) {
                 // Depending on system DPI, UxTheme either centers the native
                 // arrow or emits the whole menu cell. Keep its aspect ratio
                 // and use the target DC's scale in both cases.
@@ -230,6 +230,29 @@ void draw_grid(Raster& out, Box clip, const GraphicObject& source, Grid g, u32 h
     if (area.empty()) return;
     GridAxis horizontal(r-l,w,g.l,g.r,g.flags,false);
     GridAxis vertical(b-t,h,g.t,g.b,g.flags,true);
+    // Aero's thumb uses a single stretchable center pixel. Scale the
+    // destination caps, not the source indices, for a logical-DPI strip.
+    if (dc.dpi > 96 && source.dib && source.dib->session && !(g.flags & direct) &&
+        g.l && g.r && g.t && g.b) {
+        auto slot = image_slot(handle);
+        if (slot >= UserShared::thumb_start && slot < UserShared::image_count) {
+            bool vert = (slot / UserShared::plateaus) & 1;
+            i64 dst = vert ? r-l : b-t, src_size = vert ? w : h;
+            auto scale_caps = [=](GridAxis& a) {
+                i64 first = (a.first * dst + src_size/2) / src_size;
+                i64 last = (a.last * dst + src_size/2) / src_size;
+                if (first + last < a.dst) {
+                    a.left = first;
+                    a.right = last;
+                } else {
+                    a.left = a.dst * a.first / (a.first + a.last);
+                    a.right = a.dst - a.left;
+                }
+            };
+            scale_caps(horizontal);
+            scale_caps(vertical);
+        }
+    }
     const u32* pixels = src.dib ? src.dib->pixels : src.bits.data();
     i64 stride = src.dib ? src.dib->stride : src.width;
     pixels += g.sy*stride + g.sx;

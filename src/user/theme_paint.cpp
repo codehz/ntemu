@@ -137,7 +137,7 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
     const auto& controls = common_controls_path();
     // DrawScrollBar returns void. Its private range snapshot is valid only
     // for this paint; USER32 continues to own the live position and capture.
-    if (!controls.empty() && pressed < 0) {
+    if (!controls.empty() && pressed == -1) {
         for (const auto& section : vm.sections()) {
             if (!section->image || section->nt_path != controls) continue;
             auto base = section->mapped_base;
@@ -154,7 +154,7 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
                 entry.proc = detach;
                 return call_window_proc(next, entry, 0, 0, 0, [=](Call& last, u64) {
                     if (dc_painted(dc)) return done(last, 1);
-                    return paint_scroll_theme(last, entry, dc, vertical, bounds, start, length, 8, done);
+                    return paint_scroll_theme(last, entry, dc, vertical, bounds, start, length, -2, done);
                 });
             });
         }
@@ -176,11 +176,23 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
         if (vertical) return {id, state, x, y+a, bounds.right, y+z};
         return {id, state, x+a, y, x+z, bounds.bottom};
     };
-    auto state = [&](int command) { return !length || (w.style & 0x08000000) ? 4 : pressed == command ? 3 : 1; };
+    // COMCTL32 uses ABS_*HOVER (17..20) on both arrows while another
+    // part is active. The normal Aero states deliberately have no glyph.
+    auto state = [&](int command) {
+        if (!length || (w.style & 0x08000000)) return 4;
+        if (pressed == command) return 3;
+        if (pressed == command + 5) return 2;
+        return pressed >= 0 ? 5 : 1;
+    };
+    auto arrow = [&](int command) {
+        int direction = (vertical ? 0 : 2) + command;
+        int s = state(command);
+        return s == 5 ? 17 + direction : direction * 4 + s;
+    };
     packet.parts[0] = part(vertical ? 7 : 5, state(2), button, length ? start : extent-button);
     packet.parts[4] = part(vertical ? 6 : 4, state(3), length ? start+length : extent-button, extent-button);
-    packet.parts[1] = part(1, (vertical ? 0 : 8) + state(0), 0, button);
-    packet.parts[2] = part(1, (vertical ? 4 : 12) + state(1), extent-button, extent);
+    packet.parts[1] = part(1, arrow(0), 0, button);
+    packet.parts[2] = part(1, arrow(1), extent-button, extent);
     packet.parts[3] = part(vertical ? 3 : 2, state(4), start, start+length);
     u64 rsp = c.rsp(), ptr = align_down(rsp - sizeof(packet), 16);
     if (!vm.writable(ptr, sizeof(packet))) return done(c, 0);

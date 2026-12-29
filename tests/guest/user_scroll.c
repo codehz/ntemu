@@ -53,7 +53,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         CHECK(GetPixel(dc, 191, 121) == track_color);
         CHECK(GetPixel(dc, 191, 21) != track_color);
         CHECK(GetPixel(dc, 186, 60) == track_color);
-        CHECK(GetPixel(dc, 186, 21) == GetSysColor(15));
+        CHECK(GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
+        CHECK(GetPixel(dc, 191, 233) != GetPixel(dc, 184, 233));
         CHECK(ReleaseDC(hwnd, dc));
         ++checks;
         return 0;
@@ -259,6 +260,7 @@ static void themed_bars(HANDLE pane) {
     CHECK(dc);
     track_color = GetPixel(dc, 191, 60);
     CHECK(track_color != 0xffffffff && GetPixel(dc, 191, 121) != track_color);
+    CHECK(GetPixel(dc, 191, 8) == GetPixel(dc, 184, 8));
     mouse(pane, 0x200, 191, 21);
     CHECK(PostMessageW(pane, 0x8002, 0, 0));
     mouse(pane, 0x202, 191, 0);

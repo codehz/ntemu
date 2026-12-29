@@ -211,7 +211,7 @@ struct UserShared {
     u32 color_generation;
     // Family order matches the theme host's BUTTON, SCROLLBAR, WINDOW and MENU.
     static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
-    static constexpr unsigned menu_start = 11 * plateaus, image_count = 13 * plateaus;
+    static constexpr unsigned menu_start = 11 * plateaus, thumb_start = 13 * plateaus, image_count = 17 * plateaus;
     u32 theme_images[image_count];
     u32 theme_widths[image_count]; // select the plateau before importing a DIB
     u32 theme_accent;

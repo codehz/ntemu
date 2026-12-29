@@ -5,6 +5,7 @@
 #include "vm.hpp"
 #include "theme_paint.hpp"
 #include "shell_view.hpp"
+#include "scroll.hpp"
 
 namespace nt {
 void input_message(PostedMessage& msg);
@@ -120,6 +121,8 @@ u64 receive(Call& c, bool blocking) {
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
             message_time = m.time;
             message_pos = u16(m.x) | (u32(m.y) << 16);
+            if (removed && (m.message == 0xa0 || m.message == 0x200 || m.message == 0x2a2))
+                return scroll_motion(c, m.hwnd, m.message == 0xa0 ? u16(m.wparam) : 0, m.lparam);
             if (removed && m.message == 0x15 && m.hwnd && m.cookie) {
                 auto target = lookup(m.hwnd);
                 if (!target.error && target.window.tid == t_self->tid)
