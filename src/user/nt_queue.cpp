@@ -30,6 +30,33 @@ thread_local u32 message_pos;
 
 NTSYS(NtUserGetMessagePos) { return message_pos; }
 
+NTSYS(NtUserSetWinEventHook) {
+    QueueRequest r{QueueOp::SetEventHook, c.arg32(6), c.arg32(0), c.arg32(1), c.arg32(7)};
+    r.msg.wparam = c.arg32(5); // source process filter, zero means all
+    r.msg.lparam = c.arg(4);   // WINEVENTPROC, after module and module name
+    if (r.flags & ~0xfu) return fail(1004);
+    if (!r.msg.lparam) return fail(1427);
+    if (r.first > r.last) return fail(1426);
+    if ((r.flags & 4) && !c.arg(2)) return fail(1428);
+    if (r.flags & ~3u) return fail(50); // no in-context module loading
+    attach_user_thread();
+    auto reply = client().user_queue(r);
+    if (!ok(reply.status)) return fail(reply.status == st::INVALID_CID ? 1444 : 8);
+    return reply.result;
+}
+
+NTSYS(NtUserUnhookWinEvent) {
+    if (c.arg(0) > UINT32_MAX) return fail(6);
+    auto reply = client().user_queue({QueueOp::UnhookEvent, 0, c.arg32(0)});
+    return ok(reply.status) ? reply.result : fail(6);
+}
+
+NTSYS(NtUserNotifyWinEvent) {
+    QueueRequest r{QueueOp::NotifyEvent};
+    r.msg = {c.arg32(0), 0, c.arg32(2), c.arg32(3), c.arg(1)};
+    return ok(client().user_queue(r).status);
+}
+
 NTSYS(NtUserPostThreadMessage) { return post(c.arg32(0), c.arg32(1), c.arg(2), c.arg(3)); }
 
 NTSYS(NtUserPostMessage) {
@@ -71,8 +98,8 @@ u64 receive(Call& c, bool blocking) {
         int fd;
         auto reply = client().user_queue(request, &fd);
         if (!ok(reply.status)) return fail(8, error);
-        if (reply.result == 2)
-            return dispatch_sent_message(c, reply.msg, [blocking](Call& next, u64) {
+        if (reply.result == 2 || reply.result == QueueReply::win_event)
+            return dispatch_sent_message(c, reply, [blocking](Call& next, u64) {
                 return receive(next, blocking);
             });
         if (reply.result) {

@@ -146,6 +146,7 @@ struct UserShared {
     static constexpr u32 menu_type = 2;
     static constexpr u32 cursor_type = 3; // HICON and HCURSOR
     static constexpr u32 monitor_type = 12;
+    static constexpr u32 event_hook_type = 15;
     static constexpr u32 monitor_limit = 64;
     static constexpr u32 first_monitor = capacity - monitor_limit;
     u64 flags, handle_count; // SERVERINFO.cHandleEntries is the index bound, not live count
@@ -229,6 +230,7 @@ struct UserShared {
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
+static_assert(offsetof(UserShared, win_event_mask) == 0x764);
 static_assert(offsetof(UserShared, colors) == 0x11d8 && offsetof(UserShared, color_brushes) == 0x1258);
 static_assert(offsetof(UserShared, gray_brush) == 0x1350 && offsetof(UserShared, last_input_tick) == 0x1368);
 static_assert(offsetof(UserShared, message_logfont) == 0x138c && offsetof(UserShared, default_small_icon) == 0x1b38);
@@ -345,6 +347,9 @@ public:
         }
         return 0;
     }
+    u32 create_event_hook(u64 tid);
+    void release_event_hook(u32 handle) { release(u16(handle)); }
+    void set_event_mask(u32 mask) { __atomic_store_n(&view_->win_event_mask, mask, __ATOMIC_RELEASE); }
     u32 create_cursor(u64 pid);
     bool destroy_cursor(u64 pid, u64 handle);
     bool destroy_menu(u64 pid, u64 handle);

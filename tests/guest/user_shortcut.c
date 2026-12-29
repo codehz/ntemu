@@ -12,6 +12,16 @@ API BOOL HideCaret(HANDLE);
 API BOOL ShowCaret(HANDLE);
 API DWORD GetCaretBlinkTime(void);
 API BOOL SetCaretBlinkTime(DWORD);
+typedef void (__stdcall *EventProc)(HANDLE, DWORD, HANDLE, long, long, DWORD, DWORD);
+API HANDLE SetWinEventHook(DWORD, DWORD, HANDLE, EventProc, DWORD, DWORD, DWORD);
+API BOOL UnhookWinEvent(HANDLE);
+API BOOL IsWinEventHookInstalled(DWORD);
+API void NotifyWinEvent(DWORD, HANDLE, long, long);
+API DWORD GetCurrentThreadId(void);
+API DWORD GetCurrentProcessId(void);
+API DWORD GetTickCount(void);
+API BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
+API DWORD MsgWaitForMultipleObjectsEx(DWORD, const HANDLE*, DWORD, DWORD, DWORD);
 API HANDLE SetFocus(HANDLE);
 API HANDLE GetNextDlgTabItem(HANDLE, HANDLE, BOOL);
 API BOOL IsDialogMessageW(HANDLE, MSG*);
@@ -46,6 +56,55 @@ API int WideCharToMultiByte(unsigned, DWORD, const WORD*, int, char*, int, const
 API DWORD GetClipboardSequenceNumber(void);
 API int CountClipboardFormats(void);
 API unsigned EnumClipboardFormats(unsigned);
+
+enum { location_change = 0x800b };
+static HANDLE hook, source;
+static DWORD owner_tid, worker_tid, calls;
+
+static void __stdcall location(HANDLE id, DWORD event, HANDLE hwnd, long object, long child, DWORD tid, DWORD time) {
+    CHECK(id == hook && event == location_change && hwnd == source);
+    CHECK(GetCurrentThreadId() == owner_tid);
+    // The guest's shared tick page refreshes asynchronously to the server.
+    long elapsed = (long)(GetTickCount() - time);
+    CHECK(elapsed >= -32 && elapsed < 5000);
+    if (!calls) {
+        long pos[2];
+        CHECK(tid == owner_tid && object == -8 && !child);
+        CHECK(GetCaretPos(pos) && pos[0] == 5 && pos[1] == 7);
+    } else {
+        CHECK(tid == worker_tid && object == -4 && child == 42);
+        CHECK(UnhookWinEvent(hook)); // also cancel the second queued notification
+    }
+    ++calls;
+}
+
+static DWORD __stdcall notify(void* unused) {
+    (void)unused;
+    worker_tid = GetCurrentThreadId();
+    CHECK(!UnhookWinEvent(hook));
+    NotifyWinEvent(location_change, source, -4, 42);
+    NotifyWinEvent(location_change, source, -4, 43);
+    return 0;
+}
+
+static void caret_events(HANDLE hwnd) {
+    MSG msg;
+    source = hwnd;
+    owner_tid = GetCurrentThreadId();
+    DWORD pid = GetCurrentProcessId();
+    hook = SetWinEventHook(location_change, location_change, 0, location, pid, 0, 0);
+    CHECK(hook && IsWinEventHookInstalled(location_change));
+    HANDLE skip = SetWinEventHook(location_change, location_change, 0, location, pid, owner_tid, 1);
+    HANDLE other = SetWinEventHook(location_change, location_change, 0, location, pid + 1, 0, 0);
+    CHECK(skip && other && SetCaretPos(5, 7) && SetCaretPos(5, 7));
+    CHECK(!calls && !PeekMessageW(&msg, 0, 0x8000, 0x8000, 0) && calls == 1);
+    CHECK(UnhookWinEvent(other) && UnhookWinEvent(skip));
+    HANDLE thread = CreateThread(0, 0, notify, 0, 0, 0);
+    CHECK(thread && WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0 && CloseHandle(thread));
+    CHECK(MsgWaitForMultipleObjectsEx(0, 0, 1000, 0x4ff, 4) == WAIT_OBJECT_0);
+    CHECK(!PeekMessageW(&msg, 0, 0x8000, 0x8000, 1) && calls == 2);
+    CHECK(!UnhookWinEvent(hook) && !IsWinEventHookInstalled(location_change));
+}
 
 static void check_narrow(unsigned format, unsigned cp, const WORD* text) {
     char expected[32];
@@ -155,6 +214,7 @@ void mainCRTStartup(void) {
     CHECK(SetCaretBlinkTime(375) && GetCaretBlinkTime() == 375 && SetCaretBlinkTime(blink));
     CHECK(CreateCaret(a, 0, 1, 12) && SetCaretPos(-3, 7));
     CHECK(GetCaretPos(point) && point[0] == -3 && point[1] == 7);
+    caret_events(a);
     CHECK(!ShowCaret(b) && ShowCaret(a) && HideCaret(0) && ShowCaret(0));
     CHECK(CreateCaret(b, 0, 2, 10) && !ShowCaret(a) && ShowCaret(b));
     CHECK(DestroyCaret() && !SetCaretPos(2, 3));

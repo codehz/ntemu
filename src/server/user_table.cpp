@@ -124,7 +124,9 @@ UserTable::UserTable() {
     for (u64 i = 0; i < std::size(view_->colors); ++i) view_->color_brushes[i] = 0x900020 + i;
     // USER32 compares the actual handle before deciding whether to draw a track edge.
     view_->gray_brush = gray_pattern_brush;
-    view_->flags |= 0xe; // DBCS, IME enabled and mouse wheel
+    // SERVERINFO bits 1 and 2 enable DBCS and IME. Bit 3 is SM_MIDEASTENABLED,
+    // which makes COMCTL32 stop status panes short of the sizing grip.
+    view_->flags |= 0x6;
     for (auto& entry : class_atoms) view_->class_atoms[entry.index] = entry.atom;
     // Win11 USER32 builds its MessageBox template from SERVERINFO.
     // The default language uses the inline caption; explicit languages
@@ -230,6 +232,16 @@ u64 UserTable::offset(u64 handle, u32 type) const {
     auto& entry = view_->entries[static_cast<u16>(handle)];
     if (handle > 0xffffffffu || entry.state != ((handle & 0xffff0000u) | type)) return 0;
     return entry.offset;
+}
+
+u32 UserTable::create_event_hook(u64 tid) {
+    u32 handle = allocate();
+    if (!handle) return 0;
+    auto& entry = view_->entries[u16(handle)];
+    entry.owner = tid;
+    entry.offset = 0; // No client-mapped object or callback address.
+    __atomic_store_n(&entry.state, (handle & 0xffff0000u) | UserShared::event_hook_type, __ATOMIC_RELEASE);
+    return handle;
 }
 
 u32 UserTable::create_cursor(u64 pid) {
@@ -440,7 +452,7 @@ void UserTable::release(u16 index) {
         view_->classes[index] = {};
     } else if (type == UserShared::cursor_type) {
         view_->private_cursors[index] = 0;
-    } else {
+    } else if (type == UserShared::menu_type) {
         menu_parents_.erase(view_->menus[index].handle);
         auto items = view_->menus[index].items;
         if (items) used_blocks_[(items - offsetof(UserShared, menu_blocks)) / sizeof(MenuBlock)] = false;

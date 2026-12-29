@@ -86,6 +86,7 @@ void mainCRTStartup(void) {
     CHECK(SystemParametersInfoW(0x200e, 0, &width, 0) && width && width == (unsigned)GetSystemMetrics(83));
     CHECK(SystemParametersInfoW(0x2010, 0, &height, 0) && height && height == (unsigned)GetSystemMetrics(84));
     CHECK(SystemParametersInfoW(0x2006, 0, &width, 0) && width == 1);
+    CHECK(GetSystemMetrics(42) && GetSystemMetrics(82) && !GetSystemMetrics(74)); // DBCS, IME, not Middle East
     CHECK(GetSystemMetrics(11) > GetSystemMetrics(49) && GetSystemMetrics(49) > 0);
     CHECK(GetSystemMetrics(32) > GetSystemMetrics(5) && GetSystemMetrics(5) > 0);
     CHECK(GetSystemMetrics(4) == GetSystemMetrics(51) && GetSystemMetrics(4) == GetSystemMetrics(31) + 1);
@@ -100,6 +101,7 @@ void mainCRTStartup(void) {
     CHECK(SystemParametersInfoForDpi(0x29, sizeof(m), &m, 0, 192));
     CHECK(m.scroll_height == GetSystemMetricsForDpi(3, 192) && m.caption.face[0]);
     CHECK(m.menu.height == -24 && same_text(m.menu.face, L"Microsoft YaHei UI"));
+    CHECK(m.status.height == -24 && same_text(m.status.face, L"Microsoft YaHei UI"));
     CHECK(m.message.height == -24 && same_text(m.message.face, L"Microsoft YaHei UI"));
     m.size = sizeof(m) - 4;
     m.padding = 0x12345678;

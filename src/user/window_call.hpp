@@ -14,7 +14,7 @@ void publish_control_bytes(u64 hwnd, u32 offset, u32 size, u64 value);
 u64 paint_serial();
 u64 default_paint(Call&, u64 hwnd);
 u64 send_paint(Call&, u64 hwnd);
-u64 dispatch_sent_message(Call& c, const struct PostedMessage& msg, WindowCompletion done);
+u64 dispatch_sent_message(Call& c, const struct QueueReply& reply, WindowCompletion done);
 struct SavedWindowDpi {
     u32* field;
     u32 raw_context, monitor_dpi;

@@ -103,7 +103,10 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (it == ss.procs.end() || it->second->exited || !conn.thread || conn.thread->exited)
                 return reply_status(conn, st::INVALID_CID);
             auto& session = ss.sessions.entries.at(it->second->proc->session_id);
-            if (op == Op::UserQueue) return handle_queue(conn, in, session);
+            if (op == Op::UserQueue) {
+                const auto& desktop = conn.thread->desktop ? conn.thread->desktop : it->second->default_desktop;
+                return handle_queue(conn, in, session, desktop);
+            }
             auto& table = *session.user_table;
             BufOut out;
             if (op == Op::UserShared) {

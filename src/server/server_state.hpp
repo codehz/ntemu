@@ -396,6 +396,8 @@ struct ServerTimer : Object {
     Clock::duration period{};
 };
 
+u32 input_tick();
+
 struct MessageQueue;
 
 struct NtSession {
@@ -407,6 +409,15 @@ struct NtSession {
     WindowStore windows{};
     AtomTable& atoms() { return windows.atoms; }
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
+    struct EventHook {
+        u64 pid, tid, procedure;
+        u32 first, last, filter_pid, filter_tid, flags, mask;
+        std::shared_ptr<Object> desktop;
+    };
+    std::map<u32, EventHook> event_hooks{};
+    void notify_event(const Conn&, u32 event, u64 hwnd, i32 object, i32 child);
+    void release_queue(u64 tid);
+    void update_event_mask();
     struct BitmapEntry {
         u32 handle;
         u64 producer;
@@ -469,7 +480,7 @@ struct KernelState {
         session.atoms().release_process(ps.proc->pid);
         for (auto& [tid, thread] : ps.threads) {
             thread->desktop.reset();
-            session.queues.erase(tid);
+            session.release_queue(tid);
         }
         if (!ps.system_kind.empty()) invalidate_endpoints();
     }

@@ -28,9 +28,12 @@ WindowReply Presentation::caret(NtSession& s, Conn& conn, const WindowRequest& r
             if (c.hidden < INT32_MAX) ++c.hidden;
             break;
         case SetCaretPos:
+            if (c.x == r.window.x && c.y == r.window.y) break;
             c.x = r.window.x;
             c.y = r.window.y;
             c.epoch = Clock::now();
+            // Logical motion, including while EDIT temporarily hides the caret.
+            s.notify_event(conn, 0x800b, c.hwnd, -8, 0); // EVENT_OBJECT_LOCATIONCHANGE, OBJID_CARET
             break;
         case GetCaretPos:
             out.window.x = c.x;

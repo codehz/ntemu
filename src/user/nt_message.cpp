@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <unistd.h>
+#include "callback.hpp"
 #include "dpi.hpp"
 #include "user_wait.hpp"
 #include "message_internal.hpp"
@@ -57,8 +58,8 @@ u64 poll_send(Call& c, u64 cookie, bool status_only) {
         auto reply = client().user_queue(poll, &fd);
         if (!ok(reply.status)) return fail(reply.status == st::THREAD_IS_TERMINATING ? 1400 : 8);
         if (reply.result == 1) return status_only ? 1 : reply.msg.wparam;
-        if (reply.result == 2)
-            return dispatch_sent_message(c, reply.msg, [cookie, status_only](Call& next, u64) {
+        if (reply.result)
+            return dispatch_sent_message(c, reply, [cookie, status_only](Call& next, u64) {
                 return poll_send(next, cookie, status_only);
             });
         auto result = wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd);
@@ -194,7 +195,15 @@ NTSYS(NtUserMessageCall) {
 
 u32 sent_message_flags() { return messages::active_send.flags; }
 
-u64 dispatch_sent_message(Call& c, const PostedMessage& msg, WindowCompletion done) {
+u64 dispatch_sent_message(Call& c, const QueueReply& reply, WindowCompletion done) {
+    if (reply.result == QueueReply::win_event) {
+        // Out-of-context hooks run on the installing thread, outside any
+        // SendMessage transaction. Resume the interrupted pump on return.
+        auto finish = [done](Call& next, NTSTATUS, u64, u32) { return done(next, 0); };
+        if (ok(dispatch_user_callback(c, 88, &reply.event, sizeof(reply.event), std::move(finish)))) return 0;
+        return done(c, 0);
+    }
+    const auto& msg = reply.msg;
     auto target = messages::lookup(msg.hwnd);
     // Server-originated DPI notifications have no waiting sender. Never put
     // a pointer on the wire: build a separate RECT for each nested callback.

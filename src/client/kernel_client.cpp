@@ -302,6 +302,12 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
     reply.status = in.r32();
     if (ok(reply.status)) {
         reply.result = in.r32();
+        if (reply.result == QueueReply::win_event &&
+            (r.op == QueueOp::Get || r.op == QueueOp::Peek || r.op == QueueOp::PollSend)) {
+            reply.event = {in.r64(), in.r64(), in.r32(), 0, in.r64(), in.ri32(), in.ri32(), in.r32(), in.r32()};
+            if (!in.ok) reply.status = st::UNSUCCESSFUL;
+            return reply;
+        }
         if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
                              r.op == QueueOp::Send || r.op == QueueOp::PollSend ||
                              r.op == QueueOp::SetTimer ||

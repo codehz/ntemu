@@ -15,6 +15,21 @@ constexpr size_t queue_limit = 10000;
 constexpr u32 paint = 0x0f, qs_paint = 0x20;
 constexpr u32 timer = 0x113, systimer = 0x118, qs_timer = 0x10;
 
+// USER32 filters NotifyWinEvent and IsWinEventHookInstalled by SERVERINFO
+// category before entering win32k. Exact event ranges are checked on delivery.
+u32 event_mask(u32 first, u32 last) {
+    static constexpr struct { u32 first, bit; } groups[] = {
+        {1,0x8000}, {4,1}, {8,0x8000}, {0x4001,2}, {0x4008,0x8000},
+        {0x8005,4}, {0x8006,0x8000}, {0x800a,0x20}, {0x800b,0x40}, {0x800c,8},
+        {0x800d,0x8000}, {0x800e,0x10}, {0x800f,0x8000}, {0x7fffff00,0x100},
+        {0x80000004,0x200}, {0x80000008,0}
+    };
+    u32 mask = 0;
+    for (size_t i = 0; i + 1 < std::size(groups) && groups[i].first <= last; ++i)
+        if (first < groups[i+1].first) mask |= groups[i].bit;
+    return mask;
+}
+
 struct DamageRect {
     i32 left, top, right, bottom;
     bool empty() const { return left >= right || top >= bottom; }
@@ -111,6 +126,7 @@ struct MessageQueue {
     u64 waiting = 0;
     std::deque<PostedMessage> messages;
     std::deque<PostedMessage> dpi_changes;
+    std::deque<WinEvent> events;
     std::deque<PostedMessage> input;
     bool tail_peeked = false;
     std::optional<PostedMessage> quitting;
@@ -130,7 +146,7 @@ struct MessageQueue {
             if (auto target = call.receiver.lock()) {
                 target->pending.erase(id);
                 target->active.erase(id);
-                if (target->pending.empty() && target->dpi_changes.empty()) target->changed &= ~sent;
+                if (!target->has_sent()) target->changed &= ~sent;
             }
         }
         for (auto calls : {&pending, &active}) {
@@ -141,10 +157,12 @@ struct MessageQueue {
         if (event >= 0) ::close(event);
     }
 
+    bool has_sent() const { return !pending.empty() || !dpi_changes.empty() || !events.empty(); }
+
     u32 present() const {
         u32 bits = 0;
         for (auto& m : input) bits |= input_category(m.message);
-        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (pending.empty() && dpi_changes.empty() ? 0 : sent) |
+        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (has_sent() ? sent : 0) |
                (dirty.empty() ? 0 : qs_paint) | (timers.ready() ? qs_timer : 0);
     }
 
@@ -172,18 +190,23 @@ struct MessageQueue {
         }
     }
 
-    bool take_sent(PostedMessage& msg) {
+    u32 take_sent(PostedMessage& msg, WinEvent& event) {
         changed &= ~sent;
         if (!dpi_changes.empty()) {
             msg = dpi_changes.front();
             dpi_changes.pop_front();
-            return true;
+            return 2;
         }
-        if (pending.empty()) return false;
+        if (!events.empty()) {
+            event = events.front();
+            events.pop_front();
+            return QueueReply::win_event;
+        }
+        if (pending.empty()) return 0;
         auto call = pending.extract(pending.begin());
         msg = call.mapped().msg;
         active.insert(std::move(call));
-        return true;
+        return 2;
     }
 
     void post(PostedMessage msg, bool synthetic, u32 category = post_bits) {
@@ -300,6 +323,37 @@ struct MessageQueue {
     }
 };
 
+void NtSession::update_event_mask() {
+    u32 mask = 0;
+    for (auto& [id, hook] : event_hooks) mask |= hook.mask;
+    user_table->set_event_mask(mask);
+}
+
+void NtSession::release_queue(u64 tid) {
+    queues.erase(tid);
+    if (std::erase_if(event_hooks, [&](const auto& pair) {
+        if (pair.second.tid != tid) return false;
+        user_table->release_event_hook(pair.first);
+        return true;
+    })) update_event_mask();
+}
+
+void NtSession::notify_event(const Conn& source, u32 event, u64 hwnd, i32 object, i32 child) {
+    if (event_hooks.empty()) return;
+    auto time = input_tick();
+    for (const auto& [id, hook] : event_hooks) {
+        if (event < hook.first || event > hook.last ||
+            (hook.filter_pid && hook.filter_pid != source.pid) || (hook.filter_tid && hook.filter_tid != source.tid) ||
+            ((hook.flags & 1) && hook.tid == source.tid) || ((hook.flags & 2) && hook.pid == source.pid) ||
+            !windows.on_desktop(hwnd, hook.desktop)) continue;
+        auto& q = *queues.at(hook.tid);
+        if (q.events.size() >= queue_limit) continue;
+        q.events.push_back({hook.procedure, id, event, 0, hwnd, object, child, u32(source.tid), time});
+        q.changed |= sent;
+        if (q.mask & sent) q.wake();
+    }
+}
+
 void ensure_window_queue(NtSession& session, u64 tid) {
     auto& slot = session.queues[tid];
     if (!slot) slot = std::make_shared<MessageQueue>();
@@ -339,7 +393,7 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
         return true;
     });
     std::erase_if(q.dpi_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
-    if (q.pending.empty() && q.dpi_changes.empty()) q.changed &= ~sent;
+    if (!q.has_sent()) q.changed &= ~sent;
     std::erase_if(q.input, [hwnd](const auto& m) { return m.hwnd == hwnd; });
     q.changed &= ~input_bits | q.present();
 }
@@ -451,10 +505,10 @@ void NtSession::notify_theme(bool colors, bool theme) {
     }
 }
 
-void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
+void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop) {
     QueueRequest r{static_cast<QueueOp>(in.r32()), in.r32(), in.r32(), in.r32(), in.r32()};
     r.msg = {in.r32(), 0, in.r64(), in.r64(), in.r64(), in.r64()};
-    if (!in.ok || in.at != in.n || r.op > QueueOp::KillTimer)
+    if (!in.ok || in.at != in.n || r.op > QueueOp::NotifyEvent)
         return reply_status(conn, st::INVALID_PARAMETER);
 
     ensure_window_queue(session, conn.tid);
@@ -463,7 +517,37 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     int fd = -1;
     u32 result = 0;
     PostedMessage msg;
+    WinEvent event{};
     switch (r.op) {
+        case QueueOp::SetEventHook: {
+            if (!r.msg.lparam || r.first > r.last || (r.flags & ~3u))
+                return reply_status(conn, st::INVALID_PARAMETER);
+            if (r.tid && !session.queues.contains(r.tid)) return reply_status(conn, st::INVALID_CID);
+            result = session.user_table->create_event_hook(conn.tid);
+            if (!result) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+            session.event_hooks.emplace(result, NtSession::EventHook{conn.pid, conn.tid, r.msg.lparam,
+                r.first, r.last, u32(r.msg.wparam), r.tid, r.flags, event_mask(r.first, r.last), desktop});
+            session.update_event_mask();
+            break;
+        }
+        case QueueOp::UnhookEvent: {
+            auto it = session.event_hooks.find(r.first);
+            if (it == session.event_hooks.end() || it->second.tid != conn.tid)
+                return reply_status(conn, st::INVALID_HANDLE);
+            session.user_table->release_event_hook(it->first);
+            session.event_hooks.erase(it);
+            session.update_event_mask();
+            std::erase_if(queue.events, [&](const WinEvent& e) { return e.hook == r.first; });
+            if (!queue.has_sent()) queue.changed &= ~sent;
+            result = 1;
+            break;
+        }
+        case QueueOp::NotifyEvent: {
+            if (!session.windows.on_desktop(r.msg.hwnd, desktop)) return reply_status(conn, st::INVALID_HANDLE);
+            session.notify_event(conn, r.msg.message, r.msg.hwnd, i32(r.msg.wparam), i32(r.msg.lparam));
+            result = 1;
+            break;
+        }
         case QueueOp::SetTimer:
         case QueueOp::KillTimer: {
             const auto message = (r.flags & 1) ? systimer : timer;
@@ -486,7 +570,6 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
         case QueueOp::BeginPaint: {
             WindowRequest lookup{WindowOp::Lookup};
             lookup.window.hwnd = r.msg.hwnd;
-            const auto& desktop = conn.thread->desktop ? conn.thread->desktop : ss.procs.at(conn.pid)->default_desktop;
             auto target = session.windows.request(lookup, *session.user_table, conn.pid, conn.tid, desktop);
             if (target.error) return reply_status(conn, st::INVALID_HANDLE);
             const auto& w = target.window;
@@ -578,7 +661,6 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                 WindowRequest lookup{};
                 lookup.op = WindowOp::Lookup;
                 lookup.window.hwnd = r.msg.hwnd;
-                const auto& desktop = conn.thread->desktop ? conn.thread->desktop : ss.procs.at(conn.pid)->default_desktop;
                 auto target = session.windows.request(lookup, *session.user_table, conn.pid, conn.tid, desktop);
                 if (target.error) return reply_status(conn, st::INVALID_HANDLE);
                 if ((r.op == QueueOp::Post || target.window.pid != conn.pid) &&
@@ -616,9 +698,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             } else if (call->second.receiver.expired()) {
                 queue.outgoing.erase(call);
                 return reply_status(conn, st::THREAD_IS_TERMINATING);
-            } else if (queue.take_sent(msg)) {
-                result = 2;
-            } else {
+            } else if (!(result = queue.take_sent(msg, event))) {
                 if (!queue.arm(ntsync_device(), sent, false)) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 queue.waiting = r.msg.cookie;
                 fd = queue.event;
@@ -642,8 +722,8 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
             break;
         case QueueOp::Peek:
         case QueueOp::Get:
-            if ((!(r.flags >> 16) || ((r.flags >> 16) & sent)) && queue.take_sent(msg)) result = 2;
-            else result = queue.take(r, msg, session.windows, [&](PostedMessage& generated) {
+            if (!(r.flags >> 16) || ((r.flags >> 16) & sent)) result = queue.take_sent(msg, event);
+            if (!result) result = queue.take(r, msg, session.windows, [&](PostedMessage& generated) {
                 if (auto display = displays.find(session.id); display != displays.end())
                     display->second.stamp_cursor(session, generated);
             });
@@ -670,6 +750,17 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
     BufOut out;
     out.w32(st::SUCCESS);
     out.w32(result);
+    if (result == QueueReply::win_event && (r.op == QueueOp::Get || r.op == QueueOp::Peek || r.op == QueueOp::PollSend)) {
+        out.w64(event.procedure);
+        out.w64(event.hook);
+        out.w32(event.event);
+        out.w64(event.hwnd);
+        out.wi32(event.object);
+        out.wi32(event.child);
+        out.w32(event.tid);
+        out.w32(event.time);
+        return reply(conn, out);
+    }
     if (result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
                    r.op == QueueOp::Send || r.op == QueueOp::PollSend ||
                    r.op == QueueOp::SetTimer ||

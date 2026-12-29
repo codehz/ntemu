@@ -125,7 +125,7 @@ struct Server {
     void init_user(NtSession& session);
     NTSTATUS bind_user(ProcState& child, ProcState* parent, Thread* creator, Thread& initial);
     void handle_user(Conn& conn, BufIn& in);
-    void handle_queue(Conn& conn, BufIn& in, NtSession& session);
+    void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
 
     bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status);
 

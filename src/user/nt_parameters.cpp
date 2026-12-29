@@ -115,7 +115,8 @@ u64 parameters(Call& c, u32 dpi) {
     auto px = [dpi](u32 slot) { return dpi_metrics[slot].scale(dpi); };
     if (action == 0x2d) return output(ptr, IconMetrics{size, px(18), px(19), 1, font});
     NonClientMetrics metrics{size, frame_px(1, dpi), px(0), px(1), px(12), px(13), font,
-                             px(23), px(24), font, px(25), px(26), menu_font(dpi), font, message_font(dpi), px(29)};
+                             px(23), px(24), font, px(25), px(26), menu_font(dpi),
+                             message_font(dpi), message_font(dpi), px(29)};
     if (size == legacy) metrics.border += metrics.padding;
     return output(ptr, metrics, size);
 }

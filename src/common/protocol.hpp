@@ -20,7 +20,8 @@ enum class RangeOp : u8 { Shared, Exclusive, Unlock, Read, Write, Cancel };
 
 enum class QueueOp : u32 {
     Post, Quit, Peek, Get, Arm, Status, StatusReadonly, Send, PollSend, ReplySend,
-    Invalidate, Validate, UpdateRegion, BeginPaint, SetTimer, KillTimer
+    Invalidate, Validate, UpdateRegion, BeginPaint, SetTimer, KillTimer,
+    SetEventHook, UnhookEvent, NotifyEvent
 };
 
 struct PostedMessage {
@@ -37,10 +38,23 @@ struct QueueRequest {
     PostedMessage msg{};
 };
 
+// Win11 x64 USER32 KernelCallbackTable[88]. Only the registering thread
+// receives its own procedure; event producers supply no callback address.
+struct WinEvent {
+    u64 procedure, hook;
+    u32 event, padding;
+    u64 hwnd;
+    i32 object, child;
+    u32 tid, time;
+};
+static_assert(sizeof(WinEvent) == 0x30 && offsetof(WinEvent, hwnd) == 0x18);
+
 struct QueueReply {
+    static constexpr u32 win_event = 3; // Get/Peek/PollSend: internal callback, not an MSG
     NTSTATUS status = st::UNSUCCESSFUL;
     u32 result = 0;
     PostedMessage msg{};
+    WinEvent event{};
 };
 
 enum class UserOp : u32 {

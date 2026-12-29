@@ -7,12 +7,12 @@
 #include <cstring>
 
 namespace nt::server {
-namespace {
 u32 input_tick() {
     // Match KUSER_SHARED_DATA's whole 15.625 ms ticks and GetTickCount multiplier.
     return static_cast<u32>((interrupt_time_100ns() / 156250) * 125 / 8);
 }
 
+namespace {
 u32 scale_dpi(u32 scale) {
     return scale ? std::clamp<u64>((u64(scale) * 96 + 60) / 120, 1, 65535) : 96;
 }
