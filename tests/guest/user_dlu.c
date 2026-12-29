@@ -67,6 +67,30 @@ void mainCRTStartup(void) {
     CHECK(SelectObject(dc, old) == font && ReleaseDC(dlg, dc));
     CHECK(tm[0] == tm[1] + tm[2] && size[1] == tm[0] && map[1] == tm[0]);
     CHECK(lf[0] == -(int)((9 * dpi + 36) / 72));
+    CHECK(c[2] == map[2] && c[3] == map[3]);
+    CHECK(p[0] - w[0] == -adj[0] && p[1] - w[1] == -adj[1]);
+    // Independent Win11 AdjustWindowRectExForDpi samples, left/top insets.
+    if (dpi >= 96 && dpi <= 192 && dpi % 24 == 0) {
+        static const int border[] = {8, 9, 11, 12, 13}, top[] = {31, 38, 45, 52, 58};
+        int i = (dpi - 96) / 24;
+        CHECK(-adj[0] == border[i] && -adj[1] == top[i]);
+        CHECK(GetSystemMetricsForDpi(32, dpi) + GetSystemMetricsForDpi(92, dpi) == border[i]);
+        CHECK(GetSystemMetricsForDpi(4, dpi) == top[i] - border[i]);
+    }
+    static const struct { DWORD style, ex; } cases[] = {
+        {0x80cf0000, 0}, {0x80c80000, 0x80}, {0x80c80000, 0x200},
+        {WS_POPUP, 1}, {WS_POPUP | 0x800000, 0}, {WS_POPUP | 0x400000, 0x20000}
+    };
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        DWORD style = cases[i].style, ex = cases[i].ex;
+        int bounds[] = {0, 0, 360, 180}, client[4];
+        CHECK(AdjustWindowRectExForDpi(bounds, style, 0, ex, dpi));
+        HANDLE window = CreateWindowExW(ex, L"Static", L"", style, 0, 0,
+            bounds[2] - bounds[0], bounds[3] - bounds[1], 0, 0, GetModuleHandleW(0), 0);
+        CHECK(window && GetClientRect(window, client));
+        CHECK(client[2] == 360 && client[3] == 180);
+        CHECK(DestroyWindow(window));
+    }
     const char* args = GetCommandLineA();
     const char* option = " --dpi=";
     for (; *args; ++args) {

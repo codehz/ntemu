@@ -451,7 +451,7 @@ NTSYS(NtUserGetMenuItemRect) {
         // Round each tab separately, exactly as painting and tracking do.
         for (u32 i = 0; i < index; ++i) rect.left += frame_px(menu_tab_width(items[i].caption_width), dpi);
         rect.bottom = target.window.y + f.top;
-        rect.top = rect.bottom - frame_px(menu_height, dpi);
+        rect.top = rect.bottom - menu_bar_height(dpi);
         rect.right = rect.left + frame_px(menu_tab_width(items[index].caption_width), dpi);
     }
     if (!AddressSpace::get().writable(c.arg(3), sizeof(rect))) return fail(998);
@@ -585,7 +585,7 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
         sy += target.window.y + f.top;
     }
     bool down = m.message == 0x201 || m.message == 0x204;
-    if (!t.context && sy >= t.y - frame_px(menu_height, t.owner.dpi) && sy < t.y) {
+    if (!t.context && sy >= t.y - menu_bar_height(t.owner.dpi) && sy < t.y) {
         int left = t.x;
         for (int j = 0; j < int(t.tabs.size()); ++j) {
             auto& item = t.tabs[j];
@@ -799,7 +799,7 @@ bool valid_menu(u64 handle) {
 
 u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
     auto f = frame_insets(w);
-    int height = frame_px(menu_height, w.dpi);
+    int height = menu_bar_height(w.dpi);
     int x = f.left, y = f.top - height;
     Canvas canvas(*s);
     auto cr = canvas.cr;

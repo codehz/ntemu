@@ -35,16 +35,35 @@ inline constexpr u32 gray_pattern_slot = 32 + 31;
 inline constexpr u32 gray_pattern_brush = 0x900000 | gray_pattern_slot;
 inline constexpr u32 focus_border = 1, default_caret_width = 1;
 
-// USER32's compact DPI cache index -> SM_* index and logical pixels at 96 DPI.
+// USER32's DPI cache stores the final pixel count. Caption/menu seams
+// and the three fixed frame pixels do not scale with the content.
+constexpr int frame_px(int pixels, u32 dpi) {
+    return int((pixels * u64(dpi) + 48) / 96);
+}
+constexpr int fixed_frame = 3;
+constexpr int padded_frame(u32 dpi) {
+    return fixed_frame + frame_px(1, dpi) + frame_px(4, dpi);
+}
+constexpr int caption_height(u32 dpi) { return frame_px(22, dpi) + 1; }
+constexpr int menu_bar_height(u32 dpi) { return frame_px(19, dpi) + 1; }
+
 struct SystemMetric {
     u32 index;
     i32 pixels;
-    constexpr i32 scale(u32 dpi) const { return i32((pixels * u64(dpi) + 48) / 96); }
+    constexpr i32 scale(u32 dpi) const {
+        switch (index) {
+        case 4: case 51: return caption_height(dpi);
+        case 15: return menu_bar_height(dpi);
+        case 29: return caption_height(dpi) + 2 * padded_frame(dpi);
+        case 32: case 33: return fixed_frame + frame_px(1, dpi);
+        default: return frame_px(pixels, dpi);
+        }
+    }
 };
 inline constexpr SystemMetric dpi_metrics[] = {
-    {2,17}, {3,17}, {4,30}, {9,17}, {10,17}, {11,32}, {12,32}, {13,32}, {14,32},
-    {15,20}, {20,17}, {21,17}, {30,42}, {31,29}, {32,4}, {33,4}, {28,136}, {29,46},
-    {38,75}, {39,75}, {49,16}, {50,16}, {51,22}, {52,26}, {53,21}, {54,19}, {55,19},
+    {2,17}, {3,17}, {4,23}, {9,17}, {10,17}, {11,32}, {12,32}, {13,32}, {14,32},
+    {15,20}, {20,17}, {21,17}, {30,22}, {31,22}, {32,4}, {33,4}, {28,136}, {29,39},
+    {38,75}, {39,75}, {49,16}, {50,16}, {51,23}, {52,22}, {53,22}, {54,19}, {55,19},
     {71,15}, {72,15}, {92,4},
 };
 } // namespace nt

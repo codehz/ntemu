@@ -77,7 +77,7 @@ u64 parameters(Call& c, u32 dpi) {
         return output(ptr, HighContrast{size, 2u | u32(on), 0}); // HCF_AVAILABLE | HCF_HIGHCONTRASTON
     }
     case 0x59: return output(ptr, u64{0x04090409}); // SPI_GETDEFAULTINPUTLANG, even without a keyboard DLL
-    case 0x05: return output(ptr, 1); // border
+    case 0x05: return output(ptr, frame_px(1, dpi ? dpi : current_dpi())); // border
     case 0x0a: return output(ptr, 31); // keyboard speed
     case 0x16: return output(ptr, 1); // keyboard delay
     case 0x26: return output(ptr, 1); // drag full windows
@@ -107,7 +107,7 @@ u64 parameters(Call& c, u32 dpi) {
     if (cb != size) return fail(87);
     auto px = [dpi](u32 slot) { return dpi_metrics[slot].scale(dpi); };
     if (action == 0x2d) return output(ptr, IconMetrics{size, px(18), px(19), 1, font});
-    NonClientMetrics metrics{size, 1, px(0), px(1), px(12), px(13), font,
+    NonClientMetrics metrics{size, frame_px(1, dpi), px(0), px(1), px(12), px(13), font,
                              px(23), px(24), font, px(25), px(26), font, font, message_font(dpi), px(29)};
     if (size == legacy) metrics.border += metrics.padding;
     return output(ptr, metrics, size);

@@ -88,7 +88,7 @@ void mainCRTStartup(void) {
     CHECK(SystemParametersInfoW(0x2006, 0, &width, 0) && width == 1);
     CHECK(GetSystemMetrics(11) > GetSystemMetrics(49) && GetSystemMetrics(49) > 0);
     CHECK(GetSystemMetrics(32) > GetSystemMetrics(5) && GetSystemMetrics(5) > 0);
-    CHECK(GetSystemMetrics(4) > GetSystemMetrics(51) && GetSystemMetrics(51) > 0);
+    CHECK(GetSystemMetrics(4) == GetSystemMetrics(51) && GetSystemMetrics(4) == GetSystemMetrics(31) + 1);
     CHECK(GetSystemMetricsForDpi(11, 192) == 2 * GetSystemMetricsForDpi(11, 96));
     CHECK(GetSystemMetricsForDpi(11, 108) > GetSystemMetricsForDpi(11, 96));
     Metrics m;

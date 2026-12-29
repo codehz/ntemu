@@ -48,7 +48,7 @@ void init_metrics(UserShared& view, u16 dpi) {
                               stock_font_handle(13 + 1),px(8),px(16),scaled_system_metric(scale),0};
     }
     sm[5] = sm[6] = 1; // border
-    sm[7] = sm[8] = 3; // fixed frame
+    sm[7] = sm[8] = fixed_frame;
     sm[19] = sm[81] = 1; // mouse present, same display format
     sm[34] = sm[28];
     sm[35] = sm[29];

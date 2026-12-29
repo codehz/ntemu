@@ -18,7 +18,7 @@ inline PreviewGrid preview_grid(const DisplayPacket& state, int sw, int sh, int 
     // the top-level style. Never stretch their outermost pixel across the
     // document. Keep a control-sized strip attached to each trailing edge.
     int right = m.border + frame_px(scroll_thickness + 4, dpi);
-    int bottom = m.border + frame_px(menu_height + scroll_thickness + 4, dpi);
+    int bottom = right + menu_bar_height(dpi);
     int caption = m.border + m.caption, buttons = m.border + m.buttons * m.button;
     bool standard = m.sizing && m.caption && !state.shaped && !state.layer_flags &&
                     !(state.exstyle & 0x80000) && !temporary(state.role) &&

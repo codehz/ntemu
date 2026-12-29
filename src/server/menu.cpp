@@ -105,7 +105,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
             entry.x = x;
             entry.y = y;
             entry.width = popup ? columns.width() : menu_tab_width(entry.caption_width);
-            entry.height = popup ? menu_row_height(entry.type & 0x800) : menu_height;
+            entry.height = popup ? menu_row_height(entry.type & 0x800) : menu_bar_height(96);
             if (popup) y += entry.height;
             else x += entry.width;
         }

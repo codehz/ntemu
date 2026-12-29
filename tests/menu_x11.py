@@ -36,7 +36,7 @@ def run(dpi, tmp):
                 assert actual == line, (actual, line)
 
             # Hold the button: the child must see the press before release.
-            pointer(25, 48, 'click', '1')
+            pointer(25, 40, 'click', '1')
             assert mapped()[0] != win
             pointer(350, 200, 'mousedown', '1')
             expect(b'child down\n')
@@ -50,7 +50,7 @@ def run(dpi, tmp):
             expect(b'child down\n')
             expect(b'child up\n')
 
-            pointer(25, 48, 'click', '1')
+            pointer(25, 40, 'click', '1')
             assert mapped()[0] != win
             pointer(490, 22, 'click', '1')
             expect(b'user_menu ok\n')

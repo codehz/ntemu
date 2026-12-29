@@ -5,7 +5,7 @@ namespace nt {
 constexpr int menu_inset = 1 + 2; // Flat popup: outline plus two pixels of COLOR_MENU.
 constexpr int menu_gutter = 23, menu_arrow = 18, menu_gap = 20;
 constexpr int menu_tab_width(int pixels) { return 16 + pixels; }
-constexpr int menu_row_height(bool separator) { return separator ? 7 : menu_height; }
+constexpr int menu_row_height(bool separator) { return separator ? 7 : 22; }
 struct MenuColumns {
     int caption = 0, shortcut = 0;
     void include(int left, int right) {
