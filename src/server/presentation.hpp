@@ -46,6 +46,7 @@ private:
     std::map<int, u64> output_waiters; // connection fd -> serial
     Clock::time_point output_deadline{};
     u64 focus = 0, capture = 0, capture_surface = 0, active = 0;
+    bool capture_menu_bar = false;
     i32 cursor_x = 0, cursor_y = 0;
     u32 cursor_dpi = 96;
     bool cursor_outside = false; // Wayland leave has no global coordinates.

@@ -56,6 +56,7 @@ static int interactive, sequence, checked, hover;
 static int inset_x = 3, inset_y = 3;
 static unsigned command, initialized;
 static int timed_out;
+static int close_requests;
 static HANDLE measuring;
 static long measured_width;
 
@@ -102,6 +103,16 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         return 0;
     }
     if (msg == WM_NCCREATE) return 1;
+    if (!interactive && msg == 0x112 && (wp & 0xfff0) == 0xf060) {
+        CHECK(!GetCapture());
+        ++close_requests;
+        return 0;
+    }
+    if (interactive && hwnd == child && (msg == 0x201 || msg == 0x202)) {
+        CHECK(!GetCapture());
+        test_out(msg == 0x201 ? "child down\n" : "child up\n");
+        return 0;
+    }
     if (msg == 0x7b && hwnd != child) {
         context_target = (HANDLE)wp;
         context_point = lp;
@@ -109,7 +120,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             lp == -1 ? 300 : (short)lp, lp == -1 ? 300 : (short)(lp >> 16), hwnd, 0);
         return 0;
     }
-    if (msg == WM_DESTROY && interactive) PostQuitMessage(0);
+    if (msg == WM_DESTROY && interactive && hwnd != child) PostQuitMessage(0);
     if (msg == 0x117) {
         ++initialized;
         if (dynamic && (HANDLE)wp == dynamic) {
@@ -306,6 +317,9 @@ void mainCRTStartup(void) {
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"Menu tracking - Esc to exit", 0x10cf0000,
                                       180, 170, 520, 330, 0, bar, instance, 0);
         CHECK(host);
+        child = CreateWindowExW(0, L"MenuTest", L"", WS_CHILD | 0x10000000,
+                                300, 100, 120, 80, host, 0, instance, 0);
+        CHECK(child);
         ULONG_PTR event[6];
         while (GetMessageW(event, 0, 0, 0) > 0) {
             if (event[1] == 0x100 && event[2] == 27) { CHECK(DestroyWindow(host)); break; }
@@ -408,6 +422,18 @@ void mainCRTStartup(void) {
     CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
     CHECK(!GetCapture() && !IsWindow(captured));
     child = create_window(L"MenuTest", L"child", hwnd);
+    // An already queued client press must outlive the menu loop in place,
+    // ahead of its release, even when no popup has captured the pointer yet.
+    CHECK(PostMessageW(child, 0x201, 1, point(10, 20)) && PostMessageW(child, 0x202, 0, point(10, 20)));
+    DefWindowProcW(hwnd, 0x112, 0xf100, 0);
+    CHECK(PeekMessageW(msg, child, 0x200, 0x206, 1) && msg[1] == 0x201 && msg[2] == 1 && msg[3] == point(10, 20));
+    CHECK(PeekMessageW(msg, child, 0x200, 0x206, 1) && msg[1] == 0x202);
+    CHECK(!PeekMessageW(msg, child, 0x200, 0x206, 1));
+    CHECK(PostMessageW(hwnd, 0xa1, 20, point(370, 17)));
+    CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
+    CHECK(!GetCapture() && !close_requests);
+    // Removing a nonclient press calls the window procedure synchronously.
+    CHECK(!PeekMessageW(msg, hwnd, 0xa1, 0xa1, 1) && close_requests == 1);
     DefWindowProcW(child, 0x205, 0, (20 << 16) | 10);
     long origin[2] = {0};
     CHECK(ClientToScreen(child, origin));

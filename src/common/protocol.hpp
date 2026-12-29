@@ -30,6 +30,7 @@ struct PostedMessage {
 };
 
 struct QueueRequest {
+    static constexpr u32 menu_loop = 2; // Get: leave already targeted outside presses for the caller.
     QueueOp op;
     u32 tid = 0, first = 0, last = 0, flags = 0;
     PostedMessage msg{};

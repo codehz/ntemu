@@ -222,9 +222,22 @@ struct MessageQueue {
             }
             return false;
         };
+        auto remove = [&] {
+            if (r.op != QueueOp::Get) return bool(r.flags & 1);
+            // F10 can track a bar without a popup. A second press may also
+            // already be queued before the first press opens the menu.
+            if (!(r.flags & QueueRequest::menu_loop)) return true;
+            auto id = msg.message;
+            if (id >= 0xa1 && id <= 0xad) id += 0x160; // WM_NC*BUTTON*
+            if (id != 0x201 && id != 0x204 && id != 0x207 && id != 0x20b) return true;
+            auto target = windows.get(msg.hwnd);
+            if (!target || target->atom == 32768) return true;
+            msg = {0x1f}; // End the loop without removing or reposting the press.
+            return false;
+        };
         const auto categories = r.flags >> 16;
         if (!categories || (categories & post_bits)) {
-            if (take_posted(r, msg, accepts)) return true;
+            if (take_posted(r, msg, accepts, remove)) return true;
         }
         const auto wanted = categories ? categories & input_bits : input_bits;
         if (wanted) {
@@ -234,7 +247,7 @@ struct MessageQueue {
             });
             if (it != input.end()) {
                 msg = *it;
-                if (r.op == QueueOp::Get || (r.flags & 1)) input.erase(it);
+                if (remove()) input.erase(it);
                 else if (it == input.end() - 1) tail_peeked = true;
                 return true;
             }
@@ -268,19 +281,18 @@ struct MessageQueue {
         return true;
     }
 
-    bool take_posted(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
+    bool take_posted(const QueueRequest& r, PostedMessage& msg, const auto& accepts, const auto& remove) {
         changed &= ~posted;
         if (!r.first && !r.last) changed &= ~all_posted;
-        bool remove = r.op == QueueOp::Get || (r.flags & 1);
         auto it = std::find_if(messages.begin(), messages.end(), [&](const auto& m) {
             return matches(m.message, r.first, r.last) && (m.message == quit || accepts(m.hwnd));
         });
         if (it != messages.end()) {
             msg = *it;
-            if (remove) messages.erase(it);
+            if (remove()) messages.erase(it);
         } else if (quitting) {
             msg = *quitting;
-            if (remove) quitting.reset();
+            if (remove()) quitting.reset();
         } else return false;
         return true;
     }

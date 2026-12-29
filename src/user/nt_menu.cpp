@@ -499,6 +499,7 @@ bool show(Tracking& t) {
         capture.index = 1;
         capture.flags = 1;
         capture.window.hwnd = p.popup;
+        capture.value = !t.context; // Only a drop-down tracks its owner's menu bar.
         if (client().window(capture).error) return false;
     }
     return true;
@@ -713,7 +714,9 @@ u64 pump(Call& c, Track t) {
             continue;
         }
         int fd = -1;
-        auto result = client().user_queue({QueueOp::Get}, &fd);
+        QueueRequest get{QueueOp::Get};
+        get.flags = QueueRequest::menu_loop;
+        auto result = client().user_queue(get, &fd);
         if (!ok(result.status)) { t->close(); continue; }
         if (!result.result) {
             u32 timeout = UINT32_MAX;

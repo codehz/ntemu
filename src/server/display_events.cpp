@@ -133,6 +133,7 @@ void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) co
 void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
     auto old = capture;
     capture = next;
+    capture_menu_bar = false;
     session.user_table->set_capture(next);
     DisplayPacket p{};
     p.kind = DisplayPacket::Capture;
@@ -211,6 +212,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         if (old == next) return reply;
         if (req.index == 1) {
             change_capture(srv, session, next);
+            capture_menu_bar = req.value != 0;
             return reply;
         }
         if (req.index == 0) {
@@ -496,6 +498,18 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             post_display_message(session, held->tid, drag);
             return;
         }
+        const bool down = msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20b;
+        if (down && held && held->atom == 32768) {
+            // Keep the whole popup chain and its menu bar in the menu loop.
+            // Otherwise queue WM_CAPTURECHANGED before the original press and
+            // hit-test normally, even if release arrives before the loop exits.
+            bool popup = w->atom == 32768 && w->tid == held->tid && w->owner == held->owner;
+            bool bar = capture_menu_bar && w->hwnd == held->owner && frame_hit_test(*w, cursor_x, cursor_y) == 5;
+            if (!popup && !bar) {
+                change_capture(srv, session, 0);
+                held = nullptr;
+            }
+        }
         if (held) w = held;
         // Wheel messages follow the hovered child without changing keyboard focus.
         int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
@@ -505,7 +519,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         }
         // Match after hit testing: sibling controls share the host surface.
         // Only the second down becomes WM_*DBLCLK; both ups are unchanged.
-        if (msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20b) {
+        if (down) {
             u32 extra = msg == 0x20b ? (p.wp >> 16) & 0xffff : 0;
             if ((hit != 1 || (w->class_style & 8)) && click.hwnd == w->hwnd &&
                 click.hit == hit && click.message == msg && click.button == extra &&

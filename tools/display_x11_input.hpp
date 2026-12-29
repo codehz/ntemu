@@ -198,7 +198,9 @@ public:
             return;
         }
         if (xid && grabbed == xid) return;
-        auto cookie = xcb_grab_pointer(conn, false, xid, pointer_mask, XCB_GRAB_MODE_ASYNC,
+        // During menu tracking keep the real guest surface under the pointer.
+        // Events outside our windows still go to the grabbed popup.
+        auto cookie = xcb_grab_pointer(conn, win.role == WindowRole::Menu, xid, pointer_mask, XCB_GRAB_MODE_ASYNC,
                                        XCB_GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE, XCB_CURRENT_TIME);
         auto* reply = xcb_grab_pointer_reply(conn, cookie, nullptr);
         bool success = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
