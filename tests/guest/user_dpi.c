@@ -52,6 +52,9 @@ API int ReleaseDC(HANDLE, HANDLE);
 API int GetSystemMetrics(int);
 API BOOL GetWindowRect(HANDLE, Rect*);
 API BOOL GetClientRect(HANDLE, Rect*);
+typedef struct { unsigned length, flags, show; int points[4]; Rect normal; } Placement;
+API BOOL GetWindowPlacement(HANDLE, Placement*);
+API BOOL SetWindowPlacement(HANDLE, const Placement*);
 API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 API BOOL ShowWindow(HANDLE, int);
 API BOOL InvalidateRect(HANDLE, const Rect*, BOOL);
@@ -243,6 +246,16 @@ void mainCRTStartup(void) {
     geometry(INITIAL == PMV2 ? first : second, 96);
     CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(previous), SYSTEM));
     thread_context(OTHER);
+    // Notepad temporarily switches to unaware coordinates for both save and restore.
+    if (OTHER == UNAWARE && dpi == 192) {
+        for (int i = 0; i < 3; ++i) {
+            Placement saved = {sizeof(Placement)};
+            CHECK(GetWindowPlacement(first, &saved));
+            saved.show = 0;
+            CHECK(SetWindowPlacement(first, &saved));
+            geometry(first, 48);
+        }
+    }
     CHECK(DestroyWindow(second));
     CHECK(!GetDpiForWindow(second));
     CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(original), OTHER));

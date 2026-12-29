@@ -306,7 +306,8 @@ NTSYS(NtUserSetWindowPlacement) {
     if (placement.length != sizeof(Placement) || placement.show > 11) return fail(87);
     auto current = lookup(c.arg(0));
     if (current.error) return fail(current.error);
-    auto r = placement.normal;
+    // Invert GetWindowPlacement's virtualization before applying window metrics.
+    auto r = monitor_bounds(placement.normal, current_dpi(), current.window.dpi);
     i64 width = i64(r.right) - r.left, height = i64(r.bottom) - r.top;
     if (width < 0 || height < 0 || width > INT32_MAX || height > INT32_MAX) return fail(87);
     auto hwnd = current.window.hwnd;
