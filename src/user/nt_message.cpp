@@ -96,6 +96,9 @@ NTSYS(NtUserMessageCall) {
     }
     auto target = lookup(hwnd, fn == 0x29e && message == 0x205 ? 2 : 0);
     if (target.error) return fail(target.error);
+    if (message == 0x4e && fn == 0x2b1 && target.window.tid == t_self->tid &&
+        target.window.class_name == u"SHELLDLL_DefView" && AddressSpace::get().readable(lp, 20) &&
+        *gp<i32>(lp + 16) == -109) return icon_drag(c, target.window, wp, lp);
     // Same-thread callbacks consume wide strings. Keep the translated
     // buffer on the guest stack until the receiving procedure returns.
     bool control = target.window.atom >= 0xc000 && target.window.atom <= 0xc007;

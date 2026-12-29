@@ -11,7 +11,8 @@ namespace {
 constexpr u32 auto_arrange = 1, snap_to_grid = 4;
 constexpr u32 command_arrange = 0x7071, command_grid = 0x7074;
 
-void restore(u64 dialog, u32 flags) {
+void restore(u64 dialog, const FolderFlags& folder) {
+    auto flags = folder.flags;
     WindowRequest req{};
     req.op = WindowOp::Find;
     req.window.parent = dialog;
@@ -21,7 +22,9 @@ void restore(u64 dialog, u32 flags) {
     req.window.parent = view;
     req.window.class_name = u"SysListView32";
     auto list = lookup(client().window(req).value);
-    if (list.error || list.window.tid != t_self->tid || (list.window.style & 3)) return;
+    if (list.error || list.window.tid != t_self->tid) return;
+    attach_icons(list.window.hwnd, folder);
+    if (!folder.found || (list.window.style & 3)) return;
     if (!(flags & auto_arrange)) post(t_self->tid, 0x111, command_arrange, 0, view);
     if (flags & snap_to_grid) post(t_self->tid, 0x111, command_grid, 0, view);
 }
@@ -54,6 +57,11 @@ void FolderFlags::observe(const std::u16string& key, const RegValue& value, u64 
             if (bit <= 1) flags = (flags & ~snap_to_grid) | (bit ? snap_to_grid : 0);
         }
     }
+    bag = key;
+    read.name = u"NtemuIconPositions";
+    cm::Reply saved;
+    if (ok(cm::call(read, saved)) && saved.values.size() == 1 && saved.values.front().type == 3)
+        positions = std::move(saved.values.front().data);
     found = true;
 }
 
@@ -62,6 +70,7 @@ void FolderFlags::observe(const std::u16string& key, const RegValue& value, u64 
 // without modifying the value read by the Shell or opening another key.
 void remember_grid(const std::u16string& key, u64 object, u8 flags) {
     if (!legacy_folder(key)) return;
+    save_icons(key, object);
     cm::Request write;
     write.key = object;
     write.op = cm::Command::SetValue;
@@ -73,13 +82,14 @@ void remember_grid(const std::u16string& key, u64 object, u8 flags) {
 }
 
 u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
-    auto previous = initializing_folder;
-    initializing_folder = {.active = true};
+    auto previous = std::move(initializing_folder);
+    initializing_folder = {};
+    initializing_folder.active = true;
     return call_window_proc(c, w, 0x110, wp, lp,
-        [previous, dialog = w.hwnd](Call&, u64 result) {
-            auto pending = initializing_folder;
-            initializing_folder = previous;
-            if (pending.found) restore(dialog, pending.flags);
+        [previous = std::move(previous), dialog = w.hwnd](Call&, u64 result) mutable {
+            auto pending = std::move(initializing_folder);
+            initializing_folder = std::move(previous);
+            restore(dialog, pending);
             return result;
         });
 }

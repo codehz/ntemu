@@ -16,6 +16,7 @@
 #include "theme_paint.hpp"
 #include "system_colors.hpp"
 #include "log.hpp"
+#include "shell_view.hpp"
 
 namespace nt {
 namespace {
@@ -71,6 +72,7 @@ u64 forget(u64 hwnd) {
     r.window.hwnd = hwnd;
     auto result = client().window(r);
     release_control_state(hwnd);
+    messages::forget_icons(hwnd);
     live_classes.erase(hwnd);
     return result.error ? fail(result.error) : 1;
 }
