@@ -204,17 +204,17 @@ struct Canvas {
 // Decoration and text use the same item state, even when two system
 // colors coincide. Classic colors remain available if UxTheme fails.
 u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vector<ThemePart> parts,
-                std::vector<MenuRun> runs, WindowCompletion done) {
+                std::vector<MenuRun> runs, WindowCompletion done, FrameClip clip = {}) {
     return paint_theme(c, s, dpi, false, parts,
-        [s, bar, dpi, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
+        [s, bar, dpi, clip, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
             if (ink) {
                 for (auto& run : runs) {
                     run.color = run.enabled ? (run.selected ? ink->hot : ink->normal)
                                             : (run.selected ? ink->disabled_hot : ink->disabled);
                 }
             }
-            return paint_menu_text(next, s, bar, dpi, std::move(runs), std::move(done));
-        });
+            return paint_menu_text(next, s, bar, dpi, std::move(runs), std::move(done), std::move(clip));
+        }, clip);
 }
 
 struct Popup {
@@ -797,7 +797,7 @@ bool valid_menu(u64 handle) {
     return handle && shared && shared->menus[u16(handle)].handle == handle;
 }
 
-u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done) {
+u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
     auto f = frame_insets(w);
     int height = frame_px(menu_height, w.dpi);
     int x = f.left, y = f.top - height;
@@ -805,6 +805,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     auto cr = canvas.cr;
     cairo_rectangle(cr, x, y, w.width - 2 * f.left, height);
     cairo_clip(cr);
+    clip_menu(cr, clip);
     color(cr, 30);
     cairo_paint(cr);
     int index = 0;
@@ -834,7 +835,7 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
                         active && tracking->cues ? item.label.mnemonic : -1});
         x += item.width();
     }
-    return themed_menu(c, s, true, w.dpi, std::move(parts), std::move(runs), std::move(done));
+    return themed_menu(c, s, true, w.dpi, std::move(parts), std::move(runs), std::move(done), std::move(clip));
 }
 
 u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {

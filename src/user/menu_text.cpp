@@ -94,11 +94,13 @@ struct Paint {
     WindowCompletion done;
     u32 dc, dpi;
     bool frame;
+    FrameClip clip;
     size_t index = 0;
     void fallback(const MenuRun& r) {
         auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(target->pixels),
             CAIRO_FORMAT_RGB24, target->width, target->height, target->width * 4);
         auto cr = cairo_create(image);
+        clip_menu(cr, clip);
         menu_text_draw(cr, r.text, r.x, r.y, r.color, r.underline, dpi);
         cairo_destroy(cr);
         cairo_surface_destroy(image);
@@ -164,9 +166,20 @@ u64 measure_menu(Call& c, MenuLabel label, MenuMeasured done) {
     return measure(c, std::make_shared<Measure>(Measure{std::move(label), std::move(done), dc}), 0);
 }
 
+void clip_menu(cairo_t* cr, const FrameClip& clip) {
+    if (!clip) return;
+    for (const auto& r : *clip) {
+        if (r.left < r.right && r.top < r.bottom)
+            cairo_rectangle(cr, r.left, r.top, double(r.right) - r.left, double(r.bottom) - r.top);
+    }
+    cairo_clip(cr);
+}
+
 u64 paint_menu_text(Call& c, std::shared_ptr<Surface> s, bool frame, u32 dpi, std::vector<MenuRun> runs,
-                    WindowCompletion done) {
+                    WindowCompletion done, FrameClip clip) {
     u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(s->hwnd, frame, dpi) : 0;
-    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done), dc, dpi, frame}));
+    if (dc && clip) clip_dc(dc, clip);
+    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done),
+                                                 dc, dpi, frame, std::move(clip)}));
 }
 } // namespace nt

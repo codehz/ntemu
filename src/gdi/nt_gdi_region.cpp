@@ -299,6 +299,22 @@ NTSYS(NtUserGetLayeredWindowAttributes) {
 
 using namespace gdi_detail;
 
+FrameClip frame_clip(u64 region, const WindowRect& window) {
+    auto guard = lock_gdi();
+    WindowReply storage;
+    auto local = std::make_shared<Region>();
+    // WM_NCPAINT carries a borrowed screen-space HRGN, not a client region.
+    if (auto source = source_region(u32(region), storage)) {
+        for (auto r : *source) {
+            auto l = std::max(r.left, window.left), t = std::max(r.top, window.top);
+            auto b = std::min(r.bottom, window.bottom), right = std::min(r.right, window.right);
+            if (l < right && t < b)
+                local->push_back({l - window.left, t - window.top, right - window.left, b - window.top});
+        }
+    }
+    return local;
+}
+
 bool set_update_region(u64 handle, i32 left, i32 top, i32 right, i32 bottom) {
     auto guard = lock_gdi();
     auto o = lookup_region(handle);

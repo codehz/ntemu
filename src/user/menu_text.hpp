@@ -1,4 +1,6 @@
 #pragma once
+#include "gdi/gdi.hpp"
+#include <cairo/cairo.h>
 #include "window_call.hpp"
 #include "surface.hpp"
 #include <vector>
@@ -19,5 +21,7 @@ struct MenuRun {
 };
 using MenuMeasured = std::function<u64(Call&, int caption, int shortcut, int height)>;
 u64 measure_menu(Call&, MenuLabel label, MenuMeasured done);
-u64 paint_menu_text(Call&, std::shared_ptr<Surface>, bool frame, u32 dpi, std::vector<MenuRun>, WindowCompletion done);
+void clip_menu(cairo_t*, const FrameClip&);
+u64 paint_menu_text(Call&, std::shared_ptr<Surface>, bool frame, u32 dpi, std::vector<MenuRun>,
+                    WindowCompletion done, FrameClip clip = {});
 } // namespace nt

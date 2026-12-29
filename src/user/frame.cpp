@@ -11,6 +11,8 @@
 #include "position.hpp"
 #include "scroll.hpp"
 #include "surface.hpp"
+#include "csr.hpp"
+#include "user_table.hpp"
 #include "vm.hpp"
 
 namespace nt {
@@ -102,9 +104,9 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 }
 }  // namespace
 
-u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done) {
+u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done, FrameClip clip) {
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
-    if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle);
+    if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle, clip);
     if (w.parent || (!m.border && !m.caption && !has_menu(w))) return done(c, 0);
     auto s = surface(w.hwnd);
     if (!s) return done(c, 0);
@@ -133,6 +135,10 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
         auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(s->pixels),
             CAIRO_FORMAT_RGB24, width, height, width * 4);
         auto cr = cairo_create(image);
+        if (clip) {
+            for (auto r : *clip) cairo_rectangle(cr, r.left, r.top, r.right-r.left, r.bottom-r.top);
+            cairo_clip(cr);
+        }
         if (!ink) {
             if (system_dark() || session_color_mode() == ColorMode::HighContrast) {
                 auto rgb = (system_dark() ? dark_colors : contrast_colors)[active ? 2 : 3];
@@ -148,10 +154,10 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
         if (m.caption) draw_caption(cr, w, m, width, ink);
         cairo_destroy(cr);
         cairo_surface_destroy(image);
-        if (has_menu(w)) return draw_menu(next, w, s, std::move(done));
+        if (has_menu(w)) return draw_menu(next, w, s, std::move(done), clip);
         finish_surface(*s, SurfaceUpdate::Frame);
         return done(next, 0);
-    });
+    }, clip);
 }
 
 u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
@@ -160,11 +166,20 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
         case 0x83: calc_client(w, lp); break;
         case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16));
         case 0x85:
-        case 0x86:
+        case 0x86: {
             if (message == 0x86 && lp == UINT64_MAX) return 1;
-            return paint_frame(c, w, message == 0x85 || wp, [w, message](Call& next, u64) {
-                return paint_scrollbars(next, w, message == 0x86);
-            });
+            FrameClip clip;
+            if (message == 0x85 && wp > 1) {
+                auto& entry = user_view()->windows[u16(w.hwnd)];
+                if (entry.handle != w.hwnd) return 0;
+                auto r = entry.window;
+                clip = frame_clip(wp, {r.left, r.top, r.right, r.bottom});
+                if (clip->empty()) return 0;
+            }
+            return paint_frame(c, w, message == 0x85 || wp, [w, message, clip](Call& next, u64) {
+                return paint_scrollbars(next, w, message == 0x86, {}, clip);
+            }, clip);
+        }
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
             if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));

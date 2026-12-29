@@ -129,7 +129,7 @@ WindowExtraInternal* scroll_extra(u64 hwnd) {
     return AddressSpace::get().writable(ptr, sizeof(WindowExtraInternal)) ? gp<WindowExtraInternal>(ptr) : nullptr;
 }
 
-u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bool classic = false) {
+u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, FrameClip clip = {}, bool classic = false) {
     if (!axes) return done ? done(c, result) : result;
     WindowRequest request{WindowOp::Lookup};
     request.window.hwnd = hwnd;
@@ -146,7 +146,8 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bo
     bool themed = !classic && themed_bar();
     if ((w.style & (vertical ? vertical_scroll : horizontal_scroll)) && r > x && b > y) {
         if (auto dc = acquire_dc(hwnd, true)) {
-            bars[hwnd * 2 + vertical].dirty = false;
+            clip_dc(dc, clip);
+            if (!clip) bars[hwnd * 2 + vertical].dirty = false;
             if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom, thickness);
             if (themed) {
                 int extent = vertical ? b - y : r - x;
@@ -160,8 +161,8 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bo
                     [=](Call& next, u64 painted) {
                         release_dc(dc);
                         if (!painted) return draw_axis(next, hwnd, axes | (vertical ? vertical_scroll : horizontal_scroll),
-                                                       result, done, true);
-                        return draw_axis(next, hwnd, axes, result, done);
+                                                       result, done, clip, true);
+                        return draw_axis(next, hwnd, axes, result, done, clip);
                     });
             }
             // During a line/page notification USER32 owns the button faces.
@@ -175,13 +176,13 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bo
             DrawScrollPacket packet{hwnd, dc, vertical, 0};
             auto finish = [=](Call& next, NTSTATUS, u64, u32) {
                 release_dc(dc);
-                return draw_axis(next, hwnd, axes, result, done);
+                return draw_axis(next, hwnd, axes, result, done, clip);
             };
             if (ok(dispatch_user_callback(c, 137, &packet, sizeof(packet), finish))) return 0;
             release_dc(dc);
         }
     }
-    return draw_axis(c, hwnd, axes, result, std::move(done));
+    return draw_axis(c, hwnd, axes, result, std::move(done), clip);
 }
 
 u64 show_bars(Call& c, const WindowInfo& w, u32 mask, bool show, u64 result) {
@@ -339,8 +340,8 @@ u64 scroll_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
     return paint(c, 1);
 }
 
-u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion done) {
-    return draw_axis(c, w.hwnd, w.style & (horizontal_scroll | vertical_scroll), result, std::move(done));
+u64 paint_scrollbars(Call& c, const WindowInfo& w, u64 result, WindowCompletion done, FrameClip clip) {
+    return draw_axis(c, w.hwnd, w.style & (horizontal_scroll | vertical_scroll), result, std::move(done), clip);
 }
 
 u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {

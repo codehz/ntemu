@@ -1,4 +1,5 @@
 #pragma once
+#include "gdi/gdi.hpp"
 #include "window_call.hpp"
 #include "surface.hpp"
 #include <vector>
@@ -23,5 +24,5 @@ u64 paint_scroll_theme(Call&, const WindowInfo&, u64 dc, bool vertical, const Wi
                        ScrollLayout, int pressed, WindowCompletion);
 u64 theme_control(Call&, const WindowInfo&, WindowCompletion);
 u64 paint_theme(Call&, const std::shared_ptr<Surface>&, u32 dpi, bool caption,
-                const std::vector<ThemePart>&, ThemeCompletion);
+                const std::vector<ThemePart>&, ThemeCompletion, FrameClip clip = {});
 }  // namespace nt

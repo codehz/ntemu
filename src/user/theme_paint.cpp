@@ -232,7 +232,7 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
 }
 
 u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool caption,
-                const std::vector<ThemePart>& parts, ThemeCompletion done) {
+                const std::vector<ThemePart>& parts, ThemeCompletion done, FrameClip clip) {
     if (parts.empty() || !theme_available()) return done(c, nullptr);
     auto& vm = AddressSpace::get();
     bool dark = session_color_mode() == ColorMode::Dark;
@@ -259,6 +259,7 @@ u64 paint_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi, bool captio
     if (rsp < bytes || !vm.writable(ptr, bytes)) return done(c, nullptr);
     auto dc = acquire_menu_dc(s->hwnd, true, dpi);
     if (!dc) return done(c, nullptr);
+    if (clip) clip_dc(dc, clip);
     *gp<Batch>(ptr) = b;
     std::memcpy(gp<void>(ptr + sizeof(b)), parts.data(), bytes - sizeof(b));
     WindowInfo entry{};

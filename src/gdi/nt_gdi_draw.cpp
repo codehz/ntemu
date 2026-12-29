@@ -343,21 +343,27 @@ void paint_scroll_corner(u64 dc, int x, int y, int thickness) {
     }
 }
 
-void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle) {
+void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle, const FrameClip& clip) {
     // A child has no surface of its own. Its window DC includes the frame
     // and is clipped to the client area of every ancestor.
     auto dc = acquire_dc(hwnd, true);
     if (!dc) return;
+    clip_dc(dc, clip);
     auto guard = lock_gdi();
     auto d = lookup_dc(dc);
     if (!d) return;
     Raster out(*d);
     const auto& system_colors = session_colors();
+    ScanClip spans{d->mapping.clip ? &*d->mapping.clip : nullptr};
+    bool painted = false;
     auto fill = [&](Box box, unsigned index) {
         auto b = d->clip.intersect(box);
         if (b.empty()) return;
         auto pixel = swap_rb(system_colors[index]);
-        for (auto y = b.t; y < b.b; ++y) std::fill_n(out.at(b.l, y), b.r - b.l, pixel);
+        for (auto y = b.t; y < b.b; ++y) spans.row(y, b.l, b.r, false, [&](i64 l, i64 r) {
+            std::fill_n(out.at(l, y), r - l, pixel);
+            painted = true;
+        });
     };
     for (int i = 0; i < border && 2*i < std::min(width, height); ++i) {
         int right = width - i, bottom = height - i;
@@ -374,7 +380,7 @@ void paint_child_border(u64 hwnd, int width, int height, int border, u32 exstyle
         fill({i+1, bottom-1, right, bottom}, light);
         fill({right-1, i+1, right, bottom-1}, light);
     }
-    out.damage(d->clip);
+    if (painted) out.damage(d->clip);
     remove_object(u32(dc));
 }
 

@@ -32,9 +32,50 @@ API int FillRect(HANDLE, const int*, HANDLE);
 API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 API DWORD GetSysColor(int);
+API BOOL GetWindowRect(HANDLE, int*);
+API HANDLE CreateRectRgn(int, int, int, int);
+API int CombineRgn(HANDLE, HANDLE, HANDLE, int);
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     return message == WM_NCCREATE;
+}
+
+static void clipped_edge(const WORD* name, const WORD* edge) {
+    HANDLE root = CreateWindowExW(0, name, L"", WS_POPUP, -80, -60, 80, 60, 0, 0, instance, 0);
+    CHECK(root);
+    HANDLE parent = CreateWindowExW(0, name, L"", WS_CHILD, 11, 13, 48, 36, root, 0, instance, 0);
+    CHECK(parent);
+    HANDLE child = CreateWindowExW(0x200, edge, L"", WS_CHILD, 3, 7, 20, 16, parent, 0, instance, 0);
+    int rect[4];
+    CHECK(child && GetWindowRect(child, rect));
+    int x = rect[0], y = rect[1];
+    CHECK(x < 0 && y < 0);
+    HANDLE dc = GetDC(parent);
+    DWORD mark = 0x135724;
+    CHECK(dc && SetPixel(dc, 3, 10, mark) == mark && SetPixel(dc, 3, 12, mark) == mark);
+    CHECK(SetPixel(dc, 3, 14, mark) == mark && SetPixel(dc, 4, 10, mark) == mark);
+    CHECK(SetPixel(dc, 22, 10, mark) == mark && SetPixel(dc, 5, 10, mark) == mark);
+
+    // A client-only region and a valid empty HRGN both exclude the edge.
+    HANDLE region = CreateRectRgn(x + 2, y + 2, x + 18, y + 14);
+    CHECK(region && !SendMessageW(child, 0x85, (ULONG_PTR)region, 0));
+    CHECK(GetPixel(dc, 3, 10) == mark && GetPixel(dc, 22, 10) == mark && GetPixel(dc, 5, 10) == mark);
+    CHECK(DeleteObject(region));
+    region = CreateRectRgn(0, 0, 0, 0);
+    CHECK(region && !SendMessageW(child, 0x85, (ULONG_PTR)region, 0));
+    CHECK(GetPixel(dc, 3, 10) == mark && GetPixel(dc, 22, 10) == mark);
+    CHECK(DeleteObject(region));
+
+    // Two runs on the outer left edge, not their bounding rectangle.
+    region = CreateRectRgn(x, y + 3, x + 1, y + 5);
+    HANDLE lower = CreateRectRgn(x, y + 7, x + 1, y + 9);
+    CHECK(region && lower && CombineRgn(region, region, lower, 2) == 3);
+    CHECK(!SendMessageW(child, 0x85, (ULONG_PTR)region, 0));
+    CHECK(GetPixel(dc, 3, 10) == GetSysColor(16) && GetPixel(dc, 3, 14) == GetSysColor(16));
+    CHECK(GetPixel(dc, 3, 12) == mark && GetPixel(dc, 4, 10) == mark);
+    CHECK(GetPixel(dc, 22, 10) == mark && GetPixel(dc, 5, 10) == mark);
+    CHECK(DeleteObject(lower) && DeleteObject(region));
+    CHECK(ReleaseDC(parent, dc) && DestroyWindow(root));
 }
 
 void mainCRTStartup(void) {
@@ -112,7 +153,9 @@ void mainCRTStartup(void) {
     CHECK(GetPixel(dc, 3, 12) == GetSysColor(16) && GetPixel(dc, 4, 12) == GetSysColor(21));
     CHECK(GetPixel(dc, 22, 12) == GetSysColor(20) && GetPixel(dc, 21, 12) == GetSysColor(15));
     CHECK(GetPixel(dc, 5, 9) == 0x332211);
-    CHECK(ReleaseDC(child, sub) && DestroyWindow(child) && UnregisterClassW(edge.lpszClassName, instance));
+    CHECK(ReleaseDC(child, sub) && DestroyWindow(child));
+    clipped_edge(name, edge.lpszClassName);
+    CHECK(UnregisterClassW(edge.lpszClassName, instance));
     CHECK(SelectObject(mem, old_image) == image && DeleteObject(image));
     CHECK(SelectObject(mem, old_pen) == pen && DeleteObject(pen));
     CHECK(SelectObject(mem, old_brush) == GetStockObject(18) && DeleteObject(brush));

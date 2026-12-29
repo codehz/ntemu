@@ -13,6 +13,8 @@ __declspec(dllimport) HANDLE SetFocus(HANDLE);
 __declspec(dllimport) HANDLE GetDC(HANDLE);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) HANDLE CreateRectRgn(int, int, int, int);
+__declspec(dllimport) BOOL DeleteObject(HANDLE);
 __declspec(dllimport) BOOL GetScrollInfo(HANDLE, int, ScrollInfo*);
 __declspec(dllimport) int SetScrollInfo(HANDLE, int, const ScrollInfo*, BOOL);
 __declspec(dllimport) int GetScrollPos(HANDLE, int);
@@ -399,6 +401,32 @@ static void themed_bars(HANDLE pane) {
     CHECK(ReleaseDC(pane, dc));
 }
 
+static void clipped_bars(HANDLE pane, HANDLE dc, DWORD face) {
+    // Borderless pane: client and window origins coincide. Select one pixel
+    // at a time on the vertical thumb, horizontal thumb and shared corner.
+    int origin[2] = {0, 0};
+    CHECK(ClientToScreen(pane, origin));
+    const int points[][2] = {{191, 21}, {91, 233}, {191, 233}};
+    DWORD mark = 0x135724;
+    for (int i = 0; i < 3; ++i) {
+        int x = points[i][0], y = points[i][1];
+        CHECK(SetPixel(dc, x, y, mark) == mark && SetPixel(dc, x + 1, y, mark) == mark);
+    }
+    for (int i = 0; i < 3; ++i) {
+        int x = origin[0] + points[i][0], y = origin[1] + points[i][1];
+        HANDLE region = CreateRectRgn(x, y, x + 1, y + 1);
+        CHECK(region && !SendMessageW(pane, 0x85, (ULONG_PTR)region, 0));
+        CHECK(DeleteObject(region));
+        for (int j = 0; j < 3; ++j) {
+            int px = points[j][0], py = points[j][1];
+            CHECK(GetPixel(dc, px, py) == (j == i ? face : mark));
+            CHECK(GetPixel(dc, px + 1, py) == mark);
+        }
+        CHECK(SetPixel(dc, points[i][0], points[i][1], mark) == mark);
+    }
+    CHECK(!SendMessageW(pane, 0x85, 1, 0));
+}
+
 static void embedded(HANDLE pane) {
     tracks = commits = ends = 0;
     HANDLE window = GetWindowDC(pane);
@@ -422,7 +450,9 @@ static void embedded(HANDLE pane) {
     CHECK(window && GetPixel(window, 91, 233) == middle && GetPixel(window, 191, 21) == middle);
     check_track(window, 40, 225, 0, 17);
     check_track(window, 183, 60, 1, 17);
-    CHECK(GetPixel(window, 191, 233) == middle && ReleaseDC(pane, window));
+    CHECK(GetPixel(window, 191, 233) == middle);
+    clipped_bars(pane, window, middle);
+    CHECK(ReleaseDC(pane, window));
     mouse(pane, 0x200, 0, 233);
     mouse(pane, 0x202, 0, 233);
     press(pane, 6, 91, 233);

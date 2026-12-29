@@ -559,6 +559,18 @@ bool dc_painted(u64 h) {
     return d && d->painted;
 }
 
+void clip_dc(u64 h, const FrameClip& clip) {
+    if (!clip) return;
+    auto guard = lock_gdi();
+    if (auto d = lookup_dc(h)) {
+        if (clip->empty()) d->clip = {};
+        else if (clip->size() == 1) {
+            auto r = clip->front();
+            d->clip = d->clip.intersect({r.left, r.top, r.right, r.bottom});
+        } else d->mapping.clip = *clip;
+    }
+}
+
 void clip_dc(u64 h, int l, int t, int r, int b) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(h)) {
