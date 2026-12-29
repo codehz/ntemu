@@ -26,6 +26,7 @@
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "gdi/font_wire.h"
 
 namespace nt {
 
@@ -41,6 +42,17 @@ NTSYS(NtDeviceIoControlFile) {
     u32 inlen = c.arg32(7);
     u64 outbuf = c.arg(8);
     u32 outlen = c.arg32(9);
+    if (is_font_host && f->fd == STDOUT_FILENO && code == FontNextRequest) {
+        auto& vm = AddressSpace::get();
+        if (inlen != 1 || outlen != sizeof(FontMessage*)) return st::INVALID_PARAMETER;
+        if (!vm.writable(iosb, sizeof(IoStatusBlock)) || !vm.readable(inbuf, 1) || !vm.writable(outbuf, outlen))
+            return st::ACCESS_VIOLATION;
+        auto m = next_font_request(*gp<u8>(inbuf));
+        if (!m) return st::UNSUCCESSFUL;
+        *gp<FontMessage*>(outbuf) = m;
+        put_iosb(iosb, st::SUCCESS, outlen);
+        return st::SUCCESS;
+    }
     if (f->dev == File::Dev::Tls) {
         if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
         u64 bytes = 0;

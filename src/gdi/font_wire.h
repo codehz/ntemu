@@ -2,6 +2,7 @@
 
 // Private, pointer-free mailbox shared with the embedded DirectWrite PE.
 #ifdef __cplusplus
+#include <cstdint>
 namespace nt {
 using FontChar = char16_t;
 #else
@@ -10,6 +11,7 @@ typedef unsigned short FontChar;
 
 enum FontOp { FontEnum, FontMatch, FontSize, FontGlyphs, FontBitmap, FontData };
 enum { FontBatch = 256, FontBytes = 4 * 1024 * 1024 };
+enum { FontNextRequest = 0x80202000 }; // private METHOD_BUFFERED IOCTL, embedded PE only
 
 typedef struct FontDescription {
     FontChar family[32], style[32], full[64];
@@ -50,6 +52,10 @@ typedef struct FontMessage {
 } FontMessage;
 
 #ifdef __cplusplus
+extern bool is_font_host;
+FontMessage* next_font_request(unsigned char result);
+std::uint64_t font_session();
+void clear_font_glyphs();
 // Serialized by lock_gdi; fill inputs immediately before calling font_request.
 FontMessage* font_mailbox();
 bool font_request(FontOp op);

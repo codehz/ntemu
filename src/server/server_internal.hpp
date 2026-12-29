@@ -26,6 +26,11 @@ struct Server {
     void start_theme();
     void finish_theme_start(bool ready);
     void stop_theme();
+    pid_t font_child = 0;
+    int font_control = -1, font_exit = -1;
+    u64 font_generation = 0;
+    void connect_font(Conn&);
+    void stop_font();
     struct Reservation {
         u32 published = 0;
         u64 pid = 0, generation = 0;

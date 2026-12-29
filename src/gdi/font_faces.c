@@ -2,7 +2,7 @@
 #include <string.h>
 
 // DirectWrite shares faces within the factory. Keep one reference per ID for
-// the lifetime of the mailbox, including faces returned by font fallback.
+// the lifetime of the factory, including faces returned by font fallback.
 static IDWriteFontFace* faces[4096];
 static FontDescription descriptions[4096];
 static unsigned face_count;

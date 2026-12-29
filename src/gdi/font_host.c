@@ -1,5 +1,5 @@
-// Isolated guest PE. Only this process owns DWrite objects. The parent
-// serializes access to the shared mailbox and waits for a byte per batch.
+// One factory per kernel server. A request owns its mailbox until the
+// next dispatch, so DirectWrite and its caches remain single-threaded.
 #define INITGUID
 #include "font_host.h"
 
@@ -9,22 +9,16 @@ IDWriteFontCollection* collection;
 IDWriteFontFallback* fallback;
 
 void mainCRTStartup(void) {
-    const WCHAR* p = GetCommandLineW();
-    while (*p && *p != ' ') ++p;
-    while (*p == ' ') ++p;
-    ULONG_PTR address = 0;
-    while (*p >= '0' && *p <= '9') address = address * 10 + *p++ - '0';
-    FontMessage* m = (FontMessage*)address;
-    if (!m || *p || FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, &IID_IDWriteFactory2,
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, &IID_IDWriteFactory2,
             (IUnknown**)&factory)) || FAILED(IDWriteFactory2_GetSystemFontCollection(factory, &collection, FALSE)) ||
             FAILED(IDWriteFactory2_GetSystemFontFallback(factory, &fallback))) ExitProcess(1);
 
-    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE control = GetStdHandle(STD_OUTPUT_HANDLE);
+    FontMessage* m;
     DWORD n;
-    BYTE b;
-    while (ReadFile(in, &b, 1, &n, NULL) && n == 1) {
+    BYTE b = 0;
+    while (DeviceIoControl(control, FontNextRequest, &b, sizeof(b), &m, sizeof(m), &n, NULL)) {
         b = m->op == FontGlyphs || m->op == FontBitmap ? font_render(m) : font_catalog(m);
-        if (!WriteFile(out, &b, 1, &n, NULL) || n != 1) break;
     }
     ExitProcess(0);
 }

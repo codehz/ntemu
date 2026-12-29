@@ -23,13 +23,15 @@ const RealizedFont* selected(DC* dc) {
     return f ? realize_font(*f, dc->dpi) : nullptr;
 }
 
+using GlyphKey = std::tuple<u32, int, int, bool, bool, bool, bool, u32>;
+std::map<GlyphKey, FontGlyph> glyph_cache;
+
 // Submit the misses from one batch together. Indexed requests never pass
 // through cmap or font fallback, including Uniscribe's floating-point ABCs.
 bool glyphs(const RealizedFont& f, const u32* codes, u32 n, FontGlyph* out, bool indexed,
             bool fallback = false, bool unhinted = false) {
-    using Key = std::tuple<u32, int, int, bool, bool, bool, bool, u32>;
-    static std::map<Key, FontGlyph> cache;
-    auto key = [&](u32 code) { return Key{f.face.id, f.em, f.x_em, f.natural, indexed, fallback, unhinted, code}; };
+    auto& cache = glyph_cache;
+    auto key = [&](u32 code) { return GlyphKey{f.face.id, f.em, f.x_em, f.natural, indexed, fallback, unhinted, code}; };
     auto p = font_mailbox();
     if (!p) return false;
     u32 missing[FontBatch], count = 0;
@@ -68,15 +70,17 @@ struct Mask {
     std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> image{nullptr, cairo_surface_destroy};
     int left, top, dx, dy;
 };
+using MaskKey = std::tuple<u32, u32, int, int, bool, bool, bool, i32, i32, i32, i32>;
+std::map<MaskKey, Mask> mask_cache;
+size_t mask_bytes;
 
 const Mask* bitmap(const RealizedFont& f, const FontGlyph& g, bool mono,
                    bool unhinted = false, const i32* mat = nullptr) {
-    using Key = std::tuple<u32, u32, int, int, bool, bool, bool, i32, i32, i32, i32>;
-    static std::map<Key, Mask> cache;
-    static size_t bytes;
+    auto& cache = mask_cache;
+    auto& bytes = mask_bytes;
     static constexpr i32 identity[] = {65536, 0, 0, 65536};
     if (!mat) mat = identity;
-    Key key{g.face, g.glyph, f.em, f.x_em, f.natural, mono, unhinted, mat[0], mat[1], mat[2], mat[3]};
+    MaskKey key{g.face, g.glyph, f.em, f.x_em, f.natural, mono, unhinted, mat[0], mat[1], mat[2], mat[3]};
     if (auto it = cache.find(key); it != cache.end()) return &it->second;
     auto p = font_mailbox();
     if (!p) return nullptr;
@@ -501,6 +505,12 @@ NTSYS(NtGdiExtTextOutW) {
     return out.finish(d->clip);
 }
 }  // namespace
+
+void clear_font_glyphs() {
+    glyph_cache.clear();
+    mask_cache.clear();
+    mask_bytes = 0;
+}
 
 MenuExtent menu_text_extent(std::u16string_view text) {
     if (text.empty()) return {};

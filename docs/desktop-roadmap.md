@@ -34,7 +34,9 @@
 
 P9.4 字体基线：默认 rootfs 包含 Segoe UI 常规、粗体、中文和符号字体及 `TextShaping.dll`。`user_font`、`user_enumfont`、`user_glyph` 和原生控件测试在 headless 下运行，不替代桌面应用的视觉验收。
 
-GDI 文字使用 rootfs 中的原版 `DWrite.dll`，按需启动独立字体宿主。`dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字用灰度抗锯齿，单色位图保留二值覆盖，不启用 ClearType 子像素混合。
+GDI 文字使用 rootfs 中的原版 `DWrite.dll`。同一 `NTEMU_SERVER` 下的应用按需共享一个字体宿主；不同 server 独立。`make user-font-host` 在 headless 下检查并发绘制、客户端退出、宿主异常退出后沿用已选字体及空闲回收。中断时正在执行的请求可能失败，下次使用时重新连接。
+
+`dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字用灰度抗锯齿，单色位图保留二值覆盖，不启用 ClearType 子像素混合。
 
 DirectWrite 切换后，Xvfb 启用主题检查 192 DPI 中文注册表编辑器路径栏和列表、96 DPI 记事本菜单与状态栏、CMake GUI 的 Qt 控件和 `gui_digits` 四列数字。数字 0–9 结尾的 `00:00:00` 在 96 DPI 的测量和布局宽度均为 42 像素。未作实体桌面人工验收。
 

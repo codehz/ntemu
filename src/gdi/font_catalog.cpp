@@ -90,6 +90,14 @@ const RealizedFont* realize_font(const LogFont& f, u32 dpi) {
         bool operator<(const Key& b) const { return std::memcmp(this, &b, sizeof(Key)) < 0; }
     } key{f, dpi};
     static std::map<Key, RealizedFont> cache;
+    static u64 generation;
+    auto current = font_session();
+    if (!current) return nullptr;
+    if (current != generation) {
+        cache.clear();
+        clear_font_glyphs();
+        generation = current;
+    }
     if (auto it = cache.find(key); it != cache.end()) return &it->second;
     auto p = font_mailbox();
     if (!p) return nullptr;
@@ -125,6 +133,7 @@ NTSYS(NtGdiEnumFonts) {
     // First call queries bytes; the second supplies that capacity. Stage
     // records so insufficient capacity never exposes a partial callback list.
     std::vector<EnumRecord> records;
+    if (!font_session()) return 0;
     for (u32 i = 0; ; ++i) {
         auto p = font_mailbox();
         if (!p) return 0;

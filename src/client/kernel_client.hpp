@@ -169,6 +169,7 @@ public:
     NTSTATUS list_atoms(std::vector<u16>& ids);
     UserReply user_object(UserOp op, u64 id = 0, u32 access = 0, std::u16string_view name = {}, u64 thread = 0);
     int user_shared_fd();
+    int connect_font(u64& generation);
     u32 create_menu(bool popup);
     bool destroy_menu(u64 handle);
     u32 change_menu(u64 handle, u32 action, u32 pos, u32 flags, const struct UserMenuItem& value,

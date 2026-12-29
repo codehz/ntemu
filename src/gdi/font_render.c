@@ -1,4 +1,5 @@
 #include "font_host.h"
+#include <string.h>
 
 // The mailbox serializes calls, including the single-scalar fallback source.
 typedef IDWriteTextAnalysisSource Source;
@@ -100,15 +101,49 @@ static BOOL measure(FontMessage* m, IDWriteFontFace* face, UINT16* indices, unsi
     return TRUE;
 }
 
+// Face IDs are stable across clients for the lifetime of this host. Hashes
+// only select a slot; compare every word, including raw transform bits.
+static unsigned hash_key(const unsigned* key, unsigned n) {
+    unsigned hash = 0;
+    for (unsigned i = 0; i < n; ++i) hash = (hash ^ key[i]) * 16777619u;
+    return hash ^ (hash >> 16);
+}
+
+static BOOL same_key(const unsigned* a, const unsigned* b, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) if (a[i] != b[i]) return FALSE;
+    return TRUE;
+}
+
+typedef struct {
+    unsigned key[8];
+    FontGlyph value;
+} MetricEntry;
+
 static BOOL glyphs(FontMessage* m, IDWriteFontFace* face) {
     static UINT16 indices[FontBatch];
-    unsigned count = m->count;
-    if (count > FontBatch) return FALSE;
+    static MetricEntry cache[4096];
+    static UINT32 codes[FontBatch];
+    static unsigned positions[FontBatch], slots[FontBatch];
+    static FontGlyph results[FontBatch];
+    if (m->count > FontBatch) return FALSE;
+    unsigned key[] = {m->face, m->em, m->x_em, m->unhinted, m->natural, m->indexed, m->fallback, 0};
+    unsigned count = 0;
+    for (unsigned i = 0; i < m->count; ++i) {
+        key[7] = m->codes[i];
+        unsigned slot = hash_key(key, 8) % 4096;
+        if (same_key(cache[slot].key, key, 8)) {
+            m->glyphs[i] = cache[slot].value;
+        } else {
+            positions[count] = i;
+            slots[count] = slot;
+            codes[count++] = m->codes[i];
+        }
+    }
     if (!count) return TRUE;
-    if (!m->indexed && FAILED(IDWriteFontFace_GetGlyphIndices(face, m->codes, count, indices))) return FALSE;
+    if (!m->indexed && FAILED(IDWriteFontFace_GetGlyphIndices(face, codes, count, indices))) return FALSE;
     BOOL symbol = !m->indexed && IDWriteFontFace_IsSymbolFont(face);
     for (unsigned i = 0; i < count; ++i) {
-        UINT32 ch = m->codes[i];
+        UINT32 ch = codes[i];
         unsigned id = 0;
         if (m->indexed) {
             if (ch > 0xffff) return FALSE;
@@ -121,20 +156,50 @@ static BOOL glyphs(FontMessage* m, IDWriteFontFace* face) {
             }
             if (!indices[i] && m->fallback) id = substitute(ch, &indices[i]);
         }
-        m->glyphs[i].face = id ? id : m->face;
+        results[i].face = id ? id : m->face;
     }
     for (unsigned i = 0, end; i < count; i = end) {
-        unsigned id = m->glyphs[i].face;
-        for (end = i + 1; end < count && m->glyphs[end].face == id; ++end) {}
-        if (!measure(m, id == m->face ? face : get_face(id), indices + i, end - i, m->glyphs + i)) return FALSE;
+        unsigned id = results[i].face;
+        for (end = i + 1; end < count && results[end].face == id; ++end) {}
+        if (!measure(m, id == m->face ? face : get_face(id), indices + i, end - i, results + i)) return FALSE;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        MetricEntry* entry = &cache[slots[i]];
+        key[7] = codes[i];
+        memcpy(entry->key, key, sizeof(key));
+        entry->value = results[i];
+        m->glyphs[positions[i]] = results[i];
     }
     return TRUE;
 }
 
 static int pixel(float v) { return (int)(v < 0 ? v - .5f : v + .5f); }
 
+typedef struct {
+    unsigned key[11], offset;
+    unsigned long long generation;
+    int left, top, width, rows, dx, dy;
+} RasterEntry;
+
 static BOOL bitmap(FontMessage* m, IDWriteFontFace* face) {
     if (m->glyph > 0xffff) return FALSE;
+    static RasterEntry cache[2048];
+    static unsigned char pixels[1024 * 1024];
+    static unsigned used;
+    static unsigned long long generation = 1;
+    unsigned key[11] = {m->face, m->em, m->x_em, m->unhinted, m->natural, m->mono, m->glyph};
+    memcpy(key + 7, &m->xx, 4 * sizeof(float));
+    RasterEntry* entry = &cache[hash_key(key, 11) % 2048];
+    if (entry->generation == generation && same_key(entry->key, key, 11)) {
+        m->left = entry->left;
+        m->top = entry->top;
+        m->width = entry->width;
+        m->rows = entry->rows;
+        m->dx = entry->dx;
+        m->dy = entry->dy;
+        memcpy(m->data, pixels + entry->offset, entry->width * entry->rows);
+        return TRUE;
+    }
     UINT16 index = m->glyph;
     FontGlyph g;
     if (!measure(m, face, &index, 1, &g)) return FALSE;
@@ -167,7 +232,26 @@ static BOOL bitmap(FontMessage* m, IDWriteFontFace* face) {
         }
     }
     IDWriteGlyphRunAnalysis_Release(analysis);
-    return ok;
+    if (!ok) return FALSE;
+    unsigned bytes = m->width * m->rows;
+    if (bytes > sizeof(pixels)) return TRUE;
+    // Reuse the arena without clearing its bytes or walking stale slots.
+    if (bytes > sizeof(pixels) - used) {
+        ++generation;
+        used = 0;
+    }
+    memcpy(entry->key, key, sizeof(key));
+    entry->generation = generation;
+    entry->offset = used;
+    entry->left = m->left;
+    entry->top = m->top;
+    entry->width = m->width;
+    entry->rows = m->rows;
+    entry->dx = m->dx;
+    entry->dy = m->dy;
+    memcpy(pixels + used, m->data, bytes);
+    used += bytes;
+    return TRUE;
 }
 
 BOOL font_render(FontMessage* m) {

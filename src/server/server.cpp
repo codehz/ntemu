@@ -7,6 +7,10 @@ namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
     switch (op) {
+        case Op::ConnectFont:
+            if (in_fd >= 0) ::close(in_fd);
+            if (!conn.pid || in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
+            return connect_font(conn);
         case Op::OleWindowOwner: {
             if (in_fd >= 0) ::close(in_fd);
             if (!conn.host_socket || !conn.pid || hosts[Identity::NetworkService].pid != conn.pid)
@@ -436,6 +440,10 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 srv->stop_theme();
                 continue;
             }
+            if (fd == srv->font_exit) {
+                srv->stop_font();
+                continue;
+            }
             bool display_event = false;
             for (auto& [id, display] : srv->displays) {
                 if (fd != display.socket) continue;
@@ -463,7 +471,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     ucred peer{};
                     socklen_t len = sizeof(peer);
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
-                        if (peer.pid == srv->theme_child) c->host_socket = true;
+                        if (peer.pid == srv->theme_child || peer.pid == srv->font_child) c->host_socket = true;
                         for (const auto& [identity, host] : srv->hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [pid, service] : srv->services)
@@ -568,6 +576,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
     ::close(lfd);
     ::unlink(socket_path.c_str());
     srv->stop_theme();
+    srv->stop_font();
     delete srv;
     return 0;
 }

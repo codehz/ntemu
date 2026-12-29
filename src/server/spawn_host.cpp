@@ -30,6 +30,51 @@ int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth) {
     _exit(127);
 }
 
+// The dispatcher brokers only connections. Never wait for DWrite startup or
+// a font request here: the guest itself uses this server during both.
+void Server::connect_font(Conn& conn) {
+    if (!font_child) {
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
+            return reply_status(conn, st::NO_MEMORY);
+        font_child = fork_detached(pair[1]);
+        if (!font_child) {
+            ::execl("/proc/self/exe", "ntemu", "--font-host", system_root.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        ::close(pair[1]);
+        font_control = pair[0];
+        if (font_child < 0 || (font_exit = ::pidfd_open(font_child, 0)) < 0) {
+            stop_font();
+            return reply_status(conn, st::UNSUCCESSFUL);
+        }
+        ++font_generation;
+        watch_fd(font_exit);
+    }
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
+        return reply_status(conn, st::NO_MEMORY);
+    bool queued = proto::send_message(font_control, Op::ConnectFont, {}, pair[1]);
+    ::close(pair[1]);
+    if (queued) {
+        BufOut out;
+        out.w32(st::SUCCESS);
+        out.w64(font_generation);
+        reply(conn, out, pair[0]);
+    } else reply_status(conn, st::UNSUCCESSFUL);
+    ::close(pair[0]);
+}
+
+void Server::stop_font() {
+    close_fd(font_exit);
+    close_fd(font_control);
+    if (font_child > 0) {
+        ::kill(font_child, SIGKILL);
+        while (::waitpid(font_child, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+    font_child = 0;
+}
+
 void Server::start_theme() {
     auto& session = ss.sessions.entries.at(ss.sessions.active_console_id);
     const char* frame = std::getenv("NTEMU_FRAME");

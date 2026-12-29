@@ -168,6 +168,7 @@ enum class Op : u32 {
     RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + accent (bit 24: frame), 8 + slot + bitmap + rule
     OleWindowOwner = 113, // EPM: caller, HWND, optional registration update -> status, owner
     PublishCaptionGlyphs = 114, // u32 bank, CaptionGlyphs -> status
+    ConnectFont = 115, // no payload -> status, u64 factory generation, direct client socket
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

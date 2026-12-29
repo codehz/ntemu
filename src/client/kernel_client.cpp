@@ -438,6 +438,21 @@ NTSTATUS KernelClient::list_atoms(std::vector<u16>& ids) {
     return atom_request(proto::AtomOp::List, {}, id, nullptr, nullptr, nullptr, &ids);
 }
 
+int KernelClient::connect_font(u64& generation) {
+    std::vector<u8> rsp;
+    int channel;
+    call(Op::ConnectFont, {}, rsp, -1, &channel);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (channel < 0) return -1;
+    generation = in.r64();
+    if (!ok(status) || !in.ok || !generation) {
+        close(channel);
+        return -1;
+    }
+    return channel;
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

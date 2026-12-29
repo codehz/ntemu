@@ -197,6 +197,11 @@ GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
 GUI_TESTS += user_branding
 GUI_TESTS += user_font
+GUI_TESTS += user_font_host
+build/tests/user_font_host.exe: tests/guest/user_window.h
+.PHONY: user-font-host
+user-font-host: all build/tests/user_font_host.exe
+	python3 tests/user_font_host.py
 GUI_TESTS += user_enumfont
 GUI_TESTS += user_glyph
 GUI_TESTS += user_dib
@@ -236,7 +241,8 @@ build/font_host.o: $(FONT_PE)
 	$(LLD_WIN) $^ /usr/lib/wine/x86_64-windows/libdwrite.a /usr/lib/wine/x86_64-windows/libmsvcrt.a /out:build/font_host.pe
 	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
 	    --rename-section .data=.rodata,alloc,load,readonly,data,contents font_host.pe font_host.o
-build/obj/gdi/font_catalog.o build/obj/gdi/nt_gdi_text.o build/obj/gdi/font_transport.o: src/gdi/font_wire.h
+build/obj/gdi/font_catalog.o build/obj/gdi/nt_gdi_text.o build/obj/gdi/font_transport.o \
+build/obj/gdi/font_service.o build/obj/io/nt_file_control.o build/obj/main.o: src/gdi/font_wire.h
 
 # The publisher is data in ntemu, not a separately installed program.
 build/theme_host.o: src/user/theme_host.c src/common/theme_image.hpp Makefile
