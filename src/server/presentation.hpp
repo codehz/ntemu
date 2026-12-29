@@ -17,6 +17,10 @@ struct Presentation {
 
 private:
     static bool projectable(Server&, NtSession&, const WindowInfo&);
+    struct Geometry {
+        i32 x, y, width, height;
+        bool move;
+    };
     struct View {
         bool ready = false, visible = false, mapped = false;
         u64 projection = 0, revision = 0;
@@ -27,6 +31,8 @@ private:
         i32 width = 0, height = 0;
         u32 render_dpi = 96;
         bool resizing = false;
+        Geometry latest{};
+        Clock::time_point resize_deadline{};
         ~View() { if (fd >= 0) ::close(fd); }
     };
     std::map<u64, View> views;
@@ -80,6 +86,7 @@ private:
     void flush(Server&);
     void send(Server&, DisplayPacket);
     void update(Server&, NtSession&, const WindowInfo&, View&, bool from_host = false);
+    void configure(Server&, NtSession&, const WindowInfo&, View&, Geometry, u32 style);
     void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);
     WindowReply input(Server&, NtSession&, Conn&, const WindowRequest&);
     void change_capture(Server&, NtSession&, u64 next);

@@ -172,39 +172,51 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
             event(srv, s, p);
             continue;
         }
-        WindowRequest r{WindowOp::Position};
-        r.window = *w;
-        r.flags = 6;
-        if (p.flags & 1) {
-            r.flags = 4;
-            r.window.x = p.x;
-            r.window.y = p.y;
+        auto& view = it->second;
+        constexpr u32 maximize = 0x01000000, minimize = 0x20000000;
+        u32 style = w->style;
+        bool move = p.flags & 1;
+        if (!move) style = (style & ~maximize) | (p.wp & 1 ? maximize : 0);
+        if (p.flags & 4) style = (style & ~minimize) | (p.wp & 2 ? minimize : 0);
+        bool size = p.width > 0 && p.height > 0;
+        Geometry g{p.x, p.y, size ? p.width : w->width, size ? p.height : w->height, move};
+        // Replacing the backing store before EndPaint rejects the in-flight
+        // frame. Keep only the newest target, including a drag back to origin.
+        if (size && style == w->style && view.resizing &&
+            (g.width != w->width || g.height != w->height)) {
+            view.latest = g;
+            // A guest may validate without painting. Bound that wait without
+            // delaying completed frames or extending it on every motion.
+            if (view.resize_deadline == Clock::time_point{})
+                view.resize_deadline = Clock::now() + std::chrono::milliseconds(100);
+            continue;
         }
-        if (p.width > 0 && p.height > 0) {
-            r.window.width = p.width;
-            r.window.height = p.height;
-        }
-        constexpr u32 maximize = 0x01000000;
-        if (!(p.flags & 1)) {
-            if (p.wp & 1) r.window.style |= maximize;
-            else r.window.style &= ~maximize;
-        }
-        if (p.flags & 4) {
-            if (p.wp & 2) r.window.style |= 0x20000000;
-            else r.window.style &= ~0x20000000u;
-        }
-        bool moved = w->x != r.window.x || w->y != r.window.y;
-        bool resized = w->width != r.window.width || w->height != r.window.height || w->style != r.window.style;
-        if (!moved && !resized) continue;
-        auto result = s.windows.request(r, *s.user_table, w->pid, w->tid, s.input_desktop);
-        if (result.error) continue;
-        auto f = frame_insets(*w);
-        if (moved) post(s, p.hwnd, 3, 0, u16(u32(w->x) + f.left) | ((u32(w->y) + f.top) << 16));
-        if (resized) post(s, p.hwnd, 5, (w->style & 0x20000000) ? 1 : (w->style & maximize) ? 2 : 0,
-                          u16(std::max(0, w->width - f.left - f.right)) |
-                          (u32(std::max(0, w->height - f.top - f.bottom)) << 16));
-        update(srv, s, *w, it->second, true);
+        if (size || style != w->style) view.resize_deadline = {};
+        configure(srv, s, *w, view, g, style);
     }
+}
+
+void Presentation::configure(Server& srv, NtSession& s, const WindowInfo& w, View& view, Geometry g, u32 style) {
+    bool moved = g.move && (w.x != g.x || w.y != g.y);
+    bool resized = w.width != g.width || w.height != g.height || w.style != style;
+    if (!moved && !resized) return;
+    WindowRequest r{WindowOp::Position};
+    r.window = w;
+    r.flags = g.move ? 4 : 6;
+    if (g.move) {
+        r.window.x = g.x;
+        r.window.y = g.y;
+    }
+    r.window.width = g.width;
+    r.window.height = g.height;
+    r.window.style = style;
+    if (s.windows.request(r, *s.user_table, w.pid, w.tid, s.input_desktop).error) return;
+    auto f = frame_insets(w);
+    if (moved) post(s, w.hwnd, 3, 0, u16(u32(w.x) + f.left) | ((u32(w.y) + f.top) << 16));
+    if (resized) post(s, w.hwnd, 5, (style & 0x20000000) ? 1 : (style & 0x01000000) ? 2 : 0,
+                      u16(std::max(0, w.width - f.left - f.right)) |
+                      (u32(std::max(0, w.height - f.top - f.bottom)) << 16));
+    update(srv, s, w, view, true);
 }
 
 void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
@@ -241,6 +253,13 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             lost(srv, s, hwnd);
             it = views.erase(it);
             continue;
+        }
+        if (view.resize_deadline != Clock::time_point{}) {
+            if (!view.mapped) view.resize_deadline = {};
+            else if (!view.resizing || Clock::now() >= view.resize_deadline) {
+                view.resize_deadline = {};
+                configure(srv, s, *w, view, view.latest, w->style);
+            } else wake = std::min(wake, view.resize_deadline);
         }
         if (view.visible && !view.mapped && projectable(srv, s, *w)) {
             if (socket >= 0 || (!child && Clock::now() >= retry)) update(srv, s, *w, view);
