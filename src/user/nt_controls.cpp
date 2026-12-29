@@ -69,6 +69,7 @@ thread_local std::unordered_map<u64, WindowBar> bars;
 // The full position survives capture release through SB_THUMBPOSITION.
 u64 scroll_tracking() { return *gp<u64>(t_self->teb + 0x920); }
 thread_local u64 tracking_window;
+thread_local u64 tracking_range;
 struct ScrollHover {
     u64 hwnd;
     u32 axis;
@@ -108,21 +109,24 @@ bool themed_bar() {
     return theme_available() && session_color_mode() != ColorMode::HighContrast;
 }
 
-struct Thumb {
-    int start, length;
-    bool operator==(const Thumb&) const = default;
-};
-
-// Keep the full USER32 hit target even when the visible thumb is narrow.
-Thumb thumb(const WindowBar& bar, int extent, int button, u32 dpi) {
+// Win11 COMCTL32's window scrollbar uses a full SM_CYVSCROLL / SM_CXHSCROLL
+// as the minimum, unlike USER32's half-button minimum for paged ranges.
+ScrollLayout scroll_layout(const WindowBar& bar, int extent, int thickness) {
+    int button = std::min(thickness, extent / 2);
     int track = extent - 2 * button;
     i64 travel = i64(bar.last()) - bar.min;
-    if (track <= 0 || !travel) return {};
+    if (!travel || track < thickness) return {button, button, 0, travel != 0};
     i64 count = i64(bar.max) - bar.min + 1;
-    int size = bar.page ? int((i64(track) * bar.page + count / 2) / count) : button;
-    size = std::min(track, std::max(frame_px(8, dpi), size));
+    int size = std::max(thickness, int((i64(track) * bar.page + count / 2) / count));
     int offset = int(((i64(bar.pos) - bar.min) * (track - size) + travel / 2) / travel);
-    return {button + offset, size};
+    return {button, button + offset, size, true};
+}
+
+WindowExtraInternal* scroll_extra(u64 hwnd) {
+    auto& w = user_view()->windows[u16(hwnd)];
+    if (w.handle != hwnd || !w.client_extra || w.extra < sizeof(WindowExtraInternal)) return nullptr;
+    u64 ptr = w.client_extra + w.extra - sizeof(WindowExtraInternal);
+    return AddressSpace::get().writable(ptr, sizeof(WindowExtraInternal)) ? gp<WindowExtraInternal>(ptr) : nullptr;
 }
 
 u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bool classic = false) {
@@ -146,14 +150,14 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, bo
             if (!vertical && (w.style & vertical_scroll)) paint_scroll_corner(dc, right, bottom, thickness);
             if (themed) {
                 int extent = vertical ? b - y : r - x;
-                auto grip = thumb(bars[hwnd * 2 + vertical], extent, thickness, w.dpi);
+                auto layout = scroll_layout(bars[hwnd * 2 + vertical], extent, thickness);
                 clip_dc(dc, x, y, r, b);
                 auto track = active_track(hwnd);
                 int pressed = track && bool(track->flags & 2) == vertical ? int(track->command) : -1;
                 if (pressed < 0 && hover.hwnd == hwnd && hover.axis == (vertical ? vertical_scroll : horizontal_scroll))
                     pressed = 5 + hover.command;
-                return paint_scroll_theme(c, w, dc, vertical, {0, 0, x, y, r, b}, grip.start, grip.length,
-                    pressed, [=](Call& next, u64 painted) {
+                return paint_scroll_theme(c, w, dc, vertical, {x, y, r, b}, layout, pressed,
+                    [=](Call& next, u64 painted) {
                         release_dc(dc);
                         if (!painted) return draw_axis(next, hwnd, axes | (vertical ? vertical_scroll : horizontal_scroll),
                                                        result, done, true);
@@ -274,7 +278,7 @@ u64 scroll_info(Call& c, bool set) {
             auto f = frame_insets(w);
             int length = c.arg32(1) ? w.height - f.top - f.bottom : w.width - f.left - f.right;
             int button = frame_px(scroll_thickness, w.dpi);
-            if (thumb(previous, length, button, w.dpi) == thumb(bar, length, button, w.dpi)) return bar.pos;
+            if (scroll_layout(previous, length, button) == scroll_layout(bar, length, button)) return bar.pos;
         }
         return draw_axis(c, w.hwnd, flag, bar.pos, {});
     }
@@ -284,6 +288,16 @@ u64 scroll_info(Call& c, bool set) {
 NTSYS(NtUserSetScrollInfo) { return scroll_info(c, true); }
 NTSYS(NtUserSBGetParms) { return scroll_info(c, false); }
 } // namespace
+
+// Callback 139 has finished reading its private geometry by SetCapture,
+// before the first scroll notification can call back into the application.
+void restore_scroll_range(u64 hwnd) {
+    if (!tracking_range || tracking_window != hwnd) return;
+    auto extra = scroll_extra(hwnd);
+    if (extra && extra->scroll == tracking_range)
+        extra->scroll = reinterpret_cast<u64>(&user_view()->scrolls[u16(hwnd)]);
+    tracking_range = 0;
+}
 
 bool tracking_theme_dc(Call& c, u64 hwnd) {
     if (!tracking_window || hwnd != tracking_window || !themed_bar()) return false;
@@ -308,10 +322,9 @@ u64 scroll_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
             auto f = frame_insets(w);
             int p = v ? i16(point >> 16) - rect.top - f.top : i16(point) - rect.left - f.left;
             int extent = v ? w.height - f.top - f.bottom : w.width - f.left - f.right;
-            int button = frame_px(scroll_thickness, w.dpi);
-            auto grip = thumb(bars[hwnd * 2 + v], extent, button, w.dpi);
-            int command = p < button ? 0 : p >= extent-button ? 1 : p < grip.start ? 2 :
-                          p >= grip.start+grip.length ? 3 : 4;
+            auto layout = scroll_layout(bars[hwnd * 2 + v], extent, frame_px(scroll_thickness, w.dpi));
+            int command = p < layout.button ? 0 : p >= extent-layout.button ? 1 : p < layout.start ? 2 :
+                          p >= layout.start+layout.length ? 3 : 4;
             next = {hwnd, axis, command};
         }
     }
@@ -336,13 +349,39 @@ u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {
         (w.style & 0x08000000)) return 0;
     auto& bar = bars[w.hwnd * 2 + (hit == 7)];
     if (bar.last() <= bar.min) return 0;
-    // The normal nonclient path takes screen coordinates and HT[HV]SCROLL.
+    // USER32 snapshots the client-extra range for both hit testing and
+    // pixel-to-position conversion. Its unpaged form uses one full button;
+    // ending the range at the last legal position preserves logical travel.
+    // Never change the shared SCROLLINFO or the application's page size.
+    u64 rsp = c.rsp();
+    if (bar.page && themed_bar()) {
+        auto f = frame_insets(w);
+        int extent = hit == 7 ? w.height - f.top - f.bottom : w.width - f.left - f.right;
+        int thickness = frame_px(scroll_thickness, w.dpi);
+        auto layout = scroll_layout(bar, extent, thickness);
+        if (layout.length <= thickness) {
+            auto extra = scroll_extra(w.hwnd);
+            auto& shared = user_view()->scrolls[u16(w.hwnd)];
+            u64 ptr = align_down(rsp - sizeof(UserScroll), 16);
+            if (!extra || extra->scroll != reinterpret_cast<u64>(&shared) ||
+                !AddressSpace::get().writable(ptr, sizeof(UserScroll))) return 0;
+            auto range = gp<UserScroll>(ptr);
+            *range = shared;
+            range->axes[hit == 7] = {bar.min, bar.last(), 0, bar.pos};
+            c.reg(REG_RSP) = ptr;
+            extra->scroll = tracking_range = ptr;
+        }
+    }
     struct Packet { u64 hwnd, point; u32 hit, mode; } packet{w.hwnd, point, hit, 0};
-    auto finish = [hwnd = w.hwnd, axis](Call& next, NTSTATUS, u64, u32) -> u64 {
+    tracking_window = w.hwnd;
+    auto finish = [hwnd = w.hwnd, axis, rsp](Call& next, NTSTATUS, u64, u32) -> u64 {
+        restore_scroll_range(hwnd); // Rejected presses never take capture.
+        next.reg(REG_RSP) = rsp;
         tracking_window = 0;
         return draw_axis(next, hwnd, axis, 0, {});
     };
-    if (ok(dispatch_user_callback(c, 139, &packet, sizeof(packet), finish))) tracking_window = w.hwnd;
+    auto status = dispatch_user_callback(c, 139, &packet, sizeof(packet), finish);
+    if (!ok(status)) return finish(c, status, 0, 0);
     return 0;
 }
 

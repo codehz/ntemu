@@ -131,34 +131,12 @@ u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
         });
 }
 
-u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, const ThemePart& bounds,
-                       int start, int length, int pressed, WindowCompletion done) {
+u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, const WindowRect& bounds,
+                       ScrollLayout layout, int pressed, WindowCompletion done) {
     auto& vm = AddressSpace::get();
-    const auto& controls = common_controls_path();
-    // DrawScrollBar returns void. Its private range snapshot is valid only
-    // for this paint; USER32 continues to own the live position and capture.
-    if (!controls.empty() && pressed == -1) {
-        for (const auto& section : vm.sections()) {
-            if (!section->image || section->nt_path != controls) continue;
-            auto base = section->mapped_base;
-            if (vm.section_at(base) != section || *gp<u32>(base + *gp<u32>(base + 60) + 8) != 0xfd9f2a0b) continue;
-            auto draw = pe_export(base, "DrawScrollBar"), detach = pe_export(base, "DetachScrollBars");
-            u64 rsp = c.rsp(), rect = align_down(rsp - 16, 16);
-            if (!draw || !detach || !vm.writable(rect, 16)) break;
-            std::memcpy(gp<void>(rect), &bounds.left, 16);
-            c.reg(REG_RSP) = rect;
-            auto entry = w;
-            entry.proc = draw;
-            return call_window_proc(c, entry, dc, rect, vertical, [=](Call& next, u64) mutable {
-                next.reg(REG_RSP) = rsp;
-                entry.proc = detach;
-                return call_window_proc(next, entry, 0, 0, 0, [=](Call& last, u64) {
-                    if (dc_painted(dc)) return done(last, 1);
-                    return paint_scroll_theme(last, entry, dc, vertical, bounds, start, length, -2, done);
-                });
-            });
-        }
-    }
+    // DrawScrollBar initializes a private copy by changing WS_*SCROLL one
+    // axis at a time. That can reenter the control with the other axis still
+    // at its default range. Draw all states from the same USER snapshot.
     auto base = theme_module();
     if (!base) return done(c, 0);
     struct Packet { Batch batch; ThemePart parts[5]; } packet{};
@@ -171,7 +149,8 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
     std::u16string_view name = session_color_mode() == ColorMode::Dark ? u"DarkMode_DarkTheme::ScrollBar" : u"ScrollBar";
     std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
     int x = bounds.left, y = bounds.top, width = bounds.right - x, height = bounds.bottom - y;
-    int extent = vertical ? height : width, button = std::min(extent / 2, vertical ? width : height);
+    int extent = vertical ? height : width;
+    auto [button, start, length, enabled] = layout;
     auto part = [&](int id, int state, int a, int z) -> ThemePart {
         if (vertical) return {id, state, x, y+a, bounds.right, y+z};
         return {id, state, x+a, y, x+z, bounds.bottom};
@@ -179,7 +158,7 @@ u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, cons
     // COMCTL32 uses ABS_*HOVER (17..20) on both arrows while another
     // part is active. The normal Aero states deliberately have no glyph.
     auto state = [&](int command) {
-        if (!length || (w.style & 0x08000000)) return 4;
+        if (!enabled || (w.style & 0x08000000)) return 4;
         if (pressed == command) return 3;
         if (pressed == command + 5) return 2;
         return pressed >= 0 ? 5 : 1;

@@ -13,8 +13,14 @@ struct ThemeInk {
 };
 using ThemeCompletion = std::function<u64(Call&, const ThemeInk*)>;
 bool theme_available();
-u64 paint_scroll_theme(Call&, const WindowInfo&, u64 dc, bool vertical, const ThemePart& bounds,
-                       int start, int length, int pressed, WindowCompletion);
+// Axis-relative geometry, with the button and thumb lengths in window pixels.
+struct ScrollLayout {
+    int button, start, length;
+    bool enabled;
+    bool operator==(const ScrollLayout&) const = default;
+};
+u64 paint_scroll_theme(Call&, const WindowInfo&, u64 dc, bool vertical, const WindowRect& bounds,
+                       ScrollLayout, int pressed, WindowCompletion);
 u64 theme_control(Call&, const WindowInfo&, WindowCompletion);
 u64 paint_theme(Call&, const std::shared_ptr<Surface>&, u32 dpi, bool caption,
                 const std::vector<ThemePart>&, ThemeCompletion);

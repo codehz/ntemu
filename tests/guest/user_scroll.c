@@ -19,6 +19,7 @@ __declspec(dllimport) int GetScrollPos(HANDLE, int);
 __declspec(dllimport) BOOL ShowScrollBar(HANDLE, int, BOOL);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, int*);
 __declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
+__declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) void PostQuitMessage(int);
@@ -34,6 +35,7 @@ static int tracks, ends, commits, lines;
 static BOOL interactive;
 static BOOL themed;
 static int held_lines, checks, nc_down;
+static int style_changes;
 static DWORD raised, down;
 __declspec(dllimport) BOOL SetCursorPos(int, int);
 __declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, unsigned, void*);
@@ -47,11 +49,15 @@ static ScrollInfo info(HANDLE bar) {
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == 0xa1) ++nc_down;
+    if (msg == 0x7d && (int)wp == -16) ++style_changes;
     if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
     if (msg == 0x8002) {
         HANDLE dc = GetWindowDC(hwnd);
         CHECK(GetPixel(dc, 191, 121) == track_color);
         CHECK(GetPixel(dc, 191, 21) != track_color);
+        CHECK(GetPixel(dc, 191, 33) != track_color && GetPixel(dc, 191, 34) == track_color);
+        ScrollInfo si = {sizeof(si), 3};
+        CHECK(GetScrollInfo(hwnd, 1, &si) && si.min == 0 && si.max == 100020 && si.page == 20);
         CHECK(GetPixel(dc, 186, 60) == track_color);
         CHECK(GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
         CHECK(GetPixel(dc, 191, 233) != GetPixel(dc, 184, 233));
@@ -255,22 +261,74 @@ static HANDLE long_list(HANDLE frame) {
 
 __declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
 
+static void motion(HANDLE pane, int hit, int x, int y) {
+    int point[2] = {x, y};
+    if (hit) CHECK(ClientToScreen(pane, point));
+    DWORD code = hit ? 0xa0 : 0x200; // WM_NCMOUSEMOVE or return to the client
+    CHECK(PostMessageW(pane, code, hit, (DWORD)point[1] << 16 | (WORD)point[0]));
+    MSG msg;
+    CHECK(PeekMessageW(&msg, pane, code, code, 1));
+    DispatchMessageW(&msg);
+}
+
+static void check_thumb(HANDLE dc, int vert, int start, int end) {
+    for (int p = start - 1; p <= end; ++p) {
+        DWORD pixel = vert ? GetPixel(dc, 191, p) : GetPixel(dc, p, 233);
+        CHECK(pixel != 0xffffffff && (pixel != track_color) == (p >= start && p < end));
+    }
+}
+
 static void themed_bars(HANDLE pane) {
     HANDLE dc = GetWindowDC(pane);
     CHECK(dc);
     track_color = GetPixel(dc, 191, 60);
     CHECK(track_color != 0xffffffff && GetPixel(dc, 191, 121) != track_color);
     CHECK(GetPixel(dc, 191, 8) == GetPixel(dc, 184, 8));
-    mouse(pane, 0x200, 191, 21);
+    // 208px track, 17px minimum. Grab near the end, outside the classic
+    // 8px thumb. The original offset must be retained all the way to zero.
+    check_thumb(dc, 1, 113, 130);
+    motion(pane, 7, 191, 128);
+    check_thumb(dc, 1, 113, 130);
+    CHECK(GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
+    mouse(pane, 0x200, 191, 32);
     CHECK(PostMessageW(pane, 0x8002, 0, 0));
     mouse(pane, 0x202, 191, 0);
-    press(pane, 7, 191, 121);
+    press(pane, 7, 191, 128);
     CHECK(checks == 1 && GetScrollPos(pane, 1) == 0);
+    motion(pane, 0, 20, 20);
     ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
     CHECK(GetPixel(dc, 91, 233) != GetPixel(dc, 45, 233));
     CHECK(GetPixel(dc, 91, 229) == GetPixel(dc, 45, 229));
     CHECK(GetPixel(dc, 91, 237) == GetPixel(dc, 45, 237));
+    // Repainting either axis must not send WM_STYLECHANGED back into the
+    // control while the other axis has an uninitialized page or position.
+    int before = style_changes;
+    check_thumb(dc, 0, 77, 107);
+    for (int i = 0; i < 3; ++i) {
+        motion(pane, 6, 91, 233);
+        check_thumb(dc, 0, 77, 107);
+        motion(pane, 0, 20, 20);
+        SendMessageW(pane, 0x85, 1, 0);
+        check_thumb(dc, 0, 77, 107);
+    }
+    CHECK(style_changes == before);
+
+    // Horizontal minimum at a negative lower bound. A 66px move covers
+    // exactly half the themed travel (149 - 17), not the classic travel.
+    ScrollInfo wide = {sizeof(wide), 7, -5, 99995, 1, -5};
+    CHECK(SetScrollInfo(pane, 0, &wide, 1) == -5);
+    motion(pane, 6, 32, 233);
+    CHECK(GetPixel(dc, 32, 233) != track_color && GetPixel(dc, 34, 233) == track_color);
+    mouse(pane, 0x200, 98, 233);
+    mouse(pane, 0x202, 98, 233);
+    press(pane, 6, 32, 233);
+    CHECK(GetScrollPos(pane, 0) == 49995);
+    check_thumb(dc, 0, 83, 100);
+    mouse(pane, 0x200, 150, 233);
+    mouse(pane, 0x202, 150, 233);
+    press(pane, 6, 84, 233);
+    CHECK(GetScrollPos(pane, 0) == 99995 && GetScrollPos(pane, 1) == 0);
     CHECK(ReleaseDC(pane, dc));
 }
 
