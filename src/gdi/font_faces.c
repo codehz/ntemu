@@ -1,4 +1,5 @@
 #include "font_host.h"
+#include <stddef.h>
 #include <string.h>
 
 // DirectWrite shares faces within the factory. Keep one reference per ID for
@@ -32,10 +33,6 @@ static unsigned be16(const BYTE* p) {
     return (p[0] << 8) | p[1];
 }
 
-static unsigned be32(const BYTE* p) {
-    return (be16(p) << 16) | be16(p + 2);
-}
-
 static const BYTE* table(IDWriteFontFace* face, UINT32 tag, UINT32* size, void** ctx) {
     const void* data;
     BOOL exists;
@@ -51,15 +48,9 @@ static void read_tables(IDWriteFontFace* face, FontDescription* d) {
         if (size >= 68) {
             d->average = (INT16)be16(p + 2);
             d->type = be16(p + 8);
-            memcpy(d->panose, p + 32, sizeof(d->panose));
-            for (unsigned i = 0; i < 4; ++i) d->unicode[i] = be32(p + 42 + 4*i);
             d->selection = be16(p + 62);
             d->first = be16(p + 64);
             d->last = be16(p + 66);
-        }
-        if (size >= 86 && be16(p) >= 1) {
-            d->codepages[0] = be32(p + 78);
-            d->codepages[1] = be32(p + 82);
         }
         IDWriteFontFace_ReleaseFontTable(face, ctx);
     }
@@ -104,39 +95,55 @@ static void name(IDWriteLocalizedStrings* strings, WCHAR* dst, unsigned capacity
     IDWriteLocalizedStrings_Release(strings);
 }
 
+_Static_assert(sizeof(FontDesignMetrics) == sizeof(DWRITE_FONT_METRICS1), "design metrics size");
+#define CHECK_METRIC(field) \
+    _Static_assert(offsetof(FontDesignMetrics, field) == offsetof(DWRITE_FONT_METRICS1, field) && \
+        __builtin_types_compatible_p(__typeof__(((FontDesignMetrics*)0)->field), \
+                                     __typeof__(((DWRITE_FONT_METRICS1*)0)->field)), #field)
+CHECK_METRIC(designUnitsPerEm);
+CHECK_METRIC(ascent);
+CHECK_METRIC(descent);
+CHECK_METRIC(lineGap);
+CHECK_METRIC(capHeight);
+CHECK_METRIC(xHeight);
+CHECK_METRIC(underlinePosition);
+CHECK_METRIC(underlineThickness);
+CHECK_METRIC(strikethroughPosition);
+CHECK_METRIC(strikethroughThickness);
+CHECK_METRIC(glyphBoxLeft);
+CHECK_METRIC(glyphBoxTop);
+CHECK_METRIC(glyphBoxRight);
+CHECK_METRIC(glyphBoxBottom);
+CHECK_METRIC(subscriptPositionX);
+CHECK_METRIC(subscriptPositionY);
+CHECK_METRIC(subscriptSizeX);
+CHECK_METRIC(subscriptSizeY);
+CHECK_METRIC(superscriptPositionX);
+CHECK_METRIC(superscriptPositionY);
+CHECK_METRIC(superscriptSizeX);
+CHECK_METRIC(superscriptSizeY);
+CHECK_METRIC(hasTypographicMetrics);
+#undef CHECK_METRIC
+
 static BOOL describe(IDWriteFont* font, unsigned id, FontDescription* d) {
     IDWriteFontFace* face = get_face(id);
-    IDWriteFontFace1* extended;
-    if (FAILED(IDWriteFontFace_QueryInterface(face, &IID_IDWriteFontFace1, (void**)&extended))) return FALSE;
-    DWRITE_FONT_METRICS1 m;
-    IDWriteFontFace1_GetMetrics(extended, &m);
-    d->fixed = IDWriteFontFace1_IsMonospacedFont(extended);
-    IDWriteFontFace1_Release(extended);
-    d->units = m.designUnitsPerEm;
-    d->ascent = m.ascent;
-    d->descent = m.descent;
-    d->gap = m.lineGap;
-    d->left = m.glyphBoxLeft;
-    d->top = m.glyphBoxTop;
-    d->right = m.glyphBoxRight;
-    d->bottom = m.glyphBoxBottom;
-    d->underline = m.underlinePosition;
-    d->thickness = m.underlineThickness;
-    d->strike = m.strikethroughPosition;
-    d->strike_size = m.strikethroughThickness;
-    d->cap = m.capHeight;
-    d->xheight = m.xHeight;
-    d->sub_x = m.subscriptSizeX;
-    d->sub_y = m.subscriptSizeY;
-    d->sub_dx = m.subscriptPositionX;
-    d->sub_dy = -m.subscriptPositionY;
-    d->super_x = m.superscriptSizeX;
-    d->super_y = m.superscriptSizeY;
-    d->super_dx = m.superscriptPositionX;
-    d->super_dy = m.superscriptPositionY;
+    FONTSIGNATURE signature;
+    if (FAILED(IDWriteGdiInterop1_GetFontSignature(interop, font, &signature))) return FALSE;
+    memcpy(d->unicode, signature.fsUsb, sizeof(d->unicode));
+    memcpy(d->codepages, signature.fsCsb, sizeof(d->codepages));
+
+    IDWriteFont1* extended;
+    if (FAILED(IDWriteFont_QueryInterface(font, &IID_IDWriteFont1, (void**)&extended))) return FALSE;
+    DWRITE_FONT_METRICS1 metrics;
+    DWRITE_PANOSE panose;
+    IDWriteFont1_GetMetrics(extended, &metrics);
+    IDWriteFont1_GetPanose(extended, &panose);
+    d->fixed = IDWriteFont1_IsMonospacedFont(extended);
+    IDWriteFont1_Release(extended);
+    memcpy(&d->design, &metrics, sizeof(metrics));
+    memcpy(d->panose, &panose, sizeof(d->panose));
     d->index = IDWriteFontFace_GetIndex(face);
     d->simulations = IDWriteFontFace_GetSimulations(face);
-    d->symbol = IDWriteFontFace_IsSymbolFont(face);
     d->weight = IDWriteFont_GetWeight(font);
     d->italic = IDWriteFont_GetStyle(font) != DWRITE_FONT_STYLE_NORMAL;
     IDWriteFontFamily* family;
@@ -174,13 +181,10 @@ static IDWriteFont* select_font(FontMessage* m) {
     IDWriteFont* font = NULL;
     // LOGFONT also accepts localized GDI aliases outside the collection's family names.
     if (!family && !enumerate) {
-        IDWriteGdiInterop* interop;
-        if (m->family[0] && SUCCEEDED(IDWriteFactory2_GetGdiInterop(factory, &interop))) {
+        if (m->family[0]) {
             LOGFONTW lf = {.lfWeight = weight, .lfItalic = italic, .lfCharSet = DEFAULT_CHARSET};
             memcpy(lf.lfFaceName, m->family, sizeof(lf.lfFaceName));
-            HRESULT hr = IDWriteGdiInterop_CreateFontFromLOGFONT(interop, &lf, &font);
-            IDWriteGdiInterop_Release(interop);
-            if (SUCCEEDED(hr)) return font;
+            if (SUCCEEDED(IDWriteGdiInterop1_CreateFontFromLOGFONT(interop, &lf, collection, &font))) return font;
         }
         family = family_at(L"Segoe UI", 0);
     }
@@ -215,13 +219,12 @@ static BOOL size_font(IDWriteFontFace* face, FontMessage* m) {
     int height = m->height;
     if (height < -1024) height = -1024;
     if (height > 1024) height = 1024;
-    if (height <= 0) return measure(face, height ? -height : 14, m);
+    if (height < 0) return measure(face, -height, m);
     // Start at the scalable ratio, then fit the actual hinted cell (excluding external leading).
-    DWRITE_FONT_METRICS g;
-    IDWriteFontFace_GetMetrics(face, &g);
-    int cell = g.ascent + g.descent;
+    const FontDesignMetrics* g = &m->desc.design;
+    int cell = g->ascent + g->descent;
     if (!cell) return FALSE;
-    int em = (height * g.designUnitsPerEm + cell / 2) / cell;
+    int em = (height * g->designUnitsPerEm + cell / 2) / cell;
     if (em < 1) em = 1;
     if (em > 1024) em = 1024;
     if (!measure(face, em, m)) return FALSE;
@@ -288,19 +291,21 @@ static BOOL font_data(IDWriteFontFace* face, FontMessage* m) {
 }
 
 BOOL font_catalog(FontMessage* m) {
-    if (m->op == FontEnum || m->op == FontMatch) {
+    if (m->op == FontEnum || m->op == FontRealize) {
+        if (!m->height) return FALSE;
         IDWriteFont* font = select_font(m);
         if (!font) return FALSE;
         unsigned id = store_font(font);
         FontDescription* d = id ? &descriptions[id - 1] : NULL;
         BOOL ok = d && (d->id || describe(font, id, d));
         IDWriteFont_Release(font);
-        if (ok) m->desc = *d;
-        return ok;
+        if (!ok) return FALSE;
+        m->desc = *d;
+        if (size_font(get_face(id), m)) return TRUE;
+        // Enumeration must distinguish an unsizable face from the end of the collection.
+        m->em = 0;
+        return m->op == FontEnum;
     }
     IDWriteFontFace* face = get_face(m->face);
-    if (!face) return FALSE;
-    if (m->op == FontSize) return size_font(face, m);
-    if (m->op == FontData) return font_data(face, m);
-    return FALSE;
+    return face && m->op == FontData && font_data(face, m);
 }

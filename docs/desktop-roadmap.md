@@ -38,6 +38,8 @@ GDI 文字使用 rootfs 中的原版 `DWrite.dll`。同一 `NTEMU_SERVER` 下的
 
 `dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字用灰度抗锯齿，单色位图保留二值覆盖，不启用 ClearType 子像素混合。
 
+同一会话中的窗口可复用已绘制的文字。`user_glyph` 检查跨批次的中英文、代理对、逐字纵横间距、右对齐及旋转后的字形增量；`make user-font-host` 对照不同进程在缓存回收前后的字形像素。`python3 tests/user_font_host.py --bench build/ntemu` 可测首次及跨进程重绘 256 个汉字的耗时。
+
 DirectWrite 切换后，Xvfb 启用主题检查 192 DPI 中文注册表编辑器路径栏和列表、96 DPI 记事本菜单与状态栏、CMake GUI 的 Qt 控件和 `gui_digits` 四列数字。数字 0–9 结尾的 `00:00:00` 在 96 DPI 的测量和布局宽度均为 42 像素。未作实体桌面人工验收。
 
 ## M1：基础桌面交互

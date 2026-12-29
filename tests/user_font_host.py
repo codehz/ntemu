@@ -118,6 +118,15 @@ def regression(server, start):
     clients.remove(ref_b)
     parallel(clients, b'W', [wa, wb])
     shared({old})
+    # Alternate the evicting client while its peer keeps the original font selected.
+    batches = []
+    for client in (a, b):
+        client.stdin.write(b'C')
+        batches.append(receive(client, 4))
+        parallel(clients, b'W', [wa, wb])
+        shared({old})
+    require(batches[0] == batches[1], ('CJK raster mismatch', batches))
+
 
     crash(server, old)
     # Rebuild in B,A order so reusing the original numeric IDs cannot work.
@@ -159,6 +168,19 @@ def benchmark(server, start):
     guests = sum(pss(c.pid) for c in clients)
     fonts = sum(pss(pid) for pid in helpers)
     print(f'PSS KiB: guests={guests} font-hosts({len(helpers)})={fonts} total={guests+fonts}')
+
+    # Prepare all four bitmaps before timing the same two runs in each process.
+    for client in clients:
+        client.stdin.write(b'T')
+        require(receive(client, 1) == b'R', 'bitmap setup failed')
+    times = []
+    for client in clients:
+        before = time.perf_counter()
+        client.stdin.write(b'T')
+        require(receive(client, 1) == b'D', 'TextOutW failed')
+        times.append((time.perf_counter() - before) * 1000)
+    print(f'TextOutW 256 CJK ms: cold={times[0]:.2f} repeats=' +
+          ', '.join(f'{ms:.2f}' for ms in times[1:]))
     for client in clients:
         finish(client)
     return helpers

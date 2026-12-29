@@ -7,11 +7,16 @@ int _fltused;
 IDWriteFactory2* factory;
 IDWriteFontCollection* collection;
 IDWriteFontFallback* fallback;
+IDWriteGdiInterop1* interop;
 
 void mainCRTStartup(void) {
+    IDWriteGdiInterop* base;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, &IID_IDWriteFactory2,
             (IUnknown**)&factory)) || FAILED(IDWriteFactory2_GetSystemFontCollection(factory, &collection, FALSE)) ||
-            FAILED(IDWriteFactory2_GetSystemFontFallback(factory, &fallback))) ExitProcess(1);
+            FAILED(IDWriteFactory2_GetSystemFontFallback(factory, &fallback)) ||
+            FAILED(IDWriteFactory2_GetGdiInterop(factory, &base)) ||
+            FAILED(IDWriteGdiInterop_QueryInterface(base, &IID_IDWriteGdiInterop1, (void**)&interop))) ExitProcess(1);
+    IDWriteGdiInterop_Release(base);
 
     HANDLE control = GetStdHandle(STD_OUTPUT_HANDLE);
     FontMessage* m;

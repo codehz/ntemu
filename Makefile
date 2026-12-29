@@ -243,6 +243,7 @@ build/font_host.o: $(FONT_PE)
 	    --rename-section .data=.rodata,alloc,load,readonly,data,contents font_host.pe font_host.o
 build/obj/gdi/font_catalog.o build/obj/gdi/nt_gdi_text.o build/obj/gdi/font_transport.o \
 build/obj/gdi/font_service.o build/obj/io/nt_file_control.o build/obj/main.o: src/gdi/font_wire.h
+build/obj/gdi/font_service.o build/obj/gdi/font_transport.o build/obj/gdi/nt_gdi_text.o: src/gdi/font_cache.h
 
 # The publisher is data in ntemu, not a separately installed program.
 build/theme_host.o: src/user/theme_host.c src/common/theme_image.hpp Makefile

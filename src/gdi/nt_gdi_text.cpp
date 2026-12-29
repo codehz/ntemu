@@ -1,5 +1,5 @@
-#include <map>
-#include <tuple>
+#include "font_cache.h"
+#include <span>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -23,26 +23,12 @@ const RealizedFont* selected(DC* dc) {
     return f ? realize_font(*f, dc->dpi) : nullptr;
 }
 
-using GlyphKey = std::tuple<u32, int, int, bool, bool, bool, bool, u32>;
-std::map<GlyphKey, FontGlyph> glyph_cache;
-
 // Submit the misses from one batch together. Indexed requests never pass
 // through cmap or font fallback, including Uniscribe's floating-point ABCs.
 bool glyphs(const RealizedFont& f, const u32* codes, u32 n, FontGlyph* out, bool indexed,
-            bool fallback = false, bool unhinted = false) {
-    auto& cache = glyph_cache;
-    auto key = [&](u32 code) { return GlyphKey{f.face.id, f.em, f.x_em, f.natural, indexed, fallback, unhinted, code}; };
+            bool fallback = false, bool unhinted = false, bool raw = false) {
     auto p = font_mailbox();
     if (!p) return false;
-    u32 missing[FontBatch], count = 0;
-    for (u32 i = 0; i < n; ++i) {
-        if (auto it = cache.find(key(codes[i])); it != cache.end()) out[i] = it->second;
-        else {
-            missing[count] = i;
-            p->codes[count++] = codes[i];
-        }
-    }
-    if (!count) return true;
     p->face = f.face.id;
     p->em = f.em;
     p->x_em = f.x_em;
@@ -50,117 +36,166 @@ bool glyphs(const RealizedFont& f, const u32* codes, u32 n, FontGlyph* out, bool
     p->indexed = indexed;
     p->fallback = fallback;
     p->unhinted = unhinted;
-    p->count = count;
-    if (!font_request(FontGlyphs)) return false;
-    if (cache.size() + count > 16384) cache.clear();
-    for (u32 i = 0; i < count; ++i) {
-        auto& g = out[missing[i]] = p->glyphs[i];
-        // Recover integral GDI pixels after DWrite's design-unit conversion.
-        if (!unhinted) {
-            g.advance = std::round(g.advance);
-            g.left = std::round(g.left);
-            g.right = std::round(g.right);
+    u32 missing[FontBatch], count = 0;
+    FontRead read;
+    for (u32 i = 0; i < n; ++i) {
+        if (auto hit = read.find(GlyphKey::metric(*p, codes[i]))) out[i] = hit->metric;
+        else {
+            missing[count] = i;
+            p->codes[count++] = codes[i];
         }
-        cache.emplace(key(codes[missing[i]]), g);
+    }
+    read.release();
+    if (count) {
+        p->count = count;
+        if (!font_request(FontGlyphs)) return false;
+        for (u32 i = 0; i < count; ++i) out[missing[i]] = p->glyphs[i];
+    }
+    // Only round after lookup: GGO applies the transform before rounding.
+    if (!raw && !unhinted) for (u32 i = 0; i < n; ++i) {
+        auto& g = out[i];
+        g.advance = std::round(g.advance);
+        g.left = std::round(g.left);
+        g.right = std::round(g.right);
     }
     return true;
 }
 
-struct Mask {
-    std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> image{nullptr, cairo_surface_destroy};
-    int left, top, dx, dy;
+struct Positioned {
+    FontGlyph glyph;
+    double x, y;
+    bool underline;
 };
-using MaskKey = std::tuple<u32, u32, int, int, bool, bool, bool, i32, i32, i32, i32>;
-std::map<MaskKey, Mask> mask_cache;
-size_t mask_bytes;
 
-const Mask* bitmap(const RealizedFont& f, const FontGlyph& g, bool mono,
-                   bool unhinted = false, const i32* mat = nullptr) {
-    auto& cache = mask_cache;
-    auto& bytes = mask_bytes;
-    static constexpr i32 identity[] = {65536, 0, 0, 65536};
-    if (!mat) mat = identity;
-    MaskKey key{g.face, g.glyph, f.em, f.x_em, f.natural, mono, unhinted, mat[0], mat[1], mat[2], mat[3]};
-    if (auto it = cache.find(key); it != cache.end()) return &it->second;
+struct MaskView {
+    const FontMask* mask;
+    const u8* data;
+};
+
+// Consume borrowed A8 rows synchronously, in layout order. A large batch
+// may need more than one mailbox; never retain pointers across a refill.
+template<class Consume>
+bool masks(const RealizedFont& f, std::span<const Positioned> run, bool mono,
+           bool unhinted, const i32* matrix, Consume consume) {
     auto p = font_mailbox();
-    if (!p) return nullptr;
-    p->face = g.face;
-    p->glyph = g.glyph;
+    if (!p) return false;
     p->em = f.em;
     p->x_em = f.x_em;
     p->natural = f.natural;
     p->mono = mono;
     p->unhinted = unhinted;
-    p->xx = mat[0] / 65536.f;
-    p->xy = mat[2] / 65536.f;
-    p->yx = mat[1] / 65536.f;
-    p->yy = mat[3] / 65536.f;
-    if (!font_request(FontBitmap)) return nullptr;
-    int w = p->width, h = p->rows;
-    if (w < 0 || h < 0 || i64(w) * h > FontBytes) return nullptr;
-    Mask mask;
-    mask.image.reset(cairo_image_surface_create(CAIRO_FORMAT_A8, w, h));
-    auto image = mask.image.get();
-    if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) return nullptr;
-    int stride = cairo_image_surface_get_stride(image);
-    auto data = cairo_image_surface_get_data(image);
-    for (int y = 0; y < h && w; ++y) memcpy(data + y * stride, p->data + y * w, w);
-    cairo_surface_mark_dirty(image);
-    mask.left = p->left;
-    mask.top = p->top;
-    mask.dx = p->dx;
-    mask.dy = p->dy;
-    if (cache.size() >= 4096 || bytes + stride * h > 16 * 1024 * 1024) {
-        cache.clear();
-        bytes = 0;
+    std::copy_n(matrix, 4, p->matrix);
+    while (!run.empty()) {
+        FontRead read;
+        MaskView views[FontBatch];
+        u32 slot[FontBatch], n = std::min<size_t>(run.size(), FontBatch);
+        bool pinned = false;
+        p->count = 0;
+        for (u32 i = 0; i < n; ++i) {
+            auto& g = run[i].glyph;
+            if (auto hit = read.find(GlyphKey::bitmap(*p, g))) {
+                views[i] = {&hit->mask, read.cache->arena};
+                pinned = true;
+                continue;
+            }
+            // Repeated characters require just one raster per batch.
+            u32 j = 0;
+            while (j < p->count && (p->glyphs[j].face != g.face || p->glyphs[j].glyph != g.glyph)) ++j;
+            if (j == p->count) p->glyphs[p->count++] = g;
+            slot[i] = j;
+            views[i] = {nullptr, p->data};
+        }
+        if (!pinned) read.release();
+        if (p->count && !font_request(FontBitmap)) return false;
+        u32 i = 0;
+        for (; i < n; ++i) {
+            auto [mask, data] = views[i];
+            if (!mask) {
+                if (slot[i] >= p->count) break;
+                mask = &p->masks[slot[i]];
+            }
+            if (!consume(run[i], *mask, data + mask->offset)) return false;
+        }
+        run = run.subspan(i);
     }
-    bytes += stride * h;
-    return &cache.emplace(key, std::move(mask)).first->second;
+    return true;
 }
+
+struct Paint {
+    cairo_t* cr;
+    double x, y;
+    bool mono;
+
+    bool draw(const RealizedFont& f, std::span<const Positioned> run) const {
+        static constexpr i32 identity[] = {65536, 0, 0, 65536};
+        return masks(f, run, mono || f.mono, false, identity,
+            [&](const Positioned& pos, const FontMask& m, const u8* data) {
+                if (m.width && m.rows) {
+                    // Cairo's source-only image API takes a non-const pointer.
+                    auto image = cairo_image_surface_create_for_data(const_cast<u8*>(data), CAIRO_FORMAT_A8,
+                                                                     m.width, m.rows, (m.width + 3) & ~3u);
+                    cairo_mask_surface(cr, image, x + pos.x + m.left, y + pos.y - m.top);
+                    cairo_surface_destroy(image);
+                }
+                if (pos.underline) {
+                    cairo_rectangle(cr, x + pos.x, y + pos.y + 1, pos.glyph.advance, 1);
+                    cairo_fill(cr);
+                }
+                return cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+            });
+    }
+};
+
+struct Layout {
+    bool indexed = false;
+    const i32* spacing = nullptr;
+    bool paired = false;
+    i32* advances = nullptr;
+    i32* fit = nullptr;
+    i32 limit = 0;
+    int underline = -1;
+    int width = 0;
+    u32 glyph_count = 0;
+    bool resolve(const RealizedFont&, std::u16string_view, const Paint* = nullptr, Positioned* = nullptr);
+};
 
 // UTF-16 counts, cumulative extents and explicit advances belong to GDI,
 // not to a second shaping pass over glyphs already laid out by Uniscribe.
-bool text_run(const RealizedFont& f, const char16_t* text, u32 count, int& extent,
-              bool indexed = false, const i32* spacing = nullptr, bool paired = false,
-              cairo_t* cr = nullptr, double x = 0, double y = 0, bool mono = false, int underline = -1,
-              i32* advances = nullptr, i32* fit = nullptr, i32 limit = 0) {
-    double width = 0;
+bool Layout::resolve(const RealizedFont& f, std::u16string_view text, const Paint* paint, Positioned* save) {
+    double x = 0, y = 0;
+    auto dx = spacing;
     if (fit) *fit = 0;
-    for (u32 i = 0; i < count;) {
+    Positioned local[FontBatch];
+    for (u32 i = 0; i < text.size();) {
         u32 codes[FontBatch], end[FontBatch], n = 0, start = i;
         FontGlyph batch[FontBatch];
-        while (i < count && n < FontBatch) {
+        while (i < text.size() && n < FontBatch) {
             u32 ch = text[i++];
-            if (!indexed && ch >= 0xd800 && ch <= 0xdbff && i < count && text[i] >= 0xdc00 && text[i] <= 0xdfff)
+            if (!indexed && ch >= 0xd800 && ch <= 0xdbff && i < text.size() && text[i] >= 0xdc00 && text[i] <= 0xdfff)
                 ch = 0x10000 + (ch - 0xd800) * 1024 + text[i++] - 0xdc00;
             else if (!indexed && ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
             codes[n] = ch;
             end[n++] = i;
         }
         if (!glyphs(f, codes, n, batch, indexed, !indexed)) return false;
+        auto positions = save ? save : local;
         for (u32 j = 0; j < n; start = end[j++]) {
-            auto& g = batch[j];
-            if (cr) {
-                auto mask = bitmap(f, g, mono || f.mono);
-                if (!mask) return false;
-                if (cairo_image_surface_get_width(mask->image.get()))
-                    cairo_mask_surface(cr, mask->image.get(), x + width + mask->left, y - mask->top);
-                if (u32(underline) >= start && u32(underline) < end[j]) {
-                    cairo_rectangle(cr, x + width, y + 1, g.advance, 1);
-                    cairo_fill(cr);
-                }
-            }
-            if (spacing) {
+            if (save || paint)
+                positions[j] = {batch[j], x, y, u32(underline) >= start && u32(underline) < end[j]};
+            if (dx) {
                 for (u32 k = start; k < end[j]; ++k) {
-                    width += *spacing++;
-                    if (paired) y += *spacing++;
+                    x += *dx++;
+                    if (paired) y += *dx++;
                 }
-            } else width += g.advance;
-            if (advances) std::fill(advances + start, advances + end[j], std::lround(width));
-            if (fit && width <= limit) *fit = end[j];
+            } else x += batch[j].advance;
+            if (advances) std::fill(advances + start, advances + end[j], std::lround(x));
+            if (fit && x <= limit) *fit = end[j];
         }
+        if (save) save += n;
+        if (paint && !paint->draw(f, {positions, n})) return false;
+        glyph_count += n;
     }
-    extent = std::lround(width);
+    width = std::lround(x);
     return true;
 }
 
@@ -259,6 +294,32 @@ bool char_widths(Call& c, bool abc) {
 NTSYS(NtGdiGetCharWidthW) { return char_widths(c, false); }
 NTSYS(NtGdiGetCharABCWidthsW) { return char_widths(c, true); }
 
+u64 copy_outline(Call& c, const FontMask& mask, const u8* data, u32 format, int dx, int dy) {
+    auto& vm = AddressSpace::get();
+    u32 width = mask.width, rows = mask.rows;
+    auto gm = gp<i32>(c.arg(3));
+    gm[0] = width;
+    gm[1] = rows;
+    gm[2] = mask.left;
+    gm[3] = mask.top;
+    gm[4] = u16(dx) | (u32(u16(dy)) << 16);
+    if (!format) return 0;
+    u32 bytes = format == 1 ? (width + 7) / 8 : width;
+    u32 stride = (bytes + 3) & ~3u;
+    u64 size = u64(stride) * rows;
+    if (!c.arg(5) || !c.arg32(4) || !size) return size;
+    if (size > c.arg32(4) || !vm.writable(c.arg(5), size)) return invalid;
+    for (u32 y = 0; y < rows; ++y) {
+        auto src = data + y * ((width + 3) & ~3u);
+        auto dest = gp<u8>(c.arg(5)) + y * stride;
+        std::memset(dest, 0, stride);
+        if (format == 1) {
+            for (u32 x = 0; x < width; ++x) if (src[x]) dest[x/8] |= 0x80 >> (x % 8);
+        } else for (u32 x = 0; x < width; ++x) dest[x] = ((src[x] << (2 * format - 6)) + 127) / 255;
+    }
+    return size;
+}
+
 NTSYS(NtGdiGetGlyphOutline) {
     auto& vm = AddressSpace::get();
     u32 flags = c.arg32(2), format = flags & ~0x180u;
@@ -269,33 +330,17 @@ NTSYS(NtGdiGetGlyphOutline) {
     auto f = selected(lookup_dc(c.arg(0)));
     u32 ch = c.arg32(1);
     FontGlyph g;
-    if (!f || !glyphs(*f, &ch, 1, &g, flags & 0x80)) return invalid;
-    auto mask = bitmap(*f, g, format == 1, flags & 0x100, mat);
-    if (!mask) return invalid;
-    auto image = mask->image.get();
-    u32 width = cairo_image_surface_get_width(image), rows = cairo_image_surface_get_height(image);
-    auto gm = gp<i32>(c.arg(3));
-    gm[0] = width;
-    gm[1] = rows;
-    gm[2] = mask->left;
-    gm[3] = mask->top;
-    gm[4] = u16(mask->dx) | (u32(u16(mask->dy)) << 16);
-    if (!format) return 0;
-    u32 bytes = format == 1 ? (width + 7) / 8 : width;
-    u32 stride = (bytes + 3) & ~3u;
-    u64 size = u64(stride) * rows;
-    if (!c.arg(5) || !c.arg32(4) || !size) return size;
-    if (size > c.arg32(4) || !vm.writable(c.arg(5), size)) return invalid;
-    cairo_surface_flush(image);
-    for (u32 y = 0; y < rows; ++y) {
-        auto src = cairo_image_surface_get_data(image) + y * cairo_image_surface_get_stride(image);
-        auto dest = gp<u8>(c.arg(5)) + y * stride;
-        std::memset(dest, 0, stride);
-        if (format == 1) {
-            for (u32 x = 0; x < width; ++x) if (src[x]) dest[x/8] |= 0x80 >> (x % 8);
-        } else for (u32 x = 0; x < width; ++x) dest[x] = ((src[x] << (2 * format - 6)) + 127) / 255;
-    }
-    return size;
+    if (!f || !glyphs(*f, &ch, 1, &g, flags & 0x80, false, flags & 0x100, true)) return invalid;
+    int dx = std::lround((mat[0] / 65536.f) * g.advance);
+    int dy = std::lround(-(mat[1] / 65536.f) * g.advance);
+    Positioned pos{g, 0, 0, false};
+    u64 result = invalid;
+    if (!masks(*f, {&pos, 1}, format == 1, flags & 0x100, mat,
+               [&](const Positioned&, const FontMask& mask, const u8* data) {
+                   result = copy_outline(c, mask, data, format, dx, dy);
+                   return true;
+               })) return invalid;
+    return result;
 }
 
 NTSYS(NtGdiGetRealizationInfo) {
@@ -364,33 +409,34 @@ NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     u32 size = std::min(c.arg32(1), m.size);
     if (!size || !AddressSpace::get().writable(c.arg(2), size)) return 0;
     m.text = f->metric;
-    auto px = [&](int v) -> i32 { return std::lround(double(v) * f->em / face.units); };
-    m.em = face.units;
+    auto& design = face.design;
+    auto px = [&](int v) -> i32 { return std::lround(double(v) * f->em / design.designUnitsPerEm); };
+    m.em = design.designUnitsPerEm;
     m.rise = 1;
-    m.ascent = m.mac_ascent = px(face.ascent);
-    m.descent = m.mac_descent = -px(face.descent);
-    m.gap = m.mac_gap = std::max(0, px(face.gap));
-    m.left = px(face.left);
-    m.right = px(face.right);
-    m.top = px(face.top);
-    m.bottom = px(face.bottom);
-    m.underline_size = std::max(1, px(face.thickness));
-    m.underline_pos = px(face.underline);
+    m.ascent = m.mac_ascent = px(design.ascent);
+    m.descent = m.mac_descent = -px(design.descent);
+    m.gap = m.mac_gap = std::max(0, px(design.lineGap));
+    m.left = px(design.glyphBoxLeft);
+    m.right = px(design.glyphBoxRight);
+    m.top = px(design.glyphBoxTop);
+    m.bottom = px(design.glyphBoxBottom);
+    m.underline_size = std::max(1, px(design.underlineThickness));
+    m.underline_pos = px(design.underlinePosition);
     memcpy(m.panose, face.panose, sizeof(m.panose));
     m.selection = face.selection;
     m.type = face.type;
-    m.sub_x = px(face.sub_x);
-    m.sub_y = px(face.sub_y);
-    m.sub_dx = px(face.sub_dx);
-    m.sub_dy = px(face.sub_dy);
-    m.super_x = px(face.super_x);
-    m.super_y = px(face.super_y);
-    m.super_dx = px(face.super_dx);
-    m.super_dy = px(face.super_dy);
-    m.strike_size = std::max(1, px(face.strike_size));
-    m.strike_pos = px(face.strike);
-    m.cap = std::max(0, px(face.cap));
-    m.xheight = std::max(0, px(face.xheight));
+    m.sub_x = px(design.subscriptSizeX);
+    m.sub_y = px(design.subscriptSizeY);
+    m.sub_dx = px(design.subscriptPositionX);
+    m.sub_dy = px(-design.subscriptPositionY);
+    m.super_x = px(design.superscriptSizeX);
+    m.super_y = px(design.superscriptSizeY);
+    m.super_dx = px(design.superscriptPositionX);
+    m.super_dy = px(design.superscriptPositionY);
+    m.strike_size = std::max(1, px(design.strikethroughThickness));
+    m.strike_pos = px(design.strikethroughPosition);
+    m.cap = px(design.capHeight);
+    m.xheight = px(design.xHeight);
     auto out = gp<u8>(c.arg(2));
     memcpy(out, &m, std::min<size_t>(size, sizeof(m)));
     if (size > m.family) memcpy(out + m.family, name.data(), std::min<u64>(size, m.style) - m.family);
@@ -440,10 +486,10 @@ bool text_extent(Call& c, bool extended) {
     auto& metric = f->metric;
     if (d && d->submit == DC::Submit::MenuOwner)
         LOG_TRACE("[menu] height=%d ascent=%d descent=%d", metric.height, metric.ascent, metric.descent);
-    int width;
-    if (!text_run(*f, gp<char16_t>(c.arg(1)), count, width, c.arg32(extended ? 7 : 4) & 2,
-                  nullptr, false, nullptr, 0, 0, false, -1, gp<i32>(dx), gp<i32>(fit), c.arg32(3))) return false;
-    gp<i32>(dest)[0] = width;
+    Layout layout{.indexed = bool(c.arg32(extended ? 7 : 4) & 2), .advances = gp<i32>(dx),
+                  .fit = gp<i32>(fit), .limit = i32(c.arg32(3))};
+    if (count && !layout.resolve(*f, {gp<char16_t>(c.arg(1)), count})) return false;
+    gp<i32>(dest)[0] = layout.width;
     gp<i32>(dest)[1] = count ? metric.height : 0;
     return true;
 }
@@ -478,15 +524,21 @@ NTSYS(NtGdiExtTextOutW) {
         auto f = selected(d);
         if (!f) return 0;
         auto image = d->target ? nullptr : lookup_bitmap(d->image);
-        auto text = gp<char16_t>(c.arg(5));
+        std::u16string_view text(gp<char16_t>(c.arg(5)), count);
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
         auto& font = f->metric;
-        int width = 0;
+        Layout layout{indexed, spacing, paired};
+        auto& width = layout.width;
         // Qt rasterizes individual glyphs into tight DIBs with TA_BASELINE.
         if ((a.alignment & 24) == 24) y -= font.ascent;
         else if (a.alignment & 8) y -= font.height;
+        Positioned local[FontBatch];
+        std::unique_ptr<Positioned[]> storage;
+        Positioned* run = nullptr;
         if (a.bk_mode == 2 || (a.alignment & 6)) {
-            if (!text_run(*f, text, count, width, indexed, spacing, paired)) return 0;
+            if (count > FontBatch) storage.reset(new Positioned[count]);
+            run = storage ? storage.get() : local;
+            if (!layout.resolve(*f, text, nullptr, run)) return 0;
             if ((a.alignment & 6) == 6) x -= width / 2;
             else if (a.alignment & 2) x -= width;
         }
@@ -496,8 +548,8 @@ NTSYS(NtGdiExtTextOutW) {
             cairo_fill(cr);
         }
         out.source(a.text);
-        if (!text_run(*f, text, count, width, indexed, spacing, paired, cr, x, y + font.ascent,
-                      image && image->monochrome)) return 0;
+        Paint paint{cr, x, y + font.ascent, image && image->monochrome};
+        if (run ? !paint.draw(*f, {run, layout.glyph_count}) : !layout.resolve(*f, text, &paint)) return 0;
         if (font.underline) cairo_rectangle(cr, x, y + font.ascent + 1, width, 1);
         if (font.strike) cairo_rectangle(cr, x, y + font.ascent * 2 / 3, width, 1);
         if (font.underline || font.strike) cairo_fill(cr);
@@ -506,20 +558,14 @@ NTSYS(NtGdiExtTextOutW) {
 }
 }  // namespace
 
-void clear_font_glyphs() {
-    glyph_cache.clear();
-    mask_cache.clear();
-    mask_bytes = 0;
-}
-
 MenuExtent menu_text_extent(std::u16string_view text) {
     if (text.empty()) return {};
     auto guard = lock_gdi();
     constexpr auto font = menu_font(96);
     auto f = realize_font(font, 96);
-    int width;
-    if (!f || !text_run(*f, text.data(), text.size(), width)) return {};
-    return {width, f->metric.height};
+    Layout layout;
+    if (!f || !layout.resolve(*f, text)) return {};
+    return {layout.width, f->metric.height};
 }
 
 int menu_text_height(u32 dpi) {
@@ -538,9 +584,8 @@ void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 col
     auto path = cairo_has_current_point(cr) ? cairo_copy_path(cr) : nullptr;
     cairo_new_path(cr);
     color_source(cr, color);
-    int width;
-    text_run(*f, text.data(), text.size(), width, false, nullptr, false, cr, x, double(y) + f->metric.ascent,
-             false, underline);
+    Paint paint{cr, double(x), double(y) + f->metric.ascent, false};
+    Layout{.underline = underline}.resolve(*f, text, &paint);
     cairo_new_path(cr);
     if (path) {
         cairo_append_path(cr, path);

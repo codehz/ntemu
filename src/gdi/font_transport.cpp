@@ -1,4 +1,4 @@
-#include "font_wire.h"
+#include "font_cache.h"
 #include "kernel_client.hpp"
 
 #include <cerrno>
@@ -11,12 +11,15 @@
 namespace nt {
 namespace {
 FontMessage* mailbox;
+FontCache* shared;
 int channel = -1;
 u64 generation;
 
 void disconnect() {
     if (mailbox) munmap(mailbox, sizeof(FontMessage));
     mailbox = nullptr;
+    if (shared) munmap(shared, sizeof(FontCache));
+    shared = nullptr;
     close(channel);
     channel = -1;
 }
@@ -33,6 +36,17 @@ bool readable() {
         return ready > 0 && (socket.revents & POLLIN);
     }
 }
+
+void* receive_view(size_t size, int prot) {
+    int fd = -1;
+    proto::Op op;
+    std::vector<u8> body;
+    void* view = MAP_FAILED;
+    if (readable() && proto::recv_message(channel, op, body, fd) && op == proto::Op::ConnectFont && fd >= 0)
+        view = mmap(nullptr, size, prot, MAP_SHARED, fd, 0);
+    if (fd >= 0) close(fd);
+    return view == MAP_FAILED ? nullptr : view;
+}
 } // namespace
 
 // Reconnect only at a logical font boundary. A failure inside an operation
@@ -46,15 +60,9 @@ u64 font_session() {
     }
     channel = client().connect_font(generation);
     if (channel < 0) return 0;
-    int memory = -1;
-    proto::Op op;
-    std::vector<u8> body;
-    if (readable() && proto::recv_message(channel, op, body, memory) && op == proto::Op::ConnectFont && memory >= 0) {
-        void* view = mmap(nullptr, sizeof(FontMessage), PROT_READ | PROT_WRITE, MAP_SHARED, memory, 0);
-        if (view != MAP_FAILED) mailbox = static_cast<FontMessage*>(view);
-    }
-    if (memory >= 0) close(memory);
-    if (!mailbox) {
+    mailbox = static_cast<FontMessage*>(receive_view(sizeof(FontMessage), PROT_READ | PROT_WRITE));
+    if (mailbox) shared = static_cast<FontCache*>(receive_view(sizeof(FontCache), PROT_READ));
+    if (!shared) {
         disconnect();
         return 0;
     }
@@ -62,6 +70,16 @@ u64 font_session() {
 }
 
 FontMessage* font_mailbox() { return mailbox; }
+
+FontRead::FontRead() : cache(shared) {
+    std::atomic_ref(mailbox->reading).store(1);
+    if (std::atomic_ref(shared->recycling).load()) release();
+}
+
+void FontRead::release() {
+    if (cache && mailbox) std::atomic_ref(mailbox->reading).store(0);
+    cache = nullptr;
+}
 
 bool font_request(FontOp op) {
     if (!mailbox) return false;

@@ -31,17 +31,14 @@ void copy_name(char16_t (&out)[N], std::u16string_view s) {
     out[n] = 0;
 }
 
-bool size_font(RealizedFont& r, const LogFont& f, u32 dpi) {
+bool device_metrics(RealizedFont& r, const LogFont& f, u32 dpi) {
     auto p = font_mailbox();
     const auto& face = r.face;
-    if (!p || !face.id || face.units <= 0 || face.average <= 0) return false;
-    p->face = face.id;
-    p->height = f.height ? std::clamp(f.height, -1024, 1024) : -font_px(14, dpi);
-    if (!font_request(FontSize) || p->em <= 0 || p->em > 1024) return false;
+    if (!p->em || !face.design.designUnitsPerEm) return false;
     r.em = r.x_em = p->em;
     if (f.width) {
         int width = std::abs(std::clamp(f.width, -1024, 1024));
-        r.x_em = std::clamp<int>(std::lround(double(width) * face.units / face.average), 1, 65535);
+        r.x_em = std::clamp<int>(std::lround(double(width) * face.design.designUnitsPerEm / face.average), 1, 65535);
     }
     r.natural = f.quality == 6;
     r.mono = f.quality == 3;
@@ -79,7 +76,7 @@ constexpr struct { int bit; u8 charset; const char16_t* script; } scripts[] = {
 } // namespace
 
 int RealizedFont::horizontal(int units) const {
-    return std::lround(double(units) * x_em / face.units);
+    return std::lround(double(units) * x_em / face.design.designUnitsPerEm);
 }
 
 const RealizedFont* realize_font(const LogFont& f, u32 dpi) {
@@ -95,7 +92,6 @@ const RealizedFont* realize_font(const LogFont& f, u32 dpi) {
     if (!current) return nullptr;
     if (current != generation) {
         cache.clear();
-        clear_font_glyphs();
         generation = current;
     }
     if (auto it = cache.find(key); it != cache.end()) return &it->second;
@@ -104,9 +100,10 @@ const RealizedFont* realize_font(const LogFont& f, u32 dpi) {
     copy_name(p->family, f.face);
     p->weight = f.weight ? std::clamp(f.weight, 1, 1000) : 400;
     p->italic = !!f.italic;
-    if (!font_request(FontMatch)) return nullptr;
+    p->height = f.height ? f.height : -font_px(14, dpi);
+    if (!font_request(FontRealize)) return nullptr;
     RealizedFont r{p->desc, {}, 0, 0, false, false};
-    if (!size_font(r, f, dpi)) return nullptr;
+    if (!device_metrics(r, f, dpi)) return nullptr;
     if (f.height == font_px(system_font.height, dpi) && f.width == font_px(system_font.width, dpi) &&
         f.weight == system_font.weight && upcase(f.face) == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
         r.metric = scaled_system_metric(dpi);
@@ -139,12 +136,11 @@ NTSYS(NtGdiEnumFonts) {
         if (!p) return 0;
         copy_name(p->family, key);
         p->ordinal = i;
+        p->height = -font_px(16, dpi);
         if (!font_request(FontEnum)) break;
         RealizedFont font{p->desc, {}, 0, 0, false, false};
         auto& face = font.face;
-        LogFont lf{};
-        lf.height = -font_px(16, dpi);
-        if (!size_font(font, lf, dpi)) continue;
+        if (!device_metrics(font, {}, dpi)) continue;
         for (auto& s : scripts) {
             if (charset != 1 && charset != s.charset) continue;
             if (!(face.codepages[0] & (1u << s.bit))) continue;
@@ -161,8 +157,8 @@ NTSYS(NtGdiEnumFonts) {
             r.font.charset = r.metric.charset = s.charset;
             r.flags = (face.italic ? 1 : 0) | (face.weight >= 700 ? 32 : 0);
             if (!r.flags) r.flags = 64;
-            r.em = face.units;
-            r.cell = face.ascent + face.descent;
+            r.em = face.design.designUnitsPerEm;
+            r.cell = face.design.ascent + face.design.descent;
             r.average = face.average;
             std::copy_n(face.unicode, 4, r.unicode);
             std::copy_n(face.codepages, 2, r.codepages);

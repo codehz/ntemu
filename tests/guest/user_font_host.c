@@ -2,6 +2,8 @@
 
 #define API __declspec(dllimport)
 API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateCompatibleBitmap(HANDLE,int,int);
+API BOOL TextOutW(HANDLE,int,int,const WORD*,int);
 API HANDLE CreateFontW(int,int,int,int,int,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,const WORD*);
 API HANDLE SelectObject(HANDLE,HANDLE);
 API BOOL DeleteObject(HANDLE);
@@ -49,6 +51,40 @@ static void sample(HANDLE dc, BOOL fresh) {
     send(result, sizeof(result));
 }
 
+static void cjk(HANDLE dc, BOOL bench) {
+    HANDLE font = CreateFontW(bench ? -24 : -128,0,0,0,400,0,0,0,1,0,0,0,0,L"Microsoft YaHei UI");
+    CHECK(font);
+    HANDLE old = SelectObject(dc, font);
+    CHECK(old);
+    if (bench) {
+        WORD text[256];
+        for (int i = 0; i < 256; ++i) text[i] = 0x4e00 + i;
+        HANDLE bitmap = CreateCompatibleBitmap(dc, 4096, 80);
+        CHECK(bitmap);
+        HANDLE prev = SelectObject(dc, bitmap);
+        CHECK(prev);
+        send("R", 1);
+        CHECK(command() == 'T');
+        CHECK(TextOutW(dc, 0, 0, text, 128));
+        CHECK(TextOutW(dc, 0, 40, text + 128, 128));
+        send("D", 1);
+        CHECK(SelectObject(dc, prev) == bitmap && DeleteObject(bitmap));
+    } else {
+        static BYTE pixels[256 * 256];
+        int gm[5], matrix[4] = {65536, 0, 0, 65536};
+        DWORD bytes = 0, digest = 0;
+        for (int i = 0; i < 1152; ++i) {
+            DWORD n = GetGlyphOutlineW(dc, 0x4e00 + i, 6, gm, sizeof(pixels), pixels, matrix);
+            CHECK(n && n <= sizeof(pixels));
+            bytes += gm[0] * gm[1];  // Exclude GGO_GRAY8_BITMAP row padding.
+            digest = digest * 16777619u ^ hash(pixels, n);
+        }
+        CHECK(bytes > 8 * 1024 * 1024);
+        send(&digest, sizeof(digest));
+    }
+    CHECK(SelectObject(dc, old) == font && DeleteObject(font));
+}
+
 void mainCRTStartup(void) {
     send("R", 1);
     char face = command();
@@ -63,6 +99,10 @@ void mainCRTStartup(void) {
     for (;;) {
         char op = command();
         if (op == 'X') break;
+        if (op == 'C' || op == 'T') {
+            cjk(dc, op == 'T');
+            continue;
+        }
         CHECK(op == 'W' || op == 'Q');
         sample(dc, op == 'Q');
     }
