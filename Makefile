@@ -80,7 +80,7 @@ build/ntpac: tools/pac.cpp
 	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape $(if $(GIO_FLAGS),-DHAVE_GIO $(GIO_FLAGS))
 
 OBJS += build/theme_host.o
-build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll build/ntpac
+build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll build/winbrand.dll build/ntpac
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
@@ -97,6 +97,12 @@ build/netns.dll build/winnsi.dll: build/%.dll: tools/%.c
 	@mkdir -p build
 	$(CLANG_WIN) -ffreestanding $< -o build/$*.obj
 	lld-link /dll /noentry /nodefaultlib build/$*.obj /usr/lib/wine/x86_64-windows/libkernel32.a /out:$@
+
+build/winbrand.dll: tools/winbrand.c tools/winbrand.def
+	@mkdir -p build
+	$(CLANG_WIN) -ffreestanding -isystem /usr/include/wine/windows -isystem /usr/include/wine/msvcrt $< -o build/winbrand.obj
+	lld-link /dll /noentry /nodefaultlib /def:tools/winbrand.def build/winbrand.obj \
+		$(addprefix /usr/lib/wine/x86_64-windows/lib,$(addsuffix .a,kernel32 advapi32 user32 gdi32 ole32)) /out:$@
 
 build/ntdigest.dll: tools/ntdigest.c
 	@mkdir -p build
@@ -180,6 +186,7 @@ wayland-dpi: all build/tests/user_dpi.exe build/tests/user_dpi_pmv2.exe
 GUI_TESTS += user_shortcut
 GUI_TESTS += user_metrics
 GUI_TESTS += user_icons
+GUI_TESTS += user_branding
 GUI_TESTS += user_font
 GUI_TESTS += user_enumfont
 GUI_TESTS += user_glyph

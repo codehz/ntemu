@@ -51,7 +51,7 @@ GDI 灰度文字统一对中英文和标点使用自动微调，保留抗锯齿�
 
 `user_dialog` 在 headless 下覆盖标准及扩展模板、默认按钮、Tab / Shift+Tab、方向键切换单选按钮、两层模态焦点与激活恢复、释放捕获和已禁用 owner。原版 `MessageBoxW(MB_OKCANCEL)` 通过 Enter、Esc 和投递鼠标按下/释放分别返回 IDOK、IDCANCEL、IDOK。默认按钮文字按当前中文环境提供，其他语言未验收。
 
-原版 `winver.exe` 在 Xvfb 中显示版本、版权、许可链接和确定按钮，点击确定后退出码为 0。静态文本和链接使用对话框底色，控件可由同线程父窗口指定颜色。默认提取清单包含原版 Basebrd 和中文资源；当前镜像的顶部品牌横幅仍未显示，未确认与 UxTheme 有关，不用替代图片补画。实际 XWayland 高 DPI 尚未验收。
+原版 `winver.exe` 在 Xvfb 中显示镜像自带的 Windows 横幅、产品名称、版本及 OS 内部版本号、版权、许可链接和确定按钮，点击确定后退出码为 0。静态文本和链接使用对话框底色，控件可由同线程父窗口指定颜色。`user_branding` 在 headless 下检查本地化产品名、版权和横幅的透明背景与前景。实际 XWayland 高 DPI 尚未验收。
 
 ### P9.8 输入、插入光标与剪贴板（Xvfb、原生 Wayland 与 XWayland 基础交互通过）
 
