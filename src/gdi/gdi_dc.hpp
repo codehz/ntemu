@@ -64,6 +64,8 @@ struct DC {
     Mapping mapping{};
     std::vector<SavedDC> saved{};
     u64 hwnd = 0;
+    u64 paint_cookie = 0;
+    bool painted = false;
     i64 screen_x = 0, screen_y = 0;
     u32 dpi = 96;
     // The next UxTheme stream can overlay a native-size glyph on this grid.

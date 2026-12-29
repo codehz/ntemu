@@ -149,7 +149,7 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
         cairo_destroy(cr);
         cairo_surface_destroy(image);
         if (has_menu(w)) return draw_menu(next, w, s, std::move(done));
-        present(*s, 0, 0, width, height);
+        finish_surface(*s, SurfaceUpdate::Frame);
         return done(next, 0);
     });
 }

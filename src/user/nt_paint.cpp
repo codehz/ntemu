@@ -115,7 +115,7 @@ NTSYS(NtUserGetUpdateRect) {
 
 u64 finish_begin(u64 ptr, PaintStruct ps) {
     if (!ptr) {
-        release_dc(ps.dc);
+        release_dc(ps.dc, true);
         return 0;
     }
     if (!AddressSpace::get().writable(ptr, sizeof(ps))) {
@@ -137,7 +137,7 @@ u64 begin(Call& c, u64 hwnd, u64 ptr) {
     if (!ps.dc) return fail(8);
     // Consume before entering WM_ERASEBKGND: nested invalidations are for
     // the next paint and EndPaint must not accidentally validate those.
-    auto reply = region(target.window.hwnd, QueueOp::BeginPaint);
+    auto reply = begin_dc_paint(ps.dc);
     if (!ok(reply.status)) {
         release_dc(ps.dc);
         return fail(1400);
@@ -161,7 +161,7 @@ NTSYS(NtUserEndPaint) {
     PaintStruct ps;
     if (!AddressSpace::get().readable(c.arg(1), sizeof(ps))) return fail(998);
     std::memcpy(&ps, gp<void>(c.arg(1)), sizeof(ps));
-    return messages::restore_icons(c, c.arg(0), release_dc(ps.dc));
+    return messages::restore_icons(c, c.arg(0), release_dc(ps.dc, true));
 }
 
 NTSYS(NtUserGetDC) { return acquire_dc(c.arg(0), false); }

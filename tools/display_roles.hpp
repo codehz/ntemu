@@ -7,6 +7,15 @@ struct DisplayRole {
     xdg_toplevel* top{};
     xdg_popup* popup{};
     bool configured{}, dismissed{}, mapped{};
+    bool awaiting_ack{}, resizing{}, properties{};
+    u32 latest_serial{};
+    int target_width{}, target_height{};
+
+    void commit() {
+        if (awaiting_ack) xdg_surface_ack_configure(shell, latest_serial);
+        awaiting_ack = properties = false;
+        wl_surface_commit(surface);
+    }
     DisplayPacket state{}, configure{};
     DisplayRole* popup_parent{};
 
@@ -23,15 +32,20 @@ struct DisplayRole {
         surface = wl_compositor_create_surface(compositor);
         shell = xdg_wm_base_get_xdg_surface(wm, surface);
         static const xdg_surface_listener events = {
-            [](void* data, xdg_surface* s, u32 serial) {
+            [](void* data, xdg_surface*, u32 serial) {
                 auto& role = *static_cast<DisplayRole*>(data);
-                xdg_surface_ack_configure(s, serial);
+                role.latest_serial = serial;
+                role.awaiting_ack = true;
                 role.configured = true;
                 if (role.top || (role.popup && role.configure.width > 0)) {
                     role.configure.kind = DisplayPacket::Configure;
                     role.configure.hwnd = role.state.hwnd;
                     role.configure.projection = role.state.projection;
                     SurfaceUnits units(role.state);
+                    // Keep the compositor's logical request separate from the
+                    // rounded guest echo. Zero leaves that axis to the client.
+                    if (role.configure.width > 0) role.target_width = role.configure.width;
+                    if (role.configure.height > 0) role.target_height = role.configure.height;
                     if (role.popup) {
                         auto& parent = role.popup_parent->state;
                         SurfaceUnits owner(parent);
@@ -84,12 +98,15 @@ struct DisplayRole {
             top = xdg_surface_get_toplevel(shell);
             static const xdg_toplevel_listener top_events = {
                 [](void* data, xdg_toplevel*, int w, int h, wl_array* states) {
-                    auto& p = static_cast<DisplayRole*>(data)->configure;
+                    auto& role = *static_cast<DisplayRole*>(data);
+                    auto& p = role.configure;
+                    role.resizing = false;
                     p.width = w;
                     p.height = h;
                     p.wp = 0;
                     auto values = static_cast<u32*>(states->data);
                     for (size_t i = 0; i < states->size / sizeof(u32); ++i) {
+                        if (values[i] == XDG_TOPLEVEL_STATE_RESIZING) role.resizing = true;
                         if (values[i] == XDG_TOPLEVEL_STATE_MAXIMIZED) p.wp |= 1;
                         if (values[i] == XDG_TOPLEVEL_STATE_FULLSCREEN) p.wp |= 2;
                         if (values[i] == XDG_TOPLEVEL_STATE_ACTIVATED) p.wp |= 4;
@@ -119,8 +136,18 @@ struct DisplayRole {
                 xdg_toplevel_set_max_size(top, w, h);
             }
         }
+        // Host echoes may describe an earlier step of the drag. Only an
+        // independent guest resize can replace the compositor's destination.
+        if (!state.hwnd || (!(p.flags & 2) && !resizing &&
+            (p.width != state.width || p.height != state.height))) {
+            SurfaceUnits units(p);
+            target_width = units.size(p.width);
+            target_height = units.size(p.height);
+        }
+        bool initial = !state.hwnd;
         state = p;
-        wl_surface_commit(surface);
+        properties = true;
+        if (initial) commit();
     }
     ~DisplayRole() {
         if (popup) xdg_popup_destroy(popup);

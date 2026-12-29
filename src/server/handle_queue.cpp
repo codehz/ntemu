@@ -476,10 +476,21 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
                 break;
             }
             auto it = q.dirty.find(w.hwnd);
-            if (it == q.dirty.end()) break;
-            auto b = it->second.bounds().intersect(client);
+            DamageRect b{};
+            if (it != q.dirty.end()) b = it->second.bounds().intersect(client);
             if (b.empty()) b = {};
-            msg = {it->second.erase, 0, pair32(b.left, b.top), pair32(b.right, b.bottom), w.hwnd};
+            u64 cookie = 0;
+            bool full = false;
+            if (r.op == QueueOp::BeginPaint && r.msg.lparam &&
+                (w.tid != conn.tid || !displays[session.id].begin_paint(session, w, r.msg, !b.empty(), cookie, full)))
+                return reply_status(conn, st::INVALID_HANDLE);
+            if (full) b = client;
+            if (it == q.dirty.end()) {
+                msg.cookie = cookie;
+                result = cookie != 0;
+                break;
+            }
+            msg = {it->second.erase, 0, pair32(b.left, b.top), pair32(b.right, b.bottom), w.hwnd, cookie};
             result = 1;
             if (r.op == QueueOp::BeginPaint) {
                 clear_window_paint(session, w.tid, w.hwnd);

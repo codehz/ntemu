@@ -351,8 +351,10 @@ bool remove_object(u32 h) {
     auto it = objects.find(h);
     if (it == objects.end()) return false;
     if (h & 0x800000) return true;
-    if (auto& d = it->second.dc) free_attrs.push_back(d->attr);
-    else if (it->second.shape.region) free_regions.push_back(it->second.shape.region);
+    if (auto& d = it->second.dc) {
+        if (d->paint_cookie) finish_surface(*d->target, SurfaceUpdate::Abort, d->paint_cookie);
+        free_attrs.push_back(d->attr);
+    } else if (it->second.shape.region) free_regions.push_back(it->second.shape.region);
     else {
         for (auto& [id, o] : objects) {
             if (!o.dc) continue;
@@ -533,6 +535,21 @@ void release_menu_dc(u32 h) {
     if (auto d = lookup_dc(h); d && d->submit == DC::Submit::MenuOwner) remove_object(h);
 }
 
+QueueReply begin_dc_paint(u64 h) {
+    auto guard = lock_gdi();
+    auto d = lookup_dc(h);
+    if (!d) return {};
+    QueueRequest req{QueueOp::BeginPaint};
+    req.msg.hwnd = d->hwnd;
+    if (d->target) {
+        req.msg.wparam = d->target->hwnd;
+        req.msg.lparam = d->target->generation;
+    }
+    auto reply = client().user_queue(req);
+    if (ok(reply.status)) d->paint_cookie = reply.msg.cookie;
+    return reply;
+}
+
 void clip_dc(u64 h, int l, int t, int r, int b) {
     auto guard = lock_gdi();
     if (auto d = lookup_dc(h)) {
@@ -541,13 +558,16 @@ void clip_dc(u64 h, int l, int t, int r, int b) {
     }
 }
 
-bool release_dc(u64 h) {
+bool release_dc(u64 h, bool end_paint) {
     auto guard = lock_gdi();
     auto d = lookup_dc(h);
     if (!d || d->submit == DC::Submit::MenuOwner || (!d->target && !d->screen)) return false;
     // Publish the paint transaction once, after erase and all GDI operations.
     auto b = d->clip;
-    if (d->submit == DC::Submit::EndPaint && !b.empty())
+    if (d->paint_cookie) {
+        if (end_paint) finish_surface(*d->target, d->painted ? SurfaceUpdate::End : SurfaceUpdate::EndEmpty,
+                                      std::exchange(d->paint_cookie, 0));
+    } else if (d->target && d->submit == DC::Submit::EndPaint && !b.empty())
         present(*d->target, b.l+d->x, b.t+d->y, b.r-b.l, b.b-b.t);
     return remove_object(u32(h));
 }

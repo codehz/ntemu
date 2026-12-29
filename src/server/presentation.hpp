@@ -11,6 +11,7 @@ struct Presentation {
     bool await_output(Server&, NtSession&, Conn&);
     WindowReply request(Server&, NtSession&, Conn&, const WindowRequest&);
     void surface(Server&, NtSession&, Conn&, BufIn&);
+    bool begin_paint(NtSession&, const WindowInfo&, const PostedMessage&, bool damage, u64& cookie, bool& full);
     void dispatch(Server&, NtSession&, u32 events);
     void collect(Server&, NtSession&, Clock::time_point& wake);
     void stamp_cursor(const NtSession&, PostedMessage&) const;
@@ -31,11 +32,15 @@ private:
         i32 width = 0, height = 0;
         u32 render_dpi = 96;
         bool resizing = false;
+        struct Paint { u64 hwnd; bool damage; };
+        std::map<u64, Paint> paints;
+        bool client_ready = false, frame_ready = false, painted = false;
         Geometry latest{};
         Clock::time_point resize_deadline{};
         ~View() { if (fd >= 0) ::close(fd); }
     };
     std::map<u64, View> views;
+    void collect_resize(Server&, NtSession&, const WindowInfo&, View&);
     std::map<u64, DisplayPacket> outputs;
     std::map<u64, u64> output_for;
     std::map<int, u64> output_waiters; // connection fd -> serial

@@ -11,6 +11,7 @@
 #include "window.hpp"
 #include "vm.hpp"
 #include "protocol.hpp"
+#include "paint_surface.hpp"
 
 #include "ipc.hpp"
 #include "proxy.hpp"
@@ -177,7 +178,8 @@ public:
     bool destroy_cursor(u64 handle);
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     WindowReply window(const WindowRequest& request);
-    int window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x = 0, i32 y = 0);
+    int window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x = 0, i32 y = 0,
+                       SurfaceUpdate update = SurfaceUpdate::Damage, u64 cookie = 0);
     ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);

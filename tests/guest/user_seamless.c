@@ -55,6 +55,9 @@ static const WORD frame_class[] = L"NtemuFrame", tile_class[] = L"NtemuTile";
 static HANDLE frame, dialog, tile;
 static unsigned frame_paints, dialog_paints, tile_paints;
 static BOOL alternate, clicked;
+static BOOL hold_paint, resize_probe;
+__declspec(dllimport) HANDLE GetDC(HANDLE);
+__declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 
 static void fill(HANDLE dc, int x, int y, int w, int h, DWORD color) {
     HANDLE brush = CreateSolidBrush(color);
@@ -74,6 +77,19 @@ static void paint(HANDLE hwnd) {
     int w = r.right, h = r.bottom;
     if (w > 0 && h > 0) {
         if (hwnd == tile) {
+            if (hold_paint) {
+                // BeginPaint consumed the last dirty bit, but this nested DC
+                // must not publish a partially painted resize generation.
+                hold_paint = 0;
+                HANDLE nested = GetDC(hwnd);
+                CHECK(nested);
+                fill(nested, 0, 0, w, h, 0xff00ff);
+                CHECK(ReleaseDC(hwnd, nested));
+                test_out("painting\n");
+                DWORD count;
+                char ch;
+                CHECK(ReadFile(GetStdHandle((DWORD)-10), &ch, 1, &count, 0) && count == 1);
+            }
             fill(dc, 0, 0, w, h, clicked ? 0x66ccff : 0xadd735);
             fill(dc, clicked ? w / 2 : 0, 0, w / 2, h, 0x745030);
             ++tile_paints;
@@ -97,6 +113,12 @@ static void redraw(HANDLE hwnd) {
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     switch (msg) {
+    case 5: // WM_SIZE
+        if (resize_probe && hwnd == frame && tile && (lp & 0xffff) > 480) {
+            hold_paint = 1;
+            resize_probe = 0;
+        }
+        break;
     case WM_NCCREATE:
         return 1;
     case WM_PAINT:
@@ -133,7 +155,8 @@ static BOOL interactive_mode(void) {
         ++p;
     }
     while (*p == ' ' || *p == '\t') ++p;
-    return same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
+    resize_probe = same_text(p, L"--resize-probe") || same_text(p, L"\"--resize-probe\"");
+    return resize_probe || same_text(p, L"--interactive") || same_text(p, L"\"--interactive\"");
 }
 
 void mainCRTStartup(void) {

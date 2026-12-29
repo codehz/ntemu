@@ -93,6 +93,9 @@ void Presentation::disconnect(Server& srv) {
 void Presentation::send(Server& srv, DisplayPacket p) {
     if (socket < 0) return;
     auto& view = views.at(p.hwnd);
+    // Also gate remap, output reprojection and caret damage on the first
+    // complete frame. No Pixels source may export a work-in-progress fd.
+    if (p.kind == DisplayPacket::Pixels && view.resizing) return;
     if (p.kind == DisplayPacket::Show) {
         if (!view.projection) view.projection = next_generation++;
         ++view.revision;
@@ -183,10 +186,11 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         // Replacing the backing store before EndPaint rejects the in-flight
         // frame. Keep only the newest target, including a drag back to origin.
         if (size && style == w->style && view.resizing &&
+            (!view.paints.empty() || view.client_ready || s.windows.dirty_tree(*s.user_table, w->hwnd)) &&
             (g.width != w->width || g.height != w->height)) {
             view.latest = g;
-            // A guest may validate without painting. Bound that wait without
-            // delaying completed frames or extending it on every motion.
+            // The deadline only permits replacing the backing store. It
+            // never makes unfinished pixels eligible for presentation.
             if (view.resize_deadline == Clock::time_point{})
                 view.resize_deadline = Clock::now() + std::chrono::milliseconds(100);
             continue;
@@ -254,9 +258,11 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             it = views.erase(it);
             continue;
         }
+        if (view.resizing) collect_resize(srv, s, *w, view);
         if (view.resize_deadline != Clock::time_point{}) {
             if (!view.mapped) view.resize_deadline = {};
-            else if (!view.resizing || Clock::now() >= view.resize_deadline) {
+            else if (!view.resizing || Clock::now() >= view.resize_deadline ||
+                     (view.paints.empty() && !view.client_ready && !s.windows.dirty_tree(*s.user_table, hwnd))) {
                 view.resize_deadline = {};
                 configure(srv, s, *w, view, view.latest, w->style);
             } else wake = std::min(wake, view.resize_deadline);

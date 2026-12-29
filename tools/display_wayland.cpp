@@ -4,10 +4,10 @@
 #include "xdg-shell.h"
 #include <climits>
 #include "display_outputs.hpp"
-#include "display_buffers.hpp"
 #include "display_identity.hpp"
 #include "display_input.hpp"
 #include "display_roles.hpp"
+#include "display_buffers.hpp"
 #include "display_wayland_clipboard.hpp"
 #include "display_text_input.hpp"
 
@@ -183,9 +183,9 @@ struct Host {
         if (it != windows.end()) {
             auto& old = it->second.state;
             if (bool(it->second.popup) != (temporary(p.role) && parent) ||
-                (it->second.popup && (old.owner != p.owner || (!(p.flags & 2) && (old.x != p.x || old.y != p.y)) ||
-                                       old.width != p.width || old.height != p.height ||
-                                       old.render_dpi != p.render_dpi))) hide(p.hwnd);
+                (it->second.popup && (old.owner != p.owner || old.render_dpi != p.render_dpi ||
+                    (!(p.flags & 2) && (old.x != p.x || old.y != p.y ||
+                                        old.width != p.width || old.height != p.height))))) hide(p.hwnd);
         }
         auto& win = windows[p.hwnd];
         if (!win.surface) {
@@ -197,7 +197,6 @@ struct Host {
                 }
             }
         }
-        win.buffers.resize(p.width, p.height);
         win.show(p, parent, identity);
     }
 
@@ -219,7 +218,8 @@ struct Host {
                     text_input.caret(win.surface, {units.logical(r.left), units.logical(r.top),
                                                   units.logical(r.right), units.logical(r.bottom)});
                 }
-                if (fd >= 0 && p.render_dpi == win.state.render_dpi) win.buffers.update(p, fd);
+                if (fd >= 0 && p.render_dpi == win.state.render_dpi &&
+                    p.width == win.state.width && p.height == win.state.height) win.buffers.update(p, fd);
                 else if (win.top && (p.kind == DisplayPacket::Move || p.kind == DisplayPacket::Resize))
                     input.drag(win.top, p);
             }
@@ -234,9 +234,7 @@ struct Host {
             if (!parent.mapped) return true;
         }
         win.scale.update(outputs, win.state);
-        if (!win.buffers.commit(shm, win.surface, win.shell, win.scale, win.state)) return false;
-        win.mapped = true;
-        return true;
+        return win.buffers.commit(shm, win, win.scale);
     }
 
     int run(wl_display* display) {

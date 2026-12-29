@@ -28,7 +28,9 @@ struct Raster {
     u32* at(i64 x, i64 y) const { return bits + (y+d.y)*stride + x+d.x; }
     void damage(Box b) const {
         b = b.intersect(d.clip);
-        if (d.target && d.submit == DC::Submit::Immediate && !b.empty())
+        if (!d.target || b.empty()) return;
+        if (d.paint_cookie) d.painted = true;
+        if (d.submit == DC::Submit::Immediate)
             present(*d.target, b.l+d.x, b.t+d.y, b.r-b.l, b.b-b.t);
     }
 };

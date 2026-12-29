@@ -96,13 +96,22 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     v.render_dpi = w.dpi;
     if (v.width != w.width || v.height != w.height) {
         v.resizing = v.visible && visible && !w.parent;
+        v.generation = 0;
+        v.paints.clear();
+        v.client_ready = v.painted = false;
+        v.frame_ready = !frame_insets(w).top;
         if (v.fd >= 0) close(v.fd);
         v.fd = -1;
         v.width = w.width;
         v.height = w.height;
     }
     if (!visible && v.visible) {
-        v.resizing = false;
+        if (v.resizing) {
+            if (v.fd >= 0) close(v.fd);
+            v.fd = -1;
+            v.paints.clear();
+            v.resizing = false;
+        }
         clear_window_paint(s, w.tid, w.hwnd);
         lost(srv, s, w.hwnd);
     }

@@ -37,6 +37,8 @@ void report_x11(u32 xid, int x, int y, int width, int height, const char* event 
 struct XWindow {
     xcb_window_t xid{};
     bool unmanaged{};
+    bool configure{}, mapped{}, expose{};
+    int actual_width{}, actual_height{};
     XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
@@ -57,6 +59,7 @@ struct XHost {
     XDrag drag{c, screen->root, [this](const char* name) { return atom(name); }};
     u64 guest_effect{};
 
+    XExtensions extensions;
     u8 depth = screen->root_depth;
     xcb_visualid_t visual = screen->root_visual;
     xcb_colormap_t colormap = screen->default_colormap;
@@ -81,9 +84,11 @@ struct XHost {
                 depth = 32;
                 colormap = xcb_generate_id(c);
                 xcb_create_colormap(c, XCB_COLORMAP_ALLOC_NONE, colormap, screen->root, visual);
+                extensions.init(c, visual);
                 return;
             }
         }
+        extensions.init(c, visual);
     }
 
     xcb_atom_t atom(const char* name) {
@@ -213,10 +218,22 @@ struct XHost {
                               dpi.host(p.width), dpi.host(p.height),
                               0, XCB_WINDOW_CLASS_INPUT_OUTPUT, visual, XCB_CW_BORDER_PIXEL | XCB_CW_BIT_GRAVITY |
                               XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, attrs);
+            w.actual_width = dpi.host(p.width);
+            w.actual_height = dpi.host(p.height);
+            w.surface.init(c, w.xid, depth, extensions, w.state, w.actual_width, w.actual_height);
 #ifdef HAVE_XCB_PRESENT
             if (present_opcode) w.surface.subscribe(c, w.xid);
 #endif
             property(w.xid, "WM_PROTOCOLS", XCB_ATOM_ATOM, {atom("WM_DELETE_WINDOW")});
+#ifdef HAVE_XCB_SYNC
+            if (!w.unmanaged && extensions.sync) {
+                if (auto counter = w.surface.enable_sync()) {
+                    property(w.xid, "_NET_WM_SYNC_REQUEST_COUNTER", XCB_ATOM_CARDINAL, {counter});
+                    auto request = atom("_NET_WM_SYNC_REQUEST");
+                    xcb_change_property(c, XCB_PROP_MODE_APPEND, w.xid, atom("WM_PROTOCOLS"), XCB_ATOM_ATOM, 32, 1, &request);
+                }
+            }
+#endif
             drag.advertise(w.xid);
         }
         if (create || rescale || w.state.owner != p.owner || w.state.role != p.role || w.state.exstyle != p.exstyle)
@@ -327,7 +344,7 @@ struct XHost {
             input.xim.caret(w.xid, w.state, {dpi.edge(p.caret.left), dpi.edge(p.caret.top),
                                              dpi.edge(p.caret.right), dpi.edge(p.caret.bottom)});
 #endif
-            w.surface.update(c, w.xid, depth, p, fd, dpi);
+            w.surface.update(p, fd, dpi);
         }
         if (p.kind == DisplayPacket::Hide) {
             drag.hide(w.xid);
@@ -351,6 +368,11 @@ struct XHost {
             }, [&](xcb_window_t xid, bool accepted) { input.drag_cursor(xid, screen, accepted); })) return;
         if (clipboard.event(e)) return;
         auto type = e->response_type & 127;
+        if (type && type == extensions.shm_event && !(e->response_type & 128)) {
+            auto done = reinterpret_cast<xcb_shm_completion_event_t*>(e);
+            for (auto& [id, w] : windows) w.surface.uploaded(done->shmseg, e->full_sequence);
+            return;
+        }
 #ifdef HAVE_XCB_PRESENT
         if (type == XCB_GE_GENERIC && present_opcode) {
             auto ge = reinterpret_cast<xcb_ge_generic_event_t*>(e);
@@ -368,6 +390,10 @@ struct XHost {
 #endif
         if (!type) {
             auto err = reinterpret_cast<xcb_generic_error_t*>(e);
+#ifdef HAVE_XCB_PRESENT
+            if (err->major_code == present_opcode)
+                for (auto& [id, w] : windows) w.surface.failed(err->full_sequence);
+#endif
             fprintf(stderr, "ntdisplay: X error %u on request %u\n", err->error_code, err->major_code);
             return;
         }
@@ -426,35 +452,28 @@ struct XHost {
             auto it = handles.find(id);
             if (it == handles.end()) return;
             auto& w = windows.at(it->second);
-            const auto& dpi = w.dpi;
-            // Reparenting WMs report frame-relative coordinates.
-            auto translate = xcb_translate_coordinates(c, id, screen->root, 0, 0);
-            auto geometry = xcb_get_geometry(c, id);
-            auto pos = xcb_translate_coordinates_reply(c, translate, nullptr);
-            auto size = xcb_get_geometry_reply(c, geometry, nullptr);
-            if (pos && size) {
-                if (type == XCB_MAP_NOTIFY) report_x11(id, pos->dst_x, pos->dst_y, size->width, size->height);
-                auto p = w.state;
-                p.kind = DisplayPacket::Configure;
-                p.flags = 1;
-                p.x = dpi.guest(pos->dst_x - origin_x);
-                p.y = dpi.guest(pos->dst_y - origin_y);
-                p.width = std::max(1, dpi.guest(size->width));
-                p.height = std::max(1, dpi.guest(size->height));
-                display_send(p);
-            }
-            free(pos);
-            free(size);
+            w.configure = true;
+            w.mapped |= type == XCB_MAP_NOTIFY;
+#ifdef HAVE_XCB_SYNC
+            if (type == XCB_CONFIGURE_NOTIFY) w.surface.configured();
+#endif
         }
         if (type == XCB_EXPOSE) {
             auto m = reinterpret_cast<xcb_expose_event_t*>(e);
             auto hit = handles.find(m->window);
-            if (hit != handles.end()) windows.at(hit->second).surface.expose(m->x, m->y, m->width, m->height);
+            if (hit != handles.end()) windows.at(hit->second).expose = true;
         }
         if (type == XCB_CLIENT_MESSAGE) {
             auto m = reinterpret_cast<xcb_client_message_event_t*>(e);
             auto hit = handles.find(m->window);
-            if (hit == handles.end() || m->type != atom("WM_PROTOCOLS") || m->data.data32[0] != atom("WM_DELETE_WINDOW")) return;
+            if (hit == handles.end() || m->type != atom("WM_PROTOCOLS") || m->format != 32) return;
+#ifdef HAVE_XCB_SYNC
+            if (extensions.sync && m->data.data32[0] == atom("_NET_WM_SYNC_REQUEST")) {
+                windows.at(hit->second).surface.sync_request(m->data.data32[2], m->data.data32[3]);
+                return;
+            }
+#endif
+            if (m->data.data32[0] != atom("WM_DELETE_WINDOW")) return;
             DisplayPacket p{};
             p.kind = DisplayPacket::Message;
             p.message = 0x10;
@@ -474,11 +493,43 @@ struct XHost {
                 event(e);
                 free(e);
             }
+            // Coalesce configure/expose storms and retire Present only after
+            // the latest geometry in this batch is known. Query in parallel:
+            // the WM may reparent and may already be several resizes ahead.
+            if (n) for (auto& [id, w] : windows) {
+                if (w.configure) {
+                    auto translate = xcb_translate_coordinates(c, w.xid, screen->root, 0, 0);
+                    auto geometry = xcb_get_geometry(c, w.xid);
+                    auto pos = xcb_translate_coordinates_reply(c, translate, nullptr);
+                    auto size = xcb_get_geometry_reply(c, geometry, nullptr);
+                    if (size) {
+                        w.actual_width = size->width;
+                        w.actual_height = size->height;
+                    }
+                    if (pos && size) {
+                        if (w.mapped) report_x11(w.xid, pos->dst_x, pos->dst_y, size->width, size->height);
+                        auto p = w.state;
+                        p.kind = DisplayPacket::Configure;
+                        p.flags = 1;
+                        p.x = w.dpi.guest(pos->dst_x - origin_x);
+                        p.y = w.dpi.guest(pos->dst_y - origin_y);
+                        p.width = std::max(1, w.dpi.guest(size->width));
+                        p.height = std::max(1, w.dpi.guest(size->height));
+                        display_send(p);
+                    }
+                    free(pos);
+                    free(size);
+                    w.configure = w.mapped = false;
+                }
+                w.surface.refresh(w.actual_width, w.actual_height, w.expose);
+                w.expose = false;
+            }
             int timeout = drag.timeout(clipboard.timeout());
             if (!flush_events() || xcb_flush(c) <= 0) break;
             pollfd fds[] = {{xcb_get_file_descriptor(c), POLLIN, 0}, {channel, POLLIN, 0}};
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
-            if (poll(fds, 2, n == 128 ? 0 : timeout) < 0 && errno != EINTR) break;
+            // Reply reads during refresh can leave events in XCB's own queue.
+            if (poll(fds, 2, n ? 0 : timeout) < 0 && errno != EINTR) break;
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) break;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return 0;
             if ((fds[1].revents & POLLIN) && !receive_packet([&](auto& p, int fd) { receive(p, fd); })) return 0;

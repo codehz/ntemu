@@ -54,11 +54,17 @@ endif
 ifneq ($(shell pkg-config --exists xcb-present && echo yes),)
 DISPLAY_FLAGS += -DHAVE_XCB_PRESENT $(shell pkg-config --cflags --libs xcb-present)
 endif
+ifneq ($(shell pkg-config --exists xcb-render && echo yes),)
+DISPLAY_FLAGS += -DHAVE_XCB_RENDER $(shell pkg-config --cflags --libs xcb-render)
+endif
+ifneq ($(shell pkg-config --exists xcb-sync && echo yes),)
+DISPLAY_FLAGS += -DHAVE_XCB_SYNC $(shell pkg-config --cflags --libs xcb-sync)
+endif
 endif
 ifneq ($(DISPLAY_SRC),)
 build/ntemu: | build/ntdisplay
 build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp) src/common/display.hpp src/common/nt.hpp src/common/window.hpp \
-                 src/common/keyboard.hpp \
+                 src/common/keyboard.hpp src/common/frame_geometry.hpp \
                  $(addsuffix .h,$(WL_FILES)) $(addsuffix .o,$(WL_FILES)) Makefile
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -Ibuild/wl -Isrc/common $(filter %.cpp %.o,$^) -o $@ $(DISPLAY_FLAGS)
@@ -450,7 +456,12 @@ build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp sr
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 
-check: all hello build/tests/menu_position
+build/tests/resize_preview: tests/resize_preview.cpp tools/display_preview.hpp src/common/frame_geometry.hpp src/common/display.hpp src/common/window.hpp src/common/nt.hpp
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) -Itools -Isrc/common $< -o $@
+
+check: all hello build/tests/menu_position build/tests/resize_preview
+	@build/tests/resize_preview
 	@build/tests/menu_position
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \
 	[ "$$out" = "hello world" ] || { echo "FAIL hello.exe: '$$out'"; exit 1; }; \

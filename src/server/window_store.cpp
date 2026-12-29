@@ -124,6 +124,14 @@ std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 m
     return order;
 }
 
+bool WindowStore::dirty_tree(const UserTable& table, u64 hwnd) const {
+    const auto& node = nodes_.at(hwnd);
+    if (!(node.info.style & 0x10000000)) return false;
+    if (table.dirty(hwnd)) return true;
+    for (auto child : node.children) if (dirty_tree(table, child)) return true;
+    return false;
+}
+
 bool WindowStore::on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const {
     auto it = nodes_.find(hwnd);
     return it != nodes_.end() && it->second.desktop == desktop;

@@ -24,6 +24,7 @@ public:
     std::vector<u64> set_dpi(UserTable&, u64 hwnd, u32 dpi, u32 monitor);
     bool paints_before(u64 hwnd, u64 other) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
+    bool dirty_tree(const UserTable&, u64 hwnd) const;
 
 private:
     using Order = std::list<u64>;

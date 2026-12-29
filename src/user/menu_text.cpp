@@ -6,6 +6,7 @@
 #include "gdi/gdi.hpp"
 #include "frame_geometry.hpp"
 #include "menu_text.hpp"
+#include "paint_surface.hpp"
 #include "gdi/menu_gdi.hpp"
 #include "callback.hpp"
 #include "vm.hpp"
@@ -92,6 +93,7 @@ struct Paint {
     std::vector<MenuRun> runs;
     WindowCompletion done;
     u32 dc, dpi;
+    bool frame;
     size_t index = 0;
     void fallback(const MenuRun& r) {
         auto image = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char*>(target->pixels),
@@ -135,7 +137,8 @@ u64 draw(Call& c, const std::shared_ptr<Paint>& paint) {
     }
     if (paint->dc) release_menu_dc(paint->dc);
     auto& s = *paint->target;
-    present(s, 0, 0, s.width, s.height);
+    if (paint->frame) finish_surface(s, SurfaceUpdate::Frame);
+    else present(s, 0, 0, s.width, s.height);
     return paint->done(c, 0);
 }
 }
@@ -164,6 +167,6 @@ u64 measure_menu(Call& c, MenuLabel label, MenuMeasured done) {
 u64 paint_menu_text(Call& c, std::shared_ptr<Surface> s, bool frame, u32 dpi, std::vector<MenuRun> runs,
                     WindowCompletion done) {
     u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(s->hwnd, frame, dpi) : 0;
-    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done), dc, dpi}));
+    return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done), dc, dpi, frame}));
 }
 } // namespace nt

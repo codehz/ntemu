@@ -1,9 +1,66 @@
 #include "server_internal.hpp"
+#include "frame_geometry.hpp"
+#include "paint_surface.hpp"
 
 namespace nt::server {
+namespace {
+bool visible_on(const WindowStore& windows, u64 hwnd, u64 root) {
+    for (auto w = windows.get(hwnd); w && (w->style & 0x10000000); w = windows.get(w->parent)) {
+        if (w->hwnd == root) return true;
+    }
+    return false;
+}
+}
+
+// Register before consuming damage, in the same queue request. The DC may
+// have been acquired before a configure or a reparent; never validate a
+// newer surface with that DC. Empty nested paints still own a barrier.
+bool Presentation::begin_paint(NtSession& s, const WindowInfo& w, const PostedMessage& request,
+                               bool damage, u64& cookie, bool& full) {
+    auto root = &w;
+    while (root && root->parent) root = s.windows.get(root->parent);
+    auto it = views.find(request.wparam);
+    if (!root || root->hwnd != request.wparam || it == views.end()) return false;
+    auto& v = it->second;
+    if (v.fd < 0 || v.generation != request.lparam) return false;
+    if (v.resizing && visible_on(s.windows, w.hwnd, root->hwnd)) {
+        cookie = next_generation++;
+        v.paints.emplace(cookie, View::Paint{w.hwnd, damage});
+        // A previous ValidateRect may have removed part or all of the
+        // initial invalidation. The first real repaint needs a full base.
+        full = damage && w.hwnd == root->hwnd && !v.client_ready;
+    }
+    return true;
+}
+
+// Called before applying the latest coalesced configure. Validation, child
+// destruction and hiding can remove the last blocker without any DC flush.
+void Presentation::collect_resize(Server& srv, NtSession& s, const WindowInfo& w, View& v) {
+    std::erase_if(v.paints, [&](const auto& item) {
+        return !visible_on(s.windows, item.second.hwnd, w.hwnd);
+    });
+    if (v.fd < 0 || !v.paints.empty() || !v.client_ready || !v.frame_ready || !v.painted ||
+        s.windows.dirty_tree(*s.user_table, w.hwnd)) return;
+    v.resizing = false;
+    if (!v.mapped) return;
+    DisplayPacket p{};
+    p.kind = DisplayPacket::Pixels;
+    p.hwnd = w.hwnd;
+    p.width = p.wp = v.width;
+    p.height = p.lp = v.height;
+    send(srv, p);
+}
+
 void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
     auto hwnd = in.r64(), generation = in.r64();
     auto x = in.ri32(), y = in.ri32(), width = in.ri32(), height = in.ri32();
+    auto update = SurfaceUpdate::Damage;
+    u64 cookie = 0;
+    if (in.at != in.n) {
+        update = static_cast<SurfaceUpdate>(in.r32());
+        cookie = in.r64();
+        if (!generation || update > SurfaceUpdate::Abort) return srv.reply_status(conn, 87);
+    }
     auto w = s.windows.get(hwnd);
     if (!in.ok || in.at != in.n || !w || !s.windows.on_desktop(hwnd, conn.thread->desktop) ||
         w->pid != conn.pid || w->width <= 0 || w->height <= 0 || u64(w->width) * w->height > (1ull << 26))
@@ -13,25 +70,45 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         // Reject stale DC flushes after resize or handle reuse.
         if (v.generation != generation || v.fd < 0 || x < 0 || y < 0 || width <= 0 || height <= 0 ||
             width > v.width - x || height > v.height - y) return srv.reply_status(conn, 87);
-        if (v.mapped) {
-            // A resize starts with nonclient paint on an empty backing store.
-            // Wait for the invalidated client and its children, not a wall clock.
-            if (v.resizing) {
-                if (s.user_table->dirty(hwnd)) return srv.reply_status(conn, 0);
-                WindowRequest children{WindowOp::Enumerate};
-                children.window.parent = hwnd;
-                children.flags = 1;
-                auto descendants = s.windows.request(children, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
-                for (auto id : descendants.handles) {
-                    auto child = s.windows.get(id);
-                    if (child && child->tid == w->tid && (child->style & 0x10000000) && s.user_table->dirty(id))
-                        return srv.reply_status(conn, 0);
+        if (update == SurfaceUpdate::End || update == SurfaceUpdate::EndEmpty || update == SurfaceUpdate::Abort) {
+            auto paint = v.paints.find(cookie);
+            if (paint == v.paints.end()) return srv.reply_status(conn, 87);
+            auto [id, damage] = paint->second;
+            v.paints.erase(paint);
+            if (damage && update == SurfaceUpdate::Abort) {
+                // A failed BeginPaint or a deleted paint DC is not a frame.
+                // Restore the consumed region without losing newer damage.
+                if (auto target = s.windows.get(id)) {
+                    auto f = frame_insets(*target);
+                    post(s, id, 15, std::max(0, target->width - f.left - f.right),
+                         std::max(0, target->height - f.top - f.bottom));
                 }
-                v.resizing = false;
-                x = y = 0;
-                width = v.width;
-                height = v.height;
+            } else if (damage) {
+                if (update == SurfaceUpdate::End) v.painted = true;
+                if (id == hwnd) v.client_ready = true;
             }
+            return srv.reply_status(conn, 0);
+        }
+        if (v.resizing) {
+            auto f = frame_insets(*w);
+            if (update == SurfaceUpdate::Frame) {
+                v.frame_ready = true;
+                if (v.width <= f.left + f.right || v.height <= f.top + f.bottom)
+                    v.client_ready = v.painted = true;
+            } else {
+                // A custom GetDC painter may ValidateRect instead of using
+                // BeginPaint. Only a covering client update is a candidate;
+                // the queue still has to drain before it becomes visible.
+                if (x <= f.left && y <= f.top && x + width >= v.width - f.right &&
+                    y + height >= v.height - f.bottom) {
+                    v.painted = true;
+                    if (v.paints.empty()) v.client_ready = true;
+                }
+                if (width == v.width && height == v.height && v.paints.empty()) v.frame_ready = true;
+            }
+            return srv.reply_status(conn, 0);
+        }
+        if (v.mapped) {
             DisplayPacket p{};
             p.kind = DisplayPacket::Pixels;
             p.hwnd = hwnd;

@@ -5,7 +5,8 @@
 #include <algorithm>
 
 namespace nt {
-int KernelClient::window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x, i32 y) {
+int KernelClient::window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x, i32 y,
+                                 SurfaceUpdate update, u64 cookie) {
     proto::BufOut out;
     out.w64(hwnd);
     out.w64(generation);
@@ -13,6 +14,10 @@ int KernelClient::window_surface(u64 hwnd, u64& generation, i32& width, i32& hei
     out.wi32(y);
     out.wi32(width);
     out.wi32(height);
+    if (update != SurfaceUpdate::Damage) {
+        out.w32(static_cast<u32>(update));
+        out.w64(cookie);
+    }
     std::vector<u8> response;
     int fd = -1;
     call(proto::Op::Surface, out.b, response, -1, &fd);
@@ -51,5 +56,11 @@ void present(const Surface& s, int x, int y, int width, int height) {
     height = bottom - y;
     u64 generation = s.generation;
     client().window_surface(s.hwnd, generation, width, height, x, y);
+}
+
+void finish_surface(const Surface& s, SurfaceUpdate update, u64 cookie) {
+    u64 generation = s.generation;
+    int width = s.width, height = s.height;
+    client().window_surface(s.hwnd, generation, width, height, 0, 0, update, cookie);
 }
 }  // namespace nt
