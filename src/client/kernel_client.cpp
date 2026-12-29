@@ -37,6 +37,17 @@ const u64* KernelClient::map_handle_epoch() {
     return p == MAP_FAILED ? nullptr : static_cast<const u64*>(p);
 }
 
+NTSTATUS KernelClient::publish_caption_glyphs(u32 bank, const CaptionGlyphs& glyphs) {
+    static_assert(sizeof(glyphs) + 16 < proto::kMaxMessage);
+    BufOut out;
+    out.b.reserve(sizeof(glyphs) + 4);
+    out.w32(bank);
+    out.raw(&glyphs, sizeof(glyphs));
+    std::vector<u8> reply;
+    call(Op::PublishCaptionGlyphs, out.b, reply);
+    return BufIn(reply).r32();
+}
+
 namespace {
 
 std::string socket_path() {

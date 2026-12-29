@@ -68,19 +68,20 @@ def sample(win, w, h, scale, composited):
         content = (pixel(scale(56), scale(130)), pixel(scale(230), scale(130)),
                    pixel(w - scale(18), h - scale(18)))
         if composited:
-            # The probe renders at 96 DPI. Scale the whole logical sizing
-            # band, then leave just one device pixel visible.
-            margin = scale(8) - 1
+            # Scale the 96-DPI sizing band before subtracting the device stroke.
+            thickness = scale(1)
+            margin = scale(8) - thickness
             def alpha(a, b):
                 return x.XGetPixel(image, a, b) >> 24
             left, right, bottom = margin, w-1-margin, h-1-margin
             clear = [(a, b) for a in (left, right) for b in (0, bottom)]
             for i in range(margin):
                 clear.extend(((i, h//2), (w-1-i, h//2), (w//2, h-1-i)))
-            stroke = [(left, h//2), (right, h//2), (w//2, bottom), (w//2, 0)]
+            stroke = [(a, b) for i in range(thickness) for a, b in
+                      ((left+i, h//2), (right-i, h//2), (w//2, bottom-i), (w//2, i))]
             fill = pixel(w//4, scale(4))
             return content + (all(alpha(*p) == 0 for p in clear),
-                              all(alpha(*p) == 255 and pixel(*p) not in (0, fill) for p in stroke),
+                              all(x.XGetPixel(image, *p) == 0x662f2f2f for p in stroke),
                               bool(fill and alpha(w//4, scale(4)) == 255),
                               alpha(w//2, h//2) == 255)
         # Sample the inner bevel on each side in guest pixels. Top/left

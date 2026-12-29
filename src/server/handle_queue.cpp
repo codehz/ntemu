@@ -421,8 +421,9 @@ bool NtSession::switch_theme(bool active, int profile) {
     return true;
 }
 
-void NtSession::set_accent(u32 value) {
-    if (accent == value) return;
+void NtSession::set_accent(u32 value, bool frame) {
+    if (accent == value && frame_accent == frame) return;
+    frame_accent = frame;
     accent = value;
     auto mode = user_table->color_mode();
     if (mode == ColorMode::HighContrast) return;

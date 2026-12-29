@@ -10,7 +10,8 @@ from pathlib import Path
 
 def session(mode='light', themed=False):
     socket = Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'
-    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_COLOR_MODE=mode)
+    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96',
+               NTEMU_COLOR_MODE=mode)
     env.setdefault('NTEMU_DISPLAY', 'headless')
     env.pop('NTEMU_THEME', None)
     env.pop('NTEMU_FRAME', None)
@@ -72,6 +73,12 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
     if run(arrows, consumer + ['--arrows']) != f'arrow pixels ok ({dpi} DPI)\n':
         raise RuntimeError(f'offscreen scrollbar arrow pixels failed at {dpi} DPI')
     print(f'light/dark scrollbar arrow pixels ok ({dpi} DPI)')
+    for mode, arg in [('light', '--caption'), ('dark', '--caption-dark')]:
+        env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi),
+                   NTEMU_FRAME='composited')
+        if run(env, consumer + [arg]) != 'caption pixels ok\n':
+            raise RuntimeError(f'{mode} caption pixels failed at {dpi} DPI')
+    print(f'light/dark caption pixels ok ({dpi} DPI)')
     if dpi in (96, 144, 192):
         for mode in ('light', 'dark'):
             env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))

@@ -224,6 +224,8 @@ struct UserShared {
     u32 theme_accent;
     ThemeSizeRule arrow_rules[caption_start - arrow_start];
     FrameMode frame_mode;
+    u32 glyph_banks;
+    CaptionGlyphs caption_glyphs[8];
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);
@@ -256,6 +258,18 @@ public:
     FrameMode frame_mode() const { return view_->frame_mode; }
     void set_frame_mode(FrameMode mode) { view_->frame_mode = mode; }
     void set_colors(ColorMode mode, bool system_dark, u32 accent = UINT32_MAX);
+    bool publish_glyphs(u32 bank, const u8* data) {
+        if (bank >= std::size(view_->caption_glyphs)) return false;
+        // Immutable for the publisher lifetime, including Classic intervals.
+        if (view_->glyph_banks & (1u << bank)) return false;
+        auto& dest = view_->caption_glyphs[bank];
+        __builtin_memcpy(&dest, data, sizeof(dest));
+        for (const auto& strip : dest.glyph)
+            if (!strip.width || strip.width > 24 || !strip.height || strip.height > 20) return false;
+        __atomic_fetch_or(&view_->glyph_banks, 1u << bank, __ATOMIC_RELEASE);
+        return true;
+    }
+    void clear_glyphs() { __atomic_store_n(&view_->glyph_banks, 0, __ATOMIC_RELEASE); }
     void set_theme_image(unsigned slot, u32 handle, u32 width = 0, ThemeSizeRule rule = {}) {
         if (UserShared::arrow_slot(slot)) view_->arrow_rules[slot - UserShared::arrow_start] = rule;
         view_->theme_widths[slot] = width;

@@ -50,7 +50,7 @@ constexpr FrameMode window_frame(const WindowInfo& w, FrameMode mode) {
 // sunken WS_EX_CLIENTEDGE is inside the outline, never part of the margin.
 constexpr int frame_margin(u32 style, u32 exstyle, u32 dpi) {
     if ((style & 0x21000000) || (style & 0xc00000) != 0xc00000) return 0;
-    return frame_metrics(style, exstyle & ~0x200u, dpi).border - 1;
+    return frame_metrics(style, exstyle & ~0x200u, dpi).border - frame_px(1, dpi);
 }
 
 constexpr int caption_button_width(FrameMetrics m, u32 exstyle, u32 dpi, FrameMode mode) {
@@ -90,7 +90,7 @@ constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, Fram
     int right = w.width - b - (themed ? 0 : gap);
     if (themed) top = b, bottom = b + m.caption;
     if (flat) {
-        top = w.style & 0x01000000 ? 0 : 1;
+        top = w.style & 0x01000000 ? 0 : frame_px(1, w.dpi);
         if (!top) right = w.width;
     }
     for (int i = 0; i < m.buttons; ++i) {
@@ -99,13 +99,15 @@ constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, Fram
         c.buttons[i] = {left, top, right, bottom};
         right = left - (!themed && i == 0 ? gap : 0);
     }
-    int left = b + gap;
-    c.text.top = flat ? top : b;
+    // uDWM UpdateNCAreaPositionsAndSizes: for a restored standard caption
+    // the icon starts one more frame inset inside the client boundary.
+    int left = flat && top ? 2 * (b - ((w.exstyle & 0x200) ? client_edge : 0)) : b + gap;
+    c.text.top = flat ? 0 : b;
     c.text.bottom = b + m.caption - !flat;
     if (m.buttons && !(w.exstyle & 0x81) && left + side <= right) {
         int y = c.text.top + (c.text.bottom - c.text.top - side) / 2;
         c.icon = {left, y, left + side, y + side};
-        left += side + gap;
+        left += side + (flat ? frame_px(5, w.dpi) : gap);
     }
     c.text.left = left;
     c.text.right = right - gap;

@@ -30,7 +30,7 @@ struct DisplayPacket {
     u32 style, exstyle, message, scale;
     u32 render_dpi = 96;
     FrameMode frame_mode{}; // Show: geometry policy. Pixels: completed nonclient paint.
-    u32 frame_color{}; // Pixels: RGB stroke, not COLORREF.
+    u32 frame_color{}; // Pixels: straight ARGB, premultiplied only at presentation.
     u32 layer_flags, color_key, alpha, shaped, count;
     WindowRect region[kMaxWindowRects];
     u64 wp, lp;

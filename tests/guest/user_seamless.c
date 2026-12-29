@@ -147,6 +147,9 @@ static void check_composited(HANDLE hwnd, BOOL maximized) {
         CHECK(hit_at(hwnd, r, w-1, 0) == 14 && hit_at(hwnd, r, 0, h-1) == 16);
         CHECK(hit_at(hwnd, r, w-border, 18) == 11);
         CHECK(hit_at(hwnd, r, w-border-23, 1) == 12);
+        CHECK(hit_at(hwnd, r, 31, 18) == 3 && hit_at(hwnd, r, 32, 18) == 2);
+    } else if (hwnd == dialog) {
+        CHECK(hit_at(hwnd, r, 16, 18) == 2); // iconless tool caption
     }
     int right = w - (maximized ? 0 : border);
     int width = hwnd == dialog ? 32 : 46;
@@ -177,7 +180,7 @@ static void check_frame(void) {
     int sample = composited ? 300 : 8;
     DWORD active = GetPixel(dc, sample, 12);
     if (composited) {
-        CHECK(active == 0xffffff || active == 0x202020);
+        CHECK(active == 0xf3f3f3 || active == 0x202020);
         CHECK(GetPixel(dc, 8, 31) == 0x40271c);
     } else if (!themed) {
         CHECK(active == GetSysColor(2));
@@ -190,7 +193,7 @@ static void check_frame(void) {
     CHECK(DefWindowProcW(frame, 0x86, 0, 0));
     DWORD inactive = GetPixel(dc, sample, 12);
     if (composited) {
-        CHECK(inactive == (active == 0xffffff ? 0xf3f3f3 : 0x2b2b2b));
+        CHECK(inactive == active);
         CHECK(GetPixel(dc, 8, 31) == 0x40271c);
     } else CHECK(themed ? inactive != active : inactive == GetSysColor(3));
     CHECK(ReleaseDC(frame, dc));

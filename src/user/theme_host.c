@@ -52,6 +52,7 @@ typedef struct {
 _Static_assert(sizeof(ThemeSection) == 0x414, "ThemeSection prefix");
 static ThemeSection names;
 static const WORD path[] = L"C:\\Windows\\Resources\\Themes\\aero\\aero.msstyles";
+static HANDLE resources;
 enum { STOP, CLASSIC, AERO, RELOAD, SET_LIGHT, SET_DARK, SET_CONTRAST, COMMAND_COUNT };
 static const char* const events[COMMAND_COUNT] = {
     [STOP] = "Local\\ntemu.theme.stop",
@@ -129,6 +130,19 @@ static DWORD immersive_accent(DWORD mode) {
     return value & 0xffffff;
 }
 
+// AccentPalette also colors controls. Only DWM ColorPrevalence opts the
+// active frame into an opaque accent stroke.
+static DWORD accent_settings(DWORD mode) {
+    DWORD color = immersive_accent(mode);
+    HANDLE key;
+    if (color == 0xffffffff || RegOpenKeyExW(HKCU, L"Software\\Microsoft\\Windows\\DWM", 0, 1, &key)) return color;
+    DWORD value, type, size = sizeof(value);
+    if (!RegQueryValueExW(key, L"ColorPrevalence", 0, &type, (BYTE*)&value, &size) &&
+        type == 4 && size == sizeof(value) && value) color |= 0x1000000;
+    RegCloseKey(key);
+    return color;
+}
+
 static DWORD registry_mode(void) {
     HANDLE key;
     if (!RegOpenKeyExW(HKCU, contrast, 0, 1, &key)) {
@@ -191,7 +205,7 @@ static HANDLE publish(Parameters set) {
         fatal("theme host requires x64 UxTheme 10.0.26100.9444\n");
     LoadTheme load = (LoadTheme)GetProcAddress(ux, (const char*)92);
     HANDLE file = CreateFileW(path, 0x80000000, 1, 0, 3, 0, 0);
-    HANDLE resources = LoadLibraryExW(path, 0, 0x22); // data file + image resource
+    resources = LoadLibraryExW(path, 0, 0x22); // data file + image resource
     if (!load || file == INVALID_HANDLE_VALUE || !resources)
         fatal("theme host: missing Aero resources or loader\n");
     HANDLE data, session, images;
@@ -256,6 +270,26 @@ static void arrow_rules(HANDLE ux, HANDLE theme, ThemeSizeRule* rules) {
     }
 }
 
+static void publish_caption(Parameters set, HANDLE ux, HANDLE theme) {
+    long (*stream)(HANDLE, int, int, int, const void**, unsigned*, HANDLE) = GetProcAddress(ux, "GetThemeStream");
+    long (*rect)(HANDLE, int, int, int, void*) = GetProcAddress(ux, "GetThemeRect");
+    CaptionAtlas atlas;
+    if (!stream || !rect || stream(theme, 0, 0, 213, &atlas.png, &atlas.bytes, resources)) {
+        diagnostic("theme host: DWMWindow stream unavailable\n");
+        return;
+    }
+    // uDWM CreateGlyphsFromAtlas, in DFCS close/minimize/maximize/restore order.
+    static const int parts[] = {11, 23, 19, 27};
+    for (int dark = 0; dark < 2; ++dark)
+        for (int dpi = 0; dpi < 4; ++dpi)
+            for (int i = 0; i < 4; ++i)
+                if (rect(theme, parts[i] + dark*53 + dpi, 0, 8002, &atlas.rect[dark][dpi][i])) {
+                    diagnostic("theme host: DWMWindow glyph rectangle unavailable\n");
+                    return;
+                }
+    if (!set(0x10004, sizeof(atlas), &atlas, 0)) diagnostic("theme host: DWMWindow atlas unavailable\n");
+}
+
 // The pinned UxTheme exposes seven image properties per family. Holes
 // are legal: keep the slot stable even when the resource is absent.
 static void publish_images(Parameters set) {
@@ -265,6 +299,19 @@ static void publish_images(Parameters set) {
     long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
     long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
     if (!open || !bitmap || !close) return;
+    static BOOL caption_checked;
+    if (!caption_checked) {
+        caption_checked = 1;
+        WORD frame[16];
+        DWORD n = GetEnvironmentVariableW(L"NTEMU_FRAME", frame, 16);
+        if (n && n < 16 && !lstrcmpW(frame, L"composited")) {
+            HANDLE theme = open(0, L"DWMWindow", 96);
+            if (theme) {
+                publish_caption(set, ux, theme);
+                close(theme);
+            }
+        }
+    }
     static const struct { const WORD* name; DWORD part; } families[] = {
         {L"Button", 2}, {L"Button", 3},
         {L"DarkMode_DarkTheme::Button", 2}, {L"DarkMode_DarkTheme::Button", 3},
@@ -323,7 +370,7 @@ void mainCRTStartup(void) {
     BOOL watching = !RegOpenCurrentUser(16, &root) && watch(root, changed);
     DWORD observed = registry_mode();
     DWORD mode = startup_mode(observed);
-    DWORD accent = immersive_accent(mode);
+    DWORD accent = accent_settings(mode);
     activate();
     if (!set_mode(0x10000, mode, 0, 0)) fatal("theme host: color mode failed\n");
     if (!set_mode(0x10001, accent, 0, 0)) fatal("theme host: accent failed\n");
@@ -355,7 +402,7 @@ void mainCRTStartup(void) {
             } else {
                 mode = command == SET_LIGHT ? LIGHT : command == SET_DARK ? DARK : CONTRAST;
             }
-            DWORD next = immersive_accent(mode);
+            DWORD next = accent_settings(mode);
             if (accent != next) {
                 if (!set_mode(0x10001, next, 0, 0)) fatal("theme host: accent failed\n");
                 accent = next;

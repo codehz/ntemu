@@ -151,8 +151,9 @@ enum class Op : u32 {
     PublishSessionBitmap = 109,
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
-    RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + u32 accent, 8 + slot + u32 bitmap + size rule
+    RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + accent (bit 24: frame), 8 + slot + bitmap + rule
     OleWindowOwner = 113, // EPM: caller, HWND, optional registration update -> status, owner
+    PublishCaptionGlyphs = 114, // u32 bank, CaptionGlyphs -> status
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

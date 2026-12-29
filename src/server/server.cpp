@@ -241,6 +241,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::FetchSessionBitmap:
         case Op::ClearSessionBitmap:
         case Op::RegisterThemeHook:
+        case Op::PublishCaptionGlyphs:
         case Op::ExtendSection:
             return handle_memory(conn, op, in, in_fd);
         case Op::DescribeObject:

@@ -8,7 +8,9 @@ namespace nt {
 // screen DPI would leave an extra strip around the scaled client.
 inline int pixel_margin(const DisplayPacket& p, int dpi) {
     int inset = frame_margin(p.style, p.exstyle, p.render_dpi);
-    return inset ? std::max(0, int((i64(inset + 1) * dpi + p.render_dpi / 2) / p.render_dpi) - 1) : 0;
+    if (!inset) return 0;
+    int border = inset + frame_px(1, p.render_dpi);
+    return std::max(0, int((i64(border) * dpi + p.render_dpi / 2) / p.render_dpi) - frame_px(1, dpi));
 }
 
 // Final presentation only. Never write an outline into the shared XRGB
@@ -16,14 +18,16 @@ inline int pixel_margin(const DisplayPacket& p, int dpi) {
 class FrameMask {
     struct Coverage { u8 outer, inner; };
     std::vector<Coverage> corner;
-    int radius = 0, left = 0, right = 0, bottom = 0;
+    int radius = 0, thickness = 0, left = 0, right = 0, bottom = 0;
     u32 stroke = 0;
     bool visible = false;
 
-    // A one-pixel inset has the same center as the outer arc. Cache the
-    // two coverages of just one quadrant, independent of color and size.
-    void prepare(int r) {
-        if (radius == r) return;
+    // Concentric arcs: the ring and interior contribute independently to
+    // premultiplied output. Cache one quadrant independent of color.
+    void prepare(int r, int width) {
+        if (radius == r && thickness == width) return;
+        thickness = width;
+        int inner_radius = std::max(0, r - thickness);
         radius = r;
         corner.resize(r * r);
         for (int y = 0; y < r; ++y) {
@@ -34,7 +38,7 @@ class FrameMask {
                     for (int i = 1; i < 16; i += 2) {
                         int dx = 16 * (r - x) - i, d = dx * dx + dy * dy;
                         outer += d <= 256 * r * r;
-                        inner += d <= 256 * (r - 1) * (r - 1);
+                        inner += d <= 256 * inner_radius * inner_radius;
                     }
                 }
                 corner[y * r + x] = {u8(outer), u8(inner)};
@@ -48,7 +52,7 @@ class FrameMask {
             u32 a = (src >> shift) & 255, b = (stroke >> shift) & 255;
             return ((a * c.inner + b * (c.outer - c.inner) + 32) / 64) << shift;
         };
-        return (u32((255 * c.outer + 32) / 64) << 24) | channel(16) | channel(8) | channel(0);
+        return channel(24) | channel(16) | channel(8) | channel(0);
     }
 public:
     bool enabled() const { return visible; }
@@ -58,8 +62,12 @@ public:
         left = std::min({pixel_margin(p, dpi), (w - 1) / 2, h - 1});
         right = w - left;
         bottom = h - left;
-        stroke = p.frame_color | 0xff000000u;
-        prepare(square ? 0 : std::min({frame_px(8, dpi), (right - left) / 2, bottom / 2}));
+        u32 color = p.frame_color;
+        if (square) color |= 0xff000000u; // tiled: SNAPPED_BORDER_COLOR
+        u32 alpha = color >> 24;
+        auto premul = [&](int shift) { return ((((color >> shift) & 255) * alpha + 127) / 255) << shift; };
+        stroke = (alpha << 24) | premul(16) | premul(8) | premul(0);
+        prepare(square ? 0 : std::min({frame_px(8, dpi), (right - left) / 2, bottom / 2}), frame_px(1, dpi));
     }
 
     // The caller has already made each damaged span opaque and inverted
@@ -87,11 +95,13 @@ public:
                 row[i] = blend(row[i], samples[right - 1 - i]);
             x = std::max(x, left + radius);
             end = std::min(end, right - radius);
-        } else {
-            if (x == left) row[x] = stroke;
-            if (end == right) row[end - 1] = stroke;
         }
-        if (!dy && x < end) std::fill(row + x, row + end, stroke);
+        if (x >= end) return;
+        if (dy < thickness) std::fill(row + x, row + end, stroke);
+        else if (dy >= radius) {
+            if (x < left + thickness) std::fill(row + x, row + std::min(end, left + thickness), stroke);
+            if (end > right - thickness) std::fill(row + std::max(x, right - thickness), row + end, stroke);
+        }
     }
 };
 } // namespace nt

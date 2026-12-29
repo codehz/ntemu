@@ -120,6 +120,49 @@ API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
 API HANDLE BeginPaint(HANDLE, void*);
 API BOOL EndPaint(HANDLE, const void*);
 API BOOL InvalidateRect(HANDLE, const Bounds*, BOOL);
+API HANDLE GetWindowDC(HANDLE);
+API int ReleaseDC(HANDLE, HANDLE);
+API DWORD GetPixel(HANDLE, int, int);
+
+// Inspect a PMv2 window, not an upscaled 96-DPI client. A procedural
+// rectangle would have solid corners and would grow past 20px at 300%.
+static void caption_pixels(BOOL dark) {
+    CHECK(SetThreadDpiAwarenessContext((HANDLE)-4));
+    register_class(L"CaptionPixels", DefWindowProcW);
+    int dpi = GetDpiForSystem();
+    int border = 3 + (dpi+48)/96 + (4*dpi+48)/96, button = (46*dpi+48)/96;
+    int width = 480*dpi/96, height = 200*dpi/96;
+    HANDLE hwnd = CreateWindowExW(0, L"CaptionPixels", L"", 0x10cf0000, 0, 0, width, height, 0, 0, instance, 0);
+    CHECK(hwnd && GetDpiForWindow(hwnd) == (DWORD)dpi);
+    HANDLE dc = GetWindowDC(hwnd);
+    CHECK(dc && DefWindowProcW(hwnd, 0x86, 1, 0));
+    int face = dark ? 32 : 243;
+    int end = width-border-button, start = end-button;
+    int left = end, right = start, top = height, bottom = 0;
+    for (int y = 1; y < border+(22*dpi+48)/96+1; ++y) {
+        for (int x = start; x < end; ++x) {
+            int v = GetPixel(dc, x, y) & 255;
+            if (dark ? v < face+5 : v > face-5) continue;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        }
+    }
+    int side = dpi >= 192 ? 20 : dpi >= 144 ? 15 : dpi >= 120 ? 12 : 10;
+    CHECK(right-left+1 == side && bottom-top+1 == side);
+    if (dpi >= 192) {
+        int corner = GetPixel(dc, left, top) & 255;
+        CHECK(dark ? (corner > 32 && corner < 50) : (corner > 220 && corner < 243));
+        CHECK(GetPixel(dc, left+5, top) == (dark ? 0xffffff : 0));
+        CHECK(DefWindowProcW(hwnd, 0x86, 0, 0));
+        int faded = GetPixel(dc, left+5, top) & 255;
+        CHECK(dark ? (faded == 121) : (faded == 146));
+    }
+    CHECK(ReleaseDC(hwnd, dc) && DestroyWindow(hwnd));
+    test_out("caption pixels ok\n");
+    ExitProcess(0);
+}
 
 static LONG_PTR __stdcall dpi_proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == 0x2e0) {
@@ -416,6 +459,8 @@ void mainCRTStartup(void) {
     if (!lstrcmpA(arg, "--watch-colors")) watch_colors();
     if (!lstrcmpA(arg, "--menu-audit")) audit_menu();
     if (!lstrcmpA(arg, "--arrows")) arrow_pixels();
+    if (!lstrcmpA(arg, "--caption")) caption_pixels(0);
+    if (!lstrcmpA(arg, "--caption-dark")) caption_pixels(1);
     if (!lstrcmpA(arg, "--immersive")) {
         HANDLE ux = GetModuleHandleA("uxtheme.dll");
         DWORD (*lookup)(const WORD*) = GetProcAddress(ux, (const char*)96);

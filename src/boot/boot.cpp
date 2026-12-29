@@ -378,6 +378,7 @@ static std::vector<std::u16string> default_environment() {
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
     if (const char* mode = std::getenv("NTEMU_COLOR_MODE")) out.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
+    if (const char* frame = std::getenv("NTEMU_FRAME")) out.push_back(u"NTEMU_FRAME=" + widen(frame));
     // OpenSSL-based guests need a DOS path. Leave explicit child environment
     // blocks and the Windows certificate store untouched.
     char resolved[PATH_MAX];

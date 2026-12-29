@@ -100,10 +100,9 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
             bool active = alpha == FrameAlpha::CompositedActive;
             v.painted_mode = active || alpha == FrameAlpha::CompositedInactive ?
                              window_frame(*w, s.user_table->frame_mode()) : FrameMode::Basic;
-            bool dark = s.user_table->system_dark();
-            v.frame_color = active ? (dark ? 0x606060 : 0x808080) : (dark ? 0x414141 : 0xbfbfbf);
-            if (active && s.accent != UINT32_MAX)
-                v.frame_color = ((s.accent & 255) << 16) | (s.accent & 0xff00) | ((s.accent >> 16) & 255);
+            v.frame_color = 0x66757575; // uDWM OVERLAPPED_BORDER_COLOR
+            if (active && s.frame_accent && s.accent != UINT32_MAX)
+                v.frame_color = 0xff000000u | ((s.accent & 255) << 16) | (s.accent & 0xff00) | ((s.accent >> 16) & 255);
         }
         if (v.resizing) {
             auto f = frame_insets(*w);

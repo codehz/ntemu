@@ -10,12 +10,13 @@ static void check_mask(int dpi) {
     p.frame_mode = FrameMode::Composited;
     p.style = 0xcf0000;
     p.render_dpi = dpi;
-    p.frame_color = 0x204060;
+    p.frame_color = 0x66757575;
     FrameMask mask;
     int w = frame_px(100, dpi), h = frame_px(70, dpi);
-    int l = padded_frame(dpi) - 1, r = w - 1 - l, b = h - 1 - l;
+    int t = (dpi + 48) / 96;
+    int l = padded_frame(dpi) - t, r = w - 1 - l, b = h - 1 - l;
     mask.reset(p, w, h, dpi);
-    constexpr u32 paper = 0xffabcdef, stroke = 0xff204060;
+    constexpr u32 paper = 0xffabcdef, stroke = 0x662f2f2f;
     std::vector<u32> row(w), partial(w);
     bool mixed = false;
     for (int y = 0; y < h; ++y) {
@@ -28,17 +29,21 @@ static void check_mask(int dpi) {
             auto pixel = row[x], alpha = pixel >> 24;
             assert(pixel == row[w - 1 - x]);
             if (x < l || x > r || y > b) assert(pixel == 0);
-            if (alpha && alpha != 255) mixed = true;
+            if (alpha && alpha != 255 && alpha != 102) mixed = true;
             for (int i : {0, 8, 16}) assert(((pixel >> i) & 255) <= alpha);
         }
-        if (!y || y == b) assert(!row[l] && row[w / 2] == stroke);
-        if (y == b - 1) assert(!row[l + 1]); // first client pixel at the bottom corner
-        if (y == h / 2) assert(row[l] == stroke && row[l + 1] == paper);
+        if (y < t || (y <= b && y > b-t)) assert(row[w/2] == stroke);
+        if (y == t || y == b-t) assert(row[w/2] == paper);
+        if (y == b-t) assert(!row[l+t]); // first client pixel at the bottom corner
+        if (y == h/2) {
+            for (int i = 0; i < t; ++i) assert(row[l+i] == stroke);
+            assert(row[l+t] == paper);
+        }
     }
     assert(mixed);
     mask.reset(p, w, h, dpi, true);
     mask.apply(row.data(), 0, 0, w);
-    assert(row[l] == stroke);
+    assert(row[l] == 0xff757575);
     mask.reset(p, 1, 1, dpi);
     mask.apply(row.data(), 0, 0, 1);
     assert(row[0] == stroke);
@@ -54,6 +59,17 @@ int main() {
     // pixels observable even at the seams of the caption/button strip.
     for (int dpi : {96, 120, 144, 168, 192, 288}) {
         check_mask(dpi);
+        WindowInfo window{};
+        window.width = 640;
+        window.style = state.style;
+        window.dpi = dpi;
+        auto layout = caption_layout(window, frame_metrics(window.style, 0, dpi), FrameMode::Composited);
+        assert(layout.icon.left == 2 * padded_frame(dpi));
+        assert(layout.text.left == layout.icon.right + frame_px(5, dpi));
+        if (dpi == 192) {
+            assert(layout.icon.left - frame_margin(state.style, 0, dpi) == 15);
+            assert(layout.text.left - frame_margin(state.style, 0, dpi) == 57);
+        }
         auto m = frame_metrics(state.style, state.exstyle, dpi);
         int buttons = m.border + 3 * m.button;
         int bottom = m.border + frame_px(scroll_thickness + 4, dpi) + menu_bar_height(dpi);

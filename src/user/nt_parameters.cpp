@@ -11,6 +11,7 @@
 #include "vm.hpp"
 
 namespace nt {
+bool publish_caption_atlas(const CaptionAtlas& atlas);
 namespace {
 struct NonClientMetrics {
     u32 size;
@@ -50,7 +51,7 @@ u64 parameters(Call& c, u32 dpi) {
         if (size > 4 || ptr) return fail(87);
         return ok(client().set_theme_hook(2 + size)) ? 1 : fail(5);
     case 0x10001: // theme host accent; CLR_INVALID restores the profile default
-        if ((size > 0xffffff && size != UINT32_MAX) || ptr) return fail(87);
+        if ((size > 0x1ffffff && size != UINT32_MAX) || ptr) return fail(87);
         return ok(client().set_theme_hook(7, size)) ? 1 : fail(5);
     case 0x10002: { // Publisher's borrowed bitmap and optional IST_SIZE rule.
         if (size >= UserShared::image_count || ptr > UINT32_MAX) return fail(87);
@@ -66,6 +67,12 @@ u64 parameters(Call& c, u32 dpi) {
         if (size > 1 || ptr) return fail(87);
         preload_theme_dpi = size != 0;
         return 1;
+    case 0x10004: {
+        if (size != sizeof(CaptionAtlas) || !AddressSpace::get().readable(ptr, size)) return fail(87);
+        CaptionAtlas atlas;
+        std::memcpy(&atlas, gp<void>(ptr), sizeof(atlas));
+        return publish_caption_atlas(atlas) ? 1 : fail(87);
+    }
     case 0x42: { // SPI_GETHIGHCONTRAST, x64 HIGHCONTRASTW
         struct HighContrast { u32 size, flags; u64 scheme; };
         if (size != sizeof(HighContrast)) return fail(87);

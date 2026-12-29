@@ -424,7 +424,8 @@ struct NtSession {
     bool resolve_frame();
     bool switch_theme(bool active, int profile = -1);
     u32 accent = UINT32_MAX;
-    void set_accent(u32 value);
+    bool frame_accent = false;
+    void set_accent(u32 value, bool frame);
     void notify_theme(bool colors, bool theme);
 };
 
@@ -454,6 +455,7 @@ struct KernelState {
         std::erase_if(session.bitmaps, [&](const auto& pair) { return pair.second.producer == ps.proc->pid; });
         if (session.theme_publisher == ps.proc->pid) {
             session.switch_theme(false);
+            session.user_table->clear_glyphs();
             for (unsigned i = 0; i < UserShared::image_count; ++i) session.user_table->set_theme_image(i, 0);
             auto& control = session.theme_control;
             auto parent = kernel().ns().remove(control->name, control.get());

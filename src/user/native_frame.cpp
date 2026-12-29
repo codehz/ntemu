@@ -118,22 +118,28 @@ Basic basic_style(const WindowInfo& w, bool active) {
 struct Hover { u64 hwnd; int button; };
 thread_local Hover hover{};
 
-// A two-color DIB publishes the background and symbol together, even on
-// the immediate GetWindowDC used during capture. Its palette is RGB, not BGR.
+// The session mapping stays read-only even inside the guest callback.
 struct Modern {
     u32 background, ink, disabled, hot, pressed;
     int side, stroke, inset;
     bool active;
     u8* bits;
+    const CaptionGlyphs* atlas;
 };
 
 Modern modern_style(const WindowInfo& w, bool active, u8* bits) {
     bool dark = system_dark();
-    return {dark ? (active ? 0x202020u : 0x2b2b2bu) : (active ? 0xffffffu : 0xf3f3f3u),
-            dark ? (active ? 0xffffffu : 0xaaaaaau) : (active ? 0x171717u : 0x707070u),
+    // uDWM UpdateButtonVisuals selects the highest available DPI plateau.
+    unsigned bank = (dark ? 4 : 0) + (w.dpi >= 192 ? 3 : w.dpi >= 144 ? 2 : w.dpi >= 120 ? 1 : 0);
+    auto view = user_view();
+    bool ready = __atomic_load_n(&view->glyph_banks, __ATOMIC_ACQUIRE) & (1u << bank);
+    // Mica fallback tint. Inactive text is 40% foreground on 60% tint.
+    u32 tint = dark ? 32 : 243, text = dark ? 255 : 0;
+    if (!active) text = (3*tint + 2*text) / 5;
+    return {tint * 0x010101, text * 0x010101,
             dark ? 0x606060u : 0xbababau, dark ? 0x393939u : 0xe5e5e5u,
             dark ? 0x484848u : 0xccccccu, frame_px(10, w.dpi), frame_px(1, w.dpi),
-            w.exstyle & 0x200 ? client_edge : 0, active, bits};
+            w.exstyle & 0x200 ? client_edge : 0, active, bits, ready ? &view->caption_glyphs[bank] : nullptr};
 }
 
 size_t button_bytes(Rect r) {
@@ -141,7 +147,7 @@ size_t button_bytes(Rect r) {
 }
 
 __attribute__((ms_abi, no_stack_protector))
-void modern_button(const Api& a, const Modern& m, u64 dc, Rect r, u32 flags, int state) {
+void modern_button(const Api& a, const Modern& m, u64 dc, Rect r, u32 flags, int state, bool tracking = false) {
     int width = r.right-r.left, height = r.bottom-r.top-m.inset;
     int stride = ((width+31)/32)*4, n = m.side, t = m.stroke;
     u32 face = m.background, ink = m.ink;
@@ -154,6 +160,38 @@ void modern_button(const Api& a, const Modern& m, u64 dc, Rect r, u32 flags, int
         }
         else face = state == 3 ? m.pressed : m.hot;
     }
+    if (m.atlas) {
+        const auto& strip = m.atlas->glyph[glyph];
+        int w = strip.width, h = strip.height;
+        if (w <= width && h <= height) {
+            if (tracking || face != m.background) {
+                // CreateSolidBrush takes COLORREF, unlike a DIB pixel.
+                auto brush = a.brush((face >> 16) | (face & 0xff00) | ((face & 255) << 16));
+                if (!brush) return;
+                r.bottom = r.top + height;
+                a.fill(dc, &r, brush);
+                a.remove(brush);
+            }
+            // Flatten premultiplied pixels onto a fresh face, never onto the
+            // previous hover state. Keep the DIB small even at very high DPI.
+            const auto* src = strip.pixels[flags & 0x100 ? 3 : state-1];
+            u32 pixels[24*20];
+            unsigned opacity = !m.active && state == 1 ? 2 : 5;
+            for (int i = 0; i < w*h; ++i) {
+                u32 p = src[i], dest = 0, inv = 5*255 - (p >> 24)*opacity;
+                for (int shift = 0; shift < 24; shift += 8) {
+                    u32 channel = ((p >> shift) & 255)*opacity*255 + ((face >> shift) & 255)*inv;
+                    dest |= ((channel + 637) / (5*255)) << shift;
+                }
+                pixels[i] = dest;
+            }
+            BitmapInfoHeader header{sizeof(header), w, -h, 1, 32, 0, u32(w*h*4), 0, 0, 0, 0};
+            a.dib(dc, r.left+(width-w+1)/2, r.top+(height-h+1)/2, w, h, 0, 0, w, h,
+                  pixels, &header, 0, 0xcc0020);
+            return;
+        }
+    }
+    // Missing/incompatible themes retain the procedural two-color symbols.
     struct { BitmapInfoHeader header; u32 palette[2]; } image{
         {sizeof(BitmapInfoHeader), width, -height, 1, 1, 0, u32(stride*height), 0, 0, 2, 0}, {face, ink}};
     // No libc calls from the guest stack.
@@ -331,7 +369,7 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
                         api.remove(brush);
                     }
                 }
-                if (p->modern.background) modern_button(api, p->modern, dc, r, p->state, pressed ? 3 : 1);
+                if (p->modern.background) modern_button(api, p->modern, dc, r, p->state, pressed ? 3 : 1, true);
                 else draw_button(api, b, theme, dc, r, p->state, pressed ? 3 : 1);
                 api.release_dc(hwnd, dc);
             }
@@ -548,7 +586,7 @@ u64 track_caption_button(Call& c, const WindowInfo& w, int hit, u64 point) {
     if (w.tid != t_self->tid || i >= m.buttons || !button_enabled(w, i)) return 0;
     auto mode = frame_visual(w);
     bool modern = mode == FrameMode::Composited;
-    if (modern && !api.dib) return 0;
+    if (modern && (!api.dib || !api.brush || !api.remove)) return 0;
     auto r = caption_layout(w, m, mode).buttons[i];
     auto client_area = frame_insets(w);
     size_t size = sizeof(Track) + (modern ? button_bytes(r) : 0);

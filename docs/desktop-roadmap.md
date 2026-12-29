@@ -161,9 +161,11 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 浅色 Basic 窗口的两个上角在合成桌面上透出后方内容，仍可从透明处拖动缩放。最大化、经典边框和应用自定义窗口区域不套用圆角。`tests/resize_x11.py --basic` 在 Xvfb 检查两角透明度、矩形命中与缩放预览，`tests/resize_wayland.py --basic` 在隔离 Sway 检查显示效果。无合成器的 X11 不显示透明效果，未做实体桌面人工验收。
 
-**UX8 可选合成边框（CF0–CF8）**：`NTEMU_THEME=1 NTEMU_FRAME=composited` 为标准顶层窗口和对话框启用平面标题栏、浅深色按钮、细描边及四角裁剪。透明侧边、底边和圆角保留原有矩形命中、客户区及子窗口布局。最大化不裁圆角；显式区域、分层窗口不叠加轮廓。未开启主题仍为经典，单开主题或无合成器的 X11 为 Basic，高对比度优先。此选项不宣告 DWM API 可用，不含阴影和背景模糊。
+**UX8 可选合成边框（CF0–CF13）**：`NTEMU_THEME=1 NTEMU_FRAME=composited` 为标准顶层窗口和对话框启用平面标题栏、浅深色按钮、细描边及四角裁剪。透明侧边、底边和圆角保留原有矩形命中、客户区及子窗口布局。最大化不裁圆角；显式区域、分层窗口不叠加轮廓。未开启主题仍为经典，单开主题或无合成器的 X11 为 Basic，高对比度优先。此选项不宣告 DWM API 可用，不含阴影和背景模糊。
 
-`tests/windows_frame.py` 供活动 Win11 桌面测量；1 像素描边、8 DIP 半径和 46 DIP 普通标题按钮为设计值，未做原生合成桌面对照。`make user-theme` 和 `user_seamless --composited` 检查 headless 下的模式选择、按钮命中和客户区保护。`tests/resize_x11.py --composited` 在 Xvfb 加合成器检查透明度、八方向输入和预览，`--fallback` 检查无合成器回退；`tests/resize_wayland.py --composited` 在隔离的 Sway headless 检查窗口大小、圆角和输入。原版记事本、注册表编辑器在 Sway headless 96 DPI 下检查缩放预览和重绘。未验收实体显示器、XWayland 窗口管理器或真实多屏。
+CF9–CF12 对照 Win11 26100.9278 的 uDWM 和 200% 记事本截图：默认描边为 40% 不透明的 `#757575`，按 DPI 取整（200% 为 2 像素），平铺时不透明。仅在 DWM 开启强调色边框时使用激活强调色。标题栏使用 Mica 浅深色回退色 `#F3F3F3`、`#202020`，不采样壁纸；失活文字保留 40% 前景色。普通图标后留 5 DIP，按钮取自原版 Aero 的 DWMWindow 图集，缺失时用程序化符号。8 DIP 窗口半径和 46 DIP 普通按钮宽度仍是近似值。
+
+CF13：`tests/windows_frame.py` 供活动 Win11 桌面测量。`make user-theme` 检查 headless 模式选择、PMv2 浅深色最大化图形、按钮命中和客户区保护。`tests/resize_x11.py --composited` 在 Xvfb 加合成器检查预乘描边、八方向输入和预览，`--fallback` 检查无合成器回退；`tests/resize_wayland.py --composited` 在隔离的 Sway headless 检查窗口大小、圆角和输入。原版记事本、注册表编辑器在 Sway headless 检查缩放预览和重绘。未验收实体显示器、XWayland 窗口管理器或真实多屏。
 
 系统菜单随 Windows 界面语言显示，保留原版菜单的助记键和快捷键。各窗口独立保存应用对菜单的修改，重置后重新加载语言资源。`user_menu` 在 headless 下逐项对照原版菜单，并检查助记键、重置和销毁；`user_seamless` 检查边框像素、命中、捕获和系统命令。Xvfb 在 96/192 DPI 检查拖出取消、弹出菜单和关闭；`tests/resize_x11.py` 对比调整大小前后各边的亮边与暗边。语言资源实测为简体中文，未做实体桌面验收与跨屏缩放。
 

@@ -290,6 +290,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::RegisterThemeHook:
+        case Op::PublishCaptionGlyphs:
         case Op::PublishSessionBitmap:
         case Op::FetchSessionBitmap:
         case Op::ClearSessionBitmap: {
@@ -298,6 +299,14 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (proc == ss.procs.end() || proc->second->exited) return reply_status(conn, st::INVALID_HANDLE);
             auto& session = ss.sessions.entries.at(proc->second->proc->session_id);
             auto& table = session.bitmaps;
+            if (op == Op::PublishCaptionGlyphs) {
+                if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+                u32 bank = in.r32();
+                if (!in.ok || in.n - in.at != sizeof(CaptionGlyphs) ||
+                    !session.user_table->publish_glyphs(bank, in.p + in.at))
+                    return reply_status(conn, st::INVALID_PARAMETER);
+                return reply_status(conn, st::SUCCESS);
+            }
             if (op == Op::RegisterThemeHook) {
                 u8 command = in.r8();
                 if (!in.ok || command >= 8 + UserShared::image_count) return reply_status(conn, st::INVALID_PARAMETER);
@@ -356,9 +365,10 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                 }
                 if (command == 7) {
                     auto accent = in.r32();
-                    if (!in.ok || (accent > 0xffffff && accent != UINT32_MAX))
+                    if (!in.ok || (accent > 0x1ffffff && accent != UINT32_MAX))
                         return reply_status(conn, st::INVALID_PARAMETER);
-                    session.set_accent(accent);
+                    session.set_accent(accent == UINT32_MAX ? accent : accent & 0xffffff,
+                                       accent != UINT32_MAX && (accent & 0x1000000));
                     return reply_status(conn, st::SUCCESS);
                 }
                 if (command >= 2) active = command != 4;
