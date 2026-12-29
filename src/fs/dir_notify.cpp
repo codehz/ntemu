@@ -2,12 +2,18 @@
 #include <sys/inotify.h>
 #include <unistd.h>
 #include <algorithm>
+#include <fcntl.h>
 #include <cstring>
 #include <filesystem>
 
 namespace nt {
-DirectoryWatch::DirectoryWatch(int directory, u32 filter, bool tree)
+DirectoryWatch::DirectoryWatch(int directory, u32 filter, bool tree, bool retain)
     : filter(filter), tree(tree), root("/proc/self/fd/" + std::to_string(directory) + "/") {
+    if (retain) {
+        retained = ::fcntl(directory, F_DUPFD_CLOEXEC, 0);
+        if (retained < 0) return;
+        root = "/proc/self/fd/" + std::to_string(retained) + "/";
+    }
     fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (fd >= 0 && !add("")) {
         ::close(fd);
@@ -17,6 +23,7 @@ DirectoryWatch::DirectoryWatch(int directory, u32 filter, bool tree)
 
 DirectoryWatch::~DirectoryWatch() {
     if (fd >= 0) ::close(fd);
+    if (retained >= 0) ::close(retained);
 }
 
 bool DirectoryWatch::add(const std::string& prefix) {

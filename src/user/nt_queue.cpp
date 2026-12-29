@@ -4,6 +4,7 @@
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "theme_paint.hpp"
+#include "shell_view.hpp"
 
 namespace nt {
 void input_message(PostedMessage& msg);
@@ -76,6 +77,23 @@ u64 receive(Call& c, bool blocking) {
             auto& m = reply.msg;
             input_message(m);
             bool removed = blocking || (request.flags & 1);
+            bool timer = m.message == 0x118 && m.wparam == folder_timer;
+            bool shortcut = m.message == 0x100 && (m.wparam == 0x71 || m.wparam == 0x74);
+            if (removed && (timer || shortcut) && watches_folder(m.hwnd)) {
+                if (!timer || folder_changed(m.hwnd)) {
+                    auto list = lookup(m.hwnd);
+                    // F2 belongs to DefView; F5 belongs to its host dialog.
+                    if (!list.error) {
+                        if (m.wparam == 0x71) post(t_self->tid, 0x111, 0x7012, 0, list.window.parent);
+                        else {
+                            auto view = lookup(list.window.parent);
+                            if (!view.error && view.window.parent)
+                                post(t_self->tid, 0x111, 0xa006, 0, view.window.parent);
+                        }
+                    }
+                }
+                continue;
+            }
             if (removed) observe_removed_message(m);
             // Nonclient updates are sent, not posted. Let the guest override
             // the standard frame before resuming the interrupted message pump.

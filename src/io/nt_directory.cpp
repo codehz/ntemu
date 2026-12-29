@@ -221,7 +221,7 @@ NTSTATUS query_directory(Call& c, bool extended) {
             std::memset(gp<void>(buf + used), 0, padded);
             fill_directory_entry(cls, buf + used, index++, name, sb, bi, name_off);
             if (capture && sb.st_ino && batch.size() < 4096)
-                batch.push_back({name, sb.st_dev, sb.st_ino});
+                batch.push_back({name, sb.st_dev, sb.st_ino, bi.CreationTime});
             prev_off = used;
             used += padded;
             ++count;
@@ -233,12 +233,13 @@ NTSTATUS query_directory(Call& c, bool extended) {
         }
     }
     ::lseek(f->fd, resume, SEEK_SET);
+    if (capture && restart && !count) messages::collect_files(batch, true, f->fd);
     if (!count) {
         s = first ? st::NO_SUCH_FILE : st::NO_MORE_FILES;
         complete_plain(event, iosb, s, 0);
         return s;
     }
-    if (capture) messages::collect_files(batch, restart);
+    if (capture) messages::collect_files(batch, restart, f->fd);
     complete_plain(event, iosb, st::SUCCESS, used);
     return st::SUCCESS;
 }

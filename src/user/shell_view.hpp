@@ -1,11 +1,13 @@
 #pragma once
 #include "registry.hpp"
 #include "syscall.hpp"
+#include <memory>
 
+namespace nt { struct DirectoryWatch; }
 namespace nt::messages {
 struct IconFile {
     std::u16string name;
-    u64 volume, id;
+    u64 volume, id, created;
 };
 struct FolderFlags {
     u32 flags = 0;
@@ -14,10 +16,14 @@ struct FolderFlags {
     std::u16string bag;
     std::vector<u8> positions;
     std::vector<IconFile> files;
+    std::shared_ptr<DirectoryWatch> watch;
     void observe(const std::u16string& key, const RegValue& value, u64 object);
 };
 extern thread_local FolderFlags initializing_folder;
-void collect_files(std::vector<IconFile>& batch, bool restart);
+void collect_files(std::vector<IconFile>& batch, bool restart, int fd);
+bool folder_changed(u64 hwnd);
+bool watches_folder(u64 hwnd);
+constexpr u64 folder_timer = 0x4e54464c;
 bool collecting_files();
 void remember_grid(const std::u16string& key, u64 object, u8 flags);
 void attach_icons(u64 hwnd, FolderFlags& folder);

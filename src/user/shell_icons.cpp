@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include "dir_notify.hpp"
+#include <sys/stat.h>
+#include <fcntl.h>
 
 namespace nt::messages {
 namespace {
@@ -36,6 +39,7 @@ struct Layout {
     std::u16string bag;
     std::vector<Position> items;
     std::vector<IconFile> files;
+    std::shared_ptr<DirectoryWatch> watch;
     bool dirty = false;
     bool pending = false;
 };
@@ -59,6 +63,67 @@ void identify(const Layout& layout, Position& pos) {
         pos.id = match->id;
         pos.hidden_extension = match->name != name;
     }
+}
+
+// Keep a bounded per-user history without paths or filenames. Only a
+// matching volume, file ID and creation time may cross a folder boundary.
+struct Placement {
+    u64 volume, id, created;
+    Point point;
+    u32 dpi, hidden;
+};
+
+void transfer(Layout& layout, bool saving) {
+    if (layout.files.empty()) return;
+    cm::Request open;
+    open.op = saving ? cm::Command::Create : cm::Command::Open;
+    open.name = std::u16string(u"\\Registry\\User\\") + kCurrentUserSid + u"\\Software\\Ntemu";
+    open.access = saving ? 3 : 1;
+    cm::Reply key;
+    if (!ok(cm::call(open, key))) return;
+    cm::Request request;
+    request.op = cm::Command::QueryValue;
+    request.key = key.object;
+    request.name = u"ShellIconLocations";
+    cm::Reply reply;
+    std::vector<Placement> records;
+    if (ok(cm::call(request, reply)) && reply.values.size() == 1) {
+        auto& value = reply.values.front();
+        if (value.type == 3 && !value.data.empty() && value.data.size() <= limit*sizeof(Placement) &&
+            value.data.size()%sizeof(Placement) == 0) {
+            records.resize(value.data.size()/sizeof(Placement));
+            std::memcpy(records.data(), value.data.data(), value.data.size());
+        }
+    }
+    for (auto& file : layout.files) {
+        if (!file.created || !file.id) continue;
+        auto same = [&](const auto& entry) { return entry.volume == file.volume && entry.id == file.id; };
+        auto pos = std::find_if(layout.items.begin(), layout.items.end(), same);
+        if (saving) {
+            if (pos == layout.items.end()) continue;
+            std::erase_if(records, same);
+            records.push_back({file.volume, file.id, file.created, pos->point, pos->dpi, pos->hidden_extension});
+            continue;
+        }
+        auto record = std::find_if(records.begin(), records.end(), same);
+        if (record == records.end() || record->created != file.created || record->dpi < 48 || record->dpi > 768 ||
+            u32(record->point.x) > 65535 || u32(record->point.y) > 65535) continue;
+        if (pos == layout.items.end()) {
+            if (layout.items.size() == limit) continue;
+            layout.items.emplace_back();
+            pos = layout.items.end()-1;
+        }
+        *pos = {record->point, record->dpi, {}, record->hidden, file.volume, file.id};
+    }
+    if (saving && !records.empty()) {
+        if (records.size() > limit) records.erase(records.begin(), records.end()-limit);
+        request.op = cm::Command::SetValue;
+        request.type = 3;
+        request.data.resize(records.size()*sizeof(Placement));
+        std::memcpy(request.data.data(), records.data(), request.data.size());
+        cm::call(request, reply);
+    }
+    client().release_object(key.object);
 }
 
 struct Member {
@@ -265,6 +330,7 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
                     else if (layout.items.size() < limit) layout.items.push_back(p);
                     layout.dirty = true;
                 }
+                transfer(layout, true);
             }
             u64 base = ptr, size = 0;
             vm.free(base, size, 0x8000);
@@ -291,12 +357,23 @@ void icons_reflowed(u64 hwnd) {
     if (it != layouts.end() && !it->second.items.empty()) it->second.pending = true;
 }
 
+static void reconcile(Layout& layout);
+
 void attach_icons(u64 hwnd, FolderFlags& folder) {
     auto& layout = layouts[hwnd];
     layout.bag = folder.bag;
     layout.files = std::move(folder.files);
+    layout.watch = std::move(folder.watch);
+    if (layout.watch && layout.watch->fd >= 0) {
+        QueueRequest timer{QueueOp::SetTimer};
+        timer.flags = 1;
+        timer.msg.hwnd = hwnd;
+        timer.msg.wparam = folder_timer;
+        timer.first = 200;
+        client().user_queue(timer);
+    }
     auto& data = folder.positions;
-    if (data.size() < sizeof(u32)) return;
+    if (data.size() < sizeof(u32)) return reconcile(layout);
     u32 header;
     std::memcpy(&header, data.data(), sizeof(header));
     if (header == format) {
@@ -310,8 +387,13 @@ void attach_icons(u64 hwnd, FolderFlags& folder) {
         for (size_t i = 0; i < layout.items.size(); ++i)
             std::memcpy(&layout.items[i], data.data() + i*sizeof(LegacyPosition), sizeof(LegacyPosition));
     }
+    reconcile(layout);
+}
+
+static void reconcile(Layout& layout) {
+    transfer(layout, false);
     std::erase_if(layout.items, [&](Position& p) {
-        if (p.id && !layout.files.empty()) {
+        if (p.id && (layout.watch || !layout.files.empty())) {
             auto match = std::find_if(layout.files.begin(), layout.files.end(), [&](const IconFile& f) {
                 return f.volume == p.volume && f.id == p.id;
             });
@@ -325,6 +407,40 @@ void attach_icons(u64 hwnd, FolderFlags& folder) {
                u32(p.point.x) > 65535 || u32(p.point.y) > 65535;
     });
     layout.pending = !layout.items.empty();
+}
+
+bool watches_folder(u64 hwnd) { return layouts.contains(hwnd); }
+
+bool folder_changed(u64 hwnd) {
+    auto it = layouts.find(hwnd);
+    if (it == layouts.end() || !it->second.watch) return false;
+    auto& layout = it->second;
+    alignas(8) u8 changes[16384];
+    u32 used = 0;
+    auto status = layout.watch->collect(reinterpret_cast<u64>(changes), sizeof(changes), 1, used);
+    if (status == st::NOTIFY_ENUM_DIR) return true;
+    if (!used || !ok(status)) return false;
+    for (u32 offset = 0; offset < used;) {
+        u32 header[3];
+        std::memcpy(header, changes + offset, sizeof(header));
+        std::u16string name(reinterpret_cast<char16_t*>(changes + offset + 12), header[2]/2);
+        std::erase_if(layout.files, [&](const IconFile& f) { return f.name == name; });
+        if (header[1] == 1 || header[1] == 5) {
+            auto path = narrow(name);
+            int dir = layout.watch->retained;
+            struct stat sb{};
+            struct statx sx{};
+            if (!::fstatat(dir, path.c_str(), &sb, AT_SYMLINK_NOFOLLOW) && layout.files.size() < 4096) {
+                bool have = !::statx(dir, path.c_str(), AT_SYMLINK_NOFOLLOW, STATX_BTIME, &sx);
+                auto info = basic_with_statx(sb, have ? &sx : nullptr);
+                layout.files.push_back({std::move(name), sb.st_dev, sb.st_ino, info.CreationTime});
+            }
+        }
+        if (!header[0]) break;
+        offset += header[0];
+    }
+    reconcile(layout);
+    return true;
 }
 
 void forget_icons(u64 hwnd) { layouts.erase(hwnd); }

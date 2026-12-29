@@ -4,6 +4,7 @@
 #include "cm_rpc.hpp"
 #include <atomic>
 #include <mutex>
+#include "dir_notify.hpp"
 
 namespace nt::messages {
 namespace {
@@ -18,6 +19,7 @@ constexpr u32 command_arrange = 0x7071, command_grid = 0x7074;
 std::mutex enumeration_lock;
 std::atomic<unsigned> enumerating;
 std::vector<IconFile> enumeration;
+std::shared_ptr<DirectoryWatch> directory_watch;
 
 void restore(u64 dialog, FolderFlags& folder) {
     auto flags = folder.flags;
@@ -42,11 +44,13 @@ thread_local FolderFlags initializing_folder;
 
 bool collecting_files() { return enumerating == 1; }
 
-void collect_files(std::vector<IconFile>& batch, bool restart) {
+void collect_files(std::vector<IconFile>& batch, bool restart, int fd) {
     std::lock_guard lock(enumeration_lock);
     if (enumerating != 1) return;
-    if (restart) enumeration = std::move(batch);
-    else for (auto& file : batch) {
+    if (restart) {
+        enumeration = std::move(batch);
+        directory_watch = std::make_shared<DirectoryWatch>(fd, 3, false, true);
+    } else for (auto& file : batch) {
         if (enumeration.size() >= 4096) break;
         enumeration.push_back(std::move(file));
     }
@@ -110,12 +114,16 @@ u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
         std::lock_guard lock(enumeration_lock);
         ++enumerating;
         enumeration.clear();
+        directory_watch.reset();
     }
     return call_window_proc(c, w, 0x110, wp, lp,
         [previous = std::move(previous), dialog = w.hwnd](Call&, u64 result) mutable {
             {
                 std::lock_guard lock(enumeration_lock);
-                if (--enumerating == 0) initializing_folder.files = std::move(enumeration);
+                if (--enumerating == 0) {
+                    initializing_folder.files = std::move(enumeration);
+                    initializing_folder.watch = std::move(directory_watch);
+                }
             }
             auto pending = std::move(initializing_folder);
             initializing_folder = std::move(previous);
