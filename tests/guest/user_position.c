@@ -17,6 +17,9 @@ __declspec(dllimport) BOOL EndDeferWindowPos(HANDLE);
 __declspec(dllimport) HANDLE GetWindow(HANDLE, unsigned);
 typedef struct { int x, y; } Point;
 __declspec(dllimport) HANDLE WindowFromPoint(Point);
+__declspec(dllimport) int SetWindowLongW(HANDLE, int, int);
+__declspec(dllimport) int GetWindowLongW(HANDLE, int);
+static unsigned phase, before;
 
 static HANDLE parent;
 static unsigned shown, hidden, changing, changed, sizes, moves, last_size, last_move, type;
@@ -25,6 +28,23 @@ static int limit;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (hwnd == parent) {
         switch (msg) {
+        case 0x7c:
+        case 0x7d:
+            if (phase) {
+                unsigned* style = (unsigned*)lp;
+                CHECK((int)wp == -16 && style[0] == before);
+                if (msg == 0x7c) {
+                    CHECK(phase == 1 && style[1] == (before | 0x100));
+                    CHECK((unsigned)GetWindowLongW(hwnd, -16) == before);
+                    style[1] |= 0x200;
+                    phase = 2;
+                } else {
+                    CHECK(phase == 2 && style[1] == (before | 0x300));
+                    CHECK((unsigned)GetWindowLongW(hwnd, -16) == style[1]);
+                    phase = 0;
+                }
+            }
+            break;
         case 0x18: if (wp) ++shown; else ++hidden; break;
         case 0x24:
             if (limit) {
@@ -66,6 +86,10 @@ void mainCRTStartup(void) {
     CHECK(parent && GetClientRect(parent, &initial) && initial.right > 0 && initial.bottom > 0);
     CHECK(!ShowWindow(parent, 10) && sizes == 1);
     CHECK(last_size == ((unsigned)initial.bottom << 16 | (unsigned)initial.right));
+    before = GetWindowLongW(parent, -16);
+    phase = 1;
+    CHECK((unsigned)SetWindowLongW(parent, -16, before | 0x100) == before && !phase);
+    CHECK((unsigned)GetWindowLongW(parent, -16) == (before | 0x300));
     CHECK(DestroyWindow(parent));
     // A stale saved rectangle can be passed at creation and again on show.
     parent = CreateWindowExW(0, name, L"Restore", 0xcf0000, 0, 0, 5, 5, 0, 0, instance, 0);

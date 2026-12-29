@@ -1,0 +1,86 @@
+#include "message_internal.hpp"
+#include "shell_view.hpp"
+#include <cstring>
+#include "cm_rpc.hpp"
+
+namespace nt::messages {
+namespace {
+// ComDlgLegacy restores the view mode and icon size, but initializes the
+// list with auto arrange on and snap to grid off. Reconcile the two bits
+// after the dialog's initial show/layout has finished resetting the list.
+constexpr u32 auto_arrange = 1, snap_to_grid = 4;
+constexpr u32 command_arrange = 0x7071, command_grid = 0x7074;
+
+void restore(u64 dialog, u32 flags) {
+    WindowRequest req{};
+    req.op = WindowOp::Find;
+    req.window.parent = dialog;
+    req.window.class_name = u"SHELLDLL_DefView";
+    auto view = client().window(req).value;
+    if (!view) return;
+    req.window.parent = view;
+    req.window.class_name = u"SysListView32";
+    auto list = lookup(client().window(req).value);
+    if (list.error || list.window.tid != t_self->tid || (list.window.style & 3)) return;
+    if (!(flags & auto_arrange)) post(t_self->tid, 0x111, command_arrange, 0, view);
+    if (flags & snap_to_grid) post(t_self->tid, 0x111, command_grid, 0, view);
+}
+} // namespace
+
+thread_local FolderFlags initializing_folder;
+
+bool legacy_folder(const std::u16string& key) {
+    auto path = upcase(key);
+    // Shell also reads AggregateResults after the folder-type GUID. Its
+    // flags describe search results, not the directory being displayed.
+    return path.find(u"\\SHELL\\BAGS\\") != path.npos && path.find(u"\\COMDLGLEGACY\\{") != path.npos &&
+           path.ends_with(u"}");
+}
+
+void FolderFlags::observe(const std::u16string& key, const RegValue& value, u64 object) {
+    if (value.type != 4 || value.data.size() != 4 || value.name.size() != 6 ||
+        upcase(value.name) != u"FFLAGS" || !legacy_folder(key)) return;
+    std::memcpy(&flags, value.data.data(), sizeof(flags));
+    cm::Request read;
+    read.op = cm::Command::QueryValue;
+    read.key = object;
+    read.name = u"NtemuSnapToGrid";
+    cm::Reply reply;
+    if (ok(cm::call(read, reply)) && reply.values.size() == 1) {
+        const auto& grid = reply.values.front();
+        if (grid.type == 4 && grid.data.size() == 4) {
+            u32 bit;
+            std::memcpy(&bit, grid.data.data(), sizeof(bit));
+            if (bit <= 1) flags = (flags & ~snap_to_grid) | (bit ? snap_to_grid : 0);
+        }
+    }
+    found = true;
+}
+
+// The final ComDlgLegacy write narrows FFlags to FWF_AUTOARRANGE alone.
+// Remember the grid bit from the full folder settings on the same handle,
+// without modifying the value read by the Shell or opening another key.
+void remember_grid(const std::u16string& key, u64 object, u8 flags) {
+    if (!legacy_folder(key)) return;
+    cm::Request write;
+    write.key = object;
+    write.op = cm::Command::SetValue;
+    write.name = u"NtemuSnapToGrid";
+    write.type = 4;
+    write.data = {u8(bool(flags & snap_to_grid)), 0, 0, 0};
+    cm::Reply reply;
+    cm::call(write, reply);
+}
+
+u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
+    auto previous = initializing_folder;
+    initializing_folder = {.active = true};
+    return call_window_proc(c, w, 0x110, wp, lp,
+        [previous, dialog = w.hwnd](Call&, u64 result) {
+            auto pending = initializing_folder;
+            initializing_folder = previous;
+            if (pending.found) restore(dialog, pending.flags);
+            return result;
+        });
+}
+} // namespace nt::messages

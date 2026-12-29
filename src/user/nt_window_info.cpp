@@ -166,6 +166,36 @@ u64 window_long(Call& c, WindowOp op, u32 width) {
     req.index = static_cast<i32>(c.arg32(1));
     req.flags = width;
     if (op == WindowOp::SetLong) req.value = width == 4 ? c.arg32(2) : c.arg(2);
+    if (op == WindowOp::SetLong && (req.index == -16 || req.index == -20)) {
+        auto target = lookup(req.window.hwnd);
+        if (target.error) return fail(target.error);
+        auto& w = target.window;
+        u32 old = req.index == -16 ? w.style : w.exstyle;
+        if (w.tid == t_self->tid && w.proc && old != u32(req.value)) {
+            // WM_STYLECHANGING may rewrite styleNew. Keep the STYLESTRUCT
+            // on the guest stack until WM_STYLECHANGED has returned.
+            struct Style { u32 before, after; };
+            auto rsp = c.rsp(), buf = align_down(rsp - sizeof(Style), 16);
+            if (!AddressSpace::get().writable(buf, sizeof(Style))) return fail(1001);
+            *gp<Style>(buf) = {old, u32(req.value)};
+            c.reg(REG_RSP) = buf;
+            return call_window_proc(c, w, 0x7c, req.index, buf,
+                [req, rsp, buf, old](Call& next, u64) mutable -> u64 {
+                    next.reg(REG_RSP) = rsp;
+                    if (!AddressSpace::get().writable(buf, sizeof(Style))) return fail(998);
+                    req.value = gp<Style>(buf)->after;
+                    auto reply = client().window(req);
+                    if (reply.error) return fail(reply.error);
+                    gp<Style>(buf)->before = old;
+                    next.reg(REG_RSP) = buf;
+                    return call_window_proc(next, reply.window, 0x7d, req.index, buf,
+                        [rsp, old](Call& end, u64) {
+                            end.reg(REG_RSP) = rsp;
+                            return old;
+                        });
+                });
+        }
+    }
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     if (op == WindowOp::SetLong && req.index >= 0)

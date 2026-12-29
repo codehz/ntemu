@@ -15,6 +15,7 @@
 #include "registry_transaction.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "user/shell_view.hpp"
 
 namespace nt {
 namespace {
@@ -133,7 +134,15 @@ NTSTATUS mutate(Call& c, Command op, u32 rights) {
         }
     }
     cm::Reply reply;
-    return cm::call(req, reply);
+    s = cm::call(req, reply);
+    if (ok(s) && op == Command::SetValue && req.type == 4 && req.data.size() == 4 &&
+        (req.data[0] & 0x40) && req.name.size() == 6 && upcase(req.name) == u"FFLAGS") {
+        std::shared_ptr<Key> key;
+        cm::Request current;
+        if (ok(key_ref(c.arg(0), rights, current, &key)) && current.key == req.key)
+            messages::remember_grid(key->name, req.key, req.data[0]);
+    }
+    return s;
 }
 
 enum class InternetKey { None, Settings, Lan, WinHttp };
@@ -280,6 +289,8 @@ NTSTATUS query(Call& c, Command op) {
     std::vector<u8> bytes;
     if (value) {
         if (reply.values.size() != 1) return st::UNSUCCESSFUL;
+        if (messages::initializing_folder.active)
+            messages::initializing_folder.observe(key->name, reply.values.front(), req.key);
         s = cm::value_info(cls, reply.values.front(), len, bytes);
     } else {
         s = cm::key_info(cls, reply.key, len, bytes);

@@ -181,6 +181,8 @@ NTSYS(NtUserMessageCall) {
             }
         }
     }
+    if (message == 0x110 && target.window.atom == 0x8002 && target.window.tid == t_self->tid)
+        return initialize_dialog(c, target.window, wp, lp);
     if (target.window.tid == t_self->tid)
         return call_window_proc(c, target.window, message, wp, lp, [](Call&, u64 value) { return value; });
     return send_remote(c, target.window.hwnd, message, wp, lp, false);
