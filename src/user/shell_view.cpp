@@ -2,6 +2,8 @@
 #include "shell_view.hpp"
 #include <cstring>
 #include "cm_rpc.hpp"
+#include <atomic>
+#include <mutex>
 
 namespace nt::messages {
 namespace {
@@ -11,7 +13,13 @@ namespace {
 constexpr u32 auto_arrange = 1, snap_to_grid = 4;
 constexpr u32 command_arrange = 0x7071, command_grid = 0x7074;
 
-void restore(u64 dialog, const FolderFlags& folder) {
+// Windows.Storage enumerates on a pool thread. Only associate a batch
+// when a single dialog is initializing; never mix concurrent pickers.
+std::mutex enumeration_lock;
+std::atomic<unsigned> enumerating;
+std::vector<IconFile> enumeration;
+
+void restore(u64 dialog, FolderFlags& folder) {
     auto flags = folder.flags;
     WindowRequest req{};
     req.op = WindowOp::Find;
@@ -31,6 +39,18 @@ void restore(u64 dialog, const FolderFlags& folder) {
 } // namespace
 
 thread_local FolderFlags initializing_folder;
+
+bool collecting_files() { return enumerating == 1; }
+
+void collect_files(std::vector<IconFile>& batch, bool restart) {
+    std::lock_guard lock(enumeration_lock);
+    if (enumerating != 1) return;
+    if (restart) enumeration = std::move(batch);
+    else for (auto& file : batch) {
+        if (enumeration.size() >= 4096) break;
+        enumeration.push_back(std::move(file));
+    }
+}
 
 bool legacy_folder(const std::u16string& key) {
     auto path = upcase(key);
@@ -71,6 +91,7 @@ void FolderFlags::observe(const std::u16string& key, const RegValue& value, u64 
 void remember_grid(const std::u16string& key, u64 object, u8 flags) {
     if (!legacy_folder(key)) return;
     save_icons(key, object);
+    if (!(flags & 0x40)) return;
     cm::Request write;
     write.key = object;
     write.op = cm::Command::SetValue;
@@ -85,8 +106,17 @@ u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp) {
     auto previous = std::move(initializing_folder);
     initializing_folder = {};
     initializing_folder.active = true;
+    {
+        std::lock_guard lock(enumeration_lock);
+        ++enumerating;
+        enumeration.clear();
+    }
     return call_window_proc(c, w, 0x110, wp, lp,
         [previous = std::move(previous), dialog = w.hwnd](Call&, u64 result) mutable {
+            {
+                std::lock_guard lock(enumeration_lock);
+                if (--enumerating == 0) initializing_folder.files = std::move(enumeration);
+            }
             auto pending = std::move(initializing_folder);
             initializing_folder = std::move(previous);
             restore(dialog, pending);

@@ -17,19 +17,55 @@ struct DragNotice {
     Point start;
 };
 static_assert(offsetof(DragNotice, start) == 44);
-struct Position {
+struct LegacyPosition {
     Point point;
     u32 dpi;
     char16_t name[260];
 };
+struct Position {
+    Point point;
+    u32 dpi;
+    char16_t name[260];
+    u32 hidden_extension;
+    u64 volume, id;
+};
+constexpr u32 format = 0x32434e49; // INC2
+constexpr unsigned limit = 256;
+static_assert(sizeof(LegacyPosition) == 532 && sizeof(Position) == 552);
 struct Layout {
     std::u16string bag;
     std::vector<Position> items;
+    std::vector<IconFile> files;
     bool dirty = false;
     bool pending = false;
 };
 thread_local std::map<u64, Layout> layouts;
 
+std::u16string_view stem(const std::u16string& name) {
+    auto dot = name.rfind(u'.');
+    return std::u16string_view(name).substr(0, dot ? dot : name.size());
+}
+
+void identify(const Layout& layout, Position& pos) {
+    std::u16string_view name(pos.name);
+    const IconFile* match = nullptr;
+    for (const auto& file : layout.files) {
+        if (file.name != name && stem(file.name) != name) continue;
+        if (match) return; // ambiguous display name
+        match = &file;
+    }
+    if (match) {
+        pos.volume = match->volume;
+        pos.id = match->id;
+        pos.hidden_extension = match->name != name;
+    }
+}
+
+struct Member {
+    u32 index;
+    Point original;
+    Position pos;
+};
 struct Api {
     using Send = u64 (__attribute__((ms_abi)) *)(u64, u32, u64, u64);
     using Capture = u64 (__attribute__((ms_abi)) *)(u64);
@@ -45,7 +81,8 @@ struct Api {
     Quit quit;
     Point start;
     i32 width, height;
-    Position position;
+    u32 count;
+    Member members[limit];
 };
 
 // Run under USER32's callback on the guest stack. COMCTL32 has already
@@ -59,8 +96,7 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
         u32 extra[15];
     };
     auto send = api->send;
-    auto& pos = api->position;
-    Point point = pos.point;
+    auto& pos = api->members[0].pos;
     bool grid = send(list, 0x1037, 0, 0) & 0x80000;
     if (restoring) {
         u32 count = send(list, 0x1004, 0, 0);
@@ -74,15 +110,44 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
             if (i == n) break;
         }
         if (index == count) return 0;
-    } else {
-        if (!send(list, 0x1010, index, reinterpret_cast<u64>(&point))) return 0;
-        Point original = point;
-        pos.point = original;
-        Item item{1, index, 0, 0, 0, 0, pos.name, 260, {}};
-        send(list, 0x1073, index, reinterpret_cast<u64>(&item));
+        if (pos.point.x >= api->width || pos.point.y >= api->height) return 0;
+        send(list, 0x1031, index, reinterpret_cast<u64>(&pos.point));
+        return 1;
+    }
+    // Snapshot the whole selection before taking capture. Index zero in
+    // this array is always the grabbed item, not the first selected row.
+    api->count = 1;
+    api->members[0].index = index;
+    if (send(list, 0x102c, index, 2) & 2) { // LVM_GETITEMSTATE, LVIS_SELECTED
+        i32 last = -1;
+        for (;;) {
+            i32 row = send(list, 0x100c, last, 2); // LVM_GETNEXTITEM, LVNI_SELECTED
+            if (row <= last) break;
+            last = row;
+            if (u32(row) == index) continue;
+            if (api->count == limit) return 0;
+            api->members[api->count++].index = row;
+        }
+    }
+    i32 left = 0, top = 0, right = 0, bottom = 0;
+    for (unsigned i = 0; i < api->count; ++i) {
+        auto& member = api->members[i];
+        if (!send(list, 0x1010, member.index, reinterpret_cast<u64>(&member.original))) return 0;
+        Item item{1, member.index, 0, 0, 0, 0, member.pos.name, 260, {}};
+        send(list, 0x1073, member.index, reinterpret_cast<u64>(&item));
+        auto [x, y] = member.original;
+        if (!i || x < left) left = x;
+        if (!i || y < top) top = y;
+        if (!i || x > right) right = x;
+        if (!i || y > bottom) bottom = y;
+    }
+    auto spacing = send(list, 0x1033, 0, 0);
+    i32 cx = grid ? u16(spacing) : 1, cy = grid ? u16(spacing >> 16) : 1;
+    if (!cx || !cy) return 0;
+    bool dropped = false;
+    {
         api->capture(list);
         struct Message { u64 hwnd; u32 code, pad; u64 wp, lp; u32 time; Point pt; u32 extra; } msg;
-        bool dropped = false;
         while (api->owner() == list) {
             auto status = api->get(&msg, 0, 0, 0);
             if (status <= 0) {
@@ -97,51 +162,45 @@ u64 place(u64 list, u32 index, Api* api, u64 restoring) {
                     if (msg.code == 0x200) continue;
                     break;
                 }
-                point.x = original.x + x - api->start.x;
-                point.y = original.y + y - api->start.y;
-                if (msg.code == 0x200) {
-                    // Snapping each intermediate point can displace other items.
-                    if (!grid && point.x >= 0 && point.y >= 0)
-                        send(list, 0x1031, index, reinterpret_cast<u64>(&point));
-                    continue;
+                if (grid && msg.code == 0x200) continue;
+                // Clamp a single delta in whole grid steps, including for
+                // negative moves. Never clamp each member independently.
+                i32 dx = x - api->start.x, dy = y - api->start.y;
+                dx = (dx + (dx < 0 ? -cx/2 : cx/2)) / cx;
+                dy = (dy + (dy < 0 ? -cy/2 : cy/2)) / cy;
+                if (dx < -left/cx) dx = -left/cx;
+                if (dy < -top/cy) dy = -top/cy;
+                if (dx > (api->width-1-right)/cx) dx = (api->width-1-right)/cx;
+                if (dy > (api->height-1-bottom)/cy) dy = (api->height-1-bottom)/cy;
+                for (unsigned i = 0; i < api->count; ++i) {
+                    auto& m = api->members[i];
+                    m.pos.point = {m.original.x + dx*cx, m.original.y + dy*cy};
+                    send(list, 0x1031, m.index, reinterpret_cast<u64>(&m.pos.point));
                 }
+                if (msg.code == 0x200) continue;
                 dropped = true;
                 break;
             }
             api->dispatch(&msg);
         }
         if (api->owner() == list) api->release();
-        if (!dropped) {
-            send(list, 0x1031, index, reinterpret_cast<u64>(&original));
-            return 0;
-        }
     }
-    // COMCTL32 resolves occupied cells. Preserve the grid offset of the
-    // starting icon and round the displacement, not the cursor location.
-    if (!restoring && grid) {
-        auto spacing = send(list, 0x1033, 0, 0);
-        i32 cx = u16(spacing), cy = u16(spacing >> 16);
-        if (cx && cy) {
-            i32 dx = pos.point.x % cx, dy = pos.point.y % cy;
-            point.x = dx + ((point.x - dx + cx/2) / cx) * cx;
-            point.y = dy + ((point.y - dy + cy/2) / cy) * cy;
-            if (point.x > api->width - cx/2) point.x -= cx;
-            if (point.y > api->height - cy/2) point.y -= cy;
-        }
+    for (unsigned i = 0; i < api->count; ++i) {
+        auto& m = api->members[i];
+        if (dropped) send(list, 0x1010, m.index, reinterpret_cast<u64>(&m.pos.point));
+        else send(list, 0x1031, m.index, reinterpret_cast<u64>(&m.original));
     }
-    if (point.x >= api->width || point.y >= api->height) return 0;
-    if (point.x < 0) point.x = 0;
-    if (point.y < 0) point.y = 0;
-    send(list, 0x1031, index, reinterpret_cast<u64>(&point)); // LVM_SETITEMPOSITION32
-    return send(list, 0x1010, index, reinterpret_cast<u64>(&pos.point));
+    return dropped;
 }
 
 u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next, u64 result) {
     auto& vm = AddressSpace::get();
-    auto rsp = c.rsp(), ptr = align_down(rsp - sizeof(Api), 16);
-    if (!vm.writable(ptr, sizeof(Api))) return result;
+    // Keep selection snapshots off the guest stack, including nested restores.
+    auto rsp = c.rsp();
+    u64 ptr = 0, size = sizeof(Api);
+    if (!drag && next >= layouts.at(list.hwnd).items.size()) return result;
+    if (!ok(vm.allocate(ptr, size, 0x3000, 4))) return result;
     auto& api = *gp<Api>(ptr);
-    api = {};
     for (const auto& section : vm.sections()) {
         if (!section->image || !upcase(section->nt_path).ends_with(u"\\SYSTEM32\\USER32.DLL") ||
             vm.section_at(section->mapped_base) != section) continue;
@@ -155,30 +214,33 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
         api.quit = reinterpret_cast<Api::Quit>(pe_export(base, "PostQuitMessage"));
         break;
     }
-    if (!api.send || !api.capture || !api.owner || !api.release || !api.get || !api.dispatch || !api.quit) return result;
+    if (!api.send || !api.capture || !api.owner || !api.release || !api.get || !api.dispatch || !api.quit) {
+        size = 0;
+        vm.free(ptr, size, 0x8000);
+        return result;
+    }
     api.width = list.width;
     api.height = list.height;
     if (drag) {
         api.start = drag->start;
-        api.position.dpi = list.dpi;
     } else {
         auto& items = layouts.at(list.hwnd).items;
-        if (next >= items.size()) return result;
-        api.position = items[next++];
-        auto& p = api.position;
+        auto& p = api.members[0].pos;
+        p = items[next++];
         p.point.x = (i64(p.point.x)*list.dpi + p.dpi/2)/p.dpi;
         p.point.y = (i64(p.point.y)*list.dpi + p.dpi/2)/p.dpi;
     }
     auto entry = list;
     entry.proc = reinterpret_cast<u64>(place);
-    c.reg(REG_RSP) = ptr;
     return call_window_proc(c, entry, drag ? drag->item : 0, ptr, !drag,
-        [rsp, ptr, next, result, hwnd = list.hwnd](Call& end, u64 success) {
+        [rsp, ptr, next, result, hwnd = list.hwnd, dpi = list.dpi](Call& end, u64 success) {
             end.reg(REG_RSP) = rsp;
             auto it = layouts.find(hwnd);
-            if (it == layouts.end()) return result;
-            auto& layout = it->second;
             if (next) {
+                u64 base = ptr, size = 0;
+                AddressSpace::get().free(base, size, 0x8000);
+                if (it == layouts.end()) return result;
+                auto& layout = it->second;
                 if (next < layout.items.size()) {
                     auto target = lookup(hwnd);
                     if (!target.error && target.window.tid == t_self->tid)
@@ -186,15 +248,26 @@ u64 invoke(Call& c, const WindowInfo& list, const DragNotice* drag, size_t next,
                 }
                 return result;
             }
-            if (!success || !AddressSpace::get().readable(ptr, sizeof(Api))) return result;
-            const auto& p = gp<Api>(ptr)->position;
-            if (!p.name[0] || p.name[259]) return result;
-            auto found = std::find_if(layout.items.begin(), layout.items.end(), [&](const Position& old) {
-                return std::u16string_view(old.name) == p.name;
-            });
-            if (found != layout.items.end()) *found = p;
-            else if (layout.items.size() < 256) layout.items.push_back(p);
-            layout.dirty = true;
+            auto& vm = AddressSpace::get();
+            if (success && it != layouts.end() && vm.readable(ptr, sizeof(Api))) {
+                auto& layout = it->second;
+                auto& snapshot = *gp<Api>(ptr);
+                for (unsigned i = 0; i < std::min(snapshot.count, limit); ++i) {
+                    auto p = snapshot.members[i].pos;
+                    if (!p.name[0] || p.name[259]) continue;
+                    p.dpi = dpi;
+                    identify(layout, p);
+                    auto found = std::find_if(layout.items.begin(), layout.items.end(), [&](const Position& old) {
+                        if (old.id && p.id) return old.id == p.id && old.volume == p.volume;
+                        return std::u16string_view(old.name) == p.name;
+                    });
+                    if (found != layout.items.end()) *found = p;
+                    else if (layout.items.size() < limit) layout.items.push_back(p);
+                    layout.dirty = true;
+                }
+            }
+            u64 base = ptr, size = 0;
+            vm.free(base, size, 0x8000);
             return result;
         });
 }
@@ -213,14 +286,41 @@ u64 icon_drag(Call& c, const WindowInfo& view, u64 wp, u64 lp) {
     return call_window_proc(c, view, 0x4e, wp, lp, [](Call&, u64 r) { return r; });
 }
 
-void attach_icons(u64 hwnd, const FolderFlags& folder) {
+void icons_reflowed(u64 hwnd) {
+    auto it = layouts.find(hwnd);
+    if (it != layouts.end() && !it->second.items.empty()) it->second.pending = true;
+}
+
+void attach_icons(u64 hwnd, FolderFlags& folder) {
     auto& layout = layouts[hwnd];
     layout.bag = folder.bag;
+    layout.files = std::move(folder.files);
     auto& data = folder.positions;
-    if (data.empty() || data.size() % sizeof(Position) || data.size() > 256 * sizeof(Position)) return;
-    layout.items.resize(data.size()/sizeof(Position));
-    std::memcpy(layout.items.data(), data.data(), data.size());
-    std::erase_if(layout.items, [](const Position& p) {
+    if (data.size() < sizeof(u32)) return;
+    u32 header;
+    std::memcpy(&header, data.data(), sizeof(header));
+    if (header == format) {
+        auto bytes = data.size() - sizeof(header);
+        if (!bytes || bytes % sizeof(Position) || bytes > limit * sizeof(Position)) return;
+        layout.items.resize(bytes/sizeof(Position));
+        std::memcpy(layout.items.data(), data.data() + sizeof(header), bytes);
+    } else {
+        if (data.size() % sizeof(LegacyPosition) || data.size() > limit * sizeof(LegacyPosition)) return;
+        layout.items.resize(data.size()/sizeof(LegacyPosition));
+        for (size_t i = 0; i < layout.items.size(); ++i)
+            std::memcpy(&layout.items[i], data.data() + i*sizeof(LegacyPosition), sizeof(LegacyPosition));
+    }
+    std::erase_if(layout.items, [&](Position& p) {
+        if (p.id && !layout.files.empty()) {
+            auto match = std::find_if(layout.files.begin(), layout.files.end(), [&](const IconFile& f) {
+                return f.volume == p.volume && f.id == p.id;
+            });
+            if (match == layout.files.end()) return true;
+            auto name = p.hidden_extension ? stem(match->name) : std::u16string_view(match->name);
+            if (name.size() >= 260) return true;
+            std::copy(name.begin(), name.end(), p.name);
+            p.name[name.size()] = 0;
+        }
         return !p.name[0] || p.name[259] || p.dpi < 48 || p.dpi > 768 ||
                u32(p.point.x) > 65535 || u32(p.point.y) > 65535;
     });
@@ -247,8 +347,10 @@ void save_icons(const std::u16string& bag, u64 object) {
         req.key = object;
         req.type = 3;
         req.name = u"NtemuIconPositions";
-        auto begin = reinterpret_cast<const u8*>(layout.items.data());
-        req.data.assign(begin, begin + sizeof(Position)*layout.items.size());
+        auto bytes = sizeof(Position)*layout.items.size();
+        req.data.resize(sizeof(format) + bytes);
+        std::memcpy(req.data.data(), &format, sizeof(format));
+        std::memcpy(req.data.data() + sizeof(format), layout.items.data(), bytes);
         cm::Reply reply;
         if (ok(cm::call(req, reply))) {
             layout.dirty = false;

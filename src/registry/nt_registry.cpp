@@ -136,7 +136,7 @@ NTSTATUS mutate(Call& c, Command op, u32 rights) {
     cm::Reply reply;
     s = cm::call(req, reply);
     if (ok(s) && op == Command::SetValue && req.type == 4 && req.data.size() == 4 &&
-        (req.data[0] & 0x40) && req.name.size() == 6 && upcase(req.name) == u"FFLAGS") {
+        req.name.size() == 6 && upcase(req.name) == u"FFLAGS") {
         std::shared_ptr<Key> key;
         cm::Request current;
         if (ok(key_ref(c.arg(0), rights, current, &key)) && current.key == req.key)
