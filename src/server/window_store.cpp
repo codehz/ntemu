@@ -95,6 +95,12 @@ const WindowInfo* WindowStore::get(u64 hwnd) const {
     return it == nodes_.end() ? nullptr : &it->second.info;
 }
 
+void WindowStore::set_drop_target(u64 hwnd, const u8* reference) {
+    auto& target = nodes_.at(hwnd).drop_target;
+    target.resize(reference ? 5 : 0);
+    if (reference) std::memcpy(target.data(), reference, 40); // STDOBJREF, not an interface pointer
+}
+
 // Parent-first publication keeps screen-relative shared client rectangles coherent.
 std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 monitor) {
     std::vector<u64> order{hwnd};
@@ -229,7 +235,18 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     if (!node) return failure(invalid_window);
     auto& w = node->info;
     if (req.op == SetDropFolder || req.op == GetDropFolder) {
-        if (w.class_name != u"SysListView32") return failure(invalid_window);
+        if (req.op == GetDropFolder) {
+            // A registered ancestor can own the entire application client area.
+            for (auto* current = node; current; current = lookup(current->info.parent)) {
+                if ((current->info.style & 0x18000000) != 0x10000000) return reply;
+                if (!current->drop_target.empty()) {
+                    reply.handles = current->drop_target;
+                    reply.value = current->info.hwnd;
+                    break;
+                }
+            }
+        }
+        if (w.class_name != u"SysListView32") return reply;
         if (req.op == SetDropFolder) {
             if (pid != w.pid || tid != w.tid) return failure(denied);
             node->drop_folder = req.name;

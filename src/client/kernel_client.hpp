@@ -271,6 +271,7 @@ public:
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     bool read_proxy(u64 caller, ProxyConfig& cfg);
+    u64 ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference = {}, bool revoke = false);
     u32 live_endpoints();
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
     NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);

@@ -95,6 +95,7 @@ struct Transaction {
     Signal signal;
     NTSTATUS status = st::PENDING;
     bool async = false;
+    bool identify = false;
     u64 message_context = 0;
     std::unique_ptr<Packet> reply;
     void finish(NTSTATUS s) { status = s; signal.wake(); }
@@ -104,6 +105,7 @@ struct Transaction {
 struct KernelState::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
+    bool local_exporter = false;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0, sequence = 0;
     u64 completion = 0, key = 0;
@@ -164,7 +166,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         return *ep;
     };
     auto id = [&] { if (!ss.next_ipc_transaction) ++ss.next_ipc_transaction; return ss.next_ipc_transaction++; };
-    if (io.action == A::Create || io.action == A::Connect) {
+    if (io.action == A::Create || io.action == A::Connect || io.action == A::RegisterExporter) {
         std::shared_ptr<Object> obj;
         auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
@@ -178,13 +180,29 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        // Only the NetworkService resolver can attest a dynamic endpoint,
+        // and only for its authenticated allocating process. The attestation
+        // dies with the listener, even if another process reuses the name.
+        if (io.action == A::RegisterExporter) {
+            auto host = hosts.find(Identity::NetworkService);
+            if (!c.host_socket || host == hosts.end() || host->second.pid != c.pid || !host->second.listening ||
+                !listener.listener || listener.owner != io.context) return st::ACCESS_DENIED;
+            listener.local_exporter = true;
+            return st::SUCCESS;
+        }
         if (!io.sid.empty()) {
             LOG_TRACE("[alpc] endpoint=%s owner=%llu required=%s", narrow(io.name).c_str(),
                       (unsigned long long)listener.owner, io.sid_text().c_str());
             auto owner = ss.procs.find(listener.owner);
             if (owner == ss.procs.end() || owner->second->exited || owner->second->identity.empty())
                 return st::NOT_SUPPORTED;
-            if (owner->second->identity != io.sid) {
+            // RPCRT4 requests an anonymous local binding for COM. Require
+            // both the attested endpoint and matching user identities.
+            bool local = listener.local_exporter && io.server_descriptor &&
+                         owner->second->identity == ss.procs.at(c.pid)->identity &&
+                         io.sid.size() == sizeof(anonymous_logon) &&
+                         !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
+            if (!local && owner->second->identity != io.sid) {
                 auto* host = reservation(listener.owner);
                 if (!io.server_descriptor || !host || !host->listening) return st::ACCESS_DENIED;
                 bool matched = false;
@@ -207,6 +225,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         ep.peer = obj->server_obj;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;
+        msg->notify = true;
         msg->from = io.port;
         ep.limit = io.size = listener.limit;
         s = ep.requests[io.id].signal.pending(fd);
@@ -218,6 +237,21 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     auto it = ports.find(io.port);
     if (it == ports.end()) return disconnected;
     auto& ep = *it->second;
+    if (io.action == A::IdentifySender) {
+        auto peer = ports.find(ep.peer);
+        if (ep.closed || !ep.parent || ep.owner != c.pid || peer == ports.end() || peer->second->closed)
+            return disconnected;
+        const auto& sender = *peer->second;
+        auto request = sender.requests.find(io.id);
+        if (request == sender.requests.end() || request->second.status != st::PENDING || !request->second.identify ||
+            sender.owner != io.context || !ss.procs.contains(sender.owner)) return st::ACCESS_DENIED;
+        const auto& source = *ss.procs.at(sender.owner);
+        const auto& target = *ss.procs.at(c.pid);
+        if (source.exited || source.identity != target.identity || source.proc->session_id != target.proc->session_id)
+            return st::ACCESS_DENIED;
+        io.sid = source.identity;
+        return st::SUCCESS;
+    }
     if (io.action == A::Query) {
         io.flags = ep.listener ? 1 : ep.parent ? 3 : 2;
         if (ep.closed) io.flags |= 0x10;
@@ -363,6 +397,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
             t.async = io.flags & 1;
+            t.identify = io.security_level == 1;
             t.message_context = io.msg_context;
             if (!t.async && t.signal.pending(fd) != st::PENDING) {
                 ep.requests.erase(io.id);
@@ -371,8 +406,15 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         }
     }
     ++ep.sequence;
+    // An ALPC listener can receive requests for all accepted clients.
+    // Notify its IOCP unless the communication port has its own association.
+    auto parent = ports.find(peer.parent);
+    if (parent != ports.end()) {
+        msg->notify = true;
+        if (!peer.completion) parent->second->post(*msg);
+        parent->second->ready.wake();
+    }
     peer.enqueue(std::move(msg));
-    if (ports.count(peer.parent)) ports.at(peer.parent)->ready.wake();
     return fd >= 0 ? st::PENDING : st::SUCCESS;
 }
 } // namespace nt::server

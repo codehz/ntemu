@@ -231,6 +231,20 @@ bool KernelClient::destroy_cursor(u64 handle) {
     return ok(in.r32()) && in.ok;
 }
 
+u64 KernelClient::ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference, bool revoke) {
+    BufOut out;
+    out.w64(caller);
+    out.w32(hwnd);
+    out.w32(revoke ? 2 : reference.empty() ? 0 : 1);
+    if (!reference.empty()) out.raw(reference.data(), reference.size());
+    std::vector<u8> response;
+    call(Op::OleWindowOwner, out.b, response);
+    BufIn in(response);
+    if (!ok(in.r32())) return 0;
+    auto owner = in.r64();
+    return in.ok ? owner : 0;
+}
+
 WindowReply KernelClient::window(const WindowRequest& request) {
     BufOut out;
     out.w32(static_cast<u32>(request.op));

@@ -237,7 +237,12 @@ NTSYS(NtQueryInformationToken) {
             } st{};
             st.TokenType = tok->kind;
             st.ImpersonationLevel = tok->level;
-            auto state = tok->snapshot();
+            // COM caches access decisions by ModifiedId. Zero denotes
+            // an unused cache entry, not a valid token incarnation.
+            std::lock_guard lock(tok->mu);
+            st.TokenId = tok->token_id;
+            st.ModifiedId = tok->modified_id;
+            auto state = tok->state;
             st.GroupCount = std::popcount(state.available_groups);
             st.PrivilegeCount = std::popcount(state.available_privileges);
             static_assert(sizeof(st) == 0x38);
@@ -260,6 +265,7 @@ NTSYS(NtQueryInformationToken) {
             *gp<u32>(buf) = 0;
             return st::SUCCESS;
         }
+        case 31: return put_fixed<u64>(buf, len, ret, 0); // TokenAppContainerSid
         case 42: return put_fixed<u32>(buf, len, ret, 0);  // TokenPrivateNameSpace
         case 0x2c: {  // TokenBnoIsolation: isolation disabled
             if (len < 0x120) return st::INFO_LENGTH_MISMATCH;
@@ -315,6 +321,8 @@ NTSYS(NtAdjustPrivilegesToken) {
         auto status = put_privileges(previous, c.arg32(3), gp<u32>(c.arg(5)), changed, tok->state.privileges);
         if (!ok(status)) return status;
     }
+    if (next.privileges != tok->state.privileges || next.available_privileges != tok->state.available_privileges)
+        tok->modified_id = Token::next_id++;
     tok->state = next;
     return s;
 }
@@ -352,6 +360,7 @@ NTSYS(NtAdjustGroupsToken) {
         auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups, tok->state.groups);
         if (!ok(status)) return status;
     }
+    if (next != tok->state.groups) tok->modified_id = Token::next_id++;
     tok->state.groups = next;
     return s;
 }
@@ -379,25 +388,31 @@ NTSYS(NtPrivilegeCheck) {
     return st::SUCCESS;
 }
 
-NTSYS(NtAccessCheck) {
+static NTSTATUS check_access(Call& c, bool typed) {
+    // Without an object-type list both variants evaluate the same ordinary
+    // ACEs. Object-specific ACEs are not supported by the ACL parser.
+    if (typed && c.arg32(5)) return st::NOT_SUPPORTED;
+    unsigned base = typed ? 6 : 3;
     NTSTATUS s;
-    auto tok = token_of(c.arg(1), s);
+    auto tok = token_of(c.arg(typed ? 2 : 1), s);
     if (!tok) return s;
     if (tok->kind != 2) return 0xc000005c;  // STATUS_NO_IMPERSONATION_TOKEN
     if (!tok->level) return 0xc00000a5;
-    u32 desired = c.arg32(2);
+    u32 desired = c.arg32(typed ? 3 : 2);
     if (desired & 0xf0000000) return 0xc00000e6;  // STATUS_GENERIC_NOT_MAPPED
-    if (!c.arg(0) || !c.arg(3) || !c.arg(5) || !c.arg(6) || !c.arg(7)) return st::ACCESS_VIOLATION;
-    auto mapping = *gp<cm::Mapping>(c.arg(3));
+    auto& vm = AddressSpace::get();
+    if (!c.arg(0) || !vm.readable(c.arg(base), sizeof(cm::Mapping)) || !vm.writable(c.arg(base+2), 4) ||
+        !vm.writable(c.arg(base+3), 4) || !vm.writable(c.arg(base+4), 4)) return st::ACCESS_VIOLATION;
+    auto mapping = *gp<cm::Mapping>(c.arg(base));
     auto subject = subject_of(*tok);
-    auto length = gp<u32>(c.arg(5));
+    auto length = gp<u32>(c.arg(base+2));
     bool take = (desired & 0x80000) && (subject.privileges & (1u << 9));
     u32 need = 8 + (take ? sizeof(TokenPrivilege) : 0);
     if (*length < need) {
         *length = need;
         return st::BUFFER_TOO_SMALL;
     }
-    if (!c.arg(4)) return st::ACCESS_VIOLATION;
+    if (!vm.writable(c.arg(base+1), need)) return st::ACCESS_VIOLATION;
     std::vector<u8> sd;
     s = cm::capture_security(c.arg(0), sd);
     if (!ok(s)) return s;
@@ -406,14 +421,17 @@ NTSYS(NtAccessCheck) {
     s = cm::access_check(sd, desired, granted, subject, mapping);
     if (s == cm::invalid_sd) return s;
     *length = need;
-    auto set = gp<u32>(c.arg(4));
+    auto set = gp<u32>(c.arg(base+1));
     set[0] = take;
     set[1] = 0;
-    if (take) *gp<TokenPrivilege>(c.arg(4) + 8) = {9, 0, 0x80000000u};
-    *gp<u32>(c.arg(6)) = ok(s) ? granted : 0;
-    *gp<NTSTATUS>(c.arg(7)) = s;
+    if (take) *gp<TokenPrivilege>(c.arg(base+1) + 8) = {9, 0, 0x80000000u};
+    *gp<u32>(c.arg(base+3)) = ok(s) ? granted : 0;
+    *gp<NTSTATUS>(c.arg(base+4)) = s;
     return st::SUCCESS;
 }
+
+NTSYS(NtAccessCheck) { return check_access(c, false); }
+NTSYS(NtAccessCheckByType) { return check_access(c, true); }
 
 NTSYS(NtDuplicateToken) {
     NTSTATUS s;

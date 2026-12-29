@@ -1,4 +1,5 @@
 #include "lsa_rpc.hpp"
+#include "scm_rpc.hpp"
 #include "boot.hpp"
 #include "key_security.hpp"
 #include <algorithm>
@@ -6,6 +7,55 @@
 #include <string_view>
 
 namespace nt {
+NTSTATUS lsa_policy_rpc(ScmState& state, u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+    // The policy and SCM interfaces have disjoint associations. Reuse the
+    // association's context table for lifetime, nonce and access tracking.
+    if (method != 0 && method != 1 && method != 5) return st::NOT_SUPPORTED;
+    if (input.size() != (method == 0 ? 32 : method == 1 ? 20 : 22)) return st::INVALID_PARAMETER;
+    if (output.size() < 76) return st::BUFFER_TOO_SMALL;
+    auto reply = [&](u32 bytes, NTSTATUS status) {
+        written = bytes;
+        std::memcpy(output.data() + bytes - 4, &status, 4);
+        return st::SUCCESS;
+    };
+    std::fill_n(output.begin(), 76, 0);
+    struct Context { u32 attributes, id, nonce[2], access; } ctx{};
+    static_assert(sizeof(ctx) == 20);
+    constexpr u32 view_local_information = 1;
+    if (method == 0) { // OpenPolicy: local system, empty OBJECT_ATTRIBUTES
+        if (!std::all_of(input.begin(), input.begin() + 28, [](u8 v) { return !v; }))
+            return reply(24, st::INVALID_PARAMETER);
+        std::memcpy(&ctx.access, input.data() + 28, 4);
+        if (ctx.access & ~view_local_information) return reply(24, st::ACCESS_DENIED);
+        ctx.id = ++state.next_id;
+        std::memcpy(ctx.nonce, &state.nonce, 8);
+        state.contexts.try_emplace(ctx.id, u"", ctx.access, 0);
+        std::memcpy(output.data(), &ctx, sizeof(ctx));
+        return reply(24, st::SUCCESS);
+    }
+    std::memcpy(&ctx, input.data(), sizeof(ctx));
+    auto it = state.contexts.find(ctx.id);
+    if (ctx.attributes || std::memcmp(ctx.nonce, &state.nonce, 8) || it == state.contexts.end() ||
+        ctx.access != it->second.access) return reply(method == 1 ? 24 : 8, st::INVALID_HANDLE);
+    if (method == 1) { // Close returns a null context.
+        state.contexts.erase(it);
+        return reply(24, st::SUCCESS);
+    }
+    u16 info;
+    std::memcpy(&info, input.data() + 20, 2);
+    if (info != 5) return reply(8, st::INVALID_INFO_CLASS);
+    if (!(ctx.access & view_local_information)) return reply(8, st::ACCESS_DENIED);
+    // PolicyAccountDomainInformation: NDR32 union, deferred unicode name
+    // and conformant SID. The machine SID excludes the user's final RID.
+    constexpr u32 fields[] = {0x20000, 5, 0x000a000a, 0x20004, 0x20008, 5, 0, 5};
+    std::memcpy(output.data(), fields, sizeof(fields));
+    std::memcpy(output.data() + 32, u"NTEMU", 10);
+    output[44] = cm::kUserSid[1] - 1;
+    std::memcpy(output.data() + 48, cm::kUserSid, sizeof(cm::kUserSid) - 4);
+    output[49] = output[44];
+    return reply(76, st::SUCCESS);
+}
+
 NTSTATUS lsa_rpc(u32 method, std::span<const u8> input, std::span<u8> output, u32& written,
                  std::span<const u8> caller_sid, ReplyAllocation& allocation) {
     // NDR32 offsets relative to the stub, not the ALPC or LRPC headers.

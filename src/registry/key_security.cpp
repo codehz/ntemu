@@ -180,7 +180,10 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject
         View sid = ace.subspan(8);
         if (owner && same(sid, owner_sid)) owner_rights = true;
         else if (!member(sid, subject)) return;
-        u32 mask = map_access(get<u32>(ace, 4), mapping) & mapping.all;
+        // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
+        // COM supplies only GenericExecute and uses explicit local rights.
+        u32 mask = map_access(get<u32>(ace, 4), mapping);
+        if (mapping.all) mask &= mapping.all;
         if (ace[0]) denied |= mask & ~allowed;
         else allowed |= mask & ~denied;
     });

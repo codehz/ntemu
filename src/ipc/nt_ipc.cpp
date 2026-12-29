@@ -451,8 +451,33 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
 }
 
-// The client may request impersonation; this kernel never performs it and never treats the request as identity.
-NTSYS(NtAlpcImpersonateClientOfPort) { return st::NOT_SUPPORTED; }
+// Local COM uses SecurityIdentification. Never install an identity from
+// PORT_MESSAGE alone, or promote a remote token to impersonation level.
+NTSYS(NtAlpcImpersonateClientOfPort) {
+    if (c.arg32(2) > 1) return st::NOT_SUPPORTED;
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
+    if (!port) return s;
+    if (!AddressSpace::get().readable(c.arg(1), sizeof(PortMessage))) return st::ACCESS_VIOLATION;
+    auto header = *gp<PortMessage>(c.arg(1));
+    Ipc io;
+    io.action = IpcAction::IdentifySender;
+    io.port = port->server_obj;
+    io.id = header.id;
+    io.context = header.pid;
+    int fd = -1;
+    s = client().ipc(io, fd);
+    if (!ok(s)) return s;
+    if (!std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
+    auto token = std::make_shared<Token>();
+    token->kind = 2;
+    token->level = 1;
+    token->session_id = process().session_id;
+    token->user_sid_len = io.sid.size();
+    std::memcpy(token->user_sid, io.sid.data(), io.sid.size());
+    thread_ref()->impersonation.store(std::move(token));
+    return st::SUCCESS;
+}
 NTSYS(NtAlpcImpersonateClientContainerOfPort) { return st::NOT_SUPPORTED; }
 
 NTSYS(NtAlpcQueryInformation) {
@@ -549,7 +574,9 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     if (!port) return s;
     if (port->csr) return csr_send(c.arg(2), c.arg(4), c.arg(5));
     auto flags = c.arg32(1);
-    bool reply = flags & kReply;
+    // RPCRT4 sends a response on the listener with RELEASE_MESSAGE,
+    // reusing the received PORT_MESSAGE and its transaction ID.
+    bool reply = (flags & kReply) || ((flags & 0x10000) && c.arg(2) && !(flags & kSyncRequest));
     bool sync = flags & kSyncRequest;
     if (!c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;
     if (sync && !reply && c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;

@@ -54,6 +54,7 @@
 - `NtGetCurrentProcessorNumber` `NtGetCurrentProcessorNumberEx`
 - `NtOpenProcessToken` `NtOpenProcessTokenEx` `NtOpenThreadToken` `NtOpenThreadTokenEx`
 - `NtQueryInformationToken` `NtAdjustPrivilegesToken` `NtDuplicateToken` `NtAdjustGroupsToken` `NtPrivilegeCheck` `NtAccessCheck`
+- `NtAccessCheckByType`：无对象类型列表的普通 ACE 检查。
 - `NtSetThreadExecutionState`
 
 支持本进程主令牌、模拟令牌复制和 `ThreadImpersonationToken` 设置与撤销；有效线程伪令牌优先查询模拟身份。`NtImpersonateThread` 不支持。`NtRaiseException` 已接入 x64 用户态异常分发，
@@ -132,6 +133,8 @@ WOW64 处理 Software、Classes 及常用共享例外；用户 Classes 可来自
 
 `NtAlpcConnectPortEx` 对服务端安全描述符仅支持一条无条件允许 `READ_CONTROL | PORT_CONNECT` 的 ACE。按监听进程身份或已发布端点的服务 SID 匹配；DNSAPI 要求的 Dnscache SID 不授予同宿主的 EPM。普通 `NtAlpcConnectPort` 的 RequiredServerSid 仍只匹配进程身份。
 
+COM 本地解析器支持同一用户的动态 LRPC 端点，要求端点所属进程与注册者一致。`LSAPOLICYLOOKUP` 支持本地账户域查询。OLE 窗口注册限定同桌面的窗口所有者，撤销或销毁窗口后不再提供目标引用。
+
 SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenServiceW`、`QueryServiceConfigW`、`QueryServiceStatus[Ex]` 和 `EnumServicesStatus[Ex]W` 的本地查询。配置存在不表示已启动：仅已发布的内置服务端点报告运行和实际宿主 PID。打开 `WinHttpAutoProxySvc` 仍会按需启动代理宿主；枚举不会启动服务。
 
 `StartServiceW` 支持以 `SERVICE_START` 权限无参数启动已实现的原生服务。重复启动返回 `ERROR_SERVICE_ALREADY_RUNNING`。同一 SCM 实例中的查询与枚举共享运行状态；运行宿主异常退出后，旧句柄可查询到停止、PID 为零和 `ERROR_PROCESS_ABORTED`，重新启动后指向新宿主。
@@ -145,6 +148,7 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 - `NtCreatePort` `NtConnectPort` `NtListenPort` `NtAcceptConnectPort` `NtCompleteConnectPort`
 - `NtRequestPort` `NtRequestWaitReplyPort` `NtReplyPort` `NtReplyWaitReceivePort` `NtReplyWaitReceivePortEx`
 - `NtAlpcCreatePort` `NtAlpcConnectPort` `NtAlpcConnectPortEx` `NtAlpcAcceptConnectPort` `NtAlpcSendWaitReceivePort` `NtAlpcCancelMessage` `NtAlpcDisconnectPort`
+- `NtAlpcImpersonateClientOfPort`：仅同会话同用户的活动请求可取得标识级线程令牌，不支持跨身份模拟。
 - `NtAlpcCreatePortSection` `NtAlpcDeletePortSection` `NtAlpcCreateSectionView` `NtAlpcDeleteSectionView`
 
 同一 server 内支持双向请求、应答配对、等待超时及断开唤醒。ALPC 支持单句柄与共享视图属性；不支持传统 LPC 连接视图及完整安全上下文。CSR 初始化应答与通用端口传输分开处理。
@@ -244,7 +248,7 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 
 ### 安全、令牌与审计
 
-`NtAccessCheckAndAuditAlarm` `NtAccessCheckByType` `NtAccessCheckByTypeAndAuditAlarm`
+`NtAccessCheckAndAuditAlarm` `NtAccessCheckByTypeAndAuditAlarm`
 `NtAccessCheckByTypeResultList` `NtAccessCheckByTypeResultListAndAuditAlarm`
 `NtAccessCheckByTypeResultListAndAuditAlarmByHandle`
 `NtAdjustTokenClaimsAndDeviceGroups` `NtCompareObjects` `NtCompareSigningLevels` `NtCompareTokens`
@@ -260,7 +264,7 @@ SCM 通过 `CurrentControlSet\Services` 读取服务配置。支持 `OpenService
 `NtReadRequestData` `NtWriteRequestData`
 `NtRegisterProtocolAddressInformation` `NtRegisterThreadTerminatePort` `NtSecureConnectPort`
 `NtAlpcCreateResourceReserve` `NtAlpcDeleteResourceReserve` `NtAlpcCreateSecurityContext` `NtAlpcDeleteSecurityContext`
-`NtAlpcImpersonateClientContainerOfPort` `NtAlpcImpersonateClientOfPort` `NtAlpcOpenSenderProcess`
+`NtAlpcImpersonateClientContainerOfPort` `NtAlpcOpenSenderProcess`
 `NtAlpcOpenSenderThread` `NtAlpcQueryInformation` `NtAlpcQueryInformationMessage`
 `NtAlpcRevokeSecurityContext` `NtAlpcSetInformation`
 

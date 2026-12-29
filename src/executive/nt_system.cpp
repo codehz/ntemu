@@ -591,7 +591,8 @@ std::mutex& wnf_mutex() {
 }
 
 std::unordered_map<u64, WnfState>& wnf_states() {
-    static std::unordered_map<u64, WnfState> states;
+    // The well-known state queried by RpcServerRegisterIf3 exists before its first publication.
+    static std::unordered_map<u64, WnfState> states{{0x07851e3fa3bc0875ull, {}}};
     return states;
 }
 

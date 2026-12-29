@@ -238,6 +238,9 @@ struct Port : Object {
 
 struct Token : Object {
     Token() : Object(ObjType::Token) {}
+    inline static std::atomic<u64> next_id{0x100000000ull};
+    const u64 token_id = next_id++;
+    u64 modified_id = token_id;
     u32 kind = 1, level = 0;
     u32 user_sid_len = 0;
     u8 user_sid[40] = {};  // own SID

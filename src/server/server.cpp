@@ -7,6 +7,29 @@ namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
     switch (op) {
+        case Op::OleWindowOwner: {
+            if (in_fd >= 0) ::close(in_fd);
+            if (!conn.host_socket || !conn.pid || hosts[Identity::NetworkService].pid != conn.pid)
+                return reply_status(conn, st::ACCESS_DENIED);
+            auto caller = ss.procs.find(in.r64());
+            auto hwnd = in.r32();
+            auto action = in.r32();
+            if (!in.ok || !hwnd || action > 2 || in.n - in.at != (action == 1 ? 40 : 0))
+                return reply_status(conn, st::INVALID_PARAMETER);
+            if (caller == ss.procs.end() || caller->second->exited) return reply_status(conn, st::INVALID_CID);
+            auto& process = *caller->second;
+            auto& windows = ss.sessions.entries.at(process.proc->session_id).windows;
+            if (!process.default_desktop || !windows.on_desktop(hwnd, process.default_desktop))
+                return reply_status(conn, st::NOT_FOUND);
+            if (action) {
+                if (windows.get(hwnd)->pid != caller->first) return reply_status(conn, st::ACCESS_DENIED);
+                windows.set_drop_target(hwnd, action == 1 ? in.p + in.at : nullptr);
+            }
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.w64(windows.get(hwnd)->pid);
+            return reply(conn, out);
+        }
         case Op::Atom: {
             if (in_fd >= 0) ::close(in_fd);
             auto it = ss.procs.find(conn.pid);

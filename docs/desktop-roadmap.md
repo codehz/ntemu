@@ -171,7 +171,9 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 **UX8 实时目录**：Xvfb 200% 和 Sway headless 300% 检查对话框打开期间的新增、删除、重命名，以及同卷跨目录移动后在手动排列视图恢复位置。未验收跨卷复制或实体桌面。
 
-**UX8 文件夹切换与拖放**：Xvfb 和 Sway headless 检查进入子目录、返回上级后的自动刷新，以及同一桌面两个经典文件对话框之间的文件移动；Xvfb 检查 Ctrl 拖动复制。通过 Shell `IDataObject` 的 `CF_HDROP` 传递本地文件选择，不覆盖同名文件。通用 `IDropTarget` 跨进程封送、虚拟文件及实体桌面未验收。
+**UX8 文件夹切换与拖放**：Xvfb 和 Sway headless 检查进入子目录、返回上级后的自动刷新，以及同一桌面两个经典文件对话框之间的文件移动；Xvfb 检查 Ctrl 拖动复制。通过 Shell `IDataObject` 的 `CF_HDROP` 传递本地文件选择，不覆盖同名文件。虚拟文件及实体桌面未验收。
+
+**UX8 原生 OLE**：`user_ole` 检查原版 `RegisterDragDrop`、重复注册、撤销和重新注册。经典对话框释放鼠标时，经原版 COM 代理向第三方窗口的 `IDropTarget` 发送 `DragEnter`、`DragOver` 和 `Drop` 或 `DragLeave`。Xvfb 和 Sway headless 用独立进程的 Windows 7-Zip 25.01 接收文件，确认“添加到压缩包”后核对解压内容和原文件。持续悬停反馈、完整 `DoDragDrop` 消息循环和实体桌面未验收。
 
 **UX8 下拉箭头**：Xvfb 与 Sway headless 在 300% 下对照“查找范围”“文件名”“文件类型”和工具栏视图选择按钮，检查箭头尺寸和位置。
 

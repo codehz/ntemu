@@ -127,6 +127,12 @@ NTSYS(NtSetInformationWorkerFactory) {
             if (!value || value < f->info.minimum) return st::INVALID_PARAMETER;
             f->info.maximum = value;
             break;
+        case 9: // WorkerFactoryAdjustThreadGoal: CallbackMayRunLong reserves a spare worker.
+            if (value < 2) break; // callback finished; surplus workers return to the idle pool
+            if (value != 2) return st::INVALID_PARAMETER;
+            if (f->info.waiting + f->info.pending > f->info.releases) break;
+            if (f->info.total >= f->info.maximum) return st::INSUFFICIENT_RESOURCES;
+            return f->grow(f->info.total + 1);
         case 13: f->flags = value; break;
         case 14: f->soft_maximum = value; break;
         default: return st::INVALID_INFO_CLASS;
