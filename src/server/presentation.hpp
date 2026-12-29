@@ -50,6 +50,12 @@ private:
     i32 cursor_x = 0, cursor_y = 0;
     u32 cursor_dpi = 96;
     bool cursor_outside = false; // Wayland leave has no global coordinates.
+    struct PointerTarget {
+        u64 hwnd = 0;
+        bool nonclient = false, track_leave = false;
+    } pointer;
+    void point_at(NtSession&, u64 hwnd, int hit);
+    WindowReply track_mouse(NtSession&, Conn&, const WindowRequest&);
     struct Click {
         u64 hwnd;
         u32 message, button, tick;

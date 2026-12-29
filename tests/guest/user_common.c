@@ -225,6 +225,31 @@ static void hover(HWND hwnd, int x, int y) {
     DispatchMessageW(&move); // GetCursorPos must still match this move.
 }
 
+static void button_leave(HWND parent) {
+    enum { BM_GETSTATE = 0xf2, BST_HOT = 0x200, WM_MOUSELEAVE = 0x2a3 };
+    HWND a = control(parent, L"Button", 0, 1), b = control(parent, L"Button", 0, 2);
+    CHECK(MoveWindow(a, 5, 5, 90, 30, 0) && MoveWindow(b, 105, 5, 90, 30, 0));
+    ShowWindow(a, 5);
+    ShowWindow(b, 5);
+    MSG msg;
+    for (int pass = 0; pass < 2; ++pass) {
+        hover(a, 10, 10);
+        hover(a, 15, 10);
+        CHECK(SendMessageW(a, BM_GETSTATE, 0, 0) & BST_HOT);
+        CHECK(!PeekMessageW(&msg, a, WM_MOUSELEAVE, WM_MOUSELEAVE, 1));
+        hover(b, 10, 10);
+        CHECK(PeekMessageW(&msg, a, WM_MOUSELEAVE, WM_MOUSELEAVE, 1) && !msg.wp && !msg.lp);
+        DispatchMessageW(&msg);
+        CHECK(!(SendMessageW(a, BM_GETSTATE, 0, 0) & BST_HOT));
+        CHECK(SendMessageW(b, BM_GETSTATE, 0, 0) & BST_HOT);
+        hover(parent, 2, 140);
+        CHECK(PeekMessageW(&msg, b, WM_MOUSELEAVE, WM_MOUSELEAVE, 1));
+        DispatchMessageW(&msg);
+        CHECK(!(SendMessageW(b, BM_GETSTATE, 0, 0) & BST_HOT));
+    }
+    CHECK(DestroyWindow(a) && DestroyWindow(b));
+}
+
 static void wait_tip(HWND tip, BOOL visible) {
     DWORD start = GetTickCount(), since = start;
     BOOL seen = 0;
@@ -250,6 +275,7 @@ static void overflow_tips(HWND parent) {
     ShowWindow(parent, 5);
     SetActiveWindow(parent);
     CHECK(GetForegroundWindow() == parent);
+    if (themed) button_leave(parent);
     WORD label[] = L"Long label clipped by both the tree and the list column";
     HWND tree = control(parent, L"SysTreeView32", 0, 1);
     HWND list = control(parent, L"SysListView32", 1, 2); // LVS_REPORT

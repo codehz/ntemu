@@ -127,6 +127,30 @@ NTSYS(NtUserSetCursorPos) {
     return result.error ? fail(result.error) : 1;
 }
 
+NTSYS(NtUserTrackMouseEvent) {
+    struct TrackMouseEvent {
+        u32 size, flags;
+        u64 hwnd;
+        u32 hover_time, padding;
+    };
+    static_assert(sizeof(TrackMouseEvent) == 24);
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(0), sizeof(TrackMouseEvent))) return fail(998);
+    auto* event = gp<TrackMouseEvent>(c.arg(0));
+    if (event->size != sizeof(*event) || (event->flags & ~0xc0000013u)) return fail(87);
+    bool query = event->flags & 0x40000000;
+    if (query && !vm.writable(c.arg(0), sizeof(*event))) return fail(998);
+    WindowRequest request{WindowOp::Input};
+    request.index = Cursor;
+    request.flags = 4;
+    request.window.hwnd = event->hwnd;
+    request.value = event->flags;
+    auto result = client().window(request);
+    if (result.error) return fail(result.error);
+    if (query) *event = {sizeof(*event), u32(result.value), result.window.hwnd, 0, 0};
+    return 1;
+}
+
 NTSYS(NtUserGetKeyState) {
     u32 key = c.arg32(0);
     if (auto bit = keyboard::modifier_bit(key); modifiers && bit) return modifiers & bit ? 0x8000 : 0;

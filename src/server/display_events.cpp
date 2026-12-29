@@ -168,6 +168,38 @@ void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
         change_capture(srv, session, 0);
 }
 
+void Presentation::point_at(NtSession& session, u64 hwnd, int hit) {
+    if (!hit) hwnd = 0;
+    bool nonclient = hit > 1;
+    if (pointer.hwnd == hwnd && pointer.nonclient == nonclient) return;
+    if (pointer.track_leave) post(session, pointer.hwnd, pointer.nonclient ? 0x2a2 : 0x2a3);
+    pointer = {hwnd, nonclient};
+}
+
+WindowReply Presentation::track_mouse(NtSession& session, Conn& conn, const WindowRequest& req) {
+    constexpr u32 leave = 2, nonclient = 0x10, query = 0x40000000, cancel = 0x80000000;
+    WindowReply reply;
+    if (req.value & query) {
+        auto* w = session.windows.get(pointer.hwnd);
+        if (pointer.track_leave && w && w->tid == conn.tid) {
+            reply.window.hwnd = pointer.hwnd;
+            reply.value = leave | (pointer.nonclient ? nonclient : 0);
+        }
+        return reply;
+    }
+    const auto hwnd = req.window.hwnd;
+    auto* w = session.windows.get(hwnd);
+    if (!w || !session.windows.on_desktop(hwnd, conn.thread->desktop)) reply.error = 1400;
+    else if (w->tid != conn.tid) reply.error = 5;
+    else if (req.value & leave) {
+        bool nc = req.value & nonclient;
+        if (pointer.hwnd == hwnd && pointer.nonclient == nc) pointer.track_leave = !(req.value & cancel);
+        // A queued move can reach the control after the pointer has already left.
+        else if (!(req.value & cancel)) post(session, hwnd, nc ? 0x2a2 : 0x2a3);
+    } else reply.error = 50; // Timed TME_HOVER is not supported.
+    return reply;
+}
+
 WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, const WindowRequest& req) {
     WindowReply reply;
     if (req.index >= ClipOpen) return clip(session, conn, req);
@@ -231,8 +263,16 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             if (next) post(session, next, 6, 1, old);
         }
     } else if (req.index == 3) {
-        if (req.flags == 2) { // WindowFromPoint ignores capture.
+        if (req.flags == 4) return track_mouse(session, conn, req);
+        if (set) {
+            cursor_outside = false;
+            cursor_dpi = req.window.dpi;
+            cursor_x = req.window.x;
+            cursor_y = req.window.y;
+        }
+        if (req.flags == 2 || set) { // WindowFromPoint and SetCursorPos ignore capture.
             if (conn.thread->desktop != session.input_desktop) return reply;
+            int hit = 0;
             WindowRequest roots{WindowOp::Children};
             auto order = session.windows.request(roots, *session.user_table, conn.pid, conn.tid, conn.thread->desktop);
             for (auto hwnd : order.handles) {
@@ -242,17 +282,13 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
                 i32 y = monitor_edge(req.window.y, req.window.dpi, target->dpi);
                 auto rect = session.user_table->screen_rect(hwnd);
                 if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) continue;
-                if (!mouse_target(session, target, x, y)) continue;
+                hit = mouse_target(session, target, x, y);
+                if (!hit) continue;
                 reply.value = target->hwnd;
                 break;
             }
-            return reply;
-        }
-        if (set) {
-            cursor_outside = false;
-            cursor_dpi = req.window.dpi;
-            cursor_x = req.window.x;
-            cursor_y = req.window.y;
+            if (!set) return reply;
+            point_at(session, reply.value, hit);
             DisplayPacket p{};
             p.kind = DisplayPacket::Warp;
             p.hwnd = root(session.windows, active);
@@ -315,6 +351,8 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
 }
 
 void Presentation::lost(Server& srv, NtSession& session, u64 hwnd) {
+    if (pointer.hwnd == hwnd || (pointer.hwnd && root(session.windows, pointer.hwnd) == hwnd))
+        point_at(session, 0, 0);
     if (click.hwnd == hwnd) click = {};
     if (focus == hwnd) focus = 0;
     if (active == hwnd) set_active(session, 0);
@@ -467,6 +505,11 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         cursor_x = (p.flags & 1) ? p.root_x : i32(i64(w->x) + p.x);
         cursor_y = (p.flags & 1) ? p.root_y : i32(i64(w->y) + p.y);
     }
+    if (msg == 0x2a3) {
+        // Host surfaces contain a whole tree of guest HWNDs, not just the root.
+        if (root(session.windows, pointer.hwnd) == p.hwnd) point_at(session, 0, 0);
+        return;
+    }
     if (msg >= 0x200 && msg <= 0x20e) {
         // Motion and wheel packets also carry the current button mask.
         bool changed = false;
@@ -487,9 +530,9 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             if (!held || (msg != 0x200 && msg != 0x202)) return;
             // Wayland knows the actual top-level under the pointer. Never
             // re-hit-test against guessed desktop positions after enqueue.
-            u64 target = 0;
-            if (!(p.flags & DisplayPacket::DragOutside) && mouse_target(session, w, cursor_x, cursor_y))
-                target = w->hwnd;
+            int hit = (p.flags & DisplayPacket::DragOutside) ? 0 : mouse_target(session, w, cursor_x, cursor_y);
+            point_at(session, w->hwnd, hit);
+            u64 target = hit ? w->hwnd : 0;
             auto rect = session.user_table->screen_rect(held->hwnd);
             auto frame = frame_insets(*held);
             PostedMessage drag{msg, tick, p.wp, 0, held->hwnd, target ? target : UINT64_MAX};
@@ -510,9 +553,14 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
                 held = nullptr;
             }
         }
-        if (held) w = held;
+        // Capture redirects delivery, not the physical client/nonclient boundary.
+        int hit = mouse_target(session, w, cursor_x, cursor_y);
+        point_at(session, w->hwnd, hit);
+        if (held) {
+            w = held;
+            hit = 1;
+        }
         // Wheel messages follow the hovered child without changing keyboard focus.
-        int hit = held ? 1 : mouse_target(session, w, cursor_x, cursor_y);
         if (msg == 0x20a || msg == 0x20e) {
             post(session, w->hwnd, msg, p.wp, point(cursor_x, cursor_y));
             return;
