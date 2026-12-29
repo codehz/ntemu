@@ -16,6 +16,26 @@ API BOOL GetTextExtentPointI(HANDLE,WORD*,int,int*);
 API BOOL ExtTextOutW(HANDLE,int,int,DWORD,void*,WORD*,DWORD,int*);
 API DWORD GetPixel(HANDLE,int,int);
 API DWORD SetTextAlign(HANDLE,DWORD);
+API HANDLE CreateFontW(int,int,int,int,int,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,const WORD*);
+API BOOL GetTextExtentPoint32W(HANDLE,const WORD*,int,int*);
+API BOOL TextOutW(HANDLE,int,int,const WORD*,int);
+
+static void fallback(HANDLE dc) {
+    HANDLE font = CreateFontW(-16,0,0,0,400,0,0,0,1,0,0,0,0,L"Segoe UI");
+    HANDLE old = SelectObject(dc,font);
+    CHECK(font && old);
+    WORD id;
+    CHECK(GetGlyphIndicesW(dc,L"中",1,&id,1)==1 && id==0xffff);
+    int size[2];
+    CHECK(GetTextExtentPoint32W(dc,L"中",1,size) && size[0]==16);
+    CHECK(TextOutW(dc,0,0,L"中",1) && TextOutW(dc,24,0,L"文",1));
+    // Two missing cmap entries must not both paint the primary .notdef.
+    int different=0;
+    for (int y=0;y<size[1];++y) for (int x=0;x<16;++x)
+        different+=GetPixel(dc,x,y)!=GetPixel(dc,x+24,y);
+    CHECK(different && SelectObject(dc,old)==font && DeleteObject(font));
+}
+
 void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     HANDLE bm = CreateCompatibleBitmap(dc,64,32), old = SelectObject(dc,bm);
@@ -54,6 +74,8 @@ void mainCRTStartup(void) {
     ink=0;
     for (int y=0;y<gm[1];y++) for (int x=0;x<w;x++) ink+=GetPixel(dc,48+x,y)!=0xffffff;
     CHECK(ink>0);
+    CHECK(SetTextAlign(dc,0)==24);
+    fallback(dc);
     CHECK(SelectObject(dc,old)==bm && DeleteObject(bm) && DeleteDC(dc));
     test_out("user_glyph ok\n");
     ExitProcess(0);

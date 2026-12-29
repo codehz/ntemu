@@ -1,4 +1,6 @@
-#include <cairo/cairo-ft.h>
+#include <map>
+#include <tuple>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include "font_catalog.hpp"
@@ -10,179 +12,178 @@
 #include "vm.hpp"
 #include "log.hpp"
 
-#include FT_TRUETYPE_TABLES_H
 #include <cmath>
 
 namespace nt {
 namespace {
 using namespace gdi_detail;
 
-// Keep Cairo output and device glyph metrics on the same grid.
-constexpr FT_Int32 device_hint = FT_LOAD_FORCE_AUTOHINT;
-
-// Both measurement and drawing realize the same logical font on a Cairo image DC.
-TextMetric realize_font(cairo_t* cr, const LogFont& f, u32 dpi) {
-    auto face = upcase(std::u16string(f.face));
-    bool fixed = (f.pitch & 3) == 1 || face == u"COURIER NEW" || face == u"CONSOLAS";
-    TextMetric m{};
-    int em, x_em;
-    auto ft = sized_font_face(f, dpi, em, x_em, &m);
-    if (ft) {
-        auto font = cairo_ft_font_face_create_for_ft_face(ft, device_hint);
-        cairo_set_font_face(cr, font);
-        cairo_font_face_destroy(font);
-        fixed = FT_IS_FIXED_WIDTH(ft);
-    } else {
-        // Minimal console roots have no Windows font files.
-        auto family = fixed ? "monospace" : "sans-serif";
-        cairo_select_font_face(cr, family, f.italic ? CAIRO_FONT_SLANT_ITALIC : CAIRO_FONT_SLANT_NORMAL,
-                               f.weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
-    }
-    double size = em;
-    cairo_font_extents_t e{};
-    if (!ft && f.height > 0) {
-        cairo_set_font_size(cr, 100);
-        cairo_font_extents(cr, &e);
-        size *= 100 / std::max(1., e.ascent + e.descent);
-    }
-    if (ft) {
-        cairo_matrix_t matrix;
-        cairo_matrix_init_scale(&matrix, x_em, em);
-        cairo_set_font_matrix(cr, &matrix);
-    } else {
-        cairo_set_font_size(cr, size);
-        cairo_text_extents_t a{};
-        cairo_text_extents(cr, "x", &a);
-        if (f.width && a.x_advance > 0) {
-            cairo_matrix_t matrix;
-            cairo_matrix_init_scale(&matrix, size * std::min(1024., std::abs(double(f.width))) / a.x_advance, size);
-            cairo_set_font_matrix(cr, &matrix);
-            cairo_text_extents(cr, "x", &a);
-        }
-        cairo_font_extents(cr, &e);
-        m.average = std::max(1, int(std::round(a.x_advance)));
-        m.maximum = std::max(m.average, int(std::ceil(e.max_x_advance)));
-    }
-    if (f.height == font_px(system_font.height, dpi) && f.width == font_px(system_font.width, dpi) &&
-        f.weight == system_font.weight && face == u"SYSTEM" && !f.italic && !f.underline && !f.strike)
-        return scaled_system_metric(dpi);
-    if (!ft) {
-        m.ascent = std::ceil(e.ascent);
-        m.descent = std::ceil(e.descent);
-        m.height = m.ascent + m.descent;
-        m.internal = std::max(0, m.height - int(std::round(size)));
-        m.external = std::max(0, int(std::ceil(e.height)) - m.height);
-    }
-    m.weight = f.weight ? f.weight : 400;
-    m.xdpi = m.ydpi = dpi;
-    m.space = m.first = u' ';
-    m.last = 0xfffd;
-    m.replacement = u'?';
-    m.italic = f.italic;
-    m.underline = f.underline;
-    m.strike = f.strike;
-    m.pitch = (f.pitch & 0xf0) | (fixed ? 6 : 7);
-    m.charset = f.charset == 1 ? 0 : f.charset;
-    return m;
+const RealizedFont* selected(DC* dc) {
+    auto f = dc ? lookup_font(dc->attr->font, dc->dpi) : nullptr;
+    return f ? realize_font(*f, dc->dpi) : nullptr;
 }
 
-struct FontMeasure {
-    cairo_t* cr;
-    TextMetric metric;
-    FontMeasure(const LogFont& f, u32 dpi) {
-        auto surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
-        cr = cairo_create(surface);
-        cairo_surface_destroy(surface);
-        metric = realize_font(cr, f, dpi);
+// Submit the misses from one batch together. Indexed requests never pass
+// through cmap or font fallback, including Uniscribe's floating-point ABCs.
+bool glyphs(const RealizedFont& f, const u32* codes, u32 n, FontGlyph* out, bool indexed,
+            bool fallback = false, bool unhinted = false) {
+    using Key = std::tuple<u32, int, int, bool, bool, bool, bool, u32>;
+    static std::map<Key, FontGlyph> cache;
+    auto key = [&](u32 code) { return Key{f.face.id, f.em, f.x_em, f.natural, indexed, fallback, unhinted, code}; };
+    auto p = font_mailbox();
+    if (!p) return false;
+    u32 missing[FontBatch], count = 0;
+    for (u32 i = 0; i < n; ++i) {
+        if (auto it = cache.find(key(codes[i])); it != cache.end()) out[i] = it->second;
+        else {
+            missing[count] = i;
+            p->codes[count++] = codes[i];
+        }
     }
-    ~FontMeasure() { cairo_destroy(cr); }
-    FontMeasure(const FontMeasure&) = delete;
-    FontMeasure& operator=(const FontMeasure&) = delete;
+    if (!count) return true;
+    p->face = f.face.id;
+    p->em = f.em;
+    p->x_em = f.x_em;
+    p->natural = f.natural;
+    p->indexed = indexed;
+    p->fallback = fallback;
+    p->unhinted = unhinted;
+    p->count = count;
+    if (!font_request(FontGlyphs)) return false;
+    if (cache.size() + count > 16384) cache.clear();
+    for (u32 i = 0; i < count; ++i) {
+        auto& g = out[missing[i]] = p->glyphs[i];
+        // Recover integral GDI pixels after DWrite's design-unit conversion.
+        if (!unhinted) {
+            g.advance = std::round(g.advance);
+            g.left = std::round(g.left);
+            g.right = std::round(g.right);
+        }
+        cache.emplace(key(codes[missing[i]]), g);
+    }
+    return true;
+}
+
+struct Mask {
+    std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> image{nullptr, cairo_surface_destroy};
+    int left, top, dx, dy;
 };
 
-// Keep explicit UTF-16 counts (including embedded NULs) and return cumulative
-// advances per code unit for GetTextExtentExPointW. Cairo's toy API has no shaping.
-int text_run(cairo_t* cr, const LogFont& f, const char16_t* text, u32 count, i32* advances = nullptr,
-                    i32* fit = nullptr, i32 limit = 0, bool draw = false, double x = 0, double y = 0,
-                    bool indexed = false, const i32* spacing = nullptr, bool paired = false,
-                    int underline = -1) {
-    auto primary = font_face(f.face, f.weight, f.italic);
+const Mask* bitmap(const RealizedFont& f, const FontGlyph& g, bool mono,
+                   bool unhinted = false, const i32* mat = nullptr) {
+    using Key = std::tuple<u32, u32, int, int, bool, bool, bool, i32, i32, i32, i32>;
+    static std::map<Key, Mask> cache;
+    static size_t bytes;
+    static constexpr i32 identity[] = {65536, 0, 0, 65536};
+    if (!mat) mat = identity;
+    Key key{g.face, g.glyph, f.em, f.x_em, f.natural, mono, unhinted, mat[0], mat[1], mat[2], mat[3]};
+    if (auto it = cache.find(key); it != cache.end()) return &it->second;
+    auto p = font_mailbox();
+    if (!p) return nullptr;
+    p->face = g.face;
+    p->glyph = g.glyph;
+    p->em = f.em;
+    p->x_em = f.x_em;
+    p->natural = f.natural;
+    p->mono = mono;
+    p->unhinted = unhinted;
+    p->xx = mat[0] / 65536.f;
+    p->xy = mat[2] / 65536.f;
+    p->yx = mat[1] / 65536.f;
+    p->yy = mat[3] / 65536.f;
+    if (!font_request(FontBitmap)) return nullptr;
+    int w = p->width, h = p->rows;
+    if (w < 0 || h < 0 || i64(w) * h > FontBytes) return nullptr;
+    Mask mask;
+    mask.image.reset(cairo_image_surface_create(CAIRO_FORMAT_A8, w, h));
+    auto image = mask.image.get();
+    if (cairo_surface_status(image) != CAIRO_STATUS_SUCCESS) return nullptr;
+    int stride = cairo_image_surface_get_stride(image);
+    auto data = cairo_image_surface_get_data(image);
+    for (int y = 0; y < h && w; ++y) memcpy(data + y * stride, p->data + y * w, w);
+    cairo_surface_mark_dirty(image);
+    mask.left = p->left;
+    mask.top = p->top;
+    mask.dx = p->dx;
+    mask.dy = p->dy;
+    if (cache.size() >= 4096 || bytes + stride * h > 16 * 1024 * 1024) {
+        cache.clear();
+        bytes = 0;
+    }
+    bytes += stride * h;
+    return &cache.emplace(key, std::move(mask)).first->second;
+}
+
+// UTF-16 counts, cumulative extents and explicit advances belong to GDI,
+// not to a second shaping pass over glyphs already laid out by Uniscribe.
+bool text_run(const RealizedFont& f, const char16_t* text, u32 count, int& extent,
+              bool indexed = false, const i32* spacing = nullptr, bool paired = false,
+              cairo_t* cr = nullptr, double x = 0, double y = 0, bool mono = false, int underline = -1,
+              i32* advances = nullptr, i32* fit = nullptr, i32 limit = 0) {
     double width = 0;
     if (fit) *fit = 0;
     for (u32 i = 0; i < count;) {
-        u32 start = i, ch = text[i++];
-        if (!indexed && ch >= 0xd800 && ch <= 0xdbff && i < count && text[i] >= 0xdc00 && text[i] <= 0xdfff)
-            ch = 0x10000 + (ch - 0xd800) * 1024 + text[i++] - 0xdc00;
-        else if (!indexed && ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
-        cairo_text_extents_t ext{};
-        if (indexed || primary) {
-            u32 glyph = indexed ? ch : font_glyph(primary, ch);
-            auto fallback = !indexed && !glyph ? font_face(f.face, f.weight, f.italic, ch) : nullptr;
-            if (fallback) {
-                glyph = font_glyph(fallback, ch);
-                cairo_save(cr);
-                auto face = cairo_ft_font_face_create_for_ft_face(fallback, device_hint);
-                cairo_set_font_face(cr, face);
-                cairo_font_face_destroy(face);
-            }
-            cairo_glyph_t g{glyph, x + width, y};
-            cairo_glyph_extents(cr, &g, 1, &ext);
-            if (draw) cairo_show_glyphs(cr, &g, 1);
-            if (fallback) cairo_restore(cr);
-        } else {
-            char utf8[5]{};
-            int n = ch < 128 ? 1 : ch < 2048 ? 2 : ch < 65536 ? 3 : 4;
-            for (int j = n - 1; j; --j, ch >>= 6) utf8[j] = 0x80 | (ch & 63);
-            utf8[0] = ch | (n == 1 ? 0 : n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0);
-            cairo_text_extents(cr, utf8, &ext);
-            if (draw) {
-                cairo_move_to(cr, x + width, y);
-                cairo_show_text(cr, utf8);
-            }
+        u32 codes[FontBatch], end[FontBatch], n = 0, start = i;
+        FontGlyph batch[FontBatch];
+        while (i < count && n < FontBatch) {
+            u32 ch = text[i++];
+            if (!indexed && ch >= 0xd800 && ch <= 0xdbff && i < count && text[i] >= 0xdc00 && text[i] <= 0xdfff)
+                ch = 0x10000 + (ch - 0xd800) * 1024 + text[i++] - 0xdc00;
+            else if (!indexed && ch >= 0xd800 && ch <= 0xdfff) ch = 0xfffd;
+            codes[n] = ch;
+            end[n++] = i;
         }
-        if (draw && u32(underline) >= start && u32(underline) < i) {
-            cairo_rectangle(cr, x + width, y + 1, ext.x_advance, 1);
-            cairo_fill(cr);
-        }
-        if (spacing) {
-            for (u32 j = start; j < i; ++j) {
-                width += *spacing++;
-                if (paired) y += *spacing++;
+        if (!glyphs(f, codes, n, batch, indexed, !indexed)) return false;
+        for (u32 j = 0; j < n; start = end[j++]) {
+            auto& g = batch[j];
+            if (cr) {
+                auto mask = bitmap(f, g, mono || f.mono);
+                if (!mask) return false;
+                if (cairo_image_surface_get_width(mask->image.get()))
+                    cairo_mask_surface(cr, mask->image.get(), x + width + mask->left, y - mask->top);
+                if (u32(underline) >= start && u32(underline) < end[j]) {
+                    cairo_rectangle(cr, x + width, y + 1, g.advance, 1);
+                    cairo_fill(cr);
+                }
             }
-        } else width += ext.x_advance;
-        int end = std::lround(width);
-        if (advances) std::fill(advances + start, advances + i, end);
-        if (fit && end <= limit) *fit = i;
+            if (spacing) {
+                for (u32 k = start; k < end[j]; ++k) {
+                    width += *spacing++;
+                    if (paired) y += *spacing++;
+                }
+            } else width += g.advance;
+            if (advances) std::fill(advances + start, advances + end[j], std::lround(width));
+            if (fit && width <= limit) *fit = end[j];
+        }
     }
-    return std::lround(width);
-}
-
-const LogFont* selected_font(DC* d) {
-    return d ? lookup_font(d->attr->font, d->dpi) : nullptr;
-}
-
-FT_Face glyph_face(Call& c) {
-    auto d = lookup_dc(c.arg(0));
-    auto f = selected_font(d);
-    if (!f) return nullptr;
-    int em, x_em;
-    auto face = sized_font_face(*f, d->dpi, em, x_em);
-    return face && !FT_Set_Pixel_Sizes(face, x_em, em) ? face : nullptr;
+    extent = std::lround(width);
+    return true;
 }
 
 NTSYS(NtGdiGetFontData) {
     auto guard = lock_gdi();
-    auto face = glyph_face(c);
-    auto tag = __builtin_bswap32(c.arg32(1));
-    FT_ULong len = 0;
-    if (!face || FT_Load_Sfnt_Table(face, tag, 0, nullptr, &len) || c.arg32(2) > len) return invalid;
-    len -= c.arg32(2);
-    if (!c.arg(3) || !c.arg32(4)) return len;
-    len = std::min<FT_ULong>(len, c.arg32(4));
-    if (!len) return 0;
-    if (!AddressSpace::get().writable(c.arg(3), len) ||
-        FT_Load_Sfnt_Table(face, tag, c.arg32(2), gp<u8>(c.arg(3)), &len)) return invalid;
-    return len;
+    auto f = selected(lookup_dc(c.arg(0)));
+    auto p = font_mailbox();
+    if (!f || !p) return invalid;
+    p->face = f->face.id;
+    p->tag = c.arg32(1);
+    p->offset = c.arg32(2);
+    p->capacity = c.arg(3) ? c.arg32(4) : 0;
+    if (!font_request(FontData)) return invalid;
+    if (!p->capacity) return p->remaining;
+    u32 size = std::min(p->remaining, p->capacity);
+    if (!size) return 0;
+    if (!AddressSpace::get().writable(c.arg(3), size)) return invalid;
+    for (u32 done = 0; ; ) {
+        u32 n = p->bytes;
+        if (!n || n > FontBytes || n > size - done) return invalid;
+        memcpy(gp<u8>(c.arg(3)) + done, p->data, n);
+        done += n;
+        if (done == size) return done;
+        p->offset += n;
+        p->capacity -= n;
+        if (!font_request(FontData)) return invalid;
+    }
 }
 
 NTSYS(NtGdiGetGlyphIndicesW) {
@@ -191,23 +192,30 @@ NTSYS(NtGdiGetGlyphIndicesW) {
     if (!n) return 0;
     if (n > 65535 || !vm.readable(c.arg(1), n * 2) || !vm.writable(c.arg(3), n * 2)) return invalid;
     auto guard = lock_gdi();
-    auto face = glyph_face(c);
-    if (!face) return invalid;
-    for (u32 i = 0; i < n; ++i) {
-        auto id = font_glyph(face, gp<u16>(c.arg(1))[i]);
-        gp<u16>(c.arg(3))[i] = !id && (c.arg32(4) & 1) ? 0xffff : id;
+    auto f = selected(lookup_dc(c.arg(0)));
+    if (!f) return invalid;
+    for (u32 i = 0; i < n; i += FontBatch) {
+        u32 codes[FontBatch], count = std::min<u32>(n - i, FontBatch);
+        FontGlyph batch[FontBatch];
+        std::copy_n(gp<u16>(c.arg(1)) + i, count, codes);
+        if (!glyphs(*f, codes, count, batch, false)) return invalid;
+        for (u32 j = 0; j < count; ++j) {
+            auto id = batch[j].glyph;
+            gp<u16>(c.arg(3))[i+j] = !id && (c.arg32(4) & 1) ? 0xffff : id;
+        }
     }
     return n;
 }
 
 NTSYS(NtGdiGetCharWidthInfo) {
-    CharWidthInfo widths;
+    i32 widths[3];
     if (!AddressSpace::get().writable(c.arg(1), sizeof(widths))) return 0;
     auto guard = lock_gdi();
-    auto d = lookup_dc(c.arg(0));
-    auto f = selected_font(d);
-    int em, x_em;
-    if (!f || !sized_font_face(*f, d->dpi, em, x_em, nullptr, &widths)) return 0;
+    auto f = selected(lookup_dc(c.arg(0)));
+    if (!f || !f->face.min_d) return 0;
+    widths[0] = f->horizontal(f->face.min_a);
+    widths[1] = f->horizontal(f->face.min_c);
+    widths[2] = std::max(1, f->horizontal(f->face.min_d));
     memcpy(gp<void>(c.arg(1)), &widths, sizeof(widths));
     return 1;
 }
@@ -218,27 +226,29 @@ bool char_widths(Call& c, bool abc) {
     if (!n || n > 65536 || (c.arg(3) && !vm.readable(c.arg(3), n * 2)) ||
         !vm.writable(c.arg(5), n * (abc ? 12 : 4))) return false;
     auto guard = lock_gdi();
-    auto face = glyph_face(c);
-    if (!face) return false;
+    auto f = selected(lookup_dc(c.arg(0)));
+    if (!f) return false;
     bool integer = flags & (abc ? 1 : 2), indexed = flags & (abc ? 2 : 8);
     auto dest = c.arg(5);
-    auto emit = [&](FT_Pos v) {
-        if (integer) *gp<i32>(dest) = (v + 32) >> 6;
-        else *gp<float>(dest) = v / 64.f;
+    auto emit = [&](float v) {
+        if (integer) *gp<i32>(dest) = std::lround(v);
+        else *gp<float>(dest) = v;
         dest += 4;
     };
-    for (u32 i = 0; i < n; ++i) {
-        u32 ch = c.arg(3) ? gp<u16>(c.arg(3))[i] : c.arg32(1) + i;
-        auto id = indexed ? ch : font_glyph(face, ch);
-        // Uniscribe caches indexed ABCs as floats but lays out device glyphs.
-        // Use the same hinted advances as GetCharABCWidthsI and text output.
-        if (FT_Load_Glyph(face, id, integer || indexed ? device_hint : FT_LOAD_NO_HINTING)) return false;
-        auto& m = face->glyph->metrics;
-        if (abc) {
-            emit(m.horiBearingX);
-            emit(m.width);
-            emit(m.horiAdvance - m.horiBearingX - m.width);
-        } else emit(m.horiAdvance);
+    for (u32 i = 0; i < n; i += FontBatch) {
+        u32 codes[FontBatch], count = std::min<u32>(n - i, FontBatch);
+        FontGlyph batch[FontBatch];
+        for (u32 j = 0; j < count; ++j)
+            codes[j] = c.arg(3) ? gp<u16>(c.arg(3))[i+j] : c.arg32(1) + i + j;
+        if (!glyphs(*f, codes, count, batch, indexed, false, !integer && !indexed)) return false;
+        for (u32 j = 0; j < count; ++j) {
+            auto& g = batch[j];
+            if (abc) {
+                emit(g.left);
+                emit(g.advance - g.left - g.right);
+                emit(g.right);
+            } else emit(g.advance);
+        }
     }
     return true;
 }
@@ -251,36 +261,35 @@ NTSYS(NtGdiGetGlyphOutline) {
     if (!vm.writable(c.arg(3), 20) || !vm.readable(c.arg(6), 16) ||
         (format > 1 && (format < 4 || format > 6))) return invalid;
     auto mat = gp<i32>(c.arg(6));
-    FT_Matrix transform{mat[0], mat[2], mat[1], mat[3]};
     auto guard = lock_gdi();
-    auto face = glyph_face(c);
-    if (!face) return invalid;
-    u32 id = flags & 0x80 ? c.arg32(1) : font_glyph(face, c.arg32(1));
-    FT_Set_Transform(face, &transform, nullptr);
-    auto hint = flags & 0x100 ? FT_LOAD_NO_HINTING : device_hint;
-    auto error = FT_Load_Glyph(face, id, FT_LOAD_NO_BITMAP | hint);
-    FT_Set_Transform(face, nullptr, nullptr);
-    auto g = face->glyph;
-    if (error || FT_Render_Glyph(g, format == 1 ? FT_RENDER_MODE_MONO : FT_RENDER_MODE_NORMAL)) return invalid;
-    const auto& b = g->bitmap;
+    auto f = selected(lookup_dc(c.arg(0)));
+    u32 ch = c.arg32(1);
+    FontGlyph g;
+    if (!f || !glyphs(*f, &ch, 1, &g, flags & 0x80)) return invalid;
+    auto mask = bitmap(*f, g, format == 1, flags & 0x100, mat);
+    if (!mask) return invalid;
+    auto image = mask->image.get();
+    u32 width = cairo_image_surface_get_width(image), rows = cairo_image_surface_get_height(image);
     auto gm = gp<i32>(c.arg(3));
-    gm[0] = b.width;
-    gm[1] = b.rows;
-    gm[2] = g->bitmap_left;
-    gm[3] = g->bitmap_top;
-    gm[4] = u16((g->advance.x + 32) >> 6) | (u32(u16((-g->advance.y + 32) >> 6)) << 16);
+    gm[0] = width;
+    gm[1] = rows;
+    gm[2] = mask->left;
+    gm[3] = mask->top;
+    gm[4] = u16(mask->dx) | (u32(u16(mask->dy)) << 16);
     if (!format) return 0;
-    u32 bytes = format == 1 ? (b.width + 7) / 8 : b.width;
+    u32 bytes = format == 1 ? (width + 7) / 8 : width;
     u32 stride = (bytes + 3) & ~3u;
-    u64 size = u64(stride) * b.rows;
+    u64 size = u64(stride) * rows;
     if (!c.arg(5) || !c.arg32(4) || !size) return size;
     if (size > c.arg32(4) || !vm.writable(c.arg(5), size)) return invalid;
-    for (u32 y = 0; y < b.rows; ++y) {
-        auto src = b.buffer + i64(y) * b.pitch;
+    cairo_surface_flush(image);
+    for (u32 y = 0; y < rows; ++y) {
+        auto src = cairo_image_surface_get_data(image) + y * cairo_image_surface_get_stride(image);
         auto dest = gp<u8>(c.arg(5)) + y * stride;
-        if (format == 1) std::memcpy(dest, src, bytes);
-        else for (u32 x = 0; x < bytes; ++x) dest[x] = ((src[x] << (2 * format - 6)) + 127) / 255;
-        std::memset(dest + bytes, 0, stride - bytes);
+        std::memset(dest, 0, stride);
+        if (format == 1) {
+            for (u32 x = 0; x < width; ++x) if (src[x]) dest[x/8] |= 0x80 >> (x % 8);
+        } else for (u32 x = 0; x < width; ++x) dest[x] = ((src[x] << (2 * format - 6)) + 127) / 255;
     }
     return size;
 }
@@ -298,11 +307,11 @@ NTSYS(NtGdiGetRealizationInfo) {
     if (!vm.writable(c.arg(1), size)) return 0;
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    auto ft = glyph_face(c);
-    if (!d || !ft) return 0;
+    auto f = selected(d);
+    if (!f) return 0;
     // Uniscribe caches glyph indices per realization, not per DC.
     auto id = u32(d->attr->font);
-    Realization info{size, FT_IS_SCALABLE(ft) ? 3u : 1u, id, id, 1, u16(ft->face_index), 0};
+    Realization info{size, 3, id, id, 1, u16(f->face.index), u16(f->face.simulations)};
     memcpy(gp<void>(c.arg(1)), &info, std::min<size_t>(size, sizeof(info)));
     if (size > sizeof(info)) memset(gp<u8>(c.arg(1)) + sizeof(info), 0, size - sizeof(info));
     return 1;
@@ -310,11 +319,10 @@ NTSYS(NtGdiGetRealizationInfo) {
 
 NTSYS(NtGdiFontIsLinked) {
     auto guard = lock_gdi();
-    auto f = selected_font(lookup_dc(c.arg(0)));
-    if (!f) return 0;
-    auto primary = font_face(f->face, f->weight, f->italic);
-    auto fallback = font_face(f->face, f->weight, f->italic, 0x4e00);
-    return primary && fallback && primary != fallback;
+    auto f = selected(lookup_dc(c.arg(0)));
+    u32 code = 0x4e00;
+    FontGlyph g;
+    return f && glyphs(*f, &code, 1, &g, false, true) && g.face != f->face.id;
 }
 
 // x64 OUTLINETEXTMETRICW. GDI32full's script cache reads the trailing
@@ -340,11 +348,10 @@ static_assert(sizeof(OutlineMetric) == 232);
 NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    auto f = selected_font(d);
+    auto f = selected(d);
     if (!f) return 0;
-    std::u16string_view name = f->face[0] ? f->face : u"Segoe UI";
-    std::u16string_view style = f->weight >= 700 ? (f->italic ? u"Bold Italic" : u"Bold") :
-                                                (f->italic ? u"Italic" : u"Regular");
+    auto& face = f->face;
+    std::u16string_view name = face.family, style = face.style;
     OutlineMetric m{};
     m.family = m.face = m.full = sizeof(m);
     m.style = m.family + (name.size() + 1) * 2;
@@ -352,39 +359,34 @@ NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     if (!c.arg(2)) return m.size;
     u32 size = std::min(c.arg32(1), m.size);
     if (!size || !AddressSpace::get().writable(c.arg(2), size)) return 0;
-    FontMeasure measure(*f, d->dpi);
-    auto ft = glyph_face(c);
-    if (!ft || !FT_IS_SCALABLE(ft) || cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
-    m.text = measure.metric;
-    auto px = [ft](FT_Pos v) -> i32 { return std::lround(FT_MulFix(v, ft->size->metrics.y_scale) / 64.); };
-    m.em = ft->units_per_EM;
+    m.text = f->metric;
+    auto px = [&](int v) -> i32 { return std::lround(double(v) * f->em / face.units); };
+    m.em = face.units;
     m.rise = 1;
-    m.ascent = m.mac_ascent = px(ft->ascender);
-    m.descent = m.mac_descent = px(ft->descender);
-    m.gap = m.mac_gap = std::max(0, px(ft->height - ft->ascender + ft->descender));
-    m.left = px(ft->bbox.xMin);
-    m.right = px(ft->bbox.xMax);
-    m.top = px(ft->bbox.yMax);
-    m.bottom = px(ft->bbox.yMin);
-    m.underline_size = std::max(1, px(ft->underline_thickness));
-    m.underline_pos = px(ft->underline_position);
-    if (auto os = static_cast<TT_OS2*>(FT_Get_Sfnt_Table(ft, ft_sfnt_os2))) {
-        memcpy(m.panose, os->panose, sizeof(m.panose));
-        m.selection = os->fsSelection;
-        m.type = os->fsType;
-        m.sub_x = px(os->ySubscriptXSize);
-        m.sub_y = px(os->ySubscriptYSize);
-        m.sub_dx = px(os->ySubscriptXOffset);
-        m.sub_dy = px(os->ySubscriptYOffset);
-        m.super_x = px(os->ySuperscriptXSize);
-        m.super_y = px(os->ySuperscriptYSize);
-        m.super_dx = px(os->ySuperscriptXOffset);
-        m.super_dy = px(os->ySuperscriptYOffset);
-        m.strike_size = std::max(1, px(os->yStrikeoutSize));
-        m.strike_pos = px(os->yStrikeoutPosition);
-        m.cap = std::max(0, px(os->sCapHeight));
-        m.xheight = std::max(0, px(os->sxHeight));
-    }
+    m.ascent = m.mac_ascent = px(face.ascent);
+    m.descent = m.mac_descent = -px(face.descent);
+    m.gap = m.mac_gap = std::max(0, px(face.gap));
+    m.left = px(face.left);
+    m.right = px(face.right);
+    m.top = px(face.top);
+    m.bottom = px(face.bottom);
+    m.underline_size = std::max(1, px(face.thickness));
+    m.underline_pos = px(face.underline);
+    memcpy(m.panose, face.panose, sizeof(m.panose));
+    m.selection = face.selection;
+    m.type = face.type;
+    m.sub_x = px(face.sub_x);
+    m.sub_y = px(face.sub_y);
+    m.sub_dx = px(face.sub_dx);
+    m.sub_dy = px(face.sub_dy);
+    m.super_x = px(face.super_x);
+    m.super_y = px(face.super_y);
+    m.super_dx = px(face.super_dx);
+    m.super_dy = px(face.super_dy);
+    m.strike_size = std::max(1, px(face.strike_size));
+    m.strike_pos = px(face.strike);
+    m.cap = std::max(0, px(face.cap));
+    m.xheight = std::max(0, px(face.xheight));
     auto out = gp<u8>(c.arg(2));
     memcpy(out, &m, std::min<size_t>(size, sizeof(m)));
     if (size > m.family) memcpy(out + m.family, name.data(), std::min<u64>(size, m.style) - m.family);
@@ -397,22 +399,19 @@ NTSYS(NtGdiGetTextMetricsW) {
     auto size = std::min<u32>(c.arg32(2), sizeof(TextMetric) + 8);
     if (size < sizeof(TextMetric) || !AddressSpace::get().writable(c.arg(1), size)) return 0;
     auto guard = lock_gdi();
-    auto d = lookup_dc(c.arg(0));
-    auto f = selected_font(d);
+    auto f = selected(lookup_dc(c.arg(0)));
     if (!f) return 0;
-    FontMeasure measure(*f, d->dpi);
-    if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return 0;
     auto out = gp<u8>(c.arg(1));
-    memcpy(out, &measure.metric, sizeof(TextMetric));
+    memcpy(out, &f->metric, sizeof(TextMetric));
     memset(out + sizeof(TextMetric), 0, size - sizeof(TextMetric));
     return 1;
 }
 
 NTSYS(NtGdiGetTextFaceW) {
     auto guard = lock_gdi();
-    auto f = selected_font(lookup_dc(c.arg(0)));
+    auto f = selected(lookup_dc(c.arg(0)));
     if (!f) return 0;
-    auto face = f->face[0] ? f->face : u"Segoe UI";
+    auto face = f->face.family;
     u32 len = std::char_traits<char16_t>::length(face) + 1;
     if (!c.arg(2)) return len;
     len = std::min(len, c.arg32(1));
@@ -432,17 +431,16 @@ bool text_extent(Call& c, bool extended) {
         (fit && !vm.writable(fit, 4)) || (dx && count && !vm.writable(dx, count * 4))) return false;
     auto guard = lock_gdi();
     auto d = lookup_dc(c.arg(0));
-    auto f = selected_font(d);
+    auto f = selected(d);
     if (!f) return false;
-    FontMeasure measure(*f, d->dpi);
+    auto& metric = f->metric;
     if (d && d->submit == DC::Submit::MenuOwner)
-        LOG_TRACE("[menu] height=%d ascent=%d descent=%d", measure.metric.height,
-                  measure.metric.ascent, measure.metric.descent);
-    int width = text_run(measure.cr, *f, gp<char16_t>(c.arg(1)), count, gp<i32>(dx), gp<i32>(fit),
-                         c.arg32(3), false, 0, 0, c.arg32(extended ? 7 : 4) & 2);
-    if (cairo_status(measure.cr) != CAIRO_STATUS_SUCCESS) return false;
+        LOG_TRACE("[menu] height=%d ascent=%d descent=%d", metric.height, metric.ascent, metric.descent);
+    int width;
+    if (!text_run(*f, gp<char16_t>(c.arg(1)), count, width, c.arg32(extended ? 7 : 4) & 2,
+                  nullptr, false, nullptr, 0, 0, false, -1, gp<i32>(dx), gp<i32>(fit), c.arg32(3))) return false;
     gp<i32>(dest)[0] = width;
-    gp<i32>(dest)[1] = count ? measure.metric.height : 0;
+    gp<i32>(dest)[1] = count ? metric.height : 0;
     return true;
 }
 NTSYS(NtGdiGetTextExtent) { return text_extent(c, false); }
@@ -473,26 +471,18 @@ NTSYS(NtGdiExtTextOutW) {
         else cairo_new_path(cr);
     }
     if (count) {
-        auto f = selected_font(d);
+        auto f = selected(d);
         if (!f) return 0;
-        // Shape antialiasing does not affect Cairo's font options. A 1-bpp
-        // DrawState mask cannot represent partially covered glyph pixels.
-        if (auto image = d->target ? nullptr : lookup_bitmap(d->image); image && image->monochrome) {
-            auto options = cairo_font_options_create();
-            cairo_get_font_options(cr, options);
-            cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_NONE);
-            cairo_set_font_options(cr, options);
-            cairo_font_options_destroy(options);
-        }
+        auto image = d->target ? nullptr : lookup_bitmap(d->image);
         auto text = gp<char16_t>(c.arg(5));
         double x = i32(c.arg32(1)), y = i32(c.arg32(2));
-        auto font = realize_font(cr, *f, d->dpi);
+        auto& font = f->metric;
         int width = 0;
         // Qt rasterizes individual glyphs into tight DIBs with TA_BASELINE.
         if ((a.alignment & 24) == 24) y -= font.ascent;
         else if (a.alignment & 8) y -= font.height;
         if (a.bk_mode == 2 || (a.alignment & 6)) {
-            width = text_run(cr, *f, text, count, nullptr, nullptr, 0, false, 0, 0, indexed, spacing, paired);
+            if (!text_run(*f, text, count, width, indexed, spacing, paired)) return 0;
             if ((a.alignment & 6) == 6) x -= width / 2;
             else if (a.alignment & 2) x -= width;
         }
@@ -502,7 +492,8 @@ NTSYS(NtGdiExtTextOutW) {
             cairo_fill(cr);
         }
         out.source(a.text);
-        width = text_run(cr, *f, text, count, nullptr, nullptr, 0, true, x, y + font.ascent, indexed, spacing, paired);
+        if (!text_run(*f, text, count, width, indexed, spacing, paired, cr, x, y + font.ascent,
+                      image && image->monochrome)) return 0;
         if (font.underline) cairo_rectangle(cr, x, y + font.ascent + 1, width, 1);
         if (font.strike) cairo_rectangle(cr, x, y + font.ascent * 2 / 3, width, 1);
         if (font.underline || font.strike) cairo_fill(cr);
@@ -515,31 +506,31 @@ MenuExtent menu_text_extent(std::u16string_view text) {
     if (text.empty()) return {};
     auto guard = lock_gdi();
     constexpr auto font = menu_font(96);
-    FontMeasure measure(font, 96);
-    return {text_run(measure.cr, font, text.data(), text.size()), measure.metric.height};
+    auto f = realize_font(font, 96);
+    int width;
+    if (!f || !text_run(*f, text.data(), text.size(), width)) return {};
+    return {width, f->metric.height};
 }
 
 int menu_text_height(u32 dpi) {
     auto guard = lock_gdi();
-    TextMetric metric{};
-    int em, x_em;
-    auto font = menu_font(dpi);
-    if (sized_font_face(font, dpi, em, x_em, &metric)) return metric.height;
-    return FontMeasure(font, dpi).metric.height;
+    auto f = realize_font(menu_font(dpi), dpi);
+    return f ? f->metric.height : 0;
 }
 
 void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 color, int underline, u32 dpi) {
     if (text.empty()) return;
     auto guard = lock_gdi();
-    auto font = menu_font(dpi);
+    auto f = realize_font(menu_font(dpi), dpi);
+    if (!f) return;
     cairo_save(cr);
     // The current path is not part of Cairo's saved graphics state.
     auto path = cairo_has_current_point(cr) ? cairo_copy_path(cr) : nullptr;
     cairo_new_path(cr);
-    auto metric = realize_font(cr, font, dpi);
     color_source(cr, color);
-    text_run(cr, font, text.data(), text.size(), nullptr, nullptr, 0, true, x, double(y) + metric.ascent,
-             false, nullptr, false, underline);
+    int width;
+    text_run(*f, text.data(), text.size(), width, false, nullptr, false, cr, x, double(y) + f->metric.ascent,
+             false, underline);
     cairo_new_path(cr);
     if (path) {
         cairo_append_path(cr, path);

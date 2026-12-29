@@ -12,8 +12,7 @@ OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
 
 all: build/ntemu
 
-INCLUDES += $(shell pkg-config --cflags freetype2)
-LDLIBS += -lcairo $(shell pkg-config --libs freetype2)
+LDLIBS += -lcairo
 WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon 'wayland-protocols >= 1.31' && echo yes)
 ifeq ($(WAYLAND),yes)
 WP := $(shell pkg-config --variable=pkgdatadir wayland-protocols)
@@ -79,7 +78,7 @@ build/ntpac: tools/pac.cpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $< -o $@ -lcurl -lduktape $(if $(GIO_FLAGS),-DHAVE_GIO $(GIO_FLAGS))
 
-OBJS += build/theme_host.o
+OBJS += build/theme_host.o build/font_host.o
 build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/winnsi.dll build/winbrand.dll build/ntpac
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
@@ -167,6 +166,9 @@ build/tests/proxy_isolation.exe build/tests/winhttp.exe build/tests/autoproxy.ex
 build/tests/epm_resolve.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/librpcrt4.a /usr/lib/wine/x86_64-windows/libadvapi32.a
 build/tests/lsa.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/librpcrt4.a /usr/lib/wine/x86_64-windows/libsecur32.a
 build/tests/scm_query.exe build/tests/service_client.exe build/tests/service_pe.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libadvapi32.a
+WIN_HEADERS = -isystem /usr/include/wine/windows -isystem /usr/include/wine/msvcrt
+build/tests/dwrite.exe: TEST_CLANG_WIN += $(WIN_HEADERS)
+build/tests/dwrite.exe: LLD_WIN += /usr/lib/wine/x86_64-windows/libdwrite.a
 build/tests/user_menu.res: tests/guest/user_menu.rc
 	@mkdir -p build/tests
 	llvm-rc /fo $@ $<
@@ -226,6 +228,16 @@ build/tests/user_scroll6.exe: tests/guest/user_scroll.c tests/guest/win.h tests/
 	@mkdir -p build/tests
 	$(TEST_CLANG_WIN) -DCOMMON_V6 $< -o build/tests/user_scroll6.obj
 	$(LLD_WIN) build/tests/user_scroll6.obj /usr/lib/wine/x86_64-windows/libuser32.a /usr/lib/wine/x86_64-windows/libgdi32.a /out:$@
+FONT_PE := build/font_host.obj build/font_faces.obj build/font_render.obj
+$(FONT_PE): build/%.obj: src/gdi/%.c src/gdi/font_host.h src/gdi/font_wire.h Makefile
+	@mkdir -p build
+	$(CLANG_WIN) -ffreestanding $(WIN_HEADERS) $< -o $@
+build/font_host.o: $(FONT_PE)
+	$(LLD_WIN) $^ /usr/lib/wine/x86_64-windows/libdwrite.a /usr/lib/wine/x86_64-windows/libmsvcrt.a /out:build/font_host.pe
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+	    --rename-section .data=.rodata,alloc,load,readonly,data,contents font_host.pe font_host.o
+build/obj/gdi/font_catalog.o build/obj/gdi/nt_gdi_text.o build/obj/gdi/font_transport.o: src/gdi/font_wire.h
+
 # The publisher is data in ntemu, not a separately installed program.
 build/theme_host.o: src/user/theme_host.c src/common/theme_image.hpp Makefile
 	@mkdir -p build

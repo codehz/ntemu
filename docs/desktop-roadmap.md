@@ -34,7 +34,9 @@
 
 P9.4 字体基线：默认 rootfs 包含 Segoe UI 常规、粗体、中文和符号字体及 `TextShaping.dll`。`user_font`、`user_enumfont`、`user_glyph` 和原生控件测试在 headless 下运行，不替代桌面应用的视觉验收。
 
-GDI 灰度文字统一对中英文和标点使用自动微调，保留抗锯齿。Xvfb 192 DPI 下检查原版中文注册表编辑器路径栏的 `HKEY_CLASSES_ROOT` 和列表中的“(默认)”；不使用 ClearType，不保证与 Windows 的笔画粗细完全一致。
+GDI 文字使用 rootfs 中的原版 `DWrite.dll`，按需启动独立字体宿主。`dwrite` 覆盖字体文件、系统字体集合、五档字号的 GDI 兼容度量与灰度字形，`user_glyph` 区分主字体缺字与实际绘制回退。普通文字用灰度抗锯齿，单色位图保留二值覆盖，不启用 ClearType 子像素混合。
+
+DirectWrite 切换后，Xvfb 启用主题检查 192 DPI 中文注册表编辑器路径栏和列表、96 DPI 记事本菜单与状态栏、CMake GUI 的 Qt 控件和 `gui_digits` 四列数字。数字 0–9 结尾的 `00:00:00` 在 96 DPI 的测量和布局宽度均为 42 像素。未作实体桌面人工验收。
 
 ## M1：基础桌面交互
 
@@ -239,7 +241,7 @@ Regedit 右侧值列表的 16×16 图标按 32 位显示色深选择，不再优
 
 固定标题窗口和可缩放窗口使用相同的外框留量，只有可缩放窗口提供拖动边缘。`user_dlu` 检查五档 DPI 下模板映射等于客户区、窗口原点和大小与 `AdjustWindowRectExForDpi` 互逆；菜单栏按系统高度占位，弹出菜单行高不变。
 
-`user_dlu` 对照五档微软雅黑 UI 行高，`user_font` 和 `user_enumfont` 检查不同字号及字体的行距和基线。Xvfb 下启用主题，原版注册表编辑器“编辑字符串”在 96/192 DPI 的客户区分别为 441×179、882×326。字形仍由 FreeType 灰度绘制，字符宽度不保证与原生逐像素相等，未作实体桌面人工验收。
+`user_dlu` 对照五档微软雅黑 UI 行高，`user_font` 和 `user_enumfont` 检查不同字号及字体的行距和基线。此前 Xvfb 下启用主题，原版注册表编辑器“编辑字符串”在 96/192 DPI 的客户区分别为 441×179、882×326。DirectWrite 的 GDI 兼容模式不保证与 Windows GDI 逐像素相同，未作实体桌面人工验收。
 
 主题按钮在鼠标移到相邻按钮、对话框空白处或窗口外时恢复原样。`user_common6 --aero` 在 headless 下检查浅色和深色按钮反复移入、移出的状态；Xvfb 下检查原版注册表编辑器“编辑字符串”的确定和取消按钮。未验收实体桌面。
 

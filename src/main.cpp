@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <sys/prctl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@
 #include "console.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "gdi/font_wire.h"
 
 using namespace nt;
 
@@ -43,6 +45,39 @@ static bool host_file(const std::string& p) {
 }
 
 extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
+extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
+
+namespace nt {
+bool is_font_host = false;
+}
+
+static int font_host(const char* root) {
+    is_font_host = true;
+    // The socket was created by the spawning process. Check its credentials
+    // after arming PDEATHSIG to cover parent exit during exec.
+    ucred peer{};
+    socklen_t len = sizeof(peer);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getsockopt(0, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
+        peer.pid != getppid()) return 70;
+    struct stat sb;
+    if (fstat(3, &sb) || sb.st_size != static_cast<off_t>(sizeof(FontMessage))) return 70;
+    fs_init(root);
+    auto& vm = AddressSpace::get();
+    vm.init();
+    u64 address = 0;
+    if (!ok(vm.map_view(address, sizeof(FontMessage), MEM_MAPPED, PAGE_READWRITE, 3, 0, true, nullptr))) return 70;
+    close(3);
+    trap_init();
+    BootSpec spec;
+    spec.image = u"C:\\Windows\\System32\\fonthost.exe";
+    spec.cmdline = command_line({spec.image, widen(std::to_string(address))});
+    spec.cwd = u"C:\\Windows\\System32";
+    spec.console_decided = true;  // Default std handles wrap host descriptors 0, 1 and 2.
+    spec.image_fd = memfd_create("ntemu-font", MFD_CLOEXEC);
+    auto size = _binary_font_host_pe_end - _binary_font_host_pe_start;
+    if (spec.image_fd < 0 || write(spec.image_fd, _binary_font_host_pe_start, size) != size) return 70;
+    boot(spec);
+}
 
 static int theme_host(const char* root) {
     fs_init(root);
@@ -86,6 +121,7 @@ int main(int argc, char** argv) {
 #define PR_SET_PTRACER_ANY ((unsigned long)-1)
 #endif
     ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+    if (argc == 3 && !std::strcmp(argv[1], "--font-host")) return font_host(argv[2]);
     if (argc == 3 && !std::strcmp(argv[1], "--theme-host")) return theme_host(argv[2]);
     if (argc >= 6 && std::string(argv[1]) == "--child") {
         signal(SIGPIPE, SIG_IGN);
