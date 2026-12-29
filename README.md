@@ -187,7 +187,8 @@ X11/XWayland 按 `Xft.dpi` 选择桌面缩放。通过清单或 API 声明 DPI �
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、
   Process/Thread 句柄等待与退出码、`PS_CREATE_INFO`/`PS_ATTRIBUTE_LIST` 的 ClientId/ImageInfo/Teb 输出，以及
   `OBJ_INHERIT` 句柄继承（file/section/event/mutex/semaphore/process/thread/port 等通过 server `DescribeObject` 传递
-  fd/元数据）。子进程控制台可继承父控制台、申请可见终端或隐藏控制台。顶层进程使用默认 Windows 环境；
+  fd/元数据）。仅控制台子系统程序自动创建或继承控制台；图形程序可显式申请或附加控制台，也可重定向标准句柄。
+  顶层进程使用默认 Windows 环境；
   子进程继承启动时的环境快照，显式指定的环境块替代继承值。
   同一 server 内还可跨进程复制管道、信号量、IOCP、注册表键和注册表事务句柄。复制与进程创建时的继承范围不同。
   不同 socket 的 server 使用同一 root 时仍共享注册表；只要其他 server 仍在使用注册表，负责该 root 的 server 就不会因本地客户端断开而退出。

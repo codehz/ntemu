@@ -28,11 +28,11 @@ static void members(DWORD count) {
     }
 }
 
-static HANDLE start(const WORD* role, DWORD flags, HANDLE output) {
+static HANDLE start_image(const char* image, const WORD* role, DWORD flags, HANDLE output) {
     char path[600], cmd[600];
     struct STARTUPINFOA si = {sizeof(si)};
     struct PROCESS_INFORMATION pi;
-    test_sibling(path, sizeof(path), "console.exe");
+    test_sibling(path, sizeof(path), image);
     test_copy(cmd, path);
     CHECK(SetEnvironmentVariableW(L"CONSOLE_ROLE", role));
     if (output) {
@@ -44,6 +44,10 @@ static HANDLE start(const WORD* role, DWORD flags, HANDLE output) {
     return pi.hProcess;
 }
 
+static HANDLE start(const WORD* role, DWORD flags) {
+    return start_image("console.exe", role, flags, 0);
+}
+
 static void finish(HANDLE process) {
     DWORD code;
     CHECK(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0);
@@ -52,11 +56,11 @@ static void finish(HANDLE process) {
     if (code) test_fail("console child failed\n", code);
 }
 
-static void redirected(DWORD flags, const WORD* role) {
+static void redirected(const char* image, DWORD flags, const WORD* role) {
     struct { DWORD size; void* sd; BOOL inherit; } sa = {sizeof(sa), 0, 1};
     HANDLE rd, wr;
     CHECK(CreatePipe(&rd, &wr, &sa, 0));
-    HANDLE child = start(role, flags, wr);
+    HANDLE child = start_image(image, role, flags, wr);
     CloseHandle(wr);
     finish(child);
     char bytes[2];
@@ -83,6 +87,10 @@ void mainCRTStartup(void) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     if (GetEnvironmentVariableW(L"CONSOLE_ROLE", role, 2) == 1) {
         switch (role[0]) {
+        case 'w':
+            CHECK(!GetConsoleOutputCP());
+            members(0);
+            break;
         case 'i':
             CHECK(GetConsoleOutputCP() == 65001);
             members(2);
@@ -127,7 +135,7 @@ void mainCRTStartup(void) {
             break;
         case 'p':
             CHECK(SetConsoleOutputCP(65001));
-            CloseHandle(start(L"g", 0, 0));
+            CloseHandle(start(L"g", 0));
             CHECK(WaitForSingleObject(gate('R', 0), 3000) == WAIT_OBJECT_0);
             break;
         case 'g':
@@ -144,18 +152,30 @@ void mainCRTStartup(void) {
         }
         ExitProcess(0);
     }
+#ifdef GUI_SUBSYSTEM
+    // A host terminal must not attach to a GUI image or its new instance.
+    CHECK(!GetConsoleOutputCP() && !out && !GetStdHandle((DWORD)-10));
+    members(0);
+    finish(start_image("console_gui.exe", L"w", 0, 0));
+    ExitProcess(0);
+#endif
     CHECK(SetConsoleOutputCP(65001));
     members(1);
-    finish(start(L"i", 0, 0));
+    finish(start(L"i", 0));
     members(1);
     CHECK(GetConsoleOutputCP() == 936);
     CHECK(SetConsoleOutputCP(65001));
-    finish(start(L"n", HIDDEN, 0));
-    finish(start(L"n", NEW_CONSOLE, 0));
-    finish(start(L"d", DETACHED, 0));
+    finish(start(L"n", HIDDEN));
+    finish(start(L"n", NEW_CONSOLE));
+    finish(start(L"d", DETACHED));
+    // GUI images start unattached, but may still AttachConsole or AllocConsole.
+    finish(start_image("console_gui.exe", L"d", 0, 0));
+    finish(start_image("console_gui.exe", L"d", NEW_CONSOLE, 0));
+    finish(start_image("console_gui.exe", L"d", HIDDEN, 0));
     members(1);
-    redirected(HIDDEN, L"r");
-    redirected(DETACHED, L"s");
+    redirected("console.exe", HIDDEN, L"r");
+    redirected("console.exe", DETACHED, L"s");
+    redirected("console_gui.exe", NEW_CONSOLE, L"s");
     CHECK(GetConsoleOutputCP() == 65001);
     CHECK(SetConsoleOutputCP(936));
 
@@ -164,7 +184,7 @@ void mainCRTStartup(void) {
     for (int i = 0; i < 8; ++i) tag[i] = L"0123456789abcdef"[(pid >> (4 * i)) & 15];
     CHECK(SetEnvironmentVariableW(L"CONSOLE_TAG", tag));
     HANDLE ready = gate('R', 1), go = gate('G', 1), done = gate('D', 1);
-    finish(start(L"p", HIDDEN, 0));
+    finish(start(L"p", HIDDEN));
     CHECK(SetEvent(go));
     CHECK(WaitForSingleObject(done, 5000) == WAIT_OBJECT_0);
     CloseHandle(ready);

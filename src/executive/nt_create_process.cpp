@@ -259,9 +259,13 @@ NTSYS(NtCreateUserProcess) {
         }
     }
 
-    // Console policy. KernelBase encodes the child's console request in the child's
-    // RTL_USER_PROCESS_PARAMETERS.ConsoleHandle; see the value table below.
-    u64 child_console = AddressSpace::get().readable(pp, 0x40) ? *gp<u64>(pp + 0x10) : 0;
+    // KernelBase can request a new console even for a GUI image. Resolve the
+    // target subsystem before starting a terminal or inheriting a console.
+    NTSTATUS image_status;
+    auto target_sec = open_image_section(image, image_status);
+    if (!target_sec) return image_status;
+    const bool cui = target_sec->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI;
+    u64 child_console = *gp<u64>(pp + 0x10);
     u32 console_flags = *gp<u32>(pp + 0x18);
     u32 console_group = 0;
     if (*gp<u32>(pp + 4) >= 0x40C && AddressSpace::get().readable(pp + 0x408, sizeof(u32)))
@@ -280,11 +284,11 @@ NTSYS(NtCreateUserProcess) {
     constexpr u64 kConsoleDetached = ~0ull;
     constexpr u64 kConsoleAlloc = ~0ull - 1;
     constexpr u64 kConsoleAllocNoWindow = ~0ull - 2;
-    bool inherit_console = child_console != 0 && child_console != kConsoleDetached &&
+    bool inherit_console = cui && child_console != 0 && child_console != kConsoleDetached &&
                            child_console != kConsoleAlloc && child_console != kConsoleAllocNoWindow;
     std::string child_console_sock;
     u64 std_want[3] = {0, 0, 0};
-    if (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow) {
+    if (cui && (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow)) {
         // Session 0 children get hidden consoles even for CREATE_NEW_CONSOLE.
         std::string sock = console_alloc_socket_path();
         std::string err;
@@ -314,12 +318,12 @@ NTSYS(NtCreateUserProcess) {
         // Inherit the parent's console.
         child_console_sock = console_socket();
     }
-    // A detached child has no implicit streams. STARTF_USESTDHANDLES can
-    // redirect any subset, including intentionally leaving a stream NULL.
+    // GUI and detached children have no implicit console streams.
+    // STARTF_USESTDHANDLES may redirect any subset, leaving other streams NULL.
     bool explicit_std = AddressSpace::get().readable(pp, 0xA8) && (*gp<u32>(pp + 0xA4) & 0x100);
     for (int i = 0; i < 3; ++i) {
         if (child_std[i] && child_std[i] != ~0ull) std_want[i] = child_std[i];
-        else if (child_console == kConsoleDetached || explicit_std) std_want[i] = ~0ull;
+        else if (!cui || child_console == kConsoleDetached || explicit_std) std_want[i] = ~0ull;
     }
     if (!explicit_std && inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
         u64 parent_pp = process().peb ? *gp<u64>(process().peb + 0x20) : 0;
@@ -413,37 +417,23 @@ NTSYS(NtCreateUserProcess) {
         t->create_time = qi.create_time;
         t->suspended.store(qi.suspended);
     }
-    u64 file_handle = 0, section_handle = 0;
-    std::shared_ptr<SectionImage> target_sec;
-    {
-        ResolvedPath rp;
-        if (nt::ok(resolve_nt_path(image, rp)) && rp.exists) {
-            int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
-            if (fd >= 0) {
-                auto f = std::make_shared<File>();
-                f->fd = fd;
-                f->owns_fd = true;
-                f->dev = File::Dev::Disk;
-                f->directory = rp.is_dir;
-                f->host_path = rp.host;
-                f->nt_path = image;
-                f->access = 0x12019F;
-                f->options = 0x40;
-                file_handle = handles().insert(f, 0x12019F, 0);
-            }
-            NTSTATUS ss;
-            target_sec = open_image_section(image, ss);
-            if (target_sec && nt::ok(ss)) section_handle = handles().insert(target_sec, 0x1F0007, 0);
-        }
+    u64 file_handle = 0;
+    int fd = ::open(target_sec->host_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        auto f = std::make_shared<File>();
+        f->fd = fd;
+        f->owns_fd = true;
+        f->dev = File::Dev::Disk;
+        f->host_path = target_sec->host_path;
+        f->nt_path = image;
+        f->access = 0x12019F;
+        f->options = 0x40;
+        file_handle = handles().insert(f, 0x12019F, 0);
     }
-    SectionImageInformation si{};
-    bool have_si = false;
-    if (target_sec) {
-        si = image_information(target_sec->img);
-        si.TransferAddress = ps.image_base + target_sec->img.entry_rva;
-        have_si = true;
-    }
-    fill_process_attributes(c.arg(10), ci.pid, ci.tid, qi.teb ? qi.teb : t->teb, have_si ? &si : nullptr);
+    u64 section_handle = handles().insert(target_sec, 0x1F0007, 0);
+    auto si = image_information(target_sec->img);
+    si.TransferAddress = ps.image_base + target_sec->img.entry_rva;
+    fill_process_attributes(c.arg(10), ci.pid, ci.tid, qi.teb ? qi.teb : t->teb, &si);
     *gp<u64>(process_out) = handles().insert(p, process_access, handle_attributes(process_attrs));
     *gp<u64>(thread_out) = handles().insert(t, thread_access, handle_attributes(thread_attrs));
     fill_create_info(ci_ptr, ps, file_handle, section_handle);

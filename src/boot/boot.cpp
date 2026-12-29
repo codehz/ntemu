@@ -589,8 +589,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     LOG_TRACE("[boot] pid=%llu ConsoleFlags=%x ProcessGroupId=%u", (unsigned long long)proc.pid,
               spec.console_flags, proc.console_group);
 
-    // Console policy: a top-level process uses its terminal, or gets a hidden console if it is
-    // a console program without one. A child was given its console socket by its parent.
+    // Only a top-level CUI image uses the host terminal or a hidden console.
+    // Child console requests have already been resolved by the parent.
     if (spec.console_decided) {
         if (!spec.console_sock.empty()) {
             console_attach(spec.console_sock);
@@ -599,16 +599,13 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
                 _exit(70);
             }
         }
-    } else {
+    } else if (g_exe->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI && !console_attached()) {
         bool console_tty = isatty(0) || isatty(1) || isatty(2);
-        bool want_console = console_tty || g_exe->img.subsystem == 3;
-        if (want_console && !console_attached()) {
-            std::string csock = console_alloc_socket_path();
-            std::string cerr;
-            bool started = console_spawn_host(csock, console_tty, false, cerr) && console_wait_host(csock, 3000);
-            if (started) console_attach(csock);
-            else LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
-        }
+        std::string csock = console_alloc_socket_path();
+        std::string cerr;
+        bool started = console_spawn_host(csock, console_tty, false, cerr) && console_wait_host(csock, 3000);
+        if (started) console_attach(csock);
+        else LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
     }
     // Inherited handles go in first so that inherited standard handles keep their numbers.
     insert_inherited_handles(inherited);
@@ -639,6 +636,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         if (want == 1 || want == 2)
             return handles().insert(std_file(fd, true, want == 1), 0x12019F, 0);
         if (want && handles().get(want)) return want;
+        // Preserve host redirections, but don't expose a TTY as a pipe to GUI apps.
+        if (g_exe->img.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI && isatty(fd)) return 0;
         return handles().insert(std_file(fd, false, fd == 0), 0x12019F, 0);
     };
     u64 hin = insert_std(0, spec.std_handle[0]);

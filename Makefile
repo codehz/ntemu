@@ -135,6 +135,13 @@ UNWIND_EXES := build/tests/unwind.exe build/tests/unwind_dll.exe build/tests/unw
 TEST_EXES += $(UNWIND_EXES)
 TEST_CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c
 
+# Exercise identical CreateProcess requests with both PE subsystems.
+build/tests/console.exe: build/tests/console_gui.exe
+build/tests/console_gui.exe: tests/guest/console.c tests/guest/win.h
+	@mkdir -p build/tests
+	$(TEST_CLANG_WIN) -DGUI_SUBSYSTEM $< -o build/tests/console_gui.obj
+	$(subst /subsystem:console,/subsystem:windows,$(LLD_WIN)) build/tests/console_gui.obj /out:$@
+
 UNWIND_CXX = $(TEST_CLANG_WIN) -std=c++17 -fexceptions -fcxx-exceptions -fno-rtti
 UNWIND_CRT = /usr/lib/wine/x86_64-windows/libmsvcrt.a
 

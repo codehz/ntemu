@@ -12,6 +12,7 @@ struct Object;
 
 constexpr u16 IMAGE_FILE_MACHINE_AMD64 = 0x8664;
 constexpr u16 IMAGE_FILE_DLL = 0x2000;
+constexpr u16 IMAGE_SUBSYSTEM_WINDOWS_CUI = 3;
 
 struct ImageInfo {
     u16 machine = 0;

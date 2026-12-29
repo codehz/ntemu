@@ -31,7 +31,7 @@ run process "$(printf 'child ok\nprocess ok')"
 run process_shutdown "process shutdown ok"
 DISPLAY= WAYLAND_DISPLAY= NTEMU_TERMINAL= run console "console ok"
 run console_ctrl "console ctrl ok"
-python3 tests/console_tty.py "$ntemu" "$dir/console_tty.exe" || fail=1
+DISPLAY= WAYLAND_DISPLAY= NTEMU_TERMINAL= python3 tests/console_tty.py "$ntemu" "$dir/console_tty.exe" "$dir/console_gui.exe" || fail=1
 run wnf "wnf ok"
 run registry "registry ok"
 run registry_abi "registry_abi ok"

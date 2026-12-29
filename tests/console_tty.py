@@ -59,10 +59,14 @@ def exercise(proc, master):
         raise RuntimeError(f'exit {proc.returncode}')
 
 
-def main(ntemu, fixture):
+def main(ntemu, fixture, gui):
     master, slave = os.openpty()
     try:
         try:
+            result = subprocess.run([ntemu, '--log', '0', gui], stdin=slave, stdout=slave,
+                                    start_new_session=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError(f'GUI console policy: exit {result.returncode}')
             proc = subprocess.Popen([ntemu, '--log', '0', fixture], stdin=slave, stdout=slave,
                                     stderr=subprocess.PIPE, start_new_session=True)
         finally:
