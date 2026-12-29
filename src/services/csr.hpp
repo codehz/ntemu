@@ -12,6 +12,7 @@ inline std::u16string csr_section_name(const std::u16string& prefix) {
 inline constexpr u64 csr_section_size = 0x10000;
 int csr_create_section(const std::u16string& base_dir);
 bool attach_user_desktop(u64 teb);
+void set_user_desktop(u64 teb, bool input);
 struct UserShared;
 const UserShared* user_view();
 NTSTATUS csr_send(u64 send, u64 recv, u64 length);

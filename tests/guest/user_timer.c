@@ -24,6 +24,8 @@ __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) DWORD MsgWaitForMultipleObjectsEx(DWORD, const HANDLE*, DWORD, DWORD, DWORD);
 __declspec(dllimport) DWORD GetQueueStatus(unsigned);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL SetCursorPos(int, int);
+__declspec(dllimport) DWORD GetMessagePos(void);
 
 static const WORD name[] = L"NtemuTimer";
 static HANDLE window;
@@ -59,15 +61,19 @@ void mainCRTStartup(void) {
     CHECK(SetTimer(0, thread_id, 30, tick) == thread_id);
     CHECK(wait_timer(2000, 0) == WAIT_OBJECT_0);
     CHECK(GetQueueStatus(QS_TIMER) & (QS_TIMER << 16));
+    CHECK(SetCursorPos(123, 456));
     CHECK(!PeekMessageW(&m, 0, WM_TIMER + 1, WM_TIMER + 1, 1));
     CHECK(PeekMessageW(&m, THREAD_ONLY, WM_TIMER, WM_TIMER, 0));
     CHECK(!m.hwnd && m.message == WM_TIMER && m.wp == thread_id && m.lp == (LONG_PTR)tick);
+    CHECK(m.x == 123 && m.y == 456 && GetMessagePos() == (123 | (456 << 16)));
+    CHECK(SetCursorPos(234, 345));
     DWORD time = m.time;
     Sleep(100);
     CHECK(wait_timer(0, 0) == WAIT_TIMEOUT);
     CHECK(wait_timer(0, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0);
     CHECK(PeekMessageW(&m, 0, WM_TIMER, WM_TIMER, 0) && time == m.time);
     CHECK(GetMessageW(&m, THREAD_ONLY, WM_TIMER, WM_TIMER) > 0 && time == m.time);
+    CHECK(m.x == 123 && m.y == 456 && GetMessagePos() == (123 | (456 << 16)));
     CHECK(!callbacks);
     DispatchMessageW(&m);
     CHECK(callbacks == 1 && !KillTimer(0, thread_id));
@@ -85,6 +91,11 @@ void mainCRTStartup(void) {
     CHECK(PostMessageW(window, 0x8000, 0, 0));
     CHECK(PeekMessageW(&m, window, 0, 0, 1) && m.message == 0x8000);
     CHECK(PeekMessageW(&m, window, 0, 0, (QS_TIMER << 16) | 1) && m.hwnd == child && m.wp == 9);
+    CHECK(m.x == 234 && m.y == 345 && GetMessagePos() == (234 | (345 << 16)));
+    // An explicitly posted WM_TIMER is not a synthetic timer tick.
+    CHECK(PostMessageW(window, WM_TIMER, 42, 0) && SetCursorPos(300, 200));
+    CHECK(PeekMessageW(&m, window, WM_TIMER, WM_TIMER, 1) && m.wp == 42);
+    CHECK(m.x == 234 && m.y == 345);
     CHECK(DestroyWindow(child));
     CHECK(SetTimer(window, WINDOW_ID, 60000, tick) == WINDOW_ID);
     CHECK(SetTimer(window, WINDOW_ID, 30, 0) == WINDOW_ID);

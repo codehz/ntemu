@@ -143,10 +143,6 @@ UserTable::UserTable() {
     // windows. GWLP_HWNDPARENT substitutes +0x40 for a desktop parent.
     auto& desktop = view_->windows[0];
     desktop.self = window_offset(0);
-    // Keep the descriptor distinct from the zero desktop tag on USER entries:
-    // foreign HWNDs still need NtUserMapDesktopObject's owner check.
-    view_->desktop_info.identity = offsetof(UserShared, desktop_info);
-    view_->desktop_info.root = desktop.self;
     desktop.fnid = 0x29d;
     desktop.style = 0x10000000; // WS_VISIBLE
     auto& messages = view_->windows[UserShared::capacity];
@@ -408,6 +404,9 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     // extra-byte reads use NtUserMessageCall, not client-only pointers.
     entry.owner = info.tid;
     entry.offset = w.self;
+    // Only the owning process may resolve a WND directly. Foreign callers
+    // must still go through NtUserMapDesktopObject for the server-proc view.
+    entry.desktop = info.pid;
     __atomic_store_n(&entry.state, (handle & 0xffff0000u) | UserShared::window_type, __ATOMIC_RELEASE);
     return handle;
 }
@@ -429,9 +428,11 @@ void UserTable::release(u16 index) {
     auto type = entry.state & 0xff;
     __atomic_store_n(&entry.state, entry.state & 0xffff0000u, __ATOMIC_SEQ_CST);
     entry.owner = 0;
+    entry.desktop = 0;
     entry.offset = free_;
     free_ = index;
     if (type == UserShared::window_type) {
+        if (view_->foreground == view_->windows[index].handle) set_foreground(0);
         // WindowStore tears down children and owned windows first.
         unlink_window(view_->windows[index]);
         view_->windows[index] = {};

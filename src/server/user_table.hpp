@@ -174,7 +174,9 @@ struct UserShared {
     u32 caret_width;
     u16 language_id;
     u16 dpi_serial;
-    u8 section_gap[0x8000 - 0x1b68]; // ntemu placement, not a native SERVERINFO size
+    u8 unknown1b68[0x1de0 - 0x1b68];
+    u64 foreground; // win32u!ABI_Get_ForegroundWindow
+    u8 section_gap[0x8000 - 0x1de8]; // ntemu placement, not a native SERVERINFO size
     UserEntry entries[capacity];
     UserMenu menus[capacity];
     // Slot zero and the final extra slot anchor top-level and message lists.
@@ -197,9 +199,6 @@ struct UserShared {
         u64 handle;
         u32 type, id;
     } icons[32];
-    struct {
-        u64 identity, root, menu, foreground;
-    } desktop_info;
     u8 control_messages[128];
     // Sparse section pages, touched only for caption-bearing controls.
     char16_t captions[capacity][256];
@@ -223,6 +222,7 @@ static_assert(offsetof(UserShared, gray_brush) == 0x1350 && offsetof(UserShared,
 static_assert(offsetof(UserShared, message_logfont) == 0x138c && offsetof(UserShared, default_small_icon) == 0x1b38);
 static_assert(offsetof(UserShared, key_state_serial) == 0x1b48 && offsetof(UserShared, display_planes) == 0x1b5a);
 static_assert(offsetof(UserShared, dpi_serial) == 0x1b66 && offsetof(UserShared, entries) == 0x8000);
+static_assert(offsetof(UserShared, foreground) == 0x1de0);
 static_assert(offsetof(UserShared, scaled_metrics) == 0x8ec);
 static_assert(offsetof(UserShared, edit_left) == 0x1384);
 static_assert(offsetof(UserShared, dpi_info) == 0x13e8);
@@ -280,6 +280,7 @@ public:
     }
     // USER32!GetCapture skips NtUserGetThreadState when this field is zero.
     void set_capture(u64 hwnd) { view_->capture = static_cast<u32>(hwnd); }
+    void set_foreground(u64 hwnd) { __atomic_store_n(&view_->foreground, hwnd, __ATOMIC_RELEASE); }
     void set_dirty(u64 hwnd, bool dirty) {
         auto index = u16(hwnd);
         if (view_->windows[index].handle != hwnd) return;

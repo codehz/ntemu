@@ -111,6 +111,8 @@ KDE XWayland 200% 缩放下，从菜单打开上述文件，追加 `q`，同一�
 
 `user_common`、`user_common6` 在 Xvfb 分别验证默认 COMCTL32 v5 和嵌入清单激活的 WinSxS v6，检查 DLL 主版本、类初始化与创建、ImageList 增删、TreeView 展开和 Unicode 选择通知、ListView/Header 列宽与行选择。两版还覆盖 Toolbar 按钮状态、StatusBar 分区文本、Tooltip 文本更新、TabControl 选择、ProgressBar 与 TrackBar 范围，以及无活动主题时的系统颜色回退。
 
+**截断文本提示**：`user_common6` 在 headless 下检查原版 TreeView 和 ListView 的截断标签。`user_timer` 和 `user_paint` 覆盖计时器和重绘消息的屏幕坐标，`user_dialog` 和 `user_shape` 覆盖模态切换时的前台窗口和窗口移动后的区域回读。Xvfb 与 Sway headless（96 DPI）下用原版 Regedit 验证：移入截断的键名或值名显示完整文字，停留和行内微移时保持显示，移出收起，再移入仍可见。未作实体桌面人工验收。
+
 **Xvfb**：在独立 rootfs 副本清除旧的 Regedit 布局，预置 `HKCU\P912Test` 下的 `Marker` 字符串。原版 Regedit 展开当前用户树、切换键并刷新列表，拖动首列加宽 54 像素，在“编辑字符串”中将 `start` 改为 `xvfb912`。退出后独立 guest 回读一致，重开恢复窗口大小、列宽和选中项。`user_position`、`user_paint`、`user_glyph` 回归覆盖窗口布局、滚动重绘、DC 所属窗口和字形映射。
 
 **实际 KDE XWayland（3840×2160，200%）**：折叠再展开当前用户树，在 Control Panel 与测试键间切换，拖宽首列，打开属性并改为 `desk912`。点击确定后列表同步，关闭退出码为 0，独立 guest 回读一致。

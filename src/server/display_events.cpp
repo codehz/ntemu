@@ -67,6 +67,11 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
 }
 }  // namespace
 
+void Presentation::set_active(NtSession& session, u64 hwnd) {
+    active = hwnd;
+    session.user_table->set_foreground(session.windows.on_desktop(hwnd, session.input_desktop) ? hwnd : 0);
+}
+
 void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hwnd, bool was_disabled) {
     auto& windows = s.windows;
     bool disabled = windows.get(hwnd)->style & 0x08000000;
@@ -85,7 +90,7 @@ void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hw
             if (v.saved_active && owned(active) && enabled(windows, hwnd) && active != hwnd) {
                 if (active) post(s, active, 6, 0, hwnd);
                 post(s, hwnd, 6, 1, active);
-                active = hwnd;
+                set_active(s, hwnd);
             }
             if (v.saved_focus && owned(focus) && root(windows, v.saved_focus) == hwnd &&
                 enabled(windows, v.saved_focus) && focus != v.saved_focus) {
@@ -103,7 +108,7 @@ void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hw
     }
     if (active && !enabled(windows, active)) {
         post(s, active, 6);
-        active = 0;
+        set_active(s, 0);
     }
     if (capture && !enabled(windows, capture, true)) {
         WindowRequest release{WindowOp::Input};
@@ -113,6 +118,12 @@ void Presentation::reconcile_input(Server& srv, NtSession& s, Conn& conn, u64 hw
 }
 
 void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) const {
+    if (cursor_outside) {
+        // GetMessagePos packs signed 16-bit coordinates. Until the next
+        // enter, don't keep reporting the last point inside a guest window.
+        msg.x = msg.y = INT16_MIN;
+        return;
+    }
     auto window = session.windows.get(msg.hwnd);
     auto dpi = window ? window->dpi : cursor_dpi;
     msg.x = monitor_edge(cursor_x, cursor_dpi, dpi);
@@ -184,9 +195,9 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
     }
     const bool set = req.flags == 1;
     if (req.index >= 0 && req.index <= 2) {
-        auto& slot = req.index == 0 ? focus : req.index == 1 ? capture : active;
+        const auto old = req.index == 0 ? focus : req.index == 1 ? capture : active;
         const auto& desktop = conn.thread->desktop;
-        if (session.windows.on_desktop(slot, desktop)) reply.value = slot;
+        if (session.windows.on_desktop(old, desktop)) reply.value = old;
         if (!set) return reply;
         auto next = req.window.hwnd;
         if (next && !session.windows.on_desktop(next, desktop)) {
@@ -197,14 +208,13 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             reply.error = 87;
             return reply;
         }
-        if (slot == next) return reply;
+        if (old == next) return reply;
         if (req.index == 1) {
             change_capture(srv, session, next);
             return reply;
         }
-        auto old = slot;
-        slot = next;
         if (req.index == 0) {
+            focus = next;
             // SetFocus dispatches same-thread notifications synchronously.
             auto remote = [&](u64 hwnd) {
                 auto* w = session.windows.get(hwnd);
@@ -213,6 +223,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             if (remote(old)) post(session, old, 8, next);
             if (remote(next)) post(session, next, 7, old);
         } else {
+            set_active(session, next);
             cancel_menu(srv, session, old);
             if (old) post(session, old, 6, 0, next);
             if (next) post(session, next, 6, 1, old);
@@ -236,6 +247,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             return reply;
         }
         if (set) {
+            cursor_outside = false;
             cursor_dpi = req.window.dpi;
             cursor_x = req.window.x;
             cursor_y = req.window.y;
@@ -303,7 +315,7 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
 void Presentation::lost(Server& srv, NtSession& session, u64 hwnd) {
     if (click.hwnd == hwnd) click = {};
     if (focus == hwnd) focus = 0;
-    if (active == hwnd) active = 0;
+    if (active == hwnd) set_active(session, 0);
     if (capture == hwnd || capture_surface == hwnd) change_capture(srv, session, 0);
     output_for.erase(hwnd);
 }
@@ -338,6 +350,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         auto target = session.windows.request(req, *session.user_table, w->pid, w->tid, session.input_desktop);
         if (target.window.title.empty()) w = session.windows.get(target.value);
         if (!w) return;
+        cursor_outside = false;
         cursor_x = x;
         cursor_y = y;
         cursor_dpi = w->dpi;
@@ -394,7 +407,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             cancel_menu(srv, session, active);
             if (active) post(session, active, 6, 0, p.hwnd);
             post(session, p.hwnd, 6, 1, active);
-            active = p.hwnd;
+            set_active(session, p.hwnd);
         }
         if (root(session.windows, focus) != p.hwnd) {
             if (focus) post(session, focus, 8, p.hwnd);
@@ -411,7 +424,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         }
         if (active == p.hwnd) {
             post(session, active, 6);
-            active = 0;
+            set_active(session, 0);
             for (auto& key : keys) key &= 1;
             session.user_table->invalidate_keys();
         }
@@ -442,10 +455,17 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         post_display_message(session, session.windows.get(target)->tid, key);
         return;
     }
-    if (msg >= 0x200 && msg <= 0x20e) {
+    // X11 reports a root point even on leave. Wayland only reports the
+    // surface being left, not the new location in compositor space.
+    if (msg == 0x2a3 && !(p.flags & 1)) {
+        cursor_outside = true;
+    } else if ((msg >= 0x200 && msg <= 0x20e) || msg == 0x2a3) {
+        cursor_outside = false;
         cursor_dpi = w->dpi;
         cursor_x = (p.flags & 1) ? p.root_x : i32(i64(w->x) + p.x);
         cursor_y = (p.flags & 1) ? p.root_y : i32(i64(w->y) + p.y);
+    }
+    if (msg >= 0x200 && msg <= 0x20e) {
         // Motion and wheel packets also carry the current button mask.
         bool changed = false;
         auto button = [&](u32 vk, u32 mask) {

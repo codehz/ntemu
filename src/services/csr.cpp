@@ -247,11 +247,38 @@ NTSTATUS handle_csr_api(u64 m, u32 api, u16 total) {
 
 }  // namespace
 
+void set_user_desktop(u64 teb, bool input) {
+    // USER32 compares DESKTOPINFO's first word with the USER handle's
+    // desktop tag, both for GetForegroundWindow and for direct WND access.
+    // Scope that mapping to the process: WND.proc and client_extra are local.
+    // USER32 also reads desktop flags at +0x40 and hook state beyond it.
+    // Reserve separate guest pages for the two mappings, not space in the TEB.
+    struct DesktopInfo { u64 identity, root; };
+    static const u64 descriptors = []() -> u64 {
+        auto& vm = AddressSpace::get();
+        u64 base = 0, size = 2 * kPage;
+        if (!ok(vm.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) return 0;
+        *gp<DesktopInfo>(base) = {process().pid, offsetof(UserShared, windows)};
+        *gp<DesktopInfo>(base + kPage) = {UINT64_MAX, offsetof(UserShared, windows)};
+        u32 old;
+        if (!ok(vm.protect(base, size, PAGE_READONLY, old))) {
+            vm.free(base, size, MEM_RELEASE);
+            return 0;
+        }
+        return base;
+    }();
+    if (descriptors) *gp<u64>(teb + 0x820) = descriptors + (input ? 0 : kPage);
+}
+
 bool attach_user_desktop(u64 teb) {
     u64 base;
     if (!ok(map_user(base))) return false;
     *gp<u16>(teb + 0x810) = 0x0a00; // CLIENTINFO expected Windows version; disables Win3.x metric adjustments
-    *gp<u64>(teb + 0x820) = base + offsetof(UserShared, desktop_info);
+    auto desktop = client().user_object(UserOp::GetDesktop, 0, 0, {}, t_self->tid);
+    if (!ok(desktop.status)) return false;
+    set_user_desktop(teb, desktop.visible);
+    client().release_object(desktop.id);
+    if (!*gp<u64>(teb + 0x820)) return false;
     *gp<u64>(teb + 0x828) = base;
     // USER32 checks separate generations for GetKeyState and GetAsyncKeyState
     // below VK 32. Neither TEB bitmap is populated; force both through NT.

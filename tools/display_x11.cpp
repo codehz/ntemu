@@ -195,7 +195,7 @@ struct XHost {
         if (p.shaped) xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
                                           w.xid, 0, 0, n, rects);
         else xcb_shape_mask(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, w.xid, 0, 0, XCB_NONE);
-        if ((p.exstyle & 0x80020) == 0x80020 || ((p.layer_flags & 2) && !p.alpha))
+        if (p.transparent_tooltip() || (p.exstyle & 0x80020) == 0x80020 || ((p.layer_flags & 2) && !p.alpha))
             xcb_shape_rectangles(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, XCB_CLIP_ORDERING_UNSORTED, w.xid, 0, 0, 0, nullptr);
         else xcb_shape_mask(c, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_INPUT, w.xid, 0, 0, XCB_NONE);
     }

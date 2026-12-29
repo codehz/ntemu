@@ -197,6 +197,13 @@ struct Host {
                 }
             }
         }
+        // An overflow label covers the pointer. Keep motion and clicks on
+        // the underlying control without disabling interactive tooltips.
+        if (win.state.transparent_tooltip() != p.transparent_tooltip()) {
+            auto region = p.transparent_tooltip() ? wl_compositor_create_region(compositor) : nullptr;
+            wl_surface_set_input_region(win.surface, region);
+            if (region) wl_region_destroy(region);
+        }
         win.show(p, parent, identity);
     }
 

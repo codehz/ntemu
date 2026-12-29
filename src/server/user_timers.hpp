@@ -16,6 +16,7 @@ class UserTimers {
         std::chrono::milliseconds period;
         Time deadline;
         bool due;
+        bool peeked = false;
     };
     std::vector<Timer> timers;
     u64 next_id = 1;
@@ -73,16 +74,20 @@ public:
         return std::any_of(timers.begin(), timers.end(), [](const Timer& t) { return t.due; });
     }
 
-    bool take(const QueueRequest& r, PostedMessage& msg, const auto& accepts) {
+    bool take(const QueueRequest& r, PostedMessage& msg, const auto& accepts, const auto& stamp) {
         Timer* oldest = nullptr;
         for (auto& t : timers) {
             if (!t.due || !accepts(t.msg)) continue;
             if (!oldest || t.deadline < oldest->deadline) oldest = &t;
         }
         if (!oldest) return false;
+        // WM_TIMER is synthesized on demand. PM_NOREMOVE must freeze its
+        // screen point just like its timestamp until this tick is removed.
+        if (!oldest->peeked) stamp(oldest->msg);
+        oldest->peeked = r.op == QueueOp::Peek && !(r.flags & 1);
         msg = oldest->msg;
         // Keep one stable notification across peeks, never replay missed ticks.
-        if (r.op == QueueOp::Get || (r.flags & 1)) {
+        if (!oldest->peeked) {
             oldest->due = false;
             oldest->deadline = Clock::now() + oldest->period;
         }

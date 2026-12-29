@@ -49,6 +49,20 @@ void sync_region(RegionObject& o) {
     }
     publish_region(o);
 }
+
+bool offset_region(Region& rects, i32 dx, i32 dy) {
+    for (auto r : rects) {
+        if (i64(r.left) + dx < -0x4000000 || i64(r.top) + dy < -0x4000000 ||
+            i64(r.right) + dx >= 0x4000000 || i64(r.bottom) + dy >= 0x4000000) return false;
+    }
+    for (auto& r : rects) {
+        r.left += dx;
+        r.top += dy;
+        r.right += dx;
+        r.bottom += dy;
+    }
+    return true;
+}
 }  // namespace
 
 // Shared WND shapes use the HWND (including generation) tagged with bit 31.
@@ -60,8 +74,13 @@ const Region* source_region(u32 h, WindowReply& storage) {
     if (!(h & 0x80000000)) return nullptr;
     WindowRequest req{WindowOp::Lookup};
     req.window.hwnd = h & 0x7fffffff;
+    // tagWND.hrgnClip is in screen coordinates. USER32 subtracts the
+    // window origin in GetWindowRgn[Box]; the stored shape stays local.
+    req.flags = 2; // Lookup with screen origin, including child windows
     storage = client().window(req);
-    return !storage.error && storage.window.shaped ? &storage.window.region : nullptr;
+    auto& w = storage.window;
+    if (storage.error || !w.shaped || !offset_region(w.region, w.x, w.y)) return nullptr;
+    return &w.region;
 }
 
 bool set_rect(Region& r, i32 l, i32 t, i32 right, i32 bottom) {
@@ -129,17 +148,7 @@ NTSYS(NtGdiOffsetRgn) {
     auto o = lookup_region(c.arg(0));
     if (!o) return shape_error(6);
     sync_region(*o);
-    i32 dx = c.arg32(1), dy = c.arg32(2);
-    for (auto r : o->rects) {
-        if (i64(r.left) + dx < -0x4000000 || i64(r.top) + dy < -0x4000000 ||
-            i64(r.right) + dx >= 0x4000000 || i64(r.bottom) + dy >= 0x4000000) return shape_error(87);
-    }
-    for (auto& r : o->rects) {
-        r.left += dx;
-        r.top += dy;
-        r.right += dx;
-        r.bottom += dy;
-    }
+    if (!offset_region(o->rects, c.arg32(1), c.arg32(2))) return shape_error(87);
     publish_region(*o);
     return complexity(o->rects);
 }

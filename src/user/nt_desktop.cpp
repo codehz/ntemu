@@ -1,6 +1,7 @@
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "key_security.hpp"
+#include "csr.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -151,6 +152,7 @@ u64 set_bound(u64 key, u64 h) {
         if (!(e.attributes & 1)) handles().set_flags(h, e.attributes & OBJ_INHERIT, false);
         return user_error(reply.status);
     }
+    if (key && *gp<u64>(t_self->teb + 0x820)) set_user_desktop(t_self->teb, reply.visible);
     unbind(key);
     bindings.emplace(key, Binding{h, e.obj, was_protected});
     return 1;

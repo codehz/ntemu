@@ -202,6 +202,93 @@ static void test_list(HWND parent, HANDLE images) {
     CHECK(DestroyWindow(list) && !IsWindow(header));
 }
 
+#ifdef COMMON_V6
+typedef struct { HWND hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; int x, y; DWORD priv; } MSG;
+__declspec(dllimport) BOOL MoveWindow(HWND, int, int, int, int, BOOL);
+__declspec(dllimport) BOOL ShowWindow(HWND, int);
+__declspec(dllimport) BOOL IsWindowVisible(HWND);
+__declspec(dllimport) HWND SetActiveWindow(HWND);
+__declspec(dllimport) HWND GetForegroundWindow(void);
+__declspec(dllimport) BOOL ClientToScreen(HWND, int*);
+__declspec(dllimport) BOOL SetCursorPos(int, int);
+__declspec(dllimport) BOOL PostMessageW(HWND, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) BOOL PeekMessageW(MSG*, HWND, DWORD, DWORD, DWORD);
+__declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
+__declspec(dllimport) DWORD GetTickCount(void);
+
+static void hover(HWND hwnd, int x, int y) {
+    int pt[] = {x, y};
+    CHECK(ClientToScreen(hwnd, pt) && SetCursorPos(pt[0], pt[1]));
+    CHECK(PostMessageW(hwnd, 0x200, 0, x | (y << 16))); // WM_MOUSEMOVE
+    MSG move;
+    CHECK(PeekMessageW(&move, hwnd, 0x200, 0x200, 1));
+    DispatchMessageW(&move); // GetCursorPos must still match this move.
+}
+
+static void wait_tip(HWND tip, BOOL visible) {
+    DWORD start = GetTickCount(), since = start;
+    BOOL seen = 0;
+    for (;;) {
+        MSG msg;
+        if (PeekMessageW(&msg, 0, 0, 0, 1)) DispatchMessageW(&msg);
+        else Sleep(5);
+        DWORD now = GetTickCount();
+        CHECK(now - start < 3000);
+        if (!!IsWindowVisible(tip) != visible) {
+            CHECK(!seen); // A brief flash followed by a hide is not a pass.
+            continue;
+        }
+        if (!visible) return;
+        if (!seen) since = now;
+        seen = 1;
+        if (now - since >= 350) return; // span multiple COMCTL32 hover rechecks
+    }
+}
+
+static void overflow_tips(HWND parent) {
+    CHECK(MoveWindow(parent, 80, 70, 360, 160, 0));
+    ShowWindow(parent, 5);
+    SetActiveWindow(parent);
+    CHECK(GetForegroundWindow() == parent);
+    WORD label[] = L"Long label clipped by both the tree and the list column";
+    HWND tree = control(parent, L"SysTreeView32", 0, 1);
+    HWND list = control(parent, L"SysListView32", 1, 2); // LVS_REPORT
+    SendMessageW(list, 0x1036, 0x4000, 0x4000); // LVM_SETEXTENDEDLISTVIEWSTYLE: LVS_EX_LABELTIP
+    CHECK(MoveWindow(tree, 5, 5, 125, 120, 0) && MoveWindow(list, 150, 5, 180, 120, 0));
+    ShowWindow(tree, 5);
+    ShowWindow(list, 5);
+    struct { HANDLE parent, after; TVITEMW node; } insert = {.node = {.mask = 1, .text = label}};
+    union { HANDLE item; int rect[4]; } tv;
+    tv.item = (HANDLE)SendMessageW(tree, 0x1132, 0, (LONG_PTR)&insert);
+    CHECK(tv.item && SendMessageW(tree, 0x1104, 1, (LONG_PTR)&tv)); // TVM_GETITEMRECT
+    LVCOLUMNW col = {.mask = 6, .width = 95, .text = L"Name"};
+    LVITEMW row = {.mask = 1, .text = label};
+    CHECK(!SendMessageW(list, 0x1061, 0, (LONG_PTR)&col));
+    CHECK(!SendMessageW(list, 0x104d, 0, (LONG_PTR)&row));
+    int lv[4] = {2}; // LVIR_LABEL
+    CHECK(SendMessageW(list, 0x100e, 0, (LONG_PTR)lv)); // LVM_GETITEMRECT
+    HWND tree_tip = (HWND)SendMessageW(tree, 0x1119, 0, 0); // TVM_GETTOOLTIPS
+    HWND list_tip = (HWND)SendMessageW(list, 0x104e, 0, 0); // LVM_GETTOOLTIPS
+    CHECK(tree_tip && list_tip && !IsWindowVisible(tree_tip) && !IsWindowVisible(list_tip));
+    for (int pass = 0; pass < 2; ++pass) {
+        // Enter through the empty part of the tree. Its first move relays
+        // the tool to COMCTL32; a change of label then requests an update.
+        hover(tree, 10, 100);
+        hover(tree, 10, 95);
+        hover(tree, tv.rect[0] + 8, (tv.rect[1] + tv.rect[3]) / 2);
+        wait_tip(tree_tip, 1);
+        hover(parent, 2, 140);
+        wait_tip(tree_tip, 0);
+        hover(list, lv[0] + 25, (lv[1] + lv[3]) / 2);
+        wait_tip(list_tip, 1);
+        hover(parent, 2, 140);
+        wait_tip(list_tip, 0);
+    }
+    CHECK(GetForegroundWindow() == parent);
+    CHECK(DestroyWindow(tree) && DestroyWindow(list));
+}
+#endif
+
 void mainCRTStartup(void) {
     initialize_controls();
     register_class(L"CommonParent", parent_proc);
@@ -240,6 +327,9 @@ void mainCRTStartup(void) {
     CHECK(ImageList_Destroy(images));
     int error = extra_controls(parent);
     if (error) test_fail("extra controls\n", error);
+#ifdef COMMON_V6
+    overflow_tips(parent);
+#endif
     CHECK(DestroyWindow(parent));
     CHECK(UnregisterClassW(L"CommonParent", instance));
     test_out("user_common ok\n");

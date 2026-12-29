@@ -34,6 +34,8 @@ struct DisplayPacket {
     WindowRect caret{};
     u32 caret_mask{};
     char title[512], app[128];
+
+    bool transparent_tooltip() const { return role == WindowRole::Tooltip && (exstyle & 0x20); }
 };
 // Clipboard is session-wide. revision echoes the latest guest publication;
 // wp is total UTF-16 units including NUL (zero releases), lp the chunk offset.

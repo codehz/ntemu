@@ -147,6 +147,13 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.style = w.style;
     p.exstyle = w.exstyle;
     p.role = role_of(w);
+    // COMCTL32 may create an ownerless tooltip. Wayland needs a parent
+    // to place it as a popup rather than a new focusable toplevel. This is
+    // a host relationship only; leave the guest's GW_OWNER unchanged.
+    if (p.role == WindowRole::Tooltip && !p.owner && active != w.hwnd) {
+        auto host = s.windows.get(active);
+        if (host && host->tid == w.tid && !host->parent) p.owner = active;
+    }
     p.layer_flags = w.layer_flags;
     p.color_key = w.color_key;
     p.alpha = w.alpha;

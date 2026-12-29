@@ -12,6 +12,7 @@ API BOOL DeleteObject(HANDLE);
 API int SetWindowRgn(HANDLE, HANDLE, BOOL);
 API int GetWindowRgn(HANDLE, HANDLE);
 API int GetWindowRgnBox(HANDLE, int*);
+API BOOL MoveWindow(HANDLE, int, int, int, int, BOOL);
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     return message == WM_NCCREATE;
@@ -45,6 +46,9 @@ void mainCRTStartup(void) {
     CHECK(!SetWindowRgn((HANDLE)0x12345678, outer, 0));
     CHECK(GetRgnBox(outer, box) == 3);
     CHECK(SetWindowRgn(hwnd, outer, 1));
+    // A moved window still returns the original window-local region. The
+    // common controls reuse this result when showing a tooltip again.
+    CHECK(MoveWindow(hwnd, 130, 85, 80, 60, 0));
     CHECK(GetWindowRgnBox(hwnd, box) == 3);
     CHECK(box[0] == 2 && box[1] == 3 && box[2] == 60 && box[3] == 40);
     CHECK(GetWindowRgn(hwnd, copy) == 3);

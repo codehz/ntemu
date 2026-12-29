@@ -210,7 +210,7 @@ struct MessageQueue {
         return (ready ? ntsync::event_set(event) : ntsync::event_reset(event)) == 0;
     }
 
-    bool take(const QueueRequest& r, PostedMessage& msg, const WindowStore& windows) {
+    bool take(const QueueRequest& r, PostedMessage& msg, const WindowStore& windows, const auto& stamp) {
         auto accepts = [&](u64 hwnd) {
             if (!r.msg.hwnd) return true;
             if (r.msg.hwnd == UINT64_MAX) return !hwnd;
@@ -239,13 +239,16 @@ struct MessageQueue {
                 return true;
             }
         }
-        if (take_paint(r, msg, accepts, windows)) return true;
+        if (take_paint(r, msg, accepts, windows)) {
+            stamp(msg);
+            return true;
+        }
         if (categories && !(categories & qs_timer)) return false;
         if (!matches(timer, r.first, r.last) && !matches(systimer, r.first, r.last)) return false;
         changed &= ~qs_timer;
         return timers.take(r, msg, [&](const PostedMessage& m) {
             return matches(m.message, r.first, r.last) && accepts(m.hwnd);
-        });
+        }, stamp);
     }
 
     bool take_paint(const QueueRequest& r, PostedMessage& msg, const auto& accepts, const WindowStore& windows) {
@@ -595,11 +598,10 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session) {
         case QueueOp::Peek:
         case QueueOp::Get:
             if ((!(r.flags >> 16) || ((r.flags >> 16) & sent)) && queue.take_sent(msg)) result = 2;
-            else result = queue.take(r, msg, session.windows);
-            if (result == 1 && msg.message == systimer) {
+            else result = queue.take(r, msg, session.windows, [&](PostedMessage& generated) {
                 if (auto display = displays.find(session.id); display != displays.end())
-                    display->second.stamp_cursor(session, msg);
-            }
+                    display->second.stamp_cursor(session, generated);
+            });
             if (!result && r.op == QueueOp::Get) {
                 if (!queue.arm(ntsync_device(), post_bits | sent | input_bits | qs_paint | qs_timer, false,
                                r.first, r.last))

@@ -25,6 +25,7 @@ __declspec(dllimport) HANDLE SetFocus(HANDLE);
 __declspec(dllimport) HANDLE GetCapture(void);
 __declspec(dllimport) HANDLE SetCapture(HANDLE);
 __declspec(dllimport) HANDLE GetActiveWindow(void);
+__declspec(dllimport) HANDLE GetForegroundWindow(void);
 __declspec(dllimport) HANDLE SetActiveWindow(HANDLE);
 __declspec(dllimport) BOOL EnableWindow(HANDLE, BOOL);
 __declspec(dllimport) BOOL SetKeyboardState(BYTE*);
@@ -88,6 +89,7 @@ static LONG_PTR __stdcall nested(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_P
     SetFocus(owner_child);
     SetActiveWindow(owner);
     CHECK(GetFocus() == (HANDLE)wp && GetActiveWindow() == hwnd);
+    CHECK(GetForegroundWindow() == hwnd);
     if (parent == owner) {
         CHECK(DialogBoxIndirectParamW(instance, extended, hwnd, nested, (LONG_PTR)hwnd) == 22);
         CHECK(IsWindowEnabled(hwnd) && !IsWindowEnabled(owner));
@@ -176,7 +178,9 @@ void mainCRTStartup(void) {
     CHECK(GetCapture() == owner_child && GetFocus() == owner_child);
     CHECK(DialogBoxIndirectParamW(instance, layout, owner, nested, (LONG_PTR)owner) == 11);
     CHECK(IsWindowEnabled(owner) && GetFocus() == owner_child && GetActiveWindow() == owner);
+    CHECK(GetForegroundWindow() == owner);
     CHECK(!EnableWindow(owner, 0));
+    CHECK(!GetForegroundWindow());
     CHECK(DialogBoxIndirectParamW(instance, extended, owner, proc, (LONG_PTR)&modal) == 4321);
     CHECK(!IsWindowEnabled(owner) && EnableWindow(owner, 1));
     unsigned actions[] = {13, 27, 0};

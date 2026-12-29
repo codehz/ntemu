@@ -31,6 +31,8 @@ __declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
 __declspec(dllimport) LONG_PTR DispatchMessageW(const MSG*);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) DWORD GetQueueStatus(unsigned);
+__declspec(dllimport) BOOL SetCursorPos(int, int);
+__declspec(dllimport) DWORD GetMessagePos(void);
 
 static const WORD name[] = L"NtemuPaint";
 static const RECT first = {-3, 2, 12, 16}, second = {30, 20, 91, 80};
@@ -75,7 +77,9 @@ void mainCRTStartup(void) {
     CHECK(PostMessageW(w, 0x8001, 0, 0));
     CHECK(PeekMessageW(&m, w, 0, 0, 1) && m.message == 0x8001);
     CHECK(!PeekMessageW(&m, w, 16, 17, 1));
+    CHECK(SetCursorPos(186, 37));
     CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.message == 15 && m.hwnd == w);
+    CHECK(m.x == 186 && m.y == 37 && GetMessagePos() == (186 | (37 << 16)));
     CHECK(PeekMessageW(&m, w, 15, 15, 1));
     reinvalidate = 1;
     DispatchMessageW(&m);
