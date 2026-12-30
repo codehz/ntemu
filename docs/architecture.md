@@ -60,6 +60,29 @@ flowchart TB
 
 软件 GDI 使用 Cairo，文字由字体宿主调用 Windows `DWrite.dll`。server 负责[启动和监督](../src/server/spawn_host.cpp)，字体请求通过客户端与宿主之间的直接通道传递；主题宿主与显示宿主也各有独立职责。显示配置和检查方式见[桌面指南](desktop.md)。
 
+## 用户态实现与原版的差异
+
+判断兼容性时要分别问：加载的是哪份 DLL、谁决定操作结果、返回成功后状态是否真的改变。原版客户端能工作，不等于运行了原版服务。目标是给原版程序和 DLL 提供 NT、win32k、驱动与回调接口，而不是在系统调用里替它们执行应用逻辑。提供 USER 共享表、执行 GDI 绘制指令、转发输入和映射宿主设备本身不属于替代。
+
+**优先排查主动改变原版行为的路径。** 对照相同 DLL 版本、激活上下文、语言、DPI 感知与窗口 DPI 下的 Windows 行为。原版自身的显示缺陷可以保留；不要以截图更美观或现有测试通过为由改写控件结果。下表是源码可见的差异，不代表每项都已在 Windows 上复现，也不代表移除特判后依赖已经齐备。
+
+| 入口 | 与原版的差异 | 验收重点 |
+| --- | --- | --- |
+| [工具栏消息](../src/user/nt_message.cpp) | 高 DPI 下在 `TB_ADDBITMAP` 返回后放大部分库存图标，影响所有匹配的工具栏 | 经典打开、保存对话框的图像列表由原版公共控件决定；现代文件对话框另验 |
+| [Shell 视图](../src/user/shell_view.cpp)、[图标](../src/user/shell_icons.cpp)、[拖放](../src/user/shell_drop.cpp) | 注册表和目录枚举收集 `FFlags` 与文件名；消息队列改写 F2/F5，结束绘制时恢复自定义图标位置，截获拖动并决定复制或移动 | 分开验证原版 Shell 的导航、刷新、排列、OLE 拖放与可选的宿主文件传输。不能把宿主桥接当作视图内部操作的依据 |
+| [KnownDlls](../src/memory/nt_section.cpp) | 同名 [Winbrand](../components/dll/winbrand.c) 代理选择版本和图片，部分导出转发到原版 `ntwinbrand` 别名；[WinNSI](../components/dll/winnsi.c) 用轮询代替 RPC 订阅 | 核实映像实际来源；分别检查 `NtQueryLicenseValue`、品牌资源及网络存储服务的订阅与取消 |
+| [滚动条](../src/user/nt_controls.cpp)、[窗口 DC](../src/user/nt_paint.cpp) | 主题路径自算状态，部分跟踪临时改写范围，针对 USER32 的跟踪绘制返回空裁剪区 | 对照原版绘制和跟踪回调，检查双轴重入、滑块边缘、端点和应用取得的 DC |
+| [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
+| [控件主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 主题模式下代应用选择控件样式和颜色，可选合成边框近似 uDWM；菜单另有视觉策略 | 区分应用显式选择、系统默认与宿主增强。窗口管理和菜单跟踪本身也有 win32k 职责 |
+
+**其次区分服务替代与没有实际效果的成功回复。** 缺少完整 Windows 启动环境时，独立宿主可以提供有限服务，但应明确其数据来源和不支持的操作。优先检查以下可观察差异：
+
+- [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetActiveScreenBuffer`、`SetWindowInfo` 和未知请求可能未改变状态却返回成功。验收应读回状态并覆盖错误路径。
+- [CSR](../src/services/csr.cpp)在客户端代答并提供固定进程标识。[SxS](../src/memory/manifest.cpp)自行选择 WinSxS 程序集、编码激活上下文并解析进程 DPI 声明。分别验证进程启动与显式 `CreateActCtxW`，包括缺失依赖；这不等于替换整个 NTDLL 加载器。
+- [网络](network.md)通过[注册表](../src/registry/cm_manager.cpp)接入自制 `netns`、`nttls` 和 `ntdigest` 提供程序，代理脚本由[宿主执行](../components/pac/pac.cpp)。使用原版 Winsock、WinHTTP 或 SSPI 客户端不证明使用了原版解析器、Schannel 或 WDigest。
+- [用户态服务](services.md)中的 SCM、自动代理、LSA、DNS 和端点映射由原生宿主提供。[LSA](../src/services/lsa_rpc.cpp)合成账户映射和 SSPI 目录；[DNS](../src/services/dns_rpc.cpp)按全局配置回答各接口；[本地 COM 解析器](../src/rpc/association.cpp)自行维护对象登记和策略。这些不是 ALPC 传输本身的功能。
+- [USER 共享表](../src/server/user_table.cpp)的默认消息框按钮固定为中文；[硬错误](../src/executive/nt_hard_error.cpp)按选项预选回答，不代表加载了当前语言资源或发生过用户交互。
+
 ## 修改入口
 
 - NT handler 放在所属的 `src/*/nt_*.cpp` 中，按导出名 `NTSYS(NtFoo)` 注册。SSN 从实际加载的 DLL 解析，不写死。按[系统调用](syscalls.md)定位具体实现与限制。
