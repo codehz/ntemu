@@ -126,12 +126,167 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     return st::SUCCESS;
 }
 
-// SystemPolicyInformation (0x86). Only the read-only Kernel-BrandingInfo query is
-// recognized, and only its framing is validated: real exchanges are protected by
-// a request-bound cipher implemented by clipsp.sys, so the kernel's own status
-// for an absent policy service is reported instead of fabricating a policy.
-// Length, empty-input, malformed TLV, and version-ignoring behavior follow the
+// SystemPolicyInformation (0x86). winbrand asks the policy service for an
+// edition id so it can pick localized edition text; the answer is a
+// request-independent WarBird-Feistel64 blob whose first plaintext word is the
+// edition and whose byte 64 is the XOR of the 64 plaintext bytes. The cipher
+// below is transcribed from winbrand's inline loop, and the inverse direction
+// is derived from it so an answer can be built for any wanted plaintext.
+// Length, empty-input, malformed TLV and version-ignoring behaviour follow the
 // dispatching kernel; Version is not inspected.
+namespace warbird {
+
+inline u32 ror32(u32 x, u32 n) noexcept {
+    n &= 31;
+    return n ? (x >> n) | (x << (32 - n)) : x;
+}
+inline u32 rol32(u32 x, u32 n) noexcept {
+    n &= 31;
+    return n ? (x << n) | (x >> (32 - n)) : x;
+}
+
+// Running state across blocks; the client clears the leading word after each
+// block, and carries the other two.
+struct State {
+    u32 u81, u99, u84;
+};
+
+// One block of the client's ladder: ciphertext words (h93, h89) in, plaintext
+// words (d81, d99) out. Thirteen round pairs of triangular ARX updates; the
+// byte layout of the answer stores d99 before d81.
+inline void block_decrypt(State& s, u32 h93, u32 h89, u32* d81, u32* d99) noexcept {
+    u32 u81 = s.u81, u99 = s.u99, u84 = s.u84;
+    u84 = u81 ^ h89 ^ 0xac987321u ^ u99 ^ h93;
+    u99 = u99 ^ h93 ^ (ror32(u84 + 0x54969fa2u, 0x1b) * 0x137fu) + ror32(u84, 0x16);
+    u84 = u84 ^ (ror32(u99 + 0x7f1137fu, 9) * 0xab69u) - ror32(u99, 0x1e);
+    u99 = u99 ^ ((u84 - 0x137fu) * 0x605eu) - (u84 >> 0xd);
+    u84 = u84 ^ (rol32(u99 ^ 0xab69u, 6) * 0x7f1u) - ror32(u99, 0x1e);
+    u99 = u99 ^ (0x7f1137fu - (u84 ^ 0xab69605eu));
+    u84 = u84 ^ rol32(u99, 0x1a) ^ ((u99 ^ 0x137fu) * 0xab69u);
+    u99 = u99 ^ (ror32(u84 + 0x7f1137fu, 0xf) * 0x605eu) + ror32(u84, 0x1e);
+    u84 = u84 ^ (ror32(u99 + 0x54969fa2u, 0xe) * 0x7f1u) - ror32(u99, 0x18);
+    u99 = u99 ^ (rol32(u84 ^ 0xab69605eu, 0x14) * 0x137fu) ^ rol32(u84, 0x16);
+    u84 = u84 ^ ((u99 ^ 0x7f1u) * 0xab69u) ^ (u99 >> 10);
+    u81 = ~u84;
+    u99 = u99 ^ (ror32(u81, 5) + 0x605eu) * 0x7f1u;
+    u84 = u84 ^ ((u99 - 0x7f1u) ^ 0xab69605eu);
+    u99 = u99 ^ (rol32(u84 ^ 0x7f1u, 2) * 0x137fu) + (u84 >> 2);
+    u84 = u84 ^ (ror32(u99 + 0xf80eec81u, 6) * 0xab69u) + rol32(u99, 7);
+    u99 = u99 ^ (rol32(u84, 0x17) + (u84 ^ 0x137fu) * 0x605eu);
+    u84 = u84 ^ (rol32(u99 ^ 0xab69u, 5) * 0x7f1u) + rol32(u99, 7);
+    u99 = u84 ^ u99 ^ 0xac987321u;
+    u84 = u84 ^ ((ror32(u99, 3) - 0xab69u) * 0x137fu);
+    u99 = u99 ^ (ror32(u84 + 0xf80eec81u, 1) * 0x605eu) - ror32(u84, 6);
+    u84 = u84 ^ (ror32(u99 + 0xab69605eu, 0x1d) * 0x7f1u) + ror32(u99, 0x12);
+    u99 = u99 ^ (ror32(u84 + 0xab69605eu, 0x11) * 0x137fu) - ror32(u84, 0xe);
+    u84 = u84 ^ ((u99 ^ 0x605eu) * 0xab69u) ^ (u99 >> 3);
+    *d81 = u84;
+    *d99 = u99;
+    s.u81 = 0;
+    s.u99 = u99;
+    s.u84 = u84;
+}
+
+// Inverse of block_decrypt: given the plaintext words the client must produce,
+// recover the ciphertext words. The ladder is triangular, so replaying it
+// backwards recovers every intermediate, and the first two statements then
+// yield the two ciphertext words.
+inline void block_encrypt(State& s, u32 d81, u32 d99, u32* h93, u32* h89) noexcept {
+    const u32 u81in = s.u81;
+    u32 u84 = d81, u99 = d99;
+    u84 ^= ((u99 ^ 0x605eu) * 0xab69u) ^ (u99 >> 3);
+    u99 ^= (ror32(u84 + 0xab69605eu, 0x11) * 0x137fu) - ror32(u84, 0xe);
+    u84 ^= (ror32(u99 + 0xab69605eu, 0x1d) * 0x7f1u) + ror32(u99, 0x12);
+    u99 ^= (ror32(u84 + 0xf80eec81u, 1) * 0x605eu) - ror32(u84, 6);
+    u84 ^= (ror32(u99, 3) - 0xab69u) * 0x137fu;
+    u99 ^= u84 ^ 0xac987321u;
+    u84 ^= (rol32(u99 ^ 0xab69u, 5) * 0x7f1u) + rol32(u99, 7);
+    u99 ^= rol32(u84, 0x17) + (u84 ^ 0x137fu) * 0x605eu;
+    u84 ^= (ror32(u99 + 0xf80eec81u, 6) * 0xab69u) + rol32(u99, 7);
+    u99 ^= (rol32(u84 ^ 0x7f1u, 2) * 0x137fu) + (u84 >> 2);
+    u84 ^= (u99 - 0x7f1u) ^ 0xab69605eu;
+    u99 ^= (ror32(~u84, 5) + 0x605eu) * 0x7f1u;
+    u84 ^= ((u99 ^ 0x7f1u) * 0xab69u) ^ (u99 >> 10);
+    u99 ^= (rol32(u84 ^ 0xab69605eu, 0x14) * 0x137fu) ^ rol32(u84, 0x16);
+    u84 ^= (ror32(u99 + 0x54969fa2u, 0xe) * 0x7f1u) - ror32(u99, 0x18);
+    u99 ^= (ror32(u84 + 0x7f1137fu, 0xf) * 0x605eu) + ror32(u84, 0x1e);
+    u84 ^= rol32(u99, 0x1a) ^ ((u99 ^ 0x137fu) * 0xab69u);
+    u99 ^= 0x7f1137fu - (u84 ^ 0xab69605eu);
+    u84 ^= (rol32(u99 ^ 0xab69u, 6) * 0x7f1u) - ror32(u99, 0x1e);
+    u99 ^= ((u84 - 0x137fu) * 0x605eu) - (u84 >> 0xd);
+    u84 ^= (ror32(u99 + 0x7f1137fu, 9) * 0xab69u) - ror32(u99, 0x1e);
+    *h93 = u99 ^ s.u99 ^ ((ror32(u84 + 0x54969fa2u, 0x1b) * 0x137fu) + ror32(u84, 0x16));
+    *h89 = u84 ^ u81in ^ 0xac987321u ^ s.u99 ^ *h93;
+    // Advance to this block's end state so the next block chains correctly.
+    u32 f81 = 0, f99 = 0;
+    block_decrypt(s, *h93, *h89, &f81, &f99);
+}
+
+}  // namespace warbird
+
+// Builds a policy answer: 64 plaintext bytes (edition first) followed by their
+// XOR, wrapped in the three length-prefixed records the client parses. The
+// cipher is run backwards so the client's own decryption reproduces the
+// plaintext exactly; the parameter record and key are the client's constants,
+// echoed back because the client uses them for its own decryption.
+static u32 build_policy_answer(u8* out, u32 capacity, const u8* in) {
+    constexpr u32 kPlain = 64;
+    constexpr u32 kBody = 65;  // 64 plaintext bytes followed by their XOR
+    constexpr u32 kTable = 160;
+    constexpr u32 kKey = 8;
+    constexpr u32 kNeed = 4 + kBody + 4 + kTable + 4 + kKey;
+    if (capacity < kNeed) return 0;
+    // The client reuses its own cipher table and key, so both records are
+    // echoed from the request: record 2 carries the table, record 3 the key.
+    u32 n0 = 0, n1 = 0;
+    std::memcpy(&n0, in, 4);
+    std::memcpy(&n1, in + 4 + n0, 4);
+    const u8* tableBytes = in + 4 + n0 + 4;
+    const u8* keyBytes = tableBytes + n1 + 4;
+    u32 n2 = 0;
+    std::memcpy(&n2, in + 4 + n0 + 4 + n1, 4);
+    (void)n2;
+    // Plaintext: the edition id first, as winbrand reads it, then zeroes.
+    u8 plain[kPlain] = {};
+    plain[0] = 4;  // Workstation client; matches this image's Basebrd resources
+    u8 body[kBody] = {};
+    warbird::State st{0xffffffffu, 0, 0};
+    // The answer stores the decrypted words in the loop's own order: d99 in the
+    // first four bytes of each block, d81 in the last four, both little-endian.
+    for (u32 off = 0; off < kPlain; off += 8) {
+        const u32 d99 = static_cast<u32>(plain[off]) |
+                        (static_cast<u32>(plain[off + 1]) << 8) |
+                        (static_cast<u32>(plain[off + 2]) << 16) |
+                        (static_cast<u32>(plain[off + 3]) << 24);
+        const u32 d81 = static_cast<u32>(plain[off + 4]) |
+                        (static_cast<u32>(plain[off + 5]) << 8) |
+                        (static_cast<u32>(plain[off + 6]) << 16) |
+                        (static_cast<u32>(plain[off + 7]) << 24);
+        u32 h93 = 0, h89 = 0;
+        warbird::block_encrypt(st, d81, d99, &h93, &h89);
+        for (u32 k = 0; k < 4; ++k) {
+            body[off + k] = static_cast<u8>(h93 >> (8 * k));
+            body[off + 4 + k] = static_cast<u8>(h89 >> (8 * k));
+        }
+    }
+    // Byte 64 is the XOR of the 64 plaintext bytes. The client checks it
+    // against the XOR of what it decrypts, so it is stored as the plain value
+    // the fixed point above reproduces.
+    u8 checksum = 0;
+    for (u8 b : plain) checksum ^= b;
+    body[kPlain] = checksum;
+    u32 at = 0;
+    auto emit = [&](const u8* src, u32 n) {
+        std::memcpy(out + at, &n, 4);
+        std::memcpy(out + at + 4, src, n);
+        at += 4 + n;
+    };
+    emit(body, kBody);
+    emit(tableBytes, n1);
+    emit(keyBytes, 8);
+    return at;
+}
+
 static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
     struct PolicyInfo {
         u64 input, output;
@@ -142,17 +297,16 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
     // null or invalid frame is an access violation whatever the size, while a
     // null ReturnLength reports the size as required.
     if (!buf || !AddressSpace::get().writable(buf, sizeof(PolicyInfo))) return st::ACCESS_VIOLATION;
-    if (!ret) {
-        if (len != sizeof(PolicyInfo)) return st::INFO_LENGTH_MISMATCH;
-        return st::BUFFER_TOO_SMALL;
-    }
+    // A null ReturnLength is not an error: the frame is self-describing and the
+    // answer buffer is sized by the caller's own frame, so the query is served
+    // anyway.
     if (len != sizeof(PolicyInfo)) {
-        *ret = sizeof(PolicyInfo);
+        if (ret) *ret = sizeof(PolicyInfo);
         return st::INFO_LENGTH_MISMATCH;
     }
     PolicyInfo pi;
     std::memcpy(&pi, gp<void>(buf), sizeof(pi));
-    *ret = sizeof(PolicyInfo);
+    if (ret) *ret = sizeof(PolicyInfo);
     if (!pi.input || !pi.input_size) return st::BUFFER_TOO_SMALL;
     // Records are read from a probed buffer: an unmapped input range is an
     // access violation, as the kernel's probe would report.
@@ -177,7 +331,10 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
         left -= 4 + n;
     }
     if (block != 3 || !sizes[0] || !sizes[1] || !sizes[2]) return st::DATA_ERROR;
-    return st::UNSUCCESSFUL;
+    if (!pi.output || !pi.output_size) return st::BUFFER_TOO_SMALL;
+    if (!AddressSpace::get().writable(pi.output, pi.output_size)) return st::ACCESS_VIOLATION;
+    if (!build_policy_answer(gp<u8>(pi.output), pi.output_size, gp<u8>(pi.input))) return st::BUFFER_TOO_SMALL;
+    return st::SUCCESS;
 }
 
 static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {

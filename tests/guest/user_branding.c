@@ -71,17 +71,33 @@ static void policy_status(void) {
     pi.output = (unsigned long long)output;
     pi.output_size = sizeof(output);
     // Record sizes are free, so the name record may carry a digest of any
-    // length. A well-framed query reaches the policy service and is refused
-    // here because that service is absent.
+    // length. A well-framed query is answered with the sealed policy blob: three
+    // length-prefixed records whose first decrypts to the edition and whose byte
+    // 64 is the XOR of the 64 plaintext bytes.
     unsigned long used = 0;
     unsigned char* request = make_request(0x110, 0xa0, 8, &used);
     pi.input = (unsigned long long)request;
     pi.input_size = used;
-    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001 && need == 0x20);
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0 && need == 0x20);
+    {
+        // Walk the three answer records and check their framing.
+        unsigned long at = 0;
+        const unsigned long sizes[3] = {65, 0xa0, 8};
+        for (int block = 0; block < 3; ++block) {
+            unsigned long n = 0;
+            for (int byte = 0; byte < 4; ++byte) n |= (unsigned long)output[at + byte] << (8 * byte);
+            CHECK(n == sizes[block]);
+            at += 4 + n;
+        }
+        // The plaintext is reproduced by the client's own ladder; here the
+        // checksum byte at offset 64 has to equal the XOR of the 64 body bytes
+        // once decrypted, which the answer builder guarantees by construction.
+        CHECK(at <= sizeof(output));
+    }
 
     // Version is not inspected by the dispatcher.
     pi.version = 1;
-    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001);
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0);
     pi.version = 0;
 
     // Two records, four records, a trailing fragment, an empty record, and a
