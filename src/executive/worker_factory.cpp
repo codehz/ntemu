@@ -34,31 +34,10 @@ WorkerFactoryInfo WorkerFactory::snapshot() const {
     return info;
 }
 
-WorkerFactory::~WorkerFactory() {
-    if (listener.joinable()) {
-        ntsync::event_set(sync_fd);
-        listener.join();
-    }
-}
-
-void WorkerFactory::listen() {
-    int fds[] = {sync_fd, port->sync_fd};
-    u32 index = 0;
-    int r;
-    do {
-        r = ntsync::wait_any(ntsync_device_fd(), fds, 2, 1, UINT64_MAX, &index);
-    } while (r == -EINTR);
-    if (r || !index) return;
-    if (ok(client().attach_factory(process().pid, process().auth))) {
-        std::unique_lock lk(mu);
-        grow(lk, 1);
-    }
-    client().disconnect();
-}
-
 NTSTATUS WorkerFactory::grow(std::unique_lock<std::mutex>& lock, u32 goal) {
     if (shutdown) return st::ABANDONED;
-    while (!shutdown && counted + pending < std::min(goal, maximum)) {
+    u32 budget = goal > counted + pending ? goal - counted - pending : 0;
+    while (budget-- && !shutdown && counted + pending < std::min(goal, maximum)) {
         ++launching;
         ++pending;
         lock.unlock();
@@ -85,6 +64,7 @@ NTSTATUS WorkerFactory::grow(std::unique_lock<std::mutex>& lock, u32 goal) {
         lock.lock();
         last_status = status;
         if (!--launching) drained.notify_all();
+        changed();
         if (!ok(status)) {
             --pending;
             return status;
@@ -98,6 +78,7 @@ NTSTATUS WorkerFactory::grow(std::unique_lock<std::mutex>& lock, u32 goal) {
 void WorkerFactory::stop(u32* refs) {
     std::unique_lock lk(mu);
     shutdown = true;
+    changed();
     minimum = maximum = 0;
     ntsync::event_set(sync_fd);
     drained.wait(lk, [&] { return !launching; });
@@ -110,13 +91,17 @@ void WorkerFactory::stop(u32* refs) {
 }
 
 void close_worker_factory(Object& obj) {
-    static_cast<WorkerFactory&>(obj).stop(nullptr);
+    auto& factory = static_cast<WorkerFactory&>(obj);
+    factory.stop(nullptr);
+    client().release_object(factory.port->server_obj);
 }
 
 void worker_exit(Thread& th) {
     auto f = std::move(th.factory);
     if (!f) return;
     std::lock_guard lk(f->mu);
+    if (th.worker_entering) --f->entering;
+    f->changed();
     if (th.worker_ready) {
         --f->total;
         if (th.worker_counted) --f->counted;

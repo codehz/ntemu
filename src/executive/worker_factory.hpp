@@ -19,7 +19,11 @@ struct WorkerFactory : Object, std::enable_shared_from_this<WorkerFactory> {
     std::mutex mu;
     std::condition_variable drained;
     std::shared_ptr<Object> port;
-    std::thread listener;
+    std::shared_ptr<WorkerManager> manager;
+    // watch is only accessed by the manager. Dirty transitions are under mu.
+    int watch = -1;
+    bool dirty = false;
+    u32 entering = 0;
     u64 routine, parameter, reserve, commit;
     i64 idle = -670000000;
     u32 minimum = 0, maximum, soft_maximum = 0, flags = 0;
@@ -33,6 +37,8 @@ struct WorkerFactory : Object, std::enable_shared_from_this<WorkerFactory> {
     WorkerFactoryInfo snapshot() const;
     NTSTATUS grow(std::unique_lock<std::mutex>& lock, u32 goal);
     void stop(u32* refs);
-    void listen();
+    NTSTATUS monitor();
+    void changed();
+    void evaluate();
 };
 }  // namespace nt

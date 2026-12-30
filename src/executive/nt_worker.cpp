@@ -30,13 +30,13 @@ NTSYS(NtCreateWorkerFactory) {
     f->maximum = c.arg32(7) ? c.arg32(7) : 500;
     f->reserve = c.arg(8);
     f->commit = c.arg(9);
-    try {
-        f->listener = std::thread([factory = f.get(), proc = process_ref()] {
-            set_process_ref(proc);
-            factory->listen();
-        });
-    } catch (const std::system_error&) {
-        return st::INSUFFICIENT_RESOURCES;
+    // Retain the server object even if the original guest IOCP handle closes.
+    s = client().acquire_object(port->server_obj);
+    if (!ok(s)) return s;
+    s = f->monitor();
+    if (!ok(s)) {
+        client().release_object(port->server_obj);
+        return s;
     }
     *gp<u64>(c.arg(0)) = handles().insert(f, c.arg32(1), handle_attributes(c.arg(2)));
     return st::SUCCESS;
@@ -54,10 +54,15 @@ NTSYS(NtSetInformationWorkerFactory) {
     u32 value = *gp<u32>(c.arg(2));
     switch (cls) {
         case 2: f->idle = *gp<i64>(c.arg(2)); break;
-        case 3: f->bindings += value; break;
+        case 3: {
+            i64 next = static_cast<i64>(f->bindings) + static_cast<i32>(value);
+            f->bindings = std::clamp<i64>(next, 0, UINT32_MAX);
+            break;
+        }
         case 4:
             if (value > f->maximum) return st::INVALID_PARAMETER;
             f->minimum = value;
+            f->changed();
             return f->grow(lk, value);
         case 5:
             if (!value || value < f->minimum) return st::INVALID_PARAMETER;
@@ -73,6 +78,7 @@ NTSYS(NtSetInformationWorkerFactory) {
         case 14: f->soft_maximum = value; break;
         default: return st::INVALID_INFO_CLASS;
     }
+    f->changed();
     return st::SUCCESS;
 }
 
@@ -122,6 +128,8 @@ NTSYS(NtWorkerFactoryWorkerReady) {
     ++f->total;
     ++f->counted;
     t_self->worker_ready = t_self->worker_counted = true;
+    t_self->worker_entering = true;
+    ++f->entering;
     return st::SUCCESS;
 }
 
@@ -153,6 +161,11 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
     for (;;) {
         std::unique_lock lk(f->mu);
         if (f->shutdown) return st::ABANDONED;
+        if (t_self->factory == f && t_self->worker_entering) {
+            t_self->worker_entering = false;
+            --f->entering;
+        }
+        f->changed();
         if (f->releases) {
             if (!--f->releases) ntsync::event_reset(f->sync_fd);
             // ntdll scans successful batches backwards from count - 1. A
@@ -169,6 +182,7 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         if (s != st::TIMEOUT) {
             lk.lock();
             --f->waiting;
+            if (!f->waiting) f->changed();
             return s;
         }
         u32 index = 0;

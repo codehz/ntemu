@@ -117,6 +117,7 @@ void worker_exit(Thread& th);
 struct Thread : Object {
     std::shared_ptr<struct WorkerFactory> factory;
     bool worker_ready = false, worker_counted = false;
+    bool worker_entering = false;
     std::shared_ptr<Object> desktop;
     Thread() : Object(ObjType::Thread) {}
     std::atomic<std::shared_ptr<struct Token>> impersonation;
@@ -171,6 +172,7 @@ struct Process : Object {
     HandleTable handles;  // handles are per process, not per kernel (client-side table)
     u64 auth = 0;          // server-issued token authorizing new thread connections
     std::mutex threads_mu;
+    std::shared_ptr<struct WorkerManager> worker_manager;
     std::map<u64, std::shared_ptr<Thread>> local_threads;  // client-side tid -> thread
 };
 
