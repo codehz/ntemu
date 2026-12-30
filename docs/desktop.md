@@ -30,6 +30,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 - **X11/XWayland**：整个 X 屏幕共用 `Xft.dpi`，不按显示器分别缩放。后端监听 X 资源及 RandR 输出变化。`NTEMU_X11_DPI=192` 固定为 200%；若合成器已放大，可用 `96` 避免重复缩放。不要用显示器物理 DPI 推算桌面比例。
 - **原生 Wayland**：Per-Monitor 感知窗口跨输出时可收到 `WM_DPICHANGED`，应用决定是否采纳建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区。检查点击偏移时要区分窗口逻辑尺寸与缓冲区像素。
 - **应用兼容性**：通过清单或 API 声明 DPI 感知的应用可按目标 DPI 绘制；未声明的窗口按 96 DPI 绘制后放大。可用 `NTEMU_DPI_MODE=legacy` 强制按 96 DPI 绘制作对照。显式 `NTEMU_DISPLAY=headless` 时可设 `NTEMU_HEADLESS_DPI=192`，在 1920×1080 虚拟屏幕测试（可设 96–480）。
+- **经典打开和保存对话框**：带钩子的 `GetOpenFileNameW` / `GetSaveFileNameW` 可以走经典界面。高 DPI 下工具栏图标可能仍然很小，ntemu 不替应用放大。现代 `IFileOpenDialog` / `IFileSaveDialog` 是另一条路径，需要单独验证，不能用经典界面的外观判断其支持程度。
 - **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `NTEMU_INSTANCE`，正常关闭程序，再用新 socket 和目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
 - **主题**：默认经典。`NTEMU_THEME=1` 启用 Aero 控件和 `NTEMU_FRAME=basic` 装饰。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。这不启用 DWM API。X11 缺少合成器时回退 Basic；高对比度或主题失效时回退经典。
 - **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 启动时优先于注册表设置。单设配色或边框不会启用主题，也不能保证所有应用自绘内容随之变色。

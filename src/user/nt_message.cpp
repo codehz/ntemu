@@ -8,7 +8,6 @@
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "gdi/gdi.hpp"
-#include "image.hpp"
 
 namespace nt {
 namespace messages {
@@ -20,24 +19,6 @@ struct SentCall {
     u32 flags;
 };
 thread_local SentCall active_send;
-
-// Guest-only callback. Keep indices of strips previously loaded by CreateToolbarEx.
-__attribute__((ms_abi, no_stack_protector))
-u64 resize_toolbar(u64 list, u32 size, u64 query, u64 get_size) {
-    using Query = i32 (__attribute__((ms_abi)) *)(u64, const u32*, void*);
-    using Size = int (__attribute__((ms_abi)) *)(u64, int*, int*);
-    using Resize = i32 (__attribute__((ms_abi)) *)(void*, int, int);
-    using Release = u32 (__attribute__((ms_abi)) *)(void*);
-    int width, height;
-    if (!reinterpret_cast<Size>(get_size)(list, &width, &height) || width != 16 || height != 16) return 0;
-    const u32 iid[] = {0x192b9d83, 0x457b50fc, 0x822ba090, 0xe1dab5a8}; // IID_IImageList2
-    void** images;
-    if (reinterpret_cast<Query>(query)(list, iid, &images) < 0) return 0;
-    auto methods = static_cast<void**>(*images);
-    auto status = reinterpret_cast<Resize>(methods[32])(images, size, size);
-    reinterpret_cast<Release>(methods[2])(images);
-    return status >= 0;
-}
 
 bool reply_sent(u64 result) {
     if (active_send.flags != ismex_send) return false;
@@ -154,39 +135,6 @@ NTSYS(NtUserMessageCall) {
         return call_window_proc(c, target.window, message, wp, lp, [wp, message](Call&, u64 brush) {
             return brush ? brush : default_control_brush(wp, message);
         });
-    // Upgrade small stock bitmaps only; never reinterpret application bitmaps.
-    if (message == 0x413 && target.window.tid == t_self->tid && target.window.dpi >= 144 &&
-        upcase(target.window.class_name) == u"TOOLBARWINDOW32") {
-        auto& vm = AddressSpace::get();
-        struct Bitmap { u64 instance, id; };
-        if (w.common_control && vm.readable(lp, sizeof(Bitmap))) {
-            Bitmap bitmap;
-            std::memcpy(&bitmap, gp<void>(lp), sizeof(bitmap));
-            if (bitmap.instance == UINT64_MAX && (bitmap.id == 0 || bitmap.id == 4 || bitmap.id == 8)) {
-                auto query = pe_export(target.window.class_instance, "HIMAGELIST_QueryInterface");
-                auto get_size = pe_export(target.window.class_instance, "ImageList_GetIconSize");
-                if (query && get_size) return call_window_proc(c, target.window, message, wp, lp,
-                    [w = target.window, query, get_size](Call& next, u64 index) -> u64 {
-                        if (i32(index) < 0) return index;
-                        return call_window_proc(next, w, 0x431, 0, 0, // TB_GETIMAGELIST
-                            [=](Call& c, u64 list) -> u64 {
-                                if (!list) return index;
-                                auto entry = w;
-                                entry.hwnd = list;
-                                entry.proc = reinterpret_cast<u64>(resize_toolbar);
-                                u32 size = (16 * w.dpi + 48) / 96;
-                                return call_window_proc(c, entry, size, query, get_size,
-                                    [=](Call& next, u64 resized) -> u64 {
-                                        if (!resized) return index;
-                                        // TB_SETBITMAPSIZE reloads the strips at the wrong stride.
-                                        return call_window_proc(next, w, 0x430, 0, list,
-                                            [index](Call&, u64) { return index; });
-                                    });
-                            });
-                    });
-            }
-        }
-    }
     if (message == 0x110 && target.window.atom == 0x8002 && target.window.tid == t_self->tid)
         return initialize_dialog(c, target.window, wp, lp);
     if (target.window.tid == t_self->tid)

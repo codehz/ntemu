@@ -233,7 +233,8 @@ def main():
     parser.add_argument('--capture', action='store_true', help='save evidence in the build directory')
     parser.add_argument('--repeats', type=int, default=30, help='clicks per session including cold')
     parser.add_argument('--restarts', type=int, default=1, help='fresh sessions per dialog')
-    parser.add_argument('--button', type=int, nargs=2, default=(1150, 95))
+    # Classic 192-DPI picker: the small View strip retains its native size.
+    parser.add_argument('--button', type=int, nargs=2, default=(1106, 89))
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--thumbnail-y', type=int, default=28, help='row center relative to popup')
     args = parser.parse_args()
