@@ -514,15 +514,32 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     std::memcpy(&module, reinterpret_cast<void*>(q.module + 8), 4);
     bool ip = module == ipv4 || module == ipv6;
     bool interfaces = module == ndis && q.table <= 1;
+    // The network compilation context (NDIS table 8) is not an enumerate row:
+    // a single-key query for it returns the current compartment.
+    bool context = module == ndis && q.table == 8;
     u64 key = 0;
     if (single) {
         if (ip && !q.table)
             return module == ipv4 ? best_route<4>(rows, AF_INET) : best_route<16>(rows, AF_INET6);
-        if (!interfaces) return st::NOT_FOUND;
-        if (q.columns[0].stride != sizeof(key)) return st::INVALID_PARAMETER;
-        if (!as.readable(q.columns[0].data, sizeof(key))) return st::ACCESS_VIOLATION;
-        std::memcpy(&key, reinterpret_cast<void*>(q.columns[0].data), sizeof(key));
+        if (!interfaces && !context) return st::NOT_FOUND;
+        // The key column index varies: interface rows index column 0 while the
+        // compilation context arrives in column 1 with an exit size in column 0.
+        unsigned key_column = q.columns[0].stride == sizeof(key) ? 0 : q.columns[1].stride == sizeof(key) ? 1 : 4;
+        if (key_column == 4) return st::INVALID_PARAMETER;
+        if (!as.readable(q.columns[key_column].data, sizeof(key))) return st::ACCESS_VIOLATION;
+        std::memcpy(&key, reinterpret_cast<void*>(q.columns[key_column].data), sizeof(key));
         q.count = 1;
+        if (context) {
+            // NDIS table 8 answers the network compilation context as one row:
+            // identity in the key column, scope in the value column.
+            struct NetworkContext {
+                u64 identity[2];
+            } answer{{1, 1}};
+            rows.put(key_column == 0 ? 0 : 1, answer.identity[0]);
+            rows.put(key_column == 0 ? 1 : 0, answer.identity[1]);
+            rows.total = 1;
+            return st::SUCCESS;
+        }
     }
     bool addresses = ip && q.table == 10;
     bool ip_interfaces = ip && q.table == 7;
