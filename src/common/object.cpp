@@ -74,7 +74,12 @@ u64 HandleTable::insert(std::shared_ptr<Object> obj, u32 access, u32 attributes)
     entries_[idx] = HandleEntry{std::move(obj), access, attributes};
     u64 handle = (static_cast<u64>(idx) + 1) * 4;
     auto& entry = entries_[idx];
-    if (transferable(*entry.obj)) client().publish_handle(handle, entry.obj->server_obj, access, attributes);
+    if (transferable(*entry.obj) && !ok(client().publish_handle(handle, entry.obj->server_obj, access, attributes))) {
+        client().release_object(entry.obj->server_obj);
+        entry = {};
+        free_.push_back(idx);
+        return 0;
+    }
     return handle;
 }
 

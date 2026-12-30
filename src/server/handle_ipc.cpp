@@ -29,25 +29,25 @@ struct Packet {
     u64 from = 0;
     explicit Packet(KernelState& s) : ss(s) {}
     ~Packet() {
-        if (msg.handle) ss.release(0, msg.handle);
-        if (msg.view) ss.release(0, msg.view);
+        if (msg.handle) ss.unpin(msg.handle);
+        if (msg.view) ss.unpin(msg.view);
     }
     NTSTATUS capture(Conn& c, Ipc& io, u16 type) {
         if (io.data.size() < 40) return st::INVALID_PARAMETER;
         if (io.handle) {
-            auto& table = ss.procs.at(c.pid)->transfers;
+            auto& table = ss.procs.at(c.pid)->transfers.all();
             auto it = table.find(io.handle);
             if (it == table.end()) return st::INVALID_HANDLE;
             auto& e = it->second;
             if (io.access & ~e.access) return st::ACCESS_DENIED;
             msg.access = io.access ? io.access : e.access;
-            ss.acquire(0, e.objid);
+            ss.pin(e.objid);
             msg.handle = e.objid;
         }
         if (io.view) {
             auto obj = ss.find_object(io.view);
             if (!obj || obj->type != ObjType::Section || !ss.holds_ref(c.pid, io.view)) return st::INVALID_HANDLE;
-            ss.acquire(0, io.view);
+            ss.pin(io.view);
             msg.view = io.view;
             msg.size = io.size;
         }
@@ -68,16 +68,10 @@ struct Packet {
             return st::BUFFER_TOO_SMALL;
         }
         auto& ps = *ss.procs.at(c.pid);
-        if ((msg.handle || msg.view) && ps.next_remote_handle >= 0x7ffffff8) return st::NO_MEMORY;
+        // ALPC delivers visible handles immediately. Reserve capacity for both or neither.
+        if (!ps.transfers.can_stage(!!msg.handle + !!msg.view)) return st::NO_MEMORY;
         auto stage = [&](u64 id, u32 access) -> u64 {
-            if (!id) return 0;
-            u64 h = ps.next_remote_handle;
-            ps.next_remote_handle += 4;
-            auto& e = ps.transfers[h];
-            e.objid = id;
-            e.access = access;
-            ss.acquire(c.pid, id);
-            return h;
+            return id ? ps.transfers.stage(ss, c.pid, {id, access}) : 0;
         };
         io.handle = stage(msg.handle, msg.access);
         io.access = msg.access;
@@ -128,7 +122,7 @@ struct KernelState::Endpoint {
     void stop(KernelState& ss) {
         closed = true;
         ready.wake();
-        if (completion) ss.release(0, completion);
+        if (completion) ss.unpin(completion);
         completion = 0;
         connection_notice.reset();
         std::erase_if(queue, [](auto& p) { return p->msg.data[4] != 2; });
@@ -290,8 +284,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     if (io.action == A::Associate) {
         NTSTATUS s;
         if (!lookup_held(c, io.completion, ObjType::IoCompletion, s)) return s;
-        ss.acquire(0, io.completion);
-        if (ep.completion) ss.release(0, ep.completion);
+        ss.pin(io.completion);
+        if (ep.completion) ss.unpin(ep.completion);
         ep.completion = io.completion;
         ep.key = io.key;
         // Only IOCP consumers receive a connection notification. Ordinary

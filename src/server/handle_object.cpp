@@ -282,10 +282,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     reply_status(conn, st::INVALID_HANDLE);
                     break;
                 }
-                ss.acquire(0, port); // Owned by the open file, not the associating process.
+                ss.pin(port); // Owned by the open file, not the associating process.
             }
             if (it != ss.file_completions.end()) {
-                ss.release(0, it->second.port);
+                ss.unpin(it->second.port);
                 ss.file_completions.erase(it);
             }
             if (port) ss.file_completions[id] = {port, key};
@@ -300,15 +300,13 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             u32 handles = 0;
-            for (const auto& [pid, ps] : ss.procs)
-                for (const auto& [h, e] : ps->transfers)
-                    if (e.objid == id && !e.staged) ++handles;
+            for (const auto& [pid, ps] : ss.procs) handles += ps->transfers.count_visible(id);
             BufOut o;
             o.w32(st::SUCCESS);
             o.w32(handles);
             // Logical references, including the query itself, not the x64
             // handle-table reference cache consumed by Windows lookups.
-            o.w32(ss.total_refs.at(id) + 1);
+            o.w32(ss.references(id) + 1);
             reply(conn, o);
             break;
         }
@@ -320,7 +318,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!in.ok || pit == ss.procs.end()) {
                 o.w64(0);
             } else {
-                const auto& table = pit->second->transfers;
+                const auto& table = pit->second->transfers.all();
                 auto first = table.upper_bound(cursor), last = first;
                 for (unsigned n = 0; last != table.end() && n < 512; ++n) ++last;
                 o.w64(last == table.end() ? 0 : std::prev(last)->first);
@@ -344,19 +342,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto& table = pit->second->transfers;
-            auto slot = table.find(handle);
-            if (update && (slot == table.end() || slot->second.objid != id)) {
-                reply_status(conn, st::INVALID_HANDLE);
-                break;
-            }
-            if (!id) {
-                if (!table.erase(handle)) {
-                    reply_status(conn, st::INVALID_HANDLE);
-                    break;
-                }
-            } else table[handle] = {id, access, attributes};
-            auto o = wire::success(wire::PublishReply{});
-            reply(conn, o);
+            bool accepted = id ? table.publish(handle, {id, access, attributes}, update)
+                               : !update && table.close(handle);
+            reply_status(conn, accepted ? st::SUCCESS : st::INVALID_HANDLE);
             break;
         }
         case Op::DuplicateHandle: {
@@ -370,7 +358,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
-            auto& table = source->second->transfers;
+            auto& table = source->second->transfers.all();
             auto it = table.find(handle);
             auto& dest = *target->second;
             if (it == table.end() || !ss.holds_ref(src, it->second.objid)) {
@@ -392,25 +380,16 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, 0xc0000235); // STATUS_HANDLE_NOT_CLOSABLE
                 break;
             }
-            while (dest.transfers.count(dest.next_remote_handle)) dest.next_remote_handle += 4;
-            if (dest.next_remote_handle >= 0x80000000) {
+            auto entry = it->second;
+            if (!(options & 2)) entry.access = access;
+            if (!(options & 4)) entry.attributes = attributes;
+            entry.staged = true;
+            u64 h = dest.transfers.stage(ss, dst, entry);
+            if (!h) {
                 reply_status(conn, st::NO_MEMORY);
                 break;
             }
-            u64 h = dest.next_remote_handle;
-            dest.next_remote_handle += 4;
-            auto& entry = dest.transfers[h];
-            entry.objid = it->second.objid;
-            entry.access = (options & 2) ? it->second.access : access;
-            entry.attributes = (options & 4) ? it->second.attributes : attributes;
-            entry.staged = true;
-            ss.acquire(dst, entry.objid);
-            if (options & 1) {
-                table.erase(it);
-                if (auto epoch = source->second->handle_epoch)
-                    __atomic_add_fetch(epoch, 1, __ATOMIC_RELEASE);
-                ss.release(src, entry.objid);
-            }
+            if (options & 1) source->second->transfers.revoke(ss, src, handle, source->second->handle_epoch);
             auto o = wire::success(wire::DuplicateReply{wire::Handle{h}});
             reply(conn, o);
             break;
@@ -449,11 +428,11 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 handle = wire::request<wire::LookupHandle>(in, in_fd).handle.value;
             close_in_fd();
             auto pit = ss.procs.find(conn.pid);
-            if (!in.ok || pit == ss.procs.end() || !pit->second->transfers.count(handle)) {
+            if (!in.ok || pit == ss.procs.end() || !pit->second->transfers.all().count(handle)) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
-            auto& entry = pit->second->transfers.at(handle);
+            auto& entry = pit->second->transfers.all().at(handle);
             auto o = wire::success(wire::LookupReply{wire::ObjectId{entry.objid}, entry.access, entry.attributes});
             reply(conn, o);
             break;

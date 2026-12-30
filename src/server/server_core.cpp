@@ -16,33 +16,23 @@ Server::Server() {
 
 void Server::sample_retention(u64 pid, const KernelState::ExitIo& io) {
     size_t permanent = 0, surviving = 0;
-    for (const auto& [id, obj] : ss.objects) {
+    for (const auto& [id, obj] : ss.registered()) {
         permanent += obj->permanent;
         if (obj->type == ObjType::IoCompletion)
             surviving += static_cast<ServerCompletion&>(*obj).survived_exit;
     }
     auto [names, expired] = k.ns().temporary_names();
-    // PID 0 holds server-owned references (file bindings and queued IPC), not a guest process.
-    const size_t owners = ss.user_refs.size() - ss.user_refs.count(0);
-    size_t threads = 0, staged = 0, process_refs = 0, kernel_pins = 0;
+    const size_t owners = ss.owners();
+    size_t threads = 0, staged = 0;
     for (const auto& [id, ps] : ss.procs) {
         threads += ps->threads.size();
-        for (const auto& [h, slot] : ps->transfers) staged += slot.staged;
+        for (const auto& [h, slot] : ps->transfers.all()) staged += slot.staged;
     }
-    // Reconcile per object: a missing pin on one object must not hide a leak on another.
-    auto remaining = ss.total_refs;
-    for (const auto& [owner, refs] : ss.user_refs) {
-        for (auto [id, count] : refs) {
-            (owner ? process_refs : kernel_pins) += count;
-            remaining[id] -= count;
-        }
-    }
-    size_t mismatches = 0;
-    for (auto [id, count] : remaining) mismatches += count != 0 || !ss.objects.contains(id);
+    auto [process_refs, kernel_pins, mismatches] = ss.audit_references();
     auto heap = ::mallinfo2();
     std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu"
                         "\t%zu\t%zu\t%zu\t%zu\t%zu\t%llu\n",
-                 static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
+                 static_cast<unsigned long long>(pid), ss.registered().size(), permanent,
                  names, expired, ss.procs.size(), owners, ss.file_groups.size(),
                  ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets,
                  io.shared, io.preserved, surviving, threads, process_refs, kernel_pins, staged, mismatches,
@@ -220,7 +210,7 @@ void Server::put_thread_tail(BufOut& o, const Thread& t, u64 id, bool last) {
 void Server::abandon_mutants(u64 tid) {
     u32 owner = static_cast<u32>(tid);
     if (!owner) return;
-    for (auto& [id, o] : ss.objects) {
+    for (auto& [id, o] : ss.registered()) {
         if (o->type != ObjType::Mutant || o->sync_fd < 0) continue;
         ntsync::mutex_kill(o->sync_fd, owner);
     }

@@ -241,6 +241,21 @@ struct TransferHandle {
     u32 access = 0, attributes = 0;
     bool staged = false;
 };
+
+class ProcessHandleIndex {
+    std::map<u64, TransferHandle> entries;
+    u64 next = kRemoteHandleBase;
+public:
+    const auto& all() const { return entries; }
+    void clear() { entries.clear(); }
+    u32 count_visible(u64 id) const;
+    bool publish(u64 handle, TransferHandle entry, bool update);
+    bool close(u64 handle) { return entries.erase(handle); }
+    void inherit(u64 handle, TransferHandle entry) { entries.emplace(handle, entry); }
+    bool can_stage(unsigned count) const;
+    u64 stage(struct ObjectStore& store, u64 pid, TransferHandle entry);
+    void revoke(struct KernelState& kernel, u64 pid, u64 handle, u64* epoch);
+};
 struct RemoteRegion {
     u64 size = 0;
     u32 prot = 0;
@@ -308,8 +323,7 @@ struct ProcState {
     int proc_pidfd = -1;
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
-    std::map<u64, TransferHandle> transfers;
-    u64 next_remote_handle = kRemoteHandleBase;
+    ProcessHandleIndex transfers;
     u64 arena_base = 0, arena_size = 0;
     std::map<u64, RemoteRegion> remote_allocs;
     std::map<u64, std::shared_ptr<Thread>> threads;  // tid -> thread
@@ -452,8 +466,36 @@ struct SessionManager {
     u32 active_console_id = console;
 };
 
+struct ObjectStore {
+private:
+    u64 next_obj = 1;
+    std::map<u64, std::shared_ptr<Object>> objects;
+    std::map<Object*, u64> obj_ids;
+    std::map<u64, u32> total_refs, pins;
+    std::map<u64, std::map<u64, u32>> user_refs;
+protected:
+    auto detach_owner(u64 pid) { return user_refs.extract(pid); }
+    bool remove_ref(u64 pid, u64 id);
+    bool remove_pin(u64 id);
+    bool subtract(u64 id, u32 count);
+    std::shared_ptr<Object> retire(u64 id);
+public:
+    const auto& registered() const { return objects; }
+    size_t owners() const { return user_refs.size(); }
+    struct Audit { size_t process_refs = 0, kernel_pins = 0, mismatches = 0; };
+    Audit audit_references() const;
+    u32 references(u64 id) const { return total_refs.at(id); }
+    void pin(u64 id);
+    u64 add_object(const std::shared_ptr<Object>& obj);
+    u64 id_of(Object* obj) const;
+    std::shared_ptr<Object> find_object(u64 id) const;
+    bool holds_ref(u64 pid, u64 objid) const;
+    void acquire(u64 pid, u64 objid);
+    void acquire_if(u64 pid, u64 objid, bool on);
+};
+
 // Machine-wide resources, shared by all NT sessions in this instance.
-struct KernelState {
+struct KernelState : ObjectStore {
     SessionManager sessions;
     int endpoint_event = -1;
     void invalidate_endpoints();
@@ -485,7 +527,6 @@ struct KernelState {
 
     void disconnect_port(Port& port);
 
-    std::map<u64, std::shared_ptr<Object>> objects;
     std::map<u64, ServerTimer*> timers; // active only; objects owns timers
     struct TimerApc {
         Thread* thread;
@@ -494,31 +535,23 @@ struct KernelState {
     std::map<u64, TimerApc> timer_apcs;
 
     Clock::time_point expire_timers(Clock::time_point now);
-    std::map<Object*, u64> obj_ids;
-    std::map<u64, u32> total_refs;
     struct FileCompletion { u64 port, key; };
     std::map<u64, FileCompletion> file_completions;
-    std::map<u64, std::map<u64, u32>> user_refs;  // pid -> objid -> count
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
     std::map<FileId, FileGroup> file_groups;
     std::map<std::u16string, PipeFamily> pipes;
-    u64 next_obj = 1;
 
-    u64 add_object(const std::shared_ptr<Object>& obj);
 
-    u64 id_of(Object* obj) const;
 
-    std::shared_ptr<Object> find_object(u64 id) const;
     void terminate_job(ServerJob& job, u32 status);
     std::vector<u64> aborted_starts;
 
-    bool holds_ref(u64 pid, u64 objid) const;
 
-    void acquire(u64 pid, u64 objid);
 
-    void acquire_if(u64 pid, u64 objid, bool on);
 
+    void unpin(u64 id);
+    void finalize_object(u64 id, const std::shared_ptr<Object>& obj);
     void drop_if_unused(u64 objid);
 
     void release_locks(u64 pid, u64 id);
