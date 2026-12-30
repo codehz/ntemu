@@ -153,10 +153,16 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
     PolicyInfo pi;
     std::memcpy(&pi, gp<void>(buf), sizeof(pi));
     *ret = sizeof(PolicyInfo);
-    if (!pi.input || !pi.input_size || (pi.input_size & 3)) return st::BUFFER_TOO_SMALL;
-    // Three 4-byte-aligned blocks: the Kernel-BrandingInfo request, its cipher
-    // table (0xa0) and the per-request seed (8). Other framing is rejected
-    // before the request reaches the policy service.
+    if (!pi.input || !pi.input_size) return st::BUFFER_TOO_SMALL;
+    // Records are read from a probed buffer: an unmapped input range is an
+    // access violation, as the kernel's probe would report.
+    if (!AddressSpace::get().readable(pi.input, pi.input_size)) return st::ACCESS_VIOLATION;
+    // The kernel walks exactly three length-prefixed records and then requires
+    // the buffer to end exactly there. Every record must be non-empty, but its
+    // size is not otherwise constrained: winbrand sends a variable first record
+    // (policy name plus digest) followed by its cipher table and per-request
+    // seed. An unaligned record still reaches the policy service, which refuses
+    // it, so only the walk itself reports a framing error.
     const u8* in = gp<u8>(pi.input);
     u32 left = pi.input_size;
     u32 block = 0, sizes[3] = {};
@@ -164,12 +170,13 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
         if (left < 4 || block == 3) return st::DATA_ERROR;
         u32 n;
         std::memcpy(&n, in, sizeof(n));
-        if (n > left - 4 || (n & 3)) return st::DATA_ERROR;
+        if (!n || n > left - 4) return st::DATA_ERROR;
+        if (n & 3) return st::UNSUCCESSFUL;  // reaches the service, which refuses it
         sizes[block++] = n;
         in += 4 + n;
         left -= 4 + n;
     }
-    if (block != 3 || sizes[0] != 4 || sizes[1] != 0xa0 || sizes[2] != 8) return st::DATA_ERROR;
+    if (block != 3 || !sizes[0] || !sizes[1] || !sizes[2]) return st::DATA_ERROR;
     return st::UNSUCCESSFUL;
 }
 

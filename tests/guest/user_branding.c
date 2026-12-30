@@ -30,18 +30,28 @@ static DWORD query_branding(void) {
     return id;
 }
 
-// The kernel only accepts SystemPolicyInformation at exactly 0x20 bytes, then
-// parses three 4-byte-aligned TLV blocks (Kernel-BrandingInfo, cipher table,
-// seed). Anything else is rejected before the policy service is consulted.
-static void policy_status(void) {
-    static unsigned char request[0x200];
-    static const unsigned long sizes[3] = {4, 0xa0, 8};
-    unsigned long used = 0;
+// The kernel accepts SystemPolicyInformation at exactly 0x20 bytes, then walks
+// exactly three 4-byte-aligned length-prefixed records and requires the buffer
+// to end there. Record sizes are not otherwise constrained: the policy name
+// record carries a digest and changes length, while the cipher table and seed
+// are fixed. A record that is not 4-byte aligned still reaches the policy
+// service, which refuses it, so that case reports STATUS_UNSUCCESSFUL rather
+// than a framing error.
+static unsigned char request_buffer[0x400];
+static unsigned char* make_request(unsigned long first, unsigned long second, unsigned long third,
+                                   unsigned long* used) {
+    const unsigned long sizes[3] = {first, second, third};
+    unsigned long at = 0;
     for (int block = 0; block < 3; ++block) {
-        for (int byte = 0; byte < 4; ++byte) request[used++] = (unsigned char)(sizes[block] >> (8 * byte));
-        for (unsigned long i = 0; i < sizes[block]; ++i) request[used++] = (unsigned char)i;
+        for (int byte = 0; byte < 4; ++byte) request_buffer[at++] = (unsigned char)(sizes[block] >> (8 * byte));
+        for (unsigned long i = 0; i < sizes[block]; ++i) request_buffer[at++] = (unsigned char)i;
     }
-    unsigned char output[0x100];
+    *used = at;
+    return request_buffer;
+}
+
+static void policy_status(void) {
+    static unsigned char output[0x100];
     PolicyInfo pi;
     unsigned long need = 0xdead;
     // A null frame is probed before the length, and a null ReturnLength still
@@ -58,23 +68,41 @@ static void policy_status(void) {
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi) + 1, &need) == 0xc0000004 && need == 0x20);
 
     test_zero(&pi, sizeof(pi));
-    pi.input = (unsigned long long)request;
-    pi.input_size = used;
     pi.output = (unsigned long long)output;
     pi.output_size = sizeof(output);
-    // Statuses match the dispatching kernel: a well-framed query reaches the
-    // policy service, which is absent here (STATUS_UNSUCCESSFUL); framing
-    // errors are STATUS_DATA_ERROR and empty input is a too-small buffer.
+    // Record sizes are free, so the name record may carry a digest of any
+    // length. A well-framed query reaches the policy service and is refused
+    // here because that service is absent.
+    unsigned long used = 0;
+    unsigned char* request = make_request(0x110, 0xa0, 8, &used);
+    pi.input = (unsigned long long)request;
+    pi.input_size = used;
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001 && need == 0x20);
 
-    need = 0xdead;
-    pi.input_size = used - 12;
-    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc000003e && need == 0x20);
-    pi.input_size = used;
-    pi.version = 1;  // Version is not inspected by the dispatcher.
+    // Version is not inspected by the dispatcher.
+    pi.version = 1;
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001);
     pi.version = 0;
-    pi.input = 0;
+
+    // Two records, four records, a trailing fragment, an empty record, and a
+    // truncated last record are all framing errors.
+    pi.input = (unsigned long long)make_request(0x40, 0xa0, 0, &used);
+    pi.input_size = used;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc000003e);
+    pi.input = (unsigned long long)make_request(0x40, 0xa0, 8, &used);
+    pi.input_size = used - 8;  // The last record is truncated.
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc000003e);
+    pi.input = (unsigned long long)make_request(0x40, 0, 8, &used);
+    pi.input_size = used;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc000003e);
+
+    // An unaligned record still reaches the service, which refuses it.
+    pi.input = (unsigned long long)make_request(2, 0xa0, 8, &used);
+    pi.input_size = used;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001);
+
+    // Empty input is reported as a too-small buffer.
+    pi.input_size = 0;
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000023);
 }
 

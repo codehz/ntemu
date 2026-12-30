@@ -334,12 +334,29 @@ NTSYS(NtQueryLicenseValue) {
     NTSTATUS status = string_arg(c.arg(0), name);
     if (!ok(status)) return status;
     if (name.empty()) return st::INVALID_PARAMETER;
-    if (name != cm::branding_info) return st::OBJECT_NAME_NOT_FOUND;
+    // winbrand's implicit edition path reads three values. Kernel-BrandingInfo
+    // selects the localized branding resources; Kernel-ProductInfo carries the
+    // same edition id under its older name; the AppServerMode switch gates
+    // terminal-services branding and is a plain DWORD.
+    const bool branding = name == cm::branding_info;
+    const bool product = name == u"Kernel-ProductInfo";
+    const bool app_server = name == u"TerminalServices-RemoteConnectionManager-AllowAppServerMode";
+    if (!branding && !product && !app_server) return st::OBJECT_NAME_NOT_FOUND;
 
     const u64 type = c.arg(1), data = c.arg(2), result = c.arg(4);
     const u32 capacity = c.arg32(3);
     if (!writable(result, sizeof(u32)) || (type && !writable(type, sizeof(u32))) || !writable(data, capacity))
         return st::ACCESS_VIOLATION;
+    // The AppServerMode switch is independent of the edition id: a desktop
+    // install reports zero, which selects the client branding resources.
+    if (app_server) {
+        const u32 enabled = 0;
+        *gp<u32>(result) = sizeof(enabled);
+        if (type) *gp<u32>(type) = 4;  // REG_DWORD
+        if (capacity < sizeof(enabled)) return st::BUFFER_TOO_SMALL;
+        std::memcpy(gp<void>(data), &enabled, sizeof(enabled));
+        return st::SUCCESS;
+    }
 
     cm::Request req;
     req.access = query_value;
