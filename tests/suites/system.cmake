@@ -1,0 +1,17 @@
+nt_scenario(extra.architecture-baseline LABELS system architecture-baseline
+    INPUTS ntemu guest_sync_edge guest_thread guest_process_shutdown guest_job_limits
+        guest_ob_remote guest_transfer guest_overlapped guest_io_remote guest_user_position guest_user_destroy
+    COMMAND "${Python3_EXECUTABLE}" tests/architecture_baseline.py)
+nt_scenario(extra.registry-cold LABELS system registry-cold INPUTS ntemu guest_registry_read guest_registry_cold
+    COMMAND "${Python3_EXECUTABLE}" tests/registry_cold.py)
+nt_scenario(extra.compat LABELS system compat INPUTS ntemu
+    COMMAND "${Python3_EXECUTABLE}" tests/compat.py)
+nt_scenario(extra.file-slow LABELS system file-slow INPUTS ntemu guest_file guest_pipes
+    COMMAND "${Python3_EXECUTABLE}" tests/file_slow.py "${CMAKE_BINARY_DIR}/ntemu" "${CMAKE_BINARY_DIR}/tests")
+nt_scenario(extra.server-orphan LABELS system server-orphan INPUTS ntemu guest_epm_resolve
+    COMMAND sh tests/server_orphan.sh)
+# Run only against an idle test installation.
+nt_scenario(extra.host-lifecycle LABELS system host-lifecycle
+    INPUTS ntemu guest_autoproxy guest_scm_lifecycle lifecycle_epm lifecycle_gate
+    COMMAND sh tests/host_lifecycle.sh)
+set_tests_properties(extra.server-orphan extra.host-lifecycle PROPERTIES RUN_SERIAL TRUE)

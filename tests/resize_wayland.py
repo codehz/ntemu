@@ -12,12 +12,13 @@ import subprocess as sp
 import tempfile
 import time
 from wayland_dpi import virtual_pointer
+from paths import NTEMU, fixture
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
 APPS = {
-    'user_seamless': ['build/tests/user_seamless.exe', '--interactive'],
-    'user_dpi_pmv2': ['build/tests/user_dpi_pmv2.exe', '192', '--odd'],
+    'user_seamless': [fixture('user_seamless'), '--interactive'],
+    'user_dpi_pmv2': [fixture('user_dpi_pmv2'), '192', '--odd'],
     'notepad': [ROOT / 'Windows/System32/notepad.exe'],
     'regedit': [ROOT / 'Windows/regedit.exe'],
 }
@@ -224,9 +225,9 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         env['WAYLAND_DISPLAY'], env['SWAYSOCK'] = until(
             lambda: ready.exists() and ready.read_text().split(), lambda: 'Sway startup')
         path = tmp / env['WAYLAND_DISPLAY']
-        start('build/ntemu', '--server', env['NTEMU_SERVER'], ROOT)
+        start(NTEMU, '--server', env['NTEMU_SERVER'], ROOT)
         until(lambda: Path(env['NTEMU_SERVER']).is_socket(), lambda: 'server startup')
-        guest = start('build/ntemu', '--log', '0', *APPS[app])
+        guest = start(NTEMU, '--log', '0', *APPS[app])
 
         def ipc(*args):
             return json.loads(sp.check_output(['swaymsg', '-r', *args], env=env, timeout=3))

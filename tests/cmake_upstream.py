@@ -10,6 +10,7 @@ import time
 
 from cmake_build import build, cmake, windows
 from llvm_compat import llvm, run
+from paths import BUILD, NTEMU
 
 projects = {
     'libuv': (['-DBUILD_TESTING=ON', '-DLIBUV_BUILD_TESTS=ON', '-DLIBUV_BUILD_BENCH=OFF'], 'uv_run_tests_a'),
@@ -36,7 +37,7 @@ def libuv(directory):
     for name in cases:
         cwd = directory / name
         cwd.mkdir()
-        cmd = ['./build/ntemu', '--log', '0', '--cwd', windows(cwd),
+        cmd = [NTEMU, '--log', '0', '--cwd', windows(cwd),
                directory / 'uv_run_tests_a.exe', name, name]
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=15)
@@ -58,11 +59,11 @@ def rebuild(directory, jobs):
     stats = directory / f'j{jobs}.tsv'
     env = dict(os.environ, NTEMU_SERVER=str(directory / f'j{jobs}.sock'), NTEMU_SERVER_STATS=str(stats))
     start = time.monotonic()
-    subprocess.run(['./build/ntemu', '--log', '0', cmake, '--build', windows(directory),
+    subprocess.run([NTEMU, '--log', '0', cmake, '--build', windows(directory),
                     '--clean-first', '--parallel', str(jobs)], env=env, check=True,
                    stdout=subprocess.DEVNULL, timeout=120)
     elapsed = time.monotonic() - start
-    report = Path(f'build/zlib-j{jobs}.server.tsv')
+    report = BUILD / f'zlib-j{jobs}.server.tsv'
     shutil.copyfile(stats, report)
     with report.open() as stream:
         rows = list(csv.DictReader(stream, delimiter='\t'))

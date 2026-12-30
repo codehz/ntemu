@@ -4,12 +4,13 @@ from pathlib import Path
 import subprocess
 import socket
 import errno
+from paths import BUILD, NTEMU
 
 exe = Path(os.environ.get('NTEMU_PYTHON', '.work/python312/python.exe'))
 if not exe.is_file():
     raise SystemExit(f'Missing {exe}; extract Windows Python Embeddable or set NTEMU_PYTHON')
 script = 'Z:' + str(Path('tests/guest/python_net.py').resolve()).replace('/', '\\')
-log = Path('build/python-net.log')
+log = BUILD / 'python-net.log'
 
 # UDP connect selects a local source address without sending a packet.
 host = []
@@ -26,7 +27,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
 
 with log.open('wb') as errors:
     try:
-        result = subprocess.run(['./build/ntemu', '--log', os.environ.get('NTEMU_PY_LOG', '0'),
+        result = subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_PY_LOG', '0'),
                                  str(exe), '-u', script, *host], stdout=subprocess.PIPE, stderr=errors, timeout=20)
     except subprocess.TimeoutExpired:
         raise SystemExit(f'Python guest timed out; see {log}')

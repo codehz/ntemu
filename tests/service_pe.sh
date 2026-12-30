@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
-ntemu=${1:-./build/ntemu}
-dir=${2:-build/tests}
+b=${NTEMU_BUILD_DIR:-build}
+b=$(realpath -m -- "$b") || exit 1
+ntemu=${1:-$b/ntemu}
+dir=${2:-$b/tests}
+for artifact in "$ntemu" "$dir/service_pe.exe" "$dir/service_client.exe"; do
+    [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
+done
 system=$(realpath -e "${NTEMU_ROOT:-rootfs}/Windows/System32")
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT

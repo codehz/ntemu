@@ -20,15 +20,15 @@ ntemu runs unmodified x86_64 Windows PE programs and Microsoft DLLs directly in 
 ## Development Commands
 
 ~~~sh
-make -j$(nproc)                  # build/ntemu
-make hello                       # build both test PEs
+cmake -S . -B build -G Ninja
+cmake --build build              # build/ntemu, host tests and required fixtures
 # First run only, if rootfs/ is missing:
 python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
-./build/ntemu --log 2 tools/hello.exe
+./build/ntemu --log 2 build/tests/hello.exe
 ./build/ntemu 'C:\Windows\System32\cmd.exe' /c echo hello world
-make check                       # builds host and fixtures, runs smoke tests
-make test                        # build/run guest regression fixtures
-make clean                       # removes build/ and generated test PEs
+ctest --test-dir build --output-on-failure
+ctest --test-dir build -L '^guest$'
+cmake --build build --target clean
 ~~~
 
 Use `--root DIR` or `NTEMU_ROOT` for a nondefault root. Use `--log 0` for output checks, `2` for syscall traces and `3` for object, file and memory detail. No lint target exists; review `-Wall -Wextra` diagnostics.
@@ -42,14 +42,14 @@ Use `--root DIR` or `NTEMU_ROOT` for a nondefault root. Use `--log 0` for output
 ## Important Files
 
 - `src/common/nt.hpp` defines guest ABI layouts and statuses. Preserve size and offset assertions; consult `docs/reference.md` for loader assumptions.
-- `Makefile` discovers only `src/*.cpp` and `src/*/*.cpp`. Update source and include paths before nesting modules deeper.
+- `src/CMakeLists.txt` lists core sources explicitly. Keep the single subsystem level and update the source list when adding files.
 
 ## Runtime/Tooling Preferences
 
-Use Linux x86_64 with Syscall User Dispatch, GNU Make and C++20 g++ with pthreads. No package manager is required. Test PEs need Clang targeting Windows MSVC, `lld-link` and `/usr/lib/wine/x86_64-windows/libkernel32.a`.
+Use Linux x86_64 with Syscall User Dispatch, CMake 3.24+, Ninja and C++20 g++ with pthreads. No package manager is required. Test PEs need Clang targeting Windows MSVC, `lld-link`, `llvm-rc` and `/usr/lib/wine/x86_64-windows/libkernel32.a`.
 
 Supply your own Windows 11 x64 image. Extraction uses Python 3, 7z and `wimlib-imagex`. An existing `.work/sources/install.wim` takes precedence over `--iso`. Keep Windows files, `.work/` and generated binaries out of commits.
 
 ## Testing & QA
 
-Run `make check` with the Windows DLLs installed. It expects `hello world` from `tools/hello.exe` and exit 42 from `tools/hello_exit.exe`. The cmd echo check runs only if `rootfs/Windows/System32/cmd.exe` exists, even with a custom root. There is no unit framework or coverage threshold. For behavior outside these checks, provide a focused guest command and its observed output or exit status.
+Run `ctest --test-dir build -L '^smoke$'` with the Windows DLLs installed. It expects `hello world` from `build/tests/hello.exe` and exit 42 from `build/tests/hello_exit.exe`. The cmd echo check runs only if `rootfs/Windows/System32/cmd.exe` exists, even with a custom root. Register guest expectations in `tests/regular.cmake`. For behavior outside these checks, provide a focused guest command and its observed output or exit status.

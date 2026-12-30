@@ -8,6 +8,7 @@ import struct
 import subprocess as sp
 import tempfile
 import time
+from paths import NTEMU, fixture
 
 ROOT = str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())
 RESULT = struct.Struct('<5I')
@@ -196,7 +197,7 @@ def run(binary, directory, bench):
 
     def start():
         require(server.poll() is None, 'explicit server exited')
-        client = sp.Popen([binary, '--log', '0', 'build/tests/user_font_host.exe'],
+        client = sp.Popen([binary, '--log', '0', fixture('user_font_host')],
                           env=env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         guests.append(client)
         require(receive(client, 1) == b'R', 'guest failed before font request')
@@ -228,6 +229,6 @@ if __name__ == '__main__':
     parser.add_argument('--bench', metavar='NTEMU', help='measure four sequential guests instead')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='ntemu-font-', dir='/tmp') as tmp:
-        run(args.bench or 'build/ntemu', tmp, args.bench is not None)
+        run(args.bench or NTEMU, tmp, args.bench is not None)
     if not args.bench:
         print('shared font host: ok')

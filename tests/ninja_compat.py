@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from paths import NTEMU
 
 ninja = Path(os.environ.get('NTEMU_NINJA', '.work/ninja/ninja.exe'))
 if not ninja.is_file():
@@ -11,7 +12,7 @@ if not ninja.is_file():
 
 def build(root, target, code=0):
     directory = 'Z:' + str(root.resolve()).replace('/', '\\')
-    result = subprocess.run(['./build/ntemu', '--log', '0', str(ninja), '-C', directory,
+    result = subprocess.run([NTEMU, '--log', '0', str(ninja), '-C', directory,
                              '-j2', '-v', target], capture_output=True, timeout=20)
     if result.returncode != code:
         raise SystemExit(f'Ninja exit {result.returncode}: {result.stdout!r} {result.stderr!r}')

@@ -1,13 +1,12 @@
 #!/bin/sh
 # Observation only: inherit NTEMU_ROOT and leave guest results uninterpreted.
 set -e
-ntemu=${1:-./build/ntemu}
-base=build/tests/scm_observe
-mkdir -p build/tests
-clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c tests/guest/scm_observe.c -o "$base.obj"
-lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
-    /usr/lib/wine/x86_64-windows/libkernel32.a /usr/lib/wine/x86_64-windows/librpcrt4.a \
-    "$base.obj" /out:"$base.exe"
+b=${NTEMU_BUILD_DIR:-build}
+b=$(realpath -m -- "$b") || exit 1
+ntemu=${1:-$b/ntemu}
+for artifact in "$ntemu" "$b/tests/scm_observe.exe"; do
+    [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
+done
 
 account() {
     python3 - "$1" "$ntemu" <<'PY'
@@ -92,15 +91,15 @@ account start
 
 unset NTEMU_SCM_ROLE
 rc=0
-out=$("$ntemu" --log 0 "$base.exe") || rc=$?
+out=$("$ntemu" --log 0 "$b/tests/scm_observe.exe") || rc=$?
 if [ -z "$out" ]; then rc=2; fi
 printf '%s\n' "$out" | LC_ALL=C sort -k1,1
 printf '%s\n' "$out" | awk '{
     for (i = 1; i <= NF; i++) if ($i ~ /^service_pid=[0-9]+$/ && !seen[$i]++) n++
 } END { print "service_pids:" (n + 0) }'
 
-if [ -f build/tests/autoproxy.exe ]; then
-    python3 - "$ntemu" <<'PY'
+if [ -f "$b/tests/autoproxy.exe" ]; then
+    python3 - "$ntemu" "$b/tests/autoproxy.exe" <<'PY'
 import http.server
 import subprocess
 import sys
@@ -131,7 +130,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
     thread.start()
     try:
         url = f'http://127.0.0.1:{server.server_port}/proxy.pac'
-        result = subprocess.run([sys.argv[1], '--log', '0', 'build/tests/autoproxy.exe', url],
+        result = subprocess.run([sys.argv[1], '--log', '0', sys.argv[2], url],
                                 stdout=subprocess.PIPE, text=True, timeout=15)
         summary = ' '.join(result.stdout.splitlines())[:120]
         print(f'winhttp:{summary} exit={result.returncode}')

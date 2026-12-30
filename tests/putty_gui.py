@@ -6,19 +6,20 @@ import secrets
 import socket
 import subprocess
 import tempfile
+from paths import BUILD, NTEMU
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('putty', type=Path, help='Windows putty.exe')
     args = parser.parse_args()
-    work = Path(tempfile.mkdtemp(dir='build', prefix='putty-')).resolve()
+    work = Path(tempfile.mkdtemp(dir=BUILD, prefix='putty-')).resolve()
     env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_SERVER=str(work / 'server.sock'))
     with socket.create_server(('127.0.0.1', 0)) as server:
         port = server.getsockname()[1]
         print(f'Select Raw, host 127.0.0.1, port {port}, Open. '
               'Type the displayed digits and press Enter.', flush=True)
-        guest = subprocess.Popen(['build/ntemu', '--log', os.environ.get('NTEMU_LOG', '0'),
+        guest = subprocess.Popen([NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
                                   args.putty.resolve()], env=env)
         try:
             server.settimeout(1)

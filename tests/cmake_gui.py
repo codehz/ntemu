@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from paths import BUILD, NTEMU
 
 
 def windows(path):
@@ -15,7 +16,7 @@ def main():
     for exe in (tools / 'cmake.exe', tools / 'cmake-gui.exe', ninja):
         if not exe.is_file():
             raise SystemExit(f'Missing {exe}')
-    work = Path(tempfile.mkdtemp(prefix='gui-', dir='build'))
+    work = Path(tempfile.mkdtemp(prefix='gui-', dir=BUILD))
     out = work / 'out'
     source = work / 'CMakeLists.txt'
     project = '''cmake_minimum_required(VERSION 3.20)
@@ -24,7 +25,7 @@ option(SHOW_DETAILS "Include detailed output" OFF)
 '''
     source.write_text(project)
     env = dict(os.environ, NTEMU_SERVER=str(work.resolve() / 'kernel.sock'), NTEMU_DISPLAY='x11')
-    command = ['build/ntemu', '--log', '0']
+    command = [NTEMU, '--log', '0']
     subprocess.run([*command, tools / 'cmake.exe', '-S', windows(work), '-B', windows(out),
                     '-G', 'Ninja', '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + windows(ninja)], env=env, check=True)
     # The CLI seeds only the generator/cache. The GUI must process the new rules.

@@ -1,0 +1,7 @@
+nt_packages(GIO gio-2.0)
+add_executable(ntpac pac.cpp)
+target_link_libraries(ntpac PRIVATE nt_host curl duktape)
+if(NTEMU_HAVE_GIO)
+    target_link_libraries(ntpac PRIVATE PkgConfig::GIO)
+    target_compile_definitions(ntpac PRIVATE HAVE_GIO)
+endif()

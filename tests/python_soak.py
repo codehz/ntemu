@@ -1,4 +1,5 @@
 """Sample the same Windows process and private server between workload rounds."""
+import argparse
 from collections import deque
 import csv
 import os
@@ -12,6 +13,7 @@ import subprocess
 import tempfile
 
 from python_guest import guest_path
+from paths import BUILD, NTEMU
 
 
 def sample(pid):
@@ -79,12 +81,12 @@ def check_growth(scenario, role, samples, report):
 
 
 def run(scenario, rounds, path, depth):
-    log = Path(f'build/soak-{scenario}.log')
+    log = BUILD / f'soak-{scenario}.log'
     report = log.with_suffix('.tsv')
     stats = Path(path + '.tsv')
     env = dict(os.environ, NTEMU_SERVER=path, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats))
     level = '1' if scenario == 'manager' else '0'
-    args = ['./build/ntemu', '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
+    args = [NTEMU, '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
     if scenario in ('io-exit', 'shared-io', 'consumers', 'batches'):
         args.append(str(depth))
@@ -178,6 +180,12 @@ def run(scenario, rounds, path, depth):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--io-defaults', action='store_true', help='default to 128 rounds and depth 256')
+    if parser.parse_args().io_defaults:
+        for key, default in [('NTEMU_SOAK_ROUNDS', '128'), ('NTEMU_SOAK_DEPTH', '256')]:
+            if not os.getenv(key):
+                os.environ[key] = default
     exe = os.getenv('NTEMU_PYTHON', '.work/python312/python.exe')
     try:
         rounds = int(os.getenv('NTEMU_SOAK_ROUNDS', '12'))

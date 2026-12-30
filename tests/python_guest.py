@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+from paths import BUILD, NTEMU
 
 
 def guest_path(path):
@@ -12,10 +13,10 @@ def check_guest(name, checks, *args):
     if not exe.is_file():
         raise SystemExit(f'Missing {exe}; extract Windows Python Embeddable or set NTEMU_PYTHON')
     script = guest_path(f'tests/guest/python_{name}.py')
-    log = Path(f'build/python-{name}.log')
+    log = BUILD / f'python-{name}.log'
     with log.open('wb') as errors:
         try:
-            result = subprocess.run(['./build/ntemu', '--log', os.environ.get('NTEMU_PY_LOG', '0'),
+            result = subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_PY_LOG', '0'),
                                      str(exe), '-u', script, *args], stdout=subprocess.PIPE, stderr=errors, timeout=30)
         except subprocess.TimeoutExpired:
             raise SystemExit(f'Python guest timed out; see {log}')

@@ -8,6 +8,7 @@ import tempfile
 import threading
 
 from python_guest import check_guest
+from paths import BUILD, NTEMU
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -22,7 +23,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-with tempfile.TemporaryDirectory(dir='build') as tmp:
+with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     cert = Path(tmp).resolve() / 'localhost.pem'
     key = cert.with_suffix('.key')
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
                 env = os.environ.copy()
                 if not trusted:
                     env.pop('SSL_CERT_FILE')
-                result = subprocess.run(['./build/ntemu', '--log', '0', r'C:\Windows\System32\curl.exe',
+                result = subprocess.run([NTEMU, '--log', '0', r'C:\Windows\System32\curl.exe',
                                          '-q', '--noproxy', '*', '-fsS', '--max-time', '5',
                                          f'https://{host}:{server.server_port}/ntemu'],
                                         capture_output=True, timeout=9, env=env)

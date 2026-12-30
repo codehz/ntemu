@@ -1,54 +1,23 @@
 #!/bin/sh
 set -eu
-make -j4 build/ntemu build/tests/autoproxy.exe
-mkdir -p build/tests
-base=build/tests/scm_lifecycle
-# A collision alone cannot prevent startup once each endpoint has its own host.
-# Keep the split probes SCM-only so only epm_resolve can restart the mapper.
-sed -e 's/EPMAPPER/NTEMU-WINHTTP/g' \
-    -e 's/    endpoint();/    if (role[0] == '\''s'\'' ) endpoint();/' \
-    -e 's/: "single"/: arg[-1] == '\''S'\'' ? "probe" : "single"/' \
-    tests/guest/scm_observe.c > "$base.c"
-clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -Itests/guest -c "$base.c" -o "$base.obj"
-lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib \
-    /usr/lib/wine/x86_64-windows/libkernel32.a /usr/lib/wine/x86_64-windows/librpcrt4.a \
-    "$base.obj" /out:"$base.exe"
+b=${NTEMU_BUILD_DIR:-build}
+b=$(realpath -m -- "$b") || exit 1
+dir=$b/tests
+support=$dir/lifecycle
+for artifact in "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" \
+                "$support/gate.so" "$support/epm_resolve.exe"; do
+    [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
+done
 
 tmp=$(mktemp -d /tmp/ntemu-life.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-# Record the resolver's NT PID on stderr without changing its stdout contract.
-clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -c tests/guest/epm_resolve.c -o "$tmp/epm.obj"
-clang --target=x86_64-pc-windows-msvc -O1 -fno-builtin -Itests/guest -x c -c - -o "$tmp/entry.obj" <<'C'
-#include "win.h"
-__declspec(dllimport) DWORD __stdcall GetCurrentProcessId(void);
-void mainCRTStartup(void);
-void entry(void) {
-    DWORD pid = GetCurrentProcessId(), written;
-    WriteFile(GetStdHandle((DWORD)-12), &pid, sizeof(pid), &written, 0);
-    mainCRTStartup();
-}
-C
-wine=/usr/lib/wine/x86_64-windows
-lld-link /nologo /subsystem:console /entry:entry /nodefaultlib \
-    "$wine/libkernel32.a" "$wine/librpcrt4.a" "$wine/libadvapi32.a" \
-    "$tmp/entry.obj" "$tmp/epm.obj" /out:"$tmp/epm_resolve.exe"
-# Hold only the test instance's LocalService before it publishes its ports.
-cc -shared -fPIC -x c -o "$tmp/gate.so" - <<'C'
-#include <signal.h>
-#include <string.h>
-__attribute__((constructor)) static void gate(int argc, char** argv, char** env) {
-    if (argc > 2 && !strcmp(argv[1], "--system-process") && !strcmp(argv[2], "LocalService"))
-        raise(SIGSTOP);
-}
-C
-python3 -u - "$tmp" "$base.exe" <<'PY'
+python3 -u - "$tmp" "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" "$support" <<'PY'
 import os, re, signal, subprocess, sys, time
 import http.server, shutil, threading
 from pathlib import Path
 
-tmp, guest = sys.argv[1:]
+tmp, binary, guest, autoproxy, support = sys.argv[1:]
 root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
-binary = './build/ntemu'
 private = Path(tmp) / 'ntemu'
 a, b = (tmp + '/' + x + '.sock' for x in 'ab')
 children = []
@@ -143,11 +112,11 @@ def settle():
 def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
     env = dict(os.environ, NTEMU_SERVER=sock)
     if gate:
-        env['LD_PRELOAD'] = tmp + '/gate.so'
+        env['LD_PRELOAD'] = support + '/gate.so'
     if url:
-        args = ['build/tests/autoproxy.exe', url]
+        args = [autoproxy, url]
     else:
-        args = [guest, '-' + role] if role else [tmp + '/epm_resolve.exe']
+        args = [guest, '-' + role] if role else [support + '/epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
         p = subprocess.Popen([executable, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,

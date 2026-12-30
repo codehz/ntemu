@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from paths import NTEMU
 
 
 root = Path(os.environ.get('NTEMU_ROOT', 'rootfs'))
@@ -48,7 +49,7 @@ def run_cases(script):
             print(f'SKIP {name}: missing {optional}')
             continue
         try:
-            result = subprocess.run(['timeout', '-k', '2', '20', './build/ntemu', '--log', '0',
+            result = subprocess.run(['timeout', '-k', '2', '20', NTEMU, '--log', '0',
                                      cmd, '/d', '/c', command], stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=25)
         except subprocess.TimeoutExpired:

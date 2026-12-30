@@ -7,8 +7,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from paths import NTEMU, fixture
 
-ntemu, fixture = sys.argv[1:] or ("./build/ntemu", "build/tests/csr.exe")
+ntemu, guest_exe = sys.argv[1:] or (NTEMU, fixture('csr'))
 
 def backing(proc):
     # Split VMAs can still refer to a single memfd. Compare device and inode,
@@ -29,7 +30,7 @@ def backing(proc):
 @contextmanager
 def guest(socket):
     with subprocess.Popen(
-        [ntemu, "--log", "0", fixture, "hold"],
+        [ntemu, "--log", "0", guest_exe, "hold"],
         env=dict(os.environ, NTEMU_SERVER=str(socket)),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     ) as proc:
@@ -63,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as peers:
         alias = Path(tmp) / 'alias'
         alias.symlink_to(Path(os.getenv('NTEMU_ROOT', 'rootfs')).resolve())
         for root, want in ((alias, 0), (Path(tmp), 70)):
-            result = subprocess.run([ntemu, '--log', '0', '--root', str(root), fixture],
+            result = subprocess.run([ntemu, '--log', '0', '--root', str(root), guest_exe],
                                     env=dict(os.environ, NTEMU_SERVER=str(server)),
                                     capture_output=True, timeout=15)
             if result.returncode != want or (want and b'NTEMU_ROOT does not match' not in result.stderr):

@@ -4,6 +4,7 @@ import select
 import socket
 import subprocess as sp
 import tempfile
+from paths import NTEMU, fixture
 
 
 def run(dpi, tmp):
@@ -19,7 +20,7 @@ def run(dpi, tmp):
                 if kind == b'map':
                     return xid.decode(), int(width)
 
-        guest = sp.Popen(['build/ntemu', '--log', '0', 'build/tests/user_menu.exe', '--interactive'],
+        guest = sp.Popen([NTEMU, '--log', '0', fixture('user_menu'), '--interactive'],
                          env=env, stdout=sp.PIPE, bufsize=0)
         try:
             win, width = mapped()

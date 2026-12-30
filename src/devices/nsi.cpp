@@ -225,7 +225,7 @@ u32 hosts_lookup(std::string name, std::span<sockaddr_in6> addresses) {
     return count;
 }
 
-// Private METHOD_NEITHER request shared with tools/netns.c. Resolve on the
+// Private METHOD_NEITHER request shared with components/dll/netns.c. Resolve on the
 // calling thread, never in the shared kernel server or io_uring consumer.
 NTSTATUS resolve_name(u64 input, u32 length) {
     struct Lookup {

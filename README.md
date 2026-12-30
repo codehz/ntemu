@@ -19,8 +19,8 @@ NT 内核回答系统调用。Microsoft 的 ntdll 加载器、kernel32/kernelbas
 ## 快速开始
 
 宿主需要 Linux x86_64 的 Syscall User Dispatch、可读写的 `/dev/ntsync` 和内核头文件 `linux/ntsync.h`。
-异步文件和管道回归还需允许 io_uring。构建使用 GNU Make、C++20、liburing、OpenSSL 3 或更新版本、libidn2、Expat、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。
-软件绘图需要 Cairo。GDI 文字使用 rootfs 中的 Windows `DWrite.dll` 和字体，构建时需要 Wine 的 DirectWrite 头文件及导入库。构建按开发包自动启用独立显示后端：X11/XWayland 需要 xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon、xkbcommon-x11；原生 Wayland 需要 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。`make WAYLAND= X11=` 可跳过显示宿主。
+异步文件和管道回归还需允许 io_uring。构建使用 CMake 3.24+、Ninja、C++20、liburing、OpenSSL 3 或更新版本、libidn2、Expat、libcurl 7.85+ 和 Duktape 2.x；构建 guest 组件需要 Clang、`lld-link`、`objcopy` 和 [Wine 导入库](docs/reference.md#本地工具链与注意事项)。默认测试另需 Python 3.10+、`llvm-rc`、GNU timeout 和 pgrep。只构建产品可设 `-DBUILD_TESTING=OFF`。
+软件绘图需要 Cairo。GDI 文字使用 rootfs 中的 Windows `DWrite.dll` 和字体，构建时需要 Wine 的 DirectWrite 头文件及导入库。构建按开发包自动启用独立显示后端：X11/XWayland 需要 xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon、xkbcommon-x11；原生 Wayland 需要 wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。切换后端请使用新构建目录；`-DNTEMU_WAYLAND=OFF -DNTEMU_X11=OFF` 可跳过显示宿主。
 安装 `xcb-present` 开发包后，支持 Present 的 X11/XWayland 会按宿主刷新节奏提交画面，不需要指定刷新率。
 
 ```bash
@@ -30,33 +30,38 @@ python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 # 可用 --wim PATH --index 3 指定 WIM 和版本。更新旧 rootfs 时重新运行同一命令。
 
 # 2. 编译模拟器和测试程序（需要 liburing 开发包）
-make -j$(nproc)
-make hello
+cmake -S . -B build -G Ninja
+cmake --build build
 
 # 3. 运行
-./build/ntemu tools/hello.exe
-./build/ntemu --log 0 tools/hello.exe
+./build/ntemu build/tests/hello.exe
+./build/ntemu --log 0 build/tests/hello.exe
 ./build/ntemu 'C:\Windows\System32\cmd.exe' /c echo hello world
 
-# 4. 自动验证
-make check
+# 4. 默认回归（宿主、烟测、guest）及常用子集
+ctest --test-dir build --output-on-failure
+ctest --test-dir build -R '^(smoke[.]|host[.](layers|menu_position|resize_preview)$)'
+ctest --test-dir build -L '^guest$'
 
-# 5. guest 回归（含注册表、线程池、重叠 I/O 和 Winsock）
-make test
+# 5. 仅构建单个或全部 guest；不运行测试
+cmake --build build --target guest_process
+cmake --build build --target guest-fixtures
 
-# 6. 真实 Windows CLI 回归（需要 cmd.exe；缺少的可选工具记为 SKIP）
-make compat
+# 6. 专项按需启用，再按标签选择。这里先运行真实 Windows CLI 回归。
+cmake -S . -B build-extra -G Ninja '-DNTEMU_SUITES=system;desktop;network;python;toolchain;upstream'
+cmake --build build-extra
+ctest --test-dir build-extra -L '^compat$' --output-on-failure
 
 # 7. Windows Python Embeddable（未修改的 x64 包）
 curl -fL https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -o .work/python312.zip
 echo '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3  .work/python312.zip' | sha256sum -c -
 unzip .work/python312.zip -d .work/python312
-make python-net  # 也可用 NTEMU_PYTHON 指定已解压的 python.exe
-make python-https  # 另需宿主 openssl；离线验证 HTTPS、证书信任与主机名检查
-make python-concurrency  # 线程、多进程、共享内存、文件和 SQLite WAL
+ctest --test-dir build-extra -L '^python-net$'  # 也可用 NTEMU_PYTHON 指定已解压的 python.exe
+ctest --test-dir build-extra -L '^python-https$'  # 另需宿主 openssl；离线验证 HTTPS、证书信任与主机名检查
+ctest --test-dir build-extra -L '^python-concurrency$'  # 线程、多进程、共享内存、文件和 SQLite WAL
 # 同一回归也可运行新版 Windows Embeddable 包
-NTEMU_PYTHON=.work/python314/python.exe make python-net
-NTEMU_PYTHON=.work/python315/python.exe make python-net
+NTEMU_PYTHON=.work/python314/python.exe ctest --test-dir build-extra -L '^python-net$'
+NTEMU_PYTHON=.work/python315/python.exe ctest --test-dir build-extra -L '^python-net$'
 
 # 8. Windows LLVM-MinGW 20250613 和 Ninja 1.13.1
 # 如需隔离已有注册表状态，可从缓存 WIM 提取到新目录：
@@ -64,17 +69,19 @@ NTEMU_PYTHON=.work/python315/python.exe make python-net
 # export NTEMU_SERVER="$NTEMU_ROOT/server.sock"
 # python3 scripts/extract_rootfs.py --dest "$NTEMU_ROOT"
 scripts/fetch_toolchain.sh  # curl 下载，sha256sum 校验，7z 解压；复用 .work/downloads 缓存
-make llvm-compat           # Windows Clang 编译 hello.c，LLD 链接，运行并检查输出
-make ninja-toolchain       # Windows Ninja -j2、Clang 默认链接 UCRT、头文件增量构建、编译失败与恢复
-make cxx-toolchain         # clang++、libc++、跨 DLL 异常、线程与文件系统
-make cmake-toolchain       # Windows CMake 3.31.8 探测编译器、生成 Ninja 项目、构建并运行
-make cmake-projects        # 自动下载校验 zlib、fmt、pugixml、libuv 和 Catch2，安装后用 Windows CTest 验证消费项目
-make cmake-upstream        # Windows 上游测试，独立于下游安装验证
-make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
+ctest --test-dir build-extra -L '^llvm-compat$'      # Windows Clang 编译 hello.c，LLD 链接，运行并检查输出
+ctest --test-dir build-extra -L '^ninja-toolchain$'  # Windows Ninja -j2、Clang 默认链接 UCRT、头文件增量构建、编译失败与恢复
+ctest --test-dir build-extra -L '^cxx-toolchain$'    # clang++、libc++、跨 DLL 异常、线程与文件系统
+ctest --test-dir build-extra -L '^cmake-toolchain$'  # Windows CMake 3.31.8 探测编译器、生成 Ninja 项目、构建并运行
+ctest --test-dir build-extra -L '^cmake-projects$'   # 下载校验 zlib、fmt、pugixml、libuv 和 Catch2，安装后用 Windows CTest 验证消费项目
+cmake -S . -B build-extra '-DNTEMU_PROJECTS=libuv;zlib'  # 也可选 pugixml、fmt、Catch2；空值表示全部
+ctest --test-dir build-extra -L '^cmake-upstream$'   # Windows 上游测试，独立于下游安装验证
 # libuv 串行运行 11 个独立用例；Catch2 需要第 7 步的 Windows Python（可设 NTEMU_PYTHON），运行 SelfTest 的 RunTests。
 # fmt 11.1.4 使用 MinGW 的 long double 格式化并将 invalid-specialization 降为警告；Catch2 3.8.1 使用旧版模板匹配规则。
-# zlib 额外比较 -j1/-j4 清理重建，退出采样见 build/zlib-j*.server.tsv。
+# zlib 额外比较 -j1/-j4 清理重建，退出采样见 build-extra/zlib-j*.server.tsv。
 ```
+
+CTest 只运行已构建的产物。`NTEMU_SUITES` 默认空，除上例外还可选 `wayland` 和 `soak`。启用后不带筛选的 CTest 会运行所有已注册专项，包括可能下载项目或执行长压的测试。用 `ctest --test-dir build-extra -N` 查看清单。直接运行脚本时可设置 `NTEMU_BUILD_DIR`（默认 `build`）。不同会话可共享同一安装的注册表，不要同时对同一个 `NTEMU_ROOT` 启动多个 CTest；`host-lifecycle` 需要空闲测试安装。清理用 `cmake --build build --target clean`。
 
 参数：`--root DIR`（默认 `rootfs`）、`--cwd PATH`、`--log N`（0 安静，1 信息默认，2 跟踪系统调用，
 3 更详细）、`-v`/`-vv`。`PROGRAM` 可以是宿主机路径（映射为 `Z:`）或 Windows 路径（`C:\...`）。
@@ -116,7 +123,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 - `src/common/nt.hpp`、`src/common/object.*`：NT 类型/状态码/结构布局、对象类型与句柄表。
 - `src/common/log.*`、`src/common/util.cpp`：日志与 UTF-16/字符串辅助。
 - `tools/hello.c`、`tools/hello_exit.c`：不依赖 CRT、只导入 kernel32.dll 的测试 PE。
-- `tests/guest/`、`tests/run.sh`：进程/线程/同步/文件/目录/上下文/注册表/WNF/对象回归测试程序与运行脚本（`make test`）。
+- `tests/guest/`、`tests/regular.cmake`：进程/线程/同步/文件/目录/上下文/注册表/WNF/对象回归程序与预期。新增 `.c` 可单独构建，需显式注册才会运行。
 
 ## 当前边界
 
@@ -134,17 +141,17 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 - 窗口：Unicode 窗口类、父子窗口、消息窗口、窗口过程回调、消息队列、基础软件 GDI 和 X11/XWayland 或 Wayland 独立顶层窗口。没有完整的 Windows Shell 或标准控件支持。
   CSR 仅模拟部分同步应答，尚无完整 ALPC、网络和 Direct3D 支持。
 
-可用 `make build/tests/user_seamless.exe all` 后执行 `./build/ntemu build/tests/user_seamless.exe --interactive`。主窗口和工具窗口独立显示，单击色块或按键可重绘，Esc 退出。不创建容纳整个桌面的宿主窗口。
+可用 `cmake --build build --target ntemu guest_user_seamless` 后执行 `./build/ntemu build/tests/user_seamless.exe --interactive`。主窗口和工具窗口独立显示，单击色块或按键可重绘，Esc 退出。不创建容纳整个桌面的宿主窗口。
 
 真实桌面程序启动诊断（Windows 11 x64 中文镜像）：
 
 ```bash
-make gui-baseline
+ctest --test-dir build-extra -L '^gui-baseline$' -V
 ```
 
-诊断在 headless 模式下用独立 server socket 查询系统类并启动 winver、记事本、字符映射表和注册表编辑器；若已有 Windows CMake 3.31.8，也启动 cmake-gui。`build/gui-baseline/` 保存标准输出、调用日志和 `summary.json`。每个程序最多观察 3 秒，超时或退出都不表示界面可用；未实现调用只记录首次告警。目标成功表示探针完成且系统样本齐全，不要求应用成功启动。
+诊断在 headless 模式下用独立 server socket 查询系统类并启动 winver、记事本、字符映射表和注册表编辑器；若已有 Windows CMake 3.31.8，也启动 cmake-gui。`build-extra/gui-baseline/` 保存标准输出、调用日志和 `summary.json`。每个程序最多观察 3 秒，超时或退出都不表示界面可用；未实现调用只记录首次告警。目标成功表示探针完成且系统样本齐全，不要求应用成功启动。
 
-在 X11/XWayland 桌面可运行 `python3 tests/gui_baseline.py --display x11`。`mapped` 统计映射事件，`presented` 统计收到非跳过 Present 完成事件的窗口数（需 XCB Present），两者均不代表界面内容正确。构建 `make build/tests/user_seamless.exe` 后可附加 `--control` 运行三秒可见对照，未观察到对照窗口则诊断失败。当前 Windows API 枚举一个美式布局（KLID `00000409`），不改变 Linux 的键盘设置，实际按键转换仍使用宿主 XKB。
+在 X11/XWayland 桌面可运行 `NTEMU_BUILD_DIR=build-extra python3 tests/gui_baseline.py --display x11`。`mapped` 统计映射事件，`presented` 统计收到非跳过 Present 完成事件的窗口数（需 XCB Present），两者均不代表界面内容正确。构建 `guest_user_seamless` 后可附加 `--control` 运行三秒可见对照，未观察到对照窗口则诊断失败。当前 Windows API 枚举一个美式布局（KLID `00000409`），不改变 Linux 的键盘设置，实际按键转换仍使用宿主 XKB。
 
 交互验证：准备上述 Windows CMake 和 `.work/ninja/ninja.exe`，运行 `python3 tests/cmake_gui.py`。脚本创建独立的无编译器项目，先用命令行初始化 Ninja 缓存，再追加生成规则。在 GUI 搜索 `show`，勾选 `SHOW_DETAILS`，依次按 Configure、Generate 并关闭窗口。脚本检查两个阶段输出及新增的 Ninja 目标，项目保留在 `build/gui-*/`。
 
@@ -162,28 +169,28 @@ make gui-baseline
 
 X11/XWayland 按 `Xft.dpi` 选择桌面缩放。通过清单或 API 声明 DPI 感知的程序按目标分辨率绘制，未声明的窗口继续按 96 DPI 绘制并放大。`NTEMU_X11_DPI=192` 指定 200%，已由合成器放大时用 `NTEMU_X11_DPI=96`。整个 X 屏幕共用启动时的比例；暂不支持跨屏动态 DPI。可为有兼容问题的程序设置 `NTEMU_DPI_MODE=legacy` 强制使用 96 DPI 绘制。`NTEMU_DISPLAY=headless` 下可用 `NTEMU_HEADLESS_DPI=192` 测试 1920×1080 虚拟屏幕。
 
-原生 Wayland 下，Per-Monitor 感知窗口可随输出比例变化接收 `WM_DPICHANGED`，应用决定是否采用建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区，未声明感知的窗口仍按 96 DPI 绘制。安装 Sway 和 swaymsg 后可用 `make wayland-dpi` 在独立的 headless 合成器中验证跨屏缩放，不需要操作当前桌面。
+原生 Wayland 下，Per-Monitor 感知窗口可随输出比例变化接收 `WM_DPICHANGED`，应用决定是否采用建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区，未声明感知的窗口仍按 96 DPI 绘制。安装 Sway 和 swaymsg 并启用 `wayland` 专项后，可用 `ctest --test-dir build-extra -L '^wayland-dpi$'` 在独立的 headless 合成器中验证跨屏缩放，不需要操作当前桌面。
 
 - 网络：默认 rootfs 提供 Winsock 服务提供程序；IPv4/IPv6 TCP 和 UDP 使用宿主网络，支持重叠 I/O、IOCP、`select` 和 `WSAPoll`。
   通配绑定会监听宿主接口，外部可达性取决于宿主路由和防火墙。IPv6 默认仅接收 IPv6，可在绑定前关闭 `IPV6_V6ONLY` 启用双栈。
-  `make python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
-  `make windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
+  下列专项使用 CTest 标签，例如 `ctest --test-dir build-extra -L '^windows-http$'`。`python-net` 在有 IPv4 路由时也验证非回环通信。`python3 tests/curl_http.py [本机 IPv4 地址]` 使用 Windows `curl.exe` 请求临时 HTTP 服务。
+  `windows-http` 使用原版 WinHTTP 和 WinINet 直连本地服务器，验证 302 跳转、连接复用、二进制 POST、分块读取、中途关闭响应、接收超时和后续请求恢复。分发时将 `winnsi.dll` 与 `ntemu` 放在同一目录。
   两个 Windows HTTP 目标还验证同步和异步定长分段 POST、异步并发 GET、连接复用、挂起读取取消，以及解析失败、连接拒绝、证书拒绝、读取超时和连接重置的错误回调。WinHTTP 另验证由调用方显式分帧的 HTTP/1.1 chunked 上传。只运行异步用例可用 `python3 tests/windows_http.py --async-only [--https]`（需先构建两个客户端）。
   `python3 tests/windows_http.py --uploads-only [--https]` 验证两个客户端在接收端暂停读取时的 8 MiB 异步上传、数据完整性、挂起写入取消和发送超时。
-  `make windows-proxy` 验证当前用户代理、绕过列表、DNS WPAD 发现及 `WinHttpGetProxyForUrl` 的显式 PAC URL。分发时将 `ntpac` 放在 `ntemu` 旁；脚本下载不使用代理，支持 HTTP/HTTPS。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。
+  `windows-proxy` 验证当前用户代理、绕过列表、DNS WPAD 发现及 `WinHttpGetProxyForUrl` 的显式 PAC URL。分发时将 `ntpac` 放在 `ntemu` 旁；脚本下载不使用代理，支持 HTTP/HTTPS。Winsock 优先查询 guest 的 `C:\Windows\System32\drivers\etc\hosts`，未命中再使用宿主解析器。
   启动时继承 `http_proxy`、`https_proxy`、`all_proxy`、`no_proxy`（小写优先，CGI 环境忽略 `HTTP_PROXY`）。例如 `http_proxy=http://127.0.0.1:7890 no_proxy=localhost,127.0.0.1 ./build/ntemu app.exe`。不传递代理 URL 中的用户名和密码。HTTP 代理按目标协议映射到进程内的 Internet Settings，不写入共享注册表；guest 显式设置优先。应用自行指定的代理、直连和 PAC 不变。
-  `WinHttpGetProxyForUrl` 自动模式按 URL 处理域名后缀、端口、IPv4/IPv6 及 CIDR；静态 Windows 绕过列表不能表达 CIDR。没有对应环境变量时可使用桌面 GIO 代理解析器（构建时经 `pkg-config` 自动检测 `gio-2.0`，可用 `make GIO_FLAGS=` 禁用）。仅支持 HTTP 代理和直连，`https_proxy` 指 HTTPS 目标使用的代理，不表示代理本身必须使用 TLS。
+  `WinHttpGetProxyForUrl` 自动模式按 URL 处理域名后缀、端口、IPv4/IPv6 及 CIDR；静态 Windows 绕过列表不能表达 CIDR。没有对应环境变量时可使用桌面 GIO 代理解析器（构建时经 `pkg-config` 自动检测 `gio-2.0`，可用 `-DNTEMU_GIO=OFF` 禁用）。仅支持 HTTP 代理和直连，`https_proxy` 指 HTTPS 目标使用的代理，不表示代理本身必须使用 TLS。
   `tests/http_policy.py` 验证 POST 重定向、禁止自动跳转、循环限制和显式 HTTP 代理；加 `--https` 验证 CONNECT 隧道、源站 SNI 和不可信证书拒绝。跨主机用例由客户端禁用自动跳转，检查 `Location` 后另建请求，不复制 `Authorization`。测试代理只连接本地测试服务。
   WinHTTP 自动重发 307/308 的 POST；WinINet 遇到 307 时要求确认（12168），测试客户端仅对同源相对路径显式重发一次 307/308 的 POST。
   名称解析通过随 `ntemu` 一起构建的 `netns.dll` 使用宿主解析器，分发时将两者放在同一目录。可用 `build/ntemu build/tests/resolve.exe --external` 验证 `example.org` 查询。
   `GetAdaptersAddresses` 默认查询和 `DnsQueryConfig` 读取宿主全局 DNS 服务器列表；IP Helper 可枚举 IPv4/IPv6 路由并按前缀和度量值选择路由。
   使用 OpenSSL 的 Windows 客户端可通过 `SSL_CERT_FILE` 加载宿主 PEM 证书包。默认查找系统 CA 文件，亦可用 `SSL_CERT_FILE=./ca.pem` 指定宿主路径。
   原版 Windows `curl.exe`、WinHTTP 和 WinINet 使用 SSPI 与 `nttls.dll` 建立 HTTPS 连接。分发时将 `nttls.dll` 放在 `ntemu` 旁。
-  `make windows-http2`（测试端需要 Python `h2`）验证 WinHTTP 和 WinINet 经 Schannel ALPN 协商 HTTP/2、复用连接、二进制上传及 HTTP/1.1 回退。
+  `windows-http2`（测试端需要 Python `h2`）验证 WinHTTP 和 WinINet 经 Schannel ALPN 协商 HTTP/2、复用连接、二进制上传及 HTTP/1.1 回退。
   HTTP/2 回归还覆盖异步多路复用、单流取消和复位、流控上传、GOAWAY 后重连、CONNECT 隧道、Basic 认证和跨端口重定向。
-  `make windows-websocket` 验证 WS/WSS 升级、文本和二进制分片、扩展长度大消息、空闲 Ping/Pong、关闭写侧后的半关闭、异步收发与取消，以及 CONNECT 代理认证。旧 rootfs 可用 `python3 scripts/extract_rootfs.py --add Windows/System32/websocket.dll` 补齐依赖。
-  `make windows-http` 验证源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP 代理 Basic 认证；`make windows-https` 还验证 CONNECT 代理认证。分发时将 `ntdigest.dll` 放在 `ntemu` 旁。Basic 本身不加密凭据，测试只使用本地临时服务和测试账号。
-  `make windows-https` 验证本地 HTTPS、主机名不匹配和不受信任的证书。Schannel 兼容提供程序使用宿主 OpenSSL 校验对端；
+  `windows-websocket` 验证 WS/WSS 升级、文本和二进制分片、扩展长度大消息、空闲 Ping/Pong、关闭写侧后的半关闭、异步收发与取消，以及 CONNECT 代理认证。旧 rootfs 可用 `python3 scripts/extract_rootfs.py --add Windows/System32/websocket.dll` 补齐依赖。
+  `windows-http` 验证源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP 代理 Basic 认证；`windows-https` 还验证 CONNECT 代理认证。分发时将 `ntdigest.dll` 放在 `ntemu` 旁。Basic 本身不加密凭据，测试只使用本地临时服务和测试账号。
+  `windows-https` 验证本地 HTTPS、主机名不匹配和不受信任的证书。Schannel 兼容提供程序使用宿主 OpenSSL 校验对端；
   Windows 证书链检查可读取当前进程的 PEM 根证书，既不写入注册表也不替换已有 Windows 根证书。暂不支持入站 TLS 和客户端证书。
 - 进程创建/共享：支持 `NtCreateUserProcess`（`CreateProcessA`/`W`）：当前进程 fork/exec 新 ntemu host 子进程并 attach 到同一
   server，子进程在独立 host 地址空间加载镜像/PEB/TEB/ProcessParameters；支持 `CREATE_SUSPENDED` + `ResumeThread`、

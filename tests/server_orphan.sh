@@ -1,14 +1,18 @@
 #!/bin/sh
 set -eu
-make -s -j4 build/ntemu build/tests/epm_resolve.exe
-python3 - <<'PY'
-import os, select, subprocess, tempfile
+b=${NTEMU_BUILD_DIR:-build}
+b=$(realpath -m -- "$b") || exit 1
+for artifact in "$b/ntemu" "$b/tests/epm_resolve.exe"; do
+    [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
+done
+python3 - "$b/ntemu" "$b/tests/epm_resolve.exe" <<'PY'
+import os, select, subprocess, sys, tempfile
 from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     sock = tmp + '/server'
     env = dict(os.environ, NTEMU_SERVER=sock)
-    result = subprocess.check_output(['./build/ntemu', '--log', '0', 'build/tests/epm_resolve.exe'],
+    result = subprocess.check_output([sys.argv[1], '--log', '0', sys.argv[2]],
                                      env=env, text=True, timeout=10)
     assert 'scm ok' in result, result
     poll = select.poll()

@@ -3,14 +3,15 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from paths import BUILD, NTEMU
 
 
 def main():
-    work = Path(tempfile.mkdtemp(dir='build', prefix='notepad-')).resolve()
+    work = Path(tempfile.mkdtemp(dir=BUILD, prefix='notepad-')).resolve()
     document = work / 'sample.txt'
     document.write_bytes(b'original')
     guest = 'Z:' + str(document).replace('/', '\\')
-    command = ['build/ntemu', '--log', os.environ.get('NTEMU_LOG', '0'),
+    command = [NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
                r'C:\Windows\System32\notepad.exe', guest]
     print(f'{document}: Ctrl+A, type desktop, Ctrl+S, close.', flush=True)
     for attempt in range(2):

@@ -2,6 +2,7 @@
 import http.server
 import subprocess
 import threading
+from paths import BUILD, NTEMU, fixture
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -29,12 +30,12 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
                                      ('/invalid', 1, b'error 00002f86\n'),
                                      ('/missing', 1, b'error 00002f87\n')]:
             requests = []
-            with open('build/autoproxy.log', 'wb') as log:
-                result = subprocess.run(['build/ntemu', '--log', '3', 'build/tests/autoproxy.exe',
+            with open(BUILD / 'autoproxy.log', 'wb') as log:
+                result = subprocess.run([NTEMU, '--log', '3', fixture('autoproxy'),
                                          f'http://127.0.0.1:{server.server_port}{path}'],
                                         stderr=log, stdout=subprocess.PIPE, timeout=15)
             if (result.returncode, result.stdout) != (code, expected) or set(requests) != {path}:
-                raise SystemExit(f'{path} exit={result.returncode}, {result.stdout!r}, {requests}; see build/autoproxy.log')
+                raise SystemExit(f'{path} exit={result.returncode}, {result.stdout!r}, {requests}; see {BUILD}/autoproxy.log')
             print('PASS WinHttpGetProxyForUrl', path)
     finally:
         server.shutdown()

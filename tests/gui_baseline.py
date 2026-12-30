@@ -7,13 +7,14 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from paths import BUILD, NTEMU, fixture
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
-OUT = Path('build/gui-baseline')
+OUT = BUILD / 'gui-baseline'
 SYSTEM = ROOT / 'Windows/System32'
 APPS = {
-    'classes': Path('build/gui_classes.exe'),
+    'classes': BUILD / 'gui_classes.exe',
     'winver': SYSTEM / 'winver.exe',
     'notepad': SYSTEM / 'notepad.exe',
     'charmap': SYSTEM / 'charmap.exe',
@@ -34,7 +35,7 @@ def collect(name, image, endpoint, display):
     except ValueError:
         guest = str(image)
     env = dict(os.environ, NTEMU_SERVER=endpoint, NTEMU_DISPLAY=display)
-    args = ['build/ntemu', '--root', str(ROOT), '--log', '2', guest]
+    args = [NTEMU, '--root', str(ROOT), '--log', '2', guest]
     if name == 'display-control':
         args.append('--interactive')
     evidence = {'connected': False, 'windows': [], 'presented': []}
@@ -107,7 +108,7 @@ def main():
     if args.control:
         if args.display != 'x11':
             parser.error('--control requires --display x11')
-        APPS['display-control'] = Path('build/tests/user_seamless.exe')
+        APPS['display-control'] = Path(fixture('user_seamless'))
     OUT.mkdir(parents=True, exist_ok=True)
     rows = {}
     with tempfile.TemporaryDirectory(prefix='ntemu-gui-') as tmp:
@@ -128,9 +129,9 @@ def main():
                 print((OUT / 'classes.out').read_text(errors='replace'), end='')
     (OUT / 'summary.json').write_text(json.dumps(rows, indent=2) + '\n')
     if args.control and not rows['display-control'].get('x11', {}).get('windows'):
-        raise SystemExit('no MapNotify for seamless control; check DISPLAY and build/tests/user_seamless.exe')
+        raise SystemExit(f"no MapNotify for seamless control; check DISPLAY and {fixture('user_seamless')}")
     if not rows['classes'].get('completed'):
-        raise SystemExit('class probe did not complete; see build/gui-baseline/classes.log')
+        raise SystemExit(f'class probe did not complete; see {OUT}/classes.log')
     if any(rows[name]['result'] == 'missing' for name in ('winver', 'notepad', 'charmap', 'regedit')):
         raise SystemExit('missing desktop images; run scripts/extract_rootfs.py to update the rootfs')
 

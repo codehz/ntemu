@@ -11,6 +11,7 @@ import threading
 import time
 
 from http_policy import Proxy, serving
+from paths import BUILD, NTEMU, fixture
 
 
 class Peer(http.server.BaseHTTPRequestHandler):
@@ -111,9 +112,9 @@ def run(server, mode, path, *, proxy=None, error=None):
     if proxy:
         proxy.origin, proxy.protected, proxy.auth = server, True, []
         mode = ('a' if mode.startswith('a') else '') + f'p{proxy.server_port}:' + mode.lstrip('a')
-    log = Path(f'build/websocket-{mode}-{path}.log')
+    log = BUILD / f'websocket-{mode}-{path}.log'
     with log.open('wb') as errors:
-        result = subprocess.run(['build/ntemu', '--log', '3', 'build/tests/websocket.exe',
+        result = subprocess.run([NTEMU, '--log', '3', fixture('websocket'),
                                  f'{mode}{server.server_port}/{path}'], env=env, stdout=subprocess.PIPE,
                                 stderr=errors, timeout=55)
     if error:
@@ -127,7 +128,7 @@ def run(server, mode, path, *, proxy=None, error=None):
     print(f'PASS WebSocket {mode or "plain"} {path} {error or ""}')
 
 
-with tempfile.TemporaryDirectory(dir='build') as tmp:
+with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     cert = Path(tmp).resolve() / 'localhost.pem'
     key = cert.with_suffix('.key')
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',

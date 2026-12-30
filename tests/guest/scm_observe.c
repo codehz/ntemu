@@ -109,12 +109,17 @@ failed:
 
 // Occupy one required listener and bootstrap via a different name: connecting
 // directly to the occupied port would bypass bootstrap and wait for acceptance.
+#ifdef SCM_LIFECYCLE
+#define COLLISION_TARGET "NTEMU-WINHTTP"
+#else
+#define COLLISION_TARGET "EPMAPPER"
+#endif
 static void collision(void) {
     HANDLE dll = LoadLibraryA("ntdll.dll"), port, client;
     DWORD (__stdcall *create)(HANDLE*, void*, DWORD, DWORD, DWORD) = GetProcAddress(dll, "NtCreatePort");
     DWORD (__stdcall *connect)(HANDLE*, void*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*) =
         GetProcAddress(dll, "NtAlpcConnectPort");
-    WORD path[] = L"\\RPC CONTROL\\NTSVCS", other[] = L"\\RPC CONTROL\\EPMAPPER";
+    WORD path[] = L"\\RPC CONTROL\\NTSVCS", other[] = L"\\RPC CONTROL\\" COLLISION_TARGET;
     struct { WORD len, cap; WORD* buf; } name = {sizeof(path)-2, sizeof(path), path},
         target = {sizeof(other)-2, sizeof(other), other};
     struct { DWORD size; HANDLE root; void* name; DWORD flags; void *sd, *qos; } oa =
@@ -122,7 +127,7 @@ static void collision(void) {
     if (!create || !connect || create(&port, &oa, 0, 256, 0)) test_fail("port creation failed\n", 1);
     DWORD status = connect(&client, &target, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0);
     CloseHandle(port);
-    text("EPMAPPER status=");
+    text(COLLISION_TARGET " status=");
     number(status);
     text("\n");
     test_out(line);
@@ -186,7 +191,12 @@ static void observe(const char* role) {
         text(" service_pid=");
         number(status.pid);
     } else text(" type=- state=- service_pid=-");
+#ifdef SCM_LIFECYCLE
+    // Split probes must not restart the mapper before epm_resolve does.
+    if (role[0] == 's') endpoint();
+#else
     endpoint();
+#endif
     text("\n");
     test_out(line);
 }
@@ -201,7 +211,11 @@ void mainCRTStartup(void) {
         if (arg[-1] == 'P') {
             test_out("holding peer\n");
             Sleep(1500);
-        } else observe(arg[-1] == 'H' ? "hold" : "single");
+        }
+#ifdef SCM_LIFECYCLE
+        else if (arg[-1] == 'S') observe("probe");
+#endif
+        else observe(arg[-1] == 'H' ? "hold" : "single");
         ExitProcess(0);
     }
     WORD role[2];

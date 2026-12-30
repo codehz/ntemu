@@ -8,6 +8,7 @@ import subprocess
 import socket
 import tempfile
 import threading
+from paths import BUILD, NTEMU, fixture
 
 
 @contextmanager
@@ -39,7 +40,7 @@ def endpoint(marker):
             thread.join()
 
 
-with (tempfile.TemporaryDirectory(dir='build') as tmp, endpoint(b'D') as origin,
+with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(dir='/tmp') as sockets, endpoint(b'D') as origin,
       endpoint(b'P') as first, endpoint(b'P') as second):
     root = Path(tmp)
     source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
@@ -62,12 +63,12 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp, endpoint(b'D') as origin,
     hosts.write_text('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_SERVER=str(root / 'server.sock'))
+    env.update(NTEMU_ROOT=tmp, NTEMU_SERVER=sockets + '/server.sock')
     env['GIO_USE_PROXY_RESOLVER'] = 'dummy'
-    command = ['./build/ntemu', '--root', tmp, '--log', '0', 'build/tests/host_proxy.exe']
+    command = [NTEMU, '--root', tmp, '--log', '0', fixture('host_proxy')]
 
     def run(mode, **settings):
-        trace = Path(f'build/host-proxy-{mode}.log')
+        trace = BUILD / f'host-proxy-{mode}.log'
         with trace.open('wb') as log:
             result = subprocess.run([*command, mode], stdout=subprocess.PIPE, stderr=log,
                                     env=env | settings, timeout=20)
@@ -133,7 +134,7 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp, endpoint(b'D') as origin,
         setting('', 'ignore-hosts', "['skip.test']")
         setting('.http', 'host', '127.0.0.1')
         setting('.http', 'port', str(first[0]))
-        probe = subprocess.run(['build/ntpac', '--desktop', 'http://proxy.test/'],
+        probe = subprocess.run([BUILD / 'ntpac', '--desktop', 'http://proxy.test/'],
                                env=env | desktop, capture_output=True, timeout=12)
     if not available or probe.returncode == 3:
         print('SKIP optional GNOME resolver unavailable')

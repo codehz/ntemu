@@ -5,13 +5,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 import zipfile
+from paths import BUILD, NTEMU
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manager', type=Path, help='7zFM.exe alongside 7z.dll and 7zG.exe')
     args = parser.parse_args()
-    work = Path(tempfile.mkdtemp(dir='build', prefix='sevenzip-')).resolve()
+    work = Path(tempfile.mkdtemp(dir=BUILD, prefix='sevenzip-')).resolve()
     source = work / 'sample.zip'
     payload = os.urandom(65537)
     with zipfile.ZipFile(source, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -19,7 +20,7 @@ def main():
     print(f'{source}: enter nested, select payload.bin, F5, extract to {work}.\n'
           'Backspace twice, select payload.bin, click Add, create payload.7z, close.', flush=True)
     env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_SERVER=str(work / 'server.sock'))
-    subprocess.run(['build/ntemu', '--log', os.environ.get('NTEMU_LOG', '0'),
+    subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
                     args.manager.resolve(), 'Z:' + str(source).replace('/', '\\')],
                    env=env, check=True)
     if (work / 'payload.bin').read_bytes() != payload:

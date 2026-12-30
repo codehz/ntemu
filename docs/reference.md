@@ -362,7 +362,7 @@ ntemu 在 kernel server 初始化 Session 命名空间时发布以下对象，�
 - 宿主机 stdout 是 tty/管道时，`NtWriteFile` 走 `read/write`；重定向到普通文件时走
   `pread/pwrite`，文件位置从 0 开始。`GetFileType` 通过 `NtQueryVolumeInformationFile`
   （FileFsDeviceInformation class 4）区分 disk/pipe。
-- `make check` 检查 `tools/hello.exe` 输出和 `tools/hello_exit.exe` 的退出码 42。
+- `ctest --test-dir build -L '^smoke$'` 检查 `build/tests/hello.exe` 输出和 `build/tests/hello_exit.exe` 的退出码 42。
   仅当默认路径 `rootfs/Windows/System32/cmd.exe` 存在时才检查真实 cmd 回显；即使设置 `NTEMU_ROOT`，此判断仍看默认路径。
 - 未绑定服务在 `--log >= 1` 时首次触发会提示；
   判断影响时需检查调用者是否有回退路径，不能只统计日志次数。

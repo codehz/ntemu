@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import threading
+from paths import NTEMU, fixture
 
 started = threading.Event()
 release = threading.Event()
@@ -44,14 +45,14 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
     env = dict(os.environ, NTEMU_SERVER=tmp + '/socket')
     url = f'http://127.0.0.1:{server.server_port}/slow.pac'
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    command = ['./build/ntemu', '--log', '0']
-    client = subprocess.Popen(command + ['build/tests/autoproxy.exe', url], env=env,
+    command = [NTEMU, '--log', '0']
+    client = subprocess.Popen(command + [fixture('autoproxy'), url], env=env,
                               stdout=subprocess.PIPE, text=True)
     try:
         assert started.wait(8), 'PAC worker did not reach local HTTP server'
         active = workers(url)
         assert active, 'missing ntpac child'
-        result = subprocess.check_output(command + ['build/tests/scm_observe.exe'], env=env, timeout=6, text=True)
+        result = subprocess.check_output(command + [fixture('scm_observe')], env=env, timeout=6, text=True)
         assert len(re.findall(r'full=ok needed=0 type=(?:16|32) state=4 service_pid=[1-9]\d*', result)) == 3, result
         assert client.poll() is None and active == workers(url), 'PAC finished before SCM'
         print('SCM status queries completed while PAC download held')

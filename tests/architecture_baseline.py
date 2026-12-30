@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from paths import NTEMU, fixture
 
 
 cases = {
@@ -21,7 +22,7 @@ def run(name, expected, directory):
     env = dict(os.environ, NTEMU_SERVER=str(sock),
                NTEMU_DISPLAY='headless', NTEMU_THEME='0',
                NTEMU_SERVER_STATS=str(stats))
-    result = subprocess.run(['build/ntemu', '--log', '0', f'build/tests/{name}.exe'], env=env,
+    result = subprocess.run([NTEMU, '--log', '0', fixture(name)], env=env,
                             capture_output=True, text=True, timeout=30)
     if result.returncode or result.stdout.rstrip('\n') != expected:
         raise RuntimeError(f'{name}: exit {result.returncode}, {result.stdout!r}, {result.stderr!r}')

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess as sp
 import tempfile
 import time
+from paths import NTEMU, fixture
 
 
 def until(check, label):
@@ -98,7 +99,7 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
 
         trace = tmp / 'wayland.log'
         with trace.open('w') as log:
-            server = sp.Popen(['build/ntemu', '--server', env['NTEMU_SERVER'], str(Path('rootfs').resolve())],
+            server = sp.Popen([NTEMU, '--server', env['NTEMU_SERVER'], str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())],
                               env=dict(env, WAYLAND_DEBUG='client'), stderr=log)
         try:
             until(lambda: Path(env['NTEMU_SERVER']).is_socket(), 'server startup')
@@ -107,7 +108,7 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
                 ipc('output HEADLESS-2 scale 2')
                 out = tmp / name
                 with out.open('w') as f:
-                    guest = sp.Popen(['build/ntemu', '--log', '0', f'build/tests/{name}.exe', '96',
+                    guest = sp.Popen([NTEMU, '--log', '0', fixture(name), '96',
                                       '--interactive'], env=env, stdout=f)
                 try:
                     until(lambda: 'DPI ready' in out.read_text(), 'guest startup')

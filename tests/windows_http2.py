@@ -12,6 +12,7 @@ from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, RequestReceived, StreamEnded, StreamReset
 from h2.errors import ErrorCodes
+from paths import BUILD, NTEMU, fixture
 
 
 body = b'n\0t\xffemu'
@@ -127,9 +128,9 @@ def run(client, protocol='h2', version=ssl.TLSVersion.TLSv1_3, *, case='baseline
             proxy.origin = server
             proxy.requests.clear()
             mode = f'hp{proxy.server_port}:s'
-        log = Path(f'build/{client}-http2-{case}.log')
+        log = BUILD / f'{client}-http2-{case}.log'
         with log.open('wb') as errors:
-            result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
+            result = subprocess.run([NTEMU, '--log', '3', fixture(client),
                                      mode + str(server.server_port) + suffix], env=dict(os.environ, SSL_CERT_FILE=str(cert)),
                                     stdout=subprocess.PIPE, stderr=errors, timeout=15)
         if (result.returncode or result.stdout != output or server.protocols != [protocol] * (2 if server.goaway else 1)
@@ -142,7 +143,7 @@ def run(client, protocol='h2', version=ssl.TLSVersion.TLSv1_3, *, case='baseline
         print(f'PASS {client} {version.name} ALPN={protocol}: {case}')
 
 
-with tempfile.TemporaryDirectory(dir='build') as tmp:
+with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     cert = Path(tmp).resolve() / 'localhost.pem'
     key = cert.with_suffix('.key')
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',

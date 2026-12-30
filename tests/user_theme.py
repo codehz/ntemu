@@ -4,12 +4,17 @@ import select
 import subprocess as sp
 import time
 import uuid
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from paths import NTEMU, fixture
+
+
+sockets = tempfile.TemporaryDirectory(dir='/tmp')
 
 
 def session(mode='light', themed=False):
-    socket = Path('build').resolve() / f'theme-{uuid.uuid4().hex}.sock'
+    socket = Path(sockets.name) / f'theme-{uuid.uuid4().hex}.sock'
     env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96',
                NTEMU_COLOR_MODE=mode)
     env.setdefault('NTEMU_DISPLAY', 'headless')
@@ -20,8 +25,8 @@ def session(mode='light', themed=False):
     return env
 
 
-base = ['build/ntemu', '--log', '0']
-consumer = base + ['build/tests/user_theme.exe']
+base = [NTEMU, '--log', '0']
+consumer = base + [fixture('user_theme')]
 
 
 def run(env, cmd):
@@ -62,7 +67,7 @@ expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1
 if run(session(), consumer + ['--classic']) != 'user_theme classic ok\n':
     raise RuntimeError('expected classic initial state')
 
-seamless = base + ['build/tests/user_seamless.exe']
+seamless = base + [fixture('user_seamless')]
 for themed, frame, arg in [(False, 'composited', []), (True, 'basic', ['--aero']),
                             (True, 'unknown', ['--aero']), (True, 'composited', ['--composited'])]:
     env = dict(session(themed=themed), NTEMU_DISPLAY='headless', NTEMU_FRAME=frame)
@@ -82,7 +87,7 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
     if dpi in (96, 144, 192):
         for mode in ('light', 'dark'):
             env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
-            output = run(env, base + ['build/tests/user_common6.exe', '--edit'])
+            output = run(env, base + [fixture('user_common6'), '--edit'])
             if output != f'Edit {dpi} DPI ok\n':
                 raise RuntimeError(f'{mode} Edit {dpi} geometry and borders: {output!r}')
         print(f'light/dark Edit borders ok ({dpi} DPI)')
@@ -90,7 +95,7 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
         for mode in ('light', 'dark'):
             env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
             for exe in ('user_scroll', 'user_scroll6'):
-                output = run(env, base + [f'build/tests/{exe}.exe', '--arrow-size'])
+                output = run(env, base + [fixture(exe), '--arrow-size'])
                 if output != f'arrow-size {dpi} DPI\nuser_scroll ok\n':
                     raise RuntimeError(f'{exe} {mode} {dpi} arrow bounds: {output!r}')
         print(f'light/dark window arrows ok ({dpi} DPI, default and v6 manifests)')
@@ -108,13 +113,13 @@ with watch(light, '--watch', 'watching') as watcher:
         finally:
             if first.poll() is None:
                 first.kill()
-    if run(light, base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+    if run(light, base + [fixture('user_common6'), '--aero']) != 'user_common ok\n':
         raise RuntimeError('themed common controls failed')
     print('user_common6 Aero ok')
-    print(run(light, base + ['build/tests/user_scroll.exe', '--aero']), end='')
-    print(run(light, base + ['build/tests/user_scroll6.exe', '--aero']), end='')
-    print(run(light, base + ['build/tests/user_menu.exe', '--aero']), end='')
-    print(run(light, base + ['build/tests/user_seamless.exe', '--aero']), end='')
+    print(run(light, base + [fixture('user_scroll'), '--aero']), end='')
+    print(run(light, base + [fixture('user_scroll6'), '--aero']), end='')
+    print(run(light, base + [fixture('user_menu'), '--aero']), end='')
+    print(run(light, base + [fixture('user_seamless'), '--aero']), end='')
 
     run(light, consumer + ['--signal-classic'])
     expect(watcher, 'classic')
@@ -132,7 +137,7 @@ with watch(light, '--watch', 'watching') as watcher:
         raise RuntimeError(f'classic fallback failed: {classic!r}')
     print(classic, end='')
     for control in ('user_common', 'user_common6'):
-        print(run(light, base + [f'build/tests/{control}.exe']), end='')
+        print(run(light, base + [fixture(control)]), end='')
     run(light, consumer + ['--finish'])
 
 for mode in ('dark', 'high-contrast'):
@@ -143,7 +148,7 @@ for mode in ('dark', 'high-contrast'):
 for mode, arg in [('light', '--pixels'), ('dark', '--pixels-dark')]:
     for frame in ('basic', 'composited'):
         env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192', NTEMU_FRAME=frame)
-        if run(env, base + ['build/tests/user_menu.exe', arg]) != 'menu pixels ok\n':
+        if run(env, base + [fixture('user_menu'), arg]) != 'menu pixels ok\n':
             raise RuntimeError(f'{mode} {frame} popup pixels failed')
         print(mode, frame, 'menu pixels ok')
 
@@ -155,7 +160,7 @@ with watch(dark, '--watch-colors', 'watching colors') as watcher:
     # A later client cannot override the session's frame preference.
     print(run(dict(dark, NTEMU_FRAME='basic'), seamless + ['--composited']), end='')
     print(run(dark, consumer + ['--native-dark']), end='')
-    if run(dark, base + ['build/tests/user_common6.exe', '--aero']) != 'user_common ok\n':
+    if run(dark, base + [fixture('user_common6'), '--aero']) != 'user_common ok\n':
         raise RuntimeError('immersive controls failed')
     print('immersive Explorer and application override ok')
     for mode in ('light', 'high-contrast', 'dark'):

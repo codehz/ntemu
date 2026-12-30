@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+from paths import NTEMU
 
 node = Path(os.environ.get('NTEMU_NODE', '.work/node/node.exe'))
 if not node.is_file():
@@ -21,7 +22,7 @@ setTimeout(() => {
     });
 }, 5);
 '''
-result = subprocess.run(['./build/ntemu', '--log', '0', str(node), '-e', script],
+result = subprocess.run([NTEMU, '--log', '0', str(node), '-e', script],
                         capture_output=True, timeout=20)
 if (result.returncode != 7 or result.stdout.splitlines() != [b'stdout'] or
         result.stderr.splitlines() != [b'stderr ']):

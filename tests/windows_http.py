@@ -9,6 +9,7 @@ import tempfile
 import subprocess
 import threading
 from pathlib import Path
+from paths import BUILD, NTEMU, fixture
 
 
 chunks = [b'nt', b'emu\x00binary\xff', b'\r\n']
@@ -122,7 +123,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 secure = '--https' in sys.argv
-with (tempfile.TemporaryDirectory(dir='build') as tmp,
+with (tempfile.TemporaryDirectory(dir=BUILD) as tmp,
       http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server,
       socket.socket() as refused):
     # Keep the port reserved but never listen on it.
@@ -176,9 +177,9 @@ with (tempfile.TemporaryDirectory(dir='build') as tmp,
                         suffix = 'async-' + mode + ('-tls' if secure else '')
                         prefix = {'dns': 'd', 'timeout': 't', 'reset': 'r', **uploads}.get(mode, 'e') + prefix
                     prefix = 'a' + prefix
-                log = Path(f'build/{client}-{suffix}.log')
+                log = BUILD / f'{client}-{suffix}.log'
                 with log.open('wb') as errors:
-                    result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
+                    result = subprocess.run([NTEMU, '--log', '3', fixture(client),
                                              prefix + str(port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode in uploads:

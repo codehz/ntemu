@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from paths import BUILD, NTEMU, fixture
 
 
 BODY = b'n\x00t\xffemu'
@@ -197,9 +198,9 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 def guest(client, origin, path, expected, *, prefix='', env=None, exit_code=0):
     origin.requests.clear()
-    log = Path(f'build/{client}-policy{"-tls" if env else ""}.log')
+    log = BUILD / f'{client}-policy{"-tls" if env else ""}.log'
     with log.open('wb') as errors:
-        result = subprocess.run(['build/ntemu', '--log', '3', f'build/tests/{client}.exe',
+        result = subprocess.run([NTEMU, '--log', '3', fixture(client),
                                  f'{prefix}{origin.server_port}{path}'], stdout=subprocess.PIPE,
                                 stderr=errors, timeout=10, env=env)
     if (result.returncode, result.stdout) != (exit_code, expected):
@@ -310,7 +311,7 @@ def tunnels(tmp, proxy):
 if __name__ == '__main__':
     with serving(Proxy) as proxy:
         if '--https' in sys.argv:
-            with tempfile.TemporaryDirectory(dir='build') as tmp:
+            with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
                 tunnels(tmp, proxy)
         else:
             with serving(Origin) as origin:

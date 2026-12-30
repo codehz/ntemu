@@ -43,7 +43,7 @@ flowchart TB
 
 覆盖线程退出后立即等待 mutex、IO 取消与关闭、Job 异常退出、跨进程复制/移动/槽位复用、同 root 多实例和 USER 共享投影。以 CRT-free guest 的输出、退出码、完成包数和 server 退出统计为证，不用日志里是否出现 syscall 判断 fast path。按需观测进程/线程、用户及内核引用、未物化句柄、未完成 IO/worker、宿主代次、队列深度与调度延迟。空闲退出和进程退出不是同一采样时刻。
 
-`make architecture-baseline` 在独立 headless 实例中检查退出、句柄、IO、窗口与 CSR。`NTEMU_SERVER_STATS` 仅在显式启用时逐进程采样；`ref_mismatches` 逐对象对账，`process_refs` 与 `kernel_pins` 分开计数，`staged` 不计作已物化句柄。`make registry-cold` 另验同根共享与恢复。
+启用 `-DNTEMU_SUITES=system` 后，`ctest --test-dir build -L '^architecture-baseline$'` 在独立 headless 实例中检查退出、句柄、IO、窗口与 CSR。`NTEMU_SERVER_STATS` 仅在显式启用时逐进程采样；`ref_mismatches` 逐对象对账，`process_refs` 与 `kernel_pins` 分开计数，`staged` 不计作已物化句柄。`registry-cold` 标签另验同根共享与恢复。
 
 ### P1 · 唯一的退出提交
 
@@ -51,7 +51,7 @@ flowchart TB
 
 ### P2 · 实例与协议契约
 
-分离传输、双端共享的请求/回复 codec 和领域 API；保留操作号及字段顺序。区分本地句柄、server object ID、NT PID/TID、宿主 PID、Session 和连接代次。长度、状态、附带 fd 一起验收，短回复不能解成成功。先覆盖进程创建与 attach、对象与句柄，再按操作组迁移。建立 root、实例、协议和 ABI 身份校验；测试同根双 socket、路径别名、异根同 socket 拒绝、异根双实例独立及 `make registry-cold`。
+分离传输、双端共享的请求/回复 codec 和领域 API；保留操作号及字段顺序。区分本地句柄、server object ID、NT PID/TID、宿主 PID、Session 和连接代次。长度、状态、附带 fd 一起验收，短回复不能解成成功。先覆盖进程创建与 attach、对象与句柄，再按操作组迁移。建立 root、实例、协议和 ABI 身份校验；测试同根双 socket、路径别名、异根同 socket 拒绝、异根双实例独立及 `extra.registry-cold`。
 
 ### P3 · 对象与句柄
 
@@ -67,11 +67,11 @@ flowchart TB
 
 ### P6 · 主身份和宿主监督
 
-依赖 P1/P2。进程主身份由创建策略决定，普通子进程继承父进程主身份；SCM 管理关系与 Session 独立。验证服务创建普通子进程时 TokenUser、TokenSessionId、PEB、活动控制台和 SCM 关系。统一宿主启动代次、ready、deadline、pidfd 和回收；保留 ALPC、字体直接通道、显示协议各自的数据面。主题失败须回退且不阻碍无关应用。检查 `service_pe.sh`、`host_lifecycle.sh`、`server_orphan.sh`、`make user-theme user-font-host`。
+依赖 P1/P2。进程主身份由创建策略决定，普通子进程继承父进程主身份；SCM 管理关系与 Session 独立。验证服务创建普通子进程时 TokenUser、TokenSessionId、PEB、活动控制台和 SCM 关系。统一宿主启动代次、ready、deadline、pidfd 和回收；保留 ALPC、字体直接通道、显示协议各自的数据面。主题失败须回退且不阻碍无关应用。检查 `guest.service_pe`、`extra.host-lifecycle`、`extra.server-orphan`、`extra.user-theme`、`extra.user-font-host`。
 
 ### P7 · Windows ABI Profile
 
-将当前 Win11 x64 的 PEB/TEB、KUSER、CSR、USER/GDI 布局和回调编号与领域模型分开。保留大小、偏移断言及组件版本限制，不用 OS build 推断所有 DLL 的版本。验证 `make check`、`csr`、`user_layout`、`user_callback`、`user_dc`；不把单一 profile 当作其他 Windows 版本的兼容证据。
+将当前 Win11 x64 的 PEB/TEB、KUSER、CSR、USER/GDI 布局和回调编号与领域模型分开。保留大小、偏移断言及组件版本限制，不用 OS build 推断所有 DLL 的版本。验证 `smoke`、`csr`、`user_layout`、`user_callback`、`user_dc`；不把单一 profile 当作其他 Windows 版本的兼容证据。
 
 ### P8 · USER 提交与显示投影
 
@@ -79,4 +79,4 @@ flowchart TB
 
 ### P9 · 构建边界
 
-在上述行为稳定后收敛依赖：公共基础、ABI 和 wire 不引用进程或 server 实现；client 不引入 server 私有类；共享内核不依赖 guest 引导，Session 不依赖显示后端。把本地句柄操作移出公共层，公共时间与启动契约脱离 boot。保留 GNU Make 和单层源目录，按实际 include 生成依赖，检查增量构建和显式测试依赖。验收 `make check` 及受影响调用方，保留现有无显示宿主构建方式。
+在上述行为稳定后收敛依赖：公共基础、ABI 和 wire 不引用进程或 server 实现；client 不引入 server 私有类；共享内核不依赖 guest 引导，Session 不依赖显示后端。把本地句柄操作移出公共层，公共时间与启动契约脱离 boot。使用 CMake 和单配置 Ninja，保留单层核心源目录，按实际 include 生成依赖，检查增量构建和显式测试依赖。用 CTest 验收 `host.layers`、烟测及受影响调用方，保留无显示宿主构建方式。

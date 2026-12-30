@@ -8,6 +8,7 @@ import socket
 import subprocess as sp
 import tempfile
 import time
+from paths import NTEMU, fixture
 
 
 class Message(c.Structure):
@@ -125,7 +126,7 @@ def run(dpi, tmp, mode):
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)
-        args = ['build/ntemu', '--log', '0', 'build/tests/user_seamless.exe', '--resize-probe']
+        args = [NTEMU, '--log', '0', fixture('user_seamless'), '--resize-probe']
         if composited:
             args.append('--composited')
         guest = sp.Popen(args, env=env, stdin=sp.PIPE, stdout=sp.PIPE)

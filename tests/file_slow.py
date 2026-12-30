@@ -8,9 +8,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+from paths import FIXTURES, NTEMU
 
 
-def main(ntemu="build/ntemu", fixtures="build/tests"):
+def main(ntemu=NTEMU, fixtures=FIXTURES):
     with tempfile.TemporaryDirectory(prefix="ntemu-file-") as tmp:
         env = dict(os.environ, NTEMU_SERVER=tmp + "/server", NTEMU_DISPLAY="headless")
         exe = shutil.copy(Path(fixtures) / "file.exe", tmp)

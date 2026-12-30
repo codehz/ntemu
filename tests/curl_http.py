@@ -4,6 +4,7 @@ import sys
 import subprocess
 import threading
 from pathlib import Path
+from paths import BUILD, NTEMU
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -18,14 +19,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 body = b'ntemu HTTP loopback\n'
-log = Path('build/curl-http.log')
+log = BUILD / 'curl-http.log'
 host = sys.argv[1] if len(sys.argv) > 1 else '127.0.0.1'
 with http.server.ThreadingHTTPServer((host, 0), Handler) as server, log.open('wb') as errors:
     thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     url = f'http://{host}:{server.server_port}/ntemu'
     try:
-        result = subprocess.run(['./build/ntemu', '--log', '3', r'C:\Windows\System32\curl.exe',
+        result = subprocess.run([NTEMU, '--log', '3', r'C:\Windows\System32\curl.exe',
                                  '-q', '--noproxy', '*', '-fsS', '--max-time', '4', url],
                                 stdout=subprocess.PIPE, stderr=errors, timeout=8)
     except subprocess.TimeoutExpired:

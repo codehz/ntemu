@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import select
+from paths import NTEMU, fixture
 
 source = Path(os.environ.get("NTEMU_ROOT", "rootfs")).resolve() / "Windows/System32"
 with tempfile.TemporaryDirectory() as tmp:
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def reader(index):
         result = subprocess.run(
-            ["./build/ntemu", "--root", tmp, "--log", "0", "build/tests/registry_read.exe"],
+            [NTEMU, "--root", tmp, "--log", "0", fixture('registry_read')],
             capture_output=True,
             env=dict(os.environ, NTEMU_SERVER=str(root / f"{index}.sock")),
             timeout=20,
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def guest(role):
         return subprocess.Popen(
-            ["./build/ntemu", "--root", tmp, "--log", "0", "build/tests/registry_cold.exe", role],
+            [NTEMU, "--root", tmp, "--log", "0", fixture('registry_cold'), role],
             env=dict(os.environ, NTEMU_SERVER=str(root / f"{role}.sock")),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
