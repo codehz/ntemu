@@ -398,6 +398,8 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     foreign = w;
     foreign.self = offsetof(UserShared, foreign) + index * sizeof(UserWindow);
     foreign.state = server_proc;
+    // USER32 activates this process-local handle on same-thread sends.
+    w.activation_context = info.activation_context;
     w.client_extra = client_extra;
     auto& cls = view_->classes[index];
     cls.atom = static_cast<u16>(info.atom);

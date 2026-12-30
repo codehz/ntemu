@@ -95,7 +95,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, 1444); // ERROR_INVALID_THREAD_ID
             auto& session = ss.sessions.entries.at(it->second->proc->session_id);
             WindowRequest request{static_cast<WindowOp>(in.r32())};
-            request.window = proto::read_window(in);
+            request.window = proto::read_window(in, request.op == WindowOp::Create);
             request.value = in.r64();
             request.index = in.ri32();
             request.flags = in.r32();
@@ -106,6 +106,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (result.error) return reply_status(conn, result.error);
             BufOut out;
             out.w32(0);
+            // Activation handles are addresses in the creating process.
+            if (result.window.pid != conn.pid) result.window.activation_context = 0;
             proto::write_window(out, result.window);
             out.w64(result.value);
             out.w32(result.handles.size());

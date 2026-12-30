@@ -3,12 +3,16 @@
 #include "protocol.hpp"
 
 namespace nt::proto {
-inline void write_window(BufOut& out, const WindowInfo& w) {
+inline void write_window(BufOut& out, const WindowInfo& w, bool binding = true) {
     for (u64 v : {w.hwnd, w.parent, w.owner, w.pid, w.tid, w.instance, w.proc, w.menu, w.userdata}) out.w64(v);
     for (u32 v : {w.atom, w.style, w.exstyle, w.fnid, w.class_style}) out.w32(v);
     out.w32(w.dpi);
     out.w32(w.dpi_context);
     out.w64(w.class_instance);
+    if (binding) {
+        out.w64(w.activation_context);
+        out.w32(w.common_control);
+    }
     for (u64 v : {w.class_small_icon, w.class_large_icon, w.class_cursor, w.class_background, w.class_menu})
         out.w64(v);
     out.w32(w.class_extra);
@@ -23,7 +27,7 @@ inline void write_window(BufOut& out, const WindowInfo& w) {
             for (i32 v : {r.left, r.top, r.right, r.bottom}) out.wi32(v);
 }
 
-inline WindowInfo read_window(BufIn& in) {
+inline WindowInfo read_window(BufIn& in, bool binding = true) {
     WindowInfo w;
     for (auto p : {&w.hwnd, &w.parent, &w.owner, &w.pid, &w.tid, &w.instance, &w.proc, &w.menu, &w.userdata})
         *p = in.r64();
@@ -32,6 +36,10 @@ inline WindowInfo read_window(BufIn& in) {
     w.dpi_context = in.r32();
     if (!w.dpi || w.dpi > 65535) in.ok = false;
     w.class_instance = in.r64();
+    if (binding) {
+        w.activation_context = in.r64();
+        w.common_control = in.r32() != 0;
+    }
     for (auto p : {&w.class_small_icon, &w.class_large_icon, &w.class_cursor, &w.class_background, &w.class_menu})
         *p = in.r64();
     w.class_extra = in.r32();

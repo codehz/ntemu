@@ -149,8 +149,7 @@ u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
     u64 generation = base ^ view->color_generation;
     u32 flags = initialized.exchange(generation) != generation ? 1 : 0;
     if (view->color_mode != ColorMode::Dark) flags |= 16;
-    auto module = AddressSpace::get().section_at(w.class_instance);
-    if (module && !common_controls_path().empty() && module->nt_path == common_controls_path()) {
+    if (w.common_control) {
         flags |= 2;
         auto name = upcase(w.class_name);
         if (name == u"SYSTREEVIEW32" || name == u"SYSLISTVIEW32") flags |= 4;

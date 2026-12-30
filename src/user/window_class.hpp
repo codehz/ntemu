@@ -14,6 +14,7 @@ struct WindowClass {
     u64 icon, cursor, background, small_icon;
     u64 menu_ansi, menu_wide;
     u16 fnid;
+    bool common_control;
 };
 
 // Keep this reference until the HWND is destroyed. A nonzero atom selects by ID.

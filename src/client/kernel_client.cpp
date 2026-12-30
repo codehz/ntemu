@@ -269,7 +269,7 @@ u64 KernelClient::ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> ref
 WindowReply KernelClient::window(const WindowRequest& request) {
     BufOut out;
     out.w32(static_cast<u32>(request.op));
-    proto::write_window(out, request.window);
+    proto::write_window(out, request.window, request.op == WindowOp::Create);
     out.w64(request.value);
     out.wi32(request.index);
     out.w32(request.flags);

@@ -32,6 +32,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 - **应用兼容性**：通过清单或 API 声明 DPI 感知的应用可按目标 DPI 绘制；未声明的窗口按 96 DPI 绘制后放大。可用 `NTEMU_DPI_MODE=legacy` 强制按 96 DPI 绘制作对照。显式 `NTEMU_DISPLAY=headless` 时可设 `NTEMU_HEADLESS_DPI=192`，在 1920×1080 虚拟屏幕测试（可设 96–480）。
 - **主题**：默认经典。`NTEMU_THEME=1` 启用 Aero 控件和 `NTEMU_FRAME=basic` 装饰。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。这不启用 DWM API。X11 缺少合成器时回退 Basic；高对比度或主题失效时回退经典。
 - **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 启动时优先于注册表设置。单设配色或边框不会启用主题，也不能保证所有应用自绘内容随之变色。
+- **公共控件版本**：由应用或 DLL 的程序集清单选择，与 `NTEMU_THEME` 无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
 
 ## 输入与宿主数据共享
 

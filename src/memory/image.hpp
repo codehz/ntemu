@@ -86,7 +86,5 @@ SectionImageInformation image_information(const ImageInfo& img);
 u64 pe_export(u64 base, const char* name);
 void pe_exports(u64 base, const std::function<void(const char* name, u64 va)>& fn);
 std::vector<u8> pe_section_bytes(const std::string& host_path, const char* section);
-void activate_manifest(u64 base, const ImageInfo& image);
-const std::u16string& common_controls_path();
 
 }  // namespace nt

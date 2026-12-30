@@ -4,6 +4,7 @@
 #include <map>
 #include <mutex>
 #include "kernel_client.hpp"
+#include "image.hpp"
 #include "log.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -97,18 +98,26 @@ u64 fail(u32 error) {
     return 0;
 }
 
+// Apply COMCTL32 conventions only when that module owns the procedure,
+// not to application classes sharing its public atom or HINSTANCE.
+bool common_control(u64 instance, u64 proc) {
+    auto image = AddressSpace::get().section_at(proc);
+    return image && image->image && image->mapped_base == instance &&
+           upcase(image->nt_path).ends_with(u"\\COMCTL32.DLL");
+}
+
 NTSYS(NtUserRegisterClassExWOW) {
     auto& vm = AddressSpace::get();
     if (!vm.readable(c.arg(0), sizeof(GuestClass)) || !vm.readable(c.arg(3), sizeof(MenuNames)))
         return fail(998);
     auto wc = *gp<GuestClass>(c.arg(0));
     auto menu = *gp<MenuNames>(c.arg(3));
-    ClassId id;
+    ClassId id, resolved;
     // The fifth argument is a WORD. USER32 registers #32770 by integer ID,
     // not a string, and supplies a relocated WNDPROC even without client setup.
     u16 fnid = static_cast<u16>(c.arg32(4));
     if (wc.size != sizeof(wc) || wc.class_extra > INT32_MAX || wc.window_extra > INT32_MAX ||
-        !read_id(c.arg(1), id)) return fail(87);
+        !read_id(c.arg(1), id) || (c.arg(2) && !read_id(c.arg(2), resolved))) return fail(87);
     if (!wc.instance) wc.instance = process().image_base;
     std::lock_guard lock(class_mutex);
     bool system = fnid >= 0x29a && fnid <= 0x2aa;
@@ -122,16 +131,28 @@ NTSYS(NtUserRegisterClassExWOW) {
     if (atom) {
         if (atom >= 0xc000 || !ok(client().query_atom(atom, name))) return fail(87);
     } else if (!ok(client().add_class_atom(name, atom))) return fail(8);
-    Key key{atom, scope, scope == Scope::Local ? wc.instance : 0};
+    // Public names and atoms survive version changes. USER32 passes a
+    // separate, assembly-qualified name for lookup and unregistration.
+    u16 key_atom = atom;
+    if (!resolved.name.empty() && resolved.name != id.name) {
+        if (!ok(client().add_class_atom(std::u16string(resolved.name), key_atom))) {
+            if (atom >= 0xc000) client().delete_class_atom(atom);
+            return fail(8);
+        }
+        if (key_atom == atom) client().delete_class_atom(key_atom);
+    }
+    Key key{key_atom, scope, scope == Scope::Local ? wc.instance : 0};
     if (classes.contains(key)) {
         if (atom >= 0xc000) client().delete_class_atom(atom);
+        if (key_atom != atom) client().delete_class_atom(key_atom);
         return fail(1410); // ERROR_CLASS_ALREADY_EXISTS
     }
-    LOG_TRACE("[class] register %s atom=%x fnid=%x proc=%llx extra=%u", narrow(name).c_str(), atom,
-              fnid, (unsigned long long)wc.proc, wc.window_extra);
+    LOG_TRACE("[class] register %s atom=%x key=%x fnid=%x proc=%llx extra=%u", narrow(name).c_str(),
+              atom, key_atom, fnid, (unsigned long long)wc.proc, wc.window_extra);
     classes.emplace(key, std::make_shared<WindowClass>(WindowClass{
         wc.proc, wc.instance, atom, wc.style, std::move(name), wc.class_extra, wc.window_extra,
-        wc.icon, wc.cursor, wc.background, wc.small_icon, menu.ansi, menu.wide, fnid}));
+        wc.icon, wc.cursor, wc.background, wc.small_icon, menu.ansi, menu.wide, fnid,
+        !system && key_atom != atom && common_control(wc.instance, wc.proc)}));
     return atom;
 }
 
@@ -167,6 +188,7 @@ NTSYS(NtUserUnregisterClass) {
     const auto& wc = *it->second;
     *gp<MenuNames>(c.arg(2)) = {wc.menu_ansi, wc.menu_wide};
     if (wc.atom >= 0xc000) client().delete_class_atom(static_cast<u16>(wc.atom));
+    if (it->first.atom != wc.atom) client().delete_class_atom(it->first.atom);
     classes.erase(it);
     return 1;
 }

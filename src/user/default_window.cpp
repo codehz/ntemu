@@ -4,7 +4,6 @@
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "gdi/gdi.hpp"
-#include "window_class.hpp"
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "menu.hpp"
@@ -165,8 +164,7 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
         case 0x081: return 1; // WM_NCCREATE
         case 0x00f: return default_paint(c, window.hwnd);
         case 0x014: { // WM_ERASEBKGND
-            auto cls = find_window_class(window.class_name, window.atom, window.class_instance);
-            return cls && erase_background(wp, cls->background);
+            return erase_background(wp, window.class_background);
         }
         case 0x010: // WM_CLOSE
             destroy_window(c, window.hwnd);

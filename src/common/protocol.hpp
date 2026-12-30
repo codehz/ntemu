@@ -67,7 +67,7 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 3; // Completion ports carry a concurrency limit.
+constexpr u32 kProtocolVersion = 4; // Window snapshots include the creating thread's activation context.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 

@@ -27,6 +27,8 @@ struct WindowInfo {
     u32 fnid = 0, class_style = 0;
     u32 dpi = 96, dpi_context = 0;
     u64 class_instance = 0;
+    u64 activation_context = 0;
+    bool common_control = false;
     u64 class_small_icon = 0, class_large_icon = 0, class_cursor = 0, class_background = 0;
     u64 class_menu = 0; // Resource ID only; named menus stay in the registering process.
     u32 class_extra = 0, window_extra = 0; // Public byte counts, excluding internal storage.

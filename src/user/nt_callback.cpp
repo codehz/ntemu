@@ -66,5 +66,60 @@ NTSYS(NtUserDispatchMessage) {
     return 0;
 }
 
+// RtlActivateActivationContextUnsafeFast links a caller-owned frame only
+// when the handle changes. A null handle masks a non-default caller.
+struct ActivationFrame {
+    u64 previous, handle;
+    u32 flags, padding;
+};
+
+struct SavedActivation {
+    u64 stack, previous, rsp;
+
+    void restore(Call& c) const {
+        if (!stack) return;
+        c.reg(REG_RSP) = rsp;
+        if (AddressSpace::get().writable(stack, sizeof(u64))) *gp<u64>(stack) = previous;
+    }
+};
+
+NTSTATUS enter_activation(Call& c, u64 handle, SavedActivation& saved) {
+    auto& vm = AddressSpace::get();
+    auto stack = *gp<u64>(t_self->teb + teb::ActivationContextStackPointer);
+    if (!stack) return st::SUCCESS;
+    if (!vm.writable(stack, sizeof(u64))) return st::ACCESS_VIOLATION;
+    auto previous = *gp<u64>(stack);
+    if (previous && !vm.readable(previous, sizeof(ActivationFrame))) return st::ACCESS_VIOLATION;
+    if ((previous ? gp<ActivationFrame>(previous)->handle : 0) == handle) return st::SUCCESS;
+
+    // Reserve space above KiUserCallbackDispatcher's frame. The continuation
+    // runs after NtCallbackReturn restores this adjusted stack pointer.
+    auto rsp = c.rsp();
+    if (rsp < sizeof(ActivationFrame)) return st::STACK_OVERFLOW;
+    auto frame = align_down(rsp - sizeof(ActivationFrame), 16);
+    if (!vm.writable(frame, sizeof(ActivationFrame))) return st::STACK_OVERFLOW;
+    saved = {stack, previous, rsp};
+    *gp<ActivationFrame>(frame) = {previous, handle, 0x20, 0};
+    *gp<u64>(stack) = frame;
+    c.reg(REG_RSP) = frame;
+    return st::SUCCESS;
+}
+
 }  // namespace
+
+u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, WindowCompletion done) {
+    if (!w.proc || w.tid != t_self->tid || w.pid != process().pid) return done(c, 0);
+    DwordMessage packet{w.hwnd, message, 0, wp, lp, 0, w.proc};
+    SavedActivation activation{};
+    if (!ok(enter_activation(c, w.activation_context, activation))) return done(c, 0);
+    auto dpi = enter_window_dpi(w);
+    auto finish = [dpi, activation, done = std::move(done)](Call& next, NTSTATUS status, u64 buffer, u32 size) {
+        activation.restore(next);
+        dpi.restore();
+        return done(next, message_result(next, status, buffer, size));
+    };
+    auto status = dispatch_user_callback(c, callback_slot::FnDword, &packet, sizeof(packet), finish);
+    return ok(status) ? 0 : finish(c, status, 0, 0);
+}
+
 }  // namespace nt

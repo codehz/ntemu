@@ -22,6 +22,7 @@
 #include "kernel_client.hpp"
 #include "ntsync.hpp"
 #include "log.hpp"
+#include "manifest.hpp"
 #include "object.hpp"
 #include "proxy.hpp"
 #include "syscall.hpp"
@@ -475,7 +476,6 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     note_module(eb, g_exe->img.size_of_image, image_nt);
     proc.image_base = eb;
     proc.image_path = image_nt;
-    activate_manifest(eb, g_exe->img);
     client().set_process_image(proc.pid, image_nt, spec.cmdline);
 
     // PEB.
@@ -483,6 +483,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     proc.peb = p;
     *gp<u64>(p + peb::Mutant) = ~0ull;
     *gp<u64>(p + peb::ImageBaseAddress) = eb;
+    *gp<u64>(p + peb::ActivationContextData) = process_activation_context(eb, g_exe->img, image_nt);
     *gp<u32>(p + peb::NumberOfProcessors) = g_config.cpus;
     *gp<i64>(p + peb::CriticalSectionTimeout) = -2592000ll * 10000000ll;
     *gp<u64>(p + peb::HeapSegmentReserve) = 0x100000;

@@ -1,4 +1,4 @@
-#include "abi/callbacks.hpp"
+#include "boot.hpp"
 #include "abi/environment.hpp"
 #include "dpi.hpp"
 #include "frame_geometry.hpp"
@@ -8,13 +8,11 @@
 #include "window_class.hpp"
 #include "menu.hpp"
 #include "position.hpp"
-#include "callback.hpp"
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "image.hpp"
-#include "class_atoms.hpp"
 #include "theme_paint.hpp"
 #include "system_colors.hpp"
 #include "log.hpp"
@@ -29,6 +27,7 @@ constexpr u32 wm_create = 1, wm_nccreate = 0x81;
 struct LiveWindow {
     std::shared_ptr<WindowClass> cls;
     u64 extra = 0;
+    u64 activation_context = 0;
     ~LiveWindow() {
         u64 size = 0;
         if (extra) AddressSpace::get().free(extra, size, MEM_RELEASE);
@@ -99,7 +98,19 @@ u64 advance(Call& c, const std::shared_ptr<Destruction>& state) {
         if (!live_classes.contains(hwnd)) continue;
         if (phase == Destruction::Release) {
             destroying.erase(hwnd);
+            auto context = live_classes.at(hwnd).activation_context;
             forget(hwnd);
+            // USER32 transferred a reference with the successful creation.
+            // Release it in guest mode, after the last WM_NCDESTROY callback.
+            if (context && context < 0x800000000000ull) {
+                WindowInfo entry{};
+                entry.hwnd = context;
+                entry.pid = process().pid;
+                entry.tid = t_self->tid;
+                entry.proc = pe_export(g_ntdll.base, "RtlReleaseActivationContext");
+                return call_window_proc(c, entry, 0, 0, 0,
+                    [state](Call& next, u64) { return advance(next, state); });
+            }
             continue;
         }
         if (phase == Destruction::Children) {
@@ -133,80 +144,33 @@ u64 retire(Call& c, u64 hwnd, bool created, u64 result) {
     return advance(c, state);
 }
 
-bool native_edit(const WindowClass& cls) {
-    if (cls.fnid == 0x2a5) return true;
-    if (cls.atom != 0xc001 || common_controls_path().empty()) return false;
-    auto section = AddressSpace::get().section_at(cls.instance);
-    return section && section->nt_path == common_controls_path();
-}
-
-// System atoms are also used directly by dialog templates. Resolve only
-// built-ins with a v6 replacement, never an application-defined class.
-const char16_t* redirected_control(u32 atom) {
-    switch (atom) {
-        case 0xc000: return u"Button";
-        case 0xc001: return u"Edit";
-        case 0xc002: return u"Static";
-        case 0xc003: return u"ListBox";
-        case 0xc004: return u"ScrollBar";
-        case 0xc005: return u"ComboBox";
-        // The list reads its parent ComboBox's private state on mouse down.
-        // USER32 and COMCTL32 v6 use different layouts; redirect both classes.
-        case 0xc007: return u"ComboLBox";
-        default: return nullptr;
-    }
-}
-
-u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
+u64 create_window(Call& c, u64 loaded_menu = 0) {
     WindowRequest request{WindowOp::Create};
     auto& w = request.window;
     u64 class_ptr = c.arg(1), title_ptr = 0;
     u32 atom = 0;
     if (class_ptr <= 0xffff) atom = class_ptr;
     else if (!read_string(c.arg(1), w.class_name, class_ptr, 255)) return fail(87);
+    // Keep the API argument in CREATESTRUCT, but look up the versioned
+    // class supplied by USER32. A miss drives its lazy registration loop.
+    u64 resolved = c.arg(2);
+    if (resolved && resolved <= 0xffff) atom = resolved;
+    else if (resolved) {
+        atom = 0;
+        if (!read_string(resolved, w.class_name, resolved, 255)) return fail(87);
+    }
     bool ansi_title = false;
     if (!read_string(c.arg(3), w.title, title_ptr, 28000, &ansi_title)) return fail(87);
     w.instance = c.arg(11);
     auto cls = find_window_class(w.class_name, atom, w.instance);
-    if (!cls || (resolve && cls->fnid && redirected_control(cls->atom))) {
-        // Without a full activation-context class section USER32 cannot
-        // request lazy registration. Ask the bound assembly itself, on the
-        // guest thread, then repeat lookup against the registered class.
-        if (resolve && (!w.class_name.empty() || redirected_control(atom)) && !common_controls_path().empty()) {
-            if (atom) w.class_name = redirected_control(atom);
-            u16 known;
-            if (ok(client().find_atom(w.class_name, known)) && !redirected_control(known)) {
-                for (const auto& builtin : class_atoms)
-                    if (known == builtin.atom) return fail(1407);
-            }
-            auto& vm = AddressSpace::get();
-            for (const auto& section : vm.sections()) {
-                if (!section->image || section->nt_path != common_controls_path() ||
-                    vm.section_at(section->mapped_base) != section) continue;
-                WindowInfo entry{};
-                entry.proc = pe_export(section->mapped_base, "RegisterClassNameW");
-                if (!entry.proc) break;
-                entry.tid = t_self->tid;
-                entry.pid = process().pid;
-                auto rsp = c.rsp();
-                auto bytes = (w.class_name.size() + 1) * sizeof(char16_t);
-                entry.hwnd = align_down(rsp - bytes, 16); // first x64 argument: LPCWSTR
-                if (!vm.writable(entry.hwnd, bytes)) return fail(1001);
-                std::memcpy(gp<void>(entry.hwnd), w.class_name.c_str(), bytes);
-                c.reg(REG_RSP) = entry.hwnd;
-                return call_window_proc(c, entry, 0, 0, 0, [rsp](Call& c, u64) {
-                    c.reg(REG_RSP) = rsp;
-                    return create_window(c, false);
-                });
-            }
-        }
-    }
     if (!cls) {
         LOG_TRACE("[window] unknown class '%s' atom=%x", narrow(w.class_name).c_str(), atom);
         return fail(1407);
     }
     w.class_name = cls->name;
     w.atom = cls->atom;
+    w.activation_context = c.arg(16);
+    w.common_control = cls->common_control;
     w.proc = cls->proc;
     // ComboLBox has its own class thunk, but shares ListBox's tagWND FNID.
     w.fnid = cls->fnid == 0x2a3 ? 0x2a6 : cls->fnid;
@@ -229,7 +193,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     w.menu = loaded_menu ? loaded_menu : c.arg(10);
     if (!w.menu && cls->menu_wide && (w.style & 0xc0000000u) != 0x40000000u) {
         return load_menu_resource(c, cls->instance, cls->menu_wide, [](Call& next, u64 handle) -> u64 {
-            return handle ? create_window(next, false, handle) : 0;
+            return handle ? create_window(next, handle) : 0;
         });
     }
     if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
@@ -269,6 +233,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     internal->scroll = reinterpret_cast<u64>(&user_view()->scrolls[u16(hwnd)]);
     auto& live = live_classes[hwnd];
     live.cls = std::move(cls);
+    live.activation_context = w.activation_context;
     live.extra = pending.extra;
     pending.extra = 0;
     LOG_TRACE("[window] creating %llx class=%s parent=%llx", (unsigned long long)hwnd,
@@ -313,7 +278,8 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
                                        (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
                             return call_window_proc(c, w, 5, 0, size, apply_theme);
                         };
-                        if (native_edit(*live_classes.at(hwnd).cls)) {
+                        auto& cls = *live_classes.at(hwnd).cls;
+                        if (cls.fnid == 0x2a5 || (cls.atom == 0xc001 && cls.common_control)) {
                             WindowRequest lookup{WindowOp::Lookup};
                             lookup.window.hwnd = hwnd;
                             auto target = client().window(lookup);
@@ -334,7 +300,7 @@ u64 create_window(Call& c, bool resolve, u64 loaded_menu = 0) {
     });
 }
 
-NTSYS(NtUserCreateWindowEx) { return create_window(c, true); }
+NTSYS(NtUserCreateWindowEx) { return create_window(c); }
 
 NTSYS(NtUserGetClassIcoCur) {
     WindowRequest request{WindowOp::Lookup};
@@ -382,23 +348,4 @@ u64 destroy_window(Call& c, u64 hwnd) {
 
 NTSYS(NtUserDestroyWindow) { return destroy_window(c, c.arg(0)); }
 
-u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, WindowCompletion done) {
-    // USER32!__fnDWORD receives a scalar packet. All pointer arguments have
-    // already been placed in the receiving process's guest address space.
-    struct Packet { u64 hwnd; u32 message, padding; u64 wp, lp, extra, proc; };
-    Packet packet{w.hwnd, message, 0, wp, lp, 0, w.proc};
-    if (!w.proc || w.tid != t_self->tid || w.pid != process().pid) return done(c, 0);
-    // Guest execution outlives this stack frame. Restore before the continuation
-    // on both NtCallbackReturn and synchronous dispatch failure.
-    auto dpi = enter_window_dpi(w);
-    auto finish = [dpi, done = std::move(done)](Call& c, NTSTATUS status, u64 buffer, u32 size) {
-        dpi.restore();
-        u64 value = 0;
-        if (ok(status) && size == 0x18 && AddressSpace::get().readable(buffer, size))
-            std::memcpy(&value, gp<void>(buffer), sizeof(value));
-        return done(c, value);
-    };
-    auto status = dispatch_user_callback(c, callback_slot::FnDword, &packet, sizeof(packet), finish);
-    return ok(status) ? 0 : finish(c, status, 0, 0);
-}
 }  // namespace nt

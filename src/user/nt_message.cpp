@@ -103,11 +103,13 @@ NTSYS(NtUserMessageCall) {
         *gp<i32>(lp + 16) == -109) return icon_drag(c, target.window, wp, lp);
     // Same-thread callbacks consume wide strings. Keep the translated
     // buffer on the guest stack until the receiving procedure returns.
-    bool control = target.window.atom >= 0xc000 && target.window.atom <= 0xc007;
-    if (c.flag(6) && lp && (fn == 0x29e || (control && target.window.tid == t_self->tid && fn == 0x2b1))) {
+    auto& w = target.window;
+    bool control = w.fnid || w.common_control;
+    if (c.flag(6) && lp && (fn == 0x29e || (control && w.tid == t_self->tid && fn == 0x2b1))) {
         auto style = target.window.style;
-        bool combo = message == 0x143 && (!(style & 0x30) || (style & 0x200));
-        bool list = message == 0x180 && (!(style & 0x30) || (style & 0x40));
+        bool combo = message == 0x143 && w.atom == 0xc005 && (!(style & 0x30) || (style & 0x200));
+        bool list = message == 0x180 && (w.atom == 0xc003 || w.atom == 0xc007) &&
+                    (!(style & 0x30) || (style & 0x40));
         bool output = message == 0xd && wp;
         if (message == 0xc || output || (fn != 0x29e && (combo || list))) {
             auto& vm = AddressSpace::get();
@@ -156,9 +158,8 @@ NTSYS(NtUserMessageCall) {
     if (message == 0x413 && target.window.tid == t_self->tid && target.window.dpi >= 144 &&
         upcase(target.window.class_name) == u"TOOLBARWINDOW32") {
         auto& vm = AddressSpace::get();
-        auto module = vm.section_at(target.window.class_instance);
         struct Bitmap { u64 instance, id; };
-        if (module && module->nt_path == common_controls_path() && vm.readable(lp, sizeof(Bitmap))) {
+        if (w.common_control && vm.readable(lp, sizeof(Bitmap))) {
             Bitmap bitmap;
             std::memcpy(&bitmap, gp<void>(lp), sizeof(bitmap));
             if (bitmap.instance == UINT64_MAX && (bitmap.id == 0 || bitmap.id == 4 || bitmap.id == 8)) {
