@@ -14,6 +14,7 @@ namespace nt {
 WorkerFactoryInfo WorkerFactory::snapshot() const {
     WorkerFactoryInfo info{};
     info.idle = idle;
+    info.queued = retry_at != Clock::time_point::max();
     info.may_create = !waiting;
     info.creating = pending != 0;
     info.shutdown = shutdown;
@@ -62,9 +63,13 @@ NTSTATUS WorkerFactory::grow(std::unique_lock<std::mutex>& lock, u32 goal) {
         lock.lock();
         last_status = status;
         if (!--launching) drained.notify_all();
-        changed();
+        if (ok(status)) changed();
         if (!ok(status)) {
             --pending;
+            if (status == st::INSUFFICIENT_RESOURCES || status == st::NO_MEMORY) {
+                retry_at = Clock::now() + std::chrono::seconds(10);
+                changed();
+            }
             return status;
         }
         LOG_TRACE("[factory] port=%lu launch tid=%lu counted=%u total=%u pending=%u waiting=%u",
@@ -97,17 +102,23 @@ void close_worker_factory(Object& obj) {
     client().release_object(factory.port->server_obj);
 }
 
+void WorkerFactory::retire(Thread& th) {
+    if (th.worker_entering) --entering;
+    if (th.worker_ready) {
+        --total;
+        if (th.worker_counted) --counted;
+    } else if (pending) {
+        --pending;
+        if (!shutdown) retry_at = Clock::now() + std::chrono::seconds(10);
+    }
+    th.factory.reset();
+    changed();
+}
+
 void worker_exit(Thread& th) {
-    auto f = std::move(th.factory);
+    auto f = th.factory;
     if (!f) return;
     std::lock_guard lk(f->mu);
-    if (th.worker_entering) --f->entering;
-    f->changed();
-    if (th.worker_ready) {
-        --f->total;
-        if (th.worker_counted) --f->counted;
-    } else if (f->pending) {
-        --f->pending;
-    }
+    f->retire(th);
 }
 }  // namespace nt

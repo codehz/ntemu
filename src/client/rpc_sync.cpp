@@ -5,6 +5,7 @@
 
 #include "boot.hpp"
 #include "object.hpp"
+#include "syscall.hpp"
 
 namespace nt {
 
@@ -142,12 +143,15 @@ NTSTATUS KernelClient::completion_activity(bool active) {
     return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
 }
 
-void KernelClient::CompletionPause::pause(KernelClient& owner) {
-    if (owner.completion_active_ && owner.completion_activity(false) == st::SUCCESS)
+void KernelClient::CompletionPause::pause(KernelClient& owner, u64 wait_target) {
+    if (owner.completion_active_ && owner.completion_activity(false) == st::SUCCESS) {
+        if (t_self) t_self->worker_wait.store(wait_target, std::memory_order_relaxed);
         owner_ = &owner;
+    }
 }
 
 KernelClient::CompletionPause::~CompletionPause() {
+    if (owner_ && t_self) t_self->worker_wait.store(0, std::memory_order_relaxed);
     if (owner_ && owner_->completion_active_ && owner_->completion_activity(true) != st::SUCCESS)
         owner_->completion_active_ = false;
 }

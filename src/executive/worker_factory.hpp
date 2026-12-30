@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <chrono>
 #include <thread>
 #include "object.hpp"
 
@@ -35,6 +37,16 @@ struct WorkerFactory : Object, std::enable_shared_from_this<WorkerFactory> {
     u32 launching = 0, pending = 0, total = 0, counted = 0;
     bool shutdown = false;
     NTSTATUS last_status = st::SUCCESS;
+    // Replacing the event wakes exactly the waiters using the old policy.
+    std::shared_ptr<Object> policy;
+    std::array<std::weak_ptr<Thread>, 4> recent;
+    u32 next_recent = 0;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point retry_at = Clock::time_point::max();
+    u32 delay_stage = 0;
+
+    bool shared_wait() const;
+    void retire(Thread& th);
 
     WorkerFactoryInfo snapshot() const;
     NTSTATUS grow(std::unique_lock<std::mutex>& lock, u32 goal);

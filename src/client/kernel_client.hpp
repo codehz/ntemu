@@ -228,7 +228,7 @@ public:
         CompletionPause() = default;
         CompletionPause(const CompletionPause&) = delete;
         CompletionPause& operator=(const CompletionPause&) = delete;
-        void pause(KernelClient& owner);
+        void pause(KernelClient& owner, u64 wait_target = 0);
         ~CompletionPause();
     private:
         KernelClient* owner_ = nullptr;

@@ -2,7 +2,7 @@
 // starts its supplied entry point and wakes it for releases or IOCP packets.
 #include <algorithm>
 #include <cerrno>
-#include <thread>
+#include <chrono>
 
 #include "boot.hpp"
 #include "fs.hpp"
@@ -55,7 +55,10 @@ NTSYS(NtSetInformationWorkerFactory) {
     if (f->shutdown) return st::ABANDONED;
     u32 value = *gp<u32>(c.arg(2));
     switch (cls) {
-        case 2: f->idle = *gp<i64>(c.arg(2)); break;
+        case 2:
+            if (*gp<i64>(c.arg(2)) >= 0) return st::INVALID_PARAMETER;
+            f->idle = *gp<i64>(c.arg(2));
+            break;
         case 3: {
             i64 next = static_cast<i64>(f->bindings) + static_cast<i32>(value);
             f->bindings = std::clamp<i64>(next, 0, UINT32_MAX);
@@ -65,8 +68,8 @@ NTSYS(NtSetInformationWorkerFactory) {
             f->maximum = std::max(value, f->maximum);
             f->minimum = value;
             if (f->soft_maximum) f->soft_maximum = std::max(value, f->soft_maximum);
-            f->changed();
-            return f->grow(lk, value);
+            if (value > f->counted + f->pending) return f->grow(lk, value);
+            break;
         case 5:
             if (!value) return st::INVALID_PARAMETER;
             f->minimum = std::min(value, f->minimum);
@@ -89,9 +92,7 @@ NTSYS(NtSetInformationWorkerFactory) {
             if (value >= 2) {
                 if (!t_self->worker_counted) return st::UNSUCCESSFUL;
                 if (value == 3) {
-                    lk.unlock();
-                    worker_exit(*t_self);
-                    lk.lock();
+                    f->retire(*t_self);
                 } else {
                     t_self->worker_counted = false;
                     --f->counted;
@@ -105,6 +106,10 @@ NTSYS(NtSetInformationWorkerFactory) {
         case 13: f->flags = value; break;
         case 14: f->soft_maximum = value; break;
         default: return st::INVALID_INFO_CLASS;
+    }
+    if ((cls == 2 || cls == 5 || cls == 4) && f->policy) {
+        ntsync::event_set(f->policy->sync_fd);
+        f->policy.reset();
     }
     if (f->soft_maximum) f->soft_maximum = std::clamp(f->soft_maximum, f->minimum, f->maximum);
     f->changed();
@@ -188,7 +193,9 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
             if (!ok(s)) return s;
         }
     }
-    int dev = ntsync_device_fd(), fds[] = {f->sync_fd, f->port->sync_fd};
+    int dev = ntsync_device_fd();
+    using Clock = WorkerFactory::Clock;
+    auto since = Clock::now();
     int stop = prepare_stop_wait();
     if (stop < 0) return st::INSUFFICIENT_RESOURCES;
     for (;;) {
@@ -197,6 +204,24 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         if (t_self->factory == f && t_self->worker_entering) {
             t_self->worker_entering = false;
             --f->entering;
+        }
+        if (t_self->factory == f && f->counted > f->maximum) {
+            f->retire(*t_self);
+            return st::TIMEOUT;
+        }
+        if (!f->policy) {
+            auto policy = std::make_shared<Object>(ObjType::Event);
+            policy->sync_fd = ntsync::create_event(dev, true, false);
+            if (policy->sync_fd < 0) return st::INSUFFICIENT_RESOURCES;
+            f->policy = std::move(policy);
+        }
+        auto policy = f->policy;
+        int fds[] = {f->sync_fd, f->port->sync_fd, policy->sync_fd};
+        u64 deadline = UINT64_MAX;
+        if (t_self->factory == f && f->counted > f->minimum) {
+            u64 start = std::chrono::duration_cast<std::chrono::nanoseconds>(since.time_since_epoch()).count();
+            u64 ticks = 0 - static_cast<u64>(f->idle);
+            if (ticks <= (INT64_MAX - start) / 100) deadline = start + ticks * 100;
         }
         f->changed();
         ++f->waiting;
@@ -207,17 +232,30 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         if (s != st::TIMEOUT) {
             lk.lock();
             --f->waiting;
+            if (s == st::SUCCESS) {
+                auto self = thread_ref();
+                for (auto& old : f->recent) if (old.lock() == self) old.reset();
+                f->recent[f->next_recent++ % f->recent.size()] = self;
+            }
             if (!f->waiting) f->changed();
             return s;
         }
         u32 index = 0;
         int r;
         do {
-            r = ntsync::wait_any(dev, fds, 2, t_self->tid, UINT64_MAX, &index, stop);
+            r = ntsync::wait_any(dev, fds, 3, t_self->tid, deadline, &index, stop);
         } while (r == -EINTR && !thread_terminating());
         lk.lock();
         --f->waiting;
-        if (thread_terminating() || index == 2) return st::THREAD_IS_TERMINATING;
+        if (thread_terminating() || index == 3) return st::THREAD_IS_TERMINATING;
+        if (r == -ETIMEDOUT) {
+            if (!f->shutdown && policy == f->policy && f->counted > f->minimum) {
+                f->retire(*t_self);
+                return st::TIMEOUT;
+            }
+            since = Clock::now();
+            continue;
+        }
         if (r < 0) return st::UNSUCCESSFUL;
     }
 }

@@ -118,6 +118,7 @@ struct Thread : Object {
     std::shared_ptr<struct WorkerFactory> factory;
     bool worker_ready = false, worker_counted = false;
     bool worker_entering = false;
+    std::atomic<u64> worker_wait{0};
     std::shared_ptr<Object> desktop;
     Thread() : Object(ObjType::Thread) {}
     std::atomic<std::shared_ptr<struct Token>> impersonation;

@@ -126,7 +126,7 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
         r = wait(probe ? 0 : timeout_ns);
         if (probe && r == -ETIMEDOUT) {
             KernelClient::CompletionPause pause;
-            pause.pause(client());
+            pause.pause(client(), objs.size() == 1 ? objs.front()->server_obj : 0);
             r = wait(timeout_ns);
         }
         if (r == -EINTR) continue;

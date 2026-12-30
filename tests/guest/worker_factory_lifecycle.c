@@ -9,6 +9,7 @@ static DWORD worker(void* arg) {
     } else {
         if (ready(factory) || !ready(factory)) test_fail("duplicate ready\n", 5);
         if (mode == 2) {
+            configure(4, 0);
             SetEvent(entered);
             return 0;
         }
