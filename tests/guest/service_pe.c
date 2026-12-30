@@ -59,6 +59,12 @@ static void check_session(void) {
     session = ~0u;
     if (!GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size) ||
         size != sizeof(session) || session != 0) test_fail("service_pe: token session not zero\n", 1);
+    struct { BYTE* sid; DWORD attributes; BYTE storage[64]; } user;
+    static const BYTE system[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
+    if (!GetTokenInformation(token, 1 /* TokenUser */, &user, sizeof(user), &size))
+        test_fail("service_pe: TokenUser failed\n", 1);
+    for (DWORD i = 0; i < sizeof(system); ++i)
+        if (user.sid[i] != system[i]) test_fail("service_pe: not LocalSystem\n", 1);
     if (!CloseHandle(token)) test_fail("service_pe: close token failed\n", 1);
 }
 
@@ -71,6 +77,20 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     if (!registration) test_fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
     check_session();
+    // A service child is not an SCM launch. It inherits both the primary
+    // token and this environment change, rather than a fresh service block.
+    struct STARTUPINFOA si;
+    struct PROCESS_INFORMATION pi;
+    test_zero(&si, sizeof(si));
+    si.cb = sizeof(si);
+    char path[512], cmd[] = "service_pe.exe child";
+    DWORD code;
+    if (!GetModuleFileNameA(0, path, sizeof(path)) || !SetEnvironmentVariableW(L"NTEMU_PE_CHILD", L"1") ||
+        !CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi) ||
+        WaitForSingleObject(pi.hProcess, 3000) || !GetExitCodeProcess(pi.hProcess, &code) || code != 42)
+        test_fail("service_pe: child identity or environment\n", 1);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
     // Publish both events before RUNNING and keep them alive through the client's probes.
     HANDLE global = CreateEventA(0, 1, 1, "Global\\NtemuServiceShared");
     HANDLE local = CreateEventA(0, 1, 1, "Local\\NtemuServicePrivate");
@@ -86,6 +106,11 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
 }
 
 void mainCRTStartup(void) {
+    WORD marker[2];
+    if (GetEnvironmentVariableW(L"NTEMU_PE_CHILD", marker, 2) == 1) {
+        check_session();
+        ExitProcess(42);
+    }
     static Entry table[] = {{name, service_main}, {0, 0}};
     if (!StartServiceCtrlDispatcherW(table))
         test_fail("service_pe: StartServiceCtrlDispatcherW failed\n", GetLastError());

@@ -36,7 +36,7 @@ void Server::sample_retention(u64 pid, const KernelState::ExitIo& io) {
                  names, expired, ss.procs.size(), owners, ss.file_groups.size(),
                  ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets,
                  io.shared, io.preserved, surviving, threads, process_refs, kernel_pins, staged, mismatches,
-                 static_cast<unsigned long long>(font_generation));
+                 static_cast<unsigned long long>(font.generation));
     std::fflush(stats);
 }
 

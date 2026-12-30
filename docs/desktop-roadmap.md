@@ -145,7 +145,9 @@ Regedit 左树的计算机、文件夹和右侧列表的字符串、数值图标
 
 32 位图标的半透明边缘按覆盖率与背景混合，避免浅色背景上出现粉绿杂边。`user_icons` 无头回读白底上的透明、半透明像素，并检查单独绘制图像时保留原始颜色。
 
-**UxTheme 首个里程碑（独立会话、离屏按钮）**：默认使用经典模式。运行 `NTEMU_THEME=1 build/ntemu notepad.exe` 即可启用内置主题发布者，无需另启程序。开关只在新建 server 时读取，同一 `NTEMU_SERVER` 的所有应用共享设置；要并行比较两种模式，请指定不同的 socket 路径。首个应用等待主题就绪，加载失败或超时（15 秒）则继续使用经典模式。发布者不阻止 server 空闲退出。
+**UxTheme 首个里程碑（独立会话、离屏按钮）**：默认使用经典模式。运行 `NTEMU_THEME=1 build/ntemu notepad.exe` 即可启用内置主题发布者，无需另启程序。开关只在新建 server 时读取，同一 `NTEMU_SERVER` 的所有应用共享设置；要并行比较两种模式，请指定不同的 socket 路径。只有交互应用首次请求 USER 共享映射时才等待主题就绪，普通 CLI 不等待，加载失败或超时（15 秒）则继续使用经典模式。发布者不阻止 server 空闲退出。
+
+**P6 宿主控制面**：系统服务、PE 服务、字体、主题和显示宿主统一管理生命周期，保留各自的通信与恢复策略。Headless 下暂停主题发布者，`hello.exe` 仍输出 `hello world`；终止发布者后，等待中的 `user_theme.exe --classic` 正常回退。`host_lifecycle`、`service_pe`、`user-theme`、`user-font-host`、`server_orphan` 通过。此项不涵盖宿主显示后端和实体桌面人工验收。
 
 `make user-theme` 使用同镜像 x64 UxTheme 10.0.26100.9444、Aero 和中文 MUI；旧 rootfs 需要重新提取主题资源。离屏测试覆盖默认经典模式、首个应用自动启用、两个 v6 客户端同时打开 BUTTON、读取背景类型与文字色、绘制普通、悬停、按下、禁用和默认按钮，以及最后一个应用退出后的自动清理。
 

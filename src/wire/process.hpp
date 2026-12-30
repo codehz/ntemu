@@ -153,6 +153,7 @@ template<bool B = false> struct AttachReply {
     Field<B, std::vector<InheritedHandle>> inherited;
     Console<B> console;
     bool local_system;
+    bool managed_service;
 };
 template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.ids);
@@ -168,6 +169,7 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.inherited);
     encode(o, r.console);
     o.w8(r.local_system);
+    o.w8(r.managed_service);
 }
 inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.ids);
@@ -183,6 +185,7 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.inherited);
     decode(i, r.console);
     r.local_system = i.r8() != 0;
+    r.managed_service = i.r8() != 0;
 }
 
 template<bool B = false> struct AttachProcess {

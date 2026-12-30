@@ -64,6 +64,7 @@ struct AttachProcessInfo {
     std::u16string desktop;
     bool suspended = false;
     bool local_system = false;
+    bool managed_service = false;
     std::vector<InheritedHandle> inherited;
     std::string console_sock;
     u32 console_flags = 0;

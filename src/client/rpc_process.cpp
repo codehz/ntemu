@@ -386,6 +386,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.console_flags = b.console.flags;
     out.console_group = b.console.group;
     out.local_system = b.local_system;
+    out.managed_service = b.managed_service;
     return out;
 }
 

@@ -2,6 +2,7 @@
 #include "display.hpp"
 #include "server_state.hpp"
 #include <deque>
+#include "host_supervisor.hpp"
 
 namespace nt::server {
 struct Server;
@@ -48,7 +49,6 @@ private:
     std::map<u64, DisplayPacket> outputs;
     std::map<u64, u64> output_for;
     std::map<int, u64> output_waiters; // connection fd -> serial
-    Clock::time_point output_deadline{};
     u64 focus = 0, capture = 0, capture_surface = 0, active = 0;
     bool capture_menu_bar = false;
     i32 cursor_x = 0, cursor_y = 0;
@@ -95,7 +95,7 @@ private:
     void host_clipboard(const DisplayPacket&);
     WindowReply clip(NtSession&, Conn&, const WindowRequest&);
     u64 next_generation = 1;
-    pid_t child = 0;
+    HostSupervisor host;
     Clock::time_point retry{};
     std::deque<DisplayPacket> pending;
     void start(Server&);

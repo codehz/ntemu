@@ -2,16 +2,14 @@
 #include "frame_geometry.hpp"
 #include <filesystem>
 #include <spawn.h>
-#include <sys/wait.h>
 
 namespace nt::server {
 Presentation::~Presentation() {
     if (socket >= 0) close(socket);
-    if (child > 0) waitpid(child, nullptr, WNOHANG);
 }
 
 void Presentation::start(Server& srv) {
-    if (socket >= 0 || child || Clock::now() < retry) return;
+    if (socket >= 0 || host.child || Clock::now() < retry) return;
     const char* backend = getenv("NTEMU_DISPLAY");
     if ((backend && !strcmp(backend, "headless")) ||
         ((!backend || !strcmp(backend, "auto")) && !getenv("WAYLAND_DISPLAY") && !getenv("DISPLAY"))) {
@@ -33,16 +31,16 @@ void Presentation::start(Server& srv) {
     posix_spawn_file_actions_addclosefrom_np(&actions, 4);
     char name[] = "ntdisplay";
     char* args[] = {name, nullptr};
-    int err = posix_spawn(&child, exe.c_str(), &actions, nullptr, args, environ);
+    pid_t pid;
+    int err = posix_spawn(&pid, exe.c_str(), &actions, nullptr, args, environ);
     posix_spawn_file_actions_destroy(&actions);
     close(pair[1]);
     if (err) {
-        child = 0;
         close(pair[0]);
         return;
     }
     socket = pair[0];
-    output_deadline = Clock::now() + std::chrono::seconds(2);
+    host.adopt(pid, Clock::now() + std::chrono::seconds(2));
     srv.watch_fd(socket);
 }
 
@@ -68,7 +66,7 @@ bool Presentation::await_output(Server& srv, NtSession& s, Conn& conn) {
             }
         }
     }
-    if (socket < 0 || Clock::now() >= output_deadline) return false;
+    if (socket < 0 || host.ready || Clock::now() >= host.deadline) return false;
     output_waiters[conn.fd] = conn.serial;
     return true;
 }
@@ -77,6 +75,7 @@ void Presentation::disconnect(Server& srv) {
     srv.unwatch_fd(socket);
     close(socket);
     socket = -1;
+    host.terminate();
     pending.clear();
     clip_connected = clip_pending = false;
     clip_revision = 0;
@@ -238,8 +237,8 @@ void Presentation::configure(Server& srv, NtSession& s, const WindowInfo& w, Vie
 
 void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
     if (!output_waiters.empty()) {
-        if (socket >= 0 && outputs.empty() && Clock::now() < output_deadline) {
-            wake = std::min(wake, output_deadline);
+        if (socket >= 0 && !host.ready && Clock::now() < host.deadline) {
+            wake = std::min(wake, host.deadline);
         } else {
             for (auto [fd, serial] : output_waiters) {
                 auto it = srv.ss.conns.find(fd);
@@ -252,10 +251,8 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
         }
     }
     collect_clipboard(srv);
-    if (child && socket < 0) {
-        if (waitpid(child, nullptr, WNOHANG) == child) child = 0;
-        else wake = std::min(wake, Clock::now() + std::chrono::milliseconds(100));
-    }
+    if (host.child && socket < 0 && !host.reap())
+        wake = std::min(wake, Clock::now() + std::chrono::milliseconds(100));
     for (auto it = views.begin(); it != views.end();) {
         auto& [hwnd, view] = *it;
         auto w = s.windows.get(hwnd);
@@ -283,8 +280,8 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
             } else wake = std::min(wake, view.resize_deadline);
         }
         if (view.visible && !view.mapped && projectable(srv, s, *w)) {
-            if (socket >= 0 || (!child && Clock::now() >= retry)) update(srv, s, *w, view);
-            if (!view.mapped && !child) wake = std::min(wake, retry);
+            if (socket >= 0 || (!host.child && Clock::now() >= retry)) update(srv, s, *w, view);
+            if (!view.mapped && !host.child) wake = std::min(wake, retry);
         }
         ++it;
     }

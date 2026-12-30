@@ -1,6 +1,5 @@
 #include "server_internal.hpp"
 #include <sys/prctl.h>
-#include <sys/wait.h>
 
 namespace nt::server {
 int Server::spawn_host(Identity id_kind, u64 pid, u64 auth) {
@@ -33,23 +32,23 @@ int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth) {
 // The dispatcher brokers only connections. Never wait for DWrite startup or
 // a font request here: the guest itself uses this server during both.
 void Server::connect_font(Conn& conn) {
-    if (!font_child) {
+    if (!font.child) {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
             return reply_status(conn, st::NO_MEMORY);
-        font_child = fork_detached(pair[1]);
-        if (!font_child) {
+        auto pid = fork_detached(pair[1]);
+        if (!pid) {
             ::execl("/proc/self/exe", "ntemu", "--font-host", system_root.c_str(), static_cast<char*>(nullptr));
             _exit(127);
         }
         ::close(pair[1]);
         font_control = pair[0];
-        if (font_child < 0 || (font_exit = ::pidfd_open(font_child, 0)) < 0) {
+        font.adopt(pid);
+        if (!font.watch(*this)) {
             stop_font();
             return reply_status(conn, st::UNSUCCESSFUL);
         }
-        ++font_generation;
-        watch_fd(font_exit);
+        font.mark_ready();
     }
     int pair[2];
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
@@ -59,20 +58,15 @@ void Server::connect_font(Conn& conn) {
     if (queued) {
         BufOut out;
         out.w32(st::SUCCESS);
-        out.w64(font_generation);
+        out.w64(font.generation);
         reply(conn, out, pair[0]);
     } else reply_status(conn, st::UNSUCCESSFUL);
     ::close(pair[0]);
 }
 
 void Server::stop_font() {
-    close_fd(font_exit);
     close_fd(font_control);
-    if (font_child > 0) {
-        ::kill(font_child, SIGKILL);
-        while (::waitpid(font_child, nullptr, 0) < 0 && errno == EINTR) {}
-    }
-    font_child = 0;
+    font.stop();
 }
 
 void Server::start_theme() {
@@ -90,20 +84,19 @@ void Server::start_theme() {
     if (!enabled || std::strcmp(enabled, "1")) return;
     int pipe[2];
     if (::pipe2(pipe, O_CLOEXEC | O_NONBLOCK)) return;
-    theme_child = fork_detached(pipe[1]);
-    if (!theme_child) {
+    auto pid = fork_detached(pipe[1]);
+    if (!pid) {
         ::execl("/proc/self/exe", "ntemu", "--theme-host", system_root.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
     ::close(pipe[1]);
     theme_ready = pipe[0];
-    if (theme_child < 0 || (theme_exit = ::pidfd_open(theme_child, 0)) < 0) {
+    theme.adopt(pid, Clock::now() + std::chrono::seconds(15));
+    if (!theme.watch(*this)) {
         stop_theme();
         return;
     }
     watch_fd(theme_ready);
-    watch_fd(theme_exit);
-    theme_deadline = Clock::now() + std::chrono::seconds(15);
 }
 
 void Server::finish_theme_start(bool ready) {
@@ -111,21 +104,22 @@ void Server::finish_theme_start(bool ready) {
     close_fd(theme_ready);
     if (!ready) {
         LOG_INFO("[theme] publisher unavailable; continuing with classic controls");
-        if (theme_child > 0) ::kill(theme_child, SIGKILL);
+        theme.terminate();
+    } else theme.mark_ready();
+    for (auto [fd, serial] : theme_waiters) {
+        auto it = ss.conns.find(fd);
+        if (it == ss.conns.end() || it->second->serial != serial) continue;
+        std::vector<u8> empty;
+        BufIn in(empty);
+        handle(*it->second, Op::UserShared, in, -1);
     }
-    for (auto& [fd, c] : ss.conns)
-        if (!c->host_socket && !c->registry_peer) watch_fd(fd);
+    theme_waiters.clear();
 }
 
 // Only called after pidfd readiness or outside the dispatcher.
 void Server::stop_theme() {
     close_fd(theme_ready);
-    close_fd(theme_exit);
-    if (theme_child > 0) {
-        ::kill(theme_child, SIGKILL);
-        while (::waitpid(theme_child, nullptr, 0) < 0 && errno == EINTR) {}
-    }
-    theme_child = 0;
+    theme.stop();
 }
 
 } // namespace nt::server

@@ -179,7 +179,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         // dies with the listener, even if another process reuses the name.
         if (io.action == A::RegisterExporter) {
             auto host = hosts.find(Identity::NetworkService);
-            if (!c.host_socket || host == hosts.end() || host->second.pid != c.pid || !host->second.listening ||
+            if (!c.host_socket || host == hosts.end() || host->second.pid != c.pid || !host->second.ready ||
                 !listener.listener || listener.owner != io.context) return st::ACCESS_DENIED;
             listener.local_exporter = true;
             return st::SUCCESS;
@@ -198,7 +198,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                          !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
             if (!local && owner->second->identity != io.sid) {
                 auto* host = reservation(listener.owner);
-                if (!io.server_descriptor || !host || !host->listening) return st::ACCESS_DENIED;
+                if (!io.server_descriptor || !host || !host->ready) return st::ACCESS_DENIED;
                 bool matched = false;
                 auto name = upcase(io.name);
                 for (size_t i = 0; i < std::size(endpoints); ++i) {

@@ -668,7 +668,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     const std::u16string& cmdline = spec.cmdline;
     std::vector<std::u16string> env;
     size_t env_chars = 1;
-    const bool inherited_env = parent_pid && !g_config.local_system;
+    const bool inherited_env = parent_pid && !spec.managed_service;
     if (inherited_env) {
         off_t bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
         if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
@@ -822,6 +822,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
     spec.console_decided = true;
+    spec.managed_service = ap.managed_service;
     boot_process(ids, spec, ap.auth, ap.parent_pid, ap.create_time, ap.inherited);
 }
 

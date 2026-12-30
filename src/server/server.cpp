@@ -135,6 +135,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             BufOut out;
             if (op == Op::UserShared) {
                 if (table.fd() < 0) return reply_status(conn, st::NO_MEMORY);
+                // The publisher and its dependencies need USER during startup too.
+                if (theme_ready >= 0 && !conn.host_socket && session.id == ss.sessions.active_console_id) {
+                    theme_waiters[conn.fd] = conn.serial;
+                    return;
+                }
                 if (displays[session.id].await_output(*this, session, conn)) return;
                 out.w32(st::SUCCESS);
                 return reply(conn, out, table.fd());
@@ -423,8 +428,8 @@ int run_server(const std::string& socket_path, const std::string& root) {
         auto now = Clock::now();
         Clock::time_point next_wake = srv->ss.expire_timers(now);
         if (srv->theme_ready >= 0) {
-            if (now >= srv->theme_deadline) srv->finish_theme_start(false);
-            else next_wake = std::min(next_wake, srv->theme_deadline);
+            if (now >= srv->theme.deadline) srv->finish_theme_start(false);
+            else next_wake = std::min(next_wake, srv->theme.deadline);
         }
         bool running = false, draining = false;
         for (auto& [id, host] : srv->hosts) {
@@ -462,12 +467,12 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 srv->finish_theme_start(::read(fd, &byte, 1) == 1 && byte == 'R');
                 continue;
             }
-            if (fd == srv->theme_exit) {
+            if (fd == srv->theme.exit_watch) {
                 srv->finish_theme_start(false);
                 srv->stop_theme();
                 continue;
             }
-            if (fd == srv->font_exit) {
+            if (fd == srv->font.exit_watch) {
                 srv->stop_font();
                 continue;
             }
@@ -502,14 +507,14 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     ucred peer{};
                     socklen_t len = sizeof(peer);
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
-                        if (peer.pid == srv->theme_child || peer.pid == srv->font_child) c->host_socket = true;
+                        if (peer.pid == srv->theme.child || peer.pid == srv->font.child) c->host_socket = true;
                         for (const auto& [identity, host] : srv->hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [pid, service] : srv->services)
                             if (service.child == peer.pid) c->host_socket = true;
                     }
                     c->serial = srv->next_connection++;
-                    if (srv->theme_ready < 0 || c->host_socket) srv->watch_fd(cfd);
+                    srv->watch_fd(cfd);
                     srv->ss.conns[cfd] = std::move(c);
                 }
                 continue;
@@ -593,10 +598,10 @@ int run_server(const std::string& socket_path, const std::string& root) {
                     for (auto& [id, host] : srv->hosts) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
-                        host.listening = false;
+                        host.ready = false;
                         srv->ss.invalidate_endpoints();
                         host.deadline = now2 + std::chrono::milliseconds(500);
-                        ::kill(host.child, SIGTERM);
+                        host.terminate(SIGTERM);
                     }
                 }
             } else if (!has_clients(true) && now2 - started >= std::chrono::seconds(5)) {

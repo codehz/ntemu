@@ -368,6 +368,7 @@ void Presentation::lost(Server& srv, NtSession& session, u64 hwnd) {
 void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p) {
     if (p.kind == DisplayPacket::Output) {
         if (p.width > 0 && p.height > 0) {
+            host.mark_ready();
             auto& out = outputs[p.hwnd] = p;
             if (!(out.flags & DisplayPacket::DevicePixels)) out.scale = 120;
         } else {

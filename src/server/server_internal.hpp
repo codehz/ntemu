@@ -19,30 +19,25 @@ struct Server {
     u64 instance_id = 0;
     KernelState ss;
     std::map<u32, Presentation> displays;
-    // One interactive publisher, never a LocalSystem service. Hold ordinary
-    // connections out of epoll until its first complete atlas is available.
-    pid_t theme_child = 0;
-    int theme_ready = -1, theme_exit = -1;
-    Clock::time_point theme_deadline{};
+    HostSupervisor theme, font;
+    int theme_ready = -1;
+    std::map<int, u64> theme_waiters;
     void start_theme();
     void finish_theme_start(bool ready);
     void stop_theme();
-    pid_t font_child = 0;
-    int font_control = -1, font_exit = -1;
-    u64 font_generation = 0;
+    int font_control = -1;
     void connect_font(Conn&);
     void stop_font();
-    struct Reservation {
+    struct Reservation : HostSupervisor {
         u32 published = 0;
-        u64 pid = 0, generation = 0;
-        int child = 0, event = -1;
-        bool listening = false, draining = false;
-        Clock::time_point deadline;
+        u64 pid = 0;
+        int event = -1;
+        bool draining = false;
     };
     std::map<Identity, Reservation> hosts;
-    struct ServiceChild {
+    struct ServiceChild : HostSupervisor {
+        ServiceChild(u64 owner, int fd) : owner(owner), exit_fd(fd) {}
         u64 owner;
-        pid_t child;
         int exit_fd;
     };
     std::map<u64, ServiceChild> services;

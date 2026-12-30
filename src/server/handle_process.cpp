@@ -1,7 +1,6 @@
 #include "server_internal.hpp"
 #include "wire/process.hpp"
 #include "host.hpp"
-#include <sys/wait.h>
 
 namespace nt::server {
 
@@ -55,7 +54,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     }
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
     if (host.pid == c.pid) return st::OBJECT_NAME_NOT_FOUND;
-    if (host.pid) return host.listening ? st::SUCCESS : st::PENDING;
+    if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
     std::shared_ptr<Object> existing;
     auto path = name;
     auto s = k.ns().resolve(path, true, true, existing);
@@ -87,14 +86,11 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     ss.acquire(pid, ps->thread_objs[tid] = ss.add_object(t));
     ss.procs[pid] = std::move(ps);
     host.pid = pid;
-    ++host.generation;
     ss.invalidate_endpoints();
-    host.deadline = Clock::now() + std::chrono::seconds(10);
-    host.child = spawn_host(ep->identity, pid, ss.procs.at(pid)->auth);
+    host.adopt(spawn_host(ep->identity, pid, ss.procs.at(pid)->auth), Clock::now() + std::chrono::seconds(10));
     LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), kind(ep->identity),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
-    host.child = 0;
     host.pid = 0;
     wake_host(host);
     cleanup_process(*ss.procs.at(pid));
@@ -103,7 +99,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
 
 Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now) {
     if (!host.child) return Clock::time_point::max();
-    if (::waitpid(host.child, nullptr, WNOHANG) == host.child) {
+    if (host.reap()) {
         auto it = ss.procs.find(host.pid);
         if (it != ss.procs.end()) {
             auto& ps = *it->second;
@@ -114,14 +110,12 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         }
         wake_host(host);
         host.pid = 0;
-        host.child = 0;
-        host.listening = false;
         host.draining = false;
         host.published = 0;
         ss.invalidate_endpoints();
         return Clock::time_point::max();
     }
-    if (!host.listening && now >= host.deadline) ::kill(host.child, SIGKILL);
+    if (!host.ready && now >= host.deadline) host.terminate();
     return now + std::chrono::milliseconds(50);
 }
 
@@ -140,8 +134,8 @@ void Server::monitor_services(Clock::time_point now) {
         auto& [pid, service] = *it;
         auto owner = ss.procs.find(service.owner);
         if (expired || owner == ss.procs.end() || owner->second->exited || !reservation(service.owner))
-            ::kill(service.child, SIGKILL);
-        if (::waitpid(service.child, nullptr, WNOHANG) != service.child) {
+            service.terminate();
+        if (!service.reap()) {
             ++it;
             continue;
         }
@@ -466,7 +460,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!is_scm(conn)) s = st::ACCESS_DENIED;
             else if (!in.ok || in.at != in.n || !pid) s = st::INVALID_PARAMETER;
             else if (it == services.end() || it->second.owner != conn.pid) s = st::NOT_FOUND;
-            else s = ::kill(it->second.child, SIGKILL) == 0 ? st::SUCCESS : st::UNSUCCESSFUL;
+            else s = it->second.terminate() ? st::SUCCESS : st::UNSUCCESSFUL;
             reply_status(conn, s);
             break;
         }
@@ -592,7 +586,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[1] = console.output.value;
             ps->boot_std[2] = console.error.value;
             if (service) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
-            else ps->ready_fd = notification;
+            else {
+                ps->identity = parent->second->identity;
+                ps->ready_fd = notification;
+            }
             ps->inherited = inh;
             for (const auto& h : inh) {
                 auto obj = ss.find_object(h.objid);
@@ -616,12 +613,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     reply_status(conn, st::INSUFFICIENT_RESOURCES);
                     break;
                 }
-                services.emplace(pid, ServiceChild{conn.pid, child, notification});
+                auto& worker = services.try_emplace(pid, conn.pid, notification).first->second;
+                worker.adopt(child);
                 BufOut out;
                 out.w32(st::SUCCESS);
                 out.w32(static_cast<u32>(pid));
                 reply(conn, out, notification);
-                if (conn.dead) ::kill(child, SIGKILL);
+                if (conn.dead) worker.terminate();
                 break;
             }
             ss.acquire(conn.pid, proc_obj);
@@ -689,7 +687,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 mask = 0;
             for (auto& [id, h] : hosts) {
                 auto it = ss.procs.find(h.pid);
-                if (h.listening && it != ss.procs.end() && !it->second->exited) mask |= h.published;
+                if (h.ready && it != ss.procs.end() && !it->second->exited) mask |= h.published;
             }
             BufOut out;
             out.w32(st::SUCCESS);
@@ -726,7 +724,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto& host = owner->second;
-            if (!host.draining && conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.listening) {
+            if (!host.draining && conn.pid && conn.pid == host.pid && ss.procs.at(conn.pid)->ready && !host.ready) {
                 s = st::SUCCESS;
                 for (auto& ep : endpoints) {
                     if (ep.identity != owner->first) continue;
@@ -737,7 +735,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 }
                 if (ok(s)) {
                     host.published = mask;
-                    host.listening = true;
+                    host.mark_ready();
                     wake_host(host);
                     ss.invalidate_endpoints();
                 }
@@ -804,7 +802,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 ps.create_time, ps.proc->image_path, ps.proc->command_line, ps.boot_cwd, ps.desktop_name,
                 tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
-                 ps.boot_console_flags, ps.boot_console_group}, service != services.end()});
+                 ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
+                service != services.end()});
             reply(conn, o);
             break;
         }
@@ -833,6 +832,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             pit->second->arena_base = arena_base;
             pit->second->arena_size = arena_size;
             pit->second->ready = true;
+            if (auto it = services.find(pit->first); it != services.end()) it->second.mark_ready();
             signal_ready(*pit->second);
             reply_status(conn, st::SUCCESS);
             break;
