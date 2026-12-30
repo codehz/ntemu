@@ -329,6 +329,41 @@ bool guest_proxy_configured() {
     return !reply.values.empty();
 }
 
+NTSYS(NtQueryLicenseValue) {
+    std::u16string name;
+    NTSTATUS status = string_arg(c.arg(0), name);
+    if (!ok(status)) return status;
+    if (name.empty()) return st::INVALID_PARAMETER;
+    if (name != cm::branding_info) return st::OBJECT_NAME_NOT_FOUND;
+
+    const u64 type = c.arg(1), data = c.arg(2), result = c.arg(4);
+    const u32 capacity = c.arg32(3);
+    if (!writable(result, sizeof(u32)) || (type && !writable(type, sizeof(u32))) || !writable(data, capacity))
+        return st::ACCESS_VIOLATION;
+
+    cm::Request req;
+    req.access = query_value;
+    req.name = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ProductOptions";
+    cm::Reply reply;
+    status = cm::call(req, reply);
+    if (!ok(status)) return status == st::OBJECT_PATH_NOT_FOUND ? st::OBJECT_NAME_NOT_FOUND : status;
+    req = {};
+    req.op = Command::QueryValue;
+    req.key = reply.object;
+    req.name = u"ProductPolicy";
+    status = cm::call(req, reply);
+    client().release_object(req.key);
+    if (!ok(status)) return status;
+    const u32 id = reply.values.size() == 1 ? cm::branding_id(reply.values.front()) : 0;
+    if (!id) return st::OBJECT_NAME_NOT_FOUND;
+
+    *gp<u32>(result) = sizeof(id);
+    if (type) *gp<u32>(type) = 4; // REG_DWORD
+    if (capacity < sizeof(id)) return st::BUFFER_TOO_SMALL;
+    std::memcpy(gp<void>(data), &id, sizeof(id));
+    return st::SUCCESS;
+}
+
 NTSYS(NtOpenKey) { return open_key(c, Command::Open, 0); }
 NTSYS(NtOpenKeyEx) { return open_key(c, Command::Open, c.arg32(3)); }
 NTSYS(NtCreateKey) { return open_key(c, Command::Create, c.arg32(5)); }

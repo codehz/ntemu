@@ -4,43 +4,17 @@
 #define COBJMACROS
 #define INITGUID
 #include <windows.h>
+#include <winternl.h>
 #include <wincodec.h>
 
 int _fltused = 1;  // IWICFormatConverter::Initialize takes a double.
 
-static DWORD branding_id(const DWORD *policy, DWORD bytes) {
-    static const WCHAR name[] = L"Kernel-BrandingInfo";
-    // ProductPolicy v1: five DWORDs followed by aligned, length-prefixed records.
-    if (bytes < 20 || policy[0] != bytes || policy[4] != 1 || policy[1] > bytes - 20) return 0;
-    const BYTE *p = (const BYTE *)(policy + 5);
-    for (DWORD left = policy[1]; left >= 16;) {
-        const WORD *entry = (const WORD *)p;
-        DWORD size = entry[0], length = entry[1];
-        if (size < 16 || size > left || (size & 3) || length + entry[3] > size - 16) break;
-        if (entry[2] == REG_DWORD && entry[3] == 4 && length == sizeof(name) - 2 &&
-            CompareStringOrdinal((LPCWSTR)(p + 16), length / 2, name, length / 2, FALSE) == CSTR_EQUAL) {
-            DWORD value;
-            __builtin_memcpy(&value, p + 16 + length, sizeof(value));
-            return value;
-        }
-        p += size;
-        left -= size;
-    }
-    return 0;
-}
-
 static BOOL CALLBACK read_edition(INIT_ONCE *once, void *param, void **context) {
-    static const WCHAR key[] = L"SYSTEM\\CurrentControlSet\\Control\\ProductOptions";
-    DWORD bytes = 0;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, key, L"ProductPolicy", RRF_RT_REG_BINARY, NULL, NULL, &bytes)) return FALSE;
-    DWORD *policy = LocalAlloc(0, bytes);
-    if (!policy) return FALSE;
-    DWORD id = 0;
-    if (!RegGetValueW(HKEY_LOCAL_MACHINE, key, L"ProductPolicy", RRF_RT_REG_BINARY, NULL, policy, &bytes))
-        id = branding_id(policy, bytes);
-    LocalFree(policy);
-    *(DWORD *)param = id;
-    return id != 0;
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, L"Kernel-BrandingInfo");
+    DWORD type, size;
+    return NtQueryLicenseValue(&name, &type, param, sizeof(DWORD), &size) == 0 &&
+           type == REG_DWORD && size == sizeof(DWORD) && *(DWORD *)param != 0;
 }
 
 static DWORD edition(void) {

@@ -7,6 +7,10 @@
 
 namespace nt::cm {
 
+inline constexpr char16_t branding_info[] = u"Kernel-BrandingInfo";
+// Display metadata only. Zero means the image has no usable branding ID.
+u32 branding_id(const RegValue& policy);
+
 // Query semantics. On success or either short-buffer status out holds the
 // entire record; out.size() is ResultLength. Invalid classes clear out.
 // Overflow returns only the KeyName length if it fits. Value queries and

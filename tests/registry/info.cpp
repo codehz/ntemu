@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cstdint>
 #include <initializer_list>
+#include <string_view>
+#include <utility>
 
 using namespace nt;
 using namespace nt::cm;
@@ -79,6 +81,29 @@ void values() {
     assert(value_info(5, v, 100, out) == st::INVALID_INFO_CLASS && out.empty());
 }
 
+void branding() {
+    // Skip an unrelated entry, then read an unaligned DWORD without consuming padding.
+    RegValue policy{0, u"ProductPolicy", 3, record({
+        100, 80, 0, 0, 1,                   // v1 header
+        20 | (2u << 16), 1, 0, 0, 'X',     // unrelated record
+        60 | (38u << 16), 4 | (4u << 16), 0, 0
+    })};
+    for (char c : std::string_view("Kernel-BrandingInfo")) {
+        policy.data.push_back(c);
+        policy.data.push_back(0);
+    }
+    policy.data.insert(policy.data.end(), {0x78,0x56,0x34,0x12,0xaa,0xaa});
+    assert(branding_id(policy) == 0x12345678);
+    for (auto [offset, replacement] : {std::pair{0,99}, {4,79}, {4,81}, {16,2}, {20,0}, {20,19},
+                                       {40,64}, {42,39}, {44,3}, {46,5}, {56,'X'}}) {
+        auto malformed = policy;
+        malformed.data[offset] = replacement;
+        assert(!branding_id(malformed));
+    }
+    policy.type = 1;
+    assert(!branding_id(policy));
+}
+
 void multiple() {
     RegValue input[] = {{0,u"a",3,{1}}, {0,u"",1,{}}, {0,u"b",4,{2,3,4,5}}, {0,u"a",3,{1}}};
     std::vector<MultipleEntry> entries;
@@ -104,5 +129,6 @@ void multiple() {
 int main() {
     keys();
     values();
+    branding();
     multiple();
 }

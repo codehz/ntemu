@@ -52,3 +52,5 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 同一 server 内的端口支持连接、双向请求、乱序应答、超时和对端断开唤醒。[ALPC](../src/ipc/nt_ipc.cpp) 还支持取消、单句柄属性、共享 Section 视图和有限的[资源预留](../src/ipc/nt_ipc_attributes.cpp)，不支持传统 LPC 连接视图或多句柄传递。安全上下文只记录有限信息；对活动请求的客户端识别限同会话普通用户，不能借此取得任意调用方的模拟权限。
 
 常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 使用进程内状态表，支持数据和订阅合并通知，不支持跨进程投递。
+
+`NtQueryLicenseValue` 只读当前实例 `SYSTEM\CurrentControlSet\Control\ProductOptions` 下 `ProductPolicy` 中的 `Kernel-BrandingInfo`（`REG_DWORD`）。这是用于选择本地化品牌资源的编号，不代表授权或激活状态。其他名称返回 `STATUS_OBJECT_NAME_NOT_FOUND`。当前镜像的原版 Winbrand 隐式版本查询使用 `NtQuerySystemInformation(0x86)`，不由此接口替代；ntemu 不模拟受保护的策略交换，因此仍需要[品牌代理](architecture.md#用户态实现与原版的差异)。

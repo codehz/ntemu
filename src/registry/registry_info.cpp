@@ -28,6 +28,35 @@ void payload(Bytes& out, size_t offset, const Bytes& data) {
 
 }  // namespace
 
+u32 branding_id(const RegValue& policy) {
+    // ProductPolicy v1: the record area excludes the trailing data. Only the
+    // records are DWORD-aligned; the value immediately follows the UTF-16 name.
+    struct Header { u32 size, records, reserved[2], version; } header;
+    struct Entry { u16 size, name_bytes, type, data_bytes; u32 reserved[2]; } entry;
+    std::span<const u8> bytes = policy.data;
+    if (policy.type != 3 || bytes.size() < sizeof(header)) return 0; // REG_BINARY
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    if (header.size != bytes.size() || header.version != 1 || header.records > bytes.size() - sizeof(header))
+        return 0;
+    bytes = bytes.subspan(sizeof(header), header.records);
+    while (bytes.size() >= sizeof(entry)) {
+        std::memcpy(&entry, bytes.data(), sizeof(entry));
+        if (entry.size < sizeof(entry) || entry.size > bytes.size() || (entry.size & 3) ||
+            (entry.name_bytes & 1) || sizeof(entry) + entry.name_bytes + entry.data_bytes > entry.size)
+            return 0;
+        const auto* name = bytes.data() + sizeof(entry);
+        if (entry.name_bytes == sizeof(branding_info) - sizeof(char16_t) &&
+            !std::memcmp(name, branding_info, entry.name_bytes)) {
+            u32 id;
+            if (entry.type != 4 || entry.data_bytes != sizeof(id)) return 0; // REG_DWORD
+            std::memcpy(&id, name + entry.name_bytes, sizeof(id));
+            return id;
+        }
+        bytes = bytes.subspan(entry.size);
+    }
+    return 0;
+}
+
 NTSTATUS key_info(u32 cls, const RegKeyInfo& key, u32 len, Bytes& out) {
     out.clear();
     const size_t name = key.name.size() * 2;

@@ -556,7 +556,6 @@ NTSYS(NtDisplayString) {
     return st::SUCCESS;
 }
 
-NTSYS(NtQueryLicenseValue) { return st::OBJECT_NAME_NOT_FOUND; }
 NTSYS(NtQuerySystemEnvironmentValueEx) { return st::OBJECT_NAME_NOT_FOUND; }
 NTSYS(NtSetSystemEnvironmentValueEx) { return st::SUCCESS; }
 NTSYS(NtFlushProcessWriteBuffers) {
