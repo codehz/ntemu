@@ -1,6 +1,6 @@
 #include "server_internal.hpp"
 #include "frame_geometry.hpp"
-#include "paint_surface.hpp"
+#include "surface.hpp"
 
 namespace nt::server {
 namespace {

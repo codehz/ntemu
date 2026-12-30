@@ -1,6 +1,6 @@
 #pragma once
 #include "font_wire.h"
-#include "gdi_font.hpp"
+#include "abi/gdi_font.hpp"
 
 namespace nt {
 // Owned by the process cache. Borrow only under the GDI table lock.

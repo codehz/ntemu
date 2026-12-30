@@ -3,7 +3,7 @@
 #include "system_colors.hpp"
 #include "window.hpp"
 #include "theme_image.hpp"
-#include "gdi/gdi_font.hpp"
+#include "gdi_font.hpp"
 
 namespace nt {
 

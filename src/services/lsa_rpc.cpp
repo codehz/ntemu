@@ -1,6 +1,6 @@
 #include "lsa_rpc.hpp"
 #include "scm_rpc.hpp"
-#include "boot.hpp"
+#include "process_start.hpp"
 #include "key_security.hpp"
 #include <algorithm>
 #include <cstring>

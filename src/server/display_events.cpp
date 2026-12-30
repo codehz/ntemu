@@ -1,5 +1,5 @@
 #include "server_internal.hpp"
-#include "boot.hpp"
+#include "nt_clock.hpp"
 #include "dpi.hpp"
 #include "frame_geometry.hpp"
 #include "keyboard.hpp"

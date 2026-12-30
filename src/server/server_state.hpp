@@ -33,7 +33,8 @@
 #include "ipc.hpp"
 #include "file_worker.hpp"
 
-#include "boot.hpp"
+#include "nt_clock.hpp"
+#include "process_start.hpp"
 #include "kernel.hpp"
 #include "ntsync.hpp"
 #include "log.hpp"

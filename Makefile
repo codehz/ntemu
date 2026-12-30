@@ -7,10 +7,16 @@ LDFLAGS ?= -pthread -Wl,-z,noexecstack
 INCLUDE_DIRS := common runtime memory boot fs server client registry console devices net rpc services host
 INCLUDES := -Isrc $(addprefix -Isrc/,$(INCLUDE_DIRS))
 SRCS := $(wildcard src/*.cpp src/*/*.cpp)
-HDRS := $(wildcard src/*.hpp src/*/*.hpp)
 OBJS := $(patsubst src/%.cpp,build/obj/%.o,$(SRCS))
+DEPS := $(OBJS:.o=.d)
 
 all: build/ntemu
+
+KNOWN_DEPS := $(wildcard $(DEPS))
+-include $(KNOWN_DEPS)
+# Recompile pre-depfile objects once, including after a lost .d file.
+.PHONY: missing-depfile
+$(patsubst %.d,%.o,$(filter-out $(KNOWN_DEPS),$(DEPS))): missing-depfile
 
 LDLIBS += -lcairo
 WAYLAND := $(shell pkg-config --exists wayland-client wayland-cursor xkbcommon 'wayland-protocols >= 1.31' && echo yes)
@@ -70,7 +76,9 @@ build/ntdisplay: tools/display.cpp $(DISPLAY_SRC) $(wildcard tools/display*.hpp)
 endif
 
 GIO_FLAGS := $(shell pkg-config --cflags --libs gio-2.0 2>/dev/null)
-build/engcopybits: tools/engcopybits.cpp $(wildcard tools/eng_*.inc) src/memory/image.cpp $(HDRS)
+build/engcopybits: tools/engcopybits.cpp $(wildcard tools/eng_*.inc) src/memory/image.cpp \
+    src/memory/image.hpp src/memory/vm.hpp src/common/object.hpp src/common/nt.hpp src/common/log.hpp \
+    $(wildcard src/gdi/raster_*.hpp) src/gdi/rop.hpp src/gdi/inverse_palette.hpp src/gdi/stretch.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -ffunction-sections -Wl,--gc-sections $(filter %.cpp,$^) -lcairo -o $@
 
@@ -83,9 +91,9 @@ build/ntemu: $(OBJS) | build/netns.dll build/nttls.dll build/ntdigest.dll build/
 	@mkdir -p $(dir $@)
 	$(CXX) $(OBJS) -o $@ $(LDFLAGS) $(LDLIBS)
 
-build/obj/%.o: src/%.cpp $(HDRS)
+build/obj/%.o: src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
 # Minimal CRT-free Windows console programs (import kernel32.dll only).
 CLANG_WIN = clang --target=x86_64-pc-windows-msvc -O1 -c
@@ -303,7 +311,8 @@ gui-baseline: all build/gui_classes.exe
 test: all $(TEST_EXES)
 	@sh tests/run.sh ./build/ntemu build/tests
 
-build/tests/kernel_wire: tests/kernel_wire.cpp src/common/protocol.cpp src/common/protocol.hpp $(wildcard src/wire/*.hpp)
+build/tests/kernel_wire: tests/kernel_wire.cpp src/common/protocol.cpp src/common/protocol.hpp \
+    src/common/nt.hpp src/common/theme_image.hpp $(wildcard src/wire/*.hpp)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
 
@@ -515,7 +524,7 @@ registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
 build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/abi/user_shared.hpp src/abi/csr_layout.hpp \
-    src/common/nt.hpp src/common/window.hpp src/common/theme_image.hpp src/common/system_colors.hpp src/gdi/gdi_font.hpp src/common/dpi.hpp src/user/position.hpp
+    src/common/nt.hpp src/common/window.hpp src/common/theme_image.hpp src/common/system_colors.hpp src/abi/gdi_font.hpp src/common/dpi.hpp src/user/position.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 
@@ -523,7 +532,20 @@ build/tests/resize_preview: tests/resize_preview.cpp tools/display_preview.hpp t
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -Itools -Isrc/common $< -o $@
 
-check: all hello build/tests/menu_position build/tests/resize_preview
+# Check resolved transitive paths, including unqualified includes. Public
+# headers have no translation unit of their own, so preprocess them together.
+LAYER_DEPS := $(filter build/obj/common/% build/obj/server/% build/obj/client/%,$(DEPS))
+.PHONY: check-layers
+check-layers: $(LAYER_DEPS:.d=.o)
+	@$(CXX) $(CXXFLAGS) $(INCLUDES) -MM -x c++ -MF build/obj/public.d \
+	    $(addprefix -include ,$(wildcard src/common/*.hpp src/abi/*.hpp src/wire/*.hpp)) /dev/null
+	@awk 'FILENAME ~ /\/(public\.d|common\/)/ { for (i=1;i<=NF;i++) \
+	          if ($$i ~ /^src\// && $$i !~ /^src\/(common|abi|wire)\//) bad=1 } \
+	      FILENAME ~ /\/client\// && /src\/server\// { bad=1 } \
+	      FILENAME ~ /\/server\// && /src\/(boot|client|runtime)\// { bad=1 } \
+	      bad { print FILENAME ": forbidden dependency: " $$0; exit 1 }' build/obj/public.d $(LAYER_DEPS)
+
+check: all check-layers hello build/tests/menu_position build/tests/resize_preview
 	@build/tests/resize_preview
 	@build/tests/menu_position
 	@out=$$(./build/ntemu --log 0 tools/hello.exe); \

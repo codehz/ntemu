@@ -36,17 +36,6 @@ BootConfig g_config;
 NtdllEntry g_ntdll;
 
 static u8* g_kusd_rw = nullptr;
-static constexpr u64 kEpochDelta = 116444736000000000ull;  // 1601-01-01 to 1970-01-01 in 100 ns
-
-static u64 now_100ns(clockid_t clk) {
-    timespec ts;
-    clock_gettime(clk, &ts);
-    return static_cast<u64>(ts.tv_sec) * 10000000ull + ts.tv_nsec / 100;
-}
-
-u64 system_time_100ns() { return now_100ns(CLOCK_REALTIME) + kEpochDelta; }
-u64 interrupt_time_100ns() { return now_100ns(CLOCK_BOOTTIME); }
-u64 perf_counter_100ns() { return now_100ns(CLOCK_MONOTONIC); }
 
 // ---- KUSER_SHARED_DATA --------------------------------------------------------------------
 static void put_ksystem_time(u8* at, u64 v) {
@@ -120,7 +109,7 @@ static void setup_kusd(u32 active_console_id) {
     *reinterpret_cast<u32*>(k + kusd::SystemCall) = 0;  // use the syscall instruction
     u32 cookie = 0;
     if (::getrandom(&cookie, sizeof(cookie), 0) != static_cast<ssize_t>(sizeof(cookie)))
-        cookie = static_cast<u32>(now_100ns(CLOCK_MONOTONIC) * 2654435761u);
+        cookie = static_cast<u32>(perf_counter_100ns() * 2328227521u);
     *reinterpret_cast<u32*>(k + kusd::Cookie) = cookie | 1;
     *reinterpret_cast<u32*>(k + kusd::ActiveProcessorCount) = g_config.cpus;
     k[kusd::ActiveGroupCount] = 1;

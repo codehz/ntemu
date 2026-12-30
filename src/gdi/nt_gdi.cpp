@@ -9,7 +9,7 @@
 #include "frame_geometry.hpp"
 #include "gdi.hpp"
 #include "gdi_dc.hpp"
-#include "gdi_font.hpp"
+#include "abi/gdi_font.hpp"
 #include "gdi_objects.hpp"
 #include "gdi_region.hpp"
 #include "menu_gdi.hpp"

@@ -7,6 +7,8 @@
 
 #include "image.hpp"
 #include "nt.hpp"
+#include "nt_clock.hpp"
+#include "process_start.hpp"
 
 namespace nt {
 
@@ -19,11 +21,6 @@ struct BootConfig {
     bool local_system = false;
 };
 extern BootConfig g_config;
-inline constexpr u8 kLocalSystemSid[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
-
-// Internal --child ABI: inherited memfd containing a double-NUL terminated UTF-16 block.
-constexpr int kChildEnvironmentFd = 3;
-constexpr size_t kMaxEnvironmentBytes = 32 * 1024 * 1024;
 
 struct BootSpec {
     std::u16string image;    // DOS path (C:\...) or NT path
@@ -51,9 +48,6 @@ std::u16string command_line(const std::vector<std::u16string>& argv);
 
 std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status);
 SectionImage& exe_image();
-u64 system_time_100ns();
-u64 interrupt_time_100ns();
-u64 perf_counter_100ns();
 
 NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit);
 // On success the caller owns one server reference and must spawn the thread.

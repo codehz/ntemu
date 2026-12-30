@@ -2,7 +2,7 @@
 #include <cmath>
 #include <utility>
 #include "gdi_dc.hpp"
-#include "gdi_font.hpp"
+#include "abi/gdi_font.hpp"
 #include "gdi_objects.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
