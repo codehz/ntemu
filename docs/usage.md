@@ -1,0 +1,92 @@
+# 构建与运行
+
+[快速开始](../README.md#快速开始)给出了默认构建和首次运行命令。以下路径均相对于仓库根目录。
+
+## 构建依赖
+
+| 用途 | 依赖 |
+| --- | --- |
+| 宿主 | 原生 Linux x86_64，支持 Syscall User Dispatch，可读写 `/dev/ntsync`，有 `linux/ntsync.h`。异步磁盘读写和挂起的管道请求还需要允许 io_uring |
+| 提取 Windows 文件 | Python 3、`wimlib-imagex`；从 ISO 提取 WIM 另需 `7z` |
+| 主程序和辅助进程 | CMake 3.24+、单配置 Ninja、C++20 编译器、pthread、liburing、OpenSSL 3+、libidn2、Expat、Cairo、libcurl 7.85+、Duktape 2.x 及相应开发文件 |
+| Windows 组件 | Clang、`lld-link`、`objcopy`、Wine 的 x64 PE 导入库和头文件（含 DirectWrite） |
+| 默认测试构建与运行 | Python 3.10+、`llvm-rc`、GNU `timeout`、`pgrep`；专项依赖见[测试指南](testing.md) |
+
+[PE 构建规则](../cmake/WindowsPE.cmake)默认在 `/usr/lib/wine/x86_64-windows` 查找 `libkernel32.a` 等导入库，在 `/usr/include/wine` 下查找 `windows/` 和 `msvcrt/`。发行版路径不同时，配置 CMake 时传入 `-DNTEMU_WINE_LIBDIR=...` 和 `-DNTEMU_WINE_INCLUDEDIR=...`。Wine 用于构建，不代替运行时的 Windows DLL。
+
+### 可选组件
+
+`NTEMU_X11`、`NTEMU_WAYLAND`、`NTEMU_GIO` 是 CMake 选项，默认 `AUTO`，通过 `pkg-config` 探测。设为 `ON` 可让配置在缺依赖时直接失败，`OFF` 则禁用。配置输出中的 `Display backends` 显示实际启用的后端。
+
+- X11/XWayland：xcb、xcb-shm、xcb-shape、xcb-randr、xcb-xkb、xkbcommon-x11、xkbcommon。另可安装 xcb-present（按刷新节奏提交画面）、xcb-imdkit（XIM）等[扩展](../components/display/CMakeLists.txt)。
+- 原生 Wayland：wayland-client、wayland-cursor、wayland-scanner、wayland-protocols 1.31+、xkbcommon。
+- [桌面代理解析](network.md)：gio-2.0。
+
+切换显示后端时用新的构建目录，避免加载旧的 `ntdisplay`。例如，只构建无显示宿主的产品，不构建 `hello.exe` 等测试程序：
+
+```bash
+cmake -S . -B build-headless -G Ninja -DBUILD_TESTING=OFF -DNTEMU_WAYLAND=OFF -DNTEMU_X11=OFF
+cmake --build build-headless
+./build-headless/ntemu cmd.exe /c ver
+```
+
+已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`winnsi.dll`、`nttls.dll`、`ntdigest.dll`、`winbrand.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。
+
+## 准备 Windows 安装根
+
+[提取脚本](../scripts/extract_rootfs.py)从安装镜像中提取系统 DLL、注册表 hive、命令行和桌面程序、字体、清单及语言资源，并创建用户目录。这是供多种程序共用的文件子集，不是完整安装，也不包含 Windows Python 等第三方程序。
+
+- 从 ISO 提取需要镜像内有 `sources/install.wim`。脚本只在指定的 WIM 不存在时才读取 `--iso`，默认 WIM 路径为 `.work/sources/install.wim`。
+- 默认 `--index 3` 对应[参考镜像](reference.md)的 Pro 版。其他镜像的编号可能不同，先用 `wimlib-imagex info` 确认。换镜像时注意 `.work/wim3.list` 等文件清单只按索引缓存；移走对应的旧清单，并使用新安装根，避免混用系统文件和持久状态。
+- 更新同一镜像的文件集时，先退出使用该安装根的程序，再重新运行提取脚本。已有默认缓存时无需参数。`--add` 可重复传入额外路径或带引号的通配符；脚本仍会提取默认文件集。
+
+例如，已有 WIM 时直接指定它，同时隔离安装数据：
+
+```bash
+wim=/path/to/install.wim
+wimlib-imagex info "$wim"
+export NTEMU_ROOT="$PWD/.work/test-root"
+python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
+./build/ntemu cmd.exe /c echo hello world
+```
+
+`NTEMU_ROOT` 只指定运行时安装根，提取脚本需显式传 `--dest`。
+
+## 启动程序
+
+```text
+ntemu [--root DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
+```
+
+- `--root` 覆盖 `NTEMU_ROOT`，默认 `rootfs`，映射为 `C:`。`Z:` 对应宿主 `/`。
+- `--cwd` 指定 Windows 进程工作目录，默认 `C:\`，不改变宿主查找程序的目录。
+- `PROGRAM` 可以是带盘符的 Windows 路径或现有宿主文件。只写文件名时，宿主当前目录的文件优先，其次是 `C:\Windows\System32` 和 `C:\Windows`。程序名之后的参数都交给程序。
+- `--log` 覆盖 `NTEMU_LOG`。`0` 静默，`1` 默认信息，`2`（`-v`）跟踪调用、返回值和调用模块，`3`（`-vv`）增加对象、文件与内存细节。
+
+```bash
+./build/ntemu --cwd 'C:\Windows' cmd.exe /c cd
+./build/ntemu -v build/tests/hello.exe 2>hello.log
+```
+
+## 实例隔离
+
+首次连接会自动启动 kernel server。默认 socket 位于 `$XDG_RUNTIME_DIR/ntemu-<uid>/session-<安装根哈希>.sock`，没有设置运行时目录时改用 `/tmp`。`NTEMU_SERVER` 可以指定另一个 Unix socket 路径，父目录须已存在。
+
+| 需要隔离什么 | 做法 |
+| --- | --- |
+| 进程、命名对象、窗口和服务，或切换构建、显示后端、主题与 DPI | 使用新 socket。同一实例的客户端必须指向同一个实际安装目录，符号链接别名可以共用 |
+| `C:` 下的文件和注册表修改 | 另行提取到新目录并切换 `NTEMU_ROOT`。若已指定 `NTEMU_SERVER`，也换用新 socket |
+
+```bash
+# 在独立实例中运行一次，不影响现有实例的显示设置
+NTEMU_DISPLAY=headless python3 tests/with_session.py ./build/ntemu cmd.exe /c ver
+```
+
+**新 socket 不等于新注册表。** 同一安装根的多个实例共享注册表修改，原始 hive 只读，持久状态在 `<root>/.ntemu/registry/`。只要还有其他实例在使用它，负责该安装根注册表的 server 就可能继续运行。详见[运行时架构](architecture.md)。
+
+## 启动失败时
+
+1. 先用 `--log 0` 区分程序的标准输出、错误输出和退出码。退出码 70 可能来自 ntemu 初始化失败，恢复默认日志查看 `fatal` 原因。检查安装根、`ntdll.dll`、SUD 和 `/dev/ntsync`；若提示根目录、协议或 ABI 不匹配，使用新 socket，不要终止其他实例。
+2. 仅某个程序失败时，检查镜像有没有缺少依赖或语言资源。旧安装运行批处理时若缺 `CmdBatNotificationStub`，检查 `Windows/System32/cmdext.dll`。更新文件集后再试。
+3. 用 `-v` 定位最先改变程序行为的返回状态，必要时用 `-vv`。加载器和 CRT 会探测可选服务；未实现调用通常只告警一次，单条告警不能证明是根因。反过来，USER32/GDI 可能直接读取共享数据而不触发系统调用。
+4. 根据症状选择[最小回归](testing.md)，再对照[加载器初始化顺序](reference.md)或[系统调用边界](syscalls.md)。

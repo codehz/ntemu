@@ -1,0 +1,58 @@
+# 网络
+
+Windows 程序使用宿主网络。**绑定通配地址会监听宿主接口**，外部可达性由路由和防火墙决定。只供本机使用的测试服务应绑定回环地址。
+
+## 连接和名称解析
+
+- Winsock 支持 IPv4/IPv6 TCP 和 UDP、`select`、`WSAPoll`、重叠 I/O、IOCP、`AcceptEx`、`ConnectEx`、取消及半关闭。IPv6 默认只接收 IPv6；需要双栈时在绑定前关闭 `IPV6_V6ONLY`。
+- [名称解析](../src/devices/nsi.cpp)先查 `C:\Windows\System32\drivers\etc\hosts`，未命中再用宿主解析器。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用宿主全局 DNS 配置，不是逐网卡的 Windows DHCP 租约。
+- IP Helper 可查询接口、单播地址和路由，按前缀及度量值选择路由。WinNSI 轮询接口和单播地址键的增删，不覆盖全部属性变化、路由通知、策略路由或多路径选择。
+
+## 代理
+
+例如，给一个程序的 HTTP 和 HTTPS 目标指定同一个 HTTP 代理，回环地址直连：
+
+```bash
+http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
+  no_proxy=localhost,127.0.0.1,::1 ./build/ntemu app.exe
+```
+
+[宿主代理转换](../src/net/proxy.cpp)按调用进程读取配置，不把代理写进共享注册表。Windows 程序显式指定的代理、直连、PAC 或已有的 Windows 代理配置优先。
+
+- 小写环境变量优先于大写；有 `REQUEST_METHOD` 时忽略 `HTTP_PROXY`。按目标协议选择 `http_proxy` 或 `https_proxy`，没有时再看 `all_proxy`。代理 URL 中的用户名和密码不会传入 Windows 环境或 Internet Settings。
+- `https_proxy` 指 HTTPS **目标**，代理本身仍是 HTTP。支持直连和 HTTP 代理，不转换 SOCKS 或 TLS 代理。自动模式没有对应环境变量时可使用宿主 GIO 代理解析器，见[可选组件](usage.md#可选组件)。
+- WinHTTP 自动代理按 URL 匹配 `no_proxy` 的域名后缀、端口、IPv4/IPv6 和 CIDR；静态 Windows 绕过列表不能表达 CIDR。
+- 自动发现支持 DNS WPAD，不主动请求 DHCP 选项 252。显式 PAC 支持 HTTP/HTTPS 下载，下载本身不使用代理，不支持认证下载或脚本缓存；仅实现部分 PAC 辅助函数。服务如何取得调用进程配置见[用户态服务](services.md)。
+
+## HTTPS 与认证
+
+Windows 自带的 `curl.exe`、WinHTTP 和 WinINet 可经 SSPI、`nttls.dll` 与[宿主 OpenSSL](../src/devices/tls.cpp)建立出站 TLS 连接。默认使用系统 CA；可指定宿主 PEM 文件，例如：
+
+```bash
+SSL_CERT_FILE=./ca.pem ./build/ntemu curl.exe https://localhost:8443/
+```
+
+进程内的 Windows 证书链检查可读取 PEM 根证书，不写入注册表或替换已有 Windows 根证书。使用 OpenSSL 的 Windows 程序也能通过 `SSL_CERT_FILE` 获得映射后的路径。这里不提供完整的 Windows 证书策略、入站 TLS 或客户端证书支持。
+
+HTTP 回归覆盖源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP/CONNECT 代理 Basic。Basic 不加密凭据；不要在明文连接上使用真实凭据。上述用例不能证明集成登录或持久缓存可用。
+
+## 按症状选择回归
+
+先按[测试指南](testing.md#选择专项)在 `build-extra` 启用 `network`。TLS 用例需要宿主 `openssl`，HTTP/2 测试端另需 Python `h2`。若搬动过二进制文件，先确认[辅助程序和 DLL](usage.md#可选组件)齐全。
+
+```bash
+ctest --test-dir build-extra -L '^windows-http$' --no-tests=error --output-on-failure
+NTEMU_BUILD_DIR=build-extra python3 tests/with_session.py python3 tests/curl_http.py
+```
+
+| 症状 | 测试名或标签 | 检查内容 |
+| --- | --- | --- |
+| 无法连接、解析或选路 | 默认测试 `guest.winsock`、`guest.inet6`、`guest.resolve`、`guest.adapters`、`guest.routes` | 先区分套接字、地址族和 DNS。需联网对照时，可用 `build/ntemu build/tests/resolve.exe --external` 查询 `example.org` |
+| 代理配置串用或请求卡住 | `windows-proxy`、`proxy-isolation`、`pac-scm` | 环境与当前用户配置、绕过列表、WPAD、显式 PAC、不同进程的策略隔离、下载期间 SCM 响应 |
+| 重定向、上传、超时或证书错误 | `windows-http`、`windows-https` | 原版 WinHTTP 和 WinINet 的连接复用、二进制 POST、分段上传、分块读取、取消、异步错误回调和恢复；HTTPS 另测主机名不匹配和不可信证书 |
+| 协商或复用异常 | `windows-http2` | ALPN、HTTP/1.1 回退、多路复用、单流取消、复位、流控、GOAWAY 后重连和 CONNECT |
+| 长连接异常 | `windows-websocket` | WS/WSS 升级、分片、大消息、Ping/Pong、半关闭、异步取消和代理认证 |
+
+[重定向测试](../tests/http_policy.py)区分客户端策略：WinHTTP 会重发 307/308 的 POST；WinINet 遇到 307 可能要求确认，测试客户端只对同源相对路径显式重发。跨主机时另建请求，不复制 `Authorization`。
+
+[上传测试](../tests/windows_http.py)可加 `--async-only` 或 `--uploads-only`，再加 `--https` 切换到 TLS。WinHTTP 另测调用方显式分帧的 HTTP/1.1 分块上传；WinINet 的 `HttpSendRequestExW` 仍附加 `Content-Length`，不要据此假定它支持未知长度上传。

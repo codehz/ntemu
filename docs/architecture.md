@@ -1,0 +1,66 @@
+# 运行时架构
+
+一个 Windows 应用对应一个执行原生 PE 的 Linux 进程。应用进程负责地址空间和调用现场；kernel server 负责多个进程必须一致观察的状态。两者来自同一个 `ntemu` 可执行文件，但不共享地址空间。
+
+```mermaid
+flowchart TB
+    subgraph App[应用进程]
+        PE[PE 与 Windows DLL] -->|syscall| T[SUD / SIGSYS]
+        T --> H[NT 入口]
+        H --> L[本地 VM、句柄表和 I/O]
+        H --> C[Kernel Client]
+    end
+    C <-->|Unix socket / fd| S[Kernel Server]
+    S --> K[对象、进程、文件共享、ALPC]
+    S --> U[Session USER]
+    S --> W[文件和注册表 worker]
+    W --> R[安装根的注册表 owner]
+    K <-->|ALPC| A[原生服务宿主与 PE 服务]
+    U <-->|窗口、像素与输入| D[ntdisplay]
+    L <-->|直接通道| F[字体宿主]
+    L --> N["/dev/ntsync"]
+    K --> N
+```
+
+## 一次程序启动
+
+1. [入口](../src/main.cpp)解析 Windows 安装根、程序路径、命令行和工作目录，初始化地址空间与信号处理。[Kernel Client](../src/client/kernel_client.cpp)连接或自动拉起 server，登记 NT 进程与初始线程。
+2. [引导代码](../src/boot/boot.cpp)使用 [PE 映射器](../src/memory/image.cpp)装入 `ntdll.dll` 和 EXE，构造共享数据页、PEB、TEB、进程参数、NLS 数据及初始寄存器。`GS` 指向 TEB，`FS` 继续服务于 Linux TLS。
+3. `LdrInitializeThunk` 由 Windows 自己执行，负责加载依赖、解析 API Set、调用 DLL 初始化代码。`NtContinue` 恢复上下文，进入 `RtlUserThreadStart`。结构布局和定位加载失败的线索见 [ABI 参考](reference.md)。
+4. 每个 guest 线程都启用 Syscall User Dispatch。Windows 代码执行 `syscall` 时，[陷阱处理器](../src/runtime/trap.cpp)从 `SIGSYS` 的保存现场取参数，[分发器](../src/runtime/syscall.cpp)调用对应入口。普通返回写回 `RAX`；继续执行、异常分发等路径可替换整个上下文。
+
+`NtCreateUserProcess` 创建的子进程通过 `--child` 附着到同一实例，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。`\Device\ConDrv` 请求由[控制台子系统](../src/console/)与独立 console host 处理。
+
+## 状态由谁维护
+
+| 作用域 | 负责的状态 | 边界 |
+| --- | --- | --- |
+| 安装根 | Windows 文件和[注册表](../src/registry/)的持久修改 | 根目录按实际路径识别。同根实例通过[注册表 worker](../src/server/registry_worker.cpp)协调同一棵树，不共享正在运行的进程和服务 |
+| server 实例 | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | socket 只用于寻址。连接握手核对安装根、协议和 ABI；进程内新连接还要匹配原实例 ID |
+| Windows Session | 命名对象目录、窗口站、桌面、消息队列、输入、CSR | 服务使用 Session 0，交互程序使用 Session 1；不是任意数量的登录会话。见[用户态服务](services.md) |
+| 进程与线程 | VM、PEB/TEB、本地句柄、回调、APC、挂起的 I/O | guest 指针在所属进程验证和使用，不能让 server 直接解引用；线程各有自己的客户端连接 |
+| 共享对象 | [ObjectStore](../src/server/server_state.hpp)跟踪进程引用和内核持有的引用 | [本地句柄槽](../src/client/handle_table.cpp)、server 对象 ID、宿主 fd 和 C++ 对象的生存期不同。复制、继承、关闭和最后释放不是同一操作 |
+
+## 跨进程请求与等待
+
+客户端通过 Unix `SOCK_SEQPACKET` 发送请求，`SCM_RIGHTS` 传递 fd。操作号和报文边界见[协议](../src/common/protocol.hpp)，进程、继承和句柄的双端编解码见 [wire](../src/wire/)。修改协议时保持已有操作号，核对双方字段顺序、长度、状态和 fd 归属。不要把本地句柄值直接当作服务端对象 ID，也不要在实例切换后重放有副作用的请求。
+
+[server 的 epoll 循环](../src/server/server.cpp)仲裁共享状态。慢文件操作由 [FileWorker](../src/server/file_worker.cpp)处理；服务业务在[原生宿主](../src/host/)执行。客户端可以等待回复而不阻塞整个实例。同步对象通过实例共享的 [`/dev/ntsync`](../src/common/ntsync.cpp) 操作和等待。
+
+### I/O 与退出顺序
+
+- [完成逻辑](../src/io/file_completion.cpp)区分未受理、即时完成和挂起，不能只看 `NT_SUCCESS`。挂起时固定通知目标，完成时写入 IOSB，再按策略通知事件、APC 或 IOCP；不能在完成线程重新解释可能已复用的句柄。取消请求不表示原请求已完成。
+- [退出提交](../src/server/server_core.cpp)区分请求终止、提交退出码、清理和唤醒。线程退出先释放窗口与队列、遗弃持有的 mutex，再唤醒等待者。进程清理先释放映射、锁、管道等引用，再唤醒进程等待者。其他进程仍可持有已退出对象的句柄。
+- 要检查退出后的引用，在新实例启动前把 `NTEMU_SERVER_STATS` 设为一个**尚不存在**的 TSV 文件路径。每行对应一次进程清理采样，不是 server 空闲退出快照。`process_refs` 和 `kernel_pins` 分开计数；`staged` 是尚未物化的槽，`ref_mismatches` 用于查引用对账差异。回归入口见[测试指南](testing.md#选择专项)。
+
+## 窗口与显示
+
+[Session USER](../src/server/session_user.cpp)协调窗口状态、焦点与输入。[USER 共享表](../src/server/user_table.cpp)供 Windows DLL 的用户态快路径读取；[显示传输](../src/server/display_transport.cpp)把顶层窗口状态和画面交给 [ntdisplay](../components/display/)，宿主事件再返回 USER。窗口对象、宿主映射和像素缓冲区各有自己的生存期，看到宿主窗口并不表示绘制或消息循环正确。
+
+软件 GDI 使用 Cairo，文字由字体宿主调用 Windows `DWrite.dll`。server 负责[启动和监督](../src/server/spawn_host.cpp)，字体请求通过客户端与宿主之间的直接通道传递；主题宿主与显示宿主也各有独立职责。显示配置和检查方式见[桌面指南](desktop.md)。
+
+## 修改入口
+
+- NT handler 放在所属的 `src/*/nt_*.cpp` 中，按导出名 `NTSYS(NtFoo)` 注册。SSN 从实际加载的 DLL 解析，不写死。按[系统调用](syscalls.md)定位具体实现与限制。
+- [Windows ABI](../src/abi/)描述原版 DLL 可见的布局和回调，不是内部 RPC 格式。不要从 OS build 号推断所有 DLL 的修订版。
+- 核心源文件由 [src/CMakeLists.txt](../src/CMakeLists.txt) 显式列出。[分层检查](../tests/check_layers.py)约束传递依赖：公共层仅依赖 `common`、`abi`、`wire`；client 不引用 server 私有实现；server 不依赖 `boot`、`client`、`runtime`。

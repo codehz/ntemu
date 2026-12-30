@@ -1,0 +1,58 @@
+# 用户态服务
+
+判断一个服务能否使用，先区分三件事：**注册表里有配置、端口已监听、服务已报告运行**。例如，打开 `WinHttpAutoProxySvc` 会触发原生宿主启动；能枚举到镜像中的某个 `ServiceDll`，却不表示 ntemu 能加载它。ntemu 不执行 Windows 开机流程，也不扫描运行镜像中的自动启动项。
+
+[架构概览](architecture.md)介绍进程分工；NT LPC/ALPC 的具体限制见[系统调用](syscalls.md)。下文只讨论客户端能用的服务及其生命周期。
+
+## 按端点找服务
+
+Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表端点都位于 `\RPC CONTROL\` 下。每个 kernel server 实例按身份复用 Linux 原生宿主，身份是模拟的 NT 身份，不提供 Linux 安全隔离。端点、接口版本和执行方式以[宿主端点表](../src/host/host.hpp)为准。
+
+| 端点 | 宿主身份 | 可用范围 |
+| --- | --- | --- |
+| `NTSVCS` | LocalSystem | [SCM 管理接口](../src/services/scm_rpc.cpp)和独立 PE 服务的[调度器接口](../src/services/service_control.cpp) |
+| `LSASSPIRPC` | LocalSystem | [本地 SSPI 目录和有限的用户名查询](../src/services/lsa_rpc.cpp)。`LsaCall` 返回的两个字符串在接收进程内共用一块私有内存，释放 RPC 消息后仍有效，用 `LsaFreeReturnBuffer` 释放 |
+| `LSAPOLICYLOOKUP` | LocalSystem | 打开和关闭本地策略，查询 `PolicyAccountDomainInformation`（`NTEMU` 域名及机器 SID）。不提供完整 LSASS 或域认证 |
+| `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
+| `DNSRESOLVER` | NetworkService | [DNS 配置查询](../src/services/dns_rpc.cpp)（`Dnscache`）：网络信息和适配器列表，DNS 服务器来自宿主全局配置，不是完整 DNS 缓存服务 |
+| `NTEMU-WINHTTP` | LocalService | [自动代理决策](../src/services/winhttp_rpc.cpp)（`WinHttpAutoProxySvc`）。按调用进程取代理配置，慢速代理工作交给 worker，等待 PAC 下载不阻塞其他应用查询 SCM。配置与限制见[网络](network.md) |
+
+### LRPC 请求如何分发
+
+普通 ALPC 承载跨进程请求，没有进程内 `LocalRpcPort` 回退。kernel server 管理端口、队列和进程，不解码服务方法。[宿主循环](../src/host/host.cpp)接受连接、收发消息并处理延迟回复；[LRPC 编解码](../src/rpc/lrpc.cpp)检查消息长度、类型、接口和语法；[关联分发](../src/rpc/association.cpp)根据绑定和方法号选择处理函数。服务按支持的 NDR32 布局解码，不意味着任意 RPC 接口或传输语法都能使用。
+
+SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 NT 对象句柄。显式关闭或断连会释放上下文；不能把它交给其他客户或带到重启后的宿主。定位失败时分开看 ALPC 传输状态、RPC 绑定或调用错误，以及回复中的业务错误码。传输成功不等于服务操作成功。
+
+## SCM 能管理什么
+
+[服务配置](../src/services/service_config.cpp)来自 Windows 注册表。同一规范化 root 下的多个 server 共享安装配置；[运行记录](../src/services/service_runtime.cpp)由各实例的 SCM 按服务名维护，包含状态、PID、启动代次、管理句柄计数和删除标记。换 `NTEMU_SERVER` 能隔离运行状态，不能隔离同一 root 上的配置修改；做创建、修改或删除实验应另用可丢弃的 `NTEMU_ROOT`。
+
+- **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
+- **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
+- **独立 PE 服务**：显式无参数启动限 `SERVICE_WIN32_OWN_PROCESS`、空账户或 `LocalSystem`、无 `ServiceDll` 且无依赖的可执行服务。SCM 通过 server 启动受管 PE，进程创建成功不等于 `SERVICE_RUNNING`。服务通过 Windows 调度器注册、报告状态并接收停止控制；SCM 监视进程退出。禁用服务不能启动，声明依赖的独立 PE 返回 `ERROR_SERVICE_DEPENDENCY_FAIL`，不会递归启动依赖。
+- **仅配置**：不满足执行条件的条目仍可能被查询或枚举。不支持共享 PE 宿主、服务 DLL 托管、驱动启动、账户密码、启动参数或 Windows 服务状态变更通知。不能把独立 PE 的停止控制推广到任意原生端点。
+
+## 宿主启动与退出
+
+1. **冷启动**：连接已知引导端点或请求原生激活时，[server 进程管理](../src/server/handle_process.cpp)按身份合并并发启动，预留 NT 进程并[派生宿主](../src/server/spawn_host.cpp)。内部 `--system-process` 入口校验并附着到所属实例，不走 PE 加载器；受管 PE 则走 `--child`。这些不是手工启动服务的命令。
+2. **就绪**：进程附着、初始化完成、发布监听端点和 SCM 状态是不同的判断点。两个应用在同一实例查询运行中的 WinHTTP，应看到同一个可打开、可等待的宿主 **NT PID**，不是任一客户的 PID，也不是 Linux PID。
+3. **故障**：启动失败或超时会结束等待；宿主异常退出使旧连接失效，后续连接可触发新一代启动。不能沿用旧上下文，也不要假定之前的管理请求会自动重放。宿主失去所属 server 后退出。
+4. **空闲**：启动者单独退出不会中断其他客户。最后一个普通应用退出并经过宽限期后，[server 事件循环](../src/server/server.cpp)安排受管服务停止、宿主排空和超时回收。系统宿主本身不会使实例永久驻留；为同 root 其他实例服务的注册表 owner 有独立保活条件。没有显式持久服务模式或配套关机入口。
+
+## CSR：启动期的另一条路径
+
+CSR 不经过上述 LRPC 宿主，也没有常驻 `csrss.exe`。[kernel server](../src/server/server_core.cpp)为 Session 发布 `SharedSection` 和 `ApiPort`。同一 Session 的客户共享只读节的底层对象，首个客户退出不会撤销它，各进程的映射地址不必相同。
+
+[客户端 CSR 适配](../src/services/csr.cpp)在本进程处理 `NtConnectPort` 连接和 `NtAlpcSendWaitReceivePort` 消息，校验长度、接收容量和相关指针。`ClientConnect` 处理 USER32 连接信息；创建子进程后的 basesrv 通知不重复注册子进程；SxS 激活上下文在调用进程内处理。未知 API 在回复的 `ReturnValue` 中返回 `STATUS_NOT_SUPPORTED`，与发送或接收本身失败不同。这里没有完整的双端 LPC 视图和捕获缓冲区实现；控制台由 ConDrv 与 console host 处理。
+
+## 按症状定位
+
+构建、CTest 套件和筛选方式见[测试](testing.md)。先记录调用 API、错误码、实例和 root，再选择对应场景；仅有一条可选接口探测失败的日志不足以判定根因。
+
+| 症状 | 先检查 | 回归入口 |
+| --- | --- | --- |
+| Win32 启动或 USER32 连接失败 | `csr_connect`、`csr_send`，区分映射、传输和 API 返回值 | `guest.csr`、[跨客户 Session](../tests/csr_session.py) |
+| 端口能连但调用失败 | bind 接口版本、语法、方法号、上下文所属关联 | `host.lrpc_codec`、`guest.lrpc_host`、`guest.lsa` |
+| 服务可见但启动失败或删除未完成 | 配置类型、账户、依赖、调度器注册、状态和未关闭句柄 | [独立 PE 服务](../tests/service_pe.sh) |
+| PID 不一致、宿主未退出或意外重启 | 是否同一 server、端点代次、其他客户及注册表 peer | [宿主生命周期](../tests/host_lifecycle.sh)、[server 异常退出](../tests/server_orphan.sh) |
+| 多应用代理串用或 PAC 等待期间 SCM 卡住 | 调用进程配置和代理 worker，区分端点解析与代理执行 | [代理隔离](../tests/proxy_isolation.py)、[PAC 与 SCM 并发](../tests/pac_scm.py) |

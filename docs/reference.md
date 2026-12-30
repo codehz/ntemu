@@ -1,40 +1,25 @@
-# 参考资料与本次会话查询记录
+# Windows x64 ABI 与加载器参考
 
-本文件整理实现 ntemu 时查阅/验证过的结构布局、Windows 加载器行为、来源链接和踩过的坑，避免后续重复查资料。
+本文用于对照 Windows DLL 的反汇编和启动日志。观察样本是 Windows 11 26H2 Business Editions 中文 x64 镜像（Pro，WIM 索引 3，build 26300.9457）。这里的 RVA、服务号和调用顺序只描述该样本，不能据此识别其他版本的 DLL。
 
-测试镜像：Windows 11 26H2 Business Editions 中文 x64 DVD
-（`zh-cn_windows_11_business_editions_version_26h2_x64_dvd_74d48a06.iso`），
-WIM 镜像 index 3 = Windows 11 Pro，build 26300，service pack build 9457。
+实现使用的[进程环境偏移](../src/abi/environment.hpp)、[回调编号](../src/abi/callbacks.hpp)和[类型定义](../src/common/nt.hpp)以源码为准。启动流程概览见[运行时架构](architecture.md)，镜像准备见[构建与运行](usage.md)。
 
 ## 来源链接
 
 | 用途 | 来源 |
 | --- | --- |
-| 参考实现（整体思路、syscall 绑定、对象/文件/进程/CSR/ConDrv 处理） | [everettjf/PocketNT](https://github.com/everettjf/PocketNT/tree/ef04433ca376ee73414b379b02f6bca28b013930)，本次参考的提交 `ef04433` |
-| PocketNT 架构说明 | [docs/architecture.md](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/docs/architecture.md) |
-| PocketNT 启动/PEB/TEB/KUSER_SHARED_DATA | [kernel/src/boot.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/boot.cpp) |
-| PocketNT seccomp/SIGSYS 与线程入口 | [kernel/src/trap.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/trap.cpp) |
-| PocketNT SSN 绑定与分发 | [kernel/src/syscall.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/syscall.cpp) |
-| PocketNT 地址空间模型 | [kernel/src/vm.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/vm.cpp)、[kernel/src/nt/vm.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/vm.cpp) |
-| PocketNT CSR SharedSection / ApiPort 替身 | [kernel/src/nt/csr.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/csr.cpp) |
-| PocketNT ConDrv/conhost 协议 | [kernel/src/nt/condrv.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/condrv.cpp) |
-| PocketNT 进程信息/Context/Token 处理 | [kernel/src/nt/process.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/process.cpp) |
-| PocketNT 系统信息/对象目录/NLS | [kernel/src/nt/system.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/system.cpp) |
-| PocketNT 文件/section 处理 | [kernel/src/nt/file.cpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/file.cpp) |
-| PocketNT NT 类型与状态码 | [kernel/src/nt.hpp](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt.hpp) |
+| 参考实现 | [PocketNT 架构](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/docs/architecture.md)、[启动环境](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/boot.cpp)、[服务号绑定](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/syscall.cpp)、[ConDrv](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/condrv.cpp) |
 | Windows 11 26H2 x64 `_KUSER_SHARED_DATA` 字段偏移 | [Vergilius Project](https://www.vergiliusproject.com/kernels/x64/windows-11/26h2/_KUSER_SHARED_DATA) |
 | `_KUSER_SHARED_DATA.SystemCall`（0x308）等字段说明 | [NtDoc](https://ntdoc.m417z.com/kuser_shared_data)、[m417z/ntdoc](https://github.com/m417z/ntdoc/blob/main/descriptions/kuser_shared_data.md) |
 | MS 官方 KUSER_SHARED_DATA 字段语义 | [MS Learn: KUSER_SHARED_DATA](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-kuser_shared_data) |
-| x64 `PEB`/`TEB`/`RTL_USER_PROCESS_PARAMETERS` 布局（本机核对） | 本机 Wine 11.23 头文件 `/usr/include/wine/windows/winternl.h`（[上游 winternl.h](https://gitlab.winehq.org/wine/wine/-/blob/master/include/winternl.h)） |
-| x64 `CONTEXT` / 段寄存器布局（本机核对） | 本机 `/usr/include/wine/windows/winnt.h`（[上游 winnt.h](https://gitlab.winehq.org/wine/wine/-/blob/master/include/winnt.h)） |
-| 旧版 KUSER_SHARED_DATA 对照 | 本机 `/usr/include/wine/windows/ddk/wdm.h`（[上游 wdm.h](https://gitlab.winehq.org/wine/wine/-/blob/master/include/ddk/wdm.h)） |
-| Windows 系统调用 stub / RVA 观察 | 本会话对 ISO 中 `Windows/System32/ntdll.dll`、`KernelBase.dll` 的 objdump 反汇编结果（build 26300.9457） |
+| PEB、TEB、进程参数和上下文 | Wine 11.23 头文件，参照上游 [winternl.h](https://gitlab.winehq.org/wine/wine/-/blob/master/include/winternl.h)、[winnt.h](https://gitlab.winehq.org/wine/wine/-/blob/master/include/winnt.h) |
+| 系统调用 stub、RVA 和控制台初始化 | 参考镜像 `Windows/System32/ntdll.dll`、`KernelBase.dll` 的 `objdump -d` 输出 |
 
 ## Windows x64 结构布局
 
 ### KUSER_SHARED_DATA（Win11 26H2，映射在 `0x7FFE0000`，一页）
 
-字段顺序与偏移以 Vergilius Project 26H2 页面为准，ntemu 实际填充的字段：
+初始化和时钟更新见 [setup_kusd](../src/boot/boot.cpp)，默认系统版本和 CPU 数见 [BootConfig](../src/boot/boot.hpp)。
 
 | 偏移 | 字段 | ntemu 中的值 |
 | --- | --- | --- |
@@ -55,6 +40,7 @@ WIM 镜像 index 3 = Windows 11 Pro，build 26300，service pack build 9457。
 | `0x2D6` | `CyclesPerYield` | 10 |
 | `0x2D8` | `ActiveConsoleId` | 1 |
 | `0x2E8` | `NumberOfPhysicalPages` | host 物理页数 |
+| `0x2F0` | `SharedDataFlags` | 设置 `0x40`，供 KernelBase 选择 ConDrv 控制台路径 |
 | `0x300` | `QpcFrequency`（LONGLONG） | `10000000` |
 | `0x308` | `SystemCall` | **0**，让 ntdll stub 走 `syscall` 而不是 `int 2e` |
 | `0x320` | `TickCount`（KSYSTEM_TIME） | boottime / 15.625ms |
@@ -62,8 +48,7 @@ WIM 镜像 index 3 = Windows 11 Pro，build 26300，service pack build 9457。
 | `0x3C0` | `ActiveProcessorCount` | 1 |
 | `0x3C4` | `ActiveGroupCount` | 1 |
 
-注意：Windows x64 的 ntdll syscall stub 读取的是 `byte [0x7FFE0308]`（`f6 04 25 08 03 fe 7f 01`），
-为 0 才执行 `syscall`，否则跳到 `int 2e`。如果这个字段未清零，会走进我们没有处理的 `int 2e`。
+`ntdll` 测试 `byte [0x7FFE0308]` 的最低位。置位会走 ntemu 不处理的 `int 2e` 分支，指令见下文。
 
 ### PEB（x64，`PEB64`）
 
@@ -160,9 +145,7 @@ Windows 代码的 `gs:[0x60]`（PEB）和宿主 TLS 可以共存；注意信号�
 | `0x408` / `0x40C` | `ProcessGroupId` / `LoaderThreads` |
 | `0x448` | Windows 11 的参数结构大小（ntemu 使用，后面跟字符串池） |
 
-关键实践：`ConsoleHandle = ~0ull`（detached）会让 KernelBase 的 `BaseDllInitialize` 跳过控制台初始化，
-从而不要求 `\Device\ConDrv`。当前实现已内置 ConDrv + console host（见 `src/console/`），
-顶层进程和子进程会按控制台策略创建或继承 console；detached 仍是显式可用的模式。
+`ConsoleHandle = ~0ull` 表示 detached，KernelBase 的 `BaseDllInitialize` 会跳过控制台初始化。它和标准句柄是否重定向是两件不同的事。
 
 ### AMD64 CONTEXT
 
@@ -204,9 +187,8 @@ c3                       ret
 
 - 绑定 SSN：遍历 `pe_exports`，只取 `Nt*` 名字，在 stub 前 32 字节内找到 `0f 05`，
   从 `4c 8b d1 b8 imm32` 或 `b8 imm32` 读立即数；也允许 `e9 rel32` 跳到共享 stub。
-- 本镜像 `ntdll.dll`：488 个 `Nt*` syscall stub（`[syscall] ntdll.dll: 488 services`）。
-- 捕捉方式：每个线程启用 Linux Syscall User Dispatch（`PR_SET_SYSCALL_USER_DISPATCH`），
-  guest 的 syscall 触发 `SIGSYS`。宿主调用放行范围和线程 selector 见 `src/runtime/trap.cpp`。
+- 参考镜像的 `ntdll.dll` 有 488 个可识别的 `Nt*` syscall stub，这是导出统计，不是实现数量。`win32u.dll` 另行绑定。
+- `syscall` 会把返回 RIP 写入 `rcx`、RFLAGS 写入 `r11`，所以处理器从 `r10` 而不是 `rcx` 取第一个参数。捕捉机制见 [trap.cpp](../src/runtime/trap.cpp)。
 - `SIGSYS` 中：`rax` = SSN（取低 16 位）；Windows x64 参数在 `r10, rdx, r8, r9`，第 5 个及以后在
   `[rsp+0x28]`、`[rsp+0x30]`…；返回值写回 `rax`。
 - 本镜像几个 SSN（可用来校验）：`NtAllocateVirtualMemory=0x18`，`NtContinue=0x43`，
@@ -236,12 +218,12 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 
 ### 进程初始化阶段加载器会做什么
 
-按实际运行顺序（`--log 2` 可复现）：
+以下是交互会话中观察到的典型顺序，可用 `./build/ntemu --log 2 build/tests/hello.exe` 对照。探测项会随程序和 DLL 变化。
 
-1. ntdll 读 PEB/ProcessParameters；`NtQueryPerformanceCounter`、一堆 `NtProtectVirtualMemory`
+1. ntdll 读 PEB/ProcessParameters，调用 `NtQueryPerformanceCounter`、多次 `NtProtectVirtualMemory`
    （只读页临时改为 RW 再改回）、`NtQueryVirtualMemory(MemoryImageInformation=6)`。
 2. ntdll 初始化会创建线程池完成端口、工作线程工厂和等待完成包。
-   注册表探测（现在由只读 regf hive 与 server overlay 提供）：
+   常见注册表探测：
    - `\Registry\Machine\System\CurrentControlSet\Control\Nls\CodePage`
    - `\Registry\MACHINE\System\CurrentControlSet\Control\Session Manager`
    - `\Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options`
@@ -257,9 +239,9 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 6. 初始化 NLS：`NtInitializeNlsFiles`（需要 `locale.nls`），`PEB->AnsiCodePageData` /
    `OemCodePageData`（`C_936.NLS`，zh-CN）/ `UnicodeCaseTableData`（`l_intl.nls`），
    必要时 `NtGetNlsSectionPtr`（码表/规范化表）。
-7. kernelbase 初始化时连接 csrss：打开 `\Sessions\1\Windows\SharedSection`，创建 section，
+7. KernelBase 初始化时连接模拟的 CSR，打开 `\Sessions\1\Windows\SharedSection`，
    `NtConnectPort(\Sessions\1\Windows\ApiPort)`，`NtMapViewOfSection` 映射 SharedSection，
-  后续通过 `NtAlpcSendWaitReceivePort` 发 CSR API 消息。需要 `src/services/csr.cpp` 的最小替身。
+   后续通过 `NtAlpcSendWaitReceivePort` 发 CSR API 消息。这里的 `1` 是交互会话 ID。
 8. 处理隐式 TLS：`NtSetInformationProcess(ProcessTlsInformation=0x23)` 把新 TLS 向量写回 TEB+`0x58`
    （`ThreadLocalStoragePointer`）。
 9. `NtContinue` → `RtlUserThreadStart` → exe 入口 → `ExitProcess` → `NtTerminateProcess`。
@@ -276,9 +258,7 @@ KernelBase 的 `BaseDllInitialize` 在 `ConsoleHandle` 为 0 / -2 / -3 时调用
 4. 对 Reference 句柄发 `NtDeviceIoControlFile(IOCTL_LAUNCH_SERVER=0x500037)` 启动 conhost
 
 失败会返回错误，最终 DllMain 返回 FALSE，进程以 `0xC0000142` (`STATUS_DLL_INIT_FAILED`) 结束。
-目前 ntemu 内置 `\Device\ConDrv`（server/reference/connect/input/output）与 console host，
-支持虚拟控制台屏幕、输入、核心控制台 API 以及宿主终端/隐藏控制台两种模式；detached 模式仍可通过
-`ConsoleHandle = ~0ull` 或控制台分配失败回退到宿主 fd。
+排查时先区分打开 ConDrv、创建 Reference 和启动 console host 哪一步失败，再看[控制台实现](../src/console/)。
 
 ### 对象路径 RootDirectory 语义
 
@@ -290,80 +270,11 @@ KernelBase 打开 `\Device\ConDrv\Server` 下的 `\Reference` 时，`OBJECT_ATTR
 另外 `NtCreateSection` 的 `ObjectAttributes` 可以为 NULL（匿名 section）；此时应返回成功且
 path 为空，不能返回 `STATUS_INVALID_PARAMETER`。
 
-## CSR SharedSection / ApiPort 替身
+## CSR 共享节与消息布局
 
-来源：PocketNT `kernel/src/nt/csr.cpp`（[链接](https://github.com/everettjf/PocketNT/blob/ef04433ca376ee73414b379b02f6bca28b013930/kernel/src/nt/csr.cpp)）。
-ntemu 在 kernel server 初始化 Session 命名空间时发布以下对象，由 `src/services/csr.cpp` 提供静态布局和客户端 ABI：
+这里记录调试时需要的地址约定。会话和调用语义见[用户态服务](services.md#csr启动期的另一条路径)，偏移常量见 [csr_layout.hpp](../src/abi/csr_layout.hpp)。
 
-- `SharedSection`：每实例一份 0x10000 字节的 `memfd`，`SEC_COMMIT`、`PAGE_READONLY`。填充后撤销可写映射并封印写入和大小变化；USER32 与按名称打开的视图共用该文件。
-- 命名对象：
-  - `\Sessions\1\Windows\SharedSection`（section）
-  - `\Sessions\1\Windows\ApiPort`（Port，csr = true）
-- “服务器地址”约定 `kServerBase = 0x7FF000000000`；section 内部指针都用这个基址。
-- 布局：
-  - offset 0：`PVOID ReadOnlyStaticServerData[16]`（一项一个 server dll）
-  - 之后 16 字节对齐的 `BASE_STATIC_SERVER_DATA`（0x1000 字节）：
-    - `+0x00` `C:\Windows`（UNICODE_STRING）
-    - `+0x10` `C:\Windows\system32`
-    - `+0x20` `\Sessions\1\BaseNamedObjects`
-    - `+0x30` WindowsMajorVersion=10，`+0x32` Minor=0，`+0x34` BuildNumber=26300
-    - `+0x170` `INIFILE_MAPPING` 指针（指向一块清零的 0x20 区域）
-    - `+0x9C8` TermsrvClientTimeZoneId = `~0u`
-    - `+0x9E8` 指向该 block 自身（kernelbase 用它重定位内部字符串指针）
-  - `ReadOnlyStaticServerData[1] = server_base + base_offset`
-- `NtConnectPort`：按 `PortName` 查找；写 `MaxMessageLength = 0x3B8`；
-  填写 `CSR_API_CONNECTINFO`：
-  `+0x00 SharedSectionBase`、`+0x08 SharedStaticServerData`、`+0x10 SharedSectionHeap=0`、
-  `+0x28 ServerProcessId=0x1F0`；返回 Port 句柄。
-- `NtAlpcSendWaitReceivePort`：`PORT_MESSAGE`（x64）中
-  `TotalLength=+0x02`、`Type=+0x04`、`ApiNumber=+0x30`、`ReturnValue=+0x34`、`Data=+0x40`；
-  当前处理的 CSR API：`0x00000000` ClientConnect（为 USER32 返回可读的服务器共享数据，
-  支持控制台程序加载 USER32，不提供窗口或桌面服务）、`0x0001001E`
-  SxsCreateActivationContext（复用 `PEB->ActivationContextData`，缺失时返回 `STATUS_RESOURCE_NAME_NOT_FOUND`）。`process.exe` 中 KERNELBASE 在 `NtCreateUserProcess` 后发送 `1:29`（总长 `0x258`），需确认成功，否则会终止刚创建的子进程。未识别的 API 编号返回 `STATUS_NOT_SUPPORTED`。
-  回包时把 `Type` 设为 `kLpcReply=2`，`ReturnValue` 写结果。
-
-## Rootfs / 镜像提取
-
-来源：ISO 文件本身（`zh-cn_windows_11_business_editions_version_26h2_x64_dvd_74d48a06.iso`），
-本会话使用 `7z` 提取 `sources/install.wim`，`wimlib-imagex` 列出/提取文件。
-
-- WIM 内镜像：`#1 Education`、`#2 Enterprise`、`#3 Pro`、`#4`…（本次用 index 3）。
-- 版本：Build 26300，Service Pack Build 9457，语言 zh-CN，Architecture x86_64。
-- **WIM 路径区分大小写**：真实路径是 `/Windows/System32/KernelBase.dll`（大写 B）、
-  `/Windows/System32/HOSTNAME.EXE`，而 `ntdll.dll`、`cmd.exe`、`conhost.exe` 小写。
-  提取前应先 `wimlib-imagex dir WIM INDEX` 并做大小写不敏感映射（见 `scripts/extract_rootfs.py`）。
-- `wimlib-imagex extract WIM INDEX 'Windows/System32/ntdll.dll' ... --dest-dir=rootfs
-  --preserve-dir-structure --no-acls --no-attributes`；路径相对且不带前导 `/`。
-- `scripts/extract_rootfs.py` 默认优先使用已有的 `.work/sources/install.wim`；缺少 WIM 时需明确传入 `--iso`。默认提取的文件包括：
-  - `Windows/System32/config/` 下的 `SYSTEM`、`SOFTWARE`、`SAM`、`SECURITY`、`DEFAULT` 和 `Users/Default/NTUSER.DAT`
-  - `ntdll.dll`、`kernel32.dll`、`KernelBase.dll`、`apisetschema.dll`
-  - `ucrtbase.dll`、`msvcrt.dll`、`kernel.appcore.dll`（真实 `cmd.exe` 需要）
-  - NLS：`C_936.NLS`、`C_1252.NLS`、`l_intl.nls`、`locale.nls` 和 `Windows/Globalization/Sorting/SortDefault.nls`
-  - `cmd.exe`、`conhost.exe`（ntemu 使用内置 console host）
-  -  `findstr.exe`、`where.exe`、`sort.exe`、中文资源、Winsock、WinHTTP、WinINet、curl 和 Python 测试所需的系统依赖，不含 Python 本身。
-  - 桌面程序、常用控件及其 WinSxS 清单、字体、文本排版和本地化资源。
-- 目录：`Users/user/{Desktop,Documents,Downloads,AppData/Local/Temp,AppData/Roaming}`、
-  `Users/Public`、`Temp`、`ProgramData`、`Program Files`、`Program Files (x86)`。
-- `C:` 映射 rootfs 根；`Z:` 映射宿主机 `/`。宿主路径可执行为 `Z:\...`。
-
-## 本地工具链与注意事项
-
-- 编译器：`g++ -std=c++20`；PE 测试程序用 `clang --target=x86_64-pc-windows-msvc -c` +
-  `lld-link /nologo /subsystem:console /entry:mainCRTStartup /nodefaultlib ...`，
-  使用 `/usr/lib/wine/x86_64-windows/` 下的 `libkernel32.a`；SEH 和 IOCP 用例还链接 `libntdll.a`，网络用例按需链接 `libws2_32.a`、`libwinhttp.a` 或 `libwininet.a`。
-  `winegcc` 默认产出的是 Unix 侧包装脚本/`.so`（wine 11 模式），不适合直接当 Windows PE 测试程序。
-- WSL/系统工具：`7z`、`wimlib-imagex`、`objdump`（`objdump -d --start-address=0x1800XXXXX ...` 可直接反汇编 PE）。
-- 解析 PE 导出表的脚本思路在 `.work/peinfo.py`（已随临时工作目录清理；需要时可按
-  PE 头 → OptionalHeader DataDirectory[0] → Export Directory → 三个数组重写）。
-- x64 `syscall` 指令会由硬件把 `rcx` 改成返回 RIP、`r11` 改成 RFLAGS，因此 SIGSYS 中
-  第 1 个参数必须取 `r10`（ntdll stub 已执行 `mov r10, rcx`）。
-- `NtAllocateVirtualMemory` 路径：`MEM_COMMIT` 且 base=0 时自动当作 `MEM_RESERVE|MEM_COMMIT`；
-  `MEM_RELEASE` 必须整块释放；保留区 `mprotect(PROT_NONE)`，提交时再 `mprotect`。
-- 宿主机 stdout 是 tty/管道时，`NtWriteFile` 走 `read/write`；重定向到普通文件时走
-  `pread/pwrite`，文件位置从 0 开始。`GetFileType` 通过 `NtQueryVolumeInformationFile`
-  （FileFsDeviceInformation class 4）区分 disk/pipe。
-- `ctest --test-dir build -L '^smoke$'` 检查 `build/tests/hello.exe` 输出和 `build/tests/hello_exit.exe` 的退出码 42。
-  仅当默认路径 `rootfs/Windows/System32/cmd.exe` 存在时才检查真实 cmd 回显；即使设置 `NTEMU_ROOT`，此判断仍看默认路径。
-- 未绑定服务在 `--log >= 1` 时首次触发会提示；
-  判断影响时需检查调用者是否有回退路径，不能只统计日志次数。
-  当前缺口清单见 [gaps.md](gaps.md)。
+- [csr_create_section](../src/services/csr.cpp) 为每个 Session 填充并封印一个 `0x10000` 字节的 `memfd`。节内的指针按约定的 `kServerBase` 编码，并非本地映射地址。
+- 起始处是 `ReadOnlyStaticServerData[16]`。索引 1 指向按 16 字节对齐的 `BASE_STATIC_SERVER_DATA`。其 `+0x00`、`+0x10`、`+0x20` 是 Windows 根目录、系统目录和该 Session 的命名对象目录。KernelBase 用 `+0x9E8` 的自身指针重定位内部字符串。
+- `NtConnectPort` 的 `CSR_API_CONNECTINFO`：`+0x00` 和 `+0x08` 分别指向共享节和起始处的静态表，`+0x28` 是模拟的 CSR 进程 ID。最大消息长度 `0x3B8`。
+- x64 CSR 消息从 `PORT_MESSAGE` 开始。`+0x30` 的 `ApiNumber` 高 16 位是 server DLL 索引，低 16 位是 API 编号；`+0x34` 是 `ReturnValue`，`+0x40` 开始是参数体。即使传输成功，仍须检查 `ReturnValue`。例如 `NtCreateUserProcess` 成功后，KernelBase 还会发送 basesrv 创建通知；这一步失败也可能导致子进程被终止。
