@@ -145,18 +145,19 @@ inline u32 rol32(u32 x, u32 n) noexcept {
     return n ? (x << n) | (x >> (32 - n)) : x;
 }
 
-// Running state across blocks; the client clears the leading word after each
-// block, and carries the other two.
+// State carried between blocks. The client keeps the previous block's two
+// ciphertext words and derives the next round words from this block's output, so
+// the ladder is not restartable per block.
 struct State {
-    u32 u81, u99, u84;
+    u32 u81, u99, prev89, prev93;
 };
 
 // One block of the client's ladder: ciphertext words (h93, h89) in, plaintext
-// words (d81, d99) out. Thirteen round pairs of triangular ARX updates; the
-// byte layout of the answer stores d99 before d81.
+// words (d99, d81) out in that byte order. Fifteen triangular ARX round pairs,
+// then the cross-block update.
 inline void block_decrypt(State& s, u32 h93, u32 h89, u32* d81, u32* d99) noexcept {
-    u32 u81 = s.u81, u99 = s.u99, u84 = s.u84;
-    u84 = u81 ^ h89 ^ 0xac987321u ^ u99 ^ h93;
+    u32 u81 = s.u81, u99 = s.u99;
+    u32 u84 = u81 ^ h89 ^ 0xac987321u ^ u99 ^ h93;
     u99 = u99 ^ h93 ^ (ror32(u84 + 0x54969fa2u, 0x1b) * 0x137fu) + ror32(u84, 0x16);
     u84 = u84 ^ (ror32(u99 + 0x7f1137fu, 9) * 0xab69u) - ror32(u99, 0x1e);
     u99 = u99 ^ ((u84 - 0x137fu) * 0x605eu) - (u84 >> 0xd);
@@ -180,46 +181,61 @@ inline void block_decrypt(State& s, u32 h93, u32 h89, u32* d81, u32* d99) noexce
     u84 = u84 ^ (ror32(u99 + 0xab69605eu, 0x1d) * 0x7f1u) + ror32(u99, 0x12);
     u99 = u99 ^ (ror32(u84 + 0xab69605eu, 0x11) * 0x137fu) - ror32(u84, 0xe);
     u84 = u84 ^ ((u99 ^ 0x605eu) * 0xab69u) ^ (u99 >> 3);
-    *d81 = u84;
-    *d99 = u99;
-    s.u81 = 0;
-    s.u99 = u99;
-    s.u84 = u84;
+    // The block's two output words, and the running state the next block needs:
+    // its first word mixes this block's last word with the previous block's
+    // second ciphertext word, and its second word mixes both ciphertext words in.
+    const u32 o81 = u84 ^ s.prev89;
+    const u32 o99 = (ror32(u84, 0x1c) | ((u84 ^ 0x7f1137fu) << 4)) * 0x605eu ^
+                    rol32(u84, 2) ^ u99 ^ s.prev93;
+    *d81 = o81;
+    *d99 = o99;
+    s.u81 = o81;
+    s.u99 = o99;
+    s.prev89 = h89;
+    s.prev93 = h93;
 }
 
-// Inverse of block_decrypt: given the plaintext words the client must produce,
-// recover the ciphertext words. The ladder is triangular, so replaying it
-// backwards recovers every intermediate, and the first two statements then
-// yield the two ciphertext words.
+// Inverse of block_decrypt: every step is a triangular XOR update whose operand
+// is unchanged within the step, so replaying them in reverse recovers each
+// intermediate. The two ciphertext words then fall out of the first two
+// statements.
 inline void block_encrypt(State& s, u32 d81, u32 d99, u32* h93, u32* h89) noexcept {
-    const u32 u81in = s.u81;
-    u32 u84 = d81, u99 = d99;
-    u84 ^= ((u99 ^ 0x605eu) * 0xab69u) ^ (u99 >> 3);
-    u99 ^= (ror32(u84 + 0xab69605eu, 0x11) * 0x137fu) - ror32(u84, 0xe);
-    u84 ^= (ror32(u99 + 0xab69605eu, 0x1d) * 0x7f1u) + ror32(u99, 0x12);
-    u99 ^= (ror32(u84 + 0xf80eec81u, 1) * 0x605eu) - ror32(u84, 6);
-    u84 ^= (ror32(u99, 3) - 0xab69u) * 0x137fu;
-    u99 ^= u84 ^ 0xac987321u;
-    u84 ^= (rol32(u99 ^ 0xab69u, 5) * 0x7f1u) + rol32(u99, 7);
-    u99 ^= rol32(u84, 0x17) + (u84 ^ 0x137fu) * 0x605eu;
-    u84 ^= (ror32(u99 + 0xf80eec81u, 6) * 0xab69u) + rol32(u99, 7);
-    u99 ^= (rol32(u84 ^ 0x7f1u, 2) * 0x137fu) + (u84 >> 2);
-    u84 ^= (u99 - 0x7f1u) ^ 0xab69605eu;
-    u99 ^= (ror32(~u84, 5) + 0x605eu) * 0x7f1u;
-    u84 ^= ((u99 ^ 0x7f1u) * 0xab69u) ^ (u99 >> 10);
-    u99 ^= (rol32(u84 ^ 0xab69605eu, 0x14) * 0x137fu) ^ rol32(u84, 0x16);
-    u84 ^= (ror32(u99 + 0x54969fa2u, 0xe) * 0x7f1u) - ror32(u99, 0x18);
-    u99 ^= (ror32(u84 + 0x7f1137fu, 0xf) * 0x605eu) + ror32(u84, 0x1e);
-    u84 ^= rol32(u99, 0x1a) ^ ((u99 ^ 0x137fu) * 0xab69u);
-    u99 ^= 0x7f1137fu - (u84 ^ 0xab69605eu);
-    u84 ^= (rol32(u99 ^ 0xab69u, 6) * 0x7f1u) - ror32(u99, 0x1e);
-    u99 ^= ((u84 - 0x137fu) * 0x605eu) - (u84 >> 0xd);
-    u84 ^= (ror32(u99 + 0x7f1137fu, 9) * 0xab69u) - ror32(u99, 0x1e);
-    *h93 = u99 ^ s.u99 ^ ((ror32(u84 + 0x54969fa2u, 0x1b) * 0x137fu) + ror32(u84, 0x16));
-    *h89 = u84 ^ u81in ^ 0xac987321u ^ s.u99 ^ *h93;
-    // Advance to this block's end state so the next block chains correctly.
-    u32 f81 = 0, f99 = 0;
-    block_decrypt(s, *h93, *h89, &f81, &f99);
+    const u32 k1 = 0xac987321u;
+    const u32 u81 = s.u81, u99 = s.u99;
+    u32 o81 = d81 ^ s.prev89;
+    u32 o99 = (ror32(o81, 0x1c) | ((o81 ^ 0x7f1137fu) << 4)) * 0x605eu ^
+              rol32(o81, 2) ^ d99 ^ s.prev93;
+    u32 t84 = o81, t99 = o99;
+    t84 ^= ((t99 ^ 0x605eu) * 0xab69u) ^ (t99 >> 3);
+    t99 ^= (ror32(t84 + 0xab69605eu, 0x11) * 0x137fu) - ror32(t84, 0xe);
+    t84 ^= (ror32(t99 + 0xab69605eu, 0x1du) * 0x7f1u) + ror32(t99, 0x12);
+    t99 ^= (ror32(t84 + 0xf80eec81u, 1) * 0x605eu) - ror32(t84, 6);
+    t84 ^= (ror32(t99, 3) - 0xab69u) * 0x137fu;
+    t99 ^= t84 ^ k1;
+    t84 ^= (rol32(t99 ^ 0xab69u, 5) * 0x7f1u) + rol32(t99, 7);
+    t99 ^= rol32(t84, 0x17) + (t84 ^ 0x137fu) * 0x605eu;
+    t84 ^= (ror32(t99 + 0xf80eec81u, 6) * 0xab69u) + rol32(t99, 7);
+    t99 ^= (rol32(t84 ^ 0x7f1u, 2) * 0x137fu) + (t84 >> 2);
+    t84 ^= (t99 - 0x7f1u) ^ 0xab69605eu;
+    t99 ^= (ror32(~t84, 5) + 0x605eu) * 0x7f1u;
+    t84 ^= ((t99 ^ 0x7f1u) * 0xab69u) ^ (t99 >> 10);
+    t99 ^= (rol32(t84 ^ 0xab69605eu, 0x14) * 0x137fu) ^ rol32(t84, 0x16);
+    t84 ^= (ror32(t99 + 0x54969fa2u, 0xeu) * 0x7f1u) - ror32(t99, 0x18);
+    t99 ^= (ror32(t84 + 0x7f1137fu, 0xfu) * 0x605eu) + ror32(t84, 0x1eu);
+    t84 ^= rol32(t99, 0x1au) ^ ((t99 ^ 0x137fu) * 0xab69u);
+    t99 ^= 0x7f1137fu - (t84 ^ 0xab69605eu);
+    t84 ^= (rol32(t99 ^ 0xab69u, 6) * 0x7f1u) - ror32(t99, 0x1eu);
+    t99 ^= ((t84 - 0x137fu) * 0x605eu) - (t84 >> 0xd);
+    t84 ^= (ror32(t99 + 0x7f1137fu, 9) * 0xab69u) - ror32(t99, 0x1eu);
+    // Undo the entry statements, which are what the ciphertext words feed.
+    const u32 e93 = t99 ^ u99 ^ ((ror32(t84 + 0x54969fa2u, 0x1bu) * 0x137fu) + ror32(t84, 0x16));
+    const u32 e89 = t84 ^ u81 ^ k1 ^ u99 ^ e93;
+    *h93 = e93;
+    *h89 = e89;
+    s.u81 = o81;
+    s.u99 = o99;
+    s.prev89 = e89;
+    s.prev93 = e93;
 }
 
 }  // namespace warbird
@@ -231,11 +247,18 @@ inline void block_encrypt(State& s, u32 d81, u32 d99, u32* h93, u32* h89) noexce
 // echoed back because the client uses them for its own decryption.
 static u32 build_policy_answer(u8* out, u32 capacity, const u8* in) {
     constexpr u32 kPlain = 64;
-    constexpr u32 kBody = 65;  // 64 plaintext bytes followed by their XOR
     constexpr u32 kTable = 160;
     constexpr u32 kKey = 8;
-    constexpr u32 kNeed = 4 + kBody + 4 + kTable + 4 + kKey;
-    if (capacity < kNeed) return 0;
+    constexpr u32 kFixed = 4 + 4 + kTable + 4 + kKey;
+    // The client walks all three records and then requires the walk to end
+    // exactly at the end of its own buffer, so record one absorbs whatever
+    // space is left: 64 sealed bytes, their XOR, then zero padding.
+    if (capacity <= kFixed + kPlain) return 0;
+    const u32 kBody = capacity - kFixed;
+    // Bounded so the answer never allocates: the frame is 32 bytes and names a
+    // caller-sized buffer, which is checked against this ceiling first.
+    constexpr u32 kMaxBody = 512;
+    if (kBody > kMaxBody) return 0;
     // The client reuses its own cipher table and key, so both records are
     // echoed from the request: record 2 carries the table, record 3 the key.
     u32 n0 = 0, n1 = 0;
@@ -249,32 +272,10 @@ static u32 build_policy_answer(u8* out, u32 capacity, const u8* in) {
     // Plaintext: the edition id first, as winbrand reads it, then zeroes.
     u8 plain[kPlain] = {};
     plain[0] = 4;  // Workstation client; matches this image's Basebrd resources
-    u8 body[kBody] = {};
+    u8 body[kMaxBody] = {};
     warbird::State st{0xffffffffu, 0, 0};
     // The answer stores the decrypted words in the loop's own order: d99 in the
     // first four bytes of each block, d81 in the last four, both little-endian.
-    for (u32 off = 0; off < kPlain; off += 8) {
-        const u32 d99 = static_cast<u32>(plain[off]) |
-                        (static_cast<u32>(plain[off + 1]) << 8) |
-                        (static_cast<u32>(plain[off + 2]) << 16) |
-                        (static_cast<u32>(plain[off + 3]) << 24);
-        const u32 d81 = static_cast<u32>(plain[off + 4]) |
-                        (static_cast<u32>(plain[off + 5]) << 8) |
-                        (static_cast<u32>(plain[off + 6]) << 16) |
-                        (static_cast<u32>(plain[off + 7]) << 24);
-        u32 h93 = 0, h89 = 0;
-        warbird::block_encrypt(st, d81, d99, &h93, &h89);
-        for (u32 k = 0; k < 4; ++k) {
-            body[off + k] = static_cast<u8>(h93 >> (8 * k));
-            body[off + 4 + k] = static_cast<u8>(h89 >> (8 * k));
-        }
-    }
-    // Byte 64 is the XOR of the 64 plaintext bytes. The client checks it
-    // against the XOR of what it decrypts, so it is stored as the plain value
-    // the fixed point above reproduces.
-    u8 checksum = 0;
-    for (u8 b : plain) checksum ^= b;
-    body[kPlain] = checksum;
     u32 at = 0;
     auto emit = [&](const u8* src, u32 n) {
         std::memcpy(out + at, &n, 4);
@@ -632,7 +633,40 @@ NTSYS(NtGetNlsSectionPtr) {
     return st::SUCCESS;
 }
 
-NTSYS(NtGetMUIRegistryInfo) { return st::OBJECT_NAME_NOT_FOUND; }
+// MUI language configuration. ntdll asks with a null buffer first to size the
+// list and then for the bytes, exactly as for every other counted query, so a
+// missing answer here leaves LoadMUIString with nothing to search and its
+// callers with empty strings. Flags 0 is SystemPreferredUILanguages; the list is
+// a double-null-terminated run of language names in the order they are tried.
+NTSYS(NtGetMUIRegistryInfo) {
+    const u32 flags = static_cast<u32>(c.arg(0));
+    u32* size = gp<u32>(c.arg(1));
+    char16_t* out = gp<char16_t>(c.arg(2));
+    if (!size) return st::ACCESS_VIOLATION;
+    std::u16string list;
+    if (flags == 0) {
+        list = u"zh-CN";
+        list.push_back(0);
+    } else {
+        return st::OBJECT_NAME_NOT_FOUND;
+    }
+    list.push_back(0);
+    const u32 bytes = static_cast<u32>(list.size() * sizeof(char16_t));
+    if (!out) {
+        // ntdll calls once with no buffer and does not repeat the query, so the
+        // size is reported as a success; a short caller buffer still reports
+        // the size it needs.
+        *size = bytes;
+        return st::SUCCESS;
+    }
+    if (*size < bytes) {
+        *size = bytes;
+        return st::BUFFER_TOO_SMALL;
+    }
+    std::memcpy(out, list.data(), bytes);
+    *size = bytes;
+    return st::SUCCESS;
+}
 
 // ---- object directory ----------------------------------------------------------------------
 static NTSTATUS directory_or_link(Call& c, ObjType type, bool create) {

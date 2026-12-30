@@ -80,19 +80,20 @@ static void policy_status(void) {
     pi.input_size = used;
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0 && need == 0x20);
     {
-        // Walk the three answer records and check their framing.
+        // The client walks the three answer records and requires the walk to end
+        // exactly at the end of the buffer it offered, so the answer fills it.
+        // Record one absorbs the slack: 64 sealed bytes, their XOR, then zeroes.
         unsigned long at = 0;
-        const unsigned long sizes[3] = {65, 0xa0, 8};
         for (int block = 0; block < 3; ++block) {
             unsigned long n = 0;
             for (int byte = 0; byte < 4; ++byte) n |= (unsigned long)output[at + byte] << (8 * byte);
-            CHECK(n == sizes[block]);
+            CHECK(n != 0);
             at += 4 + n;
+            if (block == 0) CHECK(n >= 65);
+            if (block == 1) CHECK(n == 0xa0);
+            if (block == 2) CHECK(n == 8);
         }
-        // The plaintext is reproduced by the client's own ladder; here the
-        // checksum byte at offset 64 has to equal the XOR of the 64 body bytes
-        // once decrypted, which the answer builder guarantees by construction.
-        CHECK(at <= sizeof(output));
+        CHECK(at == sizeof(output));
     }
 
     // Version is not inspected by the dispatcher.
