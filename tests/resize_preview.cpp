@@ -112,7 +112,32 @@ static void check_menu(int dpi) {
     assert(!mask.enabled());
 }
 
+static void check_buffer_edges() {
+    // Regedit View at 200%: 265 guest rows occupy 133 logical units.
+    BufferAxis menu{265, 266, true, 2};
+    assert(menu.sample(261) == 261 && menu.sample(262) == 262);
+    assert(menu.sample(263) == 262); // padding, not the first stroke row
+    assert(menu.sample(264) == 263 && menu.sample(265) == 264);
+    assert(menu.edge(262) == 262 && menu.edge(263) == 264);
+    BufferAxis window{287, 288, true, 0};
+    assert(window.sample(286) == 286 && window.sample(287) == 286);
+    BufferAxis shrink{301, 300, true, 3};
+    assert(shrink.sample(296) == 296 && shrink.sample(297) == 298 && shrink.sample(299) == 300);
+    // A one-pixel source repaint must update exactly its destination samples,
+    // including a repeated padding pixel or an omitted row on shrink.
+    for (auto axis : {menu, window, shrink, BufferAxis{301, 300, true, 0}, BufferAxis{53, 54, true, 1}}) {
+        assert(axis.edge(0) == 0 && axis.edge(axis.src) == axis.dst);
+        for (int x = 0; x < axis.dst; ++x) {
+            int s = axis.sample(x);
+            assert(s >= 0 && s < axis.src);
+            assert(axis.edge(s) <= x && x < axis.edge(s + 1));
+            if (x < axis.direct()) assert(s == x);
+        }
+    }
+}
+
 int main() {
+    check_buffer_edges();
     DisplayPacket state{};
     state.style = 0x00cf0000;
     // Distinct nonzero texels make skipped, displaced and transparent

@@ -14,6 +14,29 @@ inline int caption_alpha_side(const DisplayPacket& state, const DisplayPacket& p
     return m.caption && pixels.width > 2*m.border && pixels.height >= m.border + m.caption ? m.border : 0;
 }
 
+// Native Wayland buffers can gain or lose pixels in the round trip through
+// logical units. Keep a menu's trailing stroke intact, repeating or dropping
+// padding immediately before it. Ordinary windows extend their last pixel on
+// growth and keep that pixel on shrink. Damage edges use the same partition.
+struct BufferAxis {
+    int src, dst, tail;
+    bool native;
+
+    BufferAxis(int from, int to, bool aligned, int border)
+        : src(from), dst(to), tail(border && std::min(from, to) > border ? border : int(from > to)),
+          native(aligned) {}
+
+    int direct() const { return src == dst ? src : std::min(src, dst) - tail; }
+    int edge(int n) const {
+        if (!native) return (int64_t(n) * dst + src - 1) / src;
+        return n >= src - tail ? n + (dst - src) : std::min(n, dst - tail);
+    }
+    int sample(int n) const {
+        if (!native) return int64_t(n) * src / dst;
+        return n >= dst - tail ? n + (src - dst) : std::min(n, src - tail - 1);
+    }
+};
+
 // Source coordinates always refer to a real frame, never to a previous preview.
 // Keep the caption buttons anchored independently of the client right edge.
 struct PreviewGrid {

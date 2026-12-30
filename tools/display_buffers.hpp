@@ -160,25 +160,15 @@ struct DisplayBuffers {
         for (auto& slot : slots) slot.stale.add(d);
     }
 
-    // A whole logical surface unit can span several guest pixels. Absorb
-    // round-trip error at the trailing edge, keeping the outermost border
-    // even when rounding down. Only a real DPI conversion resamples content.
-    struct Axis {
-        int src, dst;
-        bool native;
-
-        int edge(int n) const {
-            if (!native) return (int64_t(n) * dst + src - 1) / src;
-            return n >= src ? dst : std::min(n, dst - 1);
-        }
-        int sample(int n) const {
-            if (!native) return int64_t(n) * src / dst;
-            return n == dst - 1 ? src - 1 : std::min(n, src - 1);
-        }
-    };
+    int menu_border() const {
+        if (source_visual.role != WindowRole::Menu) return 0;
+        // Classic menus have a single device-pixel outline. UxTheme scales it.
+        return source_visual.color ? frame_px(1, source_dpi) : 1;
+    }
 
     Damage aligned(Damage d, int w, int h) const {
-        Axis x{width, w, true}, y{height, h, true};
+        int border = menu_border();
+        BufferAxis x{width, w, true, border}, y{height, h, true, border};
         return {x.edge(d.left), y.edge(d.top), x.edge(d.right), y.edge(d.bottom)};
     }
 
@@ -190,9 +180,11 @@ struct DisplayBuffers {
                  slot.stale : Damage{0, 0, width, height};
         slot.visual = source_visual;
         slot.masked = false;
-        Axis horizontal{width, w, native}, vertical{height, h, native};
+        int border = menu_border();
+        BufferAxis horizontal{width, w, native, border}, vertical{height, h, native, border};
         int left = horizontal.edge(d.left), right = horizontal.edge(d.right);
         int bottom = vertical.edge(d.bottom);
+        int end = std::min(right, horizontal.direct());
         for (int y = vertical.edge(d.top); y < bottom; ++y) {
             auto dst = slot.storage.pixels + y * w;
             int sy = vertical.sample(y);
@@ -202,12 +194,12 @@ struct DisplayBuffers {
                 return !slot.argb || x < side || x >= width-side ? src[x] : src[x] | 0xff000000u;
             };
             if (native || w == width) {
-                int end = right == w && w != width ? std::min(w, width) - 1 : right;
-                if (!slot.argb) memcpy(dst + left, src + left, (end - left) * 4);
-                else if (!side) {
+                if (!slot.argb) {
+                    if (left < end) memcpy(dst + left, src + left, (end - left) * 4);
+                } else if (!side) {
                     for (int x = left; x < end; ++x) dst[x] = src[x] | 0xff000000u;
                 } else for (int x = left; x < end; ++x) dst[x] = pixel(x);
-                if (end < right) std::fill(dst + end, dst + right, pixel(width - 1));
+                for (int x = std::max(left, end); x < right; ++x) dst[x] = pixel(horizontal.sample(x));
             } else for (int x = left; x < right; ++x) dst[x] = pixel(horizontal.sample(x));
             if (caret_mask && y >= vertical.edge(caret.top) && y < vertical.edge(caret.bottom))
                 for (int x = std::max(left, horizontal.edge(caret.left)); x < std::min(right, horizontal.edge(caret.right)); ++x)
