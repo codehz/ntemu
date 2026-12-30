@@ -2,6 +2,7 @@
 #include "abi/environment.hpp"
 #include <algorithm>
 #include <unordered_map>
+#include <vector>
 #include "callback.hpp"
 #include "gdi/gdi.hpp"
 #include "csr.hpp"
@@ -31,9 +32,29 @@ NTSYS(NtUserGetComboBoxInfo) {
     auto& vm = AddressSpace::get();
     auto shared = user_view();
     if (!shared || !vm.writable(c.arg(1), sizeof(Info)) || *gp<u32>(c.arg(1)) != sizeof(Info)) return 0;
-    auto& w = shared->windows[u16(c.arg(0))];
-    if (!w.handle || w.handle != c.arg(0) || w.tid != t_self->tid || w.fnid != 0x2a2 ||
-        !vm.readable(w.client_extra, 8)) return 0;
+    const u64 hwnd = c.arg(0);
+    const auto& w = shared->windows[u16(hwnd)];
+    if (!hwnd || w.handle != hwnd || w.tid != t_self->tid || w.pid != process().pid) return 0;
+    if (w.fnid != 0x2a2) {
+        // COMCTL32 v6 and custom controls own their extra bytes. Ask their
+        // current WndProc instead of interpreting them as USER32 state.
+        // Keep the guard through NtCallbackReturn: a forwarded query can
+        // reenter GetComboBoxInfo, including indirectly via another HWND.
+        static thread_local std::vector<u64> pending;
+        if (std::find(pending.begin(), pending.end(), hwnd) != pending.end()) return 0;
+        WindowRequest request{WindowOp::Lookup};
+        request.window.hwnd = hwnd;
+        auto reply = client().window(request);
+        if (reply.error || reply.window.hwnd != hwnd) return 0;
+        constexpr u32 cb_getcomboboxinfo = 0x0164;
+        pending.push_back(hwnd);
+        return call_window_proc(c, reply.window, cb_getcomboboxinfo, 0, c.arg(1),
+            [](Call&, u64 result) -> u64 {
+                pending.pop_back();
+                return result != 0;
+            });
+    }
+    if (w.extra < window_extra_size(sizeof(u64)) || !vm.readable(w.client_extra, sizeof(u64))) return 0;
     // Win11 USER32's COMBOBOX structure contains two client rectangles
     // and mapped tagWND pointers for the edit and dropdown list.
     auto state = *gp<u64>(w.client_extra);

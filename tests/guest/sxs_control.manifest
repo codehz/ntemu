@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity name="Test.Sxs" version="1.2.3.4" processorArchitecture="amd64" type="win32"/>
+  <file name="sxs_control.dll">
+    <windowClass>SxsWidget</windowClass>
+    <windowClass versioned="no">SxsPlain</windowClass>
+  </file>
+</assembly>

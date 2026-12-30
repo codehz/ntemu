@@ -33,6 +33,8 @@ __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_
 __declspec(dllimport) HANDLE GetDlgItem(HANDLE, int);
 __declspec(dllimport) BOOL IsWindowEnabled(HANDLE);
 __declspec(dllimport) HANDLE FindWindowExW(HANDLE, HANDLE, const WORD*, const WORD*);
+typedef struct { DWORD size; int item[4], button[4]; DWORD state; HANDLE combo, edit, list; } ComboInfo;
+__declspec(dllimport) BOOL GetComboBoxInfo(HANDLE, ComboInfo*);
 __declspec(dllimport) LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) const WORD *GetCommandLineW(void);
@@ -84,7 +86,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR id, LONG_PTR
         target = SendMessageW(family, CB_FINDSTRINGEXACT, -1, (LONG_PTR)L"Consolas");
         CHECK(target >= 0 && target != SendMessageW(family, CB_GETCURSEL, 0, 0));
         HANDLE list = FindWindowExW(family, 0, L"ComboLBox", 0);
-        CHECK(list);
+        ComboInfo info = {sizeof(info)};
+        CHECK(list && GetComboBoxInfo(family, &info) && info.combo == family && info.list == list);
         CHECK(SendMessageW(family, CB_SETTOPINDEX, target, 0) != -1);
         int r[4];
         CHECK(SendMessageW(list, LB_GETITEMRECT, target, (LONG_PTR)r) != -1);
