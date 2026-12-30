@@ -237,8 +237,13 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            ss.release(conn.pid, id);
-            reply_status(conn, st::SUCCESS);
+            auto obj = ss.find_object(id);
+            if (obj && obj->type == ObjType::File) {
+                ss.files.release(*this, conn, id);
+            } else {
+                ss.release(conn.pid, id);
+                reply_status(conn, st::SUCCESS);
+            }
             break;
         }
         case Op::JobControl:

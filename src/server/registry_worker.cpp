@@ -104,7 +104,7 @@ bool RegistryWorker::elect(const std::string& dir) {
 }
 
 void RegistryWorker::accept_peer(Server& srv) {
-    int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+    int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (fd < 0) return;
     if (!same_user(fd)) {
         ::close(fd);

@@ -97,6 +97,7 @@ struct Server {
     void init_namespace();
 
     void reply(Conn& conn, BufOut& o, int fd = -1);
+    void flush_reply(Conn&);
 
     void reply_status(Conn& conn, NTSTATUS s);
 

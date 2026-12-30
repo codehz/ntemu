@@ -385,12 +385,13 @@ int run_server(const std::string& socket_path, const std::string& root) {
         return 1;
     }
     srv->init_namespace();
-    if (!srv->registry.start(root)) {
+    if (!srv->registry.start(root) || !srv->ss.files.start()) {
         delete srv;
         ::close(lfd);
         ::unlink(socket_path.c_str());
         return 1;
     }
+    srv->watch_fd(srv->ss.files.ready);
     srv->watch_fd(srv->registry.ready);
     if (srv->registry.listener >= 0) srv->watch_fd(srv->registry.listener);
     srv->watch_fd(lfd);
@@ -478,6 +479,10 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 break;
             }
             if (display_event) continue;
+            if (fd == srv->ss.files.ready) {
+                srv->ss.files.complete(*srv);
+                continue;
+            }
             if (fd == srv->registry.ready) {
                 srv->registry.complete(*srv);
                 continue;
@@ -487,7 +492,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
                 continue;
             }
             if (fd == lfd) {
-                int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
+                int cfd = ::accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
                 if (cfd >= 0) {
                     auto c = std::make_unique<Conn>();
                     c->fd = cfd;
@@ -523,6 +528,10 @@ int run_server(const std::string& socket_path, const std::string& root) {
             Conn& conn = *it->second;
             if (events[i].events & (EPOLLHUP | EPOLLERR)) {
                 srv->close_conn(fd);
+                continue;
+            }
+            if (conn.delayed) {
+                if (events[i].events & EPOLLOUT) srv->flush_reply(conn);
                 continue;
             }
             if (events[i].events & EPOLLIN) {
@@ -567,7 +576,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
             (had_client ? idle_since != Clock::time_point{} && now2 - idle_since >= grace
                         : now2 - started >= std::chrono::seconds(5)))
             srv->registry.accept_peer(*srv);
-        if (!has_clients(false)) {
+        if (!has_clients(false) && srv->ss.files.idle()) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= grace) {

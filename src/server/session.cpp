@@ -145,6 +145,11 @@ std::shared_ptr<Object> ObjectStore::retire(u64 id) {
 }
 
 void KernelState::drop_if_unused(u64 objid) {
+    // Keep implicit closes registered until they reach their place in path order.
+    if (auto f = find_object(objid); f && f->type == ObjType::File && !has_refs(objid) && files.defer_close(objid)) {
+        pin(objid);
+        return;
+    }
     auto obj = retire(objid);
     if (!obj) return;
     finalize_object(objid, obj);
@@ -180,17 +185,10 @@ void KernelState::finalize_object(u64 objid, const std::shared_ptr<Object>& obj)
         auto git = file_groups.find(f->key);
         if (git != file_groups.end()) {
             git->second.ids.erase(objid);
-            if (git->second.ids.empty()) {
-                if (git->second.delete_pending) {
-                    const char* path = git->second.host_path.c_str();
-                    struct stat sb {};
-                    if (!::stat(path, &sb) && FileId{sb.st_dev, sb.st_ino} == f->key) {
-                        if (f->directory) ::rmdir(path);
-                        else ::unlink(path);
-                    }
-                }
-                file_groups.erase(git);
-            }
+            auto& group = git->second;
+            bool remove = group.ids.empty() && group.delete_pending;
+            files.close_file(*f, remove ? std::move(group.host_path) : std::string{});
+            if (group.ids.empty()) file_groups.erase(git);
         }
     } else if (obj->type == ObjType::Pipe) {
         auto p = std::static_pointer_cast<ServerPipe>(obj);

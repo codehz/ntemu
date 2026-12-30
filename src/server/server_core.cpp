@@ -137,7 +137,41 @@ void Server::init_namespace() {
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {
-    if (!proto::send_message(conn.fd, Op(0), o.b, fd)) conn.dead = true;
+    // Synchronous protocol: at most one reply per connection. Own the fd
+    // while stalled; the caller may close its original as soon as we return.
+    if (conn.delayed || o.b.size() + 8 > proto::kMaxMessage) {
+        conn.dead = true;
+        return;
+    }
+    if (proto::send_message(conn.fd, Op(0), o.b, fd)) return;
+    if (errno != EAGAIN) {
+        conn.dead = true;
+        return;
+    }
+    auto pending = std::make_unique<Conn::Reply>();
+    if (fd >= 0 && (pending->fd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0) {
+        conn.dead = true;
+        return;
+    }
+    pending->bytes = std::move(o.b);
+    conn.delayed = std::move(pending);
+    epoll_event ev{};
+    ev.data.fd = conn.fd;
+    ev.events = EPOLLOUT;
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, conn.fd, &ev)) conn.dead = true;
+}
+
+void Server::flush_reply(Conn& conn) {
+    auto& r = *conn.delayed;
+    if (!proto::send_message(conn.fd, Op(0), r.bytes, r.fd)) {
+        if (errno != EAGAIN) conn.dead = true;
+        return;
+    }
+    conn.delayed.reset();
+    epoll_event ev{};
+    ev.data.fd = conn.fd;
+    ev.events = EPOLLIN;
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_MOD, conn.fd, &ev)) conn.dead = true;
 }
 
 void Server::reply_status(Conn& conn, NTSTATUS s) {
@@ -340,8 +374,10 @@ void Server::cleanup_process(ProcState& ps) {
     auto proc = ps.proc;
     KernelState::ExitIo io;
     ss.release_all(pid, stats ? &io : nullptr);
-    if (stats) sample_retention(pid, io);
-    signal_exit(*proc);
+    ss.files.after_release(pid, [this, pid, proc, io] {
+        if (stats) sample_retention(pid, io);
+        signal_exit(*proc);
+    });
 }
 
 void Server::close_conn(int fd) {

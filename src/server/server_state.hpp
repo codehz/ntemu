@@ -31,6 +31,7 @@
 #include <thread>
 #include <vector>
 #include "ipc.hpp"
+#include "file_worker.hpp"
 
 #include "boot.hpp"
 #include "kernel.hpp"
@@ -339,6 +340,12 @@ struct ProcState {
 };
 
 struct Conn {
+    struct Reply {
+        std::vector<u8> bytes;
+        int fd = -1;
+        ~Reply() { if (fd >= 0) ::close(fd); }
+    };
+    std::unique_ptr<Reply> delayed;
     u64 serial = 0;
     bool negotiated = false;
     bool registry_peer = false;
@@ -475,6 +482,7 @@ private:
     std::map<u64, std::map<u64, u32>> user_refs;
 protected:
     auto detach_owner(u64 pid) { return user_refs.extract(pid); }
+    bool has_refs(u64 id) const { return total_refs.contains(id); }
     bool remove_ref(u64 pid, u64 id);
     bool remove_pin(u64 id);
     bool subtract(u64 id, u32 count);
@@ -539,6 +547,7 @@ struct KernelState : ObjectStore {
     std::map<u64, FileCompletion> file_completions;
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
+    FileWorker files;
     std::map<FileId, FileGroup> file_groups;
     std::map<std::u16string, PipeFamily> pipes;
 
