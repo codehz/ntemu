@@ -55,9 +55,13 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
             return false;
         };
         if (!find(find, m)) {
-            if (!popup) return UINT32_MAX;
-            m = popup;
-            pos = popup_pos;
+            if (popup) {
+                m = popup;
+                pos = popup_pos;
+            } else if (insert) {
+                // A missing command anchors an insertion at the end of the requested menu.
+                pos = m->count;
+            } else return UINT32_MAX;
         }
     }
     if (insert) {

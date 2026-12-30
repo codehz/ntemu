@@ -23,6 +23,7 @@ __declspec(dllimport) DWORD EnableMenuItem(HANDLE, DWORD, DWORD);
 __declspec(dllimport) DWORD CheckMenuItem(HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL CheckMenuRadioItem(HANDLE, DWORD, DWORD, DWORD, DWORD);
 __declspec(dllimport) BOOL AppendMenuW(HANDLE, DWORD, ULONG_PTR, const WORD*);
+__declspec(dllimport) BOOL InsertMenuW(HANDLE, DWORD, DWORD, ULONG_PTR, const WORD*);
 __declspec(dllimport) BOOL RemoveMenu(HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) int TrackPopupMenuEx(HANDLE, DWORD, int, int, HANDLE, void*);
@@ -161,7 +162,8 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     if (msg == 0x117) {
         ++initialized;
         if (dynamic && (HANDLE)wp == dynamic) {
-            CHECK(AppendMenuW(dynamic, 8, 204, L"&&More &Options"));
+            // Like Regedit's Favorites, use the new command itself as the insertion anchor.
+            CHECK(InsertMenuW(dynamic, 204, 8, 204, L"&&More &Options"));
             CHECK(EnableMenuItem(dynamic, 201, 3) == 0);
         }
         if (hover && (HANDLE)wp == hover_menu) {
@@ -329,6 +331,12 @@ void mainCRTStartup(void) {
     CHECK(CheckMenuItem(file, 103, 8) == 0 && CheckMenuItem(file, 103, 0) == 8);
     CHECK(AppendMenuW(file, 0, 104, L"Extra"));
     CHECK(RemoveMenu(file, 104, 0) && count(file) == 4);
+    // A missing command is not a position, even when its ID is a valid index.
+    CHECK(!RemoveMenu(file, 1, 0));
+    CHECK(InsertMenuW(file, 1, 0, 1, L"Last") && GetMenuItemID(file, 4) == 1);
+    CHECK(InsertMenuW(bar, 103, 0, 104, L"Before exit"));
+    CHECK(GetMenuItemID(file, 3) == 104 && GetMenuItemID(file, 4) == 103);
+    CHECK(RemoveMenu(file, 104, 0) && RemoveMenu(file, 1, 0));
     for (const WORD* p = GetCommandLineW(); *p; ++p) {
         if (*p == ' ' && same_text(p + 1, L"--interactive")) interactive = 1;
         if (*p == ' ' && (same_text(p + 1, L"--pixels") || same_text(p + 1, L"--pixels-dark"))) {
