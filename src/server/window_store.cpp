@@ -57,7 +57,7 @@ bool WindowStore::paints_before(u64 hwnd, u64 other) const {
 }
 
 // Postorder without consuming host stack for client-controlled tree depth.
-void WindowStore::destroy(UserTable& table, u64 hwnd) {
+void WindowStore::destroy(UserTable& table, u64 hwnd, WindowChanges* changes) {
     std::vector<u64> path{hwnd};
     while (!path.empty()) {
         auto it = nodes_.find(path.back());
@@ -70,6 +70,7 @@ void WindowStore::destroy(UserTable& table, u64 hwnd) {
             if (w.owner) nodes_.at(w.owner).owned.erase(node.owner_position);
             if (has_menu(w)) table.destroy_menu(w.pid, w.menu);
             table.destroy_window(w.pid, w.hwnd);
+            if (changes) changes->destroyed.push_back({w.hwnd, w.tid});
             for (const auto& prop : node.properties) atoms.release_property(prop.first);
             nodes_.erase(it);
             path.pop_back();
@@ -144,7 +145,7 @@ bool WindowStore::owns_windows(u64 tid) const {
 }
 
 WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64 pid, u64 tid,
-                                 const std::shared_ptr<Object>& desktop) {
+                                 const std::shared_ptr<Object>& desktop, WindowChanges* changes) {
     using enum WindowOp;
     const auto& in = req.window;
     WindowReply reply;
@@ -199,6 +200,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             node.owner_position = owned.insert(owned.begin(), w.hwnd);
         }
         reply.value = w.hwnd;
+        if (changes) changes->created = true;
         return reply;
     }
 
@@ -294,7 +296,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     }
     if (req.op == Destroy) {
         if (pid != w.pid || tid != w.tid) return failure(denied);
-        destroy(table, w.hwnd);
+        destroy(table, w.hwnd, changes);
         reply.value = 1;
         return reply;
     }
@@ -359,6 +361,9 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return 0;
     };
 
+    const auto old_style = w.style, old_exstyle = w.exstyle;
+    const auto old_parent = w.parent, old_owner = w.owner;
+    const auto x = w.x, y = w.y, width = w.width, height = w.height;
     if (req.op == SetLayered || req.op == SetRegion) {
         if (pid != w.pid) return failure(denied);
         if (req.op == SetLayered) {
@@ -453,6 +458,26 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             pending.pop_back();
             table.update_window(descendant.info);
             pending.insert(pending.end(), descendant.children.begin(), descendant.children.end());
+        }
+    }
+    if (changes) {
+        auto& c = *changes;
+        c.position = req.op == Position;
+        c.stack = c.position && !(req.flags & 4);
+        c.style = old_style != w.style || old_exstyle != w.exstyle;
+        c.visibility = (old_style ^ w.style) & 0x10000000;
+        c.parent = old_parent != w.parent || old_owner != w.owner;
+        c.was_disabled = old_style & 0x08000000;
+        c.appearance = req.op == SetText || req.op == SetLayered || req.op == SetRegion ||
+                       (req.op == SetLong && req.index == -12);
+        if (old_parent && (old_style & 0x10000000) &&
+            (old_parent != w.parent || c.visibility || x != w.x || y != w.y ||
+             width > w.width || height > w.height) && !(c.position && (req.flags & 8))) {
+            c.exposed.parent = old_parent;
+            c.exposed.x = x;
+            c.exposed.y = y;
+            c.exposed.width = width;
+            c.exposed.height = height;
         }
     }
     reply.window = w;

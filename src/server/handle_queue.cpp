@@ -413,7 +413,7 @@ void expose_parent(NtSession& session, const WindowInfo& child, const WindowInfo
     if (old.empty()) return;
     Damage exposed;
     exposed.pieces.push_back(old);
-    if (next.style & 0x10000000) exposed.subtract(bounds(next));
+    if (child.parent == next.parent && (next.style & 0x10000000)) exposed.subtract(bounds(next));
     for (auto rect : exposed.pieces) it->second->redraw(parent->hwnd, rect, 5);
     if (!exposed.pieces.empty()) session.user_table->set_dirty(parent->hwnd, true);
 }

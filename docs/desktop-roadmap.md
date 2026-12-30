@@ -20,6 +20,10 @@
 - `user_blit` 检查 XRGB 色键与混合高字节；`user_gradient` 回读正反顶点、裁剪、横纵矩形渐变。另与原生引擎对照常量和预乘 Alpha、低位非零的 COLOR16 渐变。不支持三角网格渐变。
 - `EngLineTo` 与 `EngStrokePath` 的 560 条整数线段对照显示 Cairo 有 288 条不同；非旋转单像素实线改用独立算法，`user_gdi` 检查半像素取舍和终点排除。`EngFillPath` 矩形与 Cairo 一致，三角形相差 8 像素；仍保留 Cairo 的复杂几何绘制，未覆盖曲线、宽笔及任意多边形。
 
+**P8 窗口状态与显示**：窗口位置、样式、父子关系和显隐提交后再协调输入、旧区域重绘和宿主窗口。焦点和激活窗口按同一桌面一次读取。宿主窗口身份、配置修订和像素缓冲代次仍分别管理。
+
+Headless：`user_position`、`user_paint`、`user_dialog`、`user_queue`、`user_seamless`、`user_shape`、`user_dpi`、`user_dpi_pmv2` 通过。Xvfb `resize_x11.py` 检查 96、144、192、288 DPI 预览和最终帧；隔离 Sway `make wayland-dpi` 检查跨屏 DPI、点击和悬停。未做实体桌面人工验收。
+
 ## 已建立的能力
 
 | 阶段 | 已验证范围 |

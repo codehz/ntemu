@@ -235,6 +235,18 @@ void Presentation::configure(Server& srv, NtSession& s, const WindowInfo& w, Vie
     update(srv, s, w, view, true);
 }
 
+void Presentation::remove_view(Server& srv, NtSession& s, u64 hwnd) {
+    auto it = views.find(hwnd);
+    if (it != views.end() && it->second.mapped) {
+        DisplayPacket p{};
+        p.kind = DisplayPacket::Hide;
+        p.hwnd = hwnd;
+        send(srv, p);
+    }
+    lost(srv, s, hwnd);
+    if (it != views.end()) views.erase(it);
+}
+
 void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
     if (!output_waiters.empty()) {
         if (socket >= 0 && !host.ready && Clock::now() < host.deadline) {
@@ -257,15 +269,10 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
         auto& [hwnd, view] = *it;
         auto w = s.windows.get(hwnd);
         if (!w) {
-            if (view.mapped) {
-                DisplayPacket p{};
-                p.kind = DisplayPacket::Hide;
-                p.hwnd = hwnd;
-                send(srv, p);
-            }
             forget_window_messages(s, view.tid, hwnd);
-            lost(srv, s, hwnd);
-            it = views.erase(it);
+            auto id = hwnd;
+            ++it;
+            remove_view(srv, s, id);
             continue;
         }
         if (view.mapped && view.requested != window_frame(*w, s.user_table->frame_mode()))

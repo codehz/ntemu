@@ -30,13 +30,9 @@ void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
     }
 }
 
-WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const WindowRequest& r) {
-    if (r.op == WindowOp::Input) return input(srv, s, conn, r);
-    if (r.op == WindowOp::Monitor) return monitor(s, r);
-    if (r.op >= WindowOp::CreateCaret && r.op <= WindowOp::GetCaretBlink) return caret(s, conn, r);
+WindowReply Presentation::host_request(Server& srv, NtSession& s, Conn& conn, const WindowRequest& r) {
     const auto hwnd = r.window.hwnd;
     WindowReply result;
-    if (r.op == WindowOp::Ready || r.op == WindowOp::Display) {
         auto w = s.windows.get(hwnd);
         if (!w || w->tid != conn.tid) result.error = 1400;
         else if (r.op == WindowOp::Ready) {
@@ -53,40 +49,6 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
             result.value = 1;
         }
         return result;
-    }
-    bool affects_input = r.op == WindowOp::Position || r.op == WindowOp::SetParent ||
-                         (r.op == WindowOp::SetLong && (r.index == -16 || r.index == -8));
-    auto before = affects_input ? s.windows.get(hwnd) : nullptr;
-    bool was_disabled = before && (before->style & 0x08000000);
-    // A moved or shrinking child leaves its old pixels on the shared surface.
-    WindowInfo old;
-    if (before && r.op == WindowOp::Position && !(r.flags & 8) && before->parent &&
-        (before->style & 0x10000000) && (before->x != r.window.x || before->y != r.window.y ||
-         before->width > r.window.width || before->height > r.window.height || !(r.window.style & 0x10000000))) {
-        old.parent = before->parent;
-        old.x = before->x;
-        old.y = before->y;
-        old.width = before->width;
-        old.height = before->height;
-    }
-    result = s.windows.request(r, *s.user_table, conn.pid, conn.tid, conn.thread->desktop);
-    if (!result.error && old.parent) expose_parent(s, old, result.window);
-    if (!result.error && r.op == WindowOp::Destroy) forget_window_messages(s, conn.tid, hwnd);
-    if (!result.error && (r.op == WindowOp::Position || r.op == WindowOp::SetText ||
-                          r.op == WindowOp::SetLayered || r.op == WindowOp::SetRegion ||
-                          r.op == WindowOp::SetParent || r.op == WindowOp::SetLong)) {
-        if (affects_input) reconcile_input(srv, s, conn, hwnd, was_disabled);
-        auto it = views.find(hwnd);
-        if (it != views.end() && it->second.ready) update(srv, s, *s.windows.get(hwnd), it->second);
-        if (r.op == WindowOp::Position && !(r.flags & 4) && it != views.end() && it->second.mapped) {
-            DisplayPacket p{};
-            p.kind = DisplayPacket::Stack;
-            p.hwnd = hwnd;
-            p.wp = r.value;
-            send(srv, p);
-        }
-    }
-    return result;
 }
 
 void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {

@@ -6,11 +6,20 @@
 
 namespace nt::server {
 struct Server;
+struct Presentation;
+struct SessionUser {
+    Server& srv;
+    NtSession& s;
+    Presentation& display;
+    WindowReply request(Conn&, const WindowRequest&);
+    void scale(const WindowInfo&, u32 dpi, u32 monitor, bool reproject);
+};
+
 struct Presentation {
     int socket = -1;
     ~Presentation();
     bool await_output(Server&, NtSession&, Conn&);
-    WindowReply request(Server&, NtSession&, Conn&, const WindowRequest&);
+    friend struct SessionUser;
     void surface(Server&, NtSession&, Conn&, BufIn&);
     bool begin_paint(NtSession&, const WindowInfo&, const PostedMessage&, bool damage, u64& cookie, bool& full);
     void dispatch(Server&, NtSession&, u32 events);
@@ -18,6 +27,8 @@ struct Presentation {
     void stamp_cursor(const NtSession&, PostedMessage&) const;
 
 private:
+    WindowReply host_request(Server&, NtSession&, Conn&, const WindowRequest&);
+    void remove_view(Server&, NtSession&, u64 hwnd);
     static bool projectable(Server&, NtSession&, const WindowInfo&);
     struct Geometry {
         i32 x, y, width, height;

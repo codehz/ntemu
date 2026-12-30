@@ -102,9 +102,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             request.name = in.rstr();
             if (!in.ok || in.at != in.n) return reply_status(conn, 87);
             auto& display = displays[session.id];
-            auto result = display.request(*this, session, conn, request);
+            auto result = SessionUser{*this, session, display}.request(conn, request);
             if (result.error) return reply_status(conn, result.error);
-            if (request.op == WindowOp::Create) ensure_window_queue(session, conn.tid);
             BufOut out;
             out.w32(0);
             proto::write_window(out, result.window);

@@ -11,11 +11,19 @@ struct Object;
 namespace server {
 class UserTable;
 
+struct WindowChanges {
+    struct Removed { u64 hwnd, tid; };
+    std::vector<Removed> destroyed;
+    bool created = false, position = false, style = false, parent = false, visibility = false;
+    bool appearance = false, stack = false, was_disabled = false;
+    WindowInfo exposed{}; // Old child bounds only, never title or region data.
+};
+
 class WindowStore {
 public:
     AtomTable atoms;
     WindowReply request(const WindowRequest&, UserTable&, u64 pid, u64 tid,
-                        const std::shared_ptr<Object>& desktop);
+                        const std::shared_ptr<Object>& desktop, WindowChanges* changes = nullptr);
     void release_thread(UserTable&, u64 tid);
     bool owns_windows(u64 tid) const;
     const WindowInfo* get(u64 hwnd) const;
@@ -44,7 +52,7 @@ private:
     u64 next_drop_ = 0;
     Order roots_, messages_;
     Order& siblings(u64 parent);
-    void destroy(UserTable&, u64 hwnd);
+    void destroy(UserTable&, u64 hwnd, WindowChanges* changes = nullptr);
 };
 
 }  // namespace server

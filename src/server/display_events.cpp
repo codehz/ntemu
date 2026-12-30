@@ -236,6 +236,8 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         const auto old = req.index == 0 ? focus : req.index == 1 ? capture : active;
         const auto& desktop = conn.thread->desktop;
         if (session.windows.on_desktop(old, desktop)) reply.value = old;
+        // A focus read also snapshots activation on the same desktop.
+        if (!set && req.index == 0 && session.windows.on_desktop(active, desktop)) reply.window.hwnd = active;
         if (!set) return reply;
         auto next = req.window.hwnd;
         if (next && !session.windows.on_desktop(next, desktop)) {
@@ -415,29 +417,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         const u32 old = w->dpi;
         const bool per_monitor = (w->dpi_context & 15) == 2;
         const u32 next = per_monitor && p.scale ? scale_dpi(p.scale) : old;
-        auto order = session.windows.set_dpi(*session.user_table, p.hwnd, next, monitor);
-        if (next == old) {
-            if (p.flags & DisplayPacket::Reproject) {
-                auto& view = views.at(p.hwnd);
-                update(srv, session, *w, view, false);
-                if (view.fd >= 0) {
-                    DisplayPacket pixels{};
-                    pixels.kind = DisplayPacket::Pixels;
-                    pixels.hwnd = w->hwnd;
-                    pixels.width = pixels.wp = w->width;
-                    pixels.height = pixels.lp = w->height;
-                    send(srv, pixels);
-                }
-            }
-            return;
-        }
-        // PMv2 descendants receive BEFOREPARENT bottom-up, AFTERPARENT top-down.
-        bool v2 = w->dpi_context == dpi_monitor_v2;
-        if (v2) for (size_t i = order.size(); i > 1; --i) post(session, order[i - 1], 0x2e2);
-        post(session, p.hwnd, 0x2e0, next | (next << 16), old);
-        if (v2) for (size_t i = 1; i < order.size(); ++i) post(session, order[i], 0x2e3);
-        auto& view = views.at(p.hwnd);
-        update(srv, session, *w, view, true);
+        SessionUser{srv, session, *this}.scale(*w, next, monitor, p.flags & DisplayPacket::Reproject);
         return;
     }
     if (p.kind == DisplayPacket::CaptureLost && capture_surface == p.hwnd && capture) {

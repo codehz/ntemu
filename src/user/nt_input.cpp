@@ -35,8 +35,9 @@ thread_local ClientInput cached;
 thread_local u32 modifiers;
 
 void refresh() {
-    cached.focus = query(Focus).value;
-    cached.active = query(Active).value;
+    auto snapshot = query(Focus);
+    cached.focus = snapshot.value;
+    cached.active = snapshot.window.hwnd;
     *gp<u64>(t_self->teb + teb::InputCache) = reinterpret_cast<u64>(&cached);
 }
 
