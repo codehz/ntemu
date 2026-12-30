@@ -150,6 +150,9 @@ const char16_t* redirected_control(u32 atom) {
         case 0xc003: return u"ListBox";
         case 0xc004: return u"ScrollBar";
         case 0xc005: return u"ComboBox";
+        // The list reads its parent ComboBox's private state on mouse down.
+        // USER32 and COMCTL32 v6 use different layouts; redirect both classes.
+        case 0xc007: return u"ComboLBox";
         default: return nullptr;
     }
 }
