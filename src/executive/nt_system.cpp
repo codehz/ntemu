@@ -126,12 +126,13 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     return st::SUCCESS;
 }
 
-// SystemPolicyInformation (0x86). winbrand asks the policy service for an
-// edition id so it can pick localized edition text; the answer is a
-// request-independent WarBird-Feistel64 blob whose first plaintext word is the
-// edition and whose byte 64 is the XOR of the 64 plaintext bytes. The cipher
-// below is transcribed from winbrand's inline loop, and the inverse direction
-// is derived from it so an answer can be built for any wanted plaintext.
+// SystemPolicyInformation (0x86). winbrand validates the edition through a
+// two-stage WarBird policy exchange. Each stage sends an outer three-record
+// request whose first record is a sealed inner TLV blob carrying the client's
+// rdtsc nonce; the response seals a plaintext record run and echoes that nonce,
+// the client's cipher table and its fixed seed. The ladders below are
+// transcribed from winbrand's inline loops: block_decrypt/block_encrypt seal
+// the response and request_unround decodes the client's request.
 // Length, empty-input, malformed TLV and version-ignoring behaviour follow the
 // dispatching kernel; Version is not inspected.
 namespace warbird {
@@ -145,147 +146,264 @@ inline u32 rol32(u32 x, u32 n) noexcept {
     return n ? (x << n) | (x >> (32 - n)) : x;
 }
 
-// State carried between blocks. The client keeps the previous block's two
-// ciphertext words and derives the next round words from this block's output, so
-// the ladder is not restartable per block.
+// State carried between blocks: the previous block's plaintext words and its
+// two ciphertext words. The ladder mixes the carried words into each block, so
+// it is not restartable per block.
 struct State {
     u32 u81, u99, prev89, prev93;
 };
 
-// One block of the client's ladder, transcribed statement for statement from the
-// decompiled loop so the C compiler decides how the shifts, adds and xor chains
-// group: several mix a plain word into one half and a masked word into the other,
-// so they are not plain rotates. The chain starts by folding the first ciphertext
-// word into the running word, and ends by producing the block's two plaintext
-// words from the last state word and the previous block's ciphertext words.
+// One block of the response ladder, from winbrand's inline loop. h93/h89 are the
+// big-endian ciphertext words; d81/d99 receive the second/first plaintext words.
+// The chain starts by folding the first ciphertext word into the running word and
+// ends by producing the block's two plaintext words from the last state word and
+// the previous block's ciphertext words.
 inline void block_decrypt(State& s, u32 h93, u32 h89, u32* d81, u32* d99) noexcept {
-    u32 uVar32 = s.u99, uVar30, uVar35;
-    const u32 uVar6 = s.u81;
-    uVar32 = uVar32 ^ h93;
-    uVar30 = uVar6 ^ h89 ^ uVar32 ^ 0xac987321u;
-    uVar32 = uVar32 ^ (uVar30 + 0x54969fa2 >> 0x1b | (uVar30 + 0x54969fa2) * 0x20) * 0x137f + (uVar30 >> 0x16 | uVar30 << 10);
-    uVar30 = uVar30 ^ (uVar32 + 0x7f1137f >> 9 | (uVar32 + 0x7f1137f) * 0x800000) * 0xab69 - (uVar32 >> 0x1e | uVar32 << 2);
-    uVar32 = uVar32 ^ (uVar30 - 0x137f) * 0x605e - (uVar30 >> 0xd);
-    uVar30 = uVar30 ^ (uVar32 >> 0x1a | (uVar32 ^ 0xab69) << 6) * 0x7f1 - (uVar32 >> 0x1e | uVar32 << 2);
-    uVar32 = uVar32 ^ 0x7f1137f - (uVar30 ^ 0xab69605e);
-    uVar30 = uVar30 ^ (uVar32 >> 6 | uVar32 << 0x1a) ^ (uVar32 ^ 0x137f) * 0xab69;
-    uVar32 = uVar32 ^ (uVar30 + 0x7f1137f >> 0xf | (uVar30 + 0x7f1137f) * 0x20000) * 0x605e + (uVar30 >> 0x1e | uVar30 << 2);
-    uVar30 = uVar30 ^ (uVar32 + 0x54969fa2 >> 0xe | (uVar32 + 0x54969fa2) * 0x40000) * 0x7f1 - (uVar32 >> 0x18 | uVar32 << 8);
-    uVar32 = uVar32 ^ ((uVar30 ^ 0xab69605e) >> 0xc | (uVar30 ^ 0xab69605e) << 0x14) * 0x137f ^ (uVar30 >> 10 | uVar30 << 0x16);
-    uVar30 = uVar30 ^ (uVar32 ^ 0x7f1) * 0xab69 ^ uVar32 >> 10;
-    uVar32 = uVar32 ^ (((~uVar30) >> 5 | (~uVar30) << 0x1b) + 0x605e) * 0x7f1;
-    uVar30 = (uVar32 - 0x7f1) ^ uVar30;
-    uVar35 = uVar30 ^ 0xab69605e;
-    uVar32 = uVar32 ^ (uVar35 >> 0x1e | (uVar30 ^ 0xab6967af) << 2) * 0x137f + (uVar35 >> 2);
-    uVar35 = uVar35 ^ (uVar32 + 0xf80eec81 >> 6 | (uVar32 + 0xf80eec81) * 0x4000000) * 0xab69 + (uVar32 >> 0x19 | uVar32 << 7);
-    uVar32 = uVar32 ^ (uVar35 >> 9 | uVar35 << 0x17) + (uVar35 ^ 0x137f) * 0x605e;
-    uVar35 = uVar35 ^ (uVar32 >> 0x1b | (uVar32 ^ 0xab69) << 5) * 0x7f1 + (uVar32 >> 0x19 | uVar32 << 7);
-    uVar32 = uVar35 ^ uVar32 ^ 0xac987321u;
-    uVar35 = uVar35 ^ ((uVar32 >> 3 | uVar32 << 0x1d) - 0xab69) * 0x137f;
-    uVar32 = uVar32 ^ (uVar35 + 0xf80eec81 >> 1) * 0x605e - (uVar35 >> 6 | uVar35 << 0x1a);
-    uVar35 = uVar35 ^ (uVar32 + 0xab69605e >> 0x1d | (uVar32 + 0xab69605e) * 8) * 0x7f1 + (uVar32 >> 0x12 | uVar32 << 0xe);
-    uVar32 = uVar32 ^ (uVar35 + 0xab69605e >> 0x11 | (uVar35 + 0xab69605e) * 0x8000) * 0x137f - (uVar35 >> 0xe | uVar35 << 0x12);
-    uVar35 = uVar35 ^ (uVar32 ^ 0x605e) * 0xab69 ^ uVar32 >> 3;
-    *d81 = uVar35 ^ s.prev89;
-    *d99 = (uVar35 >> 0x1c | (uVar35 ^ 0x7f1137f) << 4) * 0x605e ^ (uVar35 >> 0x1e | uVar35 << 2) ^ uVar32 ^ s.prev93;
+    u32 a = s.u99 ^ h93;
+    u32 r = s.u81 ^ h89 ^ a ^ 0xac987321u;
+    a ^= ror32(r + 0x54969fa2u, 0x1b) * 0x137fu + ror32(r, 0x16);
+    r ^= ror32(a + 0x7f1137fu, 9) * 0xab69u - ror32(a, 0x1e);
+    a ^= (r - 0x137fu) * 0x605eu - (r >> 0xd);
+    r ^= ror32(a ^ 0xab69u, 0x1au) * 0x7f1u - ror32(a, 0x1eu);
+    a ^= 0x7f1137fu - (r ^ 0xab69605eu);
+    r ^= ror32(a, 6) ^ (a ^ 0x137fu) * 0xab69u;
+    a ^= ror32(r + 0x7f1137fu, 0xf) * 0x605eu + ror32(r, 0x1eu);
+    r ^= ror32(a + 0x54969fa2u, 0xeu) * 0x7f1u - ror32(a, 0x18u);
+    a ^= ror32(r ^ 0xab69605eu, 0xcu) * 0x137fu ^ ror32(r, 0xau);
+    r ^= ((a ^ 0x7f1u) * 0xab69u) ^ (a >> 10);
+    a ^= (ror32(~r, 5) + 0x605eu) * 0x7f1u;
+    r ^= a - 0x7f1u;
+    u32 b = r ^ 0xab69605eu;
+    a ^= ror32(0x7f1u ^ b, 0x1eu) * 0x137fu + (b >> 2);
+    b ^= ror32(a + 0xf80eec81u, 6) * 0xab69u + ror32(a, 0x19u);
+    a ^= ror32(b, 9) + (b ^ 0x137fu) * 0x605eu;
+    b ^= ror32(a ^ 0xab69u, 0x1bu) * 0x7f1u + ror32(a, 0x19u);
+    a ^= b ^ 0xac987321u;
+    b ^= (ror32(a, 3) - 0xab69u) * 0x137fu;
+    a ^= ror32(b + 0xf80eec81u, 1) * 0x605eu - ror32(b, 6);
+    b ^= ror32(a + 0xab69605eu, 0x1du) * 0x7f1u + ror32(a, 0x12u);
+    a ^= ror32(b + 0xab69605eu, 0x11u) * 0x137fu - ror32(b, 0xeu);
+    b ^= ((a ^ 0x605eu) * 0xab69u) ^ (a >> 3);
+    *d81 = b ^ s.prev89;
+    *d99 = ror32(b ^ 0x7f1137fu, 0x1cu) * 0x605eu ^ ror32(b, 0x1eu) ^ a ^ s.prev93;
     s.u81 = *d81;
     s.u99 = *d99;
     s.prev89 = h89;
     s.prev93 = h93;
 }
 
-// Inverse of block_decrypt: replaying the same statements in reverse recovers the
-// ciphertext words. Verified to round-trip over the shipped pair.
+// Inverse of block_decrypt: every step is a triangular XOR update, so replaying
+// the statements in reverse recovers the ciphertext words.
 inline void block_encrypt(State& s, u32 d81, u32 d99, u32* h93, u32* h89) noexcept {
-    const u32 uVar6 = s.u81, u32in = s.u99;
-    u32 uVar35 = d81 ^ s.prev89;
-    u32 uVar32 = d99 ^ ((uVar35 >> 0x1c | (uVar35 ^ 0x7f1137f) << 4) * 0x605e ^ (uVar35 >> 0x1e | uVar35 << 2) ^ s.prev93);
-    u32 uVar30;
-    uVar35 = uVar35 ^ (uVar32 ^ 0x605e) * 0xab69 ^ uVar32 >> 3;
-    uVar32 = uVar32 ^ (uVar35 + 0xab69605e >> 0x11 | (uVar35 + 0xab69605e) * 0x8000) * 0x137f - (uVar35 >> 0xe | uVar35 << 0x12);
-    uVar35 = uVar35 ^ (uVar32 + 0xab69605e >> 0x1d | (uVar32 + 0xab69605e) * 8) * 0x7f1 + (uVar32 >> 0x12 | uVar32 << 0xe);
-    uVar32 = uVar32 ^ (uVar35 + 0xf80eec81 >> 1) * 0x605e - (uVar35 >> 6 | uVar35 << 0x1a);
-    uVar35 = uVar35 ^ ((uVar32 >> 3 | uVar32 << 0x1d) - 0xab69) * 0x137f;
-    uVar32 = uVar35 ^ uVar32 ^ 0xac987321u;
-    uVar35 = uVar35 ^ (uVar32 >> 0x1b | (uVar32 ^ 0xab69) << 5) * 0x7f1 + (uVar32 >> 0x19 | uVar32 << 7);
-    uVar32 = uVar32 ^ (uVar35 >> 9 | uVar35 << 0x17) + (uVar35 ^ 0x137f) * 0x605e;
-    uVar35 = uVar35 ^ (uVar32 + 0xf80eec81 >> 6 | (uVar32 + 0xf80eec81) * 0x4000000) * 0xab69 + (uVar32 >> 0x19 | uVar32 << 7);
-    uVar30 = uVar35 ^ 0xab69605e;
-    uVar32 = uVar32 ^ (uVar35 >> 0x1e | (uVar30 ^ 0xab6967af) << 2) * 0x137f + (uVar35 >> 2);
-    uVar30 = (uVar32 - 0x7f1) ^ uVar30;
-    uVar32 = uVar32 ^ (((~uVar30) >> 5 | (~uVar30) << 0x1b) + 0x605e) * 0x7f1;
-    uVar30 = uVar30 ^ (uVar32 ^ 0x7f1) * 0xab69 ^ uVar32 >> 10;
-    uVar32 = uVar32 ^ ((uVar30 ^ 0xab69605e) >> 0xc | (uVar30 ^ 0xab69605e) << 0x14) * 0x137f ^ (uVar30 >> 10 | uVar30 << 0x16);
-    uVar30 = uVar30 ^ (uVar32 + 0x54969fa2 >> 0xe | (uVar32 + 0x54969fa2) * 0x40000) * 0x7f1 - (uVar32 >> 0x18 | uVar32 << 8);
-    uVar32 = uVar32 ^ (uVar30 + 0x7f1137f >> 0xf | (uVar30 + 0x7f1137f) * 0x20000) * 0x605e + (uVar30 >> 0x1e | uVar30 << 2);
-    uVar30 = uVar30 ^ (uVar32 >> 6 | uVar32 << 0x1a) ^ (uVar32 ^ 0x137f) * 0xab69;
-    uVar32 = uVar32 ^ 0x7f1137f - (uVar30 ^ 0xab69605e);
-    uVar30 = uVar30 ^ (uVar32 >> 0x1a | (uVar32 ^ 0xab69) << 6) * 0x7f1 - (uVar32 >> 0x1e | uVar32 << 2);
-    uVar32 = uVar32 ^ (uVar30 - 0x137f) * 0x605e - (uVar30 >> 0xd);
-    uVar30 = uVar30 ^ (uVar32 + 0x7f1137f >> 9 | (uVar32 + 0x7f1137f) * 0x800000) * 0xab69 - (uVar32 >> 0x1e | uVar32 << 2);
-    uVar32 = uVar32 ^ (uVar30 + 0x54969fa2 >> 0x1b | (uVar30 + 0x54969fa2) * 0x20) * 0x137f + (uVar30 >> 0x16 | uVar30 << 10);
-    *h89 = uVar30 ^ uVar6 ^ uVar32 ^ 0xac987321u;
-    *h93 = uVar32 ^ u32in;
+    const u32 u81 = s.u81, u99 = s.u99;
+    u32 b = d81 ^ s.prev89;
+    u32 a = d99 ^ (ror32(b ^ 0x7f1137fu, 0x1cu) * 0x605eu) ^ ror32(b, 0x1eu) ^ s.prev93;
+    b ^= ((a ^ 0x605eu) * 0xab69u) ^ (a >> 3);
+    a ^= ror32(b + 0xab69605eu, 0x11u) * 0x137fu - ror32(b, 0xeu);
+    b ^= ror32(a + 0xab69605eu, 0x1du) * 0x7f1u + ror32(a, 0x12u);
+    a ^= ror32(b + 0xf80eec81u, 1) * 0x605eu - ror32(b, 6);
+    b ^= (ror32(a, 3) - 0xab69u) * 0x137fu;
+    a ^= b ^ 0xac987321u;
+    b ^= ror32(a ^ 0xab69u, 0x1bu) * 0x7f1u + ror32(a, 0x19u);
+    a ^= ror32(b, 9) + (b ^ 0x137fu) * 0x605eu;
+    b ^= ror32(a + 0xf80eec81u, 6) * 0xab69u + ror32(a, 0x19u);
+    a ^= ror32(0x7f1u ^ b, 0x1eu) * 0x137fu + (b >> 2);
+    u32 r = b ^ 0xab69605eu;
+    r ^= a - 0x7f1u;
+    a ^= (ror32(~r, 5) + 0x605eu) * 0x7f1u;
+    r ^= ((a ^ 0x7f1u) * 0xab69u) ^ (a >> 10);
+    a ^= (ror32(r ^ 0xab69605eu, 0xcu) * 0x137fu) ^ ror32(r, 0xau);
+    r ^= ror32(a + 0x54969fa2u, 0xeu) * 0x7f1u - ror32(a, 0x18u);
+    a ^= ror32(r + 0x7f1137fu, 0xf) * 0x605eu + ror32(r, 0x1eu);
+    r ^= ror32(a, 6) ^ (a ^ 0x137fu) * 0xab69u;
+    a ^= 0x7f1137fu - (r ^ 0xab69605eu);
+    r ^= ror32(a ^ 0xab69u, 0x1au) * 0x7f1u - ror32(a, 0x1eu);
+    a ^= (r - 0x137fu) * 0x605eu - (r >> 0xd);
+    r ^= ror32(a + 0x7f1137fu, 9) * 0xab69u - ror32(a, 0x1eu);
+    a ^= ror32(r + 0x54969fa2u, 0x1bu) * 0x137fu + ror32(r, 0x16);
+    *h89 = r ^ u81 ^ a ^ 0xac987321u;
+    *h93 = a ^ u99;
     s.u81 = d81;
     s.u99 = d99;
     s.prev89 = *h89;
     s.prev93 = *h93;
 }
 
+// The client seals its policy request in record zero with a second ladder keyed
+// by the request seed. Decrypt it to recover the per-request nonce the client
+// expects the policy service to echo in the answer's second plaintext record.
+struct PolicyRequest {
+    bool valid = false;
+    u8 nonce[8] = {};
+    u32 edition = 0;
+    u32 count = 0;
+};
+
+inline void request_unround(u32& a, u32& b) noexcept {
+    constexpr u32 K8 = 0xc81ecb17u, KL = 0xb1b54a58u;
+    constexpr u32 C4a58 = 0x4a58u, Ccb17 = 0xcb17u, Cb1b5 = 0xb1b5u, Cc81e = 0xc81eu;
+    const u32 a_pre = a ^ K8 ^ KL;
+    u32 ecx = ((Cb1b5 ^ a_pre) * Ccb17) ^ (a_pre >> 8);
+    b ^= ecx;
+    a = a_pre;
+    ecx = ror32(K8 - b, 0xb) * Cb1b5 - ror32(b, 0xc);
+    a ^= ecx;
+    ecx = ror32(K8 ^ a, 0x18) * C4a58 - ror32(a, 0x1e);
+    b ^= ecx;
+    ecx = (ror32(b - KL, 4) * Cc81e) ^ ror32(b, 9);
+    a ^= ecx;
+    ecx = ror32(KL - a, 0xa) * Ccb17 + ror32(a, 4);
+    b ^= ecx;
+    ecx = ror32(b ^ Cc81e, 0x1c) * Cb1b5 - ror32(b, 0x10);
+    a ^= ecx;
+    b ^= (Cb1b5 ^ a) * C4a58 - ror32(a, 7);
+    a ^= b - Cc81e - KL;
+    b ^= (ror32(KL - a, 9) * Ccb17) ^ ror32(a, 0xb);
+    a ^= (b - Ccb17) * Cb1b5 - (b >> 0xd);
+    b ^= (rol32(a - Ccb17, 3) * C4a58) ^ (a >> 0xf);
+    b ^= ((Cc81e ^ a) * C4a58) ^ (a >> 1);
+    a ^= (ror32(b, 0xf) - Cc81e) * C4a58;
+    b ^= (ror32(a ^ C4a58, 0x1a) * Ccb17) ^ ror32(a, 3);
+    ecx = ((b ^ Cc81e) * Cb1b5) ^ ror32(b, 0xa);
+    a ^= ecx;
+    b ^= a - K8 - C4a58;
+    a ^= (ror32(~b, 3) + Cc81e) * Ccb17;
+    b ^= (ror32(a, 0xf) ^ Ccb17) * C4a58;
+    a ^= (b - C4a58) * Cb1b5 - (b >> 6);
+    b ^= K8 - (a ^ KL);
+    a ^= ror32(b ^ Ccb17, 0x1c) * Cc81e + ror32(b, 0x1b);
+    b ^= ror32(a + KL, 9) * Ccb17 - ror32(a, 0xa);
+    a ^= ror32(K8 ^ b, 0xf) * Cb1b5 + ror32(b, 7);
+}
+
+inline PolicyRequest decode_policy_request(const u8* data, u32 len) noexcept {
+    PolicyRequest result;
+    if (len < 16 || ((len - 8) & 7)) return result;
+    const u32 n = len - 8;
+    if (n > 0x400) return result;
+    auto be = [](const u8* p) {
+        return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) |
+               (static_cast<u32>(p[2]) << 8) | p[3];
+    };
+    u8 plain[0x400];
+    u32 a_prev = 0xffffffffu, b_prev = 0, prev0 = 0, prev1 = 0;
+    for (u32 off = 0; off < n; off += 8) {
+        const u32 o0 = be(data + off), o1 = be(data + off + 4);
+        const u32 bu = o0 ^ prev0;
+        u32 a = (o1 ^ prev1) ^ bu, b = bu;
+        request_unround(a, b);
+        const u32 l1 = a ^ a_prev;
+        const u32 l0 = (b ^ b_prev) ^ (a - 0x4a58u) ^ 0xc81ecb17u;
+        for (u32 k = 0; k < 4; ++k) {
+            plain[off + k] = static_cast<u8>(l0 >> (8 * (3 - k)));
+            plain[off + 4 + k] = static_cast<u8>(l1 >> (8 * (3 - k)));
+        }
+        prev0 = l0;
+        prev1 = l1;
+        a_prev = o1;
+        b_prev = o0;
+    }
+    u64 check = 0;
+    std::memcpy(&check, data + n, 8);
+    u8 x = 0;
+    for (u32 i = 0; i < n; ++i) x ^= plain[i];
+    if (check != x) return result;
+    u32 count = 0, size = 0;
+    std::memcpy(&count, plain, 4);
+    std::memcpy(&size, plain + 4, 4);
+    result.count = count;
+    if (!count || count > 16 || size > n - 8) return result;
+    bool haveNonce = false, haveEdition = false;
+    u32 at = 8;
+    for (u32 i = 0; i < count; ++i) {
+        if (at + 4 > 8 + size) return result;
+        u32 rl = 0;
+        std::memcpy(&rl, plain + at, 4);
+        if (at + 4 + rl > 8 + size) return result;
+        const u8* p = plain + at + 4;
+        if (i == 3 && rl == 8) {
+            std::memcpy(result.nonce, p, 8);
+            haveNonce = true;
+        }
+        if (i + 1 == count && rl == 4) {
+            std::memcpy(&result.edition, p, 4);
+            haveEdition = true;
+        }
+        at += 4 + rl;
+    }
+    (void)haveEdition;
+    if (at != 8 + size || !haveNonce) return result;
+    result.valid = true;
+    return result;
+}
+
 }  // namespace warbird
 
-// Builds the policy answer. The client's ladder seeds from fixed words, reads and
-// writes big-endian, and its plaintext is a run of length-prefixed records whose
-// first dword is the record count; record four carries the edition the client
-// copies out. The answer is that plaintext run re-encrypted, followed by the xor
-// of the plaintext the client checks.
+// Builds the policy answer. winbrand's policy exchange has two stages: the
+// first returns the confirmed edition and requests the second validation round,
+// the second returns a short status response. Both share the same ladder,
+// record-two table, record-three seed and per-request nonce echo.
 static u32 build_policy_answer(u8* out, u32 capacity, const u8* in, u32 inLen) {
-    // The client's record stream, as the reference answer carries it: a count, the
-    // payload size, twelve dwords of policy data, and a trailing word.
+    // First-stage records: status, echoed nonce, type, edition, limit, followup,
+    // then four trailing bytes. Record two's placeholder is replaced by nonce.
     static constexpr u8 kPlain[64] = {
         0x06, 0x00, 0x00, 0x00, 0x34, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x08, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x8d, 0x71, 0x07, 0x00, 0x04, 0x00, 0x00, 0x00,
         0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
         0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x8d, 0x71, 0x07, 0x00,
     };
-    constexpr u32 kCipher = 64;
-    // The client walks the answer's three records and requires the walk to end
-    // exactly at the end of the buffer it offered, so record one absorbs the
-    // slack: the sealed block, its xor, then zeroes.
-    constexpr u32 kFixed = 4 + 4 + 160 + 4 + 8;
-    if (capacity < kFixed + kCipher + 8 + 1) return 0;
-    const u32 kRecord = capacity - kFixed;
-    // Record two repeats the eight-byte word the client put in its own request:
-    // it compares that against the value it generated before the call.
-    u8 plain[kCipher] = {};
-    std::memcpy(plain, kPlain, kCipher);
-    {
-        u32 at = 0, nonceAt = 0, nonceLen = 0;
-        for (u32 i = 0; i < 3 && at + 4 <= inLen; ++i) {
-            u32 n = 0;
-            std::memcpy(&n, in + at, 4);
-            if (at + 4 + n > inLen) return 0;
-            if (i == 2) {
-                nonceAt = at + 4;
-                nonceLen = n;
-            }
-            at += 4 + n;
-        }
-        if (nonceLen == 8) std::memcpy(plain + 20, in + nonceAt, 8);
-    }
     static constexpr u8 kTable[160] = {
         0x95, 0x97, 0x99, 0xc4, 0x2f, 0x89, 0xc6, 0x57, 0x24, 0x4e, 0x89, 0x6e, 0x58, 0x98, 0x8d, 0x2f,
         0x22, 0xd9, 0xde, 0xbf, 0x11, 0x69, 0x56, 0xdc, 0x39, 0xf1, 0xe6, 0x44, 0xbb, 0x2e, 0xb3, 0x4c,
         0xa9, 0x08, 0x59, 0x23, 0x9a, 0x62, 0x56, 0x6e, 0x7b, 0xda, 0xd3, 0xf1, 0x1e, 0x22, 0x42, 0x53,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x14, 0x02, 0x0f, 0x0c, 0x16, 0x19, 0x1c, 0x09, 0x03, 0x15, 0x06, 0x1d, 0x1f, 0x1f, 0x1f, 0x1f,
+        0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f,
     };
-    static constexpr u8 kNonce[8] = {0x5e, 0x60, 0x69, 0xab, 0x7f, 0x13, 0xf1, 0x07};
-    u8 body[512] = {};
-    if (kRecord > sizeof(body)) return 0;
+    static constexpr u8 kSeed[8] = {0x5e, 0x60, 0x69, 0xab, 0x7f, 0x13, 0xf1, 0x07};
+    u32 recAt[3] = {}, recLen[3] = {}, at = 0;
+    for (u32 i = 0; i < 3 && at + 4 <= inLen; ++i) {
+        u32 n = 0;
+        std::memcpy(&n, in + at, 4);
+        if (at + 4 + n > inLen) return 0;
+        recAt[i] = at + 4;
+        recLen[i] = n;
+        at += 4 + n;
+    }
+    warbird::PolicyRequest req = warbird::decode_policy_request(in + recAt[0], recLen[0]);
+    const bool second = req.valid && req.count == 4;
+    const u32 kCipher = second ? 32 : 64;
+    const u32 kRecord = kCipher + 8;
+    const u32 kFixed = 4 + kRecord + 4 + 160 + 4 + 8;
+    if (capacity < kFixed) return 0;
+    u8 plain[64] = {};
+    if (second) {
+        // Two records: status zero and the echoed nonce, plus the trailing word.
+        static constexpr u8 kSecond[20] = {
+            0x02, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x08, 0x00, 0x00, 0x00};
+        std::memcpy(plain, kSecond, sizeof(kSecond));
+        std::memcpy(plain + 20, req.nonce, 8);
+        std::memcpy(plain + 28, req.nonce + 4, 4);
+    } else {
+        std::memcpy(plain, kPlain, sizeof(kPlain));
+        if (req.valid) {
+            std::memcpy(plain + 20, req.nonce, 8);
+            if (req.edition) std::memcpy(plain + 40, &req.edition, 4);
+        } else if (recLen[2] == 8) {
+            std::memcpy(plain + 20, in + recAt[2], 8);
+        }
+    }
+    u8 body[80] = {};
     warbird::State st{0, 0, 0xffffffffu, 0};
     for (u32 off = 0; off < kCipher; off += 8) {
-        auto be = [&](u32 at) {
-            return (static_cast<u32>(plain[at]) << 24) | (static_cast<u32>(plain[at + 1]) << 16) |
-                   (static_cast<u32>(plain[at + 2]) << 8) | plain[at + 3];
+        auto be = [&](u32 p) {
+            return (static_cast<u32>(plain[p]) << 24) | (static_cast<u32>(plain[p + 1]) << 16) |
+                   (static_cast<u32>(plain[p + 2]) << 8) | plain[p + 3];
         };
         u32 h93 = 0, h89 = 0;
         warbird::block_encrypt(st, be(off + 4), be(off), &h93, &h89);
@@ -297,6 +415,7 @@ static u32 build_policy_answer(u8* out, u32 capacity, const u8* in, u32 inLen) {
     u8 checksum = 0;
     for (u32 i = 0; i < kCipher; ++i) checksum ^= plain[i];
     body[kCipher] = checksum;
+    for (u32 i = kCipher + 1; i < kRecord; ++i) body[i] = 0;
     u32 pos = 0;
     auto emit = [&](const u8* src, u32 n) {
         std::memcpy(out + pos, &n, 4);
@@ -305,7 +424,7 @@ static u32 build_policy_answer(u8* out, u32 capacity, const u8* in, u32 inLen) {
     };
     emit(body, kRecord);
     emit(kTable, 160);
-    emit(kNonce, 8);
+    emit(kSeed, 8);
     return pos;
 }
 
@@ -353,10 +472,15 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
         left -= 4 + n;
     }
     if (block != 3 || !sizes[0] || !sizes[1] || !sizes[2]) return st::DATA_ERROR;
-    if (!pi.output || !pi.output_size) return st::BUFFER_TOO_SMALL;
-    if (!AddressSpace::get().writable(pi.output, pi.output_size)) return st::ACCESS_VIOLATION;
-    u32 made = build_policy_answer(gp<u8>(pi.output), pi.output_size, gp<u8>(pi.input), pi.input_size);
+    u8 answer[0xfc];
+    u32 made = build_policy_answer(answer, sizeof(answer), gp<u8>(pi.input), pi.input_size);
     if (!made) return st::BUFFER_TOO_SMALL;
+    if (pi.output) {
+        if (pi.output_size < made) return st::BUFFER_TOO_SMALL;
+        if (!AddressSpace::get().writable(pi.output, made)) return st::ACCESS_VIOLATION;
+        std::memcpy(gp<void>(pi.output), answer, made);
+    }
+    *gp<u32>(buf + 0x14) = made;
     return st::SUCCESS;
 }
 

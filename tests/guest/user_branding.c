@@ -72,30 +72,37 @@ static void policy_status(void) {
     pi.output_size = sizeof(output);
     // Record sizes are free, so the name record may carry a digest of any
     // length. A well-framed query is answered with the sealed policy blob: three
-    // length-prefixed records whose first decrypts to the edition and whose byte
-    // 64 is the XOR of the 64 plaintext bytes.
+    // length-prefixed records whose first is 64 sealed bytes plus an eight-byte
+    // checksum word and whose third is the eight-byte seed.
     unsigned long used = 0;
     unsigned char* request = make_request(0x110, 0xa0, 8, &used);
     pi.input = (unsigned long long)request;
     pi.input_size = used;
+    // A null output buffer still sizes the response through OutputBufferLength.
+    PolicyInfo sizing = pi;
+    sizing.output = 0;
+    sizing.output_size = 0;
+    CHECK(NtQuerySystemInformation(0x86, &sizing, sizeof(sizing), &need) == 0 &&
+          sizing.output_size == 0xfc);
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0 && need == 0x20);
     {
-        // The client walks the three answer records and requires the walk to end
-        // exactly at the end of the buffer it offered, so the answer fills it.
-        // Record one absorbs the slack: 64 sealed bytes, their XOR, then zeroes.
-        unsigned long at = 0;
+        // A larger output buffer receives the fixed 0xfc-byte answer and the
+        // kernel writes the produced length back into the frame.
+        CHECK(pi.output_size == 0xfc);
+        unsigned long at = 0, starts[3] = {};
         for (int block = 0; block < 3; ++block) {
+            starts[block] = at + 4;
             unsigned long n = 0;
             for (int byte = 0; byte < 4; ++byte) n |= (unsigned long)output[at + byte] << (8 * byte);
             CHECK(n != 0);
             at += 4 + n;
-            if (block == 0) CHECK(n >= 65);
+            if (block == 0) CHECK(n == 0x48);
             if (block == 1) CHECK(n == 0xa0);
             if (block == 2) CHECK(n == 8);
         }
-        CHECK(at == sizeof(output));
+        CHECK(at == 0xfc);
+        CHECK(output[starts[1]] == 0x95 && output[starts[1] + 0x80] == 0x14);
     }
-
     // Version is not inspected by the dispatcher.
     pi.version = 1;
     CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0);
@@ -143,17 +150,22 @@ void mainCRTStartup(void) {
     CHECK(copyright && *copyright && *copyright != '%');
     WORD buffer[128];
     CHECK(load_string_edition(L"Basebrd", 100, edition, buffer, 128, 0) == 0);
-    LocalFree(product);
-    LocalFree(copyright);
-
     // The implicit exports derive the edition from the protected policy
-    // exchange, which the policy service owns. Without it they return an empty
-    // string instead of silently picking another edition.
+    // exchange, so the original DLL must produce the same localized text as
+    // the explicit edition entry point.
+
     WORD* (*format)(const WORD*) = GetProcAddress(lib, "BrandingFormatString");
     CHECK(format);
     WORD* implicit_long = format(L"%WINDOWS_LONG%");
-    CHECK(implicit_long && !*implicit_long);
+    WORD* implicit_copyright = format(L"%WINDOWS_COPYRIGHT%");
+    CHECK(implicit_long && *implicit_long);
+    CHECK(implicit_copyright && *implicit_copyright);
+    CHECK(same_text(implicit_long, product));
+    CHECK(same_text(implicit_copyright, copyright));
     LocalFree(implicit_long);
+    LocalFree(implicit_copyright);
+    LocalFree(product);
+    LocalFree(copyright);
 
     CHECK(FreeLibrary(lib));
     test_out("user_branding ok\n");
