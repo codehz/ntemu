@@ -53,7 +53,7 @@ void Server::handle_thread(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::NOT_SUPPORTED);
                 break;
             }
-            if (ps.exited) {
+            if (ps.draining || ps.exited) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }

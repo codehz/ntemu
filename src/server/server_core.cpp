@@ -298,33 +298,25 @@ void Server::set_gate_state(ProcState& ps, u64 tid, bool suspended) {
         ::syscall(SYS_futex, &it->second.page->suspended, FUTEX_WAKE, 1u, nullptr, nullptr, 0);
 }
 
-bool Server::mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status) {
+void Server::commit_thread_exit(ProcState& ps, Thread& th, u32 status) {
+    if (th.exited) return;
+    th.exited = true;
+    th.exit_status = th.terminating ? th.termination_status : status;
     auto& session = ss.sessions.entries.at(ps.proc->session_id);
-    session.windows.release_thread(*session.user_table, th->tid);
-    th->desktop.reset();
-    session.release_queue(th->tid);
-    if (!th->exited) {
-        if (th->terminating) status = th->termination_status;
-        th->exited = true;
-        th->exit_status = status;
-        // Abandon the thread's mutexes before waking waiters on the thread object;
-        // a waiter that sees the thread exit may immediately wait on the mutex.
-        abandon_mutants(th->tid);
-        signal_exit(*th);
-    }
-    bool last = true;
-    for (auto& [tid, t] : ps.threads) {
-        if (!t->exited) {
-            last = false;
-            break;
-        }
-    }
-    if (last && !ps.exited) {
-        ss.mark_exited(ps);
-        ps.proc->exit_status = status;
-        signal_ready(ps);
-    }
-    return last;
+    session.windows.release_thread(*session.user_table, th.tid);
+    th.desktop.reset();
+    session.release_queue(th.tid);
+    abandon_mutants(th.tid);
+    signal_exit(th);
+}
+
+void Server::commit_process_exit(ProcState& ps, u32 status) {
+    if (ps.exited) return;
+    if (ps.draining) status = ps.requested_status;
+    for (auto& [tid, t] : ps.threads) commit_thread_exit(ps, *t, status);
+    ps.proc->exit_status = status;
+    ss.mark_exited(ps);
+    signal_ready(ps);
 }
 
 bool Server::last_thread_of(ProcState& ps, const Thread& th) {
@@ -337,20 +329,10 @@ bool Server::last_thread_of(ProcState& ps, const Thread& th) {
 }
 
 void Server::cleanup_process(ProcState& ps) {
+    if (ps.finalized) return;
+    ps.finalized = true;
     u64 pid = ps.proc->pid;
-    if (!ps.exited) {
-        for (auto& [tid, t] : ps.threads) {
-            if (!t->exited) {
-                t->exited = true;
-                t->exit_status = st::ACCESS_VIOLATION;
-                signal_exit(*t);
-            }
-            abandon_mutants(tid);
-        }
-        ss.mark_exited(ps);
-        ps.proc->exit_status = st::ACCESS_VIOLATION;
-        signal_ready(ps);
-    }
+    commit_process_exit(ps, st::ACCESS_VIOLATION);
     for (auto& job : ps.jobs) {
         job->members.erase(pid);
         job->notify(7, pid);
@@ -392,8 +374,11 @@ void Server::close_conn(int fd) {
         auto pit = ss.procs.find(conn->pid);
         if (pit != ss.procs.end()) {
             ProcState& ps = *pit->second;
-            if (conn->thread && !ps.exited)
-                mark_thread_exited_locked(ps, conn->thread, st::ACCESS_VIOLATION);
+            if (conn->thread && !conn->thread->exited) {
+                bool last = last_thread_of(ps, *conn->thread);
+                commit_thread_exit(ps, *conn->thread, ps.draining ? ps.requested_status : st::ACCESS_VIOLATION);
+                if (last) commit_process_exit(ps, conn->thread->exit_status.load());
+            }
             close_thread_pidfd(ps, conn->tid);
             if (conn->thread) {
                 auto gate = ps.thread_gates.extract(conn->tid);
@@ -421,19 +406,7 @@ void Server::handle_pidfd(int fd) {
         ProcState& ps = *psp;
         if (ps.proc_pidfd == fd) {
             close_fd(ps.proc_pidfd);
-            for (auto& [tid, t] : ps.threads) {
-                if (!t->exited) {
-                    t->exited = true;
-                    t->exit_status = st::ACCESS_VIOLATION;
-                    signal_exit(*t);
-                }
-                abandon_mutants(tid);
-            }
-            if (!ps.exited) {
-                ss.mark_exited(ps);
-                ps.proc->exit_status = st::ACCESS_VIOLATION;
-            }
-            signal_ready(ps);
+            commit_process_exit(ps, st::ACCESS_VIOLATION);
             close_all_pidfds(ps);
             return;
         }
@@ -446,7 +419,9 @@ void Server::handle_pidfd(int fd) {
         ps.thread_pidfds.erase(it);
         auto tit = ps.threads.find(tid);
         if (tit != ps.threads.end()) {
-            mark_thread_exited_locked(ps, tit->second, st::ACCESS_VIOLATION);
+            bool last = last_thread_of(ps, *tit->second);
+            commit_thread_exit(ps, *tit->second, ps.draining ? ps.requested_status : st::ACCESS_VIOLATION);
+            if (last) commit_process_exit(ps, tit->second->exit_status.load());
         }
         return;
     }

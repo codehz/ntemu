@@ -132,7 +132,8 @@ struct Server {
     void handle_user(Conn& conn, BufIn& in);
     void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
 
-    bool mark_thread_exited_locked(ProcState& ps, const std::shared_ptr<Thread>& th, u32 status);
+    void commit_thread_exit(ProcState& ps, Thread& thread, u32 status);
+    void commit_process_exit(ProcState& ps, u32 status);
 
     bool last_thread_of(ProcState& ps, const Thread& th);
 

@@ -334,14 +334,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             bool last = false;
             bool remote = false;
             u64 target_host_tid = 0, host_pid = 0;
-            int target_pidfd = -1, proc_pidfd = -1;
+            int target_pidfd = -1;
             {
                 auto pit = ss.procs.find(th->pid);
                 if (pit != ss.procs.end()) {
                     ProcState& ps = *pit->second;
                     auto pfit = ps.thread_pidfds.find(th->tid);
                     if (pfit != ps.thread_pidfds.end()) target_pidfd = pfit->second;
-                    proc_pidfd = ps.proc_pidfd;
                     remote = conn.pid != ps.proc->pid;
                     host_pid = ps.host_pid;
                     for (Conn* c : ps.conns) {
@@ -351,8 +350,16 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                         }
                     }
                     last = last_thread_of(ps, *th);
-                    if (self || !target_host_tid || (last && remote)) {
-                        last = mark_thread_exited_locked(ps, th, status);
+                    if (th->exited || ps.draining) {
+                        target_pidfd = -1;
+                        target_host_tid = 0;
+                        host_pid = 0;
+                    } else if (self || !target_host_tid) {
+                        commit_thread_exit(ps, *th, status);
+                        if (last) commit_process_exit(ps, th->exit_status.load());
+                    } else if (last && remote) {
+                        ss.request_exit(ps, th->terminating ? th->termination_status : status, true);
+                        host_pid = 0;
                     } else if (!th->exited && !th->terminating) {
                         // The target may hold host locks or be between an RPC
                         // request and reply. Signal its waiters only on detach.
@@ -374,12 +381,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.w8(last ? 1 : 0);
             reply(conn, o);
             if (!self && host_pid) {
-                if (last && remote) {
-                    if (proc_pidfd >= 0)
-                        ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
-                    else
-                        ::kill(static_cast<pid_t>(host_pid), SIGKILL);
-                } else if (target_pidfd >= 0) {
+                if (target_pidfd >= 0) {
                     ::syscall(SYS_pidfd_send_signal, target_pidfd, SIGUSR1, nullptr, 0);
                 } else if (target_host_tid) {
                     ::syscall(SYS_tgkill, static_cast<pid_t>(host_pid), static_cast<pid_t>(target_host_tid),
@@ -405,33 +407,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             ProcState& ps = *pit->second;
             bool remote = conn.pid != ps.proc->pid;
-            u64 host_pid = ps.host_pid;
-            bool was_exited = ps.exited;
-            int proc_pidfd = ps.proc_pidfd;
-            {
-                for (auto& [tid, t] : ps.threads) {
-                    if (!t->exited) {
-                        t->exited = true;
-                        t->exit_status = status;
-                        signal_exit(*t);
-                    }
-                    abandon_mutants(tid);
-                }
-                if (!ps.exited) {
-                    ss.mark_exited(ps);
-                    ps.proc->exit_status = status;
-                    signal_ready(ps);
-                }
-            }
+            bool requested = ss.request_exit(ps, status, remote);
             reply_status(conn, st::SUCCESS);
-            if (remote && host_pid && !was_exited) {
-                if (proc_pidfd >= 0)
-                    ::syscall(SYS_pidfd_send_signal, proc_pidfd, SIGKILL, nullptr, 0);
-                else
-                    ::kill(static_cast<pid_t>(host_pid), SIGKILL);
-            }
-            // A failed launch has no client connection to drive teardown.
-            if (ps.conns.empty() && !was_exited) cleanup_process(ps);
+            if (requested && ps.conns.empty()) cleanup_process(ps);
             break;
         }
         case Op::ListProcesses: {
@@ -815,7 +793,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             ProcState& ps = *pit->second;
-            if (ps.exited) {
+            if (ps.draining || ps.exited) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }

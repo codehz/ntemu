@@ -1,16 +1,23 @@
 #include "server_internal.hpp"
 
 namespace nt::server {
+bool KernelState::request_exit(ProcState& ps, u32 status, bool kill_host) {
+    if (ps.exited || ps.draining) return false;
+    ps.draining = true;
+    ps.requested_status = status;
+    if (kill_host && ps.host_pid) {
+        if (ps.proc_pidfd >= 0) ::syscall(SYS_pidfd_send_signal, ps.proc_pidfd, SIGKILL, nullptr, 0);
+        else ::kill(static_cast<pid_t>(ps.host_pid), SIGKILL);
+    }
+    return true;
+}
+
 void KernelState::terminate_job(ServerJob& job, u32 status) {
     for (u64 pid : job.members) {
         auto& ps = *procs.at(pid);
-        if (ps.exited) continue;
-        ps.proc->exit_status = status;
-        mark_exited(ps);
+        if (!request_exit(ps, status, true)) continue;
         // Before AttachProcess there is no connection whose close will reap this member.
         if (!ps.host_pid) aborted_starts.push_back(pid);
-        if (ps.proc_pidfd >= 0) ::syscall(SYS_pidfd_send_signal, ps.proc_pidfd, SIGKILL, nullptr, 0);
-        else if (ps.host_pid) ::kill(static_cast<pid_t>(ps.host_pid), SIGKILL);
     }
 }
 
@@ -61,7 +68,7 @@ void Server::handle_job(Conn& conn, BufIn& in) {
                 bool member = job ? job->members.contains(proc->pid) : !ps.jobs.empty();
                 return reply_status(conn, member ? 0x124 : 0x123);
             }
-            if (ps.exited) return reply_status(conn, st::PROCESS_IS_TERMINATING);
+            if (ps.draining || ps.exited) return reply_status(conn, st::PROCESS_IS_TERMINATING);
             auto parent = ps.jobs.empty() ? nullptr : ps.jobs.back();
             if (job->members.contains(proc->pid) || ((job->total || job->parent) && job->parent != parent))
                 return reply_status(conn, st::ACCESS_DENIED);

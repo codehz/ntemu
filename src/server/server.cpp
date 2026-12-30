@@ -530,7 +530,6 @@ int run_server(const std::string& socket_path, const std::string& root) {
             auto it = srv->ss.procs.find(aborted.back());
             aborted.pop_back();
             if (it != srv->ss.procs.end()) {
-                srv->signal_ready(*it->second);
                 srv->cleanup_process(*it->second);
             }
         }

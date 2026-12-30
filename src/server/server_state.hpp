@@ -323,7 +323,11 @@ struct ProcState {
     std::map<u64, int> thread_pidfds;                 // tid -> thread pidfd
     std::map<u64, ThreadGate> thread_gates;           // tid -> suspend gate
     std::set<Conn*> conns;
+    // A request reserves the status; only death or detach commits exit.
+    bool draining = false;
+    u32 requested_status = 0;
     bool exited = false;
+    bool finalized = false;
 };
 
 struct Conn {
@@ -458,6 +462,7 @@ struct KernelState {
     SessionManager sessions;
     int endpoint_event = -1;
     void invalidate_endpoints();
+    bool request_exit(ProcState& ps, u32 status, bool kill_host);
     void mark_exited(ProcState& ps) {
         ps.exited = true;
         ps.window_station.reset();
@@ -475,13 +480,8 @@ struct KernelState {
             session.theme_data.reset();
             session.theme_publisher = 0;
         }
-        for (auto& [tid, thread] : ps.threads) session.windows.release_thread(*session.user_table, tid);
         session.user_table->release_process(ps.proc->pid);
         session.atoms().release_process(ps.proc->pid);
-        for (auto& [tid, thread] : ps.threads) {
-            thread->desktop.reset();
-            session.release_queue(tid);
-        }
         if (!ps.system_kind.empty()) invalidate_endpoints();
     }
     struct Endpoint;

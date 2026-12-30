@@ -319,18 +319,22 @@ static void test_close_race(void) {
 typedef struct {
     HANDLE reader, ready, park;
     ULONG_PTR base;
+    OVERLAPPED ops[16];
+    BYTE data[16];
 } KillReads;
 
 static DWORD __stdcall issue_and_park(void* arg) {
     KillReads* r = arg;
-    OVERLAPPED ops[16];
-    BYTE data[16];
+    OVERLAPPED stack_ops[16];
+    BYTE stack_data[16];
+    OVERLAPPED* ops = r->base ? r->ops : stack_ops;
+    BYTE* data = r->base ? r->data : stack_data;
     DWORD n;
-    test_zero(ops, sizeof(ops));
+    test_zero(ops, sizeof(r->ops));
     r->base = (ULONG_PTR)ops;
     for (DWORD i = 0; i < 16; ++i) expect_pending(ReadFile(r->reader, data+i, 1, &n, ops+i));
     SetEvent(r->ready);
-    WaitForSingleObject(r->park, 10000);
+    if (WaitForSingleObject(r->park, 10000) == WAIT_OBJECT_0) return 42;
     test_fail("issuer resumed\n", 71);
     return 1;
 }
@@ -340,6 +344,8 @@ static void test_kill_reads(void) {
     for (DWORD round = 1; round <= 24; ++round) {
         HANDLE writer;
         KillReads r;
+        BOOL returning = round % 3 == 1;
+        r.base = returning ? (ULONG_PTR)r.ops : 0;
         r.reader = make_pipe_pair("\\\\.\\pipe\\nt-ovl-kill", &writer);
         r.ready = CreateEventA(0, 1, 0, 0);
         r.park = CreateEventA(0, 1, 0, 0);
@@ -355,17 +361,19 @@ static void test_kill_reads(void) {
         if (!closing) expect_pending(ReadFile(r.reader, &data, 1, &n, &live));
         // Leave some requests for exit even when explicit cancellation wins.
         if (round % 3 == 2 && !CancelIoEx(r.reader, (OVERLAPPED*)r.base)) test_fail("kill cancel\n", 74);
-        if (!TerminateThread(victim, 42)) test_fail("kill thread\n", 75);
+        if (returning) SetEvent(r.park);
+        else if (!TerminateThread(victim, 42)) test_fail("kill thread\n", 75);
         if (closing && !CloseHandle(r.reader)) test_fail("kill close\n", 76);
         if (WaitForSingleObject(victim, 3000) != WAIT_OBJECT_0) test_fail("kill wait\n", 77);
 
-        // The victim's stack may already be gone. Compare opaque identities only.
+        // Thread signal is a barrier for both IOSB and completion publication.
         ULONG_PTR key;
         void* ctx;
         BYTE seen[16];
         test_zero(seen, sizeof(seen));
         for (DWORD i = 0; i < 16; ++i) {
-            if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 3000) || GetLastError() != ERROR_OPERATION_ABORTED ||
+            if (returning && r.ops[i].Internal != STATUS_CANCELLED) test_fail("issuer status\n", 89);
+            if (GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != ERROR_OPERATION_ABORTED ||
                 n || key != round) test_fail("kill packet\n", 78);
             ULONG_PTR off = (ULONG_PTR)ctx - r.base;
             if (off % sizeof(live) || off / sizeof(live) >= 16 || seen[off / sizeof(live)]++)

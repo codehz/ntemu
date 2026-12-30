@@ -314,6 +314,9 @@ void exit_process(u32 status) {
 void exit_current_thread(u32 status) {
     auto* th = t_self;
     if (!th) _exit(static_cast<int>(status));
+    // The self RPC publishes exit (and elects the last thread). Drain on
+    // the issuer first, while its guest stack and connection are still live.
+    th->rundown_io();
     bool last = true;
     if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
     if (last) {
