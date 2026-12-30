@@ -71,6 +71,9 @@ struct ServerCompletion : Object {
     void post(const CompletionPacket& packet, const std::shared_ptr<Registration>& reg = {}) {
         std::lock_guard lk(mu);
         packets.push_back({packet, reg});
+        LOG_TRACE("[iocp] post port=%lu key=%lx context=%lx depth=%zu us=%ld", server_obj, packet.key,
+                  packet.context, packets.size(), std::chrono::duration_cast<std::chrono::microseconds>(
+                      Clock::now().time_since_epoch()).count());
         if (packets.size() == 1) ntsync::event_set(sync_fd);
     }
 

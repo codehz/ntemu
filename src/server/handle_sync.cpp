@@ -314,6 +314,9 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 if (conn.dead) break;
                 for (u32 i = 0; i < count; ++i) {
                     auto& entry = queue.front();
+                    LOG_TRACE("[iocp] take port=%lu key=%lx context=%lx depth=%zu us=%ld", id, entry.packet.key,
+                              entry.packet.context, queue.size(), std::chrono::duration_cast<std::chrono::microseconds>(
+                                  Clock::now().time_since_epoch()).count());
                     if (entry.registration) entry.registration->busy = false;
                     queue.pop_front();
                 }
