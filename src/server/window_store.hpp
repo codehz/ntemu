@@ -33,12 +33,22 @@ public:
     bool paints_before(u64 hwnd, u64 other) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
     bool dirty_tree(const UserTable&, u64 hwnd) const;
+    WindowPlacement placement(const WindowInfo& w) const;
 
 private:
     using Order = std::list<u64>;
     struct Node {
         WindowInfo info;
-        struct { i32 x, y, width, height; } normal;
+        struct Placement {
+            i32 x, y, width, height;
+            u32 dpi;
+            i32 min_x = -1, min_y = -1, max_x = -1, max_y = -1;
+            bool restore_maximized = false;
+
+            void remember(const WindowInfo& w);
+            void update(const WindowInfo& w, u32 old_style, const WindowPlacement* requested);
+            WindowPlacement snapshot(const WindowInfo& w) const;
+        } placement{};
         std::shared_ptr<Object> desktop;
         Order children, owned;
         Order::iterator position, owner_position;

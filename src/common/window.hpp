@@ -15,11 +15,21 @@ enum class WindowOp : u32 {
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,
     SetLayered, SetRegion, SetDialog, CreateCaret, DestroyCaret, ShowCaret, HideCaret,
     SetCaretPos, GetCaretPos, SetCaretBlink, GetCaretBlink, SetScroll, SetIcon, SetHelpId,
-    SetDropFolder, GetDropFolder, TakeHostDrop
+    SetDropFolder, GetDropFolder, TakeHostDrop, GetPlacement, SetPlacement
 };
 
 constexpr u32 kMaxWindowRects = 64;
 struct WindowRect { i32 left, top, right, bottom; };
+
+// Win32 WINDOWPLACEMENT. Only placement operations carry this payload;
+// the WindowInfo alongside it always describes the live window.
+struct WindowPlacement {
+    u32 length, flags, show;
+    i32 min_x, min_y, max_x, max_y;
+    WindowRect normal;
+};
+static_assert(sizeof(WindowPlacement) == 44);
+constexpr u32 wpf_set_min_position = 1, wpf_restore_maximized = 2;
 
 struct WindowInfo {
     u64 hwnd = 0, parent = 0, owner = 0, pid = 0, tid = 0, instance = 0, proc = 0, menu = 0, userdata = 0;
@@ -46,6 +56,7 @@ struct WindowRequest {
     i32 index = 0;
     u32 flags = 0;
     std::u16string name{};
+    WindowPlacement placement{};
 };
 
 struct WindowReply {
@@ -53,6 +64,7 @@ struct WindowReply {
     WindowInfo window{};
     u64 value = 0;
     std::vector<u64> handles;
+    WindowPlacement placement{};
 };
 
 }  // namespace nt

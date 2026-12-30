@@ -64,6 +64,11 @@ nt_case(user_find "user_find ok")
 nt_case(user_position "user_position ok")
 nt_case(user_dpi "user_dpi ok")
 nt_case(user_dpi_pmv2 "user_dpi_pmv2 ok")
+foreach(dpi IN ITEMS 144 192)
+    nt_scenario(guest.user_dpi_pmv2.${dpi} LABELS guest INPUTS guest_user_dpi_pmv2 TIMEOUT 30
+        ENVIRONMENT NTEMU_HEADLESS_DPI=${dpi}
+        COMMAND ${assert_case} user_dpi_pmv2 "--expect=user_dpi_pmv2 ok" -- ${dpi})
+endforeach()
 nt_case(user_gdi "user_gdi ok")
 nt_case(user_metrics "user_metrics ok")
 nt_case(user_icons "user_icons ok")

@@ -164,7 +164,28 @@ void mainCRTStartup(void) {
     placement.show = 3;
     placement.normal.left = 38;
     CHECK(SetWindowPlacement(parent, &placement) && type == 2);
+    // Replacing an already-maximized placement must not resize the live
+    // window to the new restore bounds, even for a single WM_SIZE.
+    sizes = 0;
+    placement.normal = (Rect){50, 34, 350, 234};
+    CHECK(SetWindowPlacement(parent, &placement) && !sizes);
+    CHECK(GetWindowPlacement(parent, &placement) && placement.show == 3);
+    CHECK(placement.normal.left == 50 && placement.normal.right == 350);
+    CHECK(ShowWindow(parent, 6) && type == 1);
+    CHECK(ShowWindow(parent, 9) && type == 2);
+    CHECK(ShowWindow(parent, 9) && type == 0 && GetWindowRect(parent, &r));
+    CHECK(r.left == 50 && r.top == 34 && r.right == 350 && r.bottom == 234);
+    placement.show = 2;
+    placement.flags = 3; // WPF_SETMINPOSITION | WPF_RESTORETOMAXIMIZED
+    placement.points[0] = 10;
+    placement.points[1] = 20;
+    placement.normal = (Rect){38, 28, 260, 180};
+    CHECK(SetWindowPlacement(parent, &placement) && type == 1);
+    CHECK(GetWindowPlacement(parent, &placement) && placement.show == 2 && !placement.flags);
+    CHECK(placement.points[0] == 10 && placement.points[1] == 20);
+    CHECK(ShowWindow(parent, 9) && type == 2);
     CHECK(ShowWindow(parent, 9) && GetWindowRect(parent, &r) && r.left == 38 && r.right == 260);
+    CHECK(ShowWindow(parent, 6) && ShowWindow(parent, 9) && type == 0);
     CHECK(DestroyWindow(parent));
     CHECK(!MoveWindow(parent, 1, 2, 3, 4, 0) && GetLastError() == 1400);
     CHECK(UnregisterClassW(name, instance));

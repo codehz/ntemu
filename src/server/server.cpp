@@ -100,6 +100,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             request.index = in.ri32();
             request.flags = in.r32();
             request.name = in.rstr();
+            if (request.op == WindowOp::SetPlacement) request.placement = proto::read_placement(in);
             if (!in.ok || in.at != in.n) return reply_status(conn, 87);
             auto& display = displays[session.id];
             auto result = SessionUser{*this, session, display}.request(conn, request);
@@ -112,6 +113,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             out.w64(result.value);
             out.w32(result.handles.size());
             for (auto handle : result.handles) out.w64(handle);
+            if (request.op == WindowOp::GetPlacement) proto::write_placement(out, result.placement);
             if (out.b.size() > proto::kMaxMessage) return reply_status(conn, 122);
             return reply(conn, out);
         }

@@ -73,6 +73,7 @@ API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 static unsigned dpi = 96, paints;
 static BOOL interactive, odd, flipped, done;
 static HANDLE child, grandchild;
+static unsigned restore_dpi;
 static unsigned phase;
 
 // [expected-system-dpi] [--interactive|--odd]; accept quoted arguments too.
@@ -174,6 +175,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         unsigned next = GetDpiForWindow(hwnd);
         CHECK(wp == (next | (next << 16)) && next != dpi);
         CHECK(GetDpiForWindow(child) == next && GetDpiForWindow(grandchild) == next);
+        // This descendant stays maximized across every output change. Its
+        // normal size must scale from the original DPI without rounding drift.
+        Placement saved = {sizeof(Placement)};
+        CHECK(GetWindowPlacement(grandchild, &saved) && saved.show == 3);
+        CHECK(saved.normal.right == (int)((97 * next + restore_dpi / 2) / restore_dpi));
+        CHECK(saved.normal.bottom == (int)((59 * next + restore_dpi / 2) / restore_dpi));
         Rect* r = (Rect*)lp;
         int width = r->right - r->left, height = r->bottom - r->top;
         CHECK(width == (int)(3 * next) && height == (int)(2 * next));
@@ -256,6 +263,21 @@ static void check_contexts(HANDLE first) {
     geometry(INITIAL == PMV2 ? first : second, 96);
     CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(previous), SYSTEM));
     thread_context(OTHER);
+    // Identical saved coordinates mean logical units for an unaware caller,
+    // but device pixels for the PMv2 caller.
+    if (INITIAL == PMV2) {
+        Placement p = {sizeof(Placement), 1, 0, {24, 48, -1, -1}, {96, 96, 384, 288}};
+        CHECK(SetWindowPlacement(first, &p));
+        geometry(first, 96);
+        CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(PMV2), UNAWARE));
+        geometry(first, dpi);
+        CHECK(GetWindowPlacement(first, &p) && p.normal.right == (int)(4 * dpi));
+        CHECK(p.points[1] == (int)((dpi + 1) / 2) && p.points[2] == -1 && p.points[3] == -1);
+        p.normal = (Rect){96, 96, 384, 288};
+        CHECK(SetWindowPlacement(first, &p));
+        geometry(first, 96);
+        CHECK(AreDpiAwarenessContextsEqual(SetThreadDpiAwarenessContext(UNAWARE), PMV2));
+    }
     // Notepad temporarily switches to unaware coordinates for both save and restore.
     if (OTHER == UNAWARE && dpi == 192) {
         for (int i = 0; i < 3; ++i) {
@@ -289,7 +311,10 @@ void mainCRTStartup(void) {
     } else check_contexts(first);
     if (interactive && !odd && INITIAL == PMV2) {
         child = create_window(L"NtemuDpi", L"child", first);
-        grandchild = create_window(L"NtemuDpi", L"grandchild", child);
+        restore_dpi = dpi;
+        grandchild = CreateWindowExW(0, L"NtemuDpi", L"grandchild", WS_CHILD | 0x01000000,
+                                     0, 0, 97, 59, child, 0, instance, 0);
+        CHECK(grandchild);
     }
     ShowWindow(first, 5);
     paints = 0;

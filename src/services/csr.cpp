@@ -310,7 +310,14 @@ void set_user_desktop(u64 teb, bool input) {
     // Scope that mapping to the process: WND.proc and client_extra are local.
     // USER32 also reads desktop flags at +0x40 and hook state beyond it.
     // Reserve separate guest pages for the two mappings, not space in the TEB.
-    struct DesktopInfo { u64 identity, root; };
+    struct DesktopInfo {
+        u64 identity, root;
+        u8 reserved[0x40 - 16]{};
+        // USER32!IsThreadDesktopComposited gates DPI virtualization even
+        // for classic frames. Without this, unaware threads see system DPI.
+        u32 flags = 1;
+    };
+    static_assert(offsetof(DesktopInfo, flags) == 0x40);
     static const u64 descriptors = []() -> u64 {
         auto& vm = AddressSpace::get();
         u64 base = 0, size = 2 * kPage;

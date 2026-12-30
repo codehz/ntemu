@@ -274,6 +274,7 @@ WindowReply KernelClient::window(const WindowRequest& request) {
     out.wi32(request.index);
     out.w32(request.flags);
     out.wstr(request.name);
+    if (request.op == WindowOp::SetPlacement) proto::write_placement(out, request.placement);
     WindowReply reply;
     if (out.b.size() > proto::kMaxMessage) {
         reply.error = 87;
@@ -288,6 +289,7 @@ WindowReply KernelClient::window(const WindowRequest& request) {
         reply.value = in.r64();
         auto count = in.r32();
         while (count-- && in.ok) reply.handles.push_back(in.r64());
+        if (request.op == WindowOp::GetPlacement) reply.placement = proto::read_placement(in);
     }
     if (!in.ok) reply.error = 31;
     return reply;

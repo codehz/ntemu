@@ -61,4 +61,16 @@ inline WindowInfo read_window(BufIn& in, bool binding = true) {
     }
     return w;
 }
+
+inline void write_placement(BufOut& out, const WindowPlacement& p) {
+    out.w32(p.flags);
+    out.w32(p.show);
+    for (i32 v : {p.min_x, p.min_y, p.max_x, p.max_y,
+                  p.normal.left, p.normal.top, p.normal.right, p.normal.bottom}) out.wi32(v);
+}
+
+inline WindowPlacement read_placement(BufIn& in) {
+    return {sizeof(WindowPlacement), in.r32(), in.r32(), in.ri32(), in.ri32(), in.ri32(), in.ri32(),
+            {in.ri32(), in.ri32(), in.ri32(), in.ri32()}};
+}
 }  // namespace nt::proto

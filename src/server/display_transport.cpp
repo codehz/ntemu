@@ -195,6 +195,12 @@ void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
         if (p.flags & 4) style = (style & ~minimize) | (p.wp & 2 ? minimize : 0);
         bool size = p.width > 0 && p.height > 0;
         Geometry g{p.x, p.y, size ? p.width : w->width, size ? p.height : w->height, move};
+        if (!size && (w->style & (maximize | minimize)) && !(style & (maximize | minimize))) {
+            // X11 can clear the state before ConfigureNotify. Wayland can
+            // leave the restore size entirely up to the client.
+            auto r = s.windows.placement(*w).normal;
+            g = {r.left, r.top, i32(u32(r.right) - u32(r.left)), i32(u32(r.bottom) - u32(r.top)), true};
+        }
         // Replacing the backing store before EndPaint rejects the in-flight
         // frame. Keep only the newest target, including a drag back to origin.
         if (size && style == w->style && view.resizing &&

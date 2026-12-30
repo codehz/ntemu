@@ -1,6 +1,7 @@
 #include "window_store.hpp"
 #include "user_table.hpp"
 #include "frame_geometry.hpp"
+#include "dpi.hpp"
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -11,6 +12,7 @@ constexpr u64 message = ~2ull;
 constexpr u32 invalid_window = 1400, denied = 5, invalid_parameter = 87, invalid_index = 1413;
 constexpr u32 child = 0x40000000, popup = 0x80000000;
 constexpr u32 layered = 0x80000;
+constexpr u32 minimized = 1u << 29, maximized = 1u << 24;
 
 WindowReply failure(u32 error) {
     WindowReply reply;
@@ -18,6 +20,54 @@ WindowReply failure(u32 error) {
     return reply;
 }
 }  // namespace
+
+void WindowStore::Node::Placement::remember(const WindowInfo& w) {
+    x = w.x;
+    y = w.y;
+    width = w.width;
+    height = w.height;
+    dpi = w.dpi;
+}
+
+void WindowStore::Node::Placement::update(const WindowInfo& w, u32 old_style, const WindowPlacement* requested) {
+    if (!(w.style & minimized)) restore_maximized = false;
+    else if (requested && requested->show == 2) restore_maximized = requested->flags & wpf_restore_maximized;
+    else if (!(old_style & minimized)) restore_maximized = old_style & maximized;
+
+    if (requested) {
+        if (requested->flags & wpf_set_min_position) {
+            min_x = requested->min_x;
+            min_y = requested->min_y;
+        }
+        max_x = requested->max_x;
+        max_y = requested->max_y;
+    }
+    if (!(w.style & (minimized | maximized))) {
+        // Commit the final rectangle, including any guest min/max constraints.
+        remember(w);
+    } else if (requested) {
+        const auto& r = requested->normal;
+        x = r.left;
+        y = r.top;
+        width = i32(u32(r.right) - u32(x));
+        height = i32(u32(r.bottom) - u32(y));
+        dpi = w.dpi;
+    }
+}
+
+WindowPlacement WindowStore::Node::Placement::snapshot(const WindowInfo& w) const {
+    // As for WM_DPICHANGED, keep the origin and scale the size. Always
+    // project from the last normal DPI, not from a rounded intermediate size.
+    auto right = i32(i64(x) + monitor_edge(width, dpi, w.dpi));
+    auto bottom = i32(i64(y) + monitor_edge(height, dpi, w.dpi));
+    u32 show = w.style & minimized ? 2 : w.style & maximized ? 3 : 1;
+    return {sizeof(WindowPlacement), restore_maximized ? wpf_restore_maximized : 0, show,
+            min_x, min_y, max_x, max_y, {x, y, right, bottom}};
+}
+
+WindowPlacement WindowStore::placement(const WindowInfo& w) const {
+    return nodes_.at(w.hwnd).placement.snapshot(w);
+}
 
 WindowStore::Order& WindowStore::siblings(u64 parent) {
     if (!parent) return roots_;
@@ -118,6 +168,8 @@ std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 m
         table.set_dpi(w.hwnd, dpi, monitor);
         if (w.dpi != dpi) {
             w.dpi = dpi;
+            // A normal window may decline WM_DPICHANGED's suggested size.
+            if (!(w.style & (minimized | maximized))) node.placement.remember(w);
             table.update_window(w);
         }
         order.insert(order.end(), node.children.begin(), node.children.end());
@@ -186,7 +238,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];
         node.info = w;
-        node.normal = {w.x, w.y, w.width, w.height};
+        node.placement.remember(w);
         node.desktop = desktop;
         node.extra.resize(req.flags);
         auto& order = siblings(w.parent);
@@ -251,6 +303,11 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == GetPlacement) {
+        reply.window = w;
+        reply.placement = node->placement.snapshot(w);
+        return reply;
+    }
     if (req.op == TakeHostDrop) {
         if (pid != w.pid || tid != w.tid) return failure(denied);
         auto drop = node->drops.extract(req.value);
@@ -361,6 +418,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         return 0;
     };
 
+    const bool position = req.op == Position || req.op == SetPlacement;
     const auto old_style = w.style, old_exstyle = w.exstyle;
     const auto old_parent = w.parent, old_owner = w.owner;
     const auto x = w.x, y = w.y, width = w.width, height = w.height;
@@ -379,7 +437,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             w.region = in.region;
         }
         reply.value = 1;
-    } else if (req.op == Position) {
+    } else if (position) {
         if (!(req.flags & 4) && req.value != w.hwnd) { // SWP_NOZORDER
             auto& order = siblings(w.parent);
             auto before = order.begin();
@@ -398,7 +456,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         w.height = std::max(0, in.height);
         w.style = in.style;
         w.exstyle = in.exstyle;
-        if (!(w.style & 0x21000000)) node->normal = {w.x, w.y, w.width, w.height};
+        node->placement.update(w, old_style, req.op == SetPlacement ? &req.placement : nullptr);
         reply.value = 1;
     } else if (req.op == SetParent) {
         reply.value = w.parent;
@@ -450,7 +508,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     if (req.op != Lookup) table.update_window(w);
     // Child coordinates in WindowInfo are parent-client relative; shared WNDs
     // keep screen rectangles. Refresh ancestors before their descendants.
-    if (req.op == Position || req.op == SetParent ||
+    if (position || req.op == SetParent ||
         (req.op == SetLong && (req.index == -16 || req.index == -20 || req.index == -12))) {
         std::vector<u64> pending(node->children.begin(), node->children.end());
         while (!pending.empty()) {
@@ -462,7 +520,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     }
     if (changes) {
         auto& c = *changes;
-        c.position = req.op == Position;
+        c.position = position;
         c.stack = c.position && !(req.flags & 4);
         c.style = old_style != w.style || old_exstyle != w.exstyle;
         c.visibility = (old_style ^ w.style) & 0x10000000;
@@ -481,12 +539,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         }
     }
     reply.window = w;
-    if (req.op == Lookup && (req.flags & 1)) {
-        reply.window.x = node->normal.x;
-        reply.window.y = node->normal.y;
-        reply.window.width = node->normal.width;
-        reply.window.height = node->normal.height;
-    } else if (req.op == Lookup && (req.flags & 2)) {
+    if (req.op == Lookup && (req.flags & 2)) {
         auto rect = table.screen_rect(w.hwnd);
         reply.window.x = rect.left;
         reply.window.y = rect.top;

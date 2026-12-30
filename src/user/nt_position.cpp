@@ -1,6 +1,7 @@
 #include "abi/environment.hpp"
 #include <algorithm>
 #include <map>
+#include <optional>
 #include "boot.hpp"
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
@@ -75,10 +76,9 @@ u64 fail(u32 error) {
     return 0;
 }
 
-WindowReply lookup(u64 hwnd, u32 flags = 0) {
-    WindowRequest req{WindowOp::Lookup};
+WindowReply lookup(u64 hwnd, WindowOp op = WindowOp::Lookup) {
+    WindowRequest req{op};
     req.window.hwnd = hwnd;
-    req.flags = flags;
     return client().window(req);
 }
 
@@ -92,6 +92,7 @@ struct Change {
     bool result;
     bool resized = false, moved = false;
     WindowCompletion done;
+    std::optional<WindowPlacement> placement;
 
     u64 finish(Call& c, u32 error = 0) const {
         c.reg(REG_RSP) = rsp;
@@ -128,7 +129,8 @@ struct Change {
         if (pos.flags & no_size) pos.width = old.width, pos.height = old.height;
         pos.width = std::max(0, pos.width);
         pos.height = std::max(0, pos.height);
-        WindowRequest req{WindowOp::Position};
+        WindowRequest req{placement ? WindowOp::SetPlacement : WindowOp::Position};
+        if (placement) req.placement = *placement;
         auto& w = req.window;
         w.hwnd = hwnd;
         w.x = pos.x;
@@ -146,7 +148,7 @@ struct Change {
         switch (command) {
         case 2: case 6: case 7: case 11: w.style = (w.style & ~maximized) | minimized; break;
         case 3: w.style = (w.style & ~minimized) | maximized; break;
-        case 1: case 9: case 10: w.style &= ~(minimized | maximized); break;
+        case 1: case 4: case 9: case 10: w.style &= ~(minimized | maximized); break;
         }
         moved = w.x != old.x || w.y != old.y;
         resized = w.width != old.width || w.height != old.height || ((w.style ^ old.style) & (minimized | maximized));
@@ -155,12 +157,14 @@ struct Change {
         // Overlapped windows lay out their children on first show even
         // when the initial WINDOWPOS did not change their exterior size.
         if (!(old.style & (visible | 0xc0000000)) && (w.style & visible)) resized = true;
-        if (!moved && !resized && w.style == old.style && (pos.flags & no_order) && !(pos.flags & frame_changed))
-            return finish(c);
+        bool unchanged = !moved && !resized && w.style == old.style && (pos.flags & no_order) &&
+                         !(pos.flags & frame_changed);
+        if (unchanged && !placement) return finish(c);
         req.flags = pos.flags;
         req.value = pos.after;
         auto reply = client().window(req);
         if (reply.error) return finish(c, reply.error);
+        if (unchanged) return finish(c);
         *gp<WindowPos>(address) = pos;
         return call_window_proc(c, reply.window, 0x47, 0, address,
                                 [*this](Call& c, u64 r) { return notify(c, r); });
@@ -207,12 +211,14 @@ struct Change {
     }
 };
 
-u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1, WindowCompletion done = {}) {
+u64 position(Call& c, const WindowInfo& w, WindowPos pos, int command = -1, WindowCompletion done = {},
+             std::optional<WindowPlacement> placement = {}) {
     auto address = align_down(c.rsp() - sizeof(pos), 16);
     if (!AddressSpace::get().writable(address, sizeof(pos))) return fail(1001);
     *gp<WindowPos>(address) = pos;
-    Change change{w.hwnd, c.rsp(), address, command, command < 0 || bool(w.style & visible),
-                  false, false, std::move(done)};
+    // Only ShowWindow returns the previous visibility rather than success.
+    Change change{w.hwnd, c.rsp(), address, command, placement || command < 0 || bool(w.style & visible),
+                  false, false, std::move(done), placement};
     c.reg(REG_RSP) = address;
     if (command >= 0 && bool(w.style & visible) != bool(command)) {
         return call_window_proc(c, w, 0x18, command != 0, 0, [change, flags = pos.flags](Call& c, u64) mutable {
@@ -290,25 +296,29 @@ NTSYS(NtUserMoveWindow) {
                                         i32(c.arg32(4)), no_order | no_activate | (c.arg32(5) ? 0 : no_redraw)});
 }
 
-u64 maximize(Call& c, const WindowInfo& w, WindowCompletion done = {}) {
+u64 maximize(Call& c, const WindowInfo& w, const WindowPlacement& p, bool set_placement) {
     WindowRequest req{WindowOp::Monitor};
     req.window.hwnd = w.hwnd;
     auto monitor = client().window(req);
     if (monitor.error) return fail(monitor.error);
     logical_area(monitor, w.dpi);
     auto& m = monitor.window;
-    return position(c, w, {w.hwnd, 0, m.x, m.y, m.width, m.height, no_order | show}, 3, std::move(done));
+    if (p.max_x != -1 || p.max_y != -1) {
+        m.x = p.max_x;
+        m.y = p.max_y;
+    }
+    WindowPos pos{w.hwnd, 0, m.x, m.y, m.width, m.height, no_order | show};
+    return position(c, w, pos, 3, {}, set_placement ? std::optional{p} : std::nullopt);
 }
 
 NTSYS(NtUserSetWindowPlacement) {
-    struct Placement { u32 length, flags, show; i32 min_x, min_y, max_x, max_y; WindowRect normal; };
-    if (!AddressSpace::get().readable(c.arg(1), sizeof(Placement))) return fail(998);
-    auto placement = *gp<Placement>(c.arg(1));
-    if (placement.length != sizeof(Placement) || placement.show > 11) return fail(87);
-    auto current = lookup(c.arg(0));
+    if (!AddressSpace::get().readable(c.arg(1), sizeof(WindowPlacement))) return fail(998);
+    auto placement = *gp<WindowPlacement>(c.arg(1));
+    if (placement.length != sizeof(WindowPlacement) || placement.show > 11) return fail(87);
+    auto current = lookup(c.arg(0), WindowOp::GetPlacement);
     if (current.error) return fail(current.error);
-    // Invert GetWindowPlacement's virtualization before applying window metrics.
-    auto r = monitor_bounds(placement.normal, current_dpi(), current.window.dpi);
+    convert_placement(placement, placement_dpi(current.window), current.window.dpi);
+    auto& r = placement.normal;
     i64 width = i64(r.right) - r.left, height = i64(r.bottom) - r.top;
     if (width < 0 || height < 0 || width > INT32_MAX || height > INT32_MAX) return fail(87);
     auto hwnd = current.window.hwnd;
@@ -323,21 +333,19 @@ NTSYS(NtUserSetWindowPlacement) {
     normal.width = i32(width);
     normal.height = i32(height);
     if (auto error = resolve_initial_bounds(normal)) return fail(error);
+    r = {normal.x, normal.y, i32(i64(normal.x) + normal.width), i32(i64(normal.y) + normal.height)};
     WindowPos pos{hwnd, 0, normal.x, normal.y, normal.width, normal.height, no_order};
     int command = placement.show;
-    // Placement returns success, not the previous visibility like ShowWindow.
-    auto success = [](Call&, u64) -> u64 { return 1; };
-    if (command == 3) {
-        pos.flags |= no_activate;
-        return position(c, current.window, pos, -1, [hwnd, success](Call& next, u64) {
-            auto w = lookup(hwnd);
-            if (w.error) return fail(w.error);
-            return maximize(next, w.window, success);
-        });
-    }
+    if (command == 3 || (command == 9 && (current.placement.flags & wpf_restore_maximized)))
+        return maximize(c, current.window, placement, true);
+    // No transient normal-size window when changing the restore bounds of
+    // an iconic or maximized window. Commit both records in one request.
+    if (command == 2 || command == 6 || command == 7 || command == 11 ||
+        ((command == 0 || command == 5 || command == 8) && current.placement.show != 1))
+        pos.flags |= no_size | no_move;
     pos.flags |= command ? show : hide;
     if (!command || command == 4 || command == 7 || command == 8) pos.flags |= no_activate;
-    return position(c, current.window, pos, command, success);
+    return position(c, current.window, pos, command, {}, placement);
 }
 
 NTSYS(NtUserShowWindow) { return show_window(c, c.arg(0), i32(c.arg32(1))); }
@@ -345,19 +353,19 @@ NTSYS(NtUserShowWindow) { return show_window(c, c.arg(0), i32(c.arg32(1))); }
 
 u64 show_window(Call& c, u64 hwnd, int command) {
     if (command < 0 || command > 11) return fail(87);
-    auto current = lookup(hwnd);
+    auto current = lookup(hwnd, WindowOp::GetPlacement);
     if (current.error) return fail(current.error);
     auto& w = current.window;
     WindowPos pos{hwnd, 0, w.x, w.y, w.width, w.height, no_order | no_size | no_move | (command ? show : hide)};
     if (!command || command == 4 || command == 7 || command == 8) pos.flags |= no_activate;
-    if (command == 3) return maximize(c, w);
-    if ((command == 1 || command == 9 || command == 10) && (w.style & (maximized | minimized))) {
-        auto normal = lookup(hwnd, 1);
-        if (normal.error) return fail(normal.error);
-        pos.x = normal.window.x;
-        pos.y = normal.window.y;
-        pos.width = normal.window.width;
-        pos.height = normal.window.height;
+    auto& p = current.placement;
+    if (command == 3 || (command == 9 && (p.flags & wpf_restore_maximized)))
+        return maximize(c, w, p, false);
+    if ((command == 1 || command == 4 || command == 9 || command == 10) && p.show != 1) {
+        pos.x = p.normal.left;
+        pos.y = p.normal.top;
+        pos.width = i32(u32(p.normal.right) - u32(pos.x));
+        pos.height = i32(u32(p.normal.bottom) - u32(pos.y));
         pos.flags &= ~(no_size | no_move);
     } else if ((!command && !(w.style & visible)) || ((command == 5 || command == 8) && (w.style & visible))) {
         return bool(w.style & visible);

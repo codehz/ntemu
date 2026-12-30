@@ -383,18 +383,17 @@ NTSYS(NtUserGetWindowRect) { return query_rect(c, false); }
 NTSYS(NtUserGetClientRect) { return query_rect(c, true); }
 
 NTSYS(NtUserGetWindowPlacement) {
-    struct Placement { u32 length, flags, show; i32 min_x, min_y, max_x, max_y; Rect normal; };
-    auto req = request(WindowOp::Lookup, c.arg(0));
-    req.flags = 1; // normal placement
+    auto req = request(WindowOp::GetPlacement, c.arg(0));
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     auto& vm = AddressSpace::get();
-    if (!vm.readable(c.arg(1), sizeof(u32)) || !vm.writable(c.arg(1), sizeof(Placement))) return fail(998);
-    auto out = gp<Placement>(c.arg(1));
-    if (out->length != sizeof(Placement)) return fail(87);
-    auto& w = reply.window;
-    u32 show = (w.style & 0x20000000) ? 2 : (w.style & 0x01000000) ? 3 : 1;
-    *out = {sizeof(Placement), 0, show, -1, -1, -1, -1, monitor_bounds(bounds(w), w.dpi, current_dpi())};
+    if (!vm.readable(c.arg(1), sizeof(u32)) || !vm.writable(c.arg(1), sizeof(WindowPlacement))) return fail(998);
+    auto out = gp<WindowPlacement>(c.arg(1));
+    if (out->length != sizeof(WindowPlacement)) return fail(87);
+    auto& p = reply.placement;
+    p.flags = 0; // Restore-to-maximized is private to the next SW_RESTORE.
+    convert_placement(p, reply.window.dpi, placement_dpi(reply.window));
+    *out = p;
     return 1;
 }
 
