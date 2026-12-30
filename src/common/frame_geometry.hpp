@@ -7,12 +7,19 @@ struct FrameInsets { int left, top, right, bottom; };
 
 struct FrameMetrics {
     int border, caption, button, buttons;
-    bool sizing;
+    bool sizing, maximized;
+
+    // A maximized WS_EX_CLIENTEDGE starts below the caption, not around it.
+    constexpr int caption_inset() const { return maximized && caption ? 0 : border; }
 };
 
 // SM_CXEDGE/SM_CYEDGE and AdjustWindowRectExForDpi stay at two device
 // pixels on Win11, even when caption and sizing metrics scale.
 constexpr int client_edge = 2;
+
+constexpr bool maximized_frame(u32 style) {
+    return (style & 0x61000000) == 0x01000000; // WS_MAXIMIZE, not a child or iconic
+}
 
 constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     auto px = [dpi](int n) { return frame_px(n, dpi); };
@@ -23,7 +30,12 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     bool modal = exstyle & 1; // WS_EX_DLGMODALFRAME
     bool edge = (exstyle & 0x20000) && !modal; // WS_EX_STATICEDGE
     int border;
-    if (caption || thick) {
+    // The host gives us the visible work area, not Win32's overhanging
+    // maximized window rectangle. The sizing frame lies outside that area.
+    bool maximized = maximized_frame(style);
+    if (maximized) {
+        border = 0;
+    } else if (caption || thick) {
         border = padded_frame(dpi);
         if (!(style & 0xc00000) && !modal) --border;
         if (edge) --border;
@@ -34,7 +46,7 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     }
     if (exstyle & 0x200) border += client_edge; // WS_EX_CLIENTEDGE
     int buttons = caption && (style & 0x80000) ? (!tool && (style & 0x30000) ? 3 : 1) : 0;
-    return {border, caption ? caption_height(dpi) : 0, px(tool ? 26 : 42), buttons, sizing};
+    return {border, caption ? caption_height(dpi) : 0, px(tool ? 26 : 42), buttons, sizing, maximized};
 }
 
 // Only system-decorated toplevels own a composited outline. Do not replace
@@ -86,13 +98,11 @@ constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, Fram
     bool themed = mode != FrameMode::Classic, flat = mode == FrameMode::Composited;
     CaptionLayout c{};
     int gap = frame_px(2, w.dpi), side = frame_px(16, w.dpi);
-    int b = m.border, top = b + gap, bottom = b + m.caption - 1 - gap;
-    int right = w.width - b - (themed ? 0 : gap);
-    if (themed) top = b, bottom = b + m.caption;
-    if (flat) {
-        top = w.style & 0x01000000 ? 0 : frame_px(1, w.dpi);
-        if (!top) right = w.width;
-    }
+    int b = m.caption_inset();
+    bool flush = themed || m.maximized;
+    int top = b + (flush ? 0 : gap), bottom = b + m.caption - (flush ? 0 : 1 + gap);
+    int right = w.width - b - (flush ? 0 : gap);
+    if (flat && !m.maximized) top = frame_px(1, w.dpi);
     for (int i = 0; i < m.buttons; ++i) {
         int left = right - caption_button_width(m, w.exstyle, w.dpi, mode);
         if (left < b) { right = b; break; }
@@ -101,7 +111,7 @@ constexpr CaptionLayout caption_layout(const WindowInfo& w, FrameMetrics m, Fram
     }
     // uDWM UpdateNCAreaPositionsAndSizes: for a restored standard caption
     // the icon starts one more frame inset inside the client boundary.
-    int left = flat && top ? 2 * (b - ((w.exstyle & 0x200) ? client_edge : 0)) : b + gap;
+    int left = flat && !m.maximized ? 2 * (b - ((w.exstyle & 0x200) ? client_edge : 0)) : b + gap;
     c.text.top = flat ? 0 : b;
     c.text.bottom = b + m.caption - !flat;
     if (m.buttons && !(w.exstyle & 0x81) && left + side <= right) {
@@ -138,11 +148,9 @@ inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, Frame
     if (x < 0 || y < 0 || x >= w.width || y >= w.height) return 0;
     const auto right = w.width - x, bottom = w.height - y;
     const int b = m.border;
-    // Maximized composited buttons reach the screen edges. Restored
-    // windows retain all eight sizing hits, including transparent pixels.
-    if (!(mode == FrameMode::Composited && (w.style & 0x01000000) && y < b + m.caption)) {
-        if (int edge = frame_edge(m, w.width, w.height, x, y)) return edge;
-    }
+    // Only the sunken client edge can remain below a maximized caption.
+    int offset = m.maximized ? m.caption : 0;
+    if (int edge = frame_edge(m, w.width, w.height - offset, x, y - offset)) return edge;
     if (y >= b + m.caption) {
         if (has_menu(w) && y < b + m.caption + menu_bar_height(w.dpi)) return 5;
         int thickness = frame_px(scroll_thickness, w.dpi);

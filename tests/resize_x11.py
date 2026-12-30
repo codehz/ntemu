@@ -184,12 +184,33 @@ def run(dpi, tmp, mode):
             # Trigger an actual paint with a different background. Seeing it
             # at the new bottom edge distinguishes final content from preview.
             sp.run(['xdotool', 'key', '--window', str(win), 'a'], check=True)
-            wait(lambda: capture(w, h)[2] == 0x713d54, 'final frame')
+            # The child redraw follows the background change. Don't take the
+            # intervening solid-color frame as our restore reference.
+            wait(lambda: capture(w, h)[:3] == (0x305074, 0x35d7ad, 0x713d54), 'final frame')
             assert corners_hit(win, w, h)
             if composited:
                 assert all(capture(w, h)[3:]), 'final composited frame'
             elif mode:
                 assert capture(w, h)[7:] == (0, 0, 255, 255, 255)
+            # A WM may change just the state, without a ConfigureNotify.
+            # Inspect actual presented edges, including composited alpha.
+            restored = capture(w, h)
+            state = x.XInternAtom(d, b'_NET_WM_STATE', 0)
+            atoms = (c.c_ulong * 2)(x.XInternAtom(d, b'_NET_WM_STATE_MAXIMIZED_VERT', 0),
+                                    x.XInternAtom(d, b'_NET_WM_STATE_MAXIMIZED_HORZ', 0))
+            x.XChangeProperty(d, win, state, 4, 32, 0, atoms, 2)  # XA_ATOM
+
+            def maximized():
+                image = c.c_void_p(x.XGetImage(d, win, 0, 0, w, h, -1, 2))
+                try:
+                    return all(x.XGetPixel(image, a, b) == 0xff713d54
+                               for a in (0, w-1) for b in (scale(24), h//2, h-1))
+                finally:
+                    x.XDestroyImage(image)
+
+            wait(maximized, 'maximized client edges')
+            x.XDeleteProperty(d, win, state)
+            wait(lambda: capture(w, h) == restored, 'restored frame')
             print('X11', dpi, 'preview and final frame ok')
         finally:
             if guest.poll() is None:

@@ -139,7 +139,8 @@ Modern modern_style(const WindowInfo& w, bool active, u8* bits) {
     return {tint * 0x010101, text * 0x010101,
             dark ? 0x606060u : 0xbababau, dark ? 0x393939u : 0xe5e5e5u,
             dark ? 0x484848u : 0xccccccu, frame_px(10, w.dpi), frame_px(1, w.dpi),
-            w.exstyle & 0x200 ? client_edge : 0, active, bits, ready ? &view->caption_glyphs[bank] : nullptr};
+            (w.exstyle & 0x200) && !maximized_frame(w.style) ? client_edge : 0,
+            active, bits, ready ? &view->caption_glyphs[bank] : nullptr};
 }
 
 size_t button_bytes(Rect r) {
@@ -294,7 +295,6 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
         for (auto& r : p->bands)
             if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, brush);
         api.remove(brush);
-        if (p->client_edge.right) api.edge(dc, &p->client_edge, 10, 15); // EDGE_SUNKEN
     } else if (!theme) {
         for (auto& r : p->bands)
             if (r.right > r.left && r.bottom > r.top) api.fill(dc, &r, p->edge ? 16 : 7);
@@ -306,6 +306,7 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
             api.fill(dc, &r, p->brush);
         }
     }
+    if (p->client_edge.right) api.edge(dc, &p->client_edge, 10, 15); // EDGE_SUNKEN
     auto& c = p->layout;
     auto icon = c.icon;
     if (icon.right && !api.icon(dc, icon.left, icon.top, p->icon, icon.right-icon.left,
@@ -472,7 +473,7 @@ u32 button_state(const WindowInfo& w, int i) {
 u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done, FrameClip clip) {
     const auto& api = frame_api();
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
-    int b = m.border, width = w.width, height = w.height;
+    int b = m.caption_inset(), width = w.width, height = w.height;
     auto length = std::min<size_t>(w.title.size(), 8192);
     auto mode = frame_visual(w);
     bool modern = mode == FrameMode::Composited;
@@ -497,10 +498,10 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
     if (modern) {
         f.modern = modern_style(w, active, gp<u8>(ptr+size-scratch));
         menu_dc_color(dc, f.modern.ink);
-        if (w.exstyle & 0x200) {
-            int inset = b-client_edge;
-            f.client_edge = {inset, inset+m.caption, width-inset, height-inset};
-        }
+    }
+    if ((modern || m.maximized) && (w.exstyle & 0x200)) {
+        int inset = m.border - client_edge;
+        f.client_edge = {inset, inset+m.caption, width-inset, height-inset};
     }
     if (m.caption && width > 2*b && height >= b + m.caption) {
         if (mode == FrameMode::Basic) f.basic = basic_style(w, active);
@@ -520,7 +521,7 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
             };
             f.brush = active ? 3 : 4;
             f.ramp[0] = vertex(b, b, colors[active ? 2 : 3]);
-            f.ramp[1] = vertex(width-b, b + m.caption - 1, colors[active ? 27 : 28]);
+            f.ramp[1] = vertex(width-b, b + m.caption - !m.maximized, colors[active ? 27 : 28]);
         }
     }
     *gp<Frame>(ptr) = f;
@@ -595,7 +596,7 @@ u64 track_caption_button(Call& c, const WindowInfo& w, int hit, u64 point) {
         !api.dispatch || !api.window_dc || !api.release_dc || !AddressSpace::get().writable(ptr, size)) return 0;
     hover = {};
     *gp<Track>(ptr) = {api, r, w.x, w.y, client_area.left, client_area.top, button_state(w, i),
-                       mode == FrameMode::Basic ? basic_style(w, true) : Basic{}, {0, 0, w.width, m.border+m.caption},
+                       mode == FrameMode::Basic ? basic_style(w, true) : Basic{}, {0, 0, w.width, m.caption_inset()+m.caption},
                        modern ? modern_style(w, user_view()->foreground == w.hwnd, gp<u8>(ptr+sizeof(Track))) : Modern{}};
     auto entry = w;
     entry.proc = reinterpret_cast<u64>(track);

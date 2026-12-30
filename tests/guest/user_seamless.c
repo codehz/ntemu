@@ -131,34 +131,40 @@ static int hit_at(HANDLE hwnd, RECT r, int x, int y) {
 }
 
 // The DPI-unaware guest sees logical insets, not the visible frame margin.
-static void check_composited(HANDLE hwnd, BOOL maximized) {
+static void check_geometry(HANDLE hwnd, BOOL maximized) {
     RECT r, c;
     long origin[2] = {0, 0};
     CHECK(GetWindowRect(hwnd, &r) && GetClientRect(hwnd, &c) && ClientToScreen(hwnd, origin));
     int w = r.right-r.left, h = r.bottom-r.top;
-    int border = 8, top = border+23;
+    int border = maximized ? 0 : 8, top = border+23;
     CHECK(origin[0] == r.left+border && origin[1] == r.top+top);
     CHECK(!c.left && !c.top && c.right == w-2*border && c.bottom == h-top-border);
     CHECK(hit_at(hwnd, r, border, top) == 1 && hit_at(hwnd, r, w-border-1, h-border-1) == 1);
     CHECK(hit_at(hwnd, r, w, h/2) == 0 && hit_at(hwnd, r, w/2, h) == 0);
+    if (maximized) {
+        CHECK(hit_at(hwnd, r, 0, 0) == 3 && hit_at(hwnd, r, w/2, 0) == 2);
+        CHECK(hit_at(hwnd, r, w-1, 0) == 20 && hit_at(hwnd, r, 0, h-1) == 1);
+        CHECK(hit_at(hwnd, r, w-1, top) == 1 && hit_at(hwnd, r, w/2, top-1) == 2);
+    }
     if (hwnd == frame && !maximized) {
         CHECK(hit_at(hwnd, r, 0, h/2) == 10 && hit_at(hwnd, r, w-1, h/2) == 11);
         CHECK(hit_at(hwnd, r, w/2, 0) == 12 && hit_at(hwnd, r, w/2, h-1) == 15);
         CHECK(hit_at(hwnd, r, w-1, 0) == 14 && hit_at(hwnd, r, 0, h-1) == 16);
+        if (!composited) return;
         CHECK(hit_at(hwnd, r, w-border, 18) == 11);
         CHECK(hit_at(hwnd, r, w-border-23, 1) == 12);
         CHECK(hit_at(hwnd, r, 31, 18) == 3 && hit_at(hwnd, r, 32, 18) == 2);
     } else if (hwnd == dialog) {
         CHECK(hit_at(hwnd, r, 16, 18) == 2); // iconless tool caption
     }
-    int right = w - (maximized ? 0 : border);
-    int width = hwnd == dialog ? 32 : 46;
+    int right = w - border;
+    int width = hwnd == dialog ? 32 : composited ? 46 : themed ? 42 : 20;
     for (int i = 0; i < (hwnd == dialog ? 1 : 3); ++i) {
         int hit = i == 0 ? 20 : 10-i;
         CHECK(hit_at(hwnd, r, right-1, top-1) == hit);
         CHECK(hit_at(hwnd, r, right-width, border) == hit);
         if (maximized) CHECK(hit_at(hwnd, r, right-width, 1) == hit);
-        right -= width;
+        right -= width + (!composited && !themed && !i ? 2 : 0);
     }
     CHECK(hit_at(hwnd, r, right-1, top-1) == 2);
 }
@@ -167,10 +173,8 @@ static void check_frame(void) {
     RECT r, moved;
     CHECK(GetWindowRect(frame, &r));
     // Default DPI-unaware probe: window coordinates stay at 96 DPI.
-    if (composited) {
-        check_composited(frame, 0);
-        check_composited(dialog, 0);
-    }
+    check_geometry(frame, 0);
+    if (composited) check_geometry(dialog, 0);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+2, r.top+2)) == 13);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.right-2, r.bottom-2)) == 17);
     CHECK(DefWindowProcW(frame, 0x84, 0, point(r.left+16, r.top+18)) == 3);
@@ -223,12 +227,18 @@ static void check_frame(void) {
     CHECK(PostMessageW(frame, WM_KEYDOWN, 40, 0) && PostMessageW(frame, WM_KEYDOWN, 27, 0));
     DefWindowProcW(frame, 0x112, 0xf000, 0);
     CHECK(!GetCapture() && GetWindowRect(frame, &moved) && moved.bottom == r.bottom);
-    if (composited) {
-        CHECK(ShowWindow(frame, 3));
-        check_composited(frame, 1);
-        CHECK(ShowWindow(frame, 9));
-        check_composited(frame, 0);
-    }
+    CHECK(ShowWindow(frame, 3));
+    check_geometry(frame, 1);
+    redraw(frame);
+    CHECK(GetWindowRect(frame, &moved));
+    dc = GetWindowDC(frame);
+    CHECK(dc && DefWindowProcW(frame, 0x86, 1, 0));
+    int w = moved.right-moved.left, h = moved.bottom-moved.top;
+    CHECK(GetPixel(dc, 0, 23) == 0x40271c && GetPixel(dc, w-1, 23) == 0x40271c);
+    CHECK(GetPixel(dc, 0, h-1) == 0x40271c && GetPixel(dc, w-1, h-1) == 0x40271c);
+    CHECK(ReleaseDC(frame, dc));
+    CHECK(ShowWindow(frame, 9));
+    check_geometry(frame, 0);
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {

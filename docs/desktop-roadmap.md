@@ -181,6 +181,8 @@ CF9–CF12 对照 Win11 26100.9278 的 uDWM 和 200% 记事本截图：默认描
 
 CF13：`tests/windows_frame.py` 供活动 Win11 桌面测量。`make user-theme` 检查 headless 模式选择、PMv2 浅深色最大化图形、按钮命中和客户区保护。`tests/resize_x11.py --composited` 在 Xvfb 加合成器检查预乘描边、八方向输入和预览，`--fallback` 检查无合成器回退；`tests/resize_wayland.py --composited` 在隔离的 Sway headless 检查窗口大小、圆角和输入。原版记事本、注册表编辑器在 Sway headless 检查缩放预览和重绘。未验收实体显示器、XWayland 窗口管理器或真实多屏。
 
+**UX8 最大化边框**：经典、Aero Basic 和 composited 顶层窗口最大化后，标题栏与系统按钮贴顶，左右和底部不再为缩放边框留白。菜单、滚动条和显式客户区凹边仍占用各自空间，还原后恢复原有边框与缩放热区。`user_seamless` 在 headless 检查三种模式的客户区、边缘像素和按钮命中；`resize_preview` 覆盖多档 DPI 的菜单、滚动条与凹边。`tests/resize_x11.py` 在 Xvfb 检查外窗尺寸不变时最大化与还原的边缘像素。未做实体桌面人工验收。
+
 系统菜单随 Windows 界面语言显示，保留原版菜单的助记键和快捷键。各窗口独立保存应用对菜单的修改，重置后重新加载语言资源。`user_menu` 在 headless 下逐项对照原版菜单，并检查助记键、重置和销毁；`user_seamless` 检查边框像素、命中、捕获和系统命令。Xvfb 在 96/192 DPI 检查拖出取消、弹出菜单和关闭；`tests/resize_x11.py` 对比调整大小前后各边的亮边与暗边。语言资源实测为简体中文，未做实体桌面验收与跨屏缩放。
 
 **UX8 局部窗口 DC**：`user_gdi` 在 headless 下检查嵌套负坐标窗口的区域交集、排除和句柄生命周期。应用移除或恢复自己的裁剪不会扩大系统可见区域。

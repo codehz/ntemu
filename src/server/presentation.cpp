@@ -91,7 +91,11 @@ WindowReply Presentation::request(Server& srv, NtSession& s, Conn& conn, const W
 
 void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& v, bool from_host) {
     const bool visible = (w.style & 0x10000000) && w.parent != ~2ull && w.width > 0 && w.height > 0;
-    bool repaint = visible && (!v.visible || w.width != v.width || w.height != v.height || v.render_dpi != w.dpi);
+    // X11 may send the maximize state separately from the size. Even at
+    // identical outer dimensions the frame and client now occupy new pixels.
+    bool maximized = maximized_frame(w.style);
+    bool resized = w.width != v.width || w.height != v.height || maximized != v.maximized;
+    bool repaint = visible && (!v.visible || resized || v.render_dpi != w.dpi);
     auto mode = window_frame(w, s.user_table->frame_mode());
     bool switched = mode != v.requested &&
                     (mode == FrameMode::Composited || v.requested == FrameMode::Composited);
@@ -99,7 +103,8 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     if (!repaint && visible && switched) post(s, w.hwnd, 0x85, 1);
     if (repaint || !visible) v.resize_deadline = {};
     v.render_dpi = w.dpi;
-    if (v.width != w.width || v.height != w.height) {
+    if (resized) {
+        v.maximized = maximized;
         v.resizing = v.visible && visible && !w.parent;
         v.generation = 0;
         v.paints.clear();

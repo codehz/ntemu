@@ -50,6 +50,26 @@ static void check_mask(int dpi) {
     p.style |= 0x01000000;
     mask.reset(p, w, h, dpi);
     assert(!mask.enabled());
+    assert(!pixel_margin(p, dpi));
+    WindowInfo wmax{};
+    wmax.style = p.style | vertical_scroll | horizontal_scroll;
+    wmax.width = w;
+    wmax.height = h;
+    wmax.menu = 1;
+    wmax.dpi = dpi;
+    for (u32 edge : {0u, 0x200u}) {
+        wmax.exstyle = edge;
+        auto f = frame_insets(wmax);
+        int e = edge ? 2 : 0;
+        assert(f.left == e && f.top == caption_height(dpi) + e + menu_bar_height(dpi));
+        assert(f.right == e + frame_px(17, dpi) && f.bottom == f.right);
+        for (auto mode : {FrameMode::Classic, FrameMode::Basic, FrameMode::Composited}) {
+            auto hit = [&](int x, int y) { return frame_hit_test(wmax, x, y, mode); };
+            assert(hit(w-1, 0) == 20 && hit(e, f.top-1) == 5);
+            assert(hit(e, f.top) == 1 && hit(w-1-e, f.top) == 7 && hit(e, h-1-e) == 6);
+            if (edge) assert(hit(0, f.top) == 18 && hit(w/2, caption_height(dpi)) == 18);
+        }
+    }
 }
 
 int main() {
