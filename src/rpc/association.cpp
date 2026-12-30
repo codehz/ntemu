@@ -5,6 +5,7 @@
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "lsa_rpc.hpp"
+#include "nsi_rpc.hpp"
 #include "ole_window.hpp"
 #include <map>
 #include "key_security.hpp"
@@ -278,6 +279,11 @@ void Association::dispatch(Ipc& io) {
         break;
     case ServiceKind::WinHttp:
         s = winhttp_rpc(req->opnum, req->input, payload, written);
+        break;
+    case ServiceKind::Nsi:
+        if (nsi.parked) return fault(message, 1723);
+        s = nsi_rpc(nsi, req->opnum, req->input, payload, written, nsi.parked);
+        if (s == st::PENDING) return;
         break;
     }
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);

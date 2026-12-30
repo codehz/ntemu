@@ -69,7 +69,7 @@ flowchart TB
 | 入口 | 与原版的差异 | 验收重点 |
 | --- | --- | --- |
 | [Shell 视图](../src/user/shell_view.cpp)、[图标](../src/user/shell_icons.cpp)、[拖放](../src/user/shell_drop.cpp) | 注册表和目录枚举收集 `FFlags` 与文件名；消息队列改写 F2/F5，结束绘制时恢复自定义图标位置，截获拖动并决定复制或移动 | 分开验证原版 Shell 的导航、刷新、排列、OLE 拖放与可选的宿主文件传输。不能把宿主桥接当作视图内部操作的依据 |
-| [KnownDlls](../src/memory/nt_section.cpp) | 除 [WinNSI](../components/dll/winnsi.c) 外直接加载镜像原版 DLL；镜像自带 `winbrand.dll`，其显式与隐式版本接口依赖 [系统信息类 0x86](../src/executive/nt_system.cpp) 的两阶段策略交换（解封请求、回显 nonce 与版本号、回写输出长度），不替换或改写 DLL | [品牌回归](../tests/guest/user_branding.c)对照原版隐式与显式版本接口的本地化产品名与版权文本及 0x86 帧行为；网络另验订阅与取消 |
+| [KnownDlls](../src/memory/nt_section.cpp) | 直接加载镜像原版 DLL，包括 `winbrand.dll` 与 `winnsi.dll`；前者依赖 [系统信息类 0x86](../src/executive/nt_system.cpp) 的两阶段策略交换（解封请求、回显 nonce 与版本号、回写输出长度），后者经 [NSI RPC](../src/services/nsi_rpc.cpp) 向 NetworkService 宿主订阅接口和地址变化 | [品牌回归](../tests/guest/user_branding.c)对照原版隐式与显式版本接口的本地化产品名与版权文本及 0x86 帧行为；[适配器回归](../tests/guest/adapters.c)另验初始通知与取消 |
 | [滚动条](../src/user/nt_controls.cpp)、[窗口 DC](../src/user/nt_paint.cpp) | 主题路径自算状态，部分跟踪临时改写范围，针对 USER32 的跟踪绘制返回空裁剪区 | 对照原版绘制和跟踪回调，检查双轴重入、滑块边缘、端点和应用取得的 DC |
 | [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
 | [控件主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 主题模式下代应用选择控件样式和颜色，可选合成边框近似 uDWM；菜单另有视觉策略 | 区分应用显式选择、系统默认与宿主增强。窗口管理和菜单跟踪本身也有 win32k 职责 |

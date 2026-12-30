@@ -8,7 +8,7 @@ inline const char* kind(Identity id) {
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
 }
-enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Lsa, LsaPolicy };
+enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Lsa, LsaPolicy, Nsi };
 enum class Execution { Inline, ProxyWorker };
 struct EndpointConfig {
     const char16_t* name;
@@ -39,6 +39,9 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::System, ServiceKind::Lsa, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
     {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},
      Identity::System, ServiceKind::LsaPolicy, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
+    // Network store change notifications for the image's winnsi.dll.
+    {u"\\RPC CONTROL\\NSI", {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1},
+     Identity::NetworkService, ServiceKind::Nsi, Execution::Inline, u"NSI", anonymous_logon},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
 inline u32 endpoint_mask(Identity id) {

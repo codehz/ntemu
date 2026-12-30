@@ -23,6 +23,7 @@ struct Connection {
     explicit Connection(lrpc::Association a) : association(std::move(a)) {}
     int fd = -1;
     std::optional<Ipc> control;
+    std::optional<Ipc> nsi_control;
     struct StartReply { ScmState::Deferred request; Ipc reply; };
     std::vector<StartReply> starts;
     std::future<Ipc> pending;
@@ -127,6 +128,26 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 respond(*peer.control);
                 peer.control.reset();
             }
+            if (peer.nsi_control) {
+                auto& message = peer.nsi_control->data;
+                auto response = std::vector<u8>(64 + 56 * 1024);
+                u32 written = 0;
+                if (nsi_complete(peer.association.nsi, std::span(response).subspan(64), written)) {
+                    auto req = lrpc::parse_request(message);
+                    response.resize(64 + written);
+                    // Reuse the standard reply framing: kind 3, same call id.
+                    PortMessage header{};
+                    header.total = response.size();
+                    header.length = header.total - sizeof(header);
+                    std::memcpy(response.data(), &header, sizeof(header));
+                    u32 kind = 3;
+                    std::memcpy(response.data() + lrpc::kind_offset, &kind, sizeof(kind));
+                    if (req) std::memcpy(response.data() + lrpc::call_id_offset, &req->call_id, sizeof(req->call_id));
+                    message.swap(response);
+                    respond(*peer.nsi_control);
+                    peer.nsi_control.reset();
+                }
+            }
             if (peer.pending.valid()) {
                 if (peer.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                     auto reply = peer.pending.get();
@@ -164,6 +185,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                         auto& deferred = peer.association.scm.deferred;
                         if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
                         else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
+                        else if (!peer.nsi_control && peer.association.nsi.parked) peer.nsi_control = std::move(io);
                         else respond(io);
                     }
                     busy = true;

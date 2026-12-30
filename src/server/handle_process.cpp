@@ -45,7 +45,9 @@ void Server::wake_host(Reservation& host) {
 }
 
 NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) {
-    auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return name == e.name; });
+    auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) {
+        return upcase(name) == upcase(e.name);
+    });
     if (ep == std::end(endpoints)) return st::SUCCESS;
     auto& host = hosts[ep->identity];
     if (host.draining) {

@@ -496,6 +496,27 @@ NTSTATUS get_parameter(u64 input, u32 length) {
 }
 } // namespace
 
+NTSTATUS nsi_key_snapshot(u32 module_id, u32 table, std::vector<u8>& keys, u32& stride) {
+    // The NDIS interface tables expose LUID keys with an eight-byte stride.
+    if (module_id != ndis || table > 1) return st::NOT_FOUND;
+    stride = 8;
+    keys.clear();
+    ifaddrs* list;
+    if (getifaddrs(&list)) return st::UNSUCCESSFUL;
+    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
+    std::vector<u64> luids;
+    for (auto link = list; link; link = link->ifa_next) {
+        if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
+        auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
+        luids.push_back(link_luid(packet->sll_ifindex, link_type(link)));
+    }
+    std::sort(luids.begin(), luids.end());
+    luids.erase(std::unique(luids.begin(), luids.end()), luids.end());
+    keys.resize(luids.size() * stride);
+    if (!luids.empty()) std::memcpy(keys.data(), luids.data(), keys.size());
+    return st::SUCCESS;
+}
+
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     if (code == 0x122003) return resolve_name(input, length);
     if (code == 0x120007) return get_parameter(input, length);

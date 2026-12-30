@@ -32,7 +32,7 @@ FILES = [
     "ole32.dll", "oleaut32.dll", "combase.dll",  # Windows Python ctypes (batch IOCP tests)
     "DataExchange.dll",  # OLE DoDragDrop
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
-    "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
+    "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "winnsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
     "dhcpcsvc.dll", "dhcpcsvc6.dll",
     "wship6.dll", "winrnr.dll", "NapiNSP.dll", "dsparse.dll", "FWPUCLNT.DLL",
     "drivers/etc/hosts", "drivers/etc/services", "drivers/etc/protocol",

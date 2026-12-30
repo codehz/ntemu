@@ -6,7 +6,7 @@ Windows 程序使用宿主网络。**绑定通配地址会监听宿主接口**�
 
 - Winsock 支持 IPv4/IPv6 TCP 和 UDP、`select`、`WSAPoll`、重叠 I/O、IOCP、`AcceptEx`、`ConnectEx`、取消及半关闭。IPv6 默认只接收 IPv6；需要双栈时在绑定前关闭 `IPV6_V6ONLY`。
 - [名称解析](../src/devices/nsi.cpp)先查 `C:\Windows\System32\drivers\etc\hosts`，未命中再用宿主解析器。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用宿主全局 DNS 配置，不是逐网卡的 Windows DHCP 租约。
-- IP Helper 可查询接口、单播地址和路由，按前缀及度量值选择路由。WinNSI 轮询接口和单播地址键的增删，不覆盖全部属性变化、路由通知、策略路由或多路径选择。
+- IP Helper 可查询接口、单播地址和路由，按前缀及度量值选择路由。镜像原版 `winnsi.dll` 经 [NSI RPC](../src/services/nsi_rpc.cpp) 订阅接口和单播地址键的增删；通知按 `NsiRequestChangeNotification` 每次返回一个变化，不覆盖全部属性变化、路由通知、策略路由或多路径选择。
 
 ## 代理
 
