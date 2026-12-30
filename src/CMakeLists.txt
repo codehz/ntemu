@@ -39,6 +39,7 @@ add_executable(ntemu
     executive/nt_worker.cpp
     fs/dir_notify.cpp
     fs/fs.cpp
+    fs/instance.cpp
     gdi/font_catalog.cpp
     gdi/font_service.cpp
     gdi/font_transport.cpp

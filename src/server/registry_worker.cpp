@@ -52,15 +52,11 @@ bool opens_transaction(Command op) {
 }
 }  // namespace
 
-bool RegistryWorker::start(const std::string& root) {
+bool RegistryWorker::start(const std::string& root, const std::string& dir) {
     ready = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (ready < 0) return false;
-    std::string dir = root + "/.ntemu";
-    if (::mkdir(dir.c_str(), 0700) && errno != EEXIST) return false;
-    dir += "/registry";
-    if (::mkdir(dir.c_str(), 0700) && errno != EEXIST) return false;
     if (!elect(dir)) return false;
-    thread = std::thread(&RegistryWorker::run, this, root);
+    thread = std::thread(&RegistryWorker::run, this, root, dir);
     return true;
 }
 
@@ -237,12 +233,12 @@ NTSTATUS RegistryWorker::forward(Job& job) {
     return cm::wire::decode(response, fd, job.result);
 }
 
-void RegistryWorker::run(const std::string& root) {
+void RegistryWorker::run(const std::string& root, const std::string& dir) {
     std::unique_ptr<cm::Manager> manager;
     NTSTATUS init_status = st::SUCCESS;
     if (owner < 0) {
         manager = std::make_unique<cm::Manager>();
-        init_status = manager->init(root);
+        init_status = manager->init(root, dir);
     }
     for (;;) {
         Job job;

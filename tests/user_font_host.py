@@ -67,7 +67,10 @@ def hosts(parent):
             proc = Path('/proc') / child
             try:
                 args = (proc / 'cmdline').read_bytes().split(b'\0')
-                if args[1:3] == [b'--font-host', os.fsencode(ROOT)]:
+                if args[1:2] == [b'--font-host']:
+                    env = (proc / 'environ').read_bytes().split(b'\0')
+                    instance = next(v.split(b'=', 1)[1] for v in env if v.startswith(b'NTEMU_INSTANCE='))
+                    require(args[2] == instance + b'/rootfs', args)
                     require((proc / 'exe').samefile(f'/proc/{parent.pid}/exe'), args)
                     found.add(int(child))
             except (FileNotFoundError, ProcessLookupError):
@@ -189,7 +192,9 @@ def benchmark(server, start):
 
 def run(binary, directory, bench):
     socket = Path(directory) / 'session.sock'
-    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_ROOT=ROOT, NTEMU_DISPLAY='headless')
+    instance = Path(directory) / 'instance'
+    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_ROOT=ROOT,
+               NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='headless')
     for key in ('NTEMU_THEME', 'NTEMU_FRAME', 'NTEMU_SERVER_STATS'):
         env.pop(key, None)
     server = sp.Popen([binary, '--server', socket, ROOT], env=env, stdin=sp.DEVNULL)

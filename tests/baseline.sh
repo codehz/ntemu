@@ -7,16 +7,18 @@ ntemu=${1:-$b/ntemu}
 for artifact in "$ntemu" "$b/tests/scm_observe.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
-
+work=$(mktemp -d /tmp/ntemu-baseline.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+export NTEMU_INSTANCE="$work/instance" NTEMU_SERVER="$work/session.sock"
 account() {
     python3 - "$1" "$ntemu" <<'PY'
 import os, sys, time
 from pathlib import Path
 
 phase, binary = sys.argv[1:]
-root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
+instance = os.fsencode('NTEMU_INSTANCE=' + os.environ['NTEMU_INSTANCE'])
 
-# Count live same-root processes whose cmdline names this binary (including
+# Count live same-instance processes whose cmdline names this binary (including
 # the server's short argv[0] 'ntemu'). Verify exe to exclude shell/helper
 # arguments. Sample only before launch or after foreground guests are reaped.
 def matches(proc, args):
@@ -34,19 +36,11 @@ def sample():
             args = (proc / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             if not matches(proc, args):
                 continue
-            if args[1:2] == [b'--server']:
-                path = args[3]
-            elif b'--root' in args:
-                path = args[args.index(b'--root') + 1]
-            else:
-                env = (proc / 'environ').read_bytes().split(b'\0')
-                path = next((v[11:] for v in env if v.startswith(b'NTEMU_ROOT=')), b'') or b'rootfs'
-            if (proc / 'cwd' / os.fsdecode(path)).resolve() == root:
+            if instance in (proc / 'environ').read_bytes().split(b'\0'):
                 commands.append(args)
         except (OSError, IndexError):
             continue  # process exited or inaccessible
-    directory = Path(os.getenv('XDG_RUNTIME_DIR') or '/tmp') / f'ntemu-{os.getuid()}'
-    sockets = {str(p) for p in directory.glob('session-' + '[0-9a-f]' * 16 + '.sock') if p.is_socket()}
+    sockets = {os.environ['NTEMU_SERVER']}
     listeners = {f[7] for row in Path('/proc/net/unix').read_text().splitlines()
                  if len(f := row.split(None, 7)) == 8 and f[3] == '00010000'}
     return (len(commands), len(sockets & listeners)), commands

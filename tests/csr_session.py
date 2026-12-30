@@ -63,12 +63,18 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as peers:
         original = backing(first)
         alias = Path(tmp) / 'alias'
         alias.symlink_to(Path(os.getenv('NTEMU_ROOT', 'rootfs')).resolve())
-        for root, want in ((alias, 0), (Path(tmp), 70)):
+        other_root = Path(tmp) / 'other'
+        other_root.mkdir()
+        for root, want in ((alias, 0), (other_root, 70)):
             result = subprocess.run([ntemu, '--log', '0', '--root', str(root), guest_exe],
                                     env=dict(os.environ, NTEMU_SERVER=str(server)),
                                     capture_output=True, timeout=15)
             if result.returncode != want or (want and b'NTEMU_ROOT does not match' not in result.stderr):
                 raise RuntimeError(f'root binding: {root}: {result}')
+        result = subprocess.run([ntemu, '--log', '0', '--instance', Path(tmp) / 'second', guest_exe],
+                                env=dict(os.environ, NTEMU_SERVER=str(server)), capture_output=True, timeout=15)
+        if result.returncode != 70 or b'instance does not match' not in result.stderr:
+            raise RuntimeError(f'accepted another instance on the same server: {result}')
         second = peers.enter_context(guest(server))
         if backing(second) != original:
             raise RuntimeError("same-server clients mapped different CSR backings")

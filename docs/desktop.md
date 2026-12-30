@@ -16,7 +16,7 @@ NTEMU_DISPLAY=x11 NTEMU_X11_DPI=192 new_desktop build/ntemu notepad.exe
 NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/ntemu notepad.exe
 ```
 
-共享 server 启动时继承显示环境。换构建、后端、DPI、主题或宿主集成开关时，先设置环境再启动新 server；仅修改后续应用的环境不够。要让多个程序共享同一会话，请改用同一个 socket。新 socket **不隔离同一 rootfs 的文件和注册表**，见[实例隔离](usage.md#实例隔离)。
+共享 server 启动时继承显示环境。换构建、后端、DPI、主题或宿主集成开关时，先设置环境再启动新 server；仅修改后续应用的环境不够。要让多个程序共享同一会话，请使用同一个实例和 socket。新 socket 默认使用独立的 `C:` 和注册表；要保留数据，显式指定相同的 `NTEMU_INSTANCE`，见[实例隔离](usage.md#实例隔离)。
 
 | `NTEMU_DISPLAY` | 选择和限制 |
 | --- | --- |

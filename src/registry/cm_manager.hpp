@@ -8,7 +8,7 @@ class Manager {
 public:
     Manager();
     ~Manager();
-    NTSTATUS init(const std::string& root);
+    NTSTATUS init(const std::string& root, const std::string& storage);
     NTSTATUS execute(const Request& request, Reply& reply, int event_fd = -1);
 
 private:

@@ -1,4 +1,4 @@
-// Distinct kernel servers share the same root. Synchronize via actual key values.
+// Synchronize shared instances and probe isolated ones via actual key values.
 #include "win.h"
 
 typedef struct { WORD Length, MaximumLength; DWORD pad; WORD* Buffer; } USTR;
@@ -51,8 +51,18 @@ void mainCRTStartup(void) {
     OA oa = {sizeof(OA), 0, 0, &path, 0x40, 0, 0, 0};
     HANDLE key, session;
     DWORD disposition;
-    if (role == 'A') {
+    if (role == 'A' || role == 'W' || role == 'I') {
         CHECK(!create(&key, 0xf003f, &oa, 0, 0, 0, &disposition) && disposition == 1);
+        if (role == 'W') {
+            put(key, 2);
+            test_out("written\n");
+            ExitProcess(0);
+        } else if (role == 'I') {
+            DWORD info[4], size;
+            CHECK(query(key, &name, 2, info, sizeof(info), &size) == 0xc0000034u);
+            test_out("isolated\n");
+            ExitProcess(0);
+        }
     } else {
         CHECK(!open(&key, 3, &oa));
     }

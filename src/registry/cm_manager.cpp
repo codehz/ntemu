@@ -394,13 +394,13 @@ struct Manager::State {
 Manager::Manager() = default;
 Manager::~Manager() = default;
 
-NTSTATUS Manager::init(const std::string& root) {
+NTSTATUS Manager::init(const std::string& root, const std::string& storage) {
     if (state_) return st::INVALID_PARAMETER;
     auto state = std::make_unique<State>();
     auto& tree = state->tree;
     auto status = tree.init(root);
     if (!ok(status)) return status;
-    status = state->store.open(root + "/.ntemu/registry", tree.identity,
+    status = state->store.open(storage, tree.identity,
         [&](std::span<const u8> bytes, bool snapshot) -> NTSTATUS {
             if (snapshot && bytes.empty()) return st::SUCCESS;
             Batch batch;

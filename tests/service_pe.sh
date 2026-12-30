@@ -8,26 +8,26 @@ for artifact in "$ntemu" "$dir/service_pe.exe" "$dir/service_client.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
 system=$(realpath -e "${NTEMU_ROOT:-rootfs}/Windows/System32")
-root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-
-# Share only baseline Windows files, never the source registry overlay or server.
-dest="$root/Windows/System32"
+template=$work/template
+instance=$work/instance
+dest="$template/Windows/System32"
 mkdir -p "$dest/config"
-find "$system" -maxdepth 1 \( -iname '*.nls' -o -iregex '.*/\(ntdll\|kernel32\|kernelbase\|apisetschema\|kernel.appcore\|ucrtbase\|msvcrt\|advapi32\|sechost\|rpcrt4\|bcrypt\|bcryptprimitives\|cryptbase\)\.dll' \) -exec cp -t "$dest" {} +
-ln -s "$system/config/SYSTEM" "$dest/config/SYSTEM"
-cp "$dir/service_pe.exe" "$root/service_pe.exe"
-export NTEMU_ROOT="$root" NTEMU_SERVER="$root/service.sock"
+find "$system" -maxdepth 1 \( -iname '*.nls' -o -iregex '.*/\(ntdll\|kernel32\|kernelbase\|apisetschema\|kernel.appcore\|ucrtbase\|msvcrt\|advapi32\|sechost\|rpcrt4\|bcrypt\|bcryptprimitives\|cryptbase\)\.dll' \) -exec cp -L -t "$dest" {} +
+cp -L "$system/config/SYSTEM" "$dest/config/SYSTEM"
+cp "$dir/service_pe.exe" "$template/service_pe.exe"
+export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance" NTEMU_SERVER="$work/service.sock"
 rc=0
-timeout -k 2 30 "$ntemu" --root "$root" --log 0 "$dir/service_client.exe" >"$root/output" 2>&1 || rc=$?
-out=$(cat "$root/output")
+timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" >"$work/output" 2>&1 || rc=$?
+out=$(cat "$work/output")
 if [ "$rc" -ne 0 ] || [ "$out" != 'service_pe ok' ]; then
     printf 'FAIL service_pe (exit %s): %s\n' "$rc" "$out" >&2
     exit 1
 fi
 
-python3 - "$ntemu" "$dir/service_client.exe" "$root" <<'PY'
+python3 - "$ntemu" "$dir/service_client.exe" "$work" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -36,7 +36,8 @@ import sys
 import time
 
 ntemu, client, directory = sys.argv[1:]
-root = Path(directory)
+work = Path(directory)
+root = Path(os.environ['NTEMU_INSTANCE']) / 'rootfs'
 children = []
 
 def until(condition, description):
@@ -47,15 +48,15 @@ def until(condition, description):
         time.sleep(.025)
 
 def start(mode):
-    env = dict(os.environ, NTEMU_SERVER=str(root / ('B.sock' if mode == 'B' else 'A.sock')))
-    with (root / mode).open('wb') as log:
-        proc = sp.Popen([ntemu, '--root', directory, '--log', '0', client, mode],
+    env = dict(os.environ, NTEMU_SERVER=str(work / ('B.sock' if mode == 'B' else 'A.sock')))
+    with (work / mode).open('wb') as log:
+        proc = sp.Popen([ntemu, '--log', '0', client, mode],
                         env=env, stdout=log, stderr=sp.STDOUT)
     children.append(proc)
     return proc
 
 def ready(proc, count=1):
-    path = root / proc.args[-1]
+    path = work / proc.args[-1]
     def reached():
         if proc.poll() is not None:
             raise RuntimeError(f'{path.name} exited early: {path.read_text()}')
@@ -64,10 +65,10 @@ def ready(proc, count=1):
 
 def finish(proc):
     if proc.wait(timeout=10):
-        raise RuntimeError((root / proc.args[-1]).read_text())
+        raise RuntimeError((work / proc.args[-1]).read_text())
 
 def shutdown():
-    until(lambda: not list(root.glob('*.sock')), 'server socket cleanup')
+    until(lambda: not list(work.glob('*.sock')), 'server socket cleanup')
 
 def lifecycle(stuck):
     marker = root / 'stop.marker'

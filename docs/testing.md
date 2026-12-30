@@ -18,7 +18,7 @@ ctest --test-dir build -R '^guest[.]process$' --no-tests=error --output-on-failu
 | [smoke](../tests/regular.cmake) | `hello.exe` 输出、`hello_exit.exe` 退出码 42 和原版 CMD 回显。即使设置 `NTEMU_ROOT`，`smoke.cmd` 仍按默认 `rootfs/Windows/System32/cmd.exe` 是否存在决定是否跳过 |
 | [guest](../tests/regular.cmake) | Windows 测试程序的退出码与预期输出。例：进程退出 `guest.process_shutdown`，句柄传递 `guest.transfer`，异步完成 `guest.overlapped`，跨 DLL 异常 `guest.unwind_dll`，注册表事务 `guest.registry_transaction` |
 
-[场景注册](../tests/CMakeLists.txt)默认设置 `NTEMU_DISPLAY=headless`，用 [with_session.py](../tests/with_session.py) 分配私有 socket。资源锁只在同一次 CTest 中生效。**不要对同一安装根并发运行多个 CTest**；需要干净状态时用[独立安装根](usage.md#实例隔离)。直接运行脚本时，`NTEMU_BUILD_DIR` 默认指向 `build`。
+[场景注册](../tests/CMakeLists.txt)默认设置 `NTEMU_DISPLAY=headless`，用 [with_session.py](../tests/with_session.py) 清除继承的 `NTEMU_INSTANCE`，分配私有 socket 和临时实例。资源锁只在同一次 CTest 中生效，不要对同一构建目录并发运行多个 CTest。直接运行脚本时，`NTEMU_BUILD_DIR` 默认指向 `build`。参见[实例隔离](usage.md#实例隔离)。
 
 ## 选择专项
 
@@ -35,7 +35,7 @@ ctest --test-dir build-extra -L '^compat$' --no-tests=error --output-on-failure
 
 | 专项 | 可选标签及准备工作 |
 | --- | --- |
-| [system](../tests/suites/system.cmake) | `compat`：原版 CMD 的环境、子进程、管道、批处理和退出码，缺 `findstr.exe`、`where.exe` 或 `sort.exe` 时部分用例会跳过。`architecture-baseline`：退出、句柄、I/O、窗口和 CSR。`file-slow`：慢文件操作期间的响应性。`registry-cold`：跨实例共享、重启恢复和易失键。`server-orphan`、`host-lifecycle`：[宿主生命周期](services.md)，后者只在空闲的测试安装上运行 |
+| [system](../tests/suites/system.cmake) | `compat`：原版 CMD 的环境、子进程、管道、批处理和退出码，缺 `findstr.exe`、`where.exe` 或 `sort.exe` 时部分用例会跳过。`architecture-baseline`：退出、句柄、I/O、窗口和 CSR。`file-slow`：慢文件操作期间的响应性。`instance-isolation`：安装模板保护、私有 `C:` 与重启。`registry-cold`：实例隔离、同实例跨 server 共享、重启恢复和易失键。`server-orphan`、`host-lifecycle`：[宿主生命周期](services.md) |
 | [desktop](../tests/suites/desktop.cmake) | `gui-baseline`、`user-theme`、`user-dlu`、`menu-audit`、`user-font-host`。启动探针与交互验收的区别见[桌面指南](desktop.md) |
 | [wayland](../tests/suites/wayland.cmake) | `wayland-dpi`：要求启用 Wayland 后端并安装 Sway、`swaymsg`，使用独立合成器 |
 | [network](../tests/suites/network.cmake) | 按[网络指南](network.md)选择 HTTP、HTTPS、HTTP/2、WebSocket 或代理回归 |

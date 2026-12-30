@@ -55,10 +55,11 @@ python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
 ## 启动程序
 
 ```text
-ntemu [--root DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
+ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
 ```
 
-- `--root` 覆盖 `NTEMU_ROOT`，默认 `rootfs`，映射为 `C:`。`Z:` 对应宿主 `/`。
+- `--root` 覆盖 `NTEMU_ROOT`，默认 `rootfs`，指定只读安装模板（Installation）。
+- `--instance` 覆盖 `NTEMU_INSTANCE`，指定可写实例目录（Instance）。`C:` 对应实例的 `rootfs/`；`Z:` 对应宿主 `/`，不能用来直接打开当前安装目录或其他实例的存储目录。
 - `--cwd` 指定 Windows 进程工作目录，默认 `C:\`，不改变宿主查找程序的目录。
 - `PROGRAM` 可以是带盘符的 Windows 路径或现有宿主文件。只写文件名时，宿主当前目录的文件优先，其次是 `C:\Windows\System32` 和 `C:\Windows`。程序名之后的参数都交给程序。
 - `--log` 覆盖 `NTEMU_LOG`。`0` 静默，`1` 默认信息，`2`（`-v`）跟踪调用、返回值和调用模块，`3`（`-vv`）增加对象、文件与内存细节。
@@ -70,19 +71,27 @@ ntemu [--root DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
 
 ## 实例隔离
 
-首次连接会自动启动 kernel server。默认 socket 位于 `$XDG_RUNTIME_DIR/ntemu-<uid>/session-<安装根哈希>.sock`，没有设置运行时目录时改用 `/tmp`。`NTEMU_SERVER` 可以指定另一个 Unix socket 路径，父目录须已存在。
+首次运行从安装模板创建独立的 `C:`，注册表日志、快照和 owner 锁位于实例的 `registry/`，不在 `C:` 内。实例保留到下次运行，退出程序或停止 server 不会重置它。
 
-| 需要隔离什么 | 做法 |
+| 选择方式（优先级从高到低） | 实例目录 |
 | --- | --- |
-| 进程、命名对象、窗口和服务，或切换构建、显示后端、主题与 DPI | 使用新 socket。同一实例的客户端必须指向同一个实际安装目录，符号链接别名可以共用 |
-| `C:` 下的文件和注册表修改 | 另行提取到新目录并切换 `NTEMU_ROOT`。若已指定 `NTEMU_SERVER`，也换用新 socket |
+| `--instance DIR` 或 `NTEMU_INSTANCE=DIR` | 指定目录，可不存在或为空。不同 socket 显式指定同一目录时共享 `C:` 和注册表，但不共享进程、命名对象、窗口或运行中的服务 |
+| 只指定 `NTEMU_SERVER=/path/to/a.sock` | `/path/to/a.sock.instance`。换 socket 默认也换实例；删除 socket 文件不会清除实例 |
+| 都不指定 | `$XDG_STATE_HOME/ntemu/instances/<安装路径哈希>`，未设置时使用 `~/.local/state/ntemu/instances/`。安装目录的符号链接别名使用同一默认实例 |
 
 ```bash
-# 在独立实例中运行一次，不影响现有实例的显示设置
+# 两个持久实例，使用同一份 Windows 安装
+./build/ntemu --instance .work/a cmd.exe /c 'echo A>C:\name.txt'
+./build/ntemu --instance .work/b cmd.exe /c 'if not exist C:\name.txt echo isolated'
+# 临时实例，命令退出后清理
 NTEMU_DISPLAY=headless python3 tests/with_session.py ./build/ntemu cmd.exe /c ver
 ```
 
-**新 socket 不等于新注册表。** 同一安装根的多个实例共享注册表修改，原始 hive 只读，持久状态在 `<root>/.ntemu/registry/`。只要还有其他实例在使用它，负责该安装根注册表的 server 就可能继续运行。详见[运行时架构](architecture.md)。
+默认 server socket 位于 `$XDG_RUNTIME_DIR/ntemu-<uid>/session-<实例路径哈希>.sock`，未设置运行时目录时改用 `/tmp`。指定 `NTEMU_SERVER` 时父目录须已存在。不要把实例、socket 或统计文件放在安装模板内。已绑定的实例拒绝其他安装目录，同一运行中 socket 也拒绝其他实例。
+
+**更新与重置**：首次创建优先用写时复制（reflink），不支持时需要完整副本的时间和空间。普通文件链接复制为独立文件，目录符号链接和特殊文件不支持。更新模板不会覆盖已有实例；要使用新文件集，换一个新实例目录。重置前退出使用该实例的所有程序并等 server 退出，再备份或移走整个实例目录，不要单独替换 hive 或注册表日志。
+
+旧安装根的 `.ntemu/` 和 `registry.db` 及其日志不会被导入或删除；以前直接写入安装根的其他文件仍是模板内容。要获得干净模板，请另行提取到空目录。实例隔离不等于安全沙箱，宿主其他路径仍可通过 `Z:` 读写，只运行可信程序。
 
 ## 启动失败时
 

@@ -25,7 +25,7 @@ SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 
 
 ## SCM 能管理什么
 
-[服务配置](../src/services/service_config.cpp)来自 Windows 注册表。同一规范化 root 下的多个 server 共享安装配置；[运行记录](../src/services/service_runtime.cpp)由各实例的 SCM 按服务名维护，包含状态、PID、启动代次、管理句柄计数和删除标记。换 `NTEMU_SERVER` 能隔离运行状态，不能隔离同一 root 上的配置修改；做创建、修改或删除实验应另用可丢弃的 `NTEMU_ROOT`。
+[服务配置](../src/services/service_config.cpp)来自实例的 Windows 注册表；[运行记录](../src/services/service_runtime.cpp)由各 server 的 SCM 按服务名维护，包含状态、PID、启动代次、管理句柄计数和删除标记。显式使用同一个 `NTEMU_INSTANCE` 时，多个 server 共享服务配置但不共享运行状态。做创建、修改或删除实验应使用[独立实例](usage.md#实例隔离)。
 
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
@@ -37,7 +37,7 @@ SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 
 1. **冷启动**：连接已知引导端点或请求原生激活时，[server 进程管理](../src/server/handle_process.cpp)按身份合并并发启动，预留 NT 进程并[派生宿主](../src/server/spawn_host.cpp)。内部 `--system-process` 入口校验并附着到所属实例，不走 PE 加载器；受管 PE 则走 `--child`。这些不是手工启动服务的命令。
 2. **就绪**：进程附着、初始化完成、发布监听端点和 SCM 状态是不同的判断点。两个应用在同一实例查询运行中的 WinHTTP，应看到同一个可打开、可等待的宿主 **NT PID**，不是任一客户的 PID，也不是 Linux PID。
 3. **故障**：启动失败或超时会结束等待；宿主异常退出使旧连接失效，后续连接可触发新一代启动。不能沿用旧上下文，也不要假定之前的管理请求会自动重放。宿主失去所属 server 后退出。
-4. **空闲**：启动者单独退出不会中断其他客户。最后一个普通应用退出并经过宽限期后，[server 事件循环](../src/server/server.cpp)安排受管服务停止、宿主排空和超时回收。系统宿主本身不会使实例永久驻留；为同 root 其他实例服务的注册表 owner 有独立保活条件。没有显式持久服务模式或配套关机入口。
+4. **空闲**：启动者单独退出不会中断其他客户。最后一个普通应用退出并经过宽限期后，[server 事件循环](../src/server/server.cpp)安排受管服务停止、宿主排空和超时回收。系统宿主本身不会使 server 永久驻留；为同一持久实例其他 server 服务的注册表 owner 有独立保活条件。没有显式持久服务模式或配套关机入口。
 
 ## CSR：启动期的另一条路径
 

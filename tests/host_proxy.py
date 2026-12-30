@@ -63,7 +63,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory
     hosts.write_text('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_SERVER=sockets + '/server.sock')
+    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=sockets + '/instance', NTEMU_SERVER=sockets + '/server.sock')
     env['GIO_USE_PROXY_RESOLVER'] = 'dummy'
     command = [NTEMU, '--root', tmp, '--log', '0', fixture('host_proxy')]
 
@@ -121,7 +121,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory
     first[1].clear()
 
     # Optional real GNOME backend, with settings confined to this test's keyfile.
-    desktop = dict(XDG_CONFIG_HOME=str((root / 'config').resolve()), GSETTINGS_BACKEND='keyfile',
+    desktop = dict(XDG_CONFIG_HOME=sockets + '/config', GSETTINGS_BACKEND='keyfile',
                    XDG_CURRENT_DESKTOP='GNOME', GIO_USE_PROXY_RESOLVER='gnome')
     def setting(section, key, value):
         subprocess.run(['gsettings', 'set', 'org.gnome.system.proxy' + section, key, value],
@@ -141,7 +141,9 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory
     else:
         if probe.returncode or f'127.0.0.1:{first[0]}'.encode() not in probe.stdout:
             raise AssertionError(probe)
-        run(f'g{target}', **desktop)
+        # The WinHTTP service inherits GIO settings from its server. Keep the
+        # same C: and registry, but start that host with the GNOME resolver.
+        run(f'g{target}', NTEMU_SERVER=sockets + '/desktop.sock', **desktop)
         if first[1] != expected[1:] or sorted(direct) != sorted([('/winhttp', authority)] + bypass + explicit):
             raise AssertionError((direct, first))
         print('PASS desktop GIO proxy and bypass through WinHTTP automatic and WinINet PRECONFIG')

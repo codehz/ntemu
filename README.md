@@ -22,6 +22,8 @@ cmake --build build
 
 两条命令都应输出 `hello world` 并返回 0。前者运行仓库构建的测试程序，后者运行镜像中的原版 `cmd.exe`。有图形环境时，可用 `./build/ntemu notepad.exe` 打开记事本。
 
+`rootfs` 是只读安装模板。首次运行会创建可写实例；切换 `--instance DIR` 即可隔离 `C:` 和注册表，无需重新提取镜像。默认位置、重置和旧数据说明见[实例隔离](docs/usage.md#实例隔离)。
+
 ## 文档
 
 | 要做什么 | 从哪里开始 |

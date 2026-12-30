@@ -1,4 +1,4 @@
-// NT file namespace on top of the extracted Windows root.
+// NT file namespace on top of the instance's private Windows root.
 #pragma once
 #include <string>
 #include <sys/stat.h>

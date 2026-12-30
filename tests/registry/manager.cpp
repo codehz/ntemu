@@ -51,8 +51,6 @@ int main() {
     auto base = fs::absolute(source && *source ? source : "rootfs");
     char path[] = "/tmp/ntemu-manager-XXXXXX";
     CHECK(mkdtemp(path));
-    for (auto dir : {"Windows", "Users"})
-        fs::create_directory_symlink(base / dir, fs::path(path) / dir);
 
     constexpr auto software = u"\\Registry\\Machine\\Software";
     constexpr auto active = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";
@@ -69,7 +67,7 @@ int main() {
     payload.data.resize(256 * 1024, 0x55);
     {
         Manager manager;
-        CHECK(manager.init(path) == st::SUCCESS);
+        CHECK(manager.init(base, path) == st::SUCCESS);
         Reply out;
         hostname.key = run(manager, Command::Open, 0, active).key.id;
         CHECK(manager.execute(hostname, out) == st::SUCCESS);
@@ -115,7 +113,7 @@ int main() {
     }
     {
         Manager manager;
-        CHECK(manager.init(path) == st::SUCCESS);
+        CHECK(manager.init(base, path) == st::SUCCESS);
         auto parent = run(manager, Command::Open, 0, software).key.id;
         run(manager, Command::Open, parent, u"Winner");
         run(manager, Command::Open, parent, u"Loser", 0, st::OBJECT_NAME_NOT_FOUND);
@@ -131,7 +129,7 @@ int main() {
     }
     {
         Manager manager;
-        CHECK(manager.init(path) == st::SUCCESS);
+        CHECK(manager.init(base, path) == st::SUCCESS);
         auto parent = run(manager, Command::Open, 0, software).key.id;
         run(manager, Command::Open, parent, u"NtemuRenamedTest", 0, st::OBJECT_NAME_NOT_FOUND);
         auto replacement = run(manager, Command::Create, parent, u"NtemuRenamedTest");

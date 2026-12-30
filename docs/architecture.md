@@ -14,7 +14,7 @@ flowchart TB
     S --> K[对象、进程、文件共享、ALPC]
     S --> U[Session USER]
     S --> W[文件和注册表 worker]
-    W --> R[安装根的注册表 owner]
+    W --> R[持久实例的注册表 owner]
     K <-->|ALPC| A[原生服务宿主与 PE 服务]
     U <-->|窗口、像素与输入| D[ntdisplay]
     L <-->|直接通道| F[字体宿主]
@@ -24,7 +24,7 @@ flowchart TB
 
 ## 一次程序启动
 
-1. [入口](../src/main.cpp)解析 Windows 安装根、程序路径、命令行和工作目录，初始化地址空间与信号处理。[Kernel Client](../src/client/kernel_client.cpp)连接或自动拉起 server，登记 NT 进程与初始线程。
+1. [入口](../src/main.cpp)从安装模板选择或创建[持久实例](../src/fs/instance.cpp)，再解析程序路径、命令行和工作目录，初始化地址空间与信号处理。[Kernel Client](../src/client/kernel_client.cpp)连接或自动拉起 server，登记 NT 进程与初始线程。
 2. [引导代码](../src/boot/boot.cpp)使用 [PE 映射器](../src/memory/image.cpp)装入 `ntdll.dll` 和 EXE，构造共享数据页、PEB、TEB、进程参数、NLS 数据及初始寄存器。`GS` 指向 TEB，`FS` 继续服务于 Linux TLS。
 3. `LdrInitializeThunk` 由 Windows 自己执行，负责加载依赖、解析 API Set、调用 DLL 初始化代码。`NtContinue` 恢复上下文，进入 `RtlUserThreadStart`。结构布局和定位加载失败的线索见 [ABI 参考](reference.md)。
 4. 每个 guest 线程都启用 Syscall User Dispatch。Windows 代码执行 `syscall` 时，[陷阱处理器](../src/runtime/trap.cpp)从 `SIGSYS` 的保存现场取参数，[分发器](../src/runtime/syscall.cpp)调用对应入口。普通返回写回 `RAX`；继续执行、异常分发等路径可替换整个上下文。
@@ -35,8 +35,9 @@ flowchart TB
 
 | 作用域 | 负责的状态 | 边界 |
 | --- | --- | --- |
-| 安装根 | Windows 文件和[注册表](../src/registry/)的持久修改 | 根目录按实际路径识别。同根实例通过[注册表 worker](../src/server/registry_worker.cpp)协调同一棵树，不共享正在运行的进程和服务 |
-| server 实例 | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | socket 只用于寻址。连接握手核对安装根、协议和 ABI；进程内新连接还要匹配原实例 ID |
+| Installation | 只读 Windows 文件和原始 hive 模板 | 实例首次创建时取快照。模板后续变更不回灌到已有实例 |
+| Instance | 可写 `rootfs/` 和独立的 `registry/` | 实例绑定安装目录的实际路径。注册表以实例快照中的原生 hive 为基线；同实例多个 server 通过[注册表 worker](../src/server/registry_worker.cpp)协调同一棵树 |
+| kernel server | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | socket 用于寻址。连接握手核对实例的 `C:` 实际路径、协议和 ABI；进程内新连接还要匹配原 server ID |
 | Windows Session | 命名对象目录、窗口站、桌面、消息队列、输入、CSR | 服务使用 Session 0，交互程序使用 Session 1；不是任意数量的登录会话。见[用户态服务](services.md) |
 | 进程与线程 | VM、PEB/TEB、本地句柄、回调、APC、挂起的 I/O | guest 指针在所属进程验证和使用，不能让 server 直接解引用；线程各有自己的客户端连接 |
 | 共享对象 | [ObjectStore](../src/server/server_state.hpp)跟踪进程引用和内核持有的引用 | [本地句柄槽](../src/client/handle_table.cpp)、server 对象 ID、宿主 fd 和 C++ 对象的生存期不同。复制、继承、关闭和最后释放不是同一操作 |

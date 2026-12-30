@@ -17,6 +17,7 @@
 #include "boot.hpp"
 #include "host.hpp"
 #include "fs.hpp"
+#include "instance.hpp"
 #include "log.hpp"
 #include "server.hpp"
 #include "console.hpp"
@@ -29,12 +30,14 @@ using namespace nt;
 static void usage() {
     std::fprintf(stderr,
                  "usage: ntemu [options] PROGRAM [ARGS...]\n"
-                 "  --root DIR     Windows root directory (contains Windows/System32); drive C:\n"
+                 "  --root DIR     Windows installation template (default rootfs)\n"
+                 "  --instance DIR persistent private drive C: and registry\n"
                  "  --cwd PATH     current directory (default C:\\)\n"
                  "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
                  "  -v, -vv        same as --log 2 / --log 3\n"
                  "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
-                 "Environment: NTEMU_ROOT, NTEMU_LOG, NTEMU_THEME=1 (enable Aero on server startup),\n"
+                 "Environment: NTEMU_ROOT, NTEMU_INSTANCE, NTEMU_SERVER, NTEMU_LOG,\n"
+                 "             NTEMU_THEME=1 (enable Aero on server startup),\n"
                  "             NTEMU_FRAME=basic|composited (Aero only, default basic).\n");
     std::exit(2);
 }
@@ -101,9 +104,9 @@ int main(int argc, char** argv) {
     }
     if (argc >= 2 && std::string(argv[1]) == "--server") {
         const char* root = argc >= 4 ? argv[3] : std::getenv("NTEMU_ROOT");
-        char canonical[PATH_MAX];
-        if (argc < 3 || !realpath(root && *root ? root : "rootfs", canonical)) return 2;
-        return run_server(argv[2], canonical);
+        InstancePaths paths;
+        if (argc < 3 || !prepare_instance(paths, root ? root : "", "", argv[2])) return 2;
+        return run_server(paths.socket, paths.root, paths.registry);
     }
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
         return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
@@ -135,6 +138,7 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
     std::string root;
     if (const char* e = std::getenv("NTEMU_ROOT")) root = e;
+    std::string instance;
     std::string cwd;
 
     int i = 1;
@@ -143,6 +147,8 @@ int main(int argc, char** argv) {
         if (a == "--help" || a == "-h") usage();
         if (a == "--root" && i + 1 < argc) {
             root = argv[++i];
+        } else if (a == "--instance" && i + 1 < argc) {
+            instance = argv[++i];
         } else if (a == "--cwd" && i + 1 < argc) {
             cwd = argv[++i];
         } else if (a == "--log" && i + 1 < argc) {
@@ -162,13 +168,9 @@ int main(int argc, char** argv) {
         }
     }
     if (i >= argc) usage();
-    if (root.empty()) root = "rootfs";
-    char rbuf[PATH_MAX];
-    if (!realpath(root.c_str(), rbuf)) {
-        std::fprintf(stderr, "fatal: Windows root '%s' not found\n", root.c_str());
-        return 70;
-    }
-    fs_init(rbuf);
+    InstancePaths paths;
+    if (!prepare_instance(paths, root, instance, "")) return 70;
+    fs_init(paths.root);
     AddressSpace::get().init();
     trap_init();
 

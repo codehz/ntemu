@@ -16,7 +16,7 @@ struct ServerTransaction;
 struct RegistryWorker {
     int listener = -1, ready = -1;
     ~RegistryWorker();
-    bool start(const std::string& root);
+    bool start(const std::string& root, const std::string& dir);
     void accept_peer(Server&);
     void dispatch(Server&, Conn&, proto::BufIn&, int);
     void complete(Server&);
@@ -41,7 +41,7 @@ private:
     std::thread thread;
 
     bool elect(const std::string& dir);
-    void run(const std::string& root);
+    void run(const std::string& root, const std::string& dir);
     void submit(Job&&);
     NTSTATUS forward(Job&);
 };

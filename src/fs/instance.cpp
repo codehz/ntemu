@@ -1,0 +1,154 @@
+#include "instance.hpp"
+
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+namespace nt {
+namespace {
+namespace fs = std::filesystem;
+
+std::string env(const char* name) {
+    const char* value = std::getenv(name);
+    return value ? value : "";
+}
+
+std::string path_id(const std::string& path) {
+    unsigned long long h = 1469598103934665603ull;
+    for (unsigned char c : path) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    char id[17];
+    std::snprintf(id, sizeof(id), "%016llx", h);
+    return id;
+}
+
+fs::path default_instance(const fs::path& source) {
+    fs::path state = env("XDG_STATE_HOME");
+    if (!state.is_absolute()) {
+        fs::path home = env("HOME");
+        if (!home.is_absolute()) throw std::runtime_error("set NTEMU_INSTANCE or an absolute HOME");
+        state = home / ".local/state";
+    }
+    return state / "ntemu/instances" / path_id(source);
+}
+
+struct File {
+    int fd;
+    ~File() { if (fd >= 0) ::close(fd); }
+};
+
+// Never hard-link or retain a host symlink: metadata, shared mappings and
+// open handles must have the same isolation as an ordinary WriteFile.
+void copy_regular(const fs::path& from, const fs::path& to) {
+    File src{::open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    if (src.fd < 0) throw std::system_error(errno, std::generic_category(), from);
+    File dst{::open(to.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)};
+    if (dst.fd < 0) throw std::system_error(errno, std::generic_category(), to);
+    if (::ioctl(dst.fd, FICLONE, src.fd))
+        fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+    fs::permissions(to, fs::perms::owner_read | fs::perms::owner_write);
+    fs::last_write_time(to, fs::last_write_time(from));
+}
+
+void snapshot(const fs::path& source, const fs::path& target, bool top = true) {
+    fs::create_directory(target);
+    for (const auto& entry : fs::directory_iterator(source)) {
+        auto name = entry.path().filename();
+        if (top && (name == ".ntemu" || name == "registry.db" || name == "registry.db-wal" ||
+                    name == "registry.db-shm" || name == "registry.db-journal")) continue;
+        auto dest = target / name;
+        if (entry.is_regular_file()) copy_regular(entry.path(), dest);
+        else if (entry.is_directory() && !entry.is_symlink()) snapshot(entry.path(), dest, false);
+        else throw std::runtime_error("unsupported installation entry: " + entry.path().string());
+    }
+    fs::last_write_time(target, fs::last_write_time(source));
+}
+
+void initialize(const fs::path& source, const fs::path& dir) {
+    // Serialize first use, including launchers racing with different templates.
+    // Publish all three entries with one rename; never boot a partial snapshot.
+    fs::create_directories(dir.parent_path());
+    File lock{::open(dir.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
+    if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX))
+        throw std::system_error(errno, std::generic_category(), dir.parent_path());
+    if (fs::exists(dir) && !fs::is_empty(dir)) return;
+    if (!fs::is_regular_file(source / "Windows/System32/ntdll.dll"))
+        throw std::runtime_error("missing Windows/System32/ntdll.dll under " + source.string());
+    std::string temp = dir.parent_path() / ".ntemu-init-XXXXXX";
+    if (!::mkdtemp(temp.data())) throw std::system_error(errno, std::generic_category(), temp);
+    fs::path stage = temp;
+    try {
+        snapshot(source, stage / "rootfs");
+        fs::create_directory(stage / "registry");
+        std::ofstream marker(stage / "installation");
+        marker << source.native();
+        marker.close();
+        if (!marker) throw std::runtime_error("cannot record installation in " + temp);
+        fs::rename(stage, dir);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(stage, ignored);
+        throw;
+    }
+}
+
+fs::path outside(const fs::path& source, const fs::path& path) {
+    auto result = fs::weakly_canonical(fs::absolute(path));
+    if (result.filename().empty() && result != "/") result = result.parent_path();
+    if (under_path(result, source))
+        throw std::runtime_error("runtime path inside NTEMU_ROOT: " + result.string());
+    return result;
+}
+}  // namespace
+
+bool prepare_instance(InstancePaths& paths, const std::string& installation,
+                      const std::string& instance, const std::string& socket) try {
+    auto source = fs::canonical(installation.empty() ? "rootfs" : installation);
+    if (source == "/") throw std::runtime_error("NTEMU_ROOT cannot be /");
+    fs::path dir = instance.empty() ? env("NTEMU_INSTANCE") : instance;
+    paths.socket = socket.empty() ? env("NTEMU_SERVER") : socket;
+    if (dir.empty()) dir = paths.socket.empty() ? default_instance(source) : fs::path(paths.socket + ".instance");
+    dir = outside(source, dir);
+    if (dir == "/" || under_path(source, dir)) throw std::runtime_error("NTEMU_ROOT inside instance: " + dir.string());
+    if (paths.socket.empty()) {
+        auto runtime = env("XDG_RUNTIME_DIR");
+        auto parent = outside(source, (runtime.empty() ? "/tmp" : runtime) + "/ntemu-" + std::to_string(::getuid()));
+        paths.socket = parent / ("session-" + path_id(dir) + ".sock");
+        if (::mkdir(parent.c_str(), 0700) && errno != EEXIST)
+            throw std::system_error(errno, std::generic_category(), parent);
+    }
+    outside(source, paths.socket);
+    if (auto stats = env("NTEMU_SERVER_STATS"); !stats.empty()) outside(source, stats);
+    paths.root = dir / "rootfs";
+    paths.registry = dir / "registry";
+    auto marker = dir / "installation";
+    if (!fs::exists(marker)) initialize(source, dir);
+    if (!fs::is_regular_file(fs::symlink_status(marker)) || !fs::is_directory(fs::symlink_status(paths.root)) ||
+        !fs::is_directory(fs::symlink_status(paths.registry)))
+        throw std::runtime_error("invalid or incomplete instance: " + dir.string());
+    if (fs::file_size(marker) != source.native().size())
+        throw std::runtime_error("NTEMU_ROOT does not match instance " + dir.string());
+    std::ifstream input(marker);
+    std::string bound(std::istreambuf_iterator<char>{input}, {});
+    if (bound != source.native()) throw std::runtime_error("NTEMU_ROOT does not match instance " + dir.string());
+    if (::setenv("NTEMU_ROOT", source.c_str(), 1) || ::setenv("NTEMU_INSTANCE", dir.c_str(), 1) ||
+        ::setenv("NTEMU_SERVER", paths.socket.c_str(), 1))
+        throw std::system_error(errno, std::generic_category(), "setting instance environment");
+    return true;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "fatal: %s\n", e.what());
+    return false;
+}
+
+}  // namespace nt

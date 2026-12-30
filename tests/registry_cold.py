@@ -12,7 +12,9 @@ from paths import NTEMU, fixture
 source = Path(os.environ.get("NTEMU_ROOT", "rootfs")).resolve() / "Windows/System32"
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    system = root / "Windows/System32"
+    template = root / 'template'
+    instance = root / 'shared'
+    system = template / 'Windows/System32'
     (system / "config").mkdir(parents=True)
     for path in source.iterdir():
         if path.suffix.lower() == ".nls" or path.name.lower() in {
@@ -20,13 +22,30 @@ with tempfile.TemporaryDirectory() as tmp:
             "kernel.appcore.dll", "ucrtbase.dll", "msvcrt.dll",
         }:
             shutil.copyfile(path, system / path.name)
-    (system / "config/SYSTEM").symlink_to(source / "config/SYSTEM")
+    baseline = system / 'config/SYSTEM'
+    baseline.symlink_to(source / 'config/SYSTEM')
+    legacy = template / '.ntemu/registry/registry.log'
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b'legacy journal')
+
+    def template_state():
+        return {path: path.stat().st_ctime_ns for path in template.rglob('*')}
+
+    original = template_state()
+
+    def environment(socket, shared=True):
+        env = dict(os.environ, NTEMU_SERVER=str(root / f'{socket}.sock'))
+        if shared:
+            env['NTEMU_INSTANCE'] = str(instance)
+        else:
+            env.pop('NTEMU_INSTANCE', None)
+        return env
 
     def reader(index):
         result = subprocess.run(
-            [NTEMU, "--root", tmp, "--log", "0", fixture('registry_read')],
+            [NTEMU, '--root', template, '--log', '0', fixture('registry_read')],
             capture_output=True,
-            env=dict(os.environ, NTEMU_SERVER=str(root / f"{index}.sock")),
+            env=environment(index),
             timeout=20,
         )
         if result.returncode:
@@ -44,10 +63,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise RuntimeError(f"servers did not shut down: {names}")
             time.sleep(0.05)
 
-    def guest(role):
+    def guest(role, *, default_socket=None):
         return subprocess.Popen(
-            [NTEMU, "--root", tmp, "--log", "0", fixture('registry_cold'), role],
-            env=dict(os.environ, NTEMU_SERVER=str(root / f"{role}.sock")),
+            [NTEMU, '--root', template, '--log', '0', fixture('registry_cold'), role],
+            env=environment(default_socket or role, shared=default_socket is None),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
@@ -81,14 +100,17 @@ with tempfile.TemporaryDirectory() as tmp:
 
     wait_for_shutdown("A", "B", "C")
     # Re-extracting the same WIM replaces the file, preserving its timestamp.
-    hive = system / 'config/SYSTEM'
-    hive.unlink()
-    shutil.copy2(source / 'config/SYSTEM', hive)
+    hive = instance / 'rootfs/Windows/System32/config/SYSTEM'
+    if hive.is_symlink() or hive.samefile(baseline):
+        raise RuntimeError('instance hive is not an independent file')
+    replacement = hive.with_suffix('.new')
+    shutil.copy2(baseline, replacement)
+    replacement.replace(hive)
     with guest("D") as restarted:
         finish(restarted, b"recovered")
     wait_for_shutdown("D")
     # A changed baseline must still be rejected without rewriting the journal.
-    journal = root / '.ntemu/registry/registry.log'
+    journal = instance / 'registry/registry.log'
     before = journal.read_bytes()
     os.utime(hive, ns=(0, 0))
     try:
@@ -100,9 +122,18 @@ with tempfile.TemporaryDirectory() as tmp:
     if journal.read_bytes() != before:
         raise RuntimeError('modified journal after baseline mismatch')
 
-    if (root / "registry.db").exists():
-        raise RuntimeError("the CM test unexpectedly created a legacy registry database")
-    state = root / ".ntemu/registry/registry.log"
-    if not state.is_file() or state.stat().st_size == 0:
-        raise RuntimeError("the shared root-scoped registry owner did not create durable state")
-    print("PASS concurrent root-scoped registry owner")
+    if not before or (instance / 'rootfs/registry.db').exists():
+        raise RuntimeError('expected durable instance state without a legacy database')
+
+    # Neither socket has an explicit instance. Only the writer may recover Stage.
+    with guest('W', default_socket='writer') as writer:
+        finish(writer, b'written')
+    wait_for_shutdown('writer')
+    with guest('I', default_socket='other') as isolated:
+        finish(isolated, b'isolated')
+    with guest('D', default_socket='writer') as restarted:
+        finish(restarted, b'recovered')
+    wait_for_shutdown('writer', 'other')
+    if template_state() != original:
+        raise RuntimeError('modified installation template or legacy registry state')
+    print('PASS concurrent instance registry ownership and default socket isolation')

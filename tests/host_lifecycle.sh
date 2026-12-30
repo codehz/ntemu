@@ -18,6 +18,7 @@ from pathlib import Path
 
 tmp, binary, guest, autoproxy, support = sys.argv[1:]
 root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
+instance = Path(tmp) / 'instance'
 private = Path(tmp) / 'ntemu'
 a, b = (tmp + '/' + x + '.sock' for x in 'ab')
 children = []
@@ -30,7 +31,7 @@ def check(condition, detail):
 
 
 def processes():
-    # Count the entire root, but target only processes with our private socket.
+    # Include both servers and their helpers, never unrelated instances.
     result = {}
     for p in Path('/proc').glob('[0-9]*'):
         try:
@@ -39,16 +40,15 @@ def processes():
             args = (p / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             env = dict(x.split(b'=', 1) for x in (p / 'environ').read_bytes().split(b'\0') if b'=' in x)
             kind = 'guest'
-            path = env.get(b'NTEMU_ROOT') or b'rootfs'
+            if env.get(b'NTEMU_INSTANCE') != os.fsencode(instance):
+                continue
             sock = env.get(b'NTEMU_SERVER', b'')
             if args[1:2] == [b'--server']:
-                kind, sock, path = 'server', args[2], args[3]
+                kind, sock = 'server', args[2]
             elif args[1:2] == [b'--system-process']:
                 identity = os.fsdecode(args[2]).removeprefix('services:')
-                kind, path = (identity, args[3].decode()), args[5]
-            elif b'--root' in args:
-                path = args[args.index(b'--root') + 1]
-            if args[0] and (p / 'cwd' / os.fsdecode(path)).resolve() == root:
+                kind = (identity, args[3].decode())
+            if args[0]:
                 result[int(p.name)] = (kind, os.fsdecode(sock))
         except (OSError, IndexError):
             continue
@@ -110,7 +110,7 @@ def settle():
 
 
 def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
-    env = dict(os.environ, NTEMU_SERVER=sock)
+    env = dict(os.environ, NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
     if gate:
         env['LD_PRELOAD'] = support + '/gate.so'
     if url:
@@ -359,7 +359,7 @@ def death():
 
 
 def registry_owner():
-    lock = root / '.ntemu/registry/owner.lock'
+    lock = instance / 'registry/owner.lock'
     rows = subprocess.check_output(['lslocks', '-n', '-u', '-o', 'PID,COMMAND,PATH'],
                                    stderr=subprocess.DEVNULL, text=True, timeout=3)
     for row in rows.splitlines():
@@ -409,7 +409,7 @@ initial = counts()
 for case in (concurrent, trigger, startup, stalled, runtime, split, wsplit, idle, death, peer, settle):
     name = 'no-leftovers' if case == settle else case.__name__
     try:
-        check(initial == (0, 0), f'root already active: {initial}')
+        check(initial == (0, 0), f'instance already active: {initial}')
         if case not in (concurrent, settle):
             settle()
         print(f'case {name}: pass {case()}')

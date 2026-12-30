@@ -318,7 +318,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
 
 namespace nt {
 
-int run_server(const std::string& socket_path, const std::string& root) {
+int run_server(const std::string& socket_path, const std::string& root, const std::string& registry) {
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
 
@@ -389,7 +389,7 @@ int run_server(const std::string& socket_path, const std::string& root) {
         return 1;
     }
     srv->init_namespace();
-    if (!srv->registry.start(root) || !srv->ss.files.start()) {
+    if (!srv->registry.start(root, registry) || !srv->ss.files.start()) {
         delete srv;
         ::close(lfd);
         ::unlink(socket_path.c_str());

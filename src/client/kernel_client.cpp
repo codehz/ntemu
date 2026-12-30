@@ -51,22 +51,6 @@ NTSTATUS KernelClient::publish_caption_glyphs(u32 bank, const CaptionGlyphs& gly
 
 namespace {
 
-std::string socket_path() {
-    if (const char* e = std::getenv("NTEMU_SERVER"); e && *e) return e;
-    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-    std::string dir = (xdg && *xdg) ? xdg : "/tmp";
-    dir += "/ntemu-" + std::to_string(static_cast<unsigned long>(getuid()));
-    ::mkdir(dir.c_str(), 0700);
-    u64 h = 1469598103934665603ull;
-    for (unsigned char c : fs_root()) {
-        h ^= c;
-        h *= 1099511628211ull;
-    }
-    char name[64];
-    std::snprintf(name, sizeof(name), "session-%016llx.sock", static_cast<unsigned long long>(h));
-    return dir + "/" + name;
-}
-
 int try_connect(const std::string& path, std::string& error) {
     int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) {
@@ -105,7 +89,7 @@ int negotiate(int sock) {
         op != Op(0) || fd >= 0) fatal_connection("invalid server handshake");
     BufIn in(reply);
     auto status = in.r32();
-    if (status == st::INVALID_PARAMETER) fatal_connection("NTEMU_ROOT does not match running server");
+    if (status == st::INVALID_PARAMETER) fatal_connection("instance does not match running server");
     u64 id = in.r64();
     if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");
     // A new worker connection may not reinterpret existing object IDs after a restart.
@@ -125,7 +109,10 @@ KernelClient& KernelClient::get() {
 KernelClient& client() { return KernelClient::get(); }
 
 void KernelClient::connect_server() {
-    std::string path = socket_path();
+    const char* endpoint = std::getenv("NTEMU_SERVER");
+    const char* installation = std::getenv("NTEMU_ROOT");
+    if (!endpoint || !installation) fatal_connection("missing instance environment");
+    std::string path = endpoint;
     std::string err;
     int fd = try_connect(path, err);
     if (fd >= 0) {
@@ -149,7 +136,7 @@ void KernelClient::connect_server() {
             if (dn > 2) ::close(dn);
         }
         ::syscall(SYS_close_range, 3u, ~0u, 0);
-        execl("/proc/self/exe", "ntemu", "--server", path.c_str(), fs_root().c_str(), static_cast<char*>(nullptr));
+        execl("/proc/self/exe", "ntemu", "--server", path.c_str(), installation, static_cast<char*>(nullptr));
         _exit(127);
     }
     int st = 0;
