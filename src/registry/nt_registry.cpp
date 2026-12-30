@@ -334,19 +334,26 @@ NTSYS(NtQueryLicenseValue) {
     NTSTATUS status = string_arg(c.arg(0), name);
     if (!ok(status)) return status;
     if (name.empty()) return st::INVALID_PARAMETER;
-    // winbrand's implicit edition path reads three values. Kernel-BrandingInfo
-    // selects the localized branding resources; Kernel-ProductInfo carries the
-    // same edition id under its older name; the AppServerMode switch gates
-    // terminal-services branding and is a plain DWORD.
+    // winbrand's implicit edition path reads three kinds of values. The DWORDs
+    // carry the edition id under two names, the MUI switches list which
+    // interface languages the edition may install, and the AppServerMode switch
+    // gates terminal-services branding. WindowsExcludedProcs is absent on a
+    // client install, so it stays an unknown name.
     const bool branding = name == cm::branding_info;
     const bool product = name == u"Kernel-ProductInfo";
     const bool app_server = name == u"TerminalServices-RemoteConnectionManager-AllowAppServerMode";
-    if (!branding && !product && !app_server) return st::OBJECT_NAME_NOT_FOUND;
+    const bool allowed = name == u"Kernel-MUI-Language-Allowed";
+    const bool disallowed = name == u"Kernel-MUI-Language-Disallowed";
+    const bool sku = name == u"Kernel-MUI-Language-SKU";
+    const bool number = name == u"Kernel-MUI-Number-Allowed";
+    if (!branding && !product && !app_server && !allowed && !disallowed && !sku && !number)
+        return st::OBJECT_NAME_NOT_FOUND;
 
     const u64 type = c.arg(1), data = c.arg(2), result = c.arg(4);
     const u32 capacity = c.arg32(3);
     if (!writable(result, sizeof(u32)) || (type && !writable(type, sizeof(u32))) || !writable(data, capacity))
         return st::ACCESS_VIOLATION;
+
     // The AppServerMode switch is independent of the edition id: a desktop
     // install reports zero, which selects the client branding resources.
     if (app_server) {
@@ -355,6 +362,32 @@ NTSYS(NtQueryLicenseValue) {
         if (type) *gp<u32>(type) = 4;  // REG_DWORD
         if (capacity < sizeof(enabled)) return st::BUFFER_TOO_SMALL;
         std::memcpy(gp<void>(data), &enabled, sizeof(enabled));
+        return st::SUCCESS;
+    }
+
+    // The MUI switches are per-edition data rather than registry state. A client
+    // install permits every language its SKU lists, forbids none, and reports
+    // the English baseline pair plus a number count.
+    if (allowed || disallowed || sku || number) {
+        static const char16_t baseline[] = u"EMPTY";
+        static const char16_t languages[] =
+            u"en-US;en-AU;en-CA;en-GB;en-HK;en-IE;en-NZ;en-SG;ar-SA;pt-BR;zh-TW;zh-CN;zh-HK;zh-SG;"
+            u"cs-CZ;da-DK;el-GR;es-AR;es-CL;es-CO;es-ES;es-MX;es-US;fi-FI;fr-BE;fr-CA;fr-CH;fr-FR;"
+            u"de-AT;de-CH;de-DE;he-IL;hu-HU;it-IT;ja-JP;ko-KR;nl-BE;nl-NL;nb-NO;pl-PL;pt-PT;ru-RU;"
+            u"sv-SE;tr-TR;bg-BG;hr-HR;et-EE;lv-LV;lt-LT;ro-RO;sr-Latn-CS;sr-Latn-RS;sk-SK;sl-SI;"
+            u"th-TH;uk-UA;fy-NL;qps-ploc;qps-plocm;qps-Latn-x-sh";
+        const char16_t* text = sku ? languages : baseline;
+        const u32 bytes = number ? sizeof(u32)
+                                 : (u32)((std::char_traits<char16_t>::length(text) + 1) * sizeof(char16_t));
+        *gp<u32>(result) = bytes;
+        if (type) *gp<u32>(type) = number ? 4u : 1u;  // REG_DWORD / REG_SZ
+        if (capacity < bytes) return st::BUFFER_TOO_SMALL;
+        if (number) {
+            const u32 count = 1000;
+            std::memcpy(gp<void>(data), &count, sizeof(count));
+        } else {
+            std::memcpy(gp<void>(data), text, bytes);
+        }
         return st::SUCCESS;
     }
 
@@ -372,6 +405,7 @@ NTSYS(NtQueryLicenseValue) {
     client().release_object(req.key);
     if (!ok(status)) return status;
     const u32 id = reply.values.size() == 1 ? cm::branding_id(reply.values.front()) : 0;
+
     if (!id) return st::OBJECT_NAME_NOT_FOUND;
 
     *gp<u32>(result) = sizeof(id);
