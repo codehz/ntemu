@@ -74,18 +74,6 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     ~PendingOp() { if (range_fd >= 0) ::close(range_fd); }
 };
 
-static void post_iocp_background(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info,
-                                 u64 pid, u64 auth) {
-    if (!server_obj) return;
-    auto& c = client();
-    NTSTATUS as = c.attach_factory(pid, auth);
-    if (ok(as)) {
-        c.post_completion(server_obj, CompletionPacket{key, context, {status, info}});
-        c.release_object(server_obj);
-    }
-    c.disconnect();
-}
-
 static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status, u64 info) {
     auto& f = op->file;
     // Once the final CQE wins, a reused OVERLAPPED must not match this
@@ -100,14 +88,9 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
         if (ok(c.attach_factory(op->pid, op->auth))) op->unpin_io();
         c.disconnect();
     }
-    put_iosb(op->iosb, status, info);
-    if (op->event_obj && op->event_obj->sync_fd >= 0) ntsync::event_set(op->event_obj->sync_fd);
-    if (f->sync_fd >= 0 && !(f->notification_modes.load() & File::skip_handle_event))
-        ntsync::event_set(f->sync_fd);
-    if (op->apc_routine && op->apc_thread)
-        enqueue_apc(*op->apc_thread, UserApc{op->apc_routine, op->apc_context, op->iosb, 0});
-    if (op->iocp_port)
-        post_iocp_background(op->iocp_port, op->iocp_key, op->apc_context, status, info, op->pid, op->auth);
+    publish_io(*f, {op->event_raw, op->apc_routine, op->apc_context, op->iosb, op->iocp_port, op->iocp_key},
+               IoDisposition::Pending, status, info, true,
+               {op->event_obj.get(), op->apc_thread.get(), op->pid, op->auth});
     if (auto st = op->state.lock()) {
         std::lock_guard lk(st->mu);
         st->pending.remove(op);
@@ -451,7 +434,7 @@ static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u6
         put_iosb(iosb, st::CANCELLED, 0);
         return st::CANCELLED;
     }
-    if (!apc_routine && apc_context && !(event_raw & 1)) {
+    if (IoCompletion{event_raw, apc_routine, apc_context, iosb}.wants_port()) {
         auto status = pin_completion(*f, op->iocp_port, op->iocp_key);
         if (!ok(status)) return status;
     }

@@ -223,8 +223,10 @@ NTSYS(NtDeviceIoControlFile) {
         s = afd_ioctl(*f, code, inbuf, inlen, outbuf, outlen, bytes, packet);
         if (s == st::PENDING)
             return submit_socket(f, event, c.arg(2), c.arg(3), iosb, bytes, std::move(packet));
-        if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
-        else put_iosb(iosb, s, bytes);
+        // A truncated datagram was consumed. Keep the existing IOSB-only
+        // notification policy for inline warnings, not for a pending completion.
+        auto outcome = ok(s) || s == st::BUFFER_OVERFLOW ? IoDisposition::CompletedInline : IoDisposition::Rejected;
+        publish_io(*f, {event, c.arg(2), c.arg(3), iosb}, outcome, s, bytes, !file_is_sync(*f));
         return s;
     }
     if (f->dev != File::Dev::Console) {

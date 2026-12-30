@@ -45,6 +45,15 @@ static void udp_async(Socket a, Socket b, Addr local) {
     if (WSARecvFrom(a, rx, 2, &n, &flags, &peer, &size, &read, 0) != -1 || WSAGetLastError() != 997 ||
         !CancelIoEx((HANDLE)a, &read) || GetQueuedCompletionStatus(port, &n, &key, &ctx, 2000) ||
         GetLastError() != 995 || ctx != &read || key != 0x321) fail("udp cancel\n");
+    // Queue the datagram first so the receive completes inline. The low bit
+    // suppresses only the port, not the explicit event or byte count.
+    HANDLE ready = CreateEventA(0, 1, 0, 0);
+    read.event = (HANDLE)((ULONG_PTR)ready | 1);
+    if (!ready || sendto(b, "xyz", 3, 0, &local, 16) != 3 ||
+        WSARecvFrom(a, rx, 2, &n, &flags, &peer, &size, &read, 0) ||
+        WaitForSingleObject(ready, 0) || read.status || read.bytes != 3 || data[2] != 'z' ||
+        GetQueuedCompletionStatus(port, &n, &key, &ctx, 0) || GetLastError() != 258) fail("udp inline event\n");
+    CloseHandle(ready);
     CloseHandle(event);
     CloseHandle(port);
 }

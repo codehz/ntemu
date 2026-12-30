@@ -24,11 +24,6 @@ void complete_plain(u64 event, u64 iosb, NTSTATUS s, u64 info) {
     event_signal(event);
 }
 
-static void post_iocp_direct(u64 server_obj, u64 key, u64 context, NTSTATUS status, u64 info) {
-    if (!server_obj) return;
-    client().post_completion(server_obj, CompletionPacket{key, context, {status, info}});
-}
-
 NTSTATUS pin_completion(File& file, u64& port, u64& key) {
     if (transferable(file)) return client().file_completion(file.server_obj, 0, port, key);
     if (!file.completion_port) return st::SUCCESS;
@@ -39,25 +34,42 @@ NTSTATUS pin_completion(File& file, u64& port, u64& key) {
 
 void complete_io(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine, u64 apc_context,
                  u64 iosb, NTSTATUS status, u64 info, bool async_handle) {
-    u64 port = 0, key = 0;
-    // A successful inline request can be handled by the issuer instead of the
-    // port. Requests returned as STATUS_PENDING still post in finish_pending.
-    u32 modes = f->notification_modes.load();
-    bool skip_port = ok(status) && (modes & File::skip_port_on_success);
-    if (async_handle && !skip_port && !apc_routine && apc_context && !(event_raw & 1)) {
-        std::lock_guard lk(f->mu);
-        if (!ok(pin_completion(*f, port, key))) port = 0;
+    publish_io(*f, {event_raw, apc_routine, apc_context, iosb}, IoDisposition::CompletedInline,
+               status, info, async_handle);
+}
+
+// Pending denotes the original disposition, not the final status. Its targets
+// were pinned at submission; never resolve guest handles on the ring thread.
+void publish_io(File& file, IoCompletion request, IoDisposition disposition, NTSTATUS status,
+                u64 info, bool async_handle, PendingTargets targets) {
+    if (disposition == IoDisposition::Rejected ||
+        (disposition == IoDisposition::CompletedInline && file.dev == File::Dev::Afd && !ok(status))) {
+        put_iosb(request.iosb, status, info);
+        return;
     }
-    put_iosb(iosb, status, info);
-    if (event_raw) event_signal(event_raw);
-    if (f->sync_fd >= 0 && !(modes & File::skip_handle_event)) ntsync::event_set(f->sync_fd);
-    if (apc_routine && ok(status)) {
-        if (auto th = thread_ref())
-            enqueue_apc(*th, UserApc{apc_routine, apc_context, iosb, 0});
+    bool pending = disposition == IoDisposition::Pending;
+    u32 modes = file.notification_modes.load();
+    if (!pending && async_handle && request.wants_port() && !(ok(status) && (modes & File::skip_port_on_success))) {
+        std::lock_guard lk(file.mu);
+        if (!ok(pin_completion(file, request.port, request.key))) request.port = 0;
     }
-    if (port) {
-        post_iocp_direct(port, key, apc_context, status, info);
-        client().release_object(port);
+    put_iosb(request.iosb, status, info);
+    if (!pending) event_signal(request.event_raw);
+    else if (targets.event && targets.event->sync_fd >= 0) ntsync::event_set(targets.event->sync_fd);
+    if (file.sync_fd >= 0 && !(modes & File::skip_handle_event)) ntsync::event_set(file.sync_fd);
+    if (request.routine && (pending || ok(status))) {
+        UserApc apc{request.routine, request.context, request.iosb, 0};
+        if (pending) {
+            if (targets.thread) enqueue_apc(*targets.thread, apc);
+        } else if (auto thread = thread_ref()) enqueue_apc(*thread, apc);
+    }
+    if (request.port) {
+        auto& c = client();
+        if (!pending || ok(c.attach_factory(targets.pid, targets.auth))) {
+            c.post_completion(request.port, CompletionPacket{request.key, request.context, {status, info}});
+            c.release_object(request.port);
+        }
+        if (pending) c.disconnect();
     }
 }
 
