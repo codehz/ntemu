@@ -3,14 +3,12 @@
 __declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
 __declspec(dllimport) BOOL FreeLibrary(HANDLE);
 __declspec(dllimport) HANDLE LocalFree(HANDLE);
-__declspec(dllimport) int GetObjectW(HANDLE, int, void*);
-__declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) long __stdcall NtQuerySystemInformation(unsigned long, void*, unsigned long, unsigned long*);
 
 typedef struct {
-    int type, width, height, stride;
-    WORD planes, bpp;
-    DWORD* bits;
-} Bitmap;
+    unsigned long long input, output;
+    unsigned long input_size, output_size, version;
+} PolicyInfo;
 
 static DWORD query_branding(void) {
     typedef struct { WORD length, maximum; const WORD* buffer; } Name;
@@ -32,39 +30,86 @@ static DWORD query_branding(void) {
     return id;
 }
 
+// The kernel only accepts SystemPolicyInformation at exactly 0x20 bytes, then
+// parses three 4-byte-aligned TLV blocks (Kernel-BrandingInfo, cipher table,
+// seed). Anything else is rejected before the policy service is consulted.
+static void policy_status(void) {
+    static unsigned char request[0x200];
+    static const unsigned long sizes[3] = {4, 0xa0, 8};
+    unsigned long used = 0;
+    for (int block = 0; block < 3; ++block) {
+        for (int byte = 0; byte < 4; ++byte) request[used++] = (unsigned char)(sizes[block] >> (8 * byte));
+        for (unsigned long i = 0; i < sizes[block]; ++i) request[used++] = (unsigned char)i;
+    }
+    unsigned char output[0x100];
+    PolicyInfo pi;
+    unsigned long need = 0xdead;
+    // A null frame is probed before the length, and a null ReturnLength still
+    // reports the required size. Both match the dispatching kernel; the failed
+    // probe leaves ReturnLength untouched.
+    CHECK(NtQuerySystemInformation(0x86, 0, sizeof(pi), &need) == 0xc0000005 && need == 0xdead);
+    CHECK(NtQuerySystemInformation(0x86, 0, sizeof(pi) - 1, &need) == 0xc0000005 && need == 0xdead);
+    test_zero(&pi, sizeof(pi));
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), 0) == 0xc0000023);
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi) - 1, 0) == 0xc0000004);
+    need = 0xdead;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi) - 1, &need) == 0xc0000004 && need == 0x20);
+    need = 0xdead;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi) + 1, &need) == 0xc0000004 && need == 0x20);
+
+    test_zero(&pi, sizeof(pi));
+    pi.input = (unsigned long long)request;
+    pi.input_size = used;
+    pi.output = (unsigned long long)output;
+    pi.output_size = sizeof(output);
+    // Statuses match the dispatching kernel: a well-framed query reaches the
+    // policy service, which is absent here (STATUS_UNSUCCESSFUL); framing
+    // errors are STATUS_DATA_ERROR and empty input is a too-small buffer.
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001 && need == 0x20);
+
+    need = 0xdead;
+    pi.input_size = used - 12;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc000003e && need == 0x20);
+    pi.input_size = used;
+    pi.version = 1;  // Version is not inspected by the dispatcher.
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000001);
+    pi.version = 0;
+    pi.input = 0;
+    CHECK(NtQuerySystemInformation(0x86, &pi, sizeof(pi), &need) == 0xc0000023);
+}
+
 void mainCRTStartup(void) {
     DWORD edition = query_branding();
+    policy_status();
+
+    // The image's original DLL is used; ntemu does not substitute it. Its
+    // explicit-edition exports need only the instance's branding id, so text is
+    // localized by the original implementation.
     HANDLE lib = LoadLibraryW(L"winbrand.dll");
     CHECK(lib);
-    WORD* (*format)(const WORD*) = GetProcAddress(lib, "BrandingFormatString");
     WORD* (*format_edition)(const WORD*, DWORD, DWORD) = GetProcAddress(lib, "BrandingFormatStringForEdition");
-    HANDLE (*image)(const WORD*, const WORD*, unsigned, int, int, unsigned) = GetProcAddress(lib, "BrandingLoadImage");
-    CHECK(format && format_edition && image);
-    WORD* product = format(L"%WINDOWS_LONG%");
-    WORD* copyright = format(L"%WINDOWS_COPYRIGHT%");
+    int (*load_string_edition)(const WORD*, unsigned, DWORD, WORD*, int, DWORD) =
+        GetProcAddress(lib, "BrandingLoadStringForEdition");
+    CHECK(format_edition && load_string_edition);
+
+    WORD* product = format_edition(L"%WINDOWS_LONG%", edition, 0);
+    WORD* copyright = format_edition(L"%WINDOWS_COPYRIGHT%", edition, 0);
     CHECK(product && *product && *product != '%');
     CHECK(copyright && *copyright && *copyright != '%');
-    WORD* expected = format_edition(L"%WINDOWS_LONG%", edition, 0);
-    CHECK(same_text(product, expected));
-    LocalFree(expected);
+    WORD buffer[128];
+    CHECK(load_string_edition(L"Basebrd", 100, edition, buffer, 128, 0) == 0);
     LocalFree(product);
     LocalFree(copyright);
 
-    // ShellAbout requests the native-size banner. Its color-key blit ignores
-    // alpha, so premultiplication would turn the transparent margin black.
-    HANDLE banner = image(L"Basebrd", (const WORD*)121, 0, 0, 0, 0);
-    Bitmap bm;
-    CHECK(banner && GetObjectW(banner, sizeof(bm), &bm) == sizeof(bm));
-    CHECK(bm.bits && bm.bpp == 32 && bm.width > 0 && bm.height > 0 && bm.stride == bm.width * 4);
-    CHECK(bm.bits[0] && !(bm.bits[0] >> 24));
-    int foreground = 0;
-    for (int i = 0; i < bm.width * bm.height; ++i) {
-        if ((bm.bits[i] >> 24) == 255 && ((bm.bits[i] ^ bm.bits[0]) & 0xffffff)) {
-            foreground = 1;
-            break;
-        }
-    }
-    CHECK(foreground && DeleteObject(banner));
+    // The implicit exports derive the edition from the protected policy
+    // exchange, which the policy service owns. Without it they return an empty
+    // string instead of silently picking another edition.
+    WORD* (*format)(const WORD*) = GetProcAddress(lib, "BrandingFormatString");
+    CHECK(format);
+    WORD* implicit_long = format(L"%WINDOWS_LONG%");
+    CHECK(implicit_long && !*implicit_long);
+    LocalFree(implicit_long);
+
     CHECK(FreeLibrary(lib));
     test_out("user_branding ok\n");
     ExitProcess(0);

@@ -126,7 +126,55 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     return st::SUCCESS;
 }
 
+// SystemPolicyInformation (0x86). Only the read-only Kernel-BrandingInfo query is
+// recognized, and only its framing is validated: real exchanges are protected by
+// a request-bound cipher implemented by clipsp.sys, so the kernel's own status
+// for an absent policy service is reported instead of fabricating a policy.
+// Length, empty-input, malformed TLV, and version-ignoring behavior follow the
+// dispatching kernel; Version is not inspected.
+static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
+    struct PolicyInfo {
+        u64 input, output;
+        u32 input_size, output_size, version;
+    };
+    static_assert(sizeof(PolicyInfo) == 0x20);
+    // The dispatcher probes the caller's buffer before comparing the length: a
+    // null or invalid frame is an access violation whatever the size, while a
+    // null ReturnLength reports the size as required.
+    if (!buf || !AddressSpace::get().writable(buf, sizeof(PolicyInfo))) return st::ACCESS_VIOLATION;
+    if (!ret) {
+        if (len != sizeof(PolicyInfo)) return st::INFO_LENGTH_MISMATCH;
+        return st::BUFFER_TOO_SMALL;
+    }
+    if (len != sizeof(PolicyInfo)) {
+        *ret = sizeof(PolicyInfo);
+        return st::INFO_LENGTH_MISMATCH;
+    }
+    PolicyInfo pi;
+    std::memcpy(&pi, gp<void>(buf), sizeof(pi));
+    *ret = sizeof(PolicyInfo);
+    if (!pi.input || !pi.input_size || (pi.input_size & 3)) return st::BUFFER_TOO_SMALL;
+    // Three 4-byte-aligned blocks: the Kernel-BrandingInfo request, its cipher
+    // table (0xa0) and the per-request seed (8). Other framing is rejected
+    // before the request reaches the policy service.
+    const u8* in = gp<u8>(pi.input);
+    u32 left = pi.input_size;
+    u32 block = 0, sizes[3] = {};
+    while (left) {
+        if (left < 4 || block == 3) return st::DATA_ERROR;
+        u32 n;
+        std::memcpy(&n, in, sizeof(n));
+        if (n > left - 4 || (n & 3)) return st::DATA_ERROR;
+        sizes[block++] = n;
+        in += 4 + n;
+        left -= 4 + n;
+    }
+    if (block != 3 || sizes[0] != 4 || sizes[1] != 0xa0 || sizes[2] != 8) return st::DATA_ERROR;
+    return st::UNSUCCESSFUL;
+}
+
 static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
+    if (cls == 0x86) return system_policy(buf, len, ret);
     switch (cls) {
         case 0x00:
         case 0x3E:  // SystemEmulationBasicInformation

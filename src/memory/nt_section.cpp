@@ -84,15 +84,13 @@ static std::shared_ptr<SectionImage> open_known_dll(const std::u16string& path, 
     ResolvedPath rp;
     NTSTATUS s;
     auto upper = upcase(name);
-    if (upper == u"WINNSI.DLL" || upper == u"WINBRAND.DLL") {
+    if (upper == u"WINNSI.DLL") {
         std::error_code error;
         auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
         if (error) return nullptr;
-        rp.host = (exe.parent_path() / (upper == u"WINNSI.DLL" ? "winnsi.dll" : "winbrand.dll")).string();
-    } else {
-        // Keep the image's edition-aware branding exports available to the guest provider.
-        auto file = upper == u"NTWINBRAND.DLL" ? u"winbrand.dll" : name;
-        if (!nt::ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + file, rp)) || !rp.exists) return nullptr;
+        rp.host = (exe.parent_path() / "winnsi.dll").string();
+    } else if (!nt::ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + name, rp)) || !rp.exists) {
+        return nullptr;
     }
     auto sec = make_image_section(rp.host, u"\\??\\C:\\Windows\\System32\\" + name, s);
     if (!sec) return nullptr;

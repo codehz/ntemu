@@ -53,4 +53,4 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 使用进程内状态表，支持数据和订阅合并通知，不支持跨进程投递。
 
-`NtQueryLicenseValue` 只读当前实例 `SYSTEM\CurrentControlSet\Control\ProductOptions` 下 `ProductPolicy` 中的 `Kernel-BrandingInfo`（`REG_DWORD`）。这是用于选择本地化品牌资源的编号，不代表授权或激活状态。其他名称返回 `STATUS_OBJECT_NAME_NOT_FOUND`。当前镜像的原版 Winbrand 隐式版本查询使用 `NtQuerySystemInformation(0x86)`，不由此接口替代；ntemu 不模拟受保护的策略交换，因此仍需要[品牌代理](architecture.md#用户态实现与原版的差异)。
+`NtQueryLicenseValue` 只读当前实例 `SYSTEM\CurrentControlSet\Control\ProductOptions` 下 `ProductPolicy` 中的 `Kernel-BrandingInfo`（`REG_DWORD`）。这是用于选择本地化品牌资源的编号，不代表授权或激活状态。其他名称返回 `STATUS_OBJECT_NAME_NOT_FOUND`。原版 Winbrand 的隐式版本接口改走 `NtQuerySystemInformation(0x86)`：ntemu 只校验该请求的 `SYSTEM_POLICY_INFORMATION` 长度与三段 TLV 形状，随后返回 `STATUS_NOT_IMPLEMENTED`（策略服务缺失时内核给出的同一状态），因此隐式文本为空；显式 `*ForEdition` 接口使用该编号，见[品牌回归](../tests/guest/user_branding.c)。

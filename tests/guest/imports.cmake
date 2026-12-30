@@ -30,6 +30,7 @@ foreach(name IN ITEMS desktop user_queue user_menu user_class user_layout user_t
     list(APPEND libs_${name} libuser32.a)
 endforeach()
 list(APPEND libs_user_atoms libuser32.a libntdll.a libadvapi32.a)
+list(APPEND libs_user_branding libuser32.a libgdi32.a libntdll.a)
 list(APPEND libs_user_ole libole32.a)
 list(APPEND libs_user_file_dialog libcomdlg32.a libcomctl32.a)
 list(APPEND libs_user_font_dialog libcomdlg32.a libuser32.a)

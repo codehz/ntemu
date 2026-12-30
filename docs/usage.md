@@ -30,7 +30,7 @@ cmake --build build-headless
 ./build-headless/ntemu cmd.exe /c ver
 ```
 
-已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`winnsi.dll`、`nttls.dll`、`ntdigest.dll`、`winbrand.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。
+已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`winnsi.dll`、`nttls.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。
 
 ## 准备 Windows 安装根
 
