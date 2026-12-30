@@ -11,7 +11,10 @@ typedef DWORD (*Delete)(HANDLE);
 typedef DWORD (*Query)(HANDLE, DWORD, void*, DWORD, DWORD*);
 typedef DWORD (*SetValue)(HANDLE, USTR*, DWORD, DWORD, const void*, DWORD);
 typedef DWORD (*QueryValue)(HANDLE, USTR*, DWORD, void*, DWORD, DWORD*);
+typedef DWORD (*EnumValue)(HANDLE, DWORD, DWORD, void*, DWORD, DWORD*);
 typedef DWORD (*Multiple)(HANDLE, ENTRY*, DWORD, void*, DWORD*, DWORD*);
+__declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char*);
+typedef DWORD (*RegEnumValue)(HANDLE, DWORD, WCHAR*, DWORD*, DWORD*, DWORD*, void*, DWORD*);
 
 #define STR(s) {sizeof(s) - 2, sizeof(s), 0, s}
 #define CHECK(expr, msg) do { if (!(expr)) test_fail("registry_abi: " msg "\n", __LINE__); } while (0)
@@ -33,8 +36,9 @@ void mainCRTStartup(void) {
     Query query = (Query)GetProcAddress(lib, "NtQueryKey");
     SetValue set = (SetValue)GetProcAddress(lib, "NtSetValueKey");
     QueryValue value = (QueryValue)GetProcAddress(lib, "NtQueryValueKey");
+    EnumValue enumerate = (EnumValue)GetProcAddress(lib, "NtEnumerateValueKey");
     Multiple multiple = (Multiple)GetProcAddress(lib, "NtQueryMultipleValueKey");
-    CHECK(create && open && remove && query && set && value && multiple, "missing exports");
+    CHECK(create && open && remove && query && set && value && enumerate && multiple, "missing exports");
 
     USTR path = STR(L"\\Registry\\Machine\\Software\\NtEmuAbi"), leaf = STR(L"NtEmuAbi"), cls = STR(L"abc");
     OA oa = {sizeof(OA), 0, 0, &path, 0x40, 0, 0, 0};
@@ -67,13 +71,66 @@ void mainCRTStartup(void) {
     CHECK(set(second, &name, 0, 3, &byte, 1) == 0xc0000022u, "read-only handle");
     CHECK(!set(key, &name, 0, 3, &byte, 1) && !set(key, &other, 0, 4, &data, 4), "set values");
     CHECK(value(second, &name, 1, buf.b, sizeof(buf), bad) == AV, "bad value length output");
-    CHECK(!value(second, &name, 1, buf.b, sizeof(buf), &ret) && ret == 29 && buf.d[1] == 3 &&
-          buf.d[2] == 28 && buf.d[3] == 1 && buf.d[4] == 6 && matches((WCHAR*)(buf.b + 20), name) &&
-          !buf.b[26] && !buf.b[27] && buf.b[28] == byte, "full value alignment");
+    CHECK(!value(second, &name, 1, buf.b, sizeof(buf), &ret) && ret == 33 && buf.d[1] == 3 &&
+          buf.d[2] == 32 && buf.d[3] == 1 && buf.d[4] == 6 && matches((WCHAR*)(buf.b + 20), name) &&
+          !buf.b[26] && !buf.b[27] && !buf.d[7] && buf.b[32] == byte, "full value alignment");
     CHECK(!value(key, &name, 3, buf.b, sizeof(buf), &ret) && ret == 33 && buf.d[2] == 32 &&
           buf.b[32] == byte, "full align64");
     CHECK(!value(key, &name, 4, buf.b, sizeof(buf), &ret) && ret == 9 && buf.d[0] == 3 &&
           buf.d[1] == 1 && buf.b[8] == byte, "partial align64");
+
+    // Win11 x64: query and enumeration have identical short-buffer boundaries.
+    static const DWORD header[] = {12, 20, 12, 20, 8};
+    static const DWORD needed[] = {18, 33, 13, 33, 9};
+    for (DWORD c = 0; c < 5; ++c) {
+        for (DWORD indexed = 0; indexed <= 1; ++indexed) {
+            buf.d[0] = ret = 0xcccccccc;
+            if (indexed && c >= 3) {
+                CHECK(enumerate(key, 0, c, buf.b, sizeof(buf), &ret) == 0xc000000du &&
+                      ret == 0xcccccccc && buf.d[0] == ret, "invalid enumeration class");
+                continue;
+            }
+            for (DWORD n = header[c] - 1; n <= needed[c]; ++n) {
+                for (DWORD j = 0; j <= needed[c]; ++j) buf.b[j] = 0xcc;
+                DWORD status = indexed ? enumerate(key, 0, c, buf.b, n, &ret) : value(key, &name, c, buf.b, n, &ret);
+                CHECK(ret == needed[c] && buf.b[n] == 0xcc, "value size and write boundary");
+                if (n < header[c]) {
+                    CHECK(status == 0xc0000023u && buf.d[0] == 0xcccccccc, "short value header");
+                    continue;
+                }
+                CHECK(status == (n == needed[c] ? 0 : OVERFLOW) && buf.d[c == 4 ? 0 : 1] == 3, "value prefix");
+                if (c == 0 || c == 1 || c == 3) {
+                    CHECK(buf.d[header[c] / 4 - 1] == 6, "untruncated name length");
+                    if (n == header[c] + 3)
+                        CHECK(buf.b[n - 3] == 'O' && !buf.b[n - 2] && !buf.b[n - 1], "split name WCHAR");
+                }
+            }
+        }
+    }
+    CHECK(enumerate(key, 1, 1, buf.b, 25, &ret) == OVERFLOW && ret == 28 && buf.d[2] == 24 &&
+          buf.d[3] == 4 && buf.b[24] == 0x78, "partial full value data");
+    CHECK(enumerate(key, 1, 2, buf.b, 13, &ret) == OVERFLOW && ret == 16 && buf.b[12] == 0x78,
+          "partial enumeration data");
+
+    // Exercise the Win32 wrapper with data larger than its initial native buffer.
+    HANDLE advapi = LoadLibraryA("advapi32.dll");
+    RegEnumValue enum_w = (RegEnumValue)GetProcAddress(advapi, "RegEnumValueW");
+    static unsigned char large[4096];
+    USTR large_name = STR(L"Large");
+    large[sizeof(large) - 1] = 0x75;
+    CHECK(enum_w && !set(key, &large_name, 0, 3, large, sizeof(large)), "large value");
+    WCHAR label[16];
+    DWORD chars = 16, size = 0, type = 0;
+    CHECK(!enum_w(key, 2, label, &chars, 0, &type, 0, &size) && chars == 5 && !label[5] &&
+          matches(label, large_name) && type == 3 && size == sizeof(large), "enumerate name and size");
+    chars = 16;
+    size = sizeof(buf);
+    CHECK(enum_w(key, 2, label, &chars, 0, &type, buf.b, &size) == 234 && size == sizeof(large),
+          "enumerate ERROR_MORE_DATA");
+    chars = 16;
+    large[sizeof(large) - 1] = 0;
+    CHECK(!enum_w(key, 2, label, &chars, 0, &type, large, &size) && size == sizeof(large) &&
+          large[sizeof(large) - 1] == 0x75, "enumerate with reported size");
 
     ENTRY entries[2] = {{&name, 99, 99, 99, 0}, {&other, 99, 99, 99, 0}};
     DWORD len = 7;

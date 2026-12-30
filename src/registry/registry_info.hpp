@@ -9,8 +9,8 @@ namespace nt::cm {
 
 // Query semantics. On success or either short-buffer status out holds the
 // entire record; out.size() is ResultLength. Invalid classes clear out.
-// On overflow copy only the KeyName length if it fits, or len bytes for
-// partial values. Enumeration can map partial overflow to BUFFER_TOO_SMALL.
+// Overflow returns only the KeyName length if it fits. Value queries and
+// enumerations return the available prefix without splitting a name WCHAR.
 NTSTATUS key_info(u32 cls, const RegKeyInfo& key, u32 len, std::vector<u8>& out);
 NTSTATUS value_info(u32 cls, const RegValue& value, u32 len, std::vector<u8>& out);
 

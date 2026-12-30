@@ -86,9 +86,10 @@ NTSTATUS value_info(u32 cls, const RegValue& value, u32 len, Bytes& out) {
     if (cls > 4) return st::INVALID_INFO_CLASS;
     const size_t name = value.name.size() * 2;
     const bool full = cls == 1 || cls == 3;
-    const size_t header = cls == 4 ? 8 : 12;
-    const size_t offset = full ? aligned(20 + name, cls == 3 ? 8 : 4) : header;
-    const size_t size = cls == 0 ? 12 + name : offset + value.data.size();
+    const size_t header = full ? 20 : cls == 4 ? 8 : 12;
+    // Both Full classes align the data to eight bytes on native x64.
+    const size_t offset = full ? aligned(header + name, 8) : header;
+    const size_t size = cls == 0 ? header + name : offset + value.data.size();
     if (size > UINT32_MAX) return st::INVALID_PARAMETER;
     out.resize(size);
     put(out, cls == 4 ? 0 : 4, value.type);
@@ -105,8 +106,7 @@ NTSTATUS value_info(u32 cls, const RegValue& value, u32 len, Bytes& out) {
         payload(out, offset, value.data);
     }
     if (len >= size) return st::SUCCESS;
-    if ((cls == 2 || cls == 4) && len >= header) return st::BUFFER_OVERFLOW;
-    return st::BUFFER_TOO_SMALL;
+    return len >= header ? st::BUFFER_OVERFLOW : st::BUFFER_TOO_SMALL;
 }
 
 NTSTATUS multiple_info(std::span<const RegValue> values, u32 len,

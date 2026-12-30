@@ -272,7 +272,10 @@ NTSTATUS query(Call& c, Command op) {
     const u32 rights = op == Command::EnumKey ? enumerate : identity ? 0 : query_value;
     NTSTATUS s = key_ref(c.arg(0), rights, req, &key);
     if (!ok(s)) return s;
-    if (cls > (value ? 4u : indexed ? 2u : 8u)) return st::INVALID_INFO_CLASS;
+    if (value) {
+        // The Align64 classes are query-only, not valid enumeration formats.
+        if (cls > (indexed ? 2u : 4u)) return st::INVALID_PARAMETER;
+    } else if (cls > (indexed ? 2u : 8u)) return st::INVALID_INFO_CLASS;
     if (!writable(result, sizeof(u32)) || !writable(buf, len)) return st::ACCESS_VIOLATION;
     if (value && cls >= 3 && (buf & 7)) return st::DATATYPE_MISALIGNMENT;
     if (indexed) req.index = c.arg32(1);
@@ -296,12 +299,19 @@ NTSTATUS query(Call& c, Command op) {
     } else {
         s = cm::key_info(cls, reply.key, len, bytes);
     }
-    if (indexed && s == st::BUFFER_OVERFLOW) s = st::BUFFER_TOO_SMALL;
     if (!ok(s) && s != st::BUFFER_OVERFLOW && s != st::BUFFER_TOO_SMALL) return s;
     *gp<u32>(result) = static_cast<u32>(bytes.size());
     size_t copy = bytes.size();
     if (s == st::BUFFER_TOO_SMALL) return s;
-    if (s == st::BUFFER_OVERFLOW) copy = value ? len : (len >= 4 ? 4 : 0);
+    if (s == st::BUFFER_OVERFLOW) {
+        copy = value ? len : (len >= 4 ? 4 : 0);
+        // Windows zeroes a lone byte at the end of a truncated UTF-16 name,
+        // but copies partial value data byte for byte, even for REG_SZ.
+        if (value && (len & 1) && (cls == 0 || cls == 1 || cls == 3)) {
+            size_t name_end = (cls == 0 ? 12 : 20) + reply.values.front().name.size() * 2;
+            if (len < name_end) bytes[len - 1] = 0;
+        }
+    }
     if (copy) std::memcpy(gp<void>(buf), bytes.data(), copy);
     return s;
 }

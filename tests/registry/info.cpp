@@ -65,13 +65,14 @@ void keys() {
 
 void values() {
     RegValue v{0, u"abc", 3, {1,0,2}};
-    check(value_info, 0, v, record({0,3,6}, {'a',0,'b',0,'c',0}));
-    check(value_info, 1, v, record({0,3,28,3,6}, {'a',0,'b',0,'c',0,0,0,1,0,2}));
+    check(value_info, 0, v, record({0,3,6}, {'a',0,'b',0,'c',0}), 12);
+    auto full = record({0,3,32,3,6}, {'a',0,'b',0,'c',0,0,0,0,0,0,0,1,0,2});
+    check(value_info, 1, v, full, 20);
     check(value_info, 2, v, record({0,3,3}, {1,0,2}), 12);
-    check(value_info, 3, v, record({0,3,32,3,6}, {'a',0,'b',0,'c',0,0,0,0,0,0,0,1,0,2}));
+    check(value_info, 3, v, full, 20);
     check(value_info, 4, v, record({3,3}, {1,0,2}), 8);
     v.name.clear();
-    check(value_info, 1, v, record({0,3,20,3,0}, {1,0,2}));
+    check(value_info, 1, v, record({0,3,24,3,0,0}, {1,0,2}), 20);
     v.data.clear();
     check(value_info, 2, v, record({0,3,0}));
     Bytes out{1};
