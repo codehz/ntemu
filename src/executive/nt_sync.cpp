@@ -1,6 +1,7 @@
 // Waitable objects: events, mutants, semaphores and waits. Every object is backed by a Linux
 // ntsync file descriptor; state transitions go directly to the kernel and waits run on the
 // session-wide /dev/ntsync device descriptor.
+#include "abi/environment.hpp"
 #include <sched.h>
 #include <unistd.h>
 
@@ -570,7 +571,7 @@ NTSYS(NtQuerySemaphore) {
 u64 wait_user_messages(Call& c, u32 count, u64 handles, u32 milliseconds, u32 flags, int queue_fd) {
     constexpr u32 wait_all = 1, alertable = 2, input_available = 4;
     auto fail = [](u32 error) -> u64 {
-        *gp<u32>(t_self->teb + 0x68) = error;  // LastErrorValue
+        *gp<u32>(t_self->teb + teb::LastErrorValue) = error;  // LastErrorValue
         return UINT32_MAX;  // WAIT_FAILED
     };
     if (count >= 64 || (flags & ~(wait_all | alertable | input_available))) return fail(87);

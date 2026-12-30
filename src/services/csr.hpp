@@ -1,4 +1,5 @@
 #pragma once
+#include "abi/csr_layout.hpp"
 #include "nt.hpp"
 
 namespace nt {
@@ -9,7 +10,6 @@ inline std::u16string session_prefix(u32 id) {
 inline std::u16string csr_section_name(const std::u16string& prefix) {
     return prefix + u"\\Windows\\SharedSection";
 }
-inline constexpr u64 csr_section_size = 0x10000;
 int csr_create_section(const std::u16string& base_dir);
 bool attach_user_desktop(u64 teb);
 void set_user_desktop(u64 teb, bool input);

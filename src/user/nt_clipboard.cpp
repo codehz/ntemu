@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -10,7 +11,7 @@
 namespace nt {
 namespace {
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

@@ -1,4 +1,5 @@
-#include "user_table.hpp"
+#include "abi/environment.hpp"
+#include "abi/user_shared.hpp"
 #include <cstring>
 #include <iterator>
 #include "boot.hpp"
@@ -31,7 +32,7 @@ struct IconMetrics {
 static_assert(sizeof(LogFont) == 92 && sizeof(NonClientMetrics) == 504 && sizeof(IconMetrics) == 108);
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

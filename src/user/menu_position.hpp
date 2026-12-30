@@ -3,7 +3,7 @@
 #include <span>
 #include "csr.hpp"
 #include "position.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 
 namespace nt {
 namespace menu_position {

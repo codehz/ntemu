@@ -1,3 +1,5 @@
+#include "abi/callbacks.hpp"
+#include "abi/environment.hpp"
 #include "boot.hpp"
 #include "callback.hpp"
 #include "vm.hpp"
@@ -36,7 +38,7 @@ NTSYS(NtUserDispatchMessage) {
         req.window.hwnd = packet.hwnd;
         auto target = client().window(req);
         if (target.error || target.window.tid != t_self->tid) {
-            *gp<u32>(t_self->teb + 0x68) = target.error ? target.error : 1400;
+            *gp<u32>(t_self->teb + teb::LastErrorValue) = target.error ? target.error : 1400;
             return 0;
         }
         if (packet.message == 0x0f && target.window.atom == 0x8002) {
@@ -60,7 +62,7 @@ NTSYS(NtUserDispatchMessage) {
     } else if (packet.message != wm_timer || !packet.lparam) return 0;
     packet.procedure = packet.lparam;
     packet.lparam = static_cast<u32>(perf_counter_100ns() / 10000);
-    dispatch_user_callback(c, 2, &packet, sizeof(packet), message_result);
+    dispatch_user_callback(c, callback_slot::FnDword, &packet, sizeof(packet), message_result);
     return 0;
 }
 

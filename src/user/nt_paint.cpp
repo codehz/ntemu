@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <algorithm>
 #include "frame_geometry.hpp"
 #include "boot.hpp"
@@ -23,7 +24,7 @@ constexpr u32 invalidate = 1, erase = 4, validate = 8, update_now = 0x100, erase
 thread_local u64 serial;
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

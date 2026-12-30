@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -158,7 +159,7 @@ NTSYS(NtQueryInformationProcess) {
             return st::SUCCESS;
         }
         case 0x3C: {  // ProcessCommandLineInformation
-            u64 pp = *gp<u64>(p.peb + 0x20);
+            u64 pp = *gp<u64>(p.peb + peb::ProcessParameters);
             return put_ustring_info(buf, len, ret, read_ustr(pp + 0x70));
         }
         case 0x3D: return put_fixed<u8>(buf, len, ret, 0);
@@ -193,7 +194,7 @@ static NTSTATUS replace_tls(u64 buf, u32 len) {
         if (used == count) break;
         if (!th->teb) continue;
         u64 teb = th->teb;
-        u64 vec = *gp<u64>(teb + 0x58);
+        u64 vec = *gp<u64>(teb + teb::ThreadLocalStoragePointer);
         if (!vec) continue;
         u64 e = buf + 16 + 24ull * used++;
         u64 fresh = *gp<u64>(e + 8);
@@ -204,8 +205,8 @@ static NTSTATUS replace_tls(u64 buf, u32 len) {
             *gp<u64>(e + 8) = std::exchange(gp<u64>(vec)[index], fresh);
         } else {
             std::memcpy(gp<void>(fresh), gp<void>(vec), 8ull * index);
-            __atomic_store_n(gp<u64>(teb + 0x58), fresh, __ATOMIC_RELEASE);
-            *gp<u64>(e + 8) = (vec == teb + 0x58) ? 0 : vec;
+            __atomic_store_n(gp<u64>(teb + teb::ThreadLocalStoragePointer), fresh, __ATOMIC_RELEASE);
+            *gp<u64>(e + 8) = (vec == teb + teb::ThreadLocalStoragePointer) ? 0 : vec;
         }
         *gp<u64>(e + 16) = tid;
         *gp<u32>(e) = 2;

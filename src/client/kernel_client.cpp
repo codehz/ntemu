@@ -1,6 +1,6 @@
 #include "kernel_client.hpp"
 #include "window_wire.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 
 #include <sys/socket.h>
 #include <sys/mman.h>

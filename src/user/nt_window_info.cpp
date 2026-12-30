@@ -1,10 +1,11 @@
+#include "abi/environment.hpp"
 #include "dpi.hpp"
 #include "position.hpp"
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -17,7 +18,7 @@ namespace nt {
 namespace {
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 
@@ -94,9 +95,9 @@ bool capture(u64 ptr, std::u16string& text, u32* atom = nullptr, u32* present = 
 // WND with the client delta. A thread need not have a desktop mapping yet.
 u64 desktop_window() {
     auto& vm = AddressSpace::get();
-    u64 info = *gp<u64>(t_self->teb + 0x820);
+    u64 info = *gp<u64>(t_self->teb + teb::DesktopInfo);
     if (!info || !vm.readable(info, 16)) return 0;
-    u64 wnd = *gp<u64>(info + 8) + *gp<u64>(t_self->teb + 0x828);
+    u64 wnd = *gp<u64>(info + 8) + *gp<u64>(t_self->teb + teb::DesktopDelta);
     return wnd && vm.readable(wnd, 8) ? *gp<u64>(wnd) : 0;
 }
 

@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
@@ -40,7 +41,7 @@ static std::u16string read_pp_ustr(u64 pp, u32 off, bool normalized) {
 static NTSTATUS child_environment(u64 pp, u64& addr, size_t& bytes) {
     addr = *gp<u64>(pp + 0x80);
     if (!addr) {
-        u64 parent = *gp<u64>(process().peb + 0x20);
+        u64 parent = *gp<u64>(process().peb + peb::ProcessParameters);
         if (!AddressSpace::get().readable(parent, 0x88)) return st::ACCESS_VIOLATION;
         addr = *gp<u64>(parent + 0x80);
     }
@@ -326,7 +327,7 @@ NTSYS(NtCreateUserProcess) {
         else if (!cui || child_console == kConsoleDetached || explicit_std) std_want[i] = ~0ull;
     }
     if (!explicit_std && inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
-        u64 parent_pp = process().peb ? *gp<u64>(process().peb + 0x20) : 0;
+        u64 parent_pp = process().peb ? *gp<u64>(process().peb + peb::ProcessParameters) : 0;
         if (parent_pp && AddressSpace::get().readable(parent_pp, 0x40)) {
             constexpr u32 kStdOff[3] = {0x20, 0x28, 0x30};
             for (int i = 0; i < 3; ++i) {

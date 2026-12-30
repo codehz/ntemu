@@ -286,7 +286,6 @@ constexpr u32 MEM_RESERVE_PLACEHOLDER = 0x40000, MEM_REPLACE_PLACEHOLDER = 0x400
 constexpr u32 SEC_IMAGE = 0x1000000, SEC_COMMIT = 0x8000000, SEC_RESERVE = 0x4000000;
 constexpr u32 SEC_FILE = 0x800000, SEC_IMAGE_NO_EXECUTE = 0x11000000;
 
-constexpr u64 kUserSharedData = 0x7FFE0000;
 constexpr u64 kAllocationGranularity = 0x10000;
 constexpr u64 kPage = 0x1000;
 

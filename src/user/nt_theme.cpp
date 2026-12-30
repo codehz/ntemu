@@ -1,10 +1,11 @@
+#include "abi/callbacks.hpp"
 #include <algorithm>
 #include "callback.hpp"
 #include "csr.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 
 namespace nt {
 namespace {
@@ -54,7 +55,7 @@ NTSYS(NtUserLoadUserApiHook) {
     packet.function = {sizeof(entry)-2, sizeof(entry), 0, offsetof(Packet, proc)};
     std::copy_n(module, std::size(module), packet.path);
     std::copy_n(entry, std::size(entry), packet.proc);
-    dispatch_user_callback(c, 75, &packet, sizeof(packet), [](Call&, NTSTATUS s, u64 result, u32 size) -> u64 {
+    dispatch_user_callback(c, callback_slot::LoadLibrary, &packet, sizeof(packet), [](Call&, NTSTATUS s, u64 result, u32 size) -> u64 {
         return ok(s) && size >= 8 && AddressSpace::get().readable(result, 8) && *gp<u64>(result);
     });
     return 0;

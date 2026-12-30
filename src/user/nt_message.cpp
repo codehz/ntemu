@@ -1,3 +1,4 @@
+#include "abi/callbacks.hpp"
 #include <algorithm>
 #include <unistd.h>
 #include "callback.hpp"
@@ -200,7 +201,7 @@ u64 dispatch_sent_message(Call& c, const QueueReply& reply, WindowCompletion don
         // Out-of-context hooks run on the installing thread, outside any
         // SendMessage transaction. Resume the interrupted pump on return.
         auto finish = [done](Call& next, NTSTATUS, u64, u32) { return done(next, 0); };
-        if (ok(dispatch_user_callback(c, 88, &reply.event, sizeof(reply.event), std::move(finish)))) return 0;
+        if (ok(dispatch_user_callback(c, callback_slot::WinEvent, &reply.event, sizeof(reply.event), std::move(finish)))) return 0;
         return done(c, 0);
     }
     const auto& msg = reply.msg;

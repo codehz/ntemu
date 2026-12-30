@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
@@ -12,7 +13,7 @@ u64 timer_request(const QueueRequest& request) {
     if (reply.status == st::INVALID_HANDLE) error = 1400;
     else if (reply.status == st::ACCESS_DENIED) error = 5;
     else if (reply.status == st::INSUFFICIENT_RESOURCES) error = 8;
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

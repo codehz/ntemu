@@ -1,3 +1,4 @@
+#include "abi/callbacks.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -38,7 +39,7 @@ static_assert(offsetof(TextPacket, text) == 0x30 && offsetof(TextPacket, count) 
               sizeof(TextPacket) == 0x68);
 
 bool send_text(Call& c, u32 slot, TextPacket packet, std::u16string_view text, CallbackCompletion done) {
-    u32 fixed = slot == 80 ? 0x68 : 0x50;
+    u32 fixed = slot == callback_slot::ExtTextOut ? 0x68 : 0x50;
     packet.text = fixed;
     packet.bytes = fixed + (text.size() + 1) * 2;
     std::vector<u8> data(packet.bytes);
@@ -78,7 +79,7 @@ u64 measure(Call& c, const std::shared_ptr<Measure>& m, int i) {
                     extent = menu_text_extent(i ? m->label.shortcut : m->label.caption);
                 return measure(next, m, i + 1);
             };
-            if (send_text(c, 81, packet, text, finish)) return 0;
+            if (send_text(c, callback_slot::GetTextExtent, packet, text, finish)) return 0;
         }
         m->sizes[i] = menu_text_extent(text);
     }
@@ -133,8 +134,8 @@ u64 draw(Call& c, const std::shared_ptr<Paint>& paint) {
                     marked += r.text[i];
                 }
                 packet.options = marked.size(); // PSM count at +0x48, flags at +0x4c
-                if (send_text(c, 78, packet, marked, finish)) return 0;
-            } else if (r.underline < 0 && send_text(c, 80, packet, r.text, finish)) return 0;
+                if (send_text(c, callback_slot::PsmTextOut, packet, marked, finish)) return 0;
+            } else if (r.underline < 0 && send_text(c, callback_slot::ExtTextOut, packet, r.text, finish)) return 0;
         }
         paint->fallback(r);
     }

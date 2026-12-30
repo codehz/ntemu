@@ -514,7 +514,8 @@ registry-persistence-host: build/tests/cm_store build/tests/cm_manager build/tes
 registry-cold: all build/tests/registry_read.exe build/tests/registry_cold.exe
 	@python3 tests/registry_cold.py
 
-build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/server/user_table.hpp src/common/dpi.hpp src/user/position.hpp
+build/tests/menu_position: tests/menu_position.cpp src/user/menu_position.hpp src/abi/user_shared.hpp src/abi/csr_layout.hpp \
+    src/common/nt.hpp src/common/window.hpp src/common/theme_image.hpp src/common/system_colors.hpp src/gdi/gdi_font.hpp src/common/dpi.hpp src/user/position.hpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< -o $@
 

@@ -11,7 +11,7 @@
 #include "scroll.hpp"
 #include "surface.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "vm.hpp"
 
 namespace nt {

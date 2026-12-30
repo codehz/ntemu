@@ -1,3 +1,5 @@
+#include "abi/callbacks.hpp"
+#include "abi/environment.hpp"
 #include "dpi.hpp"
 #include "frame_geometry.hpp"
 #include <map>
@@ -8,7 +10,7 @@
 #include "position.hpp"
 #include "callback.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "image.hpp"
@@ -35,7 +37,7 @@ struct LiveWindow {
 thread_local std::map<u64, LiveWindow> live_classes;
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 
@@ -393,7 +395,7 @@ u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, 
             std::memcpy(&value, gp<void>(buffer), sizeof(value));
         return done(c, value);
     };
-    auto status = dispatch_user_callback(c, 2, &packet, sizeof(packet), finish);
+    auto status = dispatch_user_callback(c, callback_slot::FnDword, &packet, sizeof(packet), finish);
     return ok(status) ? 0 : finish(c, status, 0, 0);
 }
 }  // namespace nt

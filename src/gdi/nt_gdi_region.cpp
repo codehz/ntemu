@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <algorithm>
 #include <array>
 #include <cairo/cairo.h>
@@ -14,7 +15,7 @@
 namespace nt {
 namespace gdi_detail {
 u64 shape_error(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

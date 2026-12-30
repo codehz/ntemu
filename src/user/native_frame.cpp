@@ -11,7 +11,7 @@
 #include "menu.hpp"
 #include "scroll.hpp"
 #include "theme_paint.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "vm.hpp"
 
 namespace nt {

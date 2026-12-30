@@ -1,11 +1,12 @@
 #pragma once
+#include "abi/environment.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "window_call.hpp"
 
 namespace nt::messages {
 inline u64 fail(u32 error, u64 result = 0) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return result;
 }
 

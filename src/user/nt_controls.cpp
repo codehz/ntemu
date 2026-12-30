@@ -1,9 +1,11 @@
+#include "abi/callbacks.hpp"
+#include "abi/environment.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include "callback.hpp"
 #include "gdi/gdi.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
@@ -67,7 +69,7 @@ thread_local std::unordered_map<u64, WindowBar> bars;
 
 // Win11 x64 USER32 publishes its modal tracking record through TEB+0x918.
 // The full position survives capture release through SB_THUMBPOSITION.
-u64 scroll_tracking() { return *gp<u64>(t_self->teb + 0x920); }
+u64 scroll_tracking() { return *gp<u64>(t_self->teb + teb::TrackingStorage); }
 thread_local u64 tracking_window;
 thread_local u64 tracking_range;
 struct ScrollHover {
@@ -178,7 +180,7 @@ u64 draw_axis(Call& c, u64 hwnd, u32 axes, u64 result, WindowCompletion done, Fr
                 release_dc(dc);
                 return draw_axis(next, hwnd, axes, result, done, clip);
             };
-            if (ok(dispatch_user_callback(c, 137, &packet, sizeof(packet), finish))) return 0;
+            if (ok(dispatch_user_callback(c, callback_slot::DrawScrollbar, &packet, sizeof(packet), finish))) return 0;
             release_dc(dc);
         }
     }
@@ -381,7 +383,7 @@ u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {
         tracking_window = 0;
         return draw_axis(next, hwnd, axis, 0, {});
     };
-    auto status = dispatch_user_callback(c, 139, &packet, sizeof(packet), finish);
+    auto status = dispatch_user_callback(c, callback_slot::TrackScrollbar, &packet, sizeof(packet), finish);
     if (!ok(status)) return finish(c, status, 0, 0);
     return 0;
 }
@@ -389,7 +391,7 @@ u64 track_scrollbar(Call& c, const WindowInfo& w, u32 hit, u64 point) {
 u64 cancel_scrollbar(Call& c, u64 hwnd) {
     if (!active_track(hwnd) || user_view()->capture != hwnd) return 0;
     struct Packet { u64 hwnd; u32 cancel, pad; } packet{hwnd, 1, 0};
-    dispatch_user_callback(c, 135, &packet, sizeof(packet), [](Call&, NTSTATUS, u64, u32) -> u64 { return 0; });
+    dispatch_user_callback(c, callback_slot::CancelScrollbar, &packet, sizeof(packet), [](Call&, NTSTATUS, u64, u32) -> u64 { return 0; });
     return 0;
 }
 } // namespace nt
@@ -399,7 +401,7 @@ void nt::attach_control_state() {
     // ScrollBar. Its modal loop publishes a tracking context in the slot
     // for nested SIF_TRACKPOS queries; don't reset it on callback reentry.
     // Match __ClientThreadSetup, including threads attached before callback 84.
-    *gp<u64>(t_self->teb + 0x918) = t_self->teb + 0x920;
+    *gp<u64>(t_self->teb + teb::TrackingPointer) = t_self->teb + teb::TrackingStorage;
 }
 
 void nt::release_control_state(u64 hwnd) {

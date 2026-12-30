@@ -4,6 +4,7 @@
 // SharedSection, connect to ApiPort with NtConnectPort, map the shared section read-only and
 // send API messages with NtAlpcSendWaitReceivePort. The kernel server builds the immutable
 // per-session image; the client handles messages and maps replies in its own address space.
+#include "abi/environment.hpp"
 #include "csr.hpp"
 
 #include <fcntl.h>
@@ -22,30 +23,15 @@
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
 
 namespace nt {
+using namespace csr_layout;
 
 namespace {
-constexpr u64 kSharedSize = csr_section_size;
-constexpr u16 kMaxMessage = 0x3B8;
-constexpr u64 kServerBase = 0x7FF000000000ull;  // where the shared section is "in the server"
-constexpr u64 kCsrProcessId = 0x1F0;
-
-// PORT_MESSAGE (64-bit) followed by the CSR API header.
-namespace msg {
-constexpr u64 DataLength = 0x00;   // u16
-constexpr u64 TotalLength = 0x02;  // u16
-constexpr u64 Type = 0x04;         // u16
-constexpr u64 ApiNumber = 0x30;    // u32: server dll index << 16 | api
-constexpr u64 ReturnValue = 0x34;  // NTSTATUS
-constexpr u64 Data = 0x40;         // API-specific body
-}  // namespace msg
-
-constexpr u16 kLpcReply = 2;
 
 struct CsrShared {
     u8* host = nullptr;  // our writable alias
@@ -94,20 +80,19 @@ int csr_create_section(const std::u16string& base_dir) {
     u64 table = ss.alloc(16 * 8);
 
     // BASE_STATIC_SERVER_DATA.
-    constexpr u64 kBaseSize = 0x1000;
-    u64 base = ss.alloc(kBaseSize, 16);
+    u64 base = ss.alloc(base_data::Size, 16);
     u8* b = ss.host + base;
-    ss.ustr(base + 0x00, u"C:\\Windows");
-    ss.ustr(base + 0x10, u"C:\\Windows\\system32");
-    ss.ustr(base + 0x20, base_dir);
-    *reinterpret_cast<u16*>(b + 0x30) = 10;
-    *reinterpret_cast<u16*>(b + 0x32) = 0;
-    *reinterpret_cast<u16*>(b + 0x34) = static_cast<u16>(g_config.build);
+    ss.ustr(base + base_data::Root, u"C:\\Windows");
+    ss.ustr(base + base_data::System, u"C:\\Windows\\system32");
+    ss.ustr(base + base_data::Objects, base_dir);
+    *reinterpret_cast<u16*>(b + base_data::Major) = 10;
+    *reinterpret_cast<u16*>(b + base_data::Minor) = 0;
+    *reinterpret_cast<u16*>(b + base_data::Build) = static_cast<u16>(g_config.build);
     // INIFILE_MAPPING {FileNames, DefaultFileNameMapping, WinIniFileMapping}
-    *reinterpret_cast<u64*>(b + 0x170) = ss.guest + ss.alloc(0x20, 16);
-    *reinterpret_cast<u32*>(b + 0x9C8) = ~0u;
+    *reinterpret_cast<u64*>(b + base_data::IniMapping) = ss.guest + ss.alloc(0x20, 16);
+    *reinterpret_cast<u32*>(b + base_data::Unknown9c8) = ~0u;
     // kernelbase relocates the block's string pointers by Self minus where the block says it is.
-    *reinterpret_cast<u64*>(b + 0x9E8) = ss.guest + base;
+    *reinterpret_cast<u64*>(b + base_data::Self) = ss.guest + base;
     reinterpret_cast<u64*>(ss.host + table)[1] = ss.guest + base;
 
     if (munmap(host, kSharedSize) || fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) {
@@ -157,7 +142,7 @@ NTSYS(NtUserMapDesktopObject) {
             return reinterpret_cast<u64>(&shared->menus[index]);
         case UserShared::window_type: {
             auto& window = shared->windows[index];
-            bool local = window.pid == *gp<u64>(t_self->teb + 0x40);
+            bool local = window.pid == *gp<u64>(t_self->teb + teb::ClientId);
             return reinterpret_cast<u64>(local ? &window : &shared->foreign[index]);
         }
         default:
@@ -167,7 +152,7 @@ NTSYS(NtUserMapDesktopObject) {
 
 u64 create_menu(bool popup) {
     auto handle = client().create_menu(popup);
-    if (!handle) *gp<u32>(t_self->teb + 0x68) = 1158; // ERROR_NO_MORE_USER_HANDLES
+    if (!handle) *gp<u32>(t_self->teb + teb::LastErrorValue) = 1158; // ERROR_NO_MORE_USER_HANDLES
     return handle;
 }
 
@@ -175,37 +160,37 @@ NTSYS(NtUserCreateMenu) { return create_menu(false); }
 NTSYS(NtUserCreatePopupMenu) { return create_menu(true); }
 NTSYS(NtUserDestroyMenu) {
     if (client().destroy_menu(c.arg(0))) return 1;
-    *gp<u32>(t_self->teb + 0x68) = 1401; // ERROR_INVALID_MENU_HANDLE
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = 1401; // ERROR_INVALID_MENU_HANDLE
     return 0;
 }
 
 // Win11 x64 USERCONNECT: version fields followed by SHAREDINFO at +8.
 // USER32 reads SERVERINFO even in a console process with no desktop objects.
 NTSTATUS connect_user(u64 info, u32 size) {
-    if (size != 0x248) return st::INFO_LENGTH_MISMATCH;
+    if (size != user_connect::Size) return st::INFO_LENGTH_MISMATCH;
     auto& vm = AddressSpace::get();
     if (!vm.writable(info, size)) return st::ACCESS_VIOLATION;
     u64 user_view;
     auto s = map_user(user_view);
     if (!ok(s)) return s;
-    std::memset(gp<void>(info + 8), 0, size - 8);
-    *gp<u64>(info + 8) = user_view;
-    *gp<u64>(info + 16) = user_view + offsetof(UserShared, entries);
-    *gp<u32>(info + 24) = sizeof(UserEntry);
-    *gp<u64>(info + 32) = user_view + offsetof(UserShared, display);
-    *gp<u64>(info + 40) = user_view; // monitor links are section offsets
+    std::memset(gp<void>(info + user_connect::Server), 0, size - user_connect::Server);
+    *gp<u64>(info + user_connect::Server) = user_view;
+    *gp<u64>(info + user_connect::Entries) = user_view + offsetof(UserShared, entries);
+    *gp<u32>(info + user_connect::EntrySize) = sizeof(UserEntry);
+    *gp<u64>(info + user_connect::Display) = user_view + offsetof(UserShared, display);
+    *gp<u64>(info + user_connect::Delta) = user_view; // monitor links are section offsets
     // SHAREDINFO.awmControl[fnid - FNID_FIRST], starting at +0x28.
     // ScrollBar, Button, ComboBox, Edit, ListBox (also ComboLBox), Static.
     for (u32 fnid : {0x29a, 0x2a1, 0x2a2, 0x2a5, 0x2a6, 0x2a8}) {
-        u64 mask = info + 0x30 + (fnid - 0x29a) * 16;
+        u64 mask = info + user_connect::Controls + (fnid - user_connect::FirstFn) * user_connect::MaskStride;
         *gp<u32>(mask) = sizeof(UserShared::control_messages) * 8 - 1;
         *gp<u64>(mask + 8) = user_view + offsetof(UserShared, control_messages);
     }
     // SHAREDINFO +0x218/+0x228: inclusive maximum and byte bitmap.
     // Even an empty client mask needs a readable byte for WM_NULL.
-    *gp<u32>(info + 0x220) = UserShared::def_max;
-    *gp<u64>(info + 0x228) = user_view + offsetof(UserShared, def_messages);
-    *gp<u64>(info + 0x238) = user_view + offsetof(UserShared, client_messages);
+    *gp<u32>(info + user_connect::DefMax) = UserShared::def_max;
+    *gp<u64>(info + user_connect::DefMessages) = user_view + offsetof(UserShared, def_messages);
+    *gp<u64>(info + user_connect::ClientMessages) = user_view + offsetof(UserShared, client_messages);
     return st::SUCCESS;
 }
 
@@ -232,7 +217,7 @@ NTSTATUS handle_csr_api(u64 m, u32 api, u16 total) {
             // A successful null result makes CreateActCtxWWorker abort DLL
             // loading with STATUS_INVALID_PARAMETER instead of using the
             // loader's normal missing-manifest path.
-            auto context = *gp<u64>(process().peb + 0x2F8);
+            auto context = *gp<u64>(process().peb + peb::ActivationContextData);
             if (!context) return 0xc000008b; // STATUS_RESOURCE_NAME_NOT_FOUND
             u64 out = *gp<u64>(m + msg::Data + 0xB8);
             if (!AddressSpace::get().writable(out, sizeof(context))) return st::ACCESS_VIOLATION;
@@ -267,23 +252,23 @@ void set_user_desktop(u64 teb, bool input) {
         }
         return base;
     }();
-    if (descriptors) *gp<u64>(teb + 0x820) = descriptors + (input ? 0 : kPage);
+    if (descriptors) *gp<u64>(teb + teb::DesktopInfo) = descriptors + (input ? 0 : kPage);
 }
 
 bool attach_user_desktop(u64 teb) {
     u64 base;
     if (!ok(map_user(base))) return false;
-    *gp<u16>(teb + 0x810) = 0x0a00; // CLIENTINFO expected Windows version; disables Win3.x metric adjustments
+    *gp<u16>(teb + teb::ExpectedVersion) = 0x0a00; // CLIENTINFO expected Windows version; disables Win3.x metric adjustments
     auto desktop = client().user_object(UserOp::GetDesktop, 0, 0, {}, t_self->tid);
     if (!ok(desktop.status)) return false;
     set_user_desktop(teb, desktop.visible);
     client().release_object(desktop.id);
-    if (!*gp<u64>(teb + 0x820)) return false;
-    *gp<u64>(teb + 0x828) = base;
+    if (!*gp<u64>(teb + teb::DesktopInfo)) return false;
+    *gp<u64>(teb + teb::DesktopDelta) = base;
     // USER32 checks separate generations for GetKeyState and GetAsyncKeyState
     // below VK 32. Neither TEB bitmap is populated; force both through NT.
-    *gp<u32>(teb + 0x870) = UINT32_MAX;
-    *gp<u32>(teb + 0x87c) = UINT32_MAX;
+    *gp<u32>(teb + teb::KeyStateSerial) = UINT32_MAX;
+    *gp<u32>(teb + teb::AsyncKeyStateSerial) = UINT32_MAX;
     return true;
 }
 

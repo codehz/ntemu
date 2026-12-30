@@ -1,3 +1,5 @@
+#include "abi/callbacks.hpp"
+#include "abi/environment.hpp"
 #include "dpi.hpp"
 #include "boot.hpp"
 #include "callback.hpp"
@@ -14,7 +16,7 @@ std::atomic<u32> process_context{};
 thread_local u32 callback_monitor_dpi{};
 
 u32* thread_context_field() {
-    return t_self && t_self->teb ? gp<u32>(t_self->teb + 0x8e8) : nullptr;
+    return t_self && t_self->teb ? gp<u32>(t_self->teb + teb::DpiContext) : nullptr;
 }
 
 bool legacy() {
@@ -61,7 +63,7 @@ u64 initialize_dpi_context(Call& c, u64 thread_info) {
     // Win11 x64 KernelCallbackTable[58] consumes a DWORD and sets both
     // USER32's process context and its process-awareness-already-set flag.
     u32 context = process_default();
-    auto status = dispatch_user_callback(c, 58, &context, sizeof(context),
+    auto status = dispatch_user_callback(c, callback_slot::SetDpiContext, &context, sizeof(context),
         [thread_info](Call&, NTSTATUS, u64, u32) { return thread_info; });
     if (ok(status)) return 0;
     published = false;

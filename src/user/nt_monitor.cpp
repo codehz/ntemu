@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
@@ -5,7 +6,7 @@
 #include "dpi.hpp"
 #include "position.hpp"
 #include "kernel_client.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
@@ -20,7 +21,7 @@ namespace {
 using Rect = UserWindow::Rect;
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

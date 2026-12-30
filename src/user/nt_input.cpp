@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <cstring>
 #include "boot.hpp"
 #include "dpi.hpp"
@@ -14,7 +15,7 @@ namespace {
 enum Input : u32 { Focus, Capture, Active, Cursor, Key, Keyboard };
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 
@@ -36,7 +37,7 @@ thread_local u32 modifiers;
 void refresh() {
     cached.focus = query(Focus).value;
     cached.active = query(Active).value;
-    *gp<u64>(t_self->teb + 0x860) = reinterpret_cast<u64>(&cached);
+    *gp<u64>(t_self->teb + teb::InputCache) = reinterpret_cast<u64>(&cached);
 }
 
 u64 change(Input index, u64 hwnd, bool boolean = false) {

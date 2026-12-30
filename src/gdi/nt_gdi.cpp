@@ -1,3 +1,5 @@
+#include "abi/gdi_shared.hpp"
+#include "abi/environment.hpp"
 #include <unordered_map>
 #include <utility>
 #include "boot.hpp"
@@ -32,18 +34,7 @@ std::mutex lock;
 u32 stock[22];
 std::vector<RegionAttr*> free_regions;
 
-// Win11 x64 GDI_HANDLE_ENTRY.
-struct Entry {
-    u64 object;
-    u32 owner;
-    u16 unique;
-    u8 type, flags;
-    u64 encoded;
-};
-static_assert(sizeof(Entry) == 24);
-constexpr u32 slots = 65536;
-constexpr u32 session_start = 0xc000;
-constexpr u64 metadata = slots * sizeof(Entry);
+using namespace gdi_table;
 u64 table;
 u8 generations[slots];
 u32 cursor = 32;
@@ -412,7 +403,7 @@ u64 init_gdi() {
     if (table) return table;
     table = allocate(metadata + kPage);
     if (!table) return 0;
-    *gp<u64>(process().peb + 0xf8) = table;
+    *gp<u64>(process().peb + peb::GdiSharedHandleTable) = table;
     // GdiProcessSetup checks this DEVCAPS flag before initializing the
     // language pack and its script properties used by COMCTL32 v6 Edit.
     *gp<u32>(table + metadata + 0x94) = 1;

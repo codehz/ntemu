@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <cmath>
 #include <unordered_map>
 #include "boot.hpp"
@@ -424,7 +425,7 @@ NTSYS(NtUserDestroyCursor) {
         if (it != icons.end()) icons.erase(it);
         return 1;
     }
-    *gp<u32>(t_self->teb + 0x68) = 1402;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = 1402;
     return 0;
 }
 

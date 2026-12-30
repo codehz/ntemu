@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "boot.hpp"
 
 #include <asm/prctl.h>
@@ -48,17 +49,6 @@ u64 interrupt_time_100ns() { return now_100ns(CLOCK_BOOTTIME); }
 u64 perf_counter_100ns() { return now_100ns(CLOCK_MONOTONIC); }
 
 // ---- KUSER_SHARED_DATA --------------------------------------------------------------------
-// Offsets from the Windows 11 26H2 x64 _KUSER_SHARED_DATA layout.
-namespace kusd {
-constexpr u32 TickCountMultiplier = 0x004, InterruptTime = 0x008, SystemTime = 0x014, TimeZoneBias = 0x020,
-              ImageNumberLow = 0x02C, ImageNumberHigh = 0x02E, NtSystemRoot = 0x030, TimeZoneId = 0x240,
-              NtBuildNumber = 0x260, NtProductType = 0x264, ProductTypeIsValid = 0x268,
-              NativeProcessorArchitecture = 0x26A, NtMajorVersion = 0x26C, NtMinorVersion = 0x270,
-              ProcessorFeatures = 0x274, SuiteMask = 0x2D0, CyclesPerYield = 0x2D6, ActiveConsoleId = 0x2D8,
-              NumberOfPhysicalPages = 0x2E8, QpcFrequency = 0x300, SystemCall = 0x308, TickCount = 0x320,
-              Cookie = 0x330, ActiveProcessorCount = 0x3C0, ActiveGroupCount = 0x3C4;
-}
-
 static void put_ksystem_time(u8* at, u64 v) {
     auto* p = reinterpret_cast<volatile u32*>(at);
     p[2] = static_cast<u32>(v >> 32);
@@ -123,7 +113,7 @@ static void setup_kusd(u32 active_console_id) {
     *reinterpret_cast<u32*>(k + kusd::SuiteMask) = 0x110;
     *reinterpret_cast<u16*>(k + kusd::CyclesPerYield) = 10;
     *reinterpret_cast<u32*>(k + kusd::ActiveConsoleId) = active_console_id;
-    k[0x2F0] |= 0x40; // SharedDataFlags: KernelBase uses the ConDrv console broker.
+    k[kusd::SharedDataFlags] |= 0x40; // SharedDataFlags: KernelBase uses the ConDrv console broker.
     *reinterpret_cast<u32*>(k + kusd::NumberOfPhysicalPages) =
         static_cast<u32>(sysconf(_SC_PHYS_PAGES) * (sysconf(_SC_PAGESIZE) / 4096));
     *reinterpret_cast<i64*>(k + kusd::QpcFrequency) = 10000000;
@@ -229,13 +219,6 @@ SectionImage& exe_image() { return *g_exe; }
 
 // ---- threads ------------------------------------------------------------------------------
 
-namespace teb {
-constexpr u32 ExceptionList = 0x0, StackBase = 0x8, StackLimit = 0x10, Self = 0x30, ClientId = 0x40,
-              Peb = 0x60, CurrentLocale = 0x108, ActivationStack = 0x290, ActivationContextStackPointer = 0x2C8,
-              GdiTebBatch = 0x2F0, RealClientId = 0x7D8, StaticUnicodeString = 0x1258, StaticUnicodeBuffer = 0x1268,
-              DeallocationStack = 0x1478, SameTebFlags = 0x17EE;
-}
-
 NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
     if (reserve > (1ull << 40) || commit > (1ull << 40)) return st::NO_MEMORY;
     // enter_loader places the initial CONTEXT two pages below StackBase.
@@ -316,30 +299,6 @@ std::u16string command_line(const std::vector<std::u16string>& argv) {
         line += quote_arg(argv[i]);
     }
     return line;
-}
-
-// RTL_USER_PROCESS_PARAMETERS offsets (x64).
-namespace upp {
-constexpr u32 MaximumLength = 0x0, Length = 0x4, Flags = 0x8, DebugFlags = 0xC, ConsoleHandle = 0x10,
-              ConsoleFlags = 0x18, StandardInput = 0x20, StandardOutput = 0x28, StandardError = 0x30,
-              CurrentDirectory = 0x38, CurrentDirectoryHandle = 0x48, DllPath = 0x50, ImagePathName = 0x60,
-              CommandLine = 0x70, Environment = 0x80, StartingX = 0x88, ShowWindowFlags = 0xA8, WindowTitle = 0xB0,
-              DesktopInfo = 0xC0, ShellInfo = 0xD0, RuntimeData = 0xE0, EnvironmentSize = 0x3F0,
-              ProcessGroupId = 0x408, Size = 0x448;
-}
-
-// PEB offsets (x64).
-namespace peb {
-constexpr u32 Mutant = 0x8, ImageBaseAddress = 0x10, ProcessParameters = 0x20, ApiSetMap = 0x68,
-              AnsiCodePageData = 0xA0, OemCodePageData = 0xA8, UnicodeCaseTableData = 0xB0,
-              NumberOfProcessors = 0xB8, CriticalSectionTimeout = 0xC0, HeapSegmentReserve = 0xC8,
-              HeapSegmentCommit = 0xD0, HeapDeCommitTotalFreeThreshold = 0xD8,
-              HeapDeCommitFreeBlockThreshold = 0xE0, MaximumNumberOfHeaps = 0xEC, ProcessHeaps = 0xF0,
-              OSMajorVersion = 0x118, OSMinorVersion = 0x11C, OSBuildNumber = 0x120, OSPlatformId = 0x124,
-              ImageSubsystem = 0x128, ImageSubsystemMajorVersion = 0x12C, ImageSubsystemMinorVersion = 0x130,
-              ActiveProcessAffinityMask = 0x138, SessionId = 0x2C0, ActivationContextData = 0x2F8,
-              ActiveCodePage = 0x34C, OemCodePage = 0x34E;
-constexpr u32 kHeapsArray = 0x800;
 }
 
 static std::vector<std::u16string> default_environment() {
@@ -767,7 +726,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
 
     // KernelBase reads PEB.CrossProcessFlags directly for IsProcessInJob(self, NULL).
     if (th->suspend_gate && __atomic_load_n(&th->suspend_gate->in_job, __ATOMIC_ACQUIRE))
-        __atomic_fetch_or(gp<u32>(p + 0x50), 1u, __ATOMIC_RELEASE);
+        __atomic_fetch_or(gp<u32>(p + peb::CrossProcessFlags), 1u, __ATOMIC_RELEASE);
     LOG_INFO("[boot] %s at %llx, entry %llx, PEB %llx, TEB %llx, stack %llx-%llx, cmdline %s",
              narrow(image_dos).c_str(), (unsigned long long)eb,
              (unsigned long long)(eb + g_exe->img.entry_rva), (unsigned long long)p, (unsigned long long)th->teb,

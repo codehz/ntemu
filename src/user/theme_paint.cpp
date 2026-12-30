@@ -5,7 +5,7 @@
 #include "gdi/menu_gdi.hpp"
 #include "gdi/gdi.hpp"
 #include "image.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "vm.hpp"
 #include <cstring>
 #include <atomic>

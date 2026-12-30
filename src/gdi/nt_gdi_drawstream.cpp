@@ -9,7 +9,7 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 
 namespace nt {
 namespace {

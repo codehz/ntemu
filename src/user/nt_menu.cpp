@@ -1,3 +1,5 @@
+#include "abi/callbacks.hpp"
+#include "abi/environment.hpp"
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -20,7 +22,7 @@
 #include "kernel_client.hpp"
 #include "surface.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "user_wait.hpp"
 #include "vm.hpp"
 
@@ -33,13 +35,13 @@ u64 load_menu_resource(Call& c, u64 module, u64 name, WindowCompletion done) {
         if (!ok(status) || size != 24 || !AddressSpace::get().readable(output, size)) return done(next, 0);
         return done(next, *gp<u64>(output));
     };
-    auto status = dispatch_user_callback(c, 76, &packet, sizeof(packet), complete);
+    auto status = dispatch_user_callback(c, callback_slot::LoadMenu, &packet, sizeof(packet), complete);
     return ok(status) ? 0 : complete(c, status, 0, 0);
 }
 
 namespace {
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 

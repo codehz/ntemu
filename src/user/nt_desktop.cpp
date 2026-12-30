@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "key_security.hpp"
@@ -13,7 +14,7 @@ constexpr auto desktop = ObjType::Desktop;
 
 // Except for BuildNameList these services return HANDLE or BOOL directly.
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error; // LastErrorValue
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error; // LastErrorValue
     return 0;
 }
 
@@ -152,7 +153,7 @@ u64 set_bound(u64 key, u64 h) {
         if (!(e.attributes & 1)) handles().set_flags(h, e.attributes & OBJ_INHERIT, false);
         return user_error(reply.status);
     }
-    if (key && *gp<u64>(t_self->teb + 0x820)) set_user_desktop(t_self->teb, reply.visible);
+    if (key && *gp<u64>(t_self->teb + teb::DesktopInfo)) set_user_desktop(t_self->teb, reply.visible);
     unbind(key);
     bindings.emplace(key, Binding{h, e.obj, was_protected});
     return 1;

@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -134,9 +135,9 @@ NTSYS(NtSetInformationThread) {
     if (c.arg32(1) == 10) {  // ThreadZeroTlsCell
         u32 i = *gp<u32>(c.arg(2));
         if (th->teb) {
-            u64 cells = th->teb + 0x1480;
+            u64 cells = th->teb + teb::TlsSlots;
             if (i >= 64) {
-                cells = *gp<u64>(th->teb + 0x1780);
+                cells = *gp<u64>(th->teb + teb::TlsExpansionSlots);
                 if (cells) cells -= 64 * 8;
             }
             if (cells) *gp<u64>(cells + u64(i) * 8) = 0;

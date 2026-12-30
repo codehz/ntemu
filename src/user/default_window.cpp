@@ -1,6 +1,6 @@
 #include "message_internal.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "gdi/gdi.hpp"

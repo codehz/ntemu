@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "object.hpp"
@@ -63,7 +64,7 @@ NTSTATUS membership(u64 h, u64 process_handle, JobAction action) {
     }
     auto status = control(h, action == JobAction::Assign ? 1 : 4, action, target);
     if (ok(status) && action == JobAction::Assign && target == process().server_obj)
-        __atomic_fetch_or(gp<u32>(process().peb + 0x50), 1u, __ATOMIC_RELEASE);
+        __atomic_fetch_or(gp<u32>(process().peb + peb::CrossProcessFlags), 1u, __ATOMIC_RELEASE);
     return status;
 }
 }  // namespace

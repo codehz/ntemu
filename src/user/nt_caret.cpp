@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"
@@ -7,7 +8,7 @@ namespace nt {
 namespace {
 u64 request(WindowRequest req) {
     auto r = client().window(req);
-    if (r.error) *gp<u32>(t_self->teb + 0x68) = r.error;
+    if (r.error) *gp<u32>(t_self->teb + teb::LastErrorValue) = r.error;
     return r.value;
 }
 

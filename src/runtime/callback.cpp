@@ -1,3 +1,4 @@
+#include "abi/environment.hpp"
 #include "callback.hpp"
 
 #include "boot.hpp"
@@ -44,7 +45,7 @@ NTSTATUS dispatch_user_callback(Call& c, u32 index, const void* input, u32 size,
     if (!g_ntdll.KiUserCallbackDispatcher) return st::NOT_IMPLEMENTED;
     if (pending.size() == 32) return st::INSUFFICIENT_RESOURCES;
     auto& vm = AddressSpace::get();
-    u64 table = *gp<u64>(process().peb + 0x58);
+    u64 table = *gp<u64>(process().peb + peb::KernelCallbackTable);
     u64 slot = table + sizeof(u64) * index;
     if (!table || slot < table || !vm.readable(slot, sizeof(u64)) || !*gp<u64>(slot)) return st::ACCESS_VIOLATION;
 

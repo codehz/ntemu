@@ -1,10 +1,11 @@
+#include "abi/environment.hpp"
 #include <algorithm>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include "boot.hpp"
 #include "csr.hpp"
-#include "user_table.hpp"
+#include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "window_call.hpp"
 #include "vm.hpp"
@@ -18,7 +19,7 @@ std::map<u32, std::vector<Accel>> tables;
 u32 serial = 0x40000000;
 
 u64 fail(u32 error) {
-    *gp<u32>(t_self->teb + 0x68) = error;
+    *gp<u32>(t_self->teb + teb::LastErrorValue) = error;
     return 0;
 }
 
