@@ -9,7 +9,8 @@ Server::Server() {
         stats = std::fopen(path, "wex");
         if (stats) std::fprintf(stats, "pid\tobjects\tpermanent\tnames\texpired\tprocs\towners\tfiles\tpipes\t"
                                        "heap_used\theap_free\texit_ports\texit_packets\tshared_ports\t"
-                                       "preserved_packets\tsurviving_ports\n");
+                                       "preserved_packets\tsurviving_ports\tthreads\tprocess_refs\tkernel_pins\t"
+                                       "staged\tref_mismatches\tfont_generation\n");
     }
 }
 
@@ -23,12 +24,29 @@ void Server::sample_retention(u64 pid, const KernelState::ExitIo& io) {
     auto [names, expired] = k.ns().temporary_names();
     // PID 0 holds server-owned references (file bindings and queued IPC), not a guest process.
     const size_t owners = ss.user_refs.size() - ss.user_refs.count(0);
+    size_t threads = 0, staged = 0, process_refs = 0, kernel_pins = 0;
+    for (const auto& [id, ps] : ss.procs) {
+        threads += ps->threads.size();
+        for (const auto& [h, slot] : ps->transfers) staged += slot.staged;
+    }
+    // Reconcile per object: a missing pin on one object must not hide a leak on another.
+    auto remaining = ss.total_refs;
+    for (const auto& [owner, refs] : ss.user_refs) {
+        for (auto [id, count] : refs) {
+            (owner ? process_refs : kernel_pins) += count;
+            remaining[id] -= count;
+        }
+    }
+    size_t mismatches = 0;
+    for (auto [id, count] : remaining) mismatches += count != 0 || !ss.objects.contains(id);
     auto heap = ::mallinfo2();
-    std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
+    std::fprintf(stats, "%llu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu"
+                        "\t%zu\t%zu\t%zu\t%zu\t%zu\t%llu\n",
                  static_cast<unsigned long long>(pid), ss.objects.size(), permanent,
                  names, expired, ss.procs.size(), owners, ss.file_groups.size(),
                  ss.pipes.size(), heap.uordblks, heap.fordblks, io.ports, io.packets,
-                 io.shared, io.preserved, surviving);
+                 io.shared, io.preserved, surviving, threads, process_refs, kernel_pins, staged, mismatches,
+                 static_cast<unsigned long long>(font_generation));
     std::fflush(stats);
 }
 

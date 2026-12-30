@@ -43,6 +43,8 @@ flowchart TB
 
 覆盖线程退出后立即等待 mutex、IO 取消与关闭、Job 异常退出、跨进程复制/移动/槽位复用、同 root 多实例和 USER 共享投影。以 CRT-free guest 的输出、退出码、完成包数和 server 退出统计为证，不用日志里是否出现 syscall 判断 fast path。按需观测进程/线程、用户及内核引用、未物化句柄、未完成 IO/worker、宿主代次、队列深度与调度延迟。空闲退出和进程退出不是同一采样时刻。
 
+`make architecture-baseline` 在独立 headless 实例中检查退出、句柄、IO、窗口与 CSR。`NTEMU_SERVER_STATS` 仅在显式启用时逐进程采样；`ref_mismatches` 逐对象对账，`process_refs` 与 `kernel_pins` 分开计数，`staged` 不计作已物化句柄。`make registry-cold` 另验同根共享与恢复。
+
 ### P1 · 唯一的退出提交
 
 合并主动退出、远程终止、Job、pidfd、断开和未 attach 创建失败。区分保留、运行、请求终止、排空、退出可见和对象销毁。退出码只提交一次，先遗弃 mutex 再唤醒线程等待者；客户端停止提交、排空本线程 IO 再释放栈，异常死亡不等待客户端参与。释放进程引用后才唤醒进程等待者。验证 `sync_edge`、`thread`、`overlapped`、`process_shutdown`、`job`、`job_limits`，检查其他 issuer 仍可工作。

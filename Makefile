@@ -303,6 +303,11 @@ gui-baseline: all build/gui_classes.exe
 test: all $(TEST_EXES)
 	@sh tests/run.sh ./build/ntemu build/tests
 
+.PHONY: architecture-baseline
+architecture-baseline: all $(addprefix build/tests/,$(addsuffix .exe,sync_edge thread process_shutdown job_limits ob_remote transfer overlapped io_remote user_position user_destroy csr))
+	@python3 tests/architecture_baseline.py
+	@NTEMU_DISPLAY=headless python3 tests/csr_session.py
+
 compat: all
 	@python3 tests/compat.py
 
