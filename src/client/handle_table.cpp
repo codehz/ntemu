@@ -165,6 +165,7 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
     std::shared_ptr<Object> dropped;
     bool last_file = false;
     bool last_port = false;
+    bool last_factory = false;
     {
         std::lock_guard lk(mu_);
         handle &= ~3ull;
@@ -190,11 +191,15 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
         }
         if (dropped->type == ObjType::Port && !static_cast<Port&>(*dropped).csr)
             last_port = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; });
-        if (dropped->type == ObjType::File)
-            last_file = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; }) &&
+        if (dropped->type == ObjType::File || dropped->type == ObjType::WorkerFactory) {
+            bool last = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; }) &&
                         std::none_of(remote_.begin(), remote_.end(), [&](const auto& item) { return item.second.obj == dropped; });
+            last_file = last && dropped->type == ObjType::File;
+            last_factory = last && dropped->type == ObjType::WorkerFactory;
+        }
     }
     if (last_port) ipc_cleanup(server_obj);
+    if (last_factory) close_worker_factory(*dropped);
     if (last_file) {
         // File users can still hold references after lookup. Close admission
         // before draining, without nesting the table lock with File::mu.

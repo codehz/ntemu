@@ -111,7 +111,12 @@ struct UserApc {
     u64 routine, context, arg1, arg2;
 };
 
+void close_worker_factory(Object& obj);
+void worker_exit(Thread& th);
+
 struct Thread : Object {
+    std::shared_ptr<struct WorkerFactory> factory;
+    bool worker_ready = false, worker_counted = false;
     std::shared_ptr<Object> desktop;
     Thread() : Object(ObjType::Thread) {}
     std::atomic<std::shared_ptr<struct Token>> impersonation;

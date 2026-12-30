@@ -37,6 +37,7 @@ add_executable(ntemu
     executive/nt_thread.cpp
     executive/nt_token.cpp
     executive/nt_worker.cpp
+    executive/worker_factory.cpp
     fs/dir_notify.cpp
     fs/fs.cpp
     fs/instance.cpp

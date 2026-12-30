@@ -115,6 +115,7 @@ nt_case(sync "sync ok")
 nt_case(sync_edge "sync edge ok")
 nt_case(iocp "iocp ok")
 nt_case(threadpool "threadpool ok")
+nt_case(worker_factory_lifecycle "factory lifetime ok")
 # Baseline: second packet remains queued with no pending or waiting worker.
 nt_case(worker_factory_starvation "completion stranded" 9)
 nt_case(apc "apc ok")

@@ -1,0 +1,38 @@
+#pragma once
+#include <thread>
+#include "object.hpp"
+
+namespace nt {
+struct WorkerFactoryInfo {
+    i64 timeout, retry, idle;
+    u8 paused, timer, queued, may_create, creating, inserted, shutdown, pad;
+    u32 bindings, minimum, maximum, pending, waiting, total, releases;
+    i64 wait_goal;
+    u64 routine, parameter, pid, reserve, commit;
+    NTSTATUS last_status;
+};
+static_assert(sizeof(WorkerFactoryInfo) == 120);
+
+struct WorkerFactory : Object, std::enable_shared_from_this<WorkerFactory> {
+    WorkerFactory() : Object(ObjType::WorkerFactory) {}
+    ~WorkerFactory() override;
+    std::mutex mu;
+    std::condition_variable drained;
+    std::shared_ptr<Object> port;
+    std::thread listener;
+    u64 routine, parameter, reserve, commit;
+    i64 idle = -670000000;
+    u32 minimum = 0, maximum, soft_maximum = 0, flags = 0;
+    u32 bindings = 0, waiting = 0, releases = 0;
+    // Pending threads have not registered. Starting a host thread is a
+    // shorter operation: shutdown waits for launches, never for guest Ready.
+    u32 launching = 0, pending = 0, total = 0, counted = 0;
+    bool shutdown = false;
+    NTSTATUS last_status = st::SUCCESS;
+
+    WorkerFactoryInfo snapshot() const;
+    NTSTATUS grow(std::unique_lock<std::mutex>& lock, u32 goal);
+    void stop(u32* refs);
+    void listen();
+};
+}  // namespace nt

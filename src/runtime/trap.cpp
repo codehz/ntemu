@@ -318,6 +318,7 @@ void exit_current_thread(u32 status) {
     // The self RPC publishes exit (and elects the last thread). Drain on
     // the issuer first, while its guest stack and connection are still live.
     th->rundown_io();
+    worker_exit(*th);
     bool last = true;
     if (th->server_obj) last = client().terminate_thread(th->server_obj, status);
     if (last) {
@@ -339,6 +340,7 @@ void trap_thread_cleanup() {
     // Forced exits bypass NtTerminateThread on the victim. No more guest
     // submissions are possible here; keep its stack mapped through the CQEs.
     th->rundown_io();
+    worker_exit(*th);
     release_thread_desktop(th->tid);
     {
         std::lock_guard lk(process().threads_mu);
