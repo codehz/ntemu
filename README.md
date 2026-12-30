@@ -90,6 +90,8 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
 | win32k 会话 | 服务会话 0 与交互会话 1，独立的 CSR、命名对象、USER 句柄和线程消息队列；支持窗口站、线程桌面及子进程桌面选择 |
 | 每进程独立内核 + 共享会话 | kernel server 管理进程/线程、命名对象、文件共享模式和 section；客户端通过 Unix socket RPC 取得对象和 fd，同步对象的状态操作与等待使用会话共享的 `/dev/ntsync` |
 
+一个运行中的 server 绑定一个安装根。显式设置 `NTEMU_SERVER` 时，客户端仍须使用同一个 `--root` 或 `NTEMU_ROOT`（允许指向同一目录的符号链接）。安装根、协议或共享 ABI 不符时连接失败，退出码 70；升级时可使用新的 socket，不必终止旧实例。同根不同实例共享注册表，不共享进程和对象 ID。见[架构路线图](docs/architecture-roadmap.md)。
+
 模块：
 
 - `src/runtime/trap.cpp`：Syscall User Dispatch（主机可执行区间放行，其余 IP 的 syscall 触发 `SIGSYS`；每线程 selector）、
@@ -102,7 +104,7 @@ make cmake-upstream PROJECTS="libuv zlib"  # 也可选 pugixml、fmt、Catch2
   进程参数、NLS 码表、标准句柄、初始栈和线程。
 - `src/fs/fs.cpp`：Windows 路径（`\??\C:\...`、`\SystemRoot\...`、`\Device\HarddiskVolume3\...`、`Z:`）
   到 rootfs 的大小写不敏感解析。
-- `src/server/server.cpp`：自动启动的 kernel server（`--server` 内部模式）及 poll 事件循环。
+- `src/server/server.cpp`：自动启动的 kernel server（`--server` 内部模式）及 epoll 事件循环。
   `session.cpp`、`server_core.cpp` 管理会话和共享状态，`handle_*.cpp` 按资源类型处理 RPC，`registry_worker.cpp` 处理注册表请求。
 - `src/client/kernel_client.cpp`、`src/client/rpc_*.cpp`、`src/common/protocol.cpp`：每线程连接、各类请求编解码及 Unix `SOCK_SEQPACKET` 传输（`SCM_RIGHTS` 传递 fd）。
 - `src/*/nt_*.cpp`：NT 入口按职责归入 `executive/`、`io/`、`ipc/`、`memory/`、`registry/`、`user/` 和 `gdi/`。

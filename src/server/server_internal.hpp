@@ -16,6 +16,7 @@ namespace nt::server {
 struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
+    u64 instance_id = 0;
     KernelState ss;
     std::map<u32, Presentation> displays;
     // One interactive publisher, never a LocalSystem service. Hold ordinary

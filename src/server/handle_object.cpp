@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "wire/handle.hpp"
 
 #include <sys/mman.h>
 
@@ -329,9 +330,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::PublishHandle: {
-            u64 handle = in.r64(), id = in.r64();
-            u32 access = in.r32(), attributes = in.r32();
-            bool update = in.r8();
+            auto req = wire::request<wire::PublishHandle>(in, in_fd);
+            u64 handle = req.handle.value, id = req.object.value;
+            u32 access = req.access, attributes = req.attributes;
+            bool update = req.update;
             close_in_fd();
             auto pit = ss.procs.find(conn.pid);
             auto obj = ss.find_object(id);
@@ -353,13 +355,14 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     break;
                 }
             } else table[handle] = {id, access, attributes};
-            reply_status(conn, st::SUCCESS);
+            auto o = wire::success(wire::PublishReply{});
+            reply(conn, o);
             break;
         }
         case Op::DuplicateHandle: {
-            u64 src = in.r64(), handle = in.r64(), dst = in.r64();
-            u32 attributes = in.r32();
-            u32 access = in.r32(), options = in.r32();
+            auto req = wire::request<wire::DuplicateHandle>(in, in_fd);
+            u64 src = req.source.value, handle = req.handle.value, dst = req.target.value;
+            u32 attributes = req.attributes, access = req.access, options = req.options;
             close_in_fd();
             auto source = ss.procs.find(src), target = ss.procs.find(dst);
             if (!in.ok || source == ss.procs.end() || target == ss.procs.end() ||
@@ -408,9 +411,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     __atomic_add_fetch(epoch, 1, __ATOMIC_RELEASE);
                 ss.release(src, entry.objid);
             }
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(h);
+            auto o = wire::success(wire::DuplicateReply{wire::Handle{h}});
             reply(conn, o);
             break;
         }
@@ -445,7 +446,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::LookupHandle: {
-            u64 handle = in.r64();
+            u64 handle = wire::request<wire::LookupHandle>(in, in_fd).handle.value;
             close_in_fd();
             auto pit = ss.procs.find(conn.pid);
             if (!in.ok || pit == ss.procs.end() || !pit->second->transfers.count(handle)) {
@@ -453,11 +454,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto& entry = pit->second->transfers.at(handle);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(entry.objid);
-            o.w32(entry.access);
-            o.w32(entry.attributes);
+            auto o = wire::success(wire::LookupReply{wire::ObjectId{entry.objid}, entry.access, entry.attributes});
             reply(conn, o);
             break;
         }

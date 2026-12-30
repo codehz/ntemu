@@ -66,6 +66,9 @@ enum class JobAction : u32 { Create, Open, Assign, Contains, Limits, Query, Term
 namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
+// Bump on incompatible changes to a request, response, or shared mapping.
+constexpr u32 kProtocolVersion = 1;
+constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
 enum class Op : u32 {
@@ -169,6 +172,7 @@ enum class Op : u32 {
     OleWindowOwner = 113, // EPM: caller, HWND, optional registration update -> status, owner
     PublishCaptionGlyphs = 114, // u32 bank, CaptionGlyphs -> status
     ConnectFont = 115, // no payload -> status, u64 factory generation, direct client socket
+    Hello = 116, // protocol, ABI profile, canonical root -> status, instance generation
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

@@ -60,6 +60,14 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as peers:
     # Keep the second client alive past the first client's exit.
     with guest(server) as first:
         original = backing(first)
+        alias = Path(tmp) / 'alias'
+        alias.symlink_to(Path(os.getenv('NTEMU_ROOT', 'rootfs')).resolve())
+        for root, want in ((alias, 0), (Path(tmp), 70)):
+            result = subprocess.run([ntemu, '--log', '0', '--root', str(root), fixture],
+                                    env=dict(os.environ, NTEMU_SERVER=str(server)),
+                                    capture_output=True, timeout=15)
+            if result.returncode != want or (want and b'NTEMU_ROOT does not match' not in result.stderr):
+                raise RuntimeError(f'root binding: {root}: {result}')
         second = peers.enter_context(guest(server))
         if backing(second) != original:
             raise RuntimeError("same-server clients mapped different CSR backings")

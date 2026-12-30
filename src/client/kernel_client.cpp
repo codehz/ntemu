@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -92,6 +93,28 @@ int try_connect(const std::string& path, std::string& error) {
     _exit(70);
 }
 
+int negotiate(int sock) {
+    BufOut out;
+    out.w32(proto::kProtocolVersion);
+    out.w32(proto::kAbiProfile);
+    out.wbytes(fs_root().empty() ? "/" : fs_root());
+    Op op{};
+    int fd = -1;
+    std::vector<u8> reply;
+    if (!proto::send_message(sock, Op::Hello, out.b) || !proto::recv_message(sock, op, reply, fd) ||
+        op != Op(0) || fd >= 0) fatal_connection("invalid server handshake");
+    BufIn in(reply);
+    auto status = in.r32();
+    if (status == st::INVALID_PARAMETER) fatal_connection("NTEMU_ROOT does not match running server");
+    u64 id = in.r64();
+    if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");
+    // A new worker connection may not reinterpret existing object IDs after a restart.
+    static std::atomic<u64> instance{0};
+    u64 current = 0;
+    if (!instance.compare_exchange_strong(current, id) && current != id) fatal_connection("server instance changed");
+    return sock;
+}
+
 }  // namespace
 
 KernelClient& KernelClient::get() {
@@ -106,7 +129,7 @@ void KernelClient::connect_server() {
     std::string err;
     int fd = try_connect(path, err);
     if (fd >= 0) {
-        sock_ = fd;
+        sock_ = negotiate(fd);
         return;
     }
 
@@ -134,7 +157,7 @@ void KernelClient::connect_server() {
     for (int attempt = 0; attempt < 1000; ++attempt) {
         fd = try_connect(path, err);
         if (fd >= 0) {
-            sock_ = fd;
+            sock_ = negotiate(fd);
             return;
         }
         ::usleep(2000);
@@ -463,7 +486,7 @@ int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp,
     if (!proto::send_message(sock_, op, body, send_fd)) fatal_connection("send");
     Op rop{};
     int fd = -1;
-    if (!proto::recv_message(sock_, rop, rsp, fd)) fatal_connection("recv");
+    if (!proto::recv_message(sock_, rop, rsp, fd) || rop != Op(0)) fatal_connection("invalid reply");
     if (recv_fd) {
         *recv_fd = fd;
     } else if (fd >= 0) {

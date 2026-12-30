@@ -37,6 +37,7 @@
 #include "ntsync.hpp"
 #include "log.hpp"
 #include "protocol.hpp"
+#include "wire/inherited.hpp"
 #include "user_table.hpp"
 #include "window_store.hpp"
 
@@ -235,13 +236,6 @@ struct ServerFile : Object {
     bool directory = false;
 };
 
-struct InheritedHandle {
-    u64 handle = 0, objid = 0;
-    u32 access = 0, attributes = 0;
-    u8 kind = 0;      // 0: server object, 1: console, 2: NUL
-    u8 con_kind = 0;
-    std::string console_sock;
-};
 struct TransferHandle {
     u64 objid = 0;
     u32 access = 0, attributes = 0;
@@ -332,6 +326,7 @@ struct ProcState {
 
 struct Conn {
     u64 serial = 0;
+    bool negotiated = false;
     bool registry_peer = false;
     bool host_socket = false;
     std::set<std::u16string> peer_watches;

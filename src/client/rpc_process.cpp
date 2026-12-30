@@ -1,4 +1,5 @@
 #include "kernel_client.hpp"
+#include "typed_call.hpp"
 
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -13,26 +14,21 @@ using proto::BufOut;
 using proto::Op;
 
 ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline) {
-    BufOut o;
-    o.w64(host_pid);
-    o.w64(static_cast<u64>(::syscall(SYS_gettid)));
-    o.wstr(image_path);
-    o.wstr(cmdline);
-    std::vector<u8> rsp;
-    call(Op::NewProcess, o.b, rsp);
-    BufIn in(rsp);
-    ProcIds ids;
-    ids.status = in.r32();
-    if (!ok(ids.status)) return ids;
-    ids.pid = in.r64();
-    ids.tid = in.r64();
-    ids.proc_obj = in.r64();
-    ids.thread_obj = in.r64();
-    ids.auth = in.r64();
-    ids.session_id = in.r32();
-    ids.active_console_id = in.r32();
-    ids.desktop = in.rstr();
-    return ids;
+    auto r = typed_call(wire::NewProcess<true>{wire::HostPid{host_pid},
+        wire::HostTid{static_cast<u64>(::syscall(SYS_gettid))}, image_path, cmdline});
+    ProcIds out;
+    auto& b = r.body;
+    out.status = r.status;
+    if (!ok(r.status)) return out;
+    out.pid = b.ids.pid.value;
+    out.tid = b.ids.tid.value;
+    out.proc_obj = b.ids.proc_obj.value;
+    out.thread_obj = b.ids.thread_obj.value;
+    out.auth = b.ids.auth;
+    out.session_id = b.session.value;
+    out.active_console_id = b.active.value;
+    out.desktop = std::move(b.desktop);
+    return out;
 }
 
 void KernelClient::set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline) {
@@ -254,47 +250,21 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
                                                u32 console_flags, u32 console_group) {
-    BufOut o;
-    o.wstr(image_path);
-    o.wstr(cmdline);
-    o.wstr(cwd);
-    o.wstr(desktop);
-    o.w32(flags);
-    o.w32(static_cast<u32>(inherited.size()));
-    for (auto& h : inherited) {
-        o.w64(h.handle);
-        o.w64(h.objid);
-        o.w32(h.access);
-        o.w32(h.attributes);
-        o.w8(h.kind);
-        o.w8(h.con_kind);
-        o.wbytes(h.console_sock);
-    }
-    o.wbytes(console_sock);
-    o.w64(std_in);
-    o.w64(std_out);
-    o.w64(std_err);
-    o.w32(console_flags);
-    o.w32(console_group);
-    std::vector<u8> rsp;
-    int rfd = -1;
-    call(Op::CreateProcess, o.b, rsp, -1, &rfd);
-    BufIn in(rsp);
-    CreateProcessInfo ci;
-    ci.status = in.r32();
-    if (!ok(ci.status)) {
-        if (rfd >= 0) ::close(rfd);
-        return ci;
-    }
-    ci.pid = in.r64();
-    ci.tid = in.r64();
-    ci.proc_obj = in.r64();
-    ci.thread_obj = in.r64();
-    ci.auth = in.r64();
-    ci.create_time = in.r64();
-    ci.session_id = in.r32();
-    ci.ready_fd = rfd;
-    return ci;
+    auto r = typed_call(wire::CreateProcess<true>{image_path, cmdline, cwd, desktop, flags, inherited,
+        {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}});
+    CreateProcessInfo out;
+    auto& b = r.body;
+    out.status = r.status;
+    if (!ok(r.status)) return out;
+    out.pid = b.ids.pid.value;
+    out.tid = b.ids.tid.value;
+    out.proc_obj = b.ids.proc_obj.value;
+    out.thread_obj = b.ids.thread_obj.value;
+    out.auth = b.ids.auth;
+    out.session_id = b.session.value;
+    out.create_time = b.create_time;
+    out.ready_fd = r.fd;
+    return out;
 }
 
 NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, int& fd) {
@@ -388,51 +358,35 @@ NTSTATUS KernelClient::publish_host(u32 mask) {
 }
 
 AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::string& kind) {
-    BufOut o;
-    o.w64(pid);
-    o.w64(auth);
-    o.w64(static_cast<u64>(::getpid()));
-    o.w64(static_cast<u64>(::syscall(SYS_gettid)));
-    std::vector<u8> rsp;
-    o.wbytes(kind);
-    call(Op::AttachProcess, o.b, rsp);
-    BufIn in(rsp);
-    AttachProcessInfo ai;
-    ai.status = in.r32();
-    if (!ok(ai.status)) return ai;
-    ai.pid = in.r64();
-    ai.tid = in.r64();
-    ai.proc_obj = in.r64();
-    ai.thread_obj = in.r64();
-    ai.auth = in.r64();
-    ai.parent_pid = in.r64();
-    ai.session_id = in.r32();
-    ai.active_console_id = in.r32();
-    ai.create_time = in.r64();
-    ai.image_path = in.rstr();
-    ai.cmdline = in.rstr();
-    ai.cwd = in.rstr();
-    ai.desktop = in.rstr();
-    ai.suspended = in.r8() != 0;
-    u32 n = in.r32();
-    for (u32 i = 0; i < n && in.ok; ++i) {
-        InheritedHandle h;
-        h.handle = in.r64();
-        h.objid = in.r64();
-        h.access = in.r32();
-        h.attributes = in.r32();
-        h.kind = in.r8();
-        h.con_kind = in.r8();
-        h.console_sock = in.rbytes();
-        ai.inherited.push_back(h);
-    }
-    ai.console_sock = in.rbytes();
-    for (int i = 0; i < 3; ++i) ai.std_handle[i] = in.r64();
-    ai.console_flags = in.r32();
-    ai.console_group = in.r32();
-    ai.local_system = in.r8() != 0;
-    if (!in.ok) ai.status = st::UNSUCCESSFUL;
-    return ai;
+    auto r = typed_call(wire::AttachProcess<true>{wire::Pid{pid}, auth, wire::HostPid{static_cast<u64>(::getpid())},
+        wire::HostTid{static_cast<u64>(::syscall(SYS_gettid))}, kind});
+    AttachProcessInfo out;
+    auto& b = r.body;
+    out.status = r.status;
+    if (!ok(r.status)) return out;
+    out.pid = b.ids.pid.value;
+    out.tid = b.ids.tid.value;
+    out.proc_obj = b.ids.proc_obj.value;
+    out.thread_obj = b.ids.thread_obj.value;
+    out.auth = b.ids.auth;
+    out.session_id = b.session.value;
+    out.parent_pid = b.parent.value;
+    out.active_console_id = b.active.value;
+    out.create_time = b.create_time;
+    out.image_path = std::move(b.image);
+    out.cmdline = std::move(b.cmdline);
+    out.cwd = std::move(b.cwd);
+    out.desktop = std::move(b.desktop);
+    out.suspended = b.suspended;
+    out.inherited = std::move(b.inherited);
+    out.console_sock = std::move(b.console.socket);
+    out.std_handle[0] = b.console.input.value;
+    out.std_handle[1] = b.console.output.value;
+    out.std_handle[2] = b.console.error.value;
+    out.console_flags = b.console.flags;
+    out.console_group = b.console.group;
+    out.local_system = b.local_system;
+    return out;
 }
 
 NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base,

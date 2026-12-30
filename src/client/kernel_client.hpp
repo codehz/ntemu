@@ -11,6 +11,7 @@
 #include "window.hpp"
 #include "vm.hpp"
 #include "protocol.hpp"
+#include "wire/inherited.hpp"
 #include "paint_surface.hpp"
 
 #include "ipc.hpp"
@@ -45,14 +46,6 @@ struct ProcessInfo {
     u64 objid = 0, pid = 0, parent_pid = 0, create_time = 0, host_pid = 0;
     std::u16string image_path, command_line;
     std::vector<u64> threads;
-};
-
-struct InheritedHandle {
-    u64 handle = 0, objid = 0;
-    u32 access = 0, attributes = 0;
-    u8 kind = 0;         // 0: server object, 1: console, 2: NUL
-    u8 con_kind = 0;     // ConKind for console files
-    std::string console_sock;
 };
 
 struct CreateProcessInfo {
@@ -297,6 +290,7 @@ private:
                           bool* pinned = nullptr, std::vector<u16>* ids = nullptr);
     NameInfo name_request(proto::Op op, const proto::BufOut& request);
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
+    template<class Request> auto typed_call(const Request& request);
     void connect_server();
 
     int sock_ = -1;

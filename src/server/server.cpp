@@ -6,7 +6,27 @@
 namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
+    // Registry peers have their own root-scoped election and never attach NT processes.
+    if (!conn.registry_peer && !conn.negotiated && op != Op::Hello) {
+        if (in_fd >= 0) ::close(in_fd);
+        conn.dead = true;
+        return;
+    }
     switch (op) {
+        case Op::Hello: {
+            if (in_fd >= 0) ::close(in_fd);
+            u32 version = in.r32(), profile = in.r32();
+            auto root = in.rbytes();
+            if (conn.negotiated || in_fd >= 0 || !in.ok || in.at != in.n ||
+                version != proto::kProtocolVersion || profile != proto::kAbiProfile)
+                return reply_status(conn, st::NOT_SUPPORTED);
+            if (root != system_root) return reply_status(conn, st::INVALID_PARAMETER);
+            conn.negotiated = true;
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.w64(instance_id);
+            return reply(conn, out);
+        }
         case Op::ConnectFont:
             if (in_fd >= 0) ::close(in_fd);
             if (!conn.pid || in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
@@ -350,6 +370,12 @@ int run_server(const std::string& socket_path, const std::string& root) {
     ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;
+    if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
+        ::close(lfd);
+        ::unlink(socket_path.c_str());
+        delete srv;
+        return 1;
+    }
     srv->epoll_fd = ::epoll_create1(EPOLL_CLOEXEC);
     srv->timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
     if (srv->epoll_fd < 0 || srv->timer_fd < 0) {

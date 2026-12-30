@@ -103,24 +103,34 @@ bool recv_message(int sock, Op& op, std::vector<u8>& body, int& fd) {
     do {
         r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
     } while (r < 0 && errno == EINTR);
-    if (r <= 0) return false;
-    if (static_cast<size_t>(r) < sizeof(Header)) return false;
-    Header h;
-    std::memcpy(&h, buf.data(), sizeof(h));
-    if (h.size > static_cast<size_t>(r) - sizeof(Header)) return false;
-    op = static_cast<Op>(h.op);
-    body.assign(buf.begin() + sizeof(Header), buf.begin() + sizeof(Header) + h.size);
+    if (r < 0) return false;
+    // SCM_RIGHTS installs descriptors even for an invalid or truncated packet.
+    bool valid = !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
     for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && c->cmsg_len >= CMSG_LEN(sizeof(int))) {
-            int got = -1;
-            std::memcpy(&got, CMSG_DATA(c), sizeof(int));
-            if (got >= 0) {
-                if (fd < 0) fd = got;
-                else ::close(got);
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        size_t bytes = c->cmsg_len - CMSG_LEN(0);
+        for (size_t i = 0; i + sizeof(int) <= bytes; i += sizeof(int)) {
+            int got;
+            std::memcpy(&got, CMSG_DATA(c) + i, sizeof(got));
+            if (fd < 0) fd = got;
+            else {
+                ::close(got);
+                valid = false;
             }
         }
     }
-    return true;
+    Header h{};
+    if (valid && static_cast<size_t>(r) >= sizeof(h)) {
+        std::memcpy(&h, buf.data(), sizeof(h));
+        if (h.size == static_cast<size_t>(r) - sizeof(h)) {
+            op = static_cast<Op>(h.op);
+            body.assign(buf.begin() + sizeof(h), buf.begin() + r);
+            return true;
+        }
+    }
+    if (fd >= 0) ::close(fd);
+    fd = -1;
+    return false;
 }
 
 }  // namespace proto

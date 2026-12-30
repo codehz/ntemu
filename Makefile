@@ -303,8 +303,14 @@ gui-baseline: all build/gui_classes.exe
 test: all $(TEST_EXES)
 	@sh tests/run.sh ./build/ntemu build/tests
 
+build/tests/kernel_wire: tests/kernel_wire.cpp src/common/protocol.cpp src/common/protocol.hpp $(wildcard src/wire/*.hpp)
+	@mkdir -p $(@D)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@
+
 .PHONY: architecture-baseline
+architecture-baseline: build/tests/kernel_wire
 architecture-baseline: all $(addprefix build/tests/,$(addsuffix .exe,sync_edge thread process_shutdown job_limits ob_remote transfer overlapped io_remote user_position user_destroy csr))
+	@build/tests/kernel_wire
 	@python3 tests/architecture_baseline.py
 	@NTEMU_DISPLAY=headless python3 tests/csr_session.py
 

@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "wire/process.hpp"
 #include "host.hpp"
 #include <sys/wait.h>
 
@@ -172,10 +173,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
     };
     switch (op) {
         case Op::NewProcess: {
-            u64 host_pid = in.r64();
-            u64 host_tid = in.r64();
-            std::u16string image = in.rstr();
-            std::u16string cmdline = in.rstr();
+            auto req = wire::request<wire::NewProcess<>>(in, in_fd);
+            u64 host_pid = req.host_pid.value, host_tid = req.host_tid.value;
+            auto& image = req.image;
+            auto& cmdline = req.cmdline;
             if (!in.ok || conn.pid != 0) {
                 close_in_fd();
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -230,16 +231,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             create_gate(*ss.procs[pid], tid, false);
             ss.acquire(pid, proc_obj);
             ss.acquire(pid, thread_obj);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(pid);
-            o.w64(tid);
-            o.w64(proc_obj);
-            o.w64(thread_obj);
-            o.w64(auth);
-            o.w32(p->session_id);
-            o.w32(ss.sessions.active_console_id);
-            o.wstr(ss.procs.at(pid)->desktop_name);
+            auto o = wire::success(wire::NewReply<true>{
+                {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
+                wire::Session{p->session_id}, wire::Session{ss.sessions.active_console_id}, ss.procs.at(pid)->desktop_name});
             reply(conn, o);
             break;
         }
@@ -479,6 +473,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::LaunchService:
         case Op::CreateProcess: {
             const bool service = op == Op::LaunchService;
+            if (!service && in_fd >= 0) in.ok = false;
             close_in_fd();
             if (service && !is_scm(conn)) {
                 reply_status(conn, st::ACCESS_DENIED);
@@ -488,39 +483,19 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::UNSUCCESSFUL);
                 break;
             }
-            std::u16string image = in.rstr();
-            if (service && (!in.ok || in.at != in.n || !service_image(image))) {
-                reply_status(conn, st::INVALID_PARAMETER);
-                break;
+            wire::CreateProcess<> req{};
+            if (service) {
+                req.image = in.rstr();
+                if (!in.ok || in.at != in.n || !service_image(req.image)) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                req.cmdline = u"\"" + req.image + u"\"";
+                req.cwd = u"C:\\Windows\\System32\\";
+            } else {
+                req = wire::request<wire::CreateProcess<>>(in, in_fd);
             }
-            std::u16string cmdline = service ? u"\"" + image + u"\"" : in.rstr();
-            std::u16string cwd = service ? u"C:\\Windows\\System32\\" : in.rstr();
-            auto desktop = service ? std::u16string{} : in.rstr();
-            u32 flags = service ? 0 : in.r32();
-            u32 n = service ? 0 : in.r32();
-            std::vector<InheritedHandle> inh;
-            for (u32 i = 0; i < n && in.ok; ++i) {
-                InheritedHandle h;
-                h.handle = in.r64();
-                h.objid = in.r64();
-                h.access = in.r32();
-                h.attributes = in.r32();
-                h.kind = in.r8();
-                h.con_kind = in.r8();
-                h.console_sock = in.rbytes();
-                inh.push_back(h);
-            }
-            std::string console_sock;
-            u32 console_flags = 0, console_group = 0;
-            u64 std_in = 0, std_out = 0, std_err = 0;
-            if (!service) {
-                console_sock = in.rbytes();
-                std_in = in.r64();
-                std_out = in.r64();
-                std_err = in.r64();
-                console_flags = in.r32();
-                console_group = in.r32();
-            }
+            auto& [image, cmdline, cwd, desktop, flags, inh, console] = req;
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -610,12 +585,12 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->auth = make_token();
             ps->initial_tid = tid;
             ps->boot_cwd = cwd;
-            ps->boot_console = console_sock;
-            ps->boot_console_flags = console_flags;
-            ps->boot_console_group = console_group;
-            ps->boot_std[0] = std_in;
-            ps->boot_std[1] = std_out;
-            ps->boot_std[2] = std_err;
+            ps->boot_console = std::move(console.socket);
+            ps->boot_console_flags = console.flags;
+            ps->boot_console_group = console.group;
+            ps->boot_std[0] = console.input.value;
+            ps->boot_std[1] = console.output.value;
+            ps->boot_std[2] = console.error.value;
             if (service) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
             else ps->ready_fd = notification;
             ps->inherited = inh;
@@ -653,15 +628,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ss.acquire(conn.pid, thread_obj);
             for (auto& h : inh)
                 if (h.kind == 0) ss.acquire(pid, h.objid);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(pid);
-            o.w64(tid);
-            o.w64(proc_obj);
-            o.w64(thread_obj);
-            o.w64(auth);
-            o.w64(p->create_time);
-            o.w32(p->session_id);
+            auto o = wire::success(wire::CreateReply{
+                {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
+                p->create_time, wire::Session{p->session_id}});
             reply(conn, o, notification);
             break;
         }
@@ -777,12 +746,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::AttachProcess: {
-            u64 pid = in.r64();
-            u64 auth = in.r64();
-            u64 host_pid = in.r64();
-            u64 host_tid = in.r64();
+            auto req = wire::request<wire::AttachProcess<>>(in, in_fd);
             close_in_fd();
-            auto kind = in.rbytes();
+            u64 pid = req.pid.value, auth = req.auth;
+            u64 host_pid = req.host_pid.value, host_tid = req.host_tid.value;
+            const auto& kind = req.kind;
             if (!in.ok || conn.pid != 0 || auth == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -830,37 +798,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             tit->second->host_tid.store(host_tid);
             ensure_process_pidfd(ps);
             ensure_thread_pidfd(ps, ps.initial_tid, host_tid);
-            BufOut o;
-            o.w32(st::SUCCESS);
-            o.w64(pid);
-            o.w64(ps.initial_tid);
-            o.w64(ps.proc_obj);
-            o.w64(thread_obj);
-            o.w64(ps.auth);
-            o.w64(ps.parent_pid);
-            o.w32(ps.proc->session_id);
-            o.w32(ss.sessions.active_console_id);
-            o.w64(ps.create_time);
-            o.wstr(ps.proc->image_path);
-            o.wstr(ps.proc->command_line);
-            o.wstr(ps.boot_cwd);
-            o.wstr(ps.desktop_name);
-            o.w8(tit->second->suspended.load() ? 1 : 0);
-            o.w32(static_cast<u32>(ps.inherited.size()));
-            for (auto& h : ps.inherited) {
-                o.w64(h.handle);
-                o.w64(h.objid);
-                o.w32(h.access);
-                o.w32(h.attributes);
-                o.w8(h.kind);
-                o.w8(h.con_kind);
-                o.wbytes(h.console_sock);
-            }
-            o.wbytes(ps.boot_console);
-            for (int k = 0; k < 3; ++k) o.w64(ps.boot_std[k]);
-            o.w32(ps.boot_console_flags);
-            o.w32(ps.boot_console_group);
-            o.w8(service != services.end());
+            auto o = wire::success(wire::AttachReply<true>{
+                {wire::Pid{pid}, wire::Tid{ps.initial_tid}, wire::ObjectId{ps.proc_obj}, wire::ObjectId{thread_obj}, ps.auth},
+                wire::Pid{ps.parent_pid}, wire::Session{ps.proc->session_id}, wire::Session{ss.sessions.active_console_id},
+                ps.create_time, ps.proc->image_path, ps.proc->command_line, ps.boot_cwd, ps.desktop_name,
+                tit->second->suspended.load() != 0, ps.inherited,
+                {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
+                 ps.boot_console_flags, ps.boot_console_group}, service != services.end()});
             reply(conn, o);
             break;
         }
