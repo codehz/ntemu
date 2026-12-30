@@ -187,7 +187,6 @@ static NTSTATUS system_policy(u64 buf, u32 len, u32* ret) {
 }
 
 static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
-    if (cls == 0x86) return system_policy(buf, len, ret);
     switch (cls) {
         case 0x00:
         case 0x3E:  // SystemEmulationBasicInformation
@@ -298,6 +297,8 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             std::memcpy(gp<void>(buf), brand, sizeof(brand));
             return st::SUCCESS;
         }
+        case 0x86:  // SystemPolicyInformation
+            return system_policy(buf, len, ret);
         case 0xA4:  // SystemCodeIntegrityPolicyInformation
             if (len < 0x20) return st::INFO_LENGTH_MISMATCH;
             std::memset(gp<void>(buf), 0, 0x20);
