@@ -33,6 +33,7 @@ private:
         u32 render_dpi = 96;
         bool resizing = false, maximized = false;
         bool caption_alpha = false;
+        WindowRole role{};
         FrameMode requested{}, painted_mode{};
         u32 frame_style{}, frame_exstyle{}, frame_color{};
         struct Paint { u64 hwnd; bool damage; };

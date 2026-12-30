@@ -106,7 +106,8 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     p.generation = view.generation;
     if (p.kind == DisplayPacket::Pixels) {
         if (view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
-        p.frame_mode = view.painted_mode;
+        p.role = view.role;
+        p.frame_mode = view.role == WindowRole::Menu && view.frame_color ? view.requested : view.painted_mode;
         p.style = view.frame_style;
         p.exstyle = view.frame_exstyle;
         p.frame_color = view.frame_color;

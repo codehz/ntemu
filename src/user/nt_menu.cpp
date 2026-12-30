@@ -232,7 +232,10 @@ u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vec
                                             : (run.selected ? ink->disabled_hot : ink->disabled);
                 }
             }
-            return paint_menu_text(next, s, bar, dpi, std::move(runs), std::move(done), std::move(clip));
+            // Sample the straight edge after UxTheme paints, not a system color
+            // or the parent window's accent. The backing store remains XRGB.
+            u32 border = !bar && ink ? s->pixels[s->width / 2] | 0xff000000u : 0;
+            return paint_menu_text(next, s, bar, dpi, std::move(runs), border, std::move(done), std::move(clip));
         }, clip);
 }
 

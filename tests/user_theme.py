@@ -141,10 +141,11 @@ for mode in ('dark', 'high-contrast'):
     print(mode, 'palette ok')
 
 for mode, arg in [('light', '--pixels'), ('dark', '--pixels-dark')]:
-    env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192')
-    if run(env, base + ['build/tests/user_menu.exe', arg]) != 'menu pixels ok\n':
-        raise RuntimeError(f'{mode} popup pixels failed')
-    print(mode, 'menu pixels ok')
+    for frame in ('basic', 'composited'):
+        env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192', NTEMU_FRAME=frame)
+        if run(env, base + ['build/tests/user_menu.exe', arg]) != 'menu pixels ok\n':
+            raise RuntimeError(f'{mode} {frame} popup pixels failed')
+        print(mode, frame, 'menu pixels ok')
 
 dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
 socket = Path(dark['NTEMU_SERVER'])

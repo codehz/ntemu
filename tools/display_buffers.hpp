@@ -30,12 +30,14 @@ struct DisplayBuffers {
         FrameMode mode{};
         u32 style{}, exstyle{}, color{};
         int alpha_side{};
+        WindowRole role{};
         bool square{};
         bool operator==(const Visual&) const = default;
         bool composed() const { return mode == FrameMode::Composited; }
         void setup(FrameMask& mask, int w, int h, int dpi) const {
             DisplayPacket p{};
             p.frame_mode = mode;
+            p.role = role;
             p.render_dpi = dpi;
             p.style = style;
             p.exstyle = exstyle;
@@ -148,7 +150,7 @@ struct DisplayBuffers {
             for (auto& slot : slots) slot.stale = {};
         }
         source_visual = {p.frame_mode, p.style, p.exstyle, p.frame_color,
-                         p.frame_mode == FrameMode::Composited ? 0 : caption_alpha_side(state, p)};
+                         p.frame_mode == FrameMode::Composited ? 0 : caption_alpha_side(state, p), p.role};
         caret = p.caret;
         caret_mask = p.caret_mask;
         Damage d = first ? Damage{0, 0, width, height} :
@@ -259,7 +261,7 @@ struct DisplayBuffers {
         bool ready = pending.right && source_dpi == state.render_dpi &&
                      width == state.width && height == state.height;
         Visual visual = ready ? source_visual : front ? front->visual :
-                        Visual{state.frame_mode, state.style, state.exstyle};
+                        Visual{state.frame_mode, state.style, state.exstyle, 0, 0, state.role};
         if (visual.composed()) {
             visual.square = role.tiled || role.maximized;
             if (role.maximized) visual.style |= 0x01000000;

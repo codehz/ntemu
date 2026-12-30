@@ -59,7 +59,7 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
     if (in.at != in.n) {
         update = static_cast<SurfaceUpdate>(in.r32());
         cookie = in.r64();
-        if (!generation || update > SurfaceUpdate::Abort) return srv.reply_status(conn, 87);
+        if (!generation || update > SurfaceUpdate::Menu) return srv.reply_status(conn, 87);
     }
     auto w = s.windows.get(hwnd);
     if (!in.ok || in.at != in.n || !w || !s.windows.on_desktop(hwnd, conn.thread->desktop) ||
@@ -88,6 +88,13 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
                 if (id == hwnd) v.client_ready = true;
             }
             return srv.reply_status(conn, 0);
+        }
+        if (update == SurfaceUpdate::Menu) {
+            if (v.role != WindowRole::Menu || width != v.width || height != v.height)
+                return srv.reply_status(conn, 87);
+            v.frame_color = cookie ? 0xff000000u | u32(cookie) : 0;
+            v.frame_style = w->style;
+            v.frame_exstyle = w->exstyle;
         }
         // Only a completed, unclipped nonclient paint changes the format.
         // Hover, caret and ordinary client updates inherit this generation's

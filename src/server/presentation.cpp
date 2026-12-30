@@ -100,7 +100,11 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     bool switched = mode != v.requested &&
                     (mode == FrameMode::Composited || v.requested == FrameMode::Composited);
     v.requested = mode;
-    if (!repaint && visible && switched) post(s, w.hwnd, 0x85, 1);
+    v.role = role_of(w);
+    // A popup has no WM_NCPAINT. Reproject its existing themed pixels when
+    // composition changes, without disturbing menu tracking or its owner.
+    bool menu = v.role == WindowRole::Menu;
+    if (!repaint && visible && switched && !menu) post(s, w.hwnd, 0x85, 1);
     if (repaint || !visible) v.resize_deadline = {};
     v.render_dpi = w.dpi;
     if (resized) {
@@ -157,7 +161,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.style = w.style;
     p.exstyle = w.exstyle;
     p.frame_mode = mode;
-    p.role = role_of(w);
+    p.role = v.role;
     // COMCTL32 may create an ownerless tooltip. Wayland needs a parent
     // to place it as a popup rather than a new focusable toplevel. This is
     // a host relationship only; leave the guest's GW_OWNER unchanged.
@@ -183,7 +187,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     bool first = !v.mapped;
     v.mapped = true;
     send(srv, p);
-    if (first && v.fd >= 0) {
+    if ((first || (menu && switched)) && v.fd >= 0) {
         p.kind = DisplayPacket::Pixels;
         p.x = p.y = 0;
         p.wp = w.width;

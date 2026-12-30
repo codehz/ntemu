@@ -93,6 +93,7 @@ struct Paint {
     std::vector<MenuRun> runs;
     WindowCompletion done;
     u32 dc, dpi;
+    u32 popup_border;
     bool frame;
     FrameClip clip;
     size_t index = 0;
@@ -140,7 +141,7 @@ u64 draw(Call& c, const std::shared_ptr<Paint>& paint) {
     if (paint->dc) release_menu_dc(paint->dc);
     auto& s = *paint->target;
     if (paint->frame) finish_surface(s, SurfaceUpdate::Frame);
-    else present(s, 0, 0, s.width, s.height);
+    else finish_surface(s, SurfaceUpdate::Menu, paint->popup_border);
     return paint->done(c, 0);
 }
 }
@@ -176,10 +177,10 @@ void clip_menu(cairo_t* cr, const FrameClip& clip) {
 }
 
 u64 paint_menu_text(Call& c, std::shared_ptr<Surface> s, bool frame, u32 dpi, std::vector<MenuRun> runs,
-                    WindowCompletion done, FrameClip clip) {
+                    u32 popup_border, WindowCompletion done, FrameClip clip) {
     u32 dc = (lpk_flags.load() & 15) ? acquire_menu_dc(s->hwnd, frame, dpi) : 0;
     if (dc && clip) clip_dc(dc, clip);
     return draw(c, std::make_shared<Paint>(Paint{std::move(s), std::move(runs), std::move(done),
-                                                 dc, dpi, frame, std::move(clip)}));
+                                                 dc, dpi, popup_border, frame, std::move(clip)}));
 }
 } // namespace nt

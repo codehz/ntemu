@@ -72,6 +72,46 @@ static void check_mask(int dpi) {
     }
 }
 
+static void check_menu(int dpi) {
+    WindowInfo menu{};
+    menu.style = 0x90000000;
+    menu.exstyle = 0x08000088;
+    menu.class_name = u"ComboLBox";
+    assert(window_frame(menu, FrameMode::Composited) == FrameMode::Basic);
+    menu.class_name = u"#32768";
+    assert(window_frame(menu, FrameMode::Basic) == FrameMode::Basic);
+    assert(window_frame(menu, FrameMode::Composited) == FrameMode::Composited);
+    menu.shaped = true;
+    assert(window_frame(menu, FrameMode::Composited) == FrameMode::Basic);
+    menu.shaped = false;
+    menu.exstyle |= 0x80000;
+    assert(window_frame(menu, FrameMode::Composited) == FrameMode::Basic);
+
+    DisplayPacket p{};
+    p.role = WindowRole::Menu;
+    p.style = menu.style;
+    p.render_dpi = dpi;
+    p.frame_mode = FrameMode::Composited;
+    p.frame_color = 0xff808080;
+    int w = frame_px(80, dpi), h = frame_px(26, dpi), t = frame_px(1, dpi), r = frame_px(4, dpi);
+    FrameMask mask;
+    mask.reset(p, w, h, dpi);
+    assert(mask.enabled());
+    constexpr u32 fill = 0xff2c2c2c;
+    std::vector<u32> top(w, fill), bottom(w, fill);
+    mask.apply(top.data(), 0, 0, w);
+    mask.apply(bottom.data(), h - 1, 0, w);
+    assert(top == bottom && !top.front() && !top.back());
+    assert(top[r] == p.frame_color && top[w-1-r] == p.frame_color);
+    assert(std::any_of(top.begin(), top.begin() + r, [](u32 pixel) { return pixel && (pixel >> 24) < 255; }));
+    std::fill(top.begin(), top.end(), fill);
+    mask.apply(top.data(), r, 0, w);
+    assert(top[t-1] == p.frame_color && top[t] == fill && top[w-t] == p.frame_color);
+    p.frame_mode = FrameMode::Basic;
+    mask.reset(p, w, h, dpi);
+    assert(!mask.enabled());
+}
+
 int main() {
     DisplayPacket state{};
     state.style = 0x00cf0000;
@@ -79,6 +119,7 @@ int main() {
     // pixels observable even at the seams of the caption/button strip.
     for (int dpi : {96, 120, 144, 168, 192, 288}) {
         check_mask(dpi);
+        check_menu(dpi);
         WindowInfo window{};
         window.width = 640;
         window.style = state.style;

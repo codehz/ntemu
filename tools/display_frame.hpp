@@ -67,7 +67,8 @@ public:
         u32 alpha = color >> 24;
         auto premul = [&](int shift) { return ((((color >> shift) & 255) * alpha + 127) / 255) << shift; };
         stroke = (alpha << 24) | premul(16) | premul(8) | premul(0);
-        prepare(square ? 0 : std::min({frame_px(8, dpi), (right - left) / 2, bottom / 2}), frame_px(1, dpi));
+        int r = frame_px(p.role == WindowRole::Menu ? 4 : 8, dpi);
+        prepare(square ? 0 : std::min({r, (right - left) / 2, bottom / 2}), frame_px(1, dpi));
     }
 
     // The caller has already made each damaged span opaque and inverted

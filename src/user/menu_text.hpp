@@ -23,5 +23,5 @@ using MenuMeasured = std::function<u64(Call&, int caption, int shortcut, int hei
 u64 measure_menu(Call&, MenuLabel label, MenuMeasured done);
 void clip_menu(cairo_t*, const FrameClip&);
 u64 paint_menu_text(Call&, std::shared_ptr<Surface>, bool frame, u32 dpi, std::vector<MenuRun>,
-                    WindowCompletion done, FrameClip clip = {});
+                    u32 popup_border, WindowCompletion done, FrameClip clip = {});
 } // namespace nt

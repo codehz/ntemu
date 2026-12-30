@@ -49,12 +49,13 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     return {border, caption ? caption_height(dpi) : 0, px(tool ? 26 : 42), buttons, sizing, maximized};
 }
 
-// Only system-decorated toplevels own a composited outline. Do not replace
-// an application's shape or its per-pixel/constant alpha policy.
+// Only system-decorated toplevels and standard menu popups own a composited
+// outline. Never replace an application's shape or its alpha policy.
 constexpr FrameMode window_frame(const WindowInfo& w, FrameMode mode) {
     if (mode != FrameMode::Composited) return mode;
-    if (w.parent || (w.style & 0x40000000) || (w.style & 0xc00000) != 0xc00000 ||
-        w.shaped || w.layer_flags || (w.exstyle & 0x80000)) return FrameMode::Basic;
+    if (w.parent || (w.style & 0x40000000) || w.shaped || w.layer_flags || (w.exstyle & 0x80000))
+        return FrameMode::Basic;
+    if ((w.style & 0xc00000) != 0xc00000 && w.class_name != u"#32768") return FrameMode::Basic;
     return mode;
 }
 
