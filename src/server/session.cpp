@@ -255,11 +255,12 @@ void KernelState::release_all(u64 pid, ExitIo* io) {
     for (auto& [id, count] : held.mapped()) {
         release_locks(pid, id);
         bool unused = subtract(id, count);
-        if (io) {
-            auto obj = find_object(id);
-            if (obj && obj->type == ObjType::IoCompletion) {
-                auto& port = static_cast<ServerCompletion&>(*obj);
-                std::lock_guard lk(port.mu);
+        auto obj = find_object(id);
+        if (obj && obj->type == ObjType::IoCompletion) {
+            auto& port = static_cast<ServerCompletion&>(*obj);
+            std::lock_guard lk(port.mu);
+            if (std::erase_if(port.packets, [&](const auto& e) { return e.owner == pid; })) port.changed();
+            if (io) {
                 if (!unused) {
                     port.survived_exit = true;
                     ++io->shared;

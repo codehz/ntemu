@@ -16,7 +16,6 @@ WorkerFactoryInfo WorkerFactory::snapshot() const {
     info.idle = idle;
     info.may_create = !waiting;
     info.creating = pending != 0;
-    info.inserted = releases != 0;
     info.shutdown = shutdown;
     info.bindings = bindings;
     info.minimum = minimum;
@@ -24,7 +23,6 @@ WorkerFactoryInfo WorkerFactory::snapshot() const {
     info.pending = pending;
     info.waiting = waiting;
     info.total = total;
-    info.releases = releases;
     info.routine = routine;
     info.parameter = parameter;
     info.pid = process().pid;
@@ -88,6 +86,9 @@ void WorkerFactory::stop(u32* refs) {
         std::atomic_ref(*refs).fetch_add(pending);
         pending = 0;
     }
+    lk.unlock();
+    u32 ignored;
+    client().factory_packet(port->server_obj, cookie, proto::FactoryPacket::Cancel, ignored);
 }
 
 void close_worker_factory(Object& obj) {

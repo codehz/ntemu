@@ -27,7 +27,9 @@ struct WorkerFactory : Object, std::enable_shared_from_this<WorkerFactory> {
     u64 routine, parameter, reserve, commit;
     i64 idle = -670000000;
     u32 minimum = 0, maximum, soft_maximum = 0, flags = 0;
-    u32 bindings = 0, waiting = 0, releases = 0;
+    u32 bindings = 0, waiting = 0;
+    u64 cookie;
+    bool release_pending = false;
     // Pending threads have not registered. Starting a host thread is a
     // shorter operation: shutdown waits for launches, never for guest Ready.
     u32 launching = 0, pending = 0, total = 0, counted = 0;

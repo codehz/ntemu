@@ -76,6 +76,8 @@ struct CompletionSnapshot {
     u64 generation;
 };
 
+enum class FactoryPacket : u32 { Release, Query, Cancel };
+
 enum class Op : u32 {
     NewProcess = 1,
     SetProcessImage = 2,
@@ -181,6 +183,7 @@ enum class Op : u32 {
     ObserveCompletion = 117, // port -> snapshot and current generation's eventfd
     SetCompletionConcurrency = 118, // port, limit
     CompletionActivity = 119, // current consumer entering or returning from a wait
+    FactoryPacket = 120, // port, per-process factory cookie, action -> outstanding count
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

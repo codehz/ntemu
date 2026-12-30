@@ -220,6 +220,7 @@ public:
     NTSTATUS query_completion(u64 id, u32& depth);
     NTSTATUS observe_completion(u64 id, proto::CompletionSnapshot& snapshot, int& fd);
     NTSTATUS set_completion_concurrency(u64 id, u32 limit);
+    NTSTATUS factory_packet(u64 port, u64 cookie, proto::FactoryPacket action, u32& outstanding);
     bool completion_active() const { return completion_active_; }
 
     class CompletionPause {

@@ -30,6 +30,8 @@ NTSYS(NtCreateWorkerFactory) {
     f->maximum = c.arg32(7) ? c.arg32(7) : 500;
     f->reserve = c.arg(8);
     f->commit = c.arg(9);
+    static std::atomic<u64> next_cookie{1};
+    f->cookie = next_cookie.fetch_add(1, std::memory_order_relaxed);
     // Retain the server object even if the original guest IOCP handle closes.
     s = client().acquire_object(port->server_obj);
     if (!ok(s)) return s;
@@ -60,24 +62,51 @@ NTSYS(NtSetInformationWorkerFactory) {
             break;
         }
         case 4:
-            if (value > f->maximum) return st::INVALID_PARAMETER;
+            f->maximum = std::max(value, f->maximum);
             f->minimum = value;
+            if (f->soft_maximum) f->soft_maximum = std::max(value, f->soft_maximum);
             f->changed();
             return f->grow(lk, value);
         case 5:
-            if (!value || value < f->minimum) return st::INVALID_PARAMETER;
+            if (!value) return st::INVALID_PARAMETER;
+            f->minimum = std::min(value, f->minimum);
             f->maximum = value;
             break;
-        case 9: // WorkerFactoryAdjustThreadGoal: CallbackMayRunLong reserves a spare worker.
-            if (value < 2) break; // callback finished; surplus workers return to the idle pool
-            if (value != 2) return st::INVALID_PARAMETER;
-            if (f->waiting + f->pending > f->releases) break;
-            if (f->counted >= f->maximum) return st::INSUFFICIENT_RESOURCES;
+        case 8:
+            lk.unlock();
+            return client().set_completion_concurrency(f->port->server_obj, value);
+        case 9: {
+            // An independent callback remains live without occupying a
+            // normal thread goal. Restore its credit only on reassociation.
+            if (value > 3) return st::INVALID_PARAMETER;
+            if (value != 1 && (t_self->factory != f || !t_self->worker_ready)) return st::UNSUCCESSFUL;
+            if (!value) {
+                if (t_self->worker_counted) return st::UNSUCCESSFUL;
+                t_self->worker_counted = true;
+                ++f->counted;
+                break;
+            }
+            if (value >= 2) {
+                if (!t_self->worker_counted) return st::UNSUCCESSFUL;
+                if (value == 3) {
+                    lk.unlock();
+                    worker_exit(*t_self);
+                    lk.lock();
+                } else {
+                    t_self->worker_counted = false;
+                    --f->counted;
+                }
+                if (f->counted) break;
+            }
+            if (f->counted >= f->maximum) return 0xc0000129; // STATUS_TOO_MANY_THREADS
+            if (f->pending) break;
             return f->grow(lk, f->counted + 1);
+        }
         case 13: f->flags = value; break;
         case 14: f->soft_maximum = value; break;
         default: return st::INVALID_INFO_CLASS;
     }
+    if (f->soft_maximum) f->soft_maximum = std::clamp(f->soft_maximum, f->minimum, f->maximum);
     f->changed();
     return st::SUCCESS;
 }
@@ -91,8 +120,15 @@ NTSYS(NtQueryInformationWorkerFactory) {
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), sizeof(WorkerFactoryInfo)) || (c.arg(4) && !vm.writable(c.arg(4), 4)))
         return st::ACCESS_VIOLATION;
-    std::lock_guard lk(f->mu);
-    *gp<WorkerFactoryInfo>(c.arg(2)) = f->snapshot();
+    WorkerFactoryInfo info;
+    {
+        std::lock_guard lk(f->mu);
+        info = f->snapshot();
+    }
+    s = client().factory_packet(f->port->server_obj, f->cookie, proto::FactoryPacket::Query, info.releases);
+    if (!ok(s)) return s;
+    info.inserted = info.releases != 0;
+    *gp<WorkerFactoryInfo>(c.arg(2)) = info;
     if (c.arg(4)) *gp<u32>(c.arg(4)) = sizeof(WorkerFactoryInfo);
     return st::SUCCESS;
 }
@@ -103,18 +139,15 @@ NTSYS(NtReleaseWorkerFactoryWorker) {
     if (!f) return s;
     std::unique_lock lk(f->mu);
     if (f->shutdown) return st::ABANDONED;
-    // Releases already promised to waiters reduce available capacity.
-    // Explicit thread minimums are not limited by the soft maximum.
-    u32 limit = f->soft_maximum ? std::min(f->maximum, f->soft_maximum) : f->maximum;
-    if (f->waiting + f->pending <= f->releases && f->counted < limit) {
-        s = f->grow(lk, f->counted + 1);
-        if (s != st::SUCCESS) return s;
-    }
-    // New workers also enter NtWaitForWorkViaWorkerFactory before dispatch.
-    // Starting one must not consume the release that caused its creation.
-    ++f->releases;
-    ntsync::event_set(f->sync_fd);
-    return st::SUCCESS;
+    ++f->launching; // serialize publication with shutdown's final cancellation
+    lk.unlock();
+    u32 outstanding;
+    s = client().factory_packet(f->port->server_obj, f->cookie, proto::FactoryPacket::Release, outstanding);
+    lk.lock();
+    if (!--f->launching) f->drained.notify_all();
+    if (ok(s)) f->release_pending = true;
+    f->changed();
+    return s;
 }
 
 NTSYS(NtWorkerFactoryWorkerReady) {
@@ -166,14 +199,6 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
             --f->entering;
         }
         f->changed();
-        if (f->releases) {
-            if (!--f->releases) ntsync::event_reset(f->sync_fd);
-            // ntdll scans successful batches backwards from count - 1. A
-            // null-key packet tells it to dispatch its own pending work.
-            *gp<CompletionPacket>(c.arg(1)) = {};
-            count = 1;
-            return st::SUCCESS;
-        }
         ++f->waiting;
         lk.unlock();
         // Try first even if the shared event is reset: our last dispatch

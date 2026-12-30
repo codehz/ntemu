@@ -285,6 +285,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::ObserveCompletion:
+        case Op::FactoryPacket:
         case Op::SetCompletionConcurrency:
         case Op::PostCompletion:
         case Op::QueryCompletion:
@@ -300,7 +301,34 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& queue = port.packets;
             BufOut o;
             o.w32(st::SUCCESS);
-            if (op == Op::PostCompletion) {
+            if (op == Op::FactoryPacket) {
+                u64 cookie = in.r64();
+                auto action = static_cast<proto::FactoryPacket>(in.r32());
+                if (!in.ok || !cookie || action > proto::FactoryPacket::Cancel) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                std::lock_guard lk(port.mu);
+                auto entry = std::find_if(queue.begin(), queue.end(), [&](const auto& e) {
+                    return e.owner == conn.pid && e.factory == cookie;
+                });
+                u32 outstanding = entry == queue.end() ? 0 : entry->outstanding;
+                if (action == proto::FactoryPacket::Release) {
+                    if (outstanding == UINT32_MAX) {
+                        reply_status(conn, st::UNSUCCESSFUL);
+                        break;
+                    }
+                    if (!outstanding++) {
+                        queue.push_back({{}, {}, conn.pid, cookie, 1});
+                        port.changed();
+                    } else entry->outstanding = outstanding;
+                } else if (action == proto::FactoryPacket::Cancel && outstanding) {
+                    queue.erase(entry);
+                    outstanding = 0;
+                    port.changed();
+                }
+                o.w32(outstanding);
+            } else if (op == Op::PostCompletion) {
                 CompletionPacket p{in.r64(), in.r64(), {in.r64(), in.r64()}};
                 if (!in.ok) {
                     reply_status(conn, st::INVALID_PARAMETER);
@@ -366,6 +394,10 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                               entry.packet.context, queue.size(), std::chrono::duration_cast<std::chrono::microseconds>(
                                   Clock::now().time_since_epoch()).count());
                     if (entry.registration) entry.registration->busy = false;
+                    if (entry.outstanding > 1) {
+                        --entry.outstanding;
+                        queue.push_back(entry);
+                    }
                     queue.pop_front();
                 }
                 if (!continuing) {

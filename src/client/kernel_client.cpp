@@ -463,6 +463,19 @@ int KernelClient::connect_font(u64& generation) {
     return channel;
 }
 
+NTSTATUS KernelClient::factory_packet(u64 port, u64 cookie, proto::FactoryPacket action, u32& outstanding) {
+    BufOut out;
+    out.w64(port);
+    out.w64(cookie);
+    out.w32(static_cast<u32>(action));
+    std::vector<u8> rsp;
+    call(Op::FactoryPacket, out.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS status = in.r32();
+    if (ok(status)) outstanding = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

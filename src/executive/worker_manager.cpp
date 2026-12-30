@@ -63,10 +63,21 @@ void WorkerFactory::evaluate() {
     if (!dirty) return;
     dirty = false;
     if (watch >= 0) ::close(std::exchange(watch, -1));
-    if (shutdown || waiting || pending || launching || entering || counted >= maximum || !bindings) return;
+    if (shutdown || waiting || pending || launching || entering || counted >= maximum ||
+        (!bindings && !release_pending)) return;
     proto::CompletionSnapshot state{};
     int fd = -1;
+    bool bindings_at_start = bindings != 0;
     lk.unlock();
+    u32 outstanding = 0;
+    if (!bindings_at_start) {
+        NTSTATUS status = client().factory_packet(port->server_obj, cookie, proto::FactoryPacket::Query, outstanding);
+        if (!ok(status) || !outstanding) {
+            lk.lock();
+            if (!dirty) release_pending = false;
+            return;
+        }
+    }
     NTSTATUS s = client().observe_completion(port->server_obj, state, fd);
     lk.lock();
     if (!ok(s)) {

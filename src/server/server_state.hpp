@@ -64,6 +64,9 @@ struct ServerCompletion : Object {
     struct Entry {
         CompletionPacket packet;
         std::shared_ptr<Registration> registration;
+        // Internal packets share the FIFO, but their origin isn't guest data.
+        u64 owner = 0, factory = 0;
+        u32 outstanding = 0;
     };
     std::mutex mu;
     std::deque<Entry> packets;
