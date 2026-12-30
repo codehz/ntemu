@@ -306,6 +306,9 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::CreateCompletion:
         case Op::PostCompletion:
         case Op::QueryCompletion:
+        case Op::ObserveCompletion:
+        case Op::SetCompletionConcurrency:
+        case Op::CompletionActivity:
         case Op::RemoveCompletion:
             return handle_sync(conn, op, in, in_fd);
         default:

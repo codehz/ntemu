@@ -114,6 +114,7 @@ nt_case(range_wait "range wait ok")
 nt_case(sync "sync ok")
 nt_case(sync_edge "sync edge ok")
 nt_case(iocp "iocp ok")
+nt_case(iocp_concurrency "iocp concurrency ok")
 nt_case(threadpool "threadpool ok")
 nt_case(worker_factory_lifecycle "factory lifetime ok")
 # Baseline: second packet remains queued with no pending or waiting worker.

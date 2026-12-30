@@ -163,6 +163,14 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         }
         ++f->waiting;
         lk.unlock();
+        // Try first even if the shared event is reset: our last dispatch
+        // may itself own the final concurrency slot.
+        s = client().remove_completion(f->port->server_obj, gp<CompletionPacket>(c.arg(1)), limit, count);
+        if (s != st::TIMEOUT) {
+            lk.lock();
+            --f->waiting;
+            return s;
+        }
         u32 index = 0;
         int r;
         do {
@@ -172,9 +180,6 @@ NTSYS(NtWaitForWorkViaWorkerFactory) {
         --f->waiting;
         if (thread_terminating() || index == 2) return st::THREAD_IS_TERMINATING;
         if (r < 0) return st::UNSUCCESSFUL;
-        if (index == 0) continue;
-        s = client().remove_completion(f->port->server_obj, gp<CompletionPacket>(c.arg(1)), limit, count);
-        if (s != st::TIMEOUT) return s;
     }
 }
 

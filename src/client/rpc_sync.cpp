@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <cstring>
 
+#include "boot.hpp"
 #include "object.hpp"
 
 namespace nt {
@@ -63,10 +64,11 @@ NameInfo KernelClient::create_semaphore(const std::u16string& name, i32 initial,
     return ni;
 }
 
-NameInfo KernelClient::create_completion(const std::u16string& name, u32 flags) {
+NameInfo KernelClient::create_completion(const std::u16string& name, u32 flags, u32 concurrency) {
     BufOut o;
     o.wstr(name);
     o.w32(flags);
+    o.w32(concurrency ? concurrency : g_config.cpus);
     std::vector<u8> rsp;
     call(Op::CreateCompletion, o.b, rsp);
     BufIn in(rsp);
@@ -100,6 +102,56 @@ NTSTATUS KernelClient::query_completion(u64 id, u32& depth) {
     return s;
 }
 
+NTSTATUS KernelClient::observe_completion(u64 id, proto::CompletionSnapshot& snapshot, int& fd) {
+    BufOut o;
+    o.w64(id);
+    std::vector<u8> rsp;
+    call(Op::ObserveCompletion, o.b, rsp, -1, &fd);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (s == st::SUCCESS && fd >= 0) {
+        proto::CompletionSnapshot value{in.r32(), in.r32(), in.r32(), in.r64()};
+        if (in.ok && in.at == in.n) {
+            snapshot = value;
+            return s;
+        }
+    }
+    if (fd >= 0) ::close(fd);
+    fd = -1;
+    return !in.ok || s == st::SUCCESS ? st::UNSUCCESSFUL : s;
+}
+
+NTSTATUS KernelClient::set_completion_concurrency(u64 id, u32 limit) {
+    BufOut o;
+    o.w64(id);
+    o.w32(limit ? limit : g_config.cpus);
+    std::vector<u8> rsp;
+    call(Op::SetCompletionConcurrency, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::completion_activity(bool active) {
+    BufOut o;
+    o.w32(active);
+    std::vector<u8> rsp;
+    call(Op::CompletionActivity, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
+}
+
+void KernelClient::CompletionPause::pause(KernelClient& owner) {
+    if (owner.completion_active_ && owner.completion_activity(false) == st::SUCCESS)
+        owner_ = &owner;
+}
+
+KernelClient::CompletionPause::~CompletionPause() {
+    if (owner_ && owner_->completion_active_ && owner_->completion_activity(true) != st::SUCCESS)
+        owner_->completion_active_ = false;
+}
+
 NTSTATUS KernelClient::remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count) {
     BufOut o;
     o.w64(id);
@@ -108,11 +160,14 @@ NTSTATUS KernelClient::remove_completion(u64 id, CompletionPacket* packets, u32 
     call(Op::RemoveCompletion, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
+    if (!in.ok) return st::UNSUCCESSFUL;
+    if (s == st::TIMEOUT) completion_active_ = false;
     if (s != st::SUCCESS) return s;
     u32 n = in.r32();
     if (!n || n > capacity || in.n - in.at != n * sizeof(*packets)) return st::UNSUCCESSFUL;
     std::memcpy(packets, in.p + in.at, n * sizeof(*packets));
     count = n;
+    completion_active_ = true;
     return s;
 }
 

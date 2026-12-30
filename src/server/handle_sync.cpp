@@ -250,9 +250,10 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 flags = in.r32();
             bool is_timer = op == Op::CreateTimer;
             bool manual = is_timer && in.r8();
+            u32 concurrency = is_timer ? 0 : in.r32();
             auto type = is_timer ? ObjType::Timer : ObjType::IoCompletion;
             close_in_fd();
-            if (!in.ok || !conn.pid) {
+            if (!in.ok || !conn.pid || (!is_timer && !concurrency)) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
@@ -262,7 +263,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 obj = std::make_shared<ServerTimer>();
                 obj->sync_fd = ntsync::create_event(ntsync_device(), manual, false);
             } else {
-                obj = std::make_shared<ServerCompletion>();
+                obj = std::make_shared<ServerCompletion>(concurrency);
                 obj->sync_fd = make_wait_fd();
             }
             if (obj->sync_fd < 0) {
@@ -272,6 +273,19 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             publish(name, obj, st::SUCCESS);
             break;
         }
+        case Op::CompletionActivity: {
+            close_in_fd();
+            u32 active = in.r32();
+            if (!in.ok || active > 1 || !conn.thread || conn.thread->exited) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            conn.set_completion_active(active);
+            reply_status(conn, st::SUCCESS);
+            break;
+        }
+        case Op::ObserveCompletion:
+        case Op::SetCompletionConcurrency:
         case Op::PostCompletion:
         case Op::QueryCompletion:
         case Op::RemoveCompletion: {
@@ -293,14 +307,48 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                     break;
                 }
                 port.post(p);
+            } else if (op == Op::ObserveCompletion) {
+                std::lock_guard lk(port.mu);
+                if (port.edge < 0) port.edge = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+                if (port.edge < 0) {
+                    reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                    break;
+                }
+                o.w32(queue.size());
+                o.w32(port.active);
+                o.w32(port.concurrency);
+                o.w64(port.generation);
+                reply(conn, o, port.edge);
+                break;
+            } else if (op == Op::SetCompletionConcurrency) {
+                u32 limit = in.r32();
+                if (!in.ok || !limit) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                std::lock_guard lk(port.mu);
+                if (port.concurrency != limit) {
+                    port.concurrency = limit;
+                    port.changed();
+                }
             } else if (op == Op::QueryCompletion) {
                 std::lock_guard lk(port.mu);
                 o.w32(queue.size());
             } else {
-                std::lock_guard lk(port.mu);
                 u32 limit = std::min(in.r32(), proto::kCompletionBatch);
-                if (!limit || queue.empty()) {
-                    reply_status(conn, limit ? st::TIMEOUT : st::INVALID_PARAMETER);
+                if (!in.ok || !limit || !conn.thread || conn.thread->exited) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                // Continuing on this port retains our credit. Switching ports
+                // must release the previous one before locking the destination.
+                bool continuing = conn.completion_active && conn.completion.lock() == obj;
+                if (!continuing) conn.release_completion();
+                std::unique_lock lk(port.mu);
+                if (queue.empty() || port.active - continuing >= port.concurrency) {
+                    lk.unlock();
+                    if (continuing) conn.release_completion();
+                    reply_status(conn, st::TIMEOUT);
                     break;
                 }
                 u32 count = std::min<size_t>(limit, queue.size());
@@ -320,7 +368,12 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                     if (entry.registration) entry.registration->busy = false;
                     queue.pop_front();
                 }
-                if (queue.empty()) ntsync::event_reset(obj->sync_fd);
+                if (!continuing) {
+                    conn.completion = std::static_pointer_cast<ServerCompletion>(obj);
+                    conn.completion_active = true;
+                    ++port.active;
+                }
+                port.changed();
                 break;
             }
             reply(conn, o);

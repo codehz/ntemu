@@ -208,7 +208,12 @@ void KernelState::finalize_object(u64 objid, const std::shared_ptr<Object>& obj)
         }
     }
     // Wake outstanding removals on the final close, even for an empty port.
-    if (obj->type == ObjType::IoCompletion) ntsync::event_set(obj->sync_fd, nullptr);
+    if (obj->type == ObjType::IoCompletion) {
+        auto& port = static_cast<ServerCompletion&>(*obj);
+        std::lock_guard lk(port.mu);
+        port.closing = true;
+        port.changed();
+    }
 }
 
 void KernelState::release_locks(u64 pid, u64 id) {

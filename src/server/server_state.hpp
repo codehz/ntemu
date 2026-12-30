@@ -59,7 +59,7 @@ struct Registration {
 };
 
 struct ServerCompletion : Object {
-    ServerCompletion() : Object(ObjType::IoCompletion) {}
+    explicit ServerCompletion(u32 limit) : Object(ObjType::IoCompletion), concurrency(limit) {}
     bool survived_exit = false;  // retention diagnostics only
     struct Entry {
         CompletionPacket packet;
@@ -67,6 +67,27 @@ struct ServerCompletion : Object {
     };
     std::mutex mu;
     std::deque<Entry> packets;
+    u32 active = 0, concurrency;
+    u64 generation = 0;
+    int edge = -1;
+    bool closing = false, ready = false;
+
+    // Under mu. All observers of one generation share a poll-only event;
+    // retire our descriptor after signaling, never drain another waiter's edge.
+    void changed() {
+        ++generation;
+        bool available = closing || (!packets.empty() && active < concurrency);
+        if (available != ready) {
+            ready = available;
+            if (ready) ntsync::event_set(sync_fd);
+            else ntsync::event_reset(sync_fd);
+        }
+        if (edge >= 0) {
+            while (::eventfd_write(edge, 1) < 0 && errno == EINTR) {}
+            ::close(edge);
+            edge = -1;
+        }
+    }
 
     void post(const CompletionPacket& packet, const std::shared_ptr<Registration>& reg = {}) {
         std::lock_guard lk(mu);
@@ -74,10 +95,11 @@ struct ServerCompletion : Object {
         LOG_TRACE("[iocp] post port=%lu key=%lx context=%lx depth=%zu us=%ld", server_obj, packet.key,
                   packet.context, packets.size(), std::chrono::duration_cast<std::chrono::microseconds>(
                       Clock::now().time_since_epoch()).count());
-        if (packets.size() == 1) ntsync::event_set(sync_fd);
+        changed();
     }
 
     ~ServerCompletion() override {
+        if (edge >= 0) ::close(edge);
         for (auto& e : packets) if (e.registration) e.registration->busy = false;
     }
 };
@@ -111,7 +133,7 @@ struct ServerWaitPacket : Object {
         if (!remove) return st::PENDING;
         std::lock_guard lk(dest->mu);
         std::erase_if(dest->packets, [&](const auto& e) { return e.registration == reg; });
-        if (dest->packets.empty()) ntsync::event_reset(dest->sync_fd);
+        dest->changed();
         reg->busy = false;
         return st::SUCCESS;
     }
@@ -361,6 +383,26 @@ struct Conn {
     u64 host_tid = 0;
     std::shared_ptr<Thread> thread;
     bool dead = false;
+    std::weak_ptr<ServerCompletion> completion;
+    bool completion_active = false;
+
+    void set_completion_active(bool active) {
+        if (active == completion_active) return;
+        if (auto port = completion.lock()) {
+            std::lock_guard lk(port->mu);
+            if (active) ++port->active;
+            else --port->active;
+            port->changed();
+            completion_active = active;
+        } else {
+            completion_active = false;
+        }
+    }
+
+    void release_completion() {
+        set_completion_active(false);
+        completion.reset();
+    }
 };
 
 struct ServerSection : Object {

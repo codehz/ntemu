@@ -214,10 +214,24 @@ public:
     NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags);
     NameInfo create_mutant(const std::u16string& name, bool initial, u32 flags);
     NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, u32 flags);
-    NameInfo create_completion(const std::u16string& name, u32 flags);
+    NameInfo create_completion(const std::u16string& name, u32 flags, u32 concurrency);
     NTSTATUS post_completion(u64 id, const CompletionPacket& packet);
     NTSTATUS remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count);
     NTSTATUS query_completion(u64 id, u32& depth);
+    NTSTATUS observe_completion(u64 id, proto::CompletionSnapshot& snapshot, int& fd);
+    NTSTATUS set_completion_concurrency(u64 id, u32 limit);
+    bool completion_active() const { return completion_active_; }
+
+    class CompletionPause {
+    public:
+        CompletionPause() = default;
+        CompletionPause(const CompletionPause&) = delete;
+        CompletionPause& operator=(const CompletionPause&) = delete;
+        void pause(KernelClient& owner);
+        ~CompletionPause();
+    private:
+        KernelClient* owner_ = nullptr;
+    };
     NTSTATUS create_wait_packet(u64& id);
     NTSTATUS associate_wait_packet(u64 id, u64 port, u64 target, const CompletionPacket& packet, u8* signaled);
     NTSTATUS cancel_wait_packet(u64 id, bool remove);
@@ -294,6 +308,8 @@ private:
     template<class Request> auto typed_call(const Request& request);
     void connect_server();
 
+    NTSTATUS completion_activity(bool active);
+    bool completion_active_ = false;
     int sock_ = -1;
     std::mutex mu_;
 };

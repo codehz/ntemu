@@ -483,6 +483,7 @@ int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp,
 }
 
 void KernelClient::disconnect() {
+    completion_active_ = false;
     if (sock_ >= 0) {
         ::close(sock_);
         sock_ = -1;

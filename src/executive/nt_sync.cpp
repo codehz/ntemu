@@ -118,8 +118,17 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     for (;;) {
         if (thread_terminating()) return st::THREAD_IS_TERMINATING;
         index = 0;
-        r = all ? ntsync::wait_all(dev, fds.data(), count, owner, timeout_ns, &index, alert)
-                : ntsync::wait_any(dev, fds.data(), count, owner, timeout_ns, &index, alert);
+        auto wait = [&](u64 deadline) {
+            return all ? ntsync::wait_all(dev, fds.data(), count, owner, deadline, &index, alert)
+                       : ntsync::wait_any(dev, fds.data(), count, owner, deadline, &index, alert);
+        };
+        bool probe = timeout_ns && client().completion_active();
+        r = wait(probe ? 0 : timeout_ns);
+        if (probe && r == -ETIMEDOUT) {
+            KernelClient::CompletionPause pause;
+            pause.pause(client());
+            r = wait(timeout_ns);
+        }
         if (r == -EINTR) continue;
         if (r || !alert || index != count) break;
         if (!alertable || thread_terminating()) return st::THREAD_IS_TERMINATING;
@@ -294,7 +303,7 @@ NTSYS(NtQueryMutant) {
 namespace {
 NTSTATUS completion_handle(Call& c, bool create) {
     return sync_handle<Object>(c, c.arg(2), c.arg32(1), ObjType::IoCompletion, [&](const auto& path, u32 flags) {
-        return create ? client().create_completion(path, flags) : open_sync(path, flags);
+        return create ? client().create_completion(path, flags, c.arg32(3)) : open_sync(path, flags);
     });
 }
 
@@ -648,10 +657,17 @@ NTSYS(NtSignalAndWaitForSingleObject) {
 NTSYS(NtWaitForAlertByThreadId) {
     if (c.arg(1) && !AddressSpace::get().readable(c.arg(1), 8)) return st::ACCESS_VIOLATION;
     auto& th = *t_self;
+    // Destroy the lock before resuming the completion slot, including on timeout.
+    KernelClient::CompletionPause pause;
     std::unique_lock lk(th.alert_mu);
     auto ready = [&] { return th.address_wake || th.exited; };
+    auto ns = wait_timeout_ns(gp<const u64>(c.arg(1)), INT64_MAX);
+    if (!ready() && ns && client().completion_active()) {
+        lk.unlock();
+        pause.pause(client());
+        lk.lock();
+    }
     if (c.arg(1)) {
-        auto ns = wait_timeout_ns(gp<const u64>(c.arg(1)), INT64_MAX);
         auto until = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(ns));
         if (!th.address_cv.wait_until(lk, until, ready)) return st::TIMEOUT;
     } else {
@@ -668,7 +684,16 @@ NTSYS(NtDelayExecution) {
     if (alert < 0) return err_status(alert);
     // Even a zero-duration alertable delay must poll for queued APCs.
     while (!thread_terminating()) {
-        int r = ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, deadline, nullptr);
+        auto wait = [&](u64 until) {
+            return ntsync::wait_any(ntsync_device_fd(), &alert, 1, t_self->tid, until, nullptr);
+        };
+        bool probe = deadline && client().completion_active();
+        int r = wait(probe ? 0 : deadline);
+        if (probe && r == -ETIMEDOUT) {
+            KernelClient::CompletionPause pause;
+            pause.pause(client());
+            r = wait(deadline);
+        }
         if (r == -EINTR) continue;
         if (r) return r == -ETIMEDOUT ? st::SUCCESS : err_status(r);
         if (!c.flag(0) || thread_terminating()) return st::THREAD_IS_TERMINATING;

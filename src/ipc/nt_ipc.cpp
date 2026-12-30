@@ -49,6 +49,8 @@ NTSTATUS wait_ready(int fd, Deadline until) {
     if (fd < 0) return st::UNSUCCESSFUL;
     pollfd p{fd, POLLIN, 0};
     NTSTATUS status;
+    KernelClient::CompletionPause pause;
+    bool probe = client().completion_active();
     for (;;) {
         if (thread_terminating()) {
             status = st::THREAD_IS_TERMINATING;
@@ -58,6 +60,17 @@ NTSTATUS wait_ready(int fd, Deadline until) {
         if (now >= until) {
             status = st::TIMEOUT;
             break;
+        }
+        if (probe) {
+            int n = ::poll(&p, 1, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n) {
+                status = n > 0 && (p.revents & POLLIN) ? st::SUCCESS : st::UNSUCCESSFUL;
+                break;
+            }
+            pause.pause(client());
+            probe = false;
+            continue;  // Recompute the remaining timeout after the RPC.
         }
         auto ms = std::chrono::ceil<std::chrono::milliseconds>(until - now).count();
         // Thread termination need not signal this port.

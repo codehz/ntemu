@@ -325,6 +325,8 @@ void Server::set_gate_state(ProcState& ps, u64 tid, bool suspended) {
 void Server::commit_thread_exit(ProcState& ps, Thread& th, u32 status) {
     if (th.exited) return;
     th.exited = true;
+    for (Conn* c : ps.conns)
+        if (c->thread.get() == &th) c->release_completion();
     th.exit_status = th.terminating ? th.termination_status : status;
     auto& session = ss.sessions.entries.at(ps.proc->session_id);
     session.windows.release_thread(*session.user_table, th.tid);
@@ -385,6 +387,7 @@ void Server::close_conn(int fd) {
     if (it == ss.conns.end()) return;
     std::unique_ptr<Conn> conn = std::move(it->second);
     ss.conns.erase(it);
+    conn->release_completion();
     close_fd(conn->fd);
     for (const auto& token : conn->peer_watches) registry.cancel(token);
     for (u64 id : conn->peer_transactions) registry.release_transaction(id);
