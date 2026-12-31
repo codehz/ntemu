@@ -197,6 +197,13 @@ def session(args, dialog, shortcut, restart, samples):
         root = Path(env.get('NTEMU_ROOT') or SYSROOT / 'rootfs').resolve()
         stack.enter_context(process(env, NTEMU, '--server', env['NTEMU_SERVER'], root))
         until(Path(env['NTEMU_SERVER']).is_socket, 'server startup', timeout=30)
+        # Measure the classic toolbar, not the DirectUI picker. Omit the
+        # modern prerequisite only in this disposable instance.
+        system = Path(tmp) / 'server.sock.instance/rootfs/Windows/System32'
+        for dll in system.iterdir():
+            if dll.name.lower() == 'shellstyle.dll':
+                dll.unlink()
+                break
         stack.enter_context(process(env, NTEMU, '--log', '0', r'C:\Windows\System32\notepad.exe'))
         try:
             main = until(lambda: d.named('记事本'), 'Notepad', timeout=30)

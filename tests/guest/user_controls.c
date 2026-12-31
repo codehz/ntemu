@@ -7,6 +7,8 @@ __declspec(dllimport) HANDLE SetFocus(HANDLE);
 __declspec(dllimport) HANDLE GetFocus(void);
 __declspec(dllimport) LONG_PTR SetWindowLongPtrW(HANDLE, int, LONG_PTR);
 __declspec(dllimport) LONG_PTR CallWindowProcW(WNDPROC, HANDLE, DWORD, ULONG_PTR, LONG_PTR);
+__declspec(dllimport) LONG_PTR GetWindowLongPtrA(HANDLE, int);
+__declspec(dllimport) LONG_PTR CallWindowProcA(WNDPROC, HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 
 __declspec(dllimport) HANDLE GetDC(HANDLE);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
@@ -85,6 +87,8 @@ static LONG_PTR __stdcall list_subclass(HANDLE hwnd, unsigned msg, ULONG_PTR wp,
 }
 
 static LONG_PTR __stdcall parent_proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x401) return wp + lp;
+    if (msg == 0xc && lp && same_text((const WORD*)lp, L"forwarded")) return 42;
     if (msg == 0x2c && wp == 8) { // WM_MEASUREITEM
         MeasureItem* item = (MeasureItem*)lp;
         CHECK(item->type == 2 && item->id == wp); // ODT_LISTBOX
@@ -214,6 +218,14 @@ void mainCRTStartup(void) {
     HANDLE parent = CreateWindowExW(0, L"ControlsHost", L"", WS_POPUP | 0x12000000,
                                     0, 0, 320, 720, 0, 0, instance, 0);
     CHECK(parent && UpdateWindow(parent));
+    // Retain the Unicode predecessor through an ANSI lookup and a replacement.
+    WNDPROC previous = (WNDPROC)GetWindowLongPtrA(parent, -4);
+    CHECK(previous && previous != parent_proc && (WNDPROC)GetWindowLongPtrA(parent, -4) == previous);
+    CHECK((WNDPROC)SetWindowLongPtrW(parent, -4, (LONG_PTR)subclass) == parent_proc);
+    CHECK(CallWindowProcA(previous, parent, 0x401, 17, 25) == 42);
+    CHECK(CallWindowProcA(previous, parent, 0xc, 0, (LONG_PTR)"forwarded") == 42);
+    CHECK((WNDPROC)SetWindowLongPtrW(parent, -4, (LONG_PTR)previous) == subclass);
+    CHECK(SendMessageW(parent, 0x401, 40, 2) == 42);
     HANDLE edit = child(parent, L"Edit", L"one", 0x003011c4, 1);
     SetFocus(edit);
     CHECK(GetFocus() == edit);

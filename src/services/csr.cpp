@@ -142,6 +142,9 @@ NTSYS(NtUserMapDesktopObject) {
     switch (state & 0xffff) {
         case UserShared::menu_type:
             return reinterpret_cast<u64>(&shared->menus[index]);
+        case UserShared::callproc_type:
+            if (shared->entries[index].desktop != process().pid) return 0;
+            return reinterpret_cast<u64>(&shared->callprocs[index]);
         case UserShared::window_type: {
             auto& window = shared->windows[index];
             bool local = window.pid == *gp<u64>(t_self->teb + teb::ClientId);

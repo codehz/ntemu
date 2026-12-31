@@ -1,4 +1,6 @@
 #include "abi/callbacks.hpp"
+#include "abi/user_shared.hpp"
+#include "csr.hpp"
 #include <algorithm>
 #include <unistd.h>
 #include "callback.hpp"
@@ -82,8 +84,21 @@ NTSYS(NtUserMessageCall) {
     // Same-thread callbacks consume wide strings. Keep the translated
     // buffer on the guest stack until the receiving procedure returns.
     auto& w = target.window;
+    const bool call_proc = fn == 0x2b4; // FNID_CALLWNDPROC, fifth argument is the CPD token
+    if (call_proc) {
+        auto shared = user_view();
+        auto index = u16(c.arg(4));
+        if (!shared || (c.arg32(4) >> 16) != 0xffff || w.pid != process().pid) return fail(6);
+        auto& entry = shared->entries[index];
+        auto state = __atomic_load_n(&entry.state, __ATOMIC_ACQUIRE);
+        if ((state & 0xffff) != UserShared::callproc_type || entry.desktop != w.pid) return fail(6);
+        auto saved = shared->callprocs[index];
+        if (saved.hwnd != hwnd || saved.handle != ((state & 0xffff0000u) | index) ||
+            __atomic_load_n(&entry.state, __ATOMIC_ACQUIRE) != state) return fail(6);
+        w.proc = saved.proc;
+    }
     bool control = w.fnid || w.common_control;
-    if (c.flag(6) && lp && (fn == 0x29e || (control && w.tid == t_self->tid && fn == 0x2b1))) {
+    if (c.flag(6) && lp && (call_proc || fn == 0x29e || (control && w.tid == t_self->tid && fn == 0x2b1))) {
         auto style = target.window.style;
         bool combo = message == 0x143 && w.atom == 0xc005 && (!(style & 0x30) || (style & 0x200));
         bool list = message == 0x180 && (w.atom == 0xc003 || w.atom == 0xc007) &&
@@ -124,6 +139,7 @@ NTSYS(NtUserMessageCall) {
         }
     }
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
+    if (call_proc) return call_window_proc(c, w, message, wp, lp, [](Call&, u64 result) { return result; });
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
     // Common controls send WM_CTLCOLOR* directly. An unhandled dialog
     // message needs the same default colors as a native control query.

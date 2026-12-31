@@ -189,6 +189,16 @@ NTSYS(NtUserSetProp) { return property(c, WindowOp::SetProp); }
 NTSYS(NtUserSetProp2) { return property(c, WindowOp::SetProp, true); }
 NTSYS(NtUserRemoveProp) { return property(c, WindowOp::RemoveProp); }
 
+// GetWindowLongPtrA(GWLP_WNDPROC) on a Unicode window. USER32 treats
+// every nonzero result as a callable procedure or an encoded USER handle.
+NTSYS(NtUserGetCPD) {
+    auto req = request(WindowOp::GetCallProc, c.arg(0));
+    req.flags = c.arg32(1);
+    req.value = c.arg(2);
+    auto reply = client().window(req);
+    return reply.error ? fail(reply.error) : reply.value;
+}
+
 // On this USER32, GetWindowLong[Ptr], GetWindow, GetParent and both rectangle
 // getters read the shared WND directly. Store publishes mutations there.
 u64 window_long(Call& c, WindowOp op, u32 width) {

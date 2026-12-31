@@ -48,6 +48,12 @@ FILES = [
     # Classic desktop applications, their resources and the native common controls.
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
+    # Modern file dialogs check System32's ShellStyle, not the Aero theme copy.
+    "shellstyle.dll", "*/shellstyle.dll.mui", "dui70.dll", "duser.dll",
+    "zh-CN/dui70.dll.mui", "zh-CN/duser.dll.mui",
+    "ExplorerFrame.dll", "zh-CN/explorerframe.dll.mui",
+    "Windows.FileExplorer.Common.dll", "zh-CN/Windows.FileExplorer.Common.dll.mui",
+    "oleacc.dll", "oleaccrc.dll", "zh-CN/oleaccrc.dll.mui",
     "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "IconCodecService.dll", "WindowsCodecsExt.dll", "PhotoMetadataHandler.dll",
     "thumbcache.dll", "zh-CN/thumbcache.dll.mui",
@@ -73,6 +79,7 @@ FILES = [
     "Windows/Resources/Themes/aero/Shell/NormalColor/*/shellstyle.dll.mui",
     "Windows/SystemResources/wininet.dll.mun",
     "Windows/SystemResources/comdlg32.dll.mun",
+    "Windows/SystemResources/ExplorerFrame.dll.mun",
     "Windows/SystemResources/propsys.dll.mun",
     "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",

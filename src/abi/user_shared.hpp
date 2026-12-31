@@ -137,11 +137,20 @@ struct DpiServerInfo {
 };
 static_assert(sizeof(DpiServerInfo) == 0x68 && offsetof(DpiServerInfo, text) == 0x28);
 
+// CallWindowProc resolves a 0xffff:slot token and reads the saved WNDPROC
+// directly for messages that do not need ANSI/Unicode conversion.
+struct UserCallProc {
+    u64 handle, hwnd, proc;
+    u16 next;
+};
+static_assert(offsetof(UserCallProc, proc) == 0x10);
+
 struct UserShared {
     static constexpr u32 capacity = 0x10000;
     static constexpr u32 window_type = 1;
     static constexpr u32 menu_type = 2;
     static constexpr u32 cursor_type = 3; // HICON and HCURSOR
+    static constexpr u32 callproc_type = 7;
     static constexpr u32 monitor_type = 12;
     static constexpr u32 event_hook_type = 15;
     static constexpr u32 monitor_limit = 64;
@@ -225,6 +234,7 @@ struct UserShared {
     FrameMode frame_mode;
     u32 glyph_banks;
     CaptionGlyphs caption_glyphs[8];
+    UserCallProc callprocs[capacity];
 };
 static_assert(offsetof(UserShared, class_atoms) == 0x364 && offsetof(UserShared, buttons) == 0x3a4);
 static_assert(offsetof(UserShared, ansi_to_oem) == 0x664 && offsetof(UserShared, metrics) == 0x768);

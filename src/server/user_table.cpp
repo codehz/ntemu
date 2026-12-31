@@ -426,6 +426,30 @@ u32 UserTable::create_window(const WindowInfo& info, u32 extra, u64 client_extra
     return handle;
 }
 
+u32 UserTable::get_call_proc(const WindowInfo& window) {
+    auto& head = callproc_heads_[window.hwnd];
+    for (u16 i = head; i; i = view_->callprocs[i].next) {
+        auto& saved = view_->callprocs[i];
+        if (saved.proc == window.proc) return 0xffff0000u | i;
+    }
+    auto handle = allocate();
+    if (!handle) return 0;
+    u16 index = u16(handle);
+    auto& entry = view_->entries[index];
+    view_->callprocs[index] = {handle, window.hwnd, window.proc, head};
+    head = index;
+    entry.owner = window.tid;
+    entry.desktop = window.pid;
+    entry.offset = offsetof(UserShared, callprocs) + index * sizeof(UserCallProc);
+    __atomic_store_n(&entry.state, (handle & 0xffff0000u) | UserShared::callproc_type, __ATOMIC_RELEASE);
+    return 0xffff0000u | index;
+}
+
+u64 UserTable::resolve_call_proc(u64 hwnd, u16 index) const {
+    auto& saved = view_->callprocs[index];
+    return saved.hwnd == hwnd && offset(saved.handle, UserShared::callproc_type) ? saved.proc : 0;
+}
+
 void UserTable::update_window(const WindowInfo& info) {
     auto at = offset(info.hwnd, UserShared::window_type);
     if (at && window_at(at).pid == info.pid) populate(window_at(at), info);
@@ -447,12 +471,22 @@ void UserTable::release(u16 index) {
     entry.offset = free_;
     free_ = index;
     if (type == UserShared::window_type) {
+        auto head = callproc_heads_.extract(view_->windows[index].handle);
+        if (head) {
+            for (u16 i = head.mapped(); i;) {
+                auto next = view_->callprocs[i].next;
+                release(i);
+                i = next;
+            }
+        }
         if (view_->foreground == view_->windows[index].handle) set_foreground(0);
         // WindowStore tears down children and owned windows first.
         unlink_window(view_->windows[index]);
         view_->windows[index] = {};
         view_->foreign[index] = {};
         view_->classes[index] = {};
+    } else if (type == UserShared::callproc_type) {
+        view_->callprocs[index] = {};
     } else if (type == UserShared::cursor_type) {
         view_->private_cursors[index] = 0;
     } else if (type == UserShared::menu_type) {

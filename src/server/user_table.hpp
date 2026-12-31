@@ -120,6 +120,8 @@ public:
     bool destroy_cursor(u64 pid, u64 handle);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
+    u32 get_call_proc(const WindowInfo& window);
+    u64 resolve_call_proc(u64 hwnd, u16 index) const;
     void set_dialog(u64 hwnd, u64 pointer) {
         auto& w = view_->windows[u16(hwnd)];
         if (pointer) w.state |= 0x10000;
@@ -155,6 +157,7 @@ private:
     UserShared* view_ = nullptr;
     bool used_blocks_[512]{};
     std::unordered_map<u64, u64> menu_parents_; // submenu handle -> parent; never alias dwMenuData
+    std::unordered_map<u64, u16> callproc_heads_; // HWND -> saved procedures, including replaced ones
     u32 next_ = 1;
     u16 free_ = 0;
 };

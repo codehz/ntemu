@@ -314,6 +314,13 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     auto* node = lookup(in.hwnd);
     if (!node) return failure(invalid_window);
     auto& w = node->info;
+    if (req.op == GetCallProc) {
+        if (pid != w.pid) return failure(denied);
+        if (!req.value || req.value != w.proc || req.flags != 0x21) return failure(invalid_parameter);
+        reply.value = table.get_call_proc(w);
+        if (!reply.value) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
+        return reply;
+    }
     if (req.op == GetPlacement) {
         reply.window = w;
         reply.placement = node->placement.snapshot(w);
@@ -470,7 +477,16 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             if (!set || req.flags != 8) return failure(invalid_index);
             reply.value = table.exchange_theme_data(w.hwnd, value);
             return reply;
-        case -4: access(w.proc); break;
+        case -4:
+            if (set && (u32(value) >> 16) == 0xffff) {
+                auto proc = table.resolve_call_proc(w.hwnd, u16(value));
+                if (!proc) return failure(invalid_parameter);
+                reply.value = w.proc;
+                w.proc = proc;
+            } else {
+                access(w.proc);
+            }
+            break;
         case -6: access(w.instance); break;
         case -8:
             reply.value = w.parent ? w.parent : w.owner;
