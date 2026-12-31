@@ -119,6 +119,9 @@ API HANDLE SetThreadDpiAwarenessContext(HANDLE);
 API DWORD GetDpiForSystem(void);
 API DWORD GetDpiForWindow(HANDLE);
 API BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, unsigned);
+API BOOL EnableWindow(HANDLE, BOOL);
+API int GetWindowLongW(HANDLE, int);
+API int SetWindowLongW(HANDLE, int, int);
 API HANDLE BeginPaint(HANDLE, void*);
 API BOOL EndPaint(HANDLE, const void*);
 API BOOL InvalidateRect(HANDLE, const Bounds*, BOOL);
@@ -201,9 +204,22 @@ static void caption_pixels(BOOL dark) {
         int corner = GetPixel(dc, left, top) & 255;
         CHECK(dark ? (corner > 32 && corner < 50) : (corner > 220 && corner < 243));
         CHECK(GetPixel(dc, left+5, top) == (dark ? 0xffffff : 0));
+    }
+    CHECK(DefWindowProcW(hwnd, 0x86, 0, 0));
+    int faded = GetPixel(dc, left+5, top) & 255;
+    if (dpi >= 192) CHECK(dark ? (faded == 121) : (faded == 146));
+
+    // A modal owner is disabled, not its individual caption commands.
+    CHECK(!EnableWindow(hwnd, 0));
+    CHECK(DefWindowProcW(hwnd, 0x86, 0, 0));
+    CHECK((GetPixel(dc, left+5, top) & 255) == faded);
+    CHECK(EnableWindow(hwnd, 1));
+    if (dpi >= 192) {
+        int style = GetWindowLongW(hwnd, -16);
+        CHECK(SetWindowLongW(hwnd, -16, style & ~0x10000) == style); // no WS_MAXIMIZEBOX
         CHECK(DefWindowProcW(hwnd, 0x86, 0, 0));
-        int faded = GetPixel(dc, left+5, top) & 255;
-        CHECK(dark ? (faded == 121) : (faded == 146));
+        int disabled = GetPixel(dc, left+5, top) & 255;
+        CHECK(dark ? (face < disabled && disabled < faded) : (faded < disabled && disabled < face));
     }
     dark_caption(hwnd, 0);
     CHECK(DefWindowProcW(hwnd, 0x86, 1, 0));

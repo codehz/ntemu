@@ -406,8 +406,12 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
     return result;
 }
 
+bool caption_command_enabled(const WindowInfo& w, int i) {
+    return i ? caption_enabled(w, i) : system_close_enabled(w);
+}
+
 bool button_enabled(const WindowInfo& w, int i) {
-    return !(w.style & 0x08000000) && (i ? caption_enabled(w, i) : system_close_enabled(w));
+    return !(w.style & 0x08000000) && caption_command_enabled(w, i);
 }
 
 struct MoveSize {
@@ -508,13 +512,18 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
     if (m.caption && width > 2*b && height >= b + m.caption) {
         if (mode == FrameMode::Basic) f.basic = basic_style(w, active);
         f.layout = layout;
-        if (mode != FrameMode::Classic && hover.hwnd == w.hwnd) f.hot = hover.button;
+        if (mode != FrameMode::Classic && hover.hwnd == w.hwnd && !(w.style & 0x08000000))
+            f.hot = hover.button;
         const auto& wnd = user_view()->windows[u16(w.hwnd)];
         f.icon = wnd.small_icon ? wnd.small_icon : wnd.large_icon;
         if (!f.icon) f.icon = w.class_small_icon ? w.class_small_icon : w.class_large_icon;
         if (!f.icon) f.icon = user_view()->default_small_icon;
-        for (int i = 0; i < m.buttons; ++i)
-            f.states[i] = button_state(w, i) | (button_enabled(w, i) ? 0 : 0x100);
+        // A modal dialog blocks input to its owner, but DWM still draws the
+        // owner's normal glyphs at inactive opacity for available commands.
+        for (int i = 0; i < m.buttons; ++i) {
+            bool enabled = modern ? caption_command_enabled(w, i) : button_enabled(w, i);
+            f.states[i] = button_state(w, i) | (enabled ? 0 : 0x100);
+        }
         if (!modern) {
             const auto& colors = session_colors();
             menu_dc_color(dc, f.basic.background ? (active ? 0xffffff : 0xcccccc) : colors[active ? 9 : 19]);
