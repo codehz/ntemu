@@ -414,9 +414,8 @@ NTSYS(NtSetTimerResolution) {
 }
 
 NTSYS(NtAllocateLocallyUniqueId) {
-    static u64 next = 0x1000;
-    if (!c.arg(0)) return st::ACCESS_VIOLATION;
-    *gp<u64>(c.arg(0)) = next++;
+    if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    *gp<u64>(c.arg(0)) = client().allocate_luid();
     return st::SUCCESS;
 }
 

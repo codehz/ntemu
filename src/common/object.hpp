@@ -159,6 +159,7 @@ struct Thread : Object {
 struct Process : Object {
     u64 arena_base = 0, arena_size = 0; // broker-managed remote allocation range
     u32 session_id = 0;
+    u64 authentication_id = 0;
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
     u64 parent_pid = 0;
@@ -248,9 +249,8 @@ struct Port : Object {
 };
 
 struct Token : Object {
-    Token() : Object(ObjType::Token) {}
-    inline static std::atomic<u64> next_id{0x100000000ull};
-    const u64 token_id = next_id++;
+    explicit Token(u64 id) : Object(ObjType::Token), token_id(id) {}
+    const u64 token_id;
     u64 modified_id = token_id;
     u32 kind = 1, level = 0;
     u32 user_sid_len = 0;

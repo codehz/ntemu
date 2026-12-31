@@ -410,6 +410,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     auto proc_ptr = std::make_shared<Process>();
     proc_ptr->pid = ids.pid;
     proc_ptr->session_id = ids.session_id;
+    proc_ptr->authentication_id = ids.authentication_id;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
     proc_ptr->create_time = create_time;
@@ -757,6 +758,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ids.status = st::SUCCESS;
     ids.pid = ap.pid;
     ids.session_id = ap.session_id;
+    ids.authentication_id = ap.authentication_id;
     ids.active_console_id = ap.active_console_id;
     ids.tid = ap.tid;
     ids.proc_obj = ap.proc_obj;

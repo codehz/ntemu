@@ -353,6 +353,16 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::FactoryPacket:
         case Op::RemoveCompletion:
             return handle_sync(conn, op, in, in_fd);
+        case Op::AllocateLuids: {
+            if (in_fd >= 0) ::close(in_fd);
+            if (in_fd >= 0 || in.n) return reply_status(conn, st::INVALID_PARAMETER);
+            if (next_luid > UINT64_MAX - proto::kLuidBatch) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.w64(next_luid);
+            next_luid += proto::kLuidBatch;
+            return reply(conn, out);
+        }
         case Op::ConnectKsec:
         case Op::RegisterSecurityProvider:
             if (in_fd >= 0) ::close(in_fd);

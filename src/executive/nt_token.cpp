@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "key_security.hpp"
+#include "kernel_client.hpp"
 #include "boot.hpp"
 #include "fs.hpp"
 #include "log.hpp"
@@ -23,12 +24,14 @@ static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; //
 
 static std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
-        auto t = std::make_shared<Token>();
+        auto t = std::make_shared<Token>(client().allocate_luid());
         // Native service hosts also request a registry subject without a guest TEB.
-        if (auto owner = process_ref()) t->session_id = owner->session_id;
+        if (auto owner = process_ref()) {
+            t->session_id = owner->session_id;
+            t->authentication_id = owner->authentication_id;
+        }
         t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
         std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
-        t->authentication_id = g_config.local_system ? 0x3e7 : 0x1000;
         t->logon_reference = std::make_shared<const u64>(t->authentication_id);
         if (g_config.local_system) {
             t->state.privileges |= 1u << 7; // SeTcbPrivilege
@@ -353,7 +356,7 @@ NTSYS(NtAdjustPrivilegesToken) {
         if (!ok(status)) return status;
     }
     if (next.privileges != tok->state.privileges || next.available_privileges != tok->state.available_privileges)
-        tok->modified_id = Token::next_id++;
+        tok->modified_id = client().allocate_luid();
     tok->state = next;
     return s;
 }
@@ -395,7 +398,7 @@ NTSYS(NtAdjustGroupsToken) {
         auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups, tok->state.groups);
         if (!ok(status)) return status;
     }
-    if (next != tok->state.groups) tok->modified_id = Token::next_id++;
+    if (next != tok->state.groups) tok->modified_id = client().allocate_luid();
     tok->state.groups = next;
     return s;
 }
@@ -487,7 +490,7 @@ NTSYS(NtDuplicateToken) {
     }
     if (level > 3 || (tok->kind == 2 && (level > tok->level || (kind == 1 && tok->level < 2))))
         return 0xc00000a5; // STATUS_BAD_IMPERSONATION_LEVEL
-    auto copy = std::make_shared<Token>();
+    auto copy = std::make_shared<Token>(client().allocate_luid());
     copy->user_sid_len = tok->user_sid_len;
     std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
     copy->session_id = tok->session_id;

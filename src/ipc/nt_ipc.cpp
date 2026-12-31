@@ -604,11 +604,11 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     s = client().ipc(io, fd);
     if (!ok(s)) return s;
     if (!std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
-    auto token = std::make_shared<Token>();
+    auto token = std::make_shared<Token>(client().allocate_luid());
     token->kind = 2;
     token->level = io.security_level;
     token->session_id = io.id;
-    token->authentication_id = 0x1000; // the shared interactive logon (S-1-5-5-0-4096)
+    token->authentication_id = io.context;
     token->logon_reference = std::make_shared<const u64>(token->authentication_id);
     token->state.groups |= cm::logon_group;
     token->state.available_groups |= cm::logon_group;

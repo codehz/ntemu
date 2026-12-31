@@ -227,6 +227,7 @@ void Server::send_section_reply(Conn& conn, NTSTATUS status, u64 id, const Serve
 std::unique_ptr<ProcState> Server::make_proc_state() {
     auto ps = std::make_unique<ProcState>();
     ps->identity.assign(std::begin(cm::kUserSid), std::end(cm::kUserSid));
+    ps->authentication_id = 0x1000; // standalone desktop, matching cm::console_logon
     return ps;
 }
 

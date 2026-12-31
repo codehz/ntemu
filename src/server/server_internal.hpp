@@ -17,6 +17,7 @@ struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
     u64 instance_id = 0;
+    u64 next_luid = 0x1001; // 0x1000 is reserved for the standalone desktop.
     KernelState ss;
     std::map<u32, Presentation> displays;
     HostSupervisor theme, font;

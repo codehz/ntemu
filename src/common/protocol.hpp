@@ -76,7 +76,8 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 16; // Trust profile, event security, registry subject and inline IPC replies.
+constexpr u32 kProtocolVersion = 17; // Process authentication IDs and kernel-wide LUID allocation.
+constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
 struct CompletionSnapshot {
@@ -198,6 +199,7 @@ enum class Op : u32 {
     EventSecurity = 124, // u64 id, u32 mode (0=check, 1=query, 2=set), u32 value, u32 groups, u32 privileges, [SD] -> status, [granted|SD]
     RegisterSecurityProvider = 125, // no payload -> status
     ConnectKsec = 126, // register the authority with KsecDD
+    AllocateLuids = 127,
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

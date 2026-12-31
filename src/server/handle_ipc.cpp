@@ -456,6 +456,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         io.sid = source.identity;
         io.security_level = level;
         io.id = source.proc->session_id;
+        io.context = source.authentication_id;
         return st::SUCCESS;
     }
     if (io.action == A::Query) {

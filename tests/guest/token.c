@@ -10,6 +10,54 @@ __declspec(dllimport) DWORD NtAdjustGroupsToken(HANDLE, BYTE, void*, DWORD, void
 __declspec(dllimport) DWORD NtAccessCheck(void*, HANDLE, DWORD, DWORD*, void*, DWORD*, DWORD*, DWORD*);
 typedef DWORD (*QueryAttributes)(HANDLE, void*, DWORD, void*, DWORD, DWORD*);
 
+__declspec(dllimport) DWORD NtAllocateLocallyUniqueId(ULONG_PTR*);
+
+// The child shares the logon, but neither its token ID nor a newly
+// allocated LUID may collide with one allocated by the parent.
+static void check_luid_uniqueness(void) {
+    HANDLE token;
+    ULONG_PTR stats[7], fresh;
+    DWORD need;
+    if (NtOpenProcessTokenEx((HANDLE)-1, 8, 0, &token) ||
+        NtQueryInformationToken(token, 10, stats, sizeof(stats), &need) || need != sizeof(stats))
+        test_fail("luid: TokenStatistics\n", 21);
+    CloseHandle(token);
+    if (NtAllocateLocallyUniqueId(&fresh) || !stats[1] || !stats[0] || !fresh ||
+        stats[0] == stats[1] || stats[0] == fresh || stats[1] == fresh)
+        test_fail("luid: local collision\n", 22);
+    WORD value[49];
+    if (GetEnvironmentVariableW(L"NTEMU_LUID_PARENT", value, 49) == 48) {
+        ULONG_PTR parent[3] = {0};
+        for (unsigned i = 0; i < 48; ++i) parent[i / 16] = 16 * parent[i / 16] + value[i] - L'A';
+        if (parent[0] != stats[1]) test_fail("luid: wrong logon\n", 23);
+        for (unsigned i = 1; i < 3; ++i)
+            if (parent[i] == stats[0] || parent[i] == fresh) test_fail("luid: child collision\n", 24);
+        ExitProcess(0);
+    }
+    ULONG_PTR ids[] = {stats[1], stats[0], fresh};
+    for (unsigned i = 0; i < 48; ++i) value[i] = L'A' + ((ids[i / 16] >> (60 - 4 * (i % 16))) & 15);
+    value[48] = 0;
+    if (!SetEnvironmentVariableW(L"NTEMU_LUID_PARENT", value)) test_fail("luid: environment\n", 25);
+    char path[600], cmd[600];
+    struct STARTUPINFOA si;
+    struct PROCESS_INFORMATION pi;
+    test_sibling(path, sizeof(path), "token.exe");
+    test_copy(cmd, path);
+    test_zero(&si, sizeof(si));
+    test_zero(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    if (!CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi))
+        test_fail("luid: spawn child failed\n", 29);
+    DWORD wr = WaitForSingleObject(pi.hProcess, 5000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    SetEnvironmentVariableW(L"NTEMU_LUID_PARENT", 0);
+    if (wr != WAIT_OBJECT_0 || code != 0) test_fail("luid: child check failed\n", 30);
+}
+
+
 static DWORD query(HANDLE token, DWORD cls) {
     DWORD result, len;
     if (NtQueryInformationToken(token, cls, &result, 4, &len) || len != 4) test_fail("query\n", 1);
@@ -58,6 +106,7 @@ static DWORD __stdcall isolated(void* arg) {
 }
 
 void mainCRTStartup(void) {
+    check_luid_uniqueness();
     HANDLE self = (HANDLE)-2, primary, copy, opened, empty = 0;
     DWORD qos[3] = {12, 2, 0};
     ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};

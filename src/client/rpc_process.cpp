@@ -27,6 +27,7 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     out.auth = b.ids.auth;
     out.session_id = b.session.value;
     out.active_console_id = b.active.value;
+    out.authentication_id = b.authentication_id;
     out.desktop = std::move(b.desktop);
     return out;
 }
@@ -372,6 +373,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.session_id = b.session.value;
     out.parent_pid = b.parent.value;
     out.active_console_id = b.active.value;
+    out.authentication_id = b.authentication_id;
     out.create_time = b.create_time;
     out.image_path = std::move(b.image);
     out.cmdline = std::move(b.cmdline);

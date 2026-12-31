@@ -90,6 +90,8 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (authority) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     else if (identity != Identity::User)
         ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(identity == Identity::System ? 18 : identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
+    if (identity != Identity::User)
+        ps->authentication_id = identity == Identity::LocalService ? 0x3e5 : identity == Identity::NetworkService ? 0x3e4 : 0x3e7;
     ps->auth = make_token();
     if (authority) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
@@ -293,7 +295,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ss.acquire(pid, thread_obj);
             auto o = wire::success(wire::NewReply<true>{
                 {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
-                wire::Session{p->session_id}, wire::Session{ss.sessions.active_console_id}, ss.procs.at(pid)->desktop_name});
+                wire::Session{p->session_id}, wire::Session{ss.sessions.active_console_id},
+                ss.procs.at(pid)->authentication_id, ss.procs.at(pid)->desktop_name});
             reply(conn, o);
             break;
         }
@@ -651,8 +654,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[0] = console.input.value;
             ps->boot_std[1] = console.output.value;
             ps->boot_std[2] = console.error.value;
-            if (service) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
-            else {
+            if (service) {
+                ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+                ps->authentication_id = 0x3e7;
+            } else {
+                ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;
                 ps->ready_fd = notification;
             }
@@ -888,6 +894,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto o = wire::success(wire::AttachReply<true>{
                 {wire::Pid{pid}, wire::Tid{ps.initial_tid}, wire::ObjectId{ps.proc_obj}, wire::ObjectId{thread_obj}, ps.auth},
                 wire::Pid{ps.parent_pid}, wire::Session{ps.proc->session_id}, wire::Session{ss.sessions.active_console_id},
+                ps.authentication_id,
                 ps.create_time, ps.proc->image_path, ps.proc->command_line, ps.boot_cwd, ps.desktop_name,
                 tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},

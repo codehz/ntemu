@@ -525,6 +525,21 @@ NTSTATUS KernelClient::factory_packet(u64 port, u64 cookie, proto::FactoryPacket
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+u64 KernelClient::allocate_luid() {
+    // Each thread owns a disjoint range; gaps after thread exit are harmless.
+    static thread_local u64 next = 0, end = 0;
+    if (next == end) {
+        std::vector<u8> rsp;
+        call(Op::AllocateLuids, {}, rsp);
+        BufIn in(rsp);
+        auto status = in.r32();
+        next = in.r64();
+        if (!ok(status) || !in.ok || !next) fatal_connection("cannot allocate LUIDs");
+        end = next + proto::kLuidBatch;
+    }
+    return next++;
+}
+
 NTSTATUS KernelClient::register_security_provider(bool ksec) {
     std::vector<u8> rsp;
     call(ksec ? Op::ConnectKsec : Op::RegisterSecurityProvider, {}, rsp);

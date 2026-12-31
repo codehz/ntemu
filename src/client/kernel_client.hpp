@@ -36,6 +36,7 @@ struct UserReply {
 struct ProcIds {
     std::u16string desktop;
     u32 session_id = 0, active_console_id = 0;
+    u64 authentication_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
 };
@@ -57,6 +58,7 @@ struct CreateProcessInfo {
 
 struct AttachProcessInfo {
     u32 session_id = 0, active_console_id = 0;
+    u64 authentication_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
     u64 parent_pid = 0, create_time = 0;
@@ -288,6 +290,7 @@ public:
     NTSTATUS ensure_endpoint(const std::u16string& name);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
+    u64 allocate_luid();
     NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     bool read_proxy(u64 caller, ProxyConfig& cfg);

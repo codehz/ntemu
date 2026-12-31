@@ -57,18 +57,21 @@ template<bool B = false> struct NewReply {
     ProcessIds ids;
     Session session;
     Session active;
+    u64 authentication_id;
     Field<B, std::u16string> desktop;
 };
 template<bool B> inline void encode(BufOut& o, const NewReply<B>& r) {
     encode(o, r.ids);
     o.w32(r.session.value);
     o.w32(r.active.value);
+    o.w64(r.authentication_id);
     o.wstr(r.desktop);
 }
 inline void decode(BufIn& i, NewReply<>& r) {
     decode(i, r.ids);
     r.session = Session{i.r32()};
     r.active = Session{i.r32()};
+    r.authentication_id = i.r64();
     r.desktop = i.rstr();
 }
 
@@ -144,6 +147,7 @@ template<bool B = false> struct AttachReply {
     Pid parent;
     Session session;
     Session active;
+    u64 authentication_id;
     u64 create_time;
     Field<B, std::u16string> image;
     Field<B, std::u16string> cmdline;
@@ -160,6 +164,7 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     o.w64(r.parent.value);
     o.w32(r.session.value);
     o.w32(r.active.value);
+    o.w64(r.authentication_id);
     o.w64(r.create_time);
     o.wstr(r.image);
     o.wstr(r.cmdline);
@@ -176,6 +181,7 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     r.parent = Pid{i.r64()};
     r.session = Session{i.r32()};
     r.active = Session{i.r32()};
+    r.authentication_id = i.r64();
     r.create_time = i.r64();
     r.image = i.rstr();
     r.cmdline = i.rstr();
