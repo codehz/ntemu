@@ -61,7 +61,7 @@ FILES = [
     # Local search folders, structured storage and the simplified Chinese word breaker.
     "OneCoreCommonProxyStub.dll", "coml2.dll", "policymanager.dll", "mssvp.dll", "zh-CN/mssvp.dll.mui",
     "MSWB70804.dll", "NL7Data0804.dll", "NL7Lexicons0804.dll", "NL7Models0804.dll",
-    "actxprxy.dll", "atlthunk.dll", "OneCoreUAPCommonProxyStub.dll",
+    "actxprxy.dll", "atlthunk.dll",
     "Windows.Globalization.dll", "zh-CN/Windows.Globalization.dll.mui", "Windows.UI.dll",
     "twinapi.appcore.dll", "zh-CN/twinapi.appcore.dll.mui",
     "Windows.System.Launcher.dll", "zh-CN/Windows.System.Launcher.dll.mui",
