@@ -111,6 +111,7 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
     switch (req.index) {
     case ClipClose: clipboard_thread.reset(); break;
     case ClipEmpty:
+        r.window.hwnd = clipboard_owner;
         clipboard.clear();
         clipboard_owner = clipboard_window;
         clip_dirty = true;

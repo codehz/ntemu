@@ -87,11 +87,24 @@ NTSYS(NtUserOpenClipboard) {
 }
 
 NTSYS(NtUserEmptyClipboard) {
-    if (!submit(request(ClipEmpty))) return 0;
-    std::lock_guard lock(memory_mutex);
-    memory.clear();
-    formats.clear();
-    sequence = submit(request(ClipSequence));
+    auto reply = client().window(request(ClipEmpty));
+    if (reply.error) return fail(reply.error);
+    {
+        std::lock_guard lock(memory_mutex);
+        memory.clear();
+        formats.clear();
+        sequence = submit(request(ClipSequence));
+    }
+    // Even when the owner is unchanged, OLE needs WM_DESTROYCLIPBOARD to
+    // revoke the previous data object before publishing its replacement.
+    if (auto hwnd = reply.window.hwnd) {
+        auto target = messages::lookup(hwnd);
+        if (target.error) return 1;
+        auto done = [](Call&, u64) -> u64 { return 1; };
+        if (target.window.tid != t_self->tid)
+            return messages::send_remote(c, hwnd, 0x307, 0, 0, false, done);
+        return call_window_proc(c, target.window, 0x307, 0, 0, done);
+    }
     return 1;
 }
 
