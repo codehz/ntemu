@@ -101,7 +101,9 @@ std::vector<MenuRow> measure_rows(const std::vector<Item>& items) {
     rows.reserve(items.size());
     size_t first = 0;
     for (auto& item : items) {
-        u32 state = (item.enabled ? 0 : 0x84) | (item.checked ? 8 : 0);
+        // Convert MFS to ODS independently of the bar's activation state.
+        u32 state = (item.state & 3 ? 4 : 0) | ((item.state & 1) << 1) | (item.state & 8) |
+                    ((item.state & 0x1000) >> 7) | ((item.state & 0x100) >> 2) | ((item.state & 0x80) >> 7);
         if (item.type & menu_break_mask) first = rows.size();
         rows.push_back({item.id, state, item.data, first, item.custom()});
     }
@@ -314,6 +316,22 @@ u64 change(Call& c, u32 action) {
 }
 NTSYS(NtUserEnableMenuItem) { return change(c, 2); }
 NTSYS(NtUserCheckMenuItem) { return change(c, 3); }
+
+NTSYS(NtUserSetMenuDefaultItem) {
+    if (!valid_menu(c.arg(0))) return fail(1401);
+    return client().change_menu(c.arg(0), menu_default_action, c.arg32(1), c.flag(2) ? 0x400 : 0, {}, {}) ==
+           UINT32_MAX ? fail(1456) : 1;
+}
+
+NTSYS(NtUserHiliteMenuItem) {
+    auto target = window(c.arg(0));
+    if (target.error) return fail(target.error);
+    if (!valid_menu(c.arg(1))) return fail(1401);
+    if (client().change_menu(c.arg(1), menu_hilite_action, c.arg32(2), c.arg32(3), {}, {}) == UINT32_MAX)
+        return fail(1456);
+    if (target.window.menu != c.arg(1)) return 1;
+    return paint_frame(c, target.window, user_view()->foreground == target.window.hwnd, [](Call&, u64) { return 1; });
+}
 NTSYS(NtUserRemoveMenu) { return change(c, 4); }
 NTSYS(NtUserDeleteMenu) { return change(c, 5); }
 
@@ -430,18 +448,19 @@ struct Popup {
                 cairo_fill(cr);
                 continue;
             }
-            if (selected == i) {
+            bool highlight = selected == i || (item.state & 0x80);
+            if (highlight) {
                 color(cr, 29);
                 cairo_rectangle(cr, left, y, right - left, h);
                 cairo_fill(cr);
             }
             if (item.custom()) continue;
-            int ink = selected == i ? 14 : item.enabled ? 7 : 17;
+            int ink = highlight ? 14 : item.enabled ? 7 : 17;
             int top = item.text_top(y, h);
             runs.push_back({item.label.caption, left + px(menu_gutter), top, system_colors[ink],
-                            item.enabled, selected == i, cues ? item.label.mnemonic : -1});
+                            item.enabled, highlight, cues ? item.label.mnemonic : -1});
             if (item.shortcut) runs.push_back({item.label.shortcut, right - px(menu_arrow + item.shortcut),
-                                               top, system_colors[ink], item.enabled, selected == i});
+                                               top, system_colors[ink], item.enabled, highlight});
             color(cr, ink);
             if (item.checked && item.radio) {
                 cairo_arc(cr, left + px(10), mid, px(3), 0, 2 * std::numbers::pi);
@@ -1190,7 +1209,7 @@ static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surfa
         const auto& item = bar.items[i];
         auto r = bar.layout->rows[i].rect;
         int x = bounds.left + r.left, y = bounds.top + r.top;
-        bool selected = active && tracking->tab == int(i);
+        bool selected = (active && tracking->tab == int(i)) || (item.state & 0x80);
         if (selected) {
             color(cr, 29);
             cairo_rectangle(cr, x, y, r.right - r.left, item_height);

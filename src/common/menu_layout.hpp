@@ -17,6 +17,7 @@ struct MenuColumns {
     }
 };
 constexpr u32 menu_info_action = 6;
+constexpr u32 menu_default_action = 7, menu_hilite_action = 8;
 constexpr u32 menu_style_mask = 0xfc000000;
 constexpr u32 menu_break_mask = 0x60; // 0x20 MFT_MENUBARBREAK, 0x40 MFT_MENUBREAK
 constexpr int menu_column_gap = 4; // 96-DPI gap between popup columns; clients scale by DPI

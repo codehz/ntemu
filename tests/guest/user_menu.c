@@ -62,6 +62,9 @@ __declspec(dllimport) long SetWindowLongW(HANDLE, int, long);
 __declspec(dllimport) BOOL DrawMenuBar(HANDLE);
 __declspec(dllimport) BOOL SetMenuItemInfoW(HANDLE, DWORD, BOOL, void*);
 __declspec(dllimport) BOOL GetMenuItemInfoW(HANDLE, DWORD, BOOL, void*);
+__declspec(dllimport) BOOL SetMenuDefaultItem(HANDLE, DWORD, DWORD);
+__declspec(dllimport) DWORD GetMenuDefaultItem(HANDLE, DWORD, DWORD);
+__declspec(dllimport) BOOL HiliteMenuItem(HANDLE, HANDLE, DWORD, DWORD);
 __declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
 __declspec(dllimport) int FillRect(HANDLE, const int*, HANDLE);
 typedef struct {
@@ -95,6 +98,7 @@ static const DWORD od_widths[4] = {96, 72, 110, 90};
 static const DWORD od_heights[4] = {30, 24, 22, 22};
 static const DWORD od_colors[4] = {0x112233, 0x445566, 0x778899, 0x99aabb};
 static int od_test, od_uah_accepted, od_mutate, od_mutated;
+static DWORD od_state[4];
 static HANDLE od_menu;
 static int od_measured[4], od_uah_measured[4], od_drawn[4], od_uah_drawn[4];
 static int od_slot_by_id(DWORD id) {
@@ -278,6 +282,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         int s = od_slot_by_data((ULONG_PTR)item[14] | ((ULONG_PTR)item[15] << 32));
         CHECK(s >= 0 && item[0] == 1 && item[2] == od_ids[s] && item[3] == 1);
         CHECK(((HANDLE*)lp)[3] == od_menu);
+        od_state[s] = item[4];
         if (!od_uah_accepted) {
             CHECK(item[12] - item[10] >= od_widths[s]);
             CHECK(item[13] - item[11] == (s < 2 ? od_heights[s] : 19));
@@ -658,6 +663,11 @@ static void check_owner_draw(Create create, Create popup, Query destroy, Query c
     CHECK(AppendMenuW(bar, 0, 602, L"Bar callback"));
     od_info(bar, 601, 2, 0x100, 0);
     od_info(bar, 602, 3, 0, 1);
+    CHECK(SetMenuDefaultItem(bar, 601, 0) && GetMenuDefaultItem(bar, 1, 0) == 1);
+    CHECK(SetMenuDefaultItem(bar, 2, 1) && GetMenuDefaultItem(bar, 0, 0) == 602);
+    CHECK(SetMenuDefaultItem(bar, -1, 0) && GetMenuDefaultItem(bar, 0, 0) == (DWORD)-1);
+    CHECK(SetMenuDefaultItem(bar, 601, 0) && EnableMenuItem(bar, 601, 3) == 0);
+    CHECK(GetMenuDefaultItem(bar, 0, 0) == (DWORD)-1 && GetMenuDefaultItem(bar, 0, 1) == 601);
     od_menu = bar;
     od_reset();
     CHECK(SetMenu(hwnd, bar) && DrawMenuBar(hwnd));
@@ -668,6 +678,11 @@ static void check_owner_draw(Create create, Create popup, Query destroy, Query c
     CHECK(GetMenuItemRect(hwnd, bar, 2, r));
     if (!od_uah_accepted) CHECK(r[3] - r[1] == 19);
     CHECK(od_measured[2] && od_measured[3] && od_drawn[2] && od_drawn[3]);
+    CHECK((od_state[2] & 0x26) == 0x26);
+    CHECK(HiliteMenuItem(hwnd, bar, 602, 0x80) && (od_state[3] & 1));
+    info.mask = 1;
+    CHECK(GetMenuItemInfoW(bar, 602, 0, &info) && (info.state & 0x80));
+    CHECK(HiliteMenuItem(hwnd, bar, 2, 0x400) && !(od_state[3] & 1));
     if (od_uah_accepted)
         CHECK(od_uah_measured[2] && od_uah_measured[3] && od_uah_drawn[2] && od_uah_drawn[3]);
     HANDLE dc = GetWindowDC(hwnd);
@@ -771,7 +786,7 @@ void mainCRTStartup(void) {
         test_out("user_menu breaks ok\n");
         ExitProcess(0);
     }
-    if (!pixel_test) check_owner_draw(create, popup, destroy, count);
+    if (!pixel_test && !interactive) check_owner_draw(create, popup, destroy, count);
     if (pixel_test) {
         CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));
         if (dark) {

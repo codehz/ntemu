@@ -31,7 +31,21 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         apply(apply, m);
         return 1;
     }
-    if (action > 5) return UINT32_MAX;
+    if (action == menu_default_action) {
+        auto items = reinterpret_cast<UserMenuItem*>(base + m->items);
+        u32 index = pos;
+        if (pos != UINT32_MAX) {
+            if (!(flags & 0x400)) {
+                index = 0;
+                while (index < m->count && items[index].id != pos) ++index;
+            }
+            if (index >= m->count) return UINT32_MAX;
+        }
+        for (u32 i = 0; i < m->count; ++i)
+            items[i].state = (items[i].state & ~0x1000u) | (i == index ? 0x1000 : 0);
+        return 1;
+    }
+    if (action > 5 && action != menu_hilite_action) return UINT32_MAX;
     bool insert = action == 1;
     if (!(flags & 0x400) && pos != UINT32_MAX) {
         // A popup ID is only a fallback: a later command can have the
@@ -91,6 +105,10 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     auto& block = *reinterpret_cast<MenuBlock*>(base + m->items);
     auto items = block.items;
     auto& item = items[pos];
+    if (action == menu_hilite_action) {
+        item.state = (item.state & ~0x80u) | (flags & 0x80);
+        return 1;
+    }
     if (action == 2 || action == 3) {
         u32 mask = action == 2 ? 3 : 8;
         u32 old = item.state & mask;
@@ -155,7 +173,11 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         }
         item = {};
     }
-    if (flags & 1) item.state = v.state;
+    if (flags & 1) {
+        if (v.state & 0x1000)
+            for (u32 i = 0; i < m->count + insert; ++i) items[i].state &= ~0x1000u;
+        item.state = v.state;
+    }
     if (flags & 2) item.id = v.id;
     if (flags & 4) {
         if (item.submenu) menu_parents_.erase(menu(item.submenu)->handle);
