@@ -65,6 +65,9 @@ static void check_session(void) {
         test_fail("service_pe: TokenUser failed\n", 1);
     for (DWORD i = 0; i < sizeof(system); ++i)
         if (user.sid[i] != system[i]) test_fail("service_pe: not LocalSystem\n", 1);
+    struct { DWORD count; ULONG_PTR data[64]; } groups;
+    if (!GetTokenInformation(token, 28 /* TokenLogonSid */, &groups, sizeof(groups), &size) || groups.count)
+        test_fail("service_pe: unexpected interactive logon SID\n", 1);
     if (!CloseHandle(token)) test_fail("service_pe: close token failed\n", 1);
 }
 

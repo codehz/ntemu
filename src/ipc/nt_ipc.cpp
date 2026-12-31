@@ -486,6 +486,8 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     token->kind = 2;
     token->level = 1;
     token->session_id = process().session_id;
+    token->state.groups |= cm::logon_group;
+    token->state.available_groups |= cm::logon_group;
     token->user_sid_len = io.sid.size();
     std::memcpy(token->user_sid, io.sid.data(), io.sid.size());
     thread_ref()->impersonation.store(std::move(token));

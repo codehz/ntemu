@@ -10,7 +10,11 @@ inline constexpr u8 world[] = {1,1,0,0,0,0,0,1,0,0,0,0};
 inline constexpr u8 authenticated[] = {1,1,0,0,0,0,0,5,11,0,0,0};
 inline constexpr u8 users[] = {1,2,0,0,0,0,0,5,32,0,0,0,33,2,0,0};
 inline constexpr u8 admins[] = {1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
-inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins};
+// The single interactive logon is shared by the console user's processes.
+// Its S-1-5-5-X-Y SID is distinct from both the account and the session ID.
+inline constexpr u8 console_logon[] = {1,3,0,0,0,0,0,5,5,0,0,0,0,0,0,0,0,0x10,0,0};
+inline constexpr u32 logon_group = 1u << 4;
+inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins, console_logon};
 Subject effective_subject();
 struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};

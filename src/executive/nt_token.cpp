@@ -28,6 +28,10 @@ static std::shared_ptr<Token> current_primary_token() {
         if (auto owner = process_ref()) t->session_id = owner->session_id;
         t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
         std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
+        if (!g_config.local_system) {
+            t->state.groups |= cm::logon_group;
+            t->state.available_groups |= cm::logon_group;
+        }
         return t;
     }();
     return tok;
@@ -74,9 +78,11 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
     u32 offset = 8 + count * sizeof(TokenGroup);
     u32 need = offset;
     for (u32 bits = mask; bits; bits &= bits - 1) need += cm::group_sids[std::countr_zero(bits)].size();
+    auto& vm = AddressSpace::get();
+    if (ret && !vm.writable(reinterpret_cast<u64>(ret), sizeof(*ret))) return st::ACCESS_VIOLATION;
     if (ret) *ret = need;
     if (len < need) return st::BUFFER_TOO_SMALL;
-    if (!buf) return st::ACCESS_VIOLATION;
+    if (!vm.writable(buf, need)) return st::ACCESS_VIOLATION;
     *gp<u64>(buf) = count;
     auto out = gp<TokenGroup>(buf + 8);
     for (; mask; mask &= mask - 1) {
@@ -84,6 +90,7 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
         auto sid = cm::group_sids[index];
         // Enabled by default; unlike mandatory groups, Administrators can be disabled.
         u32 attrs = index == 3 ? 2u : 3u;
+        if ((1u << index) == cm::logon_group) attrs |= 0xc0000000; // SE_GROUP_LOGON_ID
         if (enabled & (1u << index)) attrs |= 4;
         *out++ = {buf + offset, attrs, 0};
         std::memcpy(gp<void>(buf + offset), sid.data(), sid.size());
@@ -205,9 +212,12 @@ NTSYS(NtQueryInformationToken) {
     switch (cls) {
         case 1:  // TokenUser
             return put_sid_info(buf, len, ret, tok->user_sid, tok->user_sid_len, 0, true, 16);
-        case 2: {
+        case 2:  // TokenGroups
+        case 28: { // TokenLogonSid
             auto state = tok->snapshot();
-            return put_groups(buf, len, ret, state.available_groups, state.groups);
+            u32 mask = state.available_groups;
+            if (cls == 28) mask &= cm::logon_group;
+            return put_groups(buf, len, ret, mask, state.groups);
         }
         case 3: {
             auto state = tok->snapshot();
@@ -337,16 +347,20 @@ NTSYS(NtAdjustGroupsToken) {
     if (c.flag(1)) {
         next = tok->state.available_groups;
     } else {
-        if (!c.arg(2)) return st::ACCESS_VIOLATION;
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(c.arg(2), 4)) return st::ACCESS_VIOLATION;
         u32 count = *gp<u32>(c.arg(2));
         if (count > (0xffffffffu - 8) / sizeof(TokenGroup)) return st::INVALID_PARAMETER;
+        if (!vm.readable(c.arg(2), 8 + count * sizeof(TokenGroup))) return st::ACCESS_VIOLATION;
         auto entries = gp<TokenGroup>(c.arg(2) + 8);
         for (u32 i = 0; i < count; ++i) {
             auto entry = entries[i];
-            if (!entry.sid) return st::ACCESS_VIOLATION;
+            if (!vm.readable(entry.sid, 8)) return st::ACCESS_VIOLATION;
+            size_t size = 8 + 4 * gp<u8>(entry.sid)[1];
+            if (!vm.readable(entry.sid, size)) return st::ACCESS_VIOLATION;
             u32 bit = 1;
             for (auto sid : cm::group_sids) {
-                if (!std::memcmp(gp<void>(entry.sid), sid.data(), sid.size())) break;
+                if (size == sid.size() && !std::memcmp(gp<void>(entry.sid), sid.data(), size)) break;
                 bit <<= 1;
             }
             if (!(tok->state.available_groups & bit)) s = not_all_assigned;
