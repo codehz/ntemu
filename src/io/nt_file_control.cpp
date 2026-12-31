@@ -130,22 +130,27 @@ NTSYS(NtDeviceIoControlFile) {
             if (header[0] != 0x1a2b3c4d) return st::INVALID_PARAMETER;
             if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
             LOG_TRACE("[ksec] configuration request %x", header[1]);
-            // Retain configuration notification registrations until device close.
-            if (header[1] == 0x10500 && inlen == 104) {
+            if ((header[1] == 0x10500 || header[1] == 0x10501) && inlen == 104) {
                 u64 handle;
                 std::memcpy(&handle, gp<void>(inbuf + 96), sizeof(handle));
                 auto notify = ref_as<Event>(handle, ObjType::Event, s);
                 if (!notify) return s;
                 {
                     std::lock_guard lk(f->mu);
-                    static_cast<KsecDevice&>(*f).notifications.push_back(std::move(notify));
+                    auto& list = static_cast<KsecDevice&>(*f).notifications;
+                    if (header[1] == 0x10500) list.push_back(std::move(notify));
+                    else {
+                        auto it = std::ranges::find(list, notify);
+                        if (it == list.end()) return st::NOT_FOUND;
+                        list.erase(it);
+                    }
                 }
                 complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, 0, !file_is_sync(*f));
                 return st::SUCCESS;
             }
-            if (header[1] == 0x20000) {
+            if (header[1] == 2 || header[1] == 0x20000 || header[1] == 0x10202 || header[1] == 0x10302) {
                 u64 bytes = 0;
-                s = resolve_providers(inbuf, inlen, outbuf, outlen, bytes);
+                s = query_cng_config(header[1], inbuf, inlen, outbuf, outlen, bytes);
                 if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
                 else if (s == st::BUFFER_OVERFLOW) put_iosb(iosb, s, bytes);
                 return s;

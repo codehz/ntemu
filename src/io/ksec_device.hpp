@@ -11,6 +11,6 @@ struct KsecDevice : File {
     std::vector<std::shared_ptr<Event>> notifications;
 };
 
-NTSTATUS resolve_providers(u64 input, u32 inlen, u64 output, u32 outlen, u64& written);
+NTSTATUS query_cng_config(u32 op, u64 input, u32 inlen, u64 output, u32 outlen, u64& written);
 
 }  // namespace nt

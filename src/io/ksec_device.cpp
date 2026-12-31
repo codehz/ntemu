@@ -28,9 +28,9 @@ struct ResolveRequest {
 };
 static_assert(sizeof(ResolveRequest) == 48);
 
-bool capture(u64 base, u32 size, u64 offset, Text& out) {
+bool capture(u64 base, u32 size, u64 offset, Text& out, size_t header = sizeof(ResolveRequest)) {
     if (offset == UINT64_MAX) return true;
-    if (offset < sizeof(ResolveRequest) || offset >= size || offset % 2) return false;
+    if (offset < header || offset >= size || offset % 2) return false;
     auto count = std::min<size_t>((size - offset) / 2, max_name + 1);
     out.resize(count);
     std::memcpy(out.data(), gp<void>(base + offset), count * 2);
@@ -177,37 +177,122 @@ struct Resolution {
     }
 };
 
+size_t append(std::vector<u64>& words, const Text& text) {
+    size_t index = words.size();
+    words.resize(index + text.size() / 4 + 1);
+    std::memcpy(words.data() + index, text.data(), text.size() * 2);
+    return index * 8;
+}
+
+u64 append_names(std::vector<u64>& words, const Names& names) {
+    if (names.empty()) return UINT64_MAX;
+    size_t index = words.size();
+    words.resize(index + names.size());
+    for (size_t i = 0; i < names.size(); ++i) words[index + i] = append(words, names[i]);
+    return index * 8;
+}
+
+// CRYPT_PROVIDER_REG contains an optional image for each requested mode.
+// Offsets inside the images are still relative to the top-level record.
+NTSTATUS registration(u64 input, u32 inlen, std::vector<u64>& words) {
+    struct Request {
+        u32 magic, op;
+        u64 provider;
+        u32 mode, interface;
+        u64 unused[2];
+    } request;
+    if (inlen < sizeof(request)) return st::INVALID_PARAMETER;
+    std::memcpy(&request, gp<void>(input), sizeof(request));
+    Text provider;
+    if (!request.mode || request.mode > 3 || !capture(input, inlen, request.provider, provider, sizeof(request)) ||
+        provider.empty()) return st::INVALID_PARAMETER;
+    Text base = u"Providers\\" + provider;
+    auto aliases = Key(base).strings(u"Aliases");
+    words = {aliases.size(), UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    words[1] = append_names(words, aliases);
+    for (u32 mode : {1u, 2u}) {
+        if (!(mode & request.mode)) continue;
+        Text path = base + (mode == 1 ? u"\\UM" : u"\\KM");
+        auto file = Key(path).strings(u"Image", 1);
+        if (file.size() != 1) continue;
+        std::vector<u32> ids;
+        if (request.interface) ids.push_back(request.interface);
+        else if (auto s = interfaces(path, ids); !ok(s)) return s;
+        std::vector<u64> records;
+        for (auto id : ids) {
+            Key key(path + u"\\" + interface_name(id));
+            auto functions = key.strings(u"Functions");
+            if (functions.empty()) continue;
+            auto flags = key.query(u"Flags");
+            u32 value = 0;
+            if (flags.type == 4 && flags.data.size() == 4) std::memcpy(&value, flags.data.data(), 4);
+            auto list = append_names(words, functions);
+            records.push_back(words.size() * 8);
+            words.insert(words.end(), {id | (u64(value) << 32), functions.size(), list});
+        }
+        if (records.empty()) continue;
+        auto image = append(words, file.front());
+        auto list = words.size() * 8;
+        words.insert(words.end(), records.begin(), records.end());
+        words[1 + mode] = words.size() * 8;
+        words.insert(words.end(), {image, records.size(), list});
+    }
+    return words[2] == UINT64_MAX && words[3] == UINT64_MAX ? st::NOT_FOUND : st::SUCCESS;
+}
+
+// BCryptEnumContextFunctions and BCryptEnumContextFunctionProviders use
+// the common configuration header, not the smaller ResolveProviders ABI.
+NTSTATUS enumerate(u32 op, u64 input, u32 inlen, std::vector<u64>& words) {
+    struct ContextRequest {
+        u32 magic, op, table, reserved;
+        u64 context;
+        u32 interface, padding;
+        u64 function, unused[8];
+    } request;
+    static_assert(sizeof(request) == 104);
+    if (inlen < sizeof(request)) return st::INVALID_PARAMETER;
+    std::memcpy(&request, gp<void>(input), sizeof(request));
+    Text context, function;
+    if (!request.interface || !capture(input, inlen, request.context, context, sizeof(request)) ||
+        !capture(input, inlen, request.function, function, sizeof(request)) ||
+        (op == 0x10302) != !function.empty()) return st::INVALID_PARAMETER;
+    if (request.table != 1) return st::NOT_SUPPORTED;
+    Text path = u"Configuration\\Local\\";
+    path += context.empty() ? u"Default" : context;
+    path += u"\\" + interface_name(request.interface);
+    if (!function.empty()) path += u"\\" + function;
+    auto names = Key(path).strings(function.empty() ? u"Functions" : u"Providers");
+    LOG_TRACE("[ksec] enumerate %s -> %zu", narrow(path).c_str(), names.size());
+    if (names.empty()) return st::NOT_FOUND;
+    words = {names.size(), 16};
+    append_names(words, names);
+    return st::SUCCESS;
+}
+
 // CRYPT_PROVIDER_REFS, its pointer array, then the individual x64 records.
 // bcrypt.dll rebases every non-null offset relative to the start of the reply.
 std::vector<u64> encode(const std::vector<Match>& matches) {
     std::vector<u64> words(2 + matches.size());
     words[0] = matches.size();
     words[1] = 16;
-    auto string = [&](const Text& text) {
-        size_t index = words.size();
-        words.resize(index + text.size() / 4 + 1);
-        std::memcpy(words.data() + index, text.data(), text.size() * 2);
-        return index * 8;
-    };
     auto image = [&](const Image* ref) -> u64 {
         if (!ref) return UINT64_MAX;
-        auto name = string(ref->file);
+        auto name = append(words, ref->file);
         auto offset = words.size() * 8;
         words.insert(words.end(), {name, ref->flags});
         return offset;
     };
     for (size_t i = 0; i < matches.size(); ++i) {
         auto& match = matches[i];
-        auto function = string(match.function), provider = string(match.provider);
+        auto function = append(words, match.function), provider = append(words, match.provider);
         auto user = image(match.user), kernel = image(match.kernel);
         words[2 + i] = words.size() * 8;
         words.insert(words.end(), {match.interface, function, provider, 0, UINT64_MAX, user, kernel});
     }
     return words;
 }
-}  // namespace
 
-NTSTATUS resolve_providers(u64 input, u32 inlen, u64 output, u32 outlen, u64& written) {
+NTSTATUS resolve(u64 input, u32 inlen, std::vector<u64>& reply) {
     ResolveRequest request;
     if (inlen < sizeof(request)) return st::INVALID_PARAMETER;
     std::memcpy(&request, gp<void>(input), sizeof(request));
@@ -221,8 +306,20 @@ NTSTATUS resolve_providers(u64 input, u32 inlen, u64 output, u32 outlen, u64& wr
     LOG_TRACE("[ksec] resolve %s/%x/%s/%s mode %x flags %x -> %x (%zu)", narrow(context).c_str(),
               request.interface, narrow(function).c_str(), narrow(provider).c_str(), request.mode,
               request.flags, status, resolution.matches.size());
+    if (ok(status)) reply = encode(resolution.matches);
+    return status;
+}
+}  // namespace
+
+NTSTATUS query_cng_config(u32 op, u64 input, u32 inlen, u64 output, u32 outlen, u64& written) {
+    std::vector<u64> reply;
+    NTSTATUS status;
+    switch (op) {
+        case 2: status = registration(input, inlen, reply); break;
+        case 0x20000: status = resolve(input, inlen, reply); break;
+        default: status = enumerate(op, input, inlen, reply); break;
+    }
     if (!ok(status)) return status;
-    auto reply = encode(resolution.matches);
     u32 size = reply.size() * sizeof(u64);
     if (outlen < 8) return st::BUFFER_TOO_SMALL;
     written = outlen < size ? 8 : size;

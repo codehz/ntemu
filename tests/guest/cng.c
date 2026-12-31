@@ -16,6 +16,13 @@ __declspec(dllimport) DWORD BCryptOpenAlgorithmProvider(HANDLE*, Text, Text, DWO
 __declspec(dllimport) DWORD BCryptCloseAlgorithmProvider(HANDLE, DWORD);
 __declspec(dllimport) void BCryptFreeBuffer(void*);
 typedef DWORD (*Resolve)(Text, DWORD, Text, Text, DWORD, DWORD, DWORD*, Providers**);
+typedef struct { DWORD count; Text* names; } Names;
+typedef DWORD (*EnumFunctions)(DWORD, Text, DWORD, DWORD*, Names**);
+typedef DWORD (*EnumProviders)(DWORD, Text, DWORD, Text, DWORD*, Names**);
+typedef struct { DWORD interface, flags; Names functions; } Interface;
+typedef struct { Text file; DWORD count; Interface** interfaces; } Registration;
+typedef struct { Names aliases; Registration *user, *kernel; } Provider;
+typedef DWORD (*Query)(Text, DWORD, DWORD, DWORD*, Provider**);
 
 static int equal(Text a, Text b) {
     if (!a || !b) return 0;
@@ -66,6 +73,26 @@ void mainCRTStartup(void) {
         !equal(result->refs[0]->provider, L"Microsoft SSL Protocol Provider") ||
         !equal(result->refs[0]->user->file, L"ncryptsslp.dll")) test_fail("SSL context", 11);
     BCryptFreeBuffer(result);
+    HANDLE bcrypt = GetModuleHandleA("bcrypt.dll");
+    EnumFunctions functions = (EnumFunctions)GetProcAddress(bcrypt, "BCryptEnumContextFunctions");
+    EnumProviders providers = (EnumProviders)GetProcAddress(bcrypt, "BCryptEnumContextFunctionProviders");
+    Names *list = 0, *order = 0;
+    if (!functions || functions(1, L"SSL", 0x10002, &size, &list) || !list || !list->count ||
+        !list->names[0] || !*list->names[0]) test_fail("SSL functions", 12);
+    BCryptFreeBuffer(list);
+    if (!providers || providers(1, L"Default", 5, L"DSA", &size, &order) || !order ||
+        !order->count || !equal(order->names[0], primitive)) test_fail("DSA providers", 13);
+    BCryptFreeBuffer(order);
+    Query query = (Query)GetProcAddress(bcrypt, "BCryptQueryProviderRegistration");
+    Provider* provider = 0;
+    if (!query || query(primitive, 3, 5, &size, &provider) || !provider || !provider->user ||
+        !equal(provider->user->file, L"bcryptprimitives.dll") || provider->user->count != 1 ||
+        provider->user->interfaces[0]->interface != 5) test_fail("provider registration", 14);
+    Names functions5 = provider->user->interfaces[0]->functions;
+    found = 0;
+    for (DWORD i = 0; i < functions5.count; ++i) found |= equal(functions5.names[i], L"DSA");
+    if (!found) test_fail("missing DSA", 15);
+    BCryptFreeBuffer(provider);
     test_out("cng ok\n");
     ExitProcess(0);
 }
