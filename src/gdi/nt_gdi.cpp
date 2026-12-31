@@ -3,7 +3,7 @@
 #include <unordered_map>
 #include <utility>
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "dpi.hpp"
 #include "log.hpp"
 #include "frame_geometry.hpp"

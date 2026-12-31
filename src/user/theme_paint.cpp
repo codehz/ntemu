@@ -1,6 +1,6 @@
 #include "theme_paint.hpp"
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "frame_geometry.hpp"
 #include "gdi/menu_gdi.hpp"

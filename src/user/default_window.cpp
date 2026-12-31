@@ -1,5 +1,5 @@
 #include "message_internal.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "user_thread.hpp"
 #include "user_cursor.hpp"

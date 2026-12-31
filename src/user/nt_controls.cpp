@@ -5,7 +5,7 @@
 #include <vector>
 #include "callback.hpp"
 #include "gdi/gdi.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"

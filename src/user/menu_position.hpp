@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <span>
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "position.hpp"
 #include "abi/user_shared.hpp"
 

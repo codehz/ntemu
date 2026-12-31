@@ -5,7 +5,7 @@
 #include <memory>
 #include <utility>
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "gdi.hpp"
 #include "gdi_dc.hpp"
 #include "gdi_objects.hpp"

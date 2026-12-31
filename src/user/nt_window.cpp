@@ -9,7 +9,7 @@
 #include "menu.hpp"
 #include "menu_layout.hpp"
 #include "position.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "vm.hpp"

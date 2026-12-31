@@ -130,6 +130,8 @@ add_executable(ntemu
     server/user_table.cpp
     server/window_store.cpp
     services/csr.cpp
+    services/csr_section.cpp
+    services/csr_sxs.cpp
     services/dns_rpc.cpp
     services/epm_rpc.cpp
     services/lsa_rpc.cpp
@@ -166,6 +168,7 @@ add_executable(ntemu
     user/nt_queue.cpp
     user/nt_theme.cpp
     user/nt_user_atom.cpp
+    user/nt_user_shared.cpp
     user/nt_user_thread.cpp
     user/nt_user_timer.cpp
     user/nt_window.cpp

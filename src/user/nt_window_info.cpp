@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "kernel_client.hpp"
 #include "syscall.hpp"

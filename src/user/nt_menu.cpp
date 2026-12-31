@@ -23,7 +23,7 @@
 #include "kernel_client.hpp"
 #include "surface.hpp"
 #include "paint_surface.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "user_wait.hpp"
 #include "vm.hpp"

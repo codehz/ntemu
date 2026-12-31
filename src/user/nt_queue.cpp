@@ -8,7 +8,7 @@
 #include "user_thread.hpp"
 #include "vm.hpp"
 #include "frame.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "protocol.hpp"
 

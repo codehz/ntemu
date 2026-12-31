@@ -10,7 +10,7 @@
 #include "position.hpp"
 #include "scroll.hpp"
 #include "surface.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "abi/user_shared.hpp"
 #include "vm.hpp"
 

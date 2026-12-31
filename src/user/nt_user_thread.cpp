@@ -2,7 +2,7 @@
 #include "abi/environment.hpp"
 #include "boot.hpp"
 #include "callback.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "dpi.hpp"
 #include "syscall.hpp"
 #include "gdi/gdi.hpp"

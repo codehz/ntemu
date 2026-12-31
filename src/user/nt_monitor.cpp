@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "dpi.hpp"
 #include "position.hpp"
 #include "kernel_client.hpp"

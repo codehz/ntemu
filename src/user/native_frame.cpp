@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cstring>
 #include "boot.hpp"
-#include "csr.hpp"
+#include "user/user_view.hpp"
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "gdi/dib.hpp"
