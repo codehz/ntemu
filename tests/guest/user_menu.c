@@ -58,6 +58,7 @@ __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, void*, unsigned);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 static int pixel_test, dark;
+static int bar_measured, popup_measured;
 static HANDLE child, context_target, dynamic, hover_menu, captured;
 static LONG_PTR context_point;
 static DWORD hover_start;
@@ -112,7 +113,7 @@ static void check_bar_pixels(HANDLE host, HANDLE bar) {
     CHECK(ReleaseDC(host, dc));
 }
 
-static void check_popup_border(HANDLE dc) {
+static void check_popup_theme(HANDLE dc) {
     // MENU_POPUPBORDERS emits a 3x3 grid with one-pixel margins even at
     // 192 DPI. Compare its center scanline, not a DPI-scaled border width.
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
@@ -128,27 +129,44 @@ static void check_popup_border(HANDLE dc) {
     CHECK(pixels[3] != pixels[4]);
     CHECK(GetPixel(dc, 0, 20) == (pixels[3] & 0xffffff));
     CHECK(GetPixel(dc, 1, 20) == (pixels[4] & 0xffffff));
+    // Compare the original popup background and disabled-hot item to the
+    // same resources drawn independently. The gutter is a separate part.
+    long (*draw)(HANDLE, HANDLE, int, int, const long*, const long*) = GetProcAddress(ux, "DrawThemeBackground");
+    DWORD background = GetPixel(dc, 2, 20), edge = GetPixel(dc, 15, 70);
+    DWORD corner = GetPixel(dc, 15, 60), hot = GetPixel(dc, 48, 70);
+    DWORD line = GetPixel(dc, 48, 53);
+    CHECK(line == (dark ? 0x3e3e3e : 0xd7d7d7));
+    CHECK(GetPixel(dc, 48, 52) != line && GetPixel(dc, 48, 54) != line);
+    CHECK(GetPixel(dc, 20, 53) != line && GetPixel(dc, 21, 53) == line);
+    long reference[4] = {15, 60, 145, 104};
+    CHECK(draw && !draw(theme, dc, 9, 0, reference, 0));
+    CHECK(GetPixel(dc, 48, 70) == background);
+    CHECK(!draw(theme, dc, 27, 4, reference, 0));
+    CHECK(hot != background && hot == GetPixel(dc, 48, 70));
+    CHECK(edge == GetPixel(dc, 15, 70) && corner != edge && corner != hot);
     CHECK(!close(theme));
 }
 
 static void check_popup_pixels(void) {
-    HANDLE popup = GetCapture(), dc = GetDC(popup);
+    HANDLE popup = GetCapture(), dc = GetWindowDC(popup);
     CHECK(popup && dc);
     // 192 DPI, first row checked, third row disabled and under the pointer.
-    DWORD fill = dark ? 0x2c2c2c : 0xf9f9f9;
-    DWORD line = dark ? 0x3e3e3e : 0xd7d7d7, hot = dark ? 0x353535 : 0xf0f0f0;
-    check_popup_border(dc);
-    CHECK(GetPixel(dc, 2, 20) == fill && GetPixel(dc, 10, 15) == fill);
-    CHECK(GetPixel(dc, 14, 53) == fill && GetPixel(dc, 15, 53) == line);
-    CHECK(GetPixel(dc, 15, 52) == fill && GetPixel(dc, 15, 54) == fill);
-    CHECK(GetPixel(dc, 9, 60) == fill && GetPixel(dc, 20, 60) == hot);
-    CHECK(GetPixel(dc, 9, 70) == hot && GetPixel(dc, 8, 70) == fill);
+    check_popup_theme(dc);
     CHECK(ReleaseDC(popup, dc));
     pixel_test = 0;
     CHECK(EndMenu());
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (pixel_test && msg == 0x94) { // WM_UAHMEASUREMENUITEM: outputs in the guest packet
+        LONG_PTR result = DefWindowProcW(hwnd, msg, wp, lp);
+        const DWORD *measure = (const DWORD*)lp;
+        if (measure[0x38 / 4] == 0) {
+            if (measure[0x30 / 4] & 1) popup_measured = measure[4] && measure[0x4c / 4];
+            else bar_measured = measure[3] && measure[4] && measure[0x44 / 4];
+        }
+        return result;
+    }
     if (pixel_test && msg == 0x113) {
         CHECK(KillTimer(hwnd, wp));
         if (wp == 46) {
@@ -266,9 +284,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             CHECK(rows[i][0] == 30 + inset_x && rows[i][2] == rows[0][2]);
             CHECK(rows[i][1] == (i ? rows[i - 1][3] : 50 + inset_y));
         }
-        long bounds[4];
-        CHECK(GetClientRect(GetCapture(), bounds));
-        CHECK(bounds[2] == rows[0][2] - 30 + inset_x && bounds[3] == rows[3][3] - 50 + inset_y);
+        long bounds[4], origin[2] = {0};
+        CHECK(GetClientRect(GetCapture(), bounds) && ClientToScreen(GetCapture(), origin));
+        int outline = inset_x == 3 ? 0 : 1;
+        CHECK(origin[0] == 30 + outline && origin[1] == 50 + outline);
+        CHECK(origin[0] + bounds[2] == rows[0][2] + inset_x - outline);
+        CHECK(origin[1] + bounds[3] == rows[3][3] + inset_y - outline);
         long separator = rows[1][3] - rows[1][1];
         CHECK(separator < rows[0][3] - rows[0][1] && separator < rows[2][3] - rows[2][1]);
         CHECK(!GetMenuItemRect(0, file, 4, invalid));
@@ -381,6 +402,7 @@ void mainCRTStartup(void) {
         CHECK(host && CheckMenuItem(file, 101, 8) == 0 && SetTimer(host, 46, 20, 0));
         check_bar_pixels(host, bar);
         CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, host, 0) && !pixel_test);
+        CHECK(bar_measured && popup_measured);
         CHECK(DestroyWindow(host));
         test_out("menu pixels ok\n");
         ExitProcess(0);

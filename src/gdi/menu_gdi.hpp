@@ -13,6 +13,8 @@ void menu_text_draw(cairo_t* cr, std::u16string_view text, int x, int y, u32 col
 
 // Use hwnd = 0 for measurement. The caller presents after releasing the DC.
 u32 acquire_menu_dc(u64 hwnd, bool frame, u32 dpi);
+u32 begin_menu_dc(u32 dc, u32 dpi);
+void end_menu_dc(u32 dc, u32 level);
 void menu_dc_color(u32 dc, u32 color);
 void release_menu_dc(u32 dc);
 }  // namespace nt

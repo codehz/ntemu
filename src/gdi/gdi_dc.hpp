@@ -82,4 +82,6 @@ struct DC {
 };
 
 DC* lookup_dc(u64 h);
+u32 save_dc(DC* dc);
+bool restore_dc(DC* dc, i64 level);
 }  // namespace nt::gdi_detail

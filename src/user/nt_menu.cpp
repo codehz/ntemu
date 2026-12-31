@@ -21,6 +21,7 @@
 #include "frame_geometry.hpp"
 #include "kernel_client.hpp"
 #include "surface.hpp"
+#include "paint_surface.hpp"
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
 #include "user_wait.hpp"
@@ -58,6 +59,11 @@ struct Item {
     MenuLabel label;
     int caption, shortcut, text_height;
     u32 dpi;
+    u64 data;
+    MenuRow row(WindowRect rect, bool selected, bool cues) const {
+        u32 state = (enabled ? 0 : 0x84) | (checked ? 8 : 0) | (selected ? 1 : 0) | (cues ? 0 : 0x100);
+        return {id, state, data, rect};
+    }
     int width() const { return frame_px(menu_tab_width(caption), dpi); }
     int text_top(int y, int height) const { return y + (height - text_height) / 2; }
     bool operator==(const Item&) const = default;
@@ -86,7 +92,7 @@ std::vector<Item> entries(u64 handle, u32 dpi) {
         auto text = reinterpret_cast<const char16_t*>(base + v.text);
         result.push_back({v.id, !separator && !(v.state & 3), bool(v.state & 8), bool(v.type & 0x200), separator, sub,
                           MenuLabel({text, v.length}), int(v.caption_width), int(v.shortcut_width),
-                          text_height ? text_height : int(v.text_height), dpi});
+                          text_height ? text_height : int(v.text_height), dpi, v.data});
     }
     return result;
 }
@@ -222,25 +228,6 @@ struct Canvas {
     ~Canvas() { cairo_destroy(cr); }
 };
 
-// Decoration and text use the same item state, even when two system
-// colors coincide. Classic colors remain available if UxTheme fails.
-u64 themed_menu(Call& c, std::shared_ptr<Surface> s, bool bar, u32 dpi, std::vector<ThemePart> parts,
-                std::vector<MenuRun> runs, WindowCompletion done, FrameClip clip = {}) {
-    return paint_menu_theme(c, s, dpi, parts,
-        [s, bar, dpi, clip, runs = std::move(runs), done = std::move(done)](Call& next, const ThemeInk* ink) mutable {
-            if (ink) {
-                for (auto& run : runs) {
-                    run.color = run.enabled ? (run.selected ? ink->hot : ink->normal)
-                                            : (run.selected ? ink->disabled_hot : ink->disabled);
-                }
-            }
-            // Sample the straight edge after UxTheme paints, not a system color
-            // or the parent window's accent. The backing store remains XRGB.
-            u32 border = !bar && ink ? s->pixels[s->width / 2] | 0xff000000u : 0;
-            return paint_menu_text(next, s, bar, dpi, std::move(runs), border, std::move(done), std::move(clip));
-        }, clip);
-}
-
 struct Popup {
     u64 menu = 0, popup = 0;
     int x, y, width = 0, selected = -1;
@@ -285,10 +272,29 @@ struct Popup {
         return -1;
     }
 
-    u64 draw(Call& c, bool cues, WindowCompletion done) {
+    u64 draw(Call& c, const WindowInfo& owner, bool cues, WindowCompletion done) {
         dirty = false;
         auto s = surface(popup);
         if (!s) return done(c, 0);
+        if (!themed) return classic(c, s, cues, std::move(done));
+        std::vector<MenuRow> rows;
+        rows.reserve(items.size());
+        // UAH uses a client DC; exclude the one-pixel nonclient outline.
+        int left = inset_x() - 1, right = width - inset_x() - 1, y = inset_y() - 1;
+        for (auto& item : items) {
+            int bottom = y + row_height(item);
+            rows.push_back(item.row({left, y, right, bottom}, selected == int(rows.size()), cues));
+            y = bottom;
+        }
+        return paint_menu_theme(c, owner, s, menu, std::move(rows),
+            [this, s, cues, done = std::move(done)](Call& next, u64 painted) mutable {
+                if (!painted) return classic(next, s, cues, std::move(done));
+                finish_surface(*s, SurfaceUpdate::Menu, s->pixels[s->width / 2] | 0xff000000u);
+                return done(next, 0);
+            });
+    }
+
+    u64 classic(Call& c, const std::shared_ptr<Surface>& s, bool cues, WindowCompletion done) const {
         Canvas canvas(*s);
         auto cr = canvas.cr;
         color(cr, 4); // COLOR_MENU
@@ -296,19 +302,11 @@ struct Popup {
         std::vector<MenuRun> runs;
         const auto& system_colors = session_colors();
         int left = inset_x(), right = width - left, y = inset_y();
-        std::vector<ThemePart> parts;
-        if (themed) {
-            int edge = px(1);
-            parts.push_back({10, 0, 0, 0, width, s->height}); // MENU_POPUPBORDERS
-            parts.push_back({9, 0, edge, edge, width - edge, s->height - edge});
-            parts.push_back({13, 0, left, y, left + px(gutter() - 2), s->height - y});
-        }
         cairo_set_line_width(cr, px(2));
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
             int h = row_height(item), mid = y + h / 2;
             if (item.separator) {
-                if (themed) parts.push_back({15, 0, left, y, right, y + h});
                 color(cr, 16);
                 cairo_rectangle(cr, left, mid, right - left, 1);
                 cairo_fill(cr);
@@ -317,18 +315,6 @@ struct Popup {
                 cairo_fill(cr);
                 y += h;
                 continue;
-            }
-            if (themed) {
-                int state = (item.enabled ? 1 : 3) + (selected == i);
-                parts.push_back({14, state, left, y, right, y + h}); // MENU_POPUPITEM
-                if (item.checked) {
-                    int mark_right = left + h;
-                    parts.push_back({12, item.enabled ? 2 : 1, left, y, mark_right, y + h});
-                    // MENU_POPUPCHECK: checkmark (1/2) or radio bullet (3/4).
-                    int mark = (item.radio ? 3 : 1) + !item.enabled;
-                    parts.push_back({11, mark, left, y, mark_right, y + h});
-                }
-                if (item.submenu) parts.push_back({16, item.enabled ? 1 : 2, right - px(menu_arrow), y, right, y + h});
             }
             if (selected == i) {
                 color(cr, 29);
@@ -363,7 +349,7 @@ struct Popup {
         cairo_set_line_width(cr, 1);
         cairo_rectangle(cr, .5, .5, width - 1, s->height - 1);
         cairo_stroke(cr);
-        return themed_menu(c, s, false, dpi, std::move(parts), std::move(runs), std::move(done));
+        return paint_menu_text(c, s, false, dpi, std::move(runs), 0, std::move(done));
     }
 };
 
@@ -448,6 +434,45 @@ struct Tracking {
 using Track = std::shared_ptr<Tracking>;
 thread_local Track tracking;
 
+struct BarInfo {
+    u32 size;
+    WindowRect rect;
+    u32 pad;
+    u64 menu, popup;
+    u32 focus, reserved;
+};
+static_assert(sizeof(BarInfo) == 48);
+
+NTSYS(NtUserGetMenuBarInfo) {
+    auto ptr = c.arg(3);
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(ptr, 4) || !vm.writable(ptr, sizeof(BarInfo))) return fail(998);
+    if (*gp<u32>(ptr) != sizeof(BarInfo)) return fail(87);
+    auto target = window(c.arg(0));
+    if (target.error) return fail(target.error);
+    auto& w = target.window;
+    if (c.arg32(1) != u32(-3) || !has_menu(w) || !valid_menu(w.menu)) return 0;
+    auto index = c.arg32(2);
+    auto f = frame_insets(w);
+    BarInfo info{};
+    info.size = sizeof(info);
+    info.menu = w.menu;
+    info.rect = {w.x + f.left, w.y + f.top - menu_bar_height(w.dpi), w.x + w.width - f.left, w.y + f.top - 1};
+    if (index) {
+        auto tabs = entries(w.menu, w.dpi);
+        if (index > tabs.size()) return fail(1456);
+        for (u32 i = 0; i + 1 < index; ++i) info.rect.left += tabs[i].width();
+        info.rect.right = info.rect.left + tabs[index - 1].width();
+    }
+    if (tracking && tracking->owner.hwnd == w.hwnd && tracking->root == w.menu) {
+        bool selected = !index || index == u32(tracking->tab + 1);
+        info.focus = 1 | (selected ? 2 : 0);
+        if (index && selected && !tracking->levels.empty()) info.popup = tracking->levels.front().popup;
+    }
+    *gp<BarInfo>(ptr) = info;
+    return 1;
+}
+
 NTSYS(NtUserGetMenuItemRect) {
     u64 handle = c.arg(1);
     if (!valid_menu(handle)) return fail(1401);
@@ -512,7 +537,7 @@ bool show(Tracking& t) {
     w.parent = t.owner.hwnd;
     w.dpi = p.dpi;
     w.dpi_context = t.owner.dpi_context;
-    w.style = 0x90000000;
+    w.style = 0x90000000 | (p.themed ? 0x800000 : 0); // one device pixel of nonclient menu border
     w.exstyle = 0x08000088;
     w.x = p.x;
     w.y = p.y;
@@ -604,8 +629,8 @@ void keyboard(Tracking& t, u32 key) {
 void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
     int sx = i16(m.lparam), sy = i16(m.lparam >> 16);
     if (source) {
-        sx += source->x;
-        sy += source->y;
+        sx += source->x + source->themed;
+        sy += source->y + source->themed;
     } else {
         auto target = window(m.hwnd);
         if (target.error) return;
@@ -701,7 +726,7 @@ u64 pump(Call& c, Track t) {
             return paint_frame(c, t->owner, user_view()->foreground == t->owner.hwnd, resume);
         }
         for (auto& level : t->levels)
-            if (level.dirty) return level.draw(c, t->cues, resume);
+            if (level.dirty) return level.draw(c, t->owner, t->cues, resume);
         if (!t->notices.empty()) {
             auto n = t->notices.front();
             t->notices.pop_front();
@@ -973,13 +998,13 @@ bool valid_menu(u64 handle) {
     return handle && shared && shared->menus[u16(handle)].handle == handle;
 }
 
-u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
-    auto f = frame_insets(w);
+static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surface>& s, WindowCompletion done,
+                       FrameClip clip, WindowRect bounds, bool cues) {
     int height = menu_bar_height(w.dpi);
-    int x = f.left, y = f.top - height;
+    int x = bounds.left, y = bounds.top;
     Canvas canvas(*s);
     auto cr = canvas.cr;
-    cairo_rectangle(cr, x, y, w.width - 2 * f.left, height);
+    cairo_rectangle(cr, x, y, bounds.right - x, height);
     cairo_clip(cr);
     clip_menu(cr, clip);
     color(cr, 30);
@@ -988,25 +1013,10 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
     bool active = tracking && tracking->owner.hwnd == w.hwnd;
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
-    std::vector<ThemePart> parts;
-    // UxTheme paints the bar and items into rcBar, then fills the remaining
-    // SM_CYMENU - SM_CYMENUSIZE strip independently. Never stretch the
-    // background's own bottom edge into that strip.
-    bool themed = theme_available();
     int item_height = menu_item_height(w.dpi);
-    if (themed) {
-        color(cr, 4); // COLOR_MENU
-        cairo_rectangle(cr, x, y + item_height, w.width - 2 * f.left, height - item_height);
-        cairo_fill(cr);
-        parts.push_back({7, 1, x, y, w.width - f.left, y + item_height});
-    }
     for (auto& item : entries(w.menu, w.dpi)) {
         bool selected = active && tracking->tab == index;
         ++index;
-        if (themed) {
-            int state = (item.enabled ? 1 : 4) + (selected ? 2 : 0);
-            parts.push_back({8, state, x, y, std::min(x + item.width(), w.width - f.left), y + item_height});
-        }
         if (selected) {
             color(cr, 29);
             cairo_rectangle(cr, x, y, item.width(), item_height);
@@ -1014,10 +1024,72 @@ u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCo
         }
         runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), item.text_top(y, item_height),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7], item.enabled, selected,
-                        active && tracking->cues ? item.label.mnemonic : -1});
+                        cues || (active && tracking->cues) ? item.label.mnemonic : -1});
         x += item.width();
     }
-    return themed_menu(c, s, true, w.dpi, std::move(parts), std::move(runs), std::move(done), std::move(clip));
+    return paint_menu_text(c, s, true, w.dpi, std::move(runs), 0, std::move(done), clip);
+}
+
+static u64 paint_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done,
+                     FrameClip clip, u32 dc, WindowRect bounds, bool cues) {
+    if (!theme_available()) return classic_bar(c, w, s, std::move(done), clip, bounds, cues);
+    int tab = -1;
+    if (tracking && tracking->owner.hwnd == w.hwnd) {
+        tab = tracking->tab;
+        cues |= tracking->cues;
+    }
+    // UxTheme fills the trailing SM_CYMENU strip itself on a borrowed DC.
+    int bottom = bounds.top + menu_item_height(w.dpi);
+    if (!dc) {
+        Canvas canvas(*s);
+        clip_menu(canvas.cr, clip);
+        color(canvas.cr, 4);
+        cairo_rectangle(canvas.cr, bounds.left, bottom, bounds.right - bounds.left, bounds.bottom - bottom);
+        cairo_fill(canvas.cr);
+    }
+    std::vector<MenuRow> rows;
+    int x = bounds.left;
+    for (auto& item : entries(w.menu, w.dpi)) {
+        int right = std::min(x + item.width(), bounds.right);
+        if (x >= right) break;
+        rows.push_back(item.row({x, bounds.top, right, bottom}, tab == int(rows.size()), cues));
+        x = right;
+    }
+    return paint_menu_theme(c, w, s, w.menu, std::move(rows),
+        [w, s, done = std::move(done), clip, dc, bounds, cues](Call& next, u64 painted) mutable {
+            if (!painted) return classic_bar(next, w, s, std::move(done), clip, bounds, cues);
+            if (!dc) finish_surface(*s, SurfaceUpdate::Frame);
+            return done(next, 0);
+        }, clip, dc);
+}
+
+u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
+    auto f = frame_insets(w);
+    WindowRect bounds{f.left, f.top - menu_bar_height(w.dpi), w.width - f.right, f.top};
+    return paint_bar(c, w, std::move(s), std::move(done), std::move(clip), 0, bounds, false);
+}
+
+NTSYS(NtUserCalcMenuBar) {
+    auto target = window(c.arg(0));
+    if (target.error || !has_menu(target.window)) return 0;
+    if (i32(c.arg32(1)) < 0 || i32(c.arg32(2)) < 0 || i32(c.arg32(3)) < 0) return fail(87);
+    if (c.arg(4) && !AddressSpace::get().readable(c.arg(4), sizeof(WindowRect))) return fail(998);
+    return menu_item_height(target.window.dpi);
+}
+
+NTSYS(NtUserPaintMenuBar) {
+    auto target = window(c.arg(0));
+    if (target.error || !has_menu(target.window) || !c.arg(1)) return 0;
+    auto s = surface(target.window.hwnd);
+    if (!s) return 0;
+    if (c.arg32(5) & ~1u) return fail(1004);
+    int x = c.arg32(2), inset = c.arg32(3), y = c.arg32(4);
+    if (x < 0 || inset < 0 || y < 0) return fail(87);
+    auto& w = target.window;
+    int height = menu_item_height(w.dpi);
+    if (x >= w.width - inset || y >= w.height) return 0;
+    return paint_bar(c, w, std::move(s), [height](Call&, u64) { return height; }, {}, c.arg32(1),
+                     {x, y, w.width - inset, y + height}, !c.flag(5));
 }
 
 u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {

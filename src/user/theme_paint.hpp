@@ -5,17 +5,17 @@
 #include <vector>
 
 namespace nt {
-// Coordinates are in the target window DC, not screen coordinates.
-struct ThemePart {
-    int part, state, left, top, right, bottom;
-};
-struct ThemeInk {
-    u32 normal, hot, disabled, disabled_hot;
-};
-using ThemeCompletion = std::function<u64(Call&, const ThemeInk*)>;
 bool theme_available();
 FrameMode frame_visual(const WindowInfo& w);
 u64 theme_module();
-u64 paint_menu_theme(Call&, const std::shared_ptr<Surface>&, u32 dpi,
-                     const std::vector<ThemePart>&, ThemeCompletion, FrameClip clip = {});
-}  // namespace nt
+
+struct MenuRow {
+    u32 id, state;
+    u64 data;
+    WindowRect rect;
+};
+// The owner receives UAH item messages. The popup owns its DC and nonclient
+// border; it has no application window procedure.
+u64 paint_menu_theme(Call&, const WindowInfo& owner, const std::shared_ptr<Surface>&, u64 menu,
+                     std::vector<MenuRow>, WindowCompletion, FrameClip clip = {}, u32 dc = 0);
+} // namespace nt

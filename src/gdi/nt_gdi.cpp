@@ -497,6 +497,15 @@ u64 acquire_dc(u64 hwnd, bool window) {
     return 0;
 }
 
+static void set_menu_font(DC* d, u32 dpi) {
+    // LPK caches linked faces by HFONT. Use the matching desktop font row
+    // rather than reusing a primary-monitor realization after a DPI change.
+    u32 row = 0;
+    if (dpi >= 96 && dpi % 24 == 0 && dpi / 24 - 3 < dpi_rows) row = dpi / 24 - 3;
+    d->attr->font = d->selected = stock_font_handle(message_font_slot + row);
+    d->attr->bk_mode = d->attr->opaque = 1; // TRANSPARENT
+}
+
 u32 acquire_menu_dc(u64 hwnd, bool frame, u32 dpi) {
     auto h = acquire_dc(hwnd, frame);
     auto guard = lock_gdi();
@@ -504,13 +513,23 @@ u32 acquire_menu_dc(u64 hwnd, bool frame, u32 dpi) {
     if (!d) return 0;
     d->submit = DC::Submit::MenuOwner;
     d->dpi = dpi;
-    // LPK caches linked faces by HFONT. Use the matching desktop font row
-    // rather than reusing a primary-monitor realization after a DPI change.
-    u32 row = 0;
-    if (dpi >= 96 && dpi % 24 == 0 && dpi / 24 - 3 < dpi_rows) row = dpi / 24 - 3;
-    d->attr->font = d->selected = stock_font_handle(message_font_slot + row);
-    d->attr->bk_mode = d->attr->opaque = 1; // TRANSPARENT
+    set_menu_font(d, dpi);
     return u32(h);
+}
+
+// PaintMenuBar borrows UxTheme's DC. Keep its font referenced and preserve
+// the caller's clip, text flags and selected objects across UAH callbacks.
+u32 begin_menu_dc(u32 h, u32 dpi) {
+    auto guard = lock_gdi();
+    auto d = lookup_dc(h);
+    auto level = save_dc(d);
+    if (level) set_menu_font(d, dpi);
+    return level;
+}
+
+void end_menu_dc(u32 h, u32 level) {
+    auto guard = lock_gdi();
+    restore_dc(lookup_dc(h), level);
 }
 
 void menu_dc_color(u32 h, u32 color) {

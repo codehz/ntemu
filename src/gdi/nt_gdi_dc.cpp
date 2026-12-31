@@ -8,19 +8,13 @@
 
 namespace nt {
 namespace gdi_detail {
-namespace {
-NTSYS(NtGdiSaveDC) {
-    auto guard = lock_gdi();
-    auto d = lookup_dc(c.arg(0));
+u32 save_dc(DC* d) {
     if (!d || d->saved.size() >= 65535) return 0;
     d->saved.push_back({*d->attr,d->image,d->selected,d->mapping});
     return d->saved.size();
 }
 
-NTSYS(NtGdiRestoreDC) {
-    auto guard = lock_gdi();
-    auto d = lookup_dc(c.arg(0));
-    i64 level = i32(c.arg32(1));
+bool restore_dc(DC* d, i64 level) {
     if (!d || !level) return 0;
     i64 index = level < 0 ? i64(d->saved.size()) + level : level - 1;
     if (index < 0 || index >= i64(d->saved.size())) return 0;
@@ -36,6 +30,17 @@ NTSYS(NtGdiRestoreDC) {
         d->clip = {0,0,image->width,image->height};
     }
     return 1;
+}
+
+namespace {
+NTSYS(NtGdiSaveDC) {
+    auto guard = lock_gdi();
+    return save_dc(lookup_dc(c.arg(0)));
+}
+
+NTSYS(NtGdiRestoreDC) {
+    auto guard = lock_gdi();
+    return restore_dc(lookup_dc(c.arg(0)), i32(c.arg32(1)));
 }
 
 // GDI32 writes origins and extents directly into the decoded DC_ATTR.
