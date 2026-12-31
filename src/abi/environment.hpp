@@ -29,6 +29,7 @@ constexpr u32 ClientInfo = 0x800;
 constexpr u32 ExpectedVersion = 0x810;
 constexpr u32 DesktopInfo = 0x820;
 constexpr u32 DesktopDelta = 0x828;
+constexpr u32 CurrentHook = 0x830, HookMask = 0x838, HookData = 0x858;
 constexpr u32 InputCache = 0x860;
 constexpr u32 KeyStateSerial = 0x870;
 constexpr u32 AsyncKeyStateSerial = 0x87c;

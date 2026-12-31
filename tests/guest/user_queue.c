@@ -42,6 +42,31 @@ static void __stdcall apc(ULONG_PTR value) { delivered = value; }
 
 static HANDLE start, ready;
 
+typedef long long (*Filter)(int, ULONG_PTR, MSG*);
+__declspec(dllimport) HANDLE SetWindowsHookExW(int, Filter, HANDLE, DWORD);
+__declspec(dllimport) BOOL UnhookWindowsHookEx(HANDLE);
+__declspec(dllimport) BOOL CallMsgFilterW(MSG*, int);
+__declspec(dllimport) long long CallNextHookEx(HANDLE, int, ULONG_PTR, MSG*);
+static HANDLE newest;
+static long long first_filter(int code, ULONG_PTR wp, MSG* msg) {
+    return code == 0 && !wp && msg->message == FIRST && msg->wParam == 19;
+}
+static long long last_filter(int code, ULONG_PTR wp, MSG* msg) {
+    CHECK(UnhookWindowsHookEx(newest));
+    msg->wParam = 19;
+    return CallNextHookEx(0, code, wp, msg);
+}
+static void check_filters(void) {
+    MSG msg = {0, FIRST, 7};
+    HANDLE first = SetWindowsHookExW(-1, first_filter, 0, GetCurrentThreadId());
+    newest = SetWindowsHookExW(-1, last_filter, 0, GetCurrentThreadId());
+    CHECK(first && newest && CallMsgFilterW(&msg, 0));
+    CHECK(msg.wParam == 7 && !CallMsgFilterW(&msg, 0));
+    CHECK(UnhookWindowsHookEx(first));
+    msg.wParam = 19;
+    CHECK(!CallMsgFilterW(&msg, 0));
+}
+
 typedef BOOL (*Receive)(MSG*, HANDLE, DWORD, DWORD, DWORD, BOOL);
 typedef BOOL (*Wait)(DWORD, DWORD);
 typedef struct { ULONG_PTR size; Receive receive; Wait wait; void* extra[2]; } Pump;
@@ -212,6 +237,7 @@ void mainCRTStartup(void) {
     CHECK(CloseHandle(ready));
     CHECK(CloseHandle(start));
     check_pump();
+    check_filters();
     test_out("user queue ok\n");
     ExitProcess(0);
 }

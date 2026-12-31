@@ -1,4 +1,6 @@
 #include <unistd.h>
+#include <atomic>
+#include <map>
 #include "abi/callbacks.hpp"
 #include "callback.hpp"
 #include "user_wait.hpp"
@@ -83,6 +85,93 @@ struct GuestMsg {
 };
 static_assert(sizeof(GuestMsg) == 48 && offsetof(GuestMsg, time) == 32);
 
+// Current-thread WH_MSGFILTER and WH_MOUSE only. No foreign process code,
+// global hooks or shared guest pointers. Never retain iterators over callbacks.
+struct Filter { u64 proc; bool ansi; };
+using Chain = std::map<u32, Filter>;
+thread_local Chain filters, mouse_hooks;
+thread_local u32 current_filter;
+thread_local bool current_mouse;
+
+struct MouseHook {
+    i32 x, y;
+    u64 hwnd;
+    u32 hit, pad;
+    u64 extra;
+    u32 mouse_data, reserved;
+};
+static_assert(sizeof(MouseHook) == 40);
+
+NTSYS(NtUserSetWindowsHookEx) {
+    const auto type = c.arg32(3);
+    if ((type != UINT32_MAX && type != 7) || c.arg32(2) != t_self->tid) return fail(50);
+    if (!c.arg(4)) return fail(1427);
+    attach_user_thread();
+    static std::atomic<u32> serial{0x50000000};
+    u32 id = ++serial;
+    auto& chain = type == 7 ? mouse_hooks : filters;
+    chain.emplace(id, Filter{c.arg(4), c.flag(5)});
+    *gp<u32>(t_self->teb + teb::HookMask) |= 1u << (type + 1);
+    return id;
+}
+
+NTSYS(NtUserUnhookWindowsHookEx) {
+    if (c.arg(0) != c.arg32(0)) return fail(1404);
+    auto& mask = *gp<u32>(t_self->teb + teb::HookMask);
+    if (filters.erase(c.arg32(0))) {
+        if (filters.empty()) mask &= ~1u;
+    } else if (mouse_hooks.erase(c.arg32(0))) {
+        if (mouse_hooks.empty()) mask &= ~0x100u;
+    } else return fail(1404);
+    return 1;
+}
+
+u64 filter_message(Call& c, bool mouse, u32 code, u64 wp, const void* msg, bool next, WindowCompletion resume = {}) {
+    const auto& chain = mouse ? mouse_hooks : filters;
+    auto it = next ? chain.lower_bound(current_filter) : chain.end();
+    if (it == chain.begin()) return 0;
+    --it;
+    struct Packet {
+        u32 code, pad;
+        u64 wp, proc, dispatcher;
+        GuestMsg msg;
+        u64 flags;
+    } packet{code, 0, wp, 0, it->second.proc, {}, 0};
+    static_assert(offsetof(Packet, msg) == 0x20 && sizeof(Packet) == 0x58);
+    std::memcpy(&packet.msg, msg, mouse ? sizeof(MouseHook) : sizeof(GuestMsg));
+    auto& hook = *gp<u64>(t_self->teb + teb::CurrentHook);
+    auto& data = *gp<u32>(t_self->teb + teb::HookData);
+    auto done = [previous = current_filter, was_mouse = current_mouse, hook, data,
+                 resume = std::move(resume)](Call& call, NTSTATUS s, u64 buf, u32 len) -> u64 {
+        current_mouse = was_mouse;
+        current_filter = previous;
+        *gp<u64>(t_self->teb + teb::CurrentHook) = hook;
+        *gp<u32>(t_self->teb + teb::HookData) = data;
+        u64 result = 0;
+        if (ok(s) && len == 24 && AddressSpace::get().readable(buf, len))
+            std::memcpy(&result, gp<void>(buf), sizeof(result));
+        return resume ? resume(call, result) : result;
+    };
+    current_filter = it->first;
+    current_mouse = mouse;
+    hook = current_filter;
+    data = (mouse ? 0x70000u : 0xffff0000u) | u32(it->second.ansi);
+    auto slot = mouse ? callback_slot::HookMouse : callback_slot::HookMessage;
+    auto status = dispatch_user_callback(c, slot, &packet, sizeof(packet), done);
+    return ok(status) ? 0 : done(c, status, 0, 0);
+}
+
+NTSYS(NtUserCallMsgFilter) {
+    if (!AddressSpace::get().readable(c.arg(0), sizeof(GuestMsg))) return fail(998);
+    return filter_message(c, false, c.arg32(1), 0, gp<void>(c.arg(0)), false);
+}
+
+NTSYS(NtUserCallNextHookEx) {
+    if (!current_filter) return 0;
+    if (!AddressSpace::get().readable(c.arg(2), current_mouse ? sizeof(MouseHook) : sizeof(GuestMsg))) return fail(998);
+    return filter_message(c, current_mouse, c.arg32(0), c.arg(1), gp<void>(c.arg(2)), true);
+}
+
 u64 receive(Call& c, bool blocking) {
     const u32 error = blocking ? UINT32_MAX : 0;
     u64 hwnd = c.arg(1);
@@ -141,6 +230,18 @@ u64 receive(Call& c, bool blocking) {
             std::memcpy(gp<void>(c.arg(0)), &msg, sizeof(msg));
             message_time = m.time;
             message_pos = u16(m.x) | (u32(m.y) << 16);
+            if (!mouse_hooks.empty() && m.hwnd && ((m.message >= 0x200 && m.message <= 0x20e) ||
+                                                   (m.message >= 0xa0 && m.message <= 0xad))) {
+                const u32 hit = m.message < 0x200 ? u16(m.wparam) : 1;
+                MouseHook event{m.x, m.y, m.hwnd, hit, 0, 0, u32(m.wparam) & 0xffff0000u, 0};
+                return filter_message(c, true, removed ? 0 : 3, m.message, &event, false,
+                    [blocking, removed, msg, hit](Call& next, u64 eaten) -> u64 {
+                        if (eaten) return removed ? receive(next, blocking) : 0;
+                        if (removed && (msg.message == 0xa0 || msg.message == 0x200))
+                            return frame_motion(next, msg.hwnd, msg.message == 0xa0 ? hit : 0);
+                        return 1;
+                    });
+            }
             if (removed && (m.message == 0xa0 || m.message == 0x200 || m.message == 0x2a2))
                 return frame_motion(c, m.hwnd, m.message == 0xa0 ? u16(m.wparam) : 0);
             if (removed && m.message == 0x15 && m.hwnd && m.cookie) {

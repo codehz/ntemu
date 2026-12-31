@@ -4,6 +4,8 @@
 // Current Win11 x64 profile. Reported OS build does not identify individual DLL revisions.
 namespace nt::callback_slot {
 constexpr u32 FnDword = 2;
+constexpr u32 HookMouse = 46;
+constexpr u32 HookMessage = 47;
 constexpr u32 SetDpiContext = 58;
 constexpr u32 PumpGetMessage = 73;
 constexpr u32 LoadLibrary = 75;
