@@ -484,6 +484,7 @@ NTSYS(NtQueryVolumeInformationFile) {
             switch (f->dev) {
                 case File::Dev::Pipe: type = 0x11; break;  // FILE_DEVICE_NAMED_PIPE
                 case File::Dev::Null: type = 0x15; break;  // FILE_DEVICE_NULL
+                case File::Dev::CmApi: type = 0x47; break;  // FILE_DEVICE_DEVAPI
                 case File::Dev::Console: type = 0x50; break;  // FILE_DEVICE_CONSOLE
                 default: break;
             }

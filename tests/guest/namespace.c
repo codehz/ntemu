@@ -10,6 +10,7 @@ NT NtOpenSymbolicLinkObject(HANDLE*, DWORD, Attr*);
 NT NtQueryDirectoryObject(HANDLE, void*, DWORD, BYTE, BYTE, DWORD*, DWORD*);
 NT NtCreateEvent(HANDLE*, DWORD, Attr*, DWORD, BYTE);
 NT NtOpenEvent(HANDLE*, DWORD, Attr*);
+NT NtQueryEvent(HANDLE, DWORD, void*, DWORD, DWORD*);
 #define CHECK(x) do { if (!(x)) test_fail("namespace failed\n", __LINE__); } while (0)
 #define BASE L"\\Sessions\\1\\BaseNamedObjects\\ntemu-ns"
 #define STR(s) {sizeof(s)-2, sizeof(s), s}
@@ -23,6 +24,12 @@ void mainCRTStartup(void) {
         CHECK(!NtOpenEvent(&h, 2, &full) && SetEvent(h));
         ExitProcess(0);
     }
+    Attr commit = OA(0, L"\\KernelObjects\\MaximumCommitCondition");
+    DWORD info[2];
+    CHECK(!NtOpenEvent(&h, 0x100001, &commit));
+    CHECK(!NtQueryEvent(h, 0, info, sizeof(info), 0) && !info[0] && !info[1]);
+    CHECK(WaitForSingleObject(h, 0) == WAIT_TIMEOUT && CloseHandle(h));
+    CHECK(!NtOpenEvent(&h, 0x100001, &commit) && CloseHandle(h));
     HANDLE root, ev, alias, a, b;
     Attr dir = OA(0, BASE);
     CHECK(!NtCreateDirectoryObject(&root, 15, &dir));

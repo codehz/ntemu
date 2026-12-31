@@ -122,18 +122,21 @@ void Server::init_namespace() {
         publish(prefix + u"\\Windows\\ApiPort", port);
     }
 
-    // Built-in services are ready at bootstrap. SCM clients should attempt
-    // the service connection immediately (unavailable services still fail).
-    auto ready_event = [&](const char16_t* path) {
+    auto notification_event = [&](const char16_t* path, bool signaled) {
         int dev = ntsync_device();
         if (dev < 0) return;
         auto event = std::make_shared<Event>();
-        event->sync_fd = ntsync::create_event(dev, true, true);
+        event->sync_fd = ntsync::create_event(dev, true, signaled);
         if (event->sync_fd >= 0) publish(path, event);
     };
-    ready_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED");
-    ready_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX");
-    ready_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done");
+    // SystemMemoryUsageInformation reports committed <= physical, limit = 2 * physical.
+    notification_event(u"\\KernelObjects\\MaximumCommitCondition", false);
+
+    // Built-in services are ready at bootstrap. SCM clients should attempt
+    // the service connection immediately (unavailable services still fail).
+    notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", true);
+    notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
+    notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {

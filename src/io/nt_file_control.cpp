@@ -67,6 +67,9 @@ NTSYS(NtDeviceIoControlFile) {
         else put_iosb(iosb, s, 0);
         return s;
     }
+    // CMApi opens independently of device enumeration. No PnP driver services
+    // these requests yet; reject before queuing or signaling a completion.
+    if (f->dev == File::Dev::CmApi) return st::INVALID_DEVICE_REQUEST;
     if (f->dev == File::Dev::MountMgr) {
         // IOCTL_MOUNTMGR_QUERY_DOS_VOLUME_PATH / PATHS: counted target name
         // in, MOUNTMGR_VOLUME_PATHS containing a UTF-16 MULTI_SZ out.
