@@ -86,20 +86,26 @@ static void test_tree(HWND parent, HANDLE images) {
     HWND tree = control(parent, L"SysTreeView32", 3, 1); // TVS_HASBUTTONS | TVS_HASLINES
     if (themed) {
         CHECK(GetWindowTheme(tree));
-        CHECK(SetWindowTheme(tree, L"Explorer", 0) == 0 && GetWindowTheme(tree));
         if (GetSysColor(5) == 0x202020) {
             HANDLE ux = GetModuleHandleA("uxtheme.dll");
             BYTE (*should_dark)(void) = GetProcAddress(ux, (const char*)132);
+            BYTE (*allow)(HWND, BYTE) = GetProcAddress(ux, (const char*)133);
             BYTE (*allowed)(HWND) = GetProcAddress(ux, (const char*)137);
             unsigned (*prefer)(unsigned) = GetProcAddress(ux, (const char*)135);
-            CHECK(should_dark && allowed && prefer && should_dark() && allowed(tree));
-            CHECK((DWORD)SendMessageW(tree, 0x111f, 0, 0) == GetSysColor(5)); // TVM_GETBKCOLOR
-            CHECK((DWORD)SendMessageW(tree, 0x1120, 0, 0) == GetSysColor(8)); // TVM_GETTEXTCOLOR
-            CHECK(prefer(3) == 2 && !should_dark()); // ForceLight
+            CHECK(should_dark && allow && allowed && prefer);
+            // A dark system palette is not an application or window opt-in.
+            CHECK(!allowed(tree) && prefer(3) == 0 && !should_dark());
             HWND other = control(parent, L"Button", 0, 9);
             CHECK(!should_dark() && DestroyWindow(other));
             CHECK(prefer(2) == 3 && should_dark());
+            allow(tree, 1);
+            CHECK(allowed(tree));
+            CHECK(SetWindowTheme(tree, L"Explorer", 0) == 0 && GetWindowTheme(tree));
+            allow(tree, 0);
+            CHECK(!allowed(tree));
+            CHECK(prefer(0) == 2);
         }
+        CHECK(SetWindowTheme(tree, L"Explorer", 0) == 0 && GetWindowTheme(tree));
     }
     CHECK(!SendMessageW(tree, 0x1109, 0, (LONG_PTR)images)); // TVM_SETIMAGELIST
     CHECK(SendMessageW(tree, 0x1108, 0, 0) == (LONG_PTR)images);
@@ -422,10 +428,7 @@ static void edit_borders(HWND parent) {
     CHECK(edit_edge(edit) != focused);
     EnableWindow(edit, 1);
     CHECK(SetWindowTheme(edit, L"", L"") == 0 && edit_edge(edit) == GetSysColor(20));
-    // Clearing an application override selects the default (light) class.
-    // Restore the original per-window class, including the dark opt-in.
-    const WORD* original = GetSysColor(5) == 0x202020 ? L"DarkTheme" : 0;
-    CHECK(SetWindowTheme(edit, original, 0) == 0 && edit_edge(edit) == normal);
+    CHECK(SetWindowTheme(edit, 0, 0) == 0 && edit_edge(edit) == normal);
     CHECK(DestroyWindow(edit) && DestroyWindow(ro));
 }
 #endif

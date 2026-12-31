@@ -16,7 +16,6 @@ using ThemeCompletion = std::function<u64(Call&, const ThemeInk*)>;
 bool theme_available();
 FrameMode frame_visual(const WindowInfo& w);
 u64 theme_module();
-u64 theme_control(Call&, const WindowInfo&, WindowCompletion);
 u64 paint_menu_theme(Call&, const std::shared_ptr<Surface>&, u32 dpi,
                      const std::vector<ThemePart>&, ThemeCompletion, FrameClip clip = {});
 }  // namespace nt

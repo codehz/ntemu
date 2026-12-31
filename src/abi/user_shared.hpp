@@ -217,7 +217,7 @@ struct UserShared {
     u64 private_cursors[capacity];
     ColorMode color_mode;
     bool system_dark;
-    u32 color_generation;
+    u32 reserved_color; // Preserve the shared theme image offsets.
     // Match publish_images: square BUTTON and MENU marks, scrollbar arrows,
     // caption glyphs, submenu arrows, scrollbar thumbs, then single-image grids.
     static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;

@@ -36,10 +36,9 @@ list(APPEND libs_user_ole libole32.a libshell32.a)
 list(APPEND libs_user_shell_notify libuser32.a libole32.a libshell32.a)
 list(APPEND libs_user_file_dialog libcomdlg32.a libcomctl32.a)
 list(APPEND libs_user_font_dialog libcomdlg32.a libuser32.a)
-foreach(name IN ITEMS user_common user_common6)
+foreach(name IN ITEMS user_common user_common6 user_theme)
     list(APPEND libs_${name} libcomctl32.a libuxtheme.a)
 endforeach()
-list(APPEND libs_user_theme libuxtheme.a)
 foreach(name IN ITEMS user_position user_gdi user_paint user_monitor user_seamless user_shape
         user_dpi user_dpi_pmv2 user_shortcut user_metrics user_icons user_branding user_font
         user_font_host user_enumfont user_glyph user_dib user_blit user_gradient user_dc

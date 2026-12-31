@@ -36,7 +36,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 - **搜索与筛选**：现代对话框默认按文件类型筛选。要查看图片，请先选“所有文件”。右上角搜索框支持当前目录的文件名搜索；未运行索引服务时会提示搜索较慢，首次查询还需生成用户的查询缓存。
 - **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `NTEMU_INSTANCE`，正常关闭程序，再用新 socket 和目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
 - **主题**：默认经典。`NTEMU_THEME=1` 启用 Aero 控件和 `NTEMU_FRAME=basic` 装饰。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。这不启用 DWM API。X11 缺少合成器时回退 Basic；高对比度或主题失效时回退经典。
-- **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 启动时优先于注册表设置。单设配色或边框不会启用主题，也不能保证所有应用自绘内容随之变色。
+- **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 启动时优先于注册表设置。单设配色或边框不会启用主题。`dark` 设置系统配色，不强制应用启用深色模式；公共控件和自绘区域可能仍为浅色。
 - **公共控件版本**：由应用或 DLL 的程序集清单选择，与 `NTEMU_THEME` 无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
 
 ## 输入与宿主数据共享

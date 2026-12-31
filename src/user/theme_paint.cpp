@@ -1,6 +1,5 @@
 #include "theme_paint.hpp"
 #include "frame_geometry.hpp"
-#include "boot.hpp"
 #include "csr.hpp"
 #include "gdi/menu_gdi.hpp"
 #include "gdi/gdi.hpp"
@@ -8,7 +7,6 @@
 #include "abi/user_shared.hpp"
 #include "vm.hpp"
 #include <cstring>
-#include <atomic>
 
 namespace nt {
 namespace {
@@ -88,32 +86,6 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     b->close(theme);
     return painted;
 }
-
-// Guest-only callback. Resolve the private ABI through the guest loader, not
-// host RVAs. The publisher accepts only the matching 26100.9444 UxTheme.
-__attribute__((ms_abi, no_stack_protector))
-u64 set_dark(u64 hwnd, u32 flags, u64 base, u64 loader) {
-    using Resolve = i32 (__attribute__((ms_abi)) *)(u64, void*, u32, void*);
-    auto resolve = reinterpret_cast<Resolve>(loader);
-    u32 (__attribute__((ms_abi)) *prefer)(u32);
-    u8 (__attribute__((ms_abi)) *allow)(u64, u8);
-    u8 (__attribute__((ms_abi)) *should_dark)();
-    i32 (__attribute__((ms_abi)) *set_theme)(u64, const char16_t*, const char16_t*);
-    if (resolve(base, nullptr, 135, &prefer) < 0 || resolve(base, nullptr, 133, &allow) < 0 ||
-        resolve(base, nullptr, 132, &should_dark) < 0 || resolve(base, nullptr, 196, &set_theme) < 0) return 0;
-    bool dark = !(flags & 16);
-    if (flags & 1) {
-        auto previous = prefer(dark ? 2 : 0);
-        if (previous && previous != 2) prefer(previous); // preserve explicit application policy
-    }
-    if (dark && !should_dark()) return 0;
-    allow(hwnd, dark);
-    if (!(flags & 2)) return 1;
-    // UxTheme adds DarkMode_ itself for opted-in windows, including when
-    // applications subsequently request Explorer via SetWindowTheme.
-    const char16_t explorer[] = u"Explorer", controls[] = u"DarkTheme";
-    return set_theme(hwnd, flags & 4 ? explorer : dark ? controls : nullptr, nullptr) == 0;
-}
 } // namespace
 
 u64 theme_module() {
@@ -132,42 +104,6 @@ bool theme_available() {
 
 FrameMode frame_visual(const WindowInfo& w) {
     return window_frame(w, user_view()->frame_mode);
-}
-
-// Update the process once per palette generation, and opt in each control.
-u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
-    auto base = theme_module();
-    if (!base || *gp<u32>(base + *gp<u32>(base + 60) + 8) != 0x2bcdff75) return done(c, 0);
-    static const auto loader = pe_export(g_ntdll.base, "LdrGetProcedureAddress");
-    if (!loader) return done(c, 0);
-    static std::atomic<u64> initialized{};
-    auto view = user_view();
-    u64 generation = base ^ view->color_generation;
-    u32 flags = initialized.exchange(generation) != generation ? 1 : 0;
-    if (view->color_mode != ColorMode::Dark) flags |= 16;
-    if (w.common_control) {
-        flags |= 2;
-        auto name = upcase(w.class_name);
-        if (name == u"SYSTREEVIEW32" || name == u"SYSLISTVIEW32") flags |= 4;
-        if (name == u"SYSTREEVIEW32") flags |= 8;
-    }
-    WindowInfo entry{};
-    entry.hwnd = w.hwnd;
-    entry.pid = w.pid;
-    entry.tid = w.tid;
-    entry.dpi = w.dpi;
-    entry.proc = reinterpret_cast<u64>(set_dark);
-    if (!(flags & 8)) return call_window_proc(c, entry, flags, base, loader, std::move(done));
-    // Explorer styles the selection and glyphs, but TreeView keeps separate
-    // item colors. Initialize them before returning the HWND to the caller.
-    return call_window_proc(c, entry, flags, base, loader,
-        [w, done = std::move(done)](Call& next, u64 dark) mutable {
-            if (!dark) return done(next, 0);
-            return call_window_proc(next, w, 0x111d, 0, session_colors()[5], // TVM_SETBKCOLOR
-                [w, done = std::move(done)](Call& c, u64) mutable {
-                    return call_window_proc(c, w, 0x111e, 0, session_colors()[8], std::move(done)); // TVM_SETTEXTCOLOR
-                });
-        });
 }
 
 u64 paint_menu_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi,

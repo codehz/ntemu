@@ -493,7 +493,7 @@ void NtSession::notify_theme(bool colors, bool theme) {
     for (auto hwnd : windows.request(all, *user_table, 0, 0, input_desktop).handles) {
         const auto* w = windows.get(hwnd);
         if (colors) {
-            post_display_message(*this, w->tid, {0x15, 0, 0, 0, hwnd, u64(theme)}); // WM_SYSCOLORCHANGE
+            post_display_message(*this, w->tid, {0x15, 0, 0, 0, hwnd}); // WM_SYSCOLORCHANGE
             post_display_message(*this, w->tid, {0x1a, 0, 0, 0, hwnd}); // WM_SETTINGCHANGE
         }
         if (theme) post_display_message(*this, w->tid, {0x31a, 0, 0, 0, hwnd});

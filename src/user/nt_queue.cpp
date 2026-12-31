@@ -7,7 +7,6 @@
 #include "message_internal.hpp"
 #include "user_thread.hpp"
 #include "vm.hpp"
-#include "theme_paint.hpp"
 #include "frame.hpp"
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
@@ -256,11 +255,6 @@ u64 receive(Call& c, bool blocking) {
             }
             if (removed && (m.message == 0xa0 || m.message == 0x200)) return mouse_motion(c, m);
             if (removed && m.message == 0x2a2) return frame_motion(c, m.hwnd, 0);
-            if (removed && m.message == 0x15 && m.hwnd && m.cookie) {
-                auto target = lookup(m.hwnd);
-                if (!target.error && target.window.tid == t_self->tid)
-                    return theme_control(c, target.window, [](Call&, u64) -> u64 { return 1; });
-            }
             return !blocking || m.message != 0x12;
         }
         if (!blocking) return 0;

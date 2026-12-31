@@ -13,8 +13,6 @@
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "image.hpp"
-#include "theme_paint.hpp"
-#include "system_colors.hpp"
 #include "log.hpp"
 
 namespace nt {
@@ -254,16 +252,9 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
                         auto finish = [hwnd](Call&, u64) -> u64 {
                             return live_classes.contains(hwnd) ? hwnd : 0;
                         };
-                        auto apply_theme = [hwnd, finish](Call& next, u64) -> u64 {
-                            if (!theme_available() || session_color_mode() != ColorMode::Dark) return finish(next, 0);
-                            WindowRequest lookup{WindowOp::Lookup};
-                            lookup.window.hwnd = hwnd;
-                            auto target = client().window(lookup);
-                            return target.error ? 0 : theme_control(next, target.window, finish);
-                        };
                         // Child controls receive their initial WM_SIZE even when
                         // the parent never changes their template dimensions.
-                        auto size_child = [hwnd, apply_theme](Call& c, u64) -> u64 {
+                        auto size_child = [hwnd, finish](Call& c, u64) -> u64 {
                             WindowRequest lookup{WindowOp::Lookup};
                             lookup.window.hwnd = hwnd;
                             auto target = client().window(lookup);
@@ -272,7 +263,7 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
                             auto f = frame_insets(w);
                             u32 size = u16(std::max(0, w.width - f.left - f.right)) |
                                        (u32(std::max(0, w.height - f.top - f.bottom)) << 16);
-                            return call_window_proc(c, w, 5, 0, size, apply_theme);
+                            return call_window_proc(c, w, 5, 0, size, finish);
                         };
                         auto& cls = *live_classes.at(hwnd).cls;
                         if (cls.fnid == 0x2a5 || (cls.atom == 0xc001 && cls.common_control)) {
@@ -283,7 +274,7 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
                             return call_window_proc(c, target.window, 0x30, control_font(), 0, size_child);
                         }
                         if (child) return size_child(c, 0);
-                        return apply_theme(c, 0);
+                        return finish(c, 0);
                     }
                     LOG_TRACE("[window] rejected %llx WM_CREATE", (unsigned long long)hwnd);
                     return retire(c, hwnd, true, 0);

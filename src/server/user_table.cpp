@@ -85,7 +85,6 @@ void UserTable::set_colors(ColorMode mode, bool system_dark, u32 accent) {
         double l = .2126 * linear(accent) + .7152 * linear(accent >> 8) + .0722 * linear(accent >> 16);
         palette[14] = l > .179 ? 0 : 0xffffff;
     }
-    if (!view_->color_generation || view_->color_mode != mode) ++view_->color_generation;
     view_->color_mode = mode;
     view_->system_dark = system_dark;
 }

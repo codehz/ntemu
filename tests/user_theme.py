@@ -161,14 +161,14 @@ with watch(dark, '--watch-colors', 'watching colors') as watcher:
     print(run(dict(dark, NTEMU_FRAME='basic'), seamless + ['--composited']), end='')
     print(run(dark, consumer + ['--native-dark']), end='')
     if run(dark, base + [fixture('user_common6'), '--aero']) != 'user_common ok\n':
-        raise RuntimeError('immersive controls failed')
-    print('immersive Explorer and application override ok')
+        raise RuntimeError('application control theme policy failed')
+    print('default and explicit application theme policies ok')
     for mode in ('light', 'high-contrast', 'dark'):
         run(dark, consumer + ['--signal-' + mode])
         expect(watcher, 'colors ok')
         if mode != 'dark':
             print(run(dark, seamless + ([] if mode == 'high-contrast' else ['--composited'])), end='')
-print('live dark -> light -> high contrast -> dark ok')
+print('live dark -> light -> high contrast -> dark and pre-dispatch control state ok')
 
 # No stop request: the built-in publisher must not keep an idle server alive.
 deadline = time.monotonic() + 10

@@ -113,6 +113,8 @@ typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; 
 API BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
 API LONG_PTR DispatchMessageW(const MSG*);
 API LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API LONG_PTR SendMessageW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
+API void InitCommonControls(void);
 API HANDLE SetThreadDpiAwarenessContext(HANDLE);
 API DWORD GetDpiForSystem(void);
 API DWORD GetDpiForWindow(HANDLE);
@@ -407,6 +409,11 @@ static void arrow_pixels(void) {
 static void watch_colors(void) {
     register_class(L"PaletteWatcher", DefWindowProcW);
     HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
+    InitCommonControls();
+    HANDLE tree = create_window(L"SysTreeView32", L"", hwnd);
+    HANDLE ux = GetModuleHandleA("uxtheme.dll");
+    unsigned (*prefer)(unsigned) = GetProcAddress(ux, (const char*)135);
+    CHECK(prefer && prefer(2) == 0); // Application explicitly selects ForceDark.
     HANDLE brush = GetSysColorBrush(5), dc = CreateCompatibleDC(0);
     Info info = {sizeof(info), 1, -1, 1, 32};
     DWORD* pixel = 0;
@@ -415,6 +422,16 @@ static void watch_colors(void) {
     test_out("watching colors\n");
     const DWORD colors[] = {0xffffff, 0, 0x202020};
     for (int step = 0; step < 3; ++step) {
+        SendMessageW(tree, 0x111d, 0, 0x345678); // TVM_SETBKCOLOR
+        SendMessageW(tree, 0x111e, 0, 0x876543); // TVM_SETTEXTCOLOR
+        // Inspect the queued notification before any window proc handles it.
+        MSG change;
+        CHECK(GetMessageW(&change, tree, 0x15, 0x15) > 0);
+        CHECK(change.hwnd == tree && change.msg == 0x15);
+        CHECK(prefer(2) == 2);
+        CHECK((DWORD)SendMessageW(tree, 0x111f, 0, 0) == 0x345678); // TVM_GETBKCOLOR
+        CHECK((DWORD)SendMessageW(tree, 0x1120, 0, 0) == 0x876543); // TVM_GETTEXTCOLOR
+        DispatchMessageW(&change);
         unsigned seen = 0;
         while (seen != 7) {
             MSG msg;
