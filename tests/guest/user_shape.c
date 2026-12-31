@@ -13,6 +13,36 @@ API int SetWindowRgn(HANDLE, HANDLE, BOOL);
 API int GetWindowRgn(HANDLE, HANDLE);
 API int GetWindowRgnBox(HANDLE, int*);
 API BOOL MoveWindow(HANDLE, int, int, int, int, BOOL);
+API BOOL UpdateLayeredWindow(HANDLE, HANDLE, const int*, const int*, HANDLE, const int*, DWORD, const DWORD*, DWORD);
+API BOOL GetWindowRect(HANDLE, int*);
+API HANDLE CreateCompatibleDC(HANDLE);
+API HANDLE CreateDIBSection(HANDLE, const DWORD*, DWORD, DWORD**, HANDLE, DWORD);
+API HANDLE SelectObject(HANDLE, HANDLE);
+API BOOL DeleteDC(HANDLE);
+API HANDLE GetDC(HANDLE);
+API int ReleaseDC(HANDLE, HANDLE);
+API DWORD GetPixel(HANDLE, int, int);
+
+static void layered_image(HANDLE hwnd) {
+    DWORD info[10] = {40, 4, (DWORD)-3, 0x200001}; // top-down 32-bit DIB
+    DWORD* bits = 0;
+    HANDLE src = CreateCompatibleDC(0);
+    HANDLE bitmap = CreateDIBSection(src, info, 0, &bits, 0, 0);
+    CHECK(src && bitmap && bits);
+    HANDLE old = SelectObject(src, bitmap);
+    bits[5] = 0x80604020; // premultiplied, offset (1,1)
+    int dst[] = {32, 24}, size[] = {3, 2}, origin[] = {1, 1}, rect[4];
+    DWORD blend = 0x01800000; // AC_SRC_ALPHA, half constant opacity
+    CHECK(UpdateLayeredWindow(hwnd, 0, dst, size, src, origin, 0, &blend, 2));
+    CHECK(GetWindowRect(hwnd, rect) && rect[0] == 32 && rect[1] == 24 && rect[2] == 35 && rect[3] == 26);
+    // Moving without a source must retain the last image and size.
+    dst[0] = 41;
+    CHECK(UpdateLayeredWindow(hwnd, 0, dst, 0, 0, 0, 0, 0, 0));
+    CHECK(GetWindowRect(hwnd, rect) && rect[0] == 41 && rect[2] == 44);
+    HANDLE dc = GetDC(hwnd);
+    CHECK(dc && GetPixel(dc, 0, 0) == 0x102030 && ReleaseDC(hwnd, dc));
+    CHECK(SelectObject(src, old) == bitmap && DeleteObject(bitmap) && DeleteDC(src));
+}
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
     return message == WM_NCCREATE;
@@ -59,6 +89,7 @@ void mainCRTStartup(void) {
     CHECK(GetWindowRgn(hwnd, copy) == 1 && !PtInRegion(copy, 2, 3));
     CHECK(SetWindowRgn(hwnd, 0, 0) && !GetWindowRgn(hwnd, copy));
     CHECK(DeleteObject(hole) && DeleteObject(copy));
+    layered_image(hwnd);
     CHECK(DestroyWindow(hwnd) && UnregisterClassW(name, instance));
     test_out("user_shape ok\n");
     ExitProcess(0);

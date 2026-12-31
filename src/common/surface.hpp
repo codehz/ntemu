@@ -8,7 +8,7 @@ namespace nt {
 enum class FrameAlpha : u64 { Unchanged, Opaque, Corners, CompositedActive, CompositedInactive };
 // Surface RPC suffix. Paint completion carries the cookie from BeginPaint.
 // Menu completion carries the opaque MENU_POPUPBORDERS color, or zero on fallback.
-enum class SurfaceUpdate : u32 { Damage, Frame, End, EndEmpty, Abort, Menu };
+enum class SurfaceUpdate : u32 { Damage, Frame, End, EndEmpty, Abort, Menu, Layered };
 struct Surface {
     u64 hwnd;
     int width, height;

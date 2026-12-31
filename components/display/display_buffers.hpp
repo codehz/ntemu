@@ -150,7 +150,7 @@ struct DisplayBuffers {
             for (auto& slot : slots) slot.stale = {};
         }
         source_visual = {p.frame_mode, p.style, p.exstyle, p.frame_color,
-                         p.frame_mode == FrameMode::Composited ? 0 : caption_alpha_side(state, p), p.role};
+                         p.frame_mode == FrameMode::Composited ? 0 : alpha_extent(state, p), p.role};
         caret = p.caret;
         caret_mask = p.caret_mask;
         Damage d = first ? Damage{0, 0, width, height} :
@@ -370,7 +370,7 @@ struct DisplayBuffers {
             if (scale.viewport) wp_viewport_set_destination(scale.viewport, lw, lh);
             else wl_surface_set_buffer_scale(surface, f);
             inset = m;
-            xdg_surface_set_window_geometry(role.shell, m, 0, lw - 2 * m, lh - m);
+            if (role.shell) xdg_surface_set_window_geometry(role.shell, m, 0, lw - 2 * m, lh - m);
         }
         wl_surface_damage(surface, damage.left, damage.top, damage.right - damage.left, damage.bottom - damage.top);
         if (!ready && front && role.resizing) pace(surface);

@@ -462,9 +462,40 @@ public:
         if (source) munmap(const_cast<u32*>(source), size_t(source_width) * source_height * sizeof(u32));
     }
 
+    // Without a compositor X ignores the alpha byte. Clip transparent
+    // pixels out of the drag image instead of showing a solid black box.
+    void drag_shape() {
+        auto ext = xcb_get_extension_data(connection, &xcb_shape_id);
+        if (!ext || !ext->present) return;
+        if (composited) {
+            xcb_shape_mask(connection, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING, drawable, 0, 0, XCB_NONE);
+            return;
+        }
+        std::vector<xcb_rectangle_t> runs;
+        auto op = XCB_SHAPE_SO_SET;
+        auto submit_runs = [&] {
+            xcb_shape_rectangles(connection, op, XCB_SHAPE_SK_BOUNDING, XCB_CLIP_ORDERING_UNSORTED,
+                                 drawable, 0, 0, runs.size(), runs.data());
+            runs.clear();
+            op = XCB_SHAPE_SO_UNION;
+        };
+        for (int y = 0; y < height; ++y) {
+            auto row = image + y * width;
+            for (int x = 0; x < width;) {
+                if (!(row[x] >> 24)) { ++x; continue; }
+                int start = x++;
+                while (x < width && (row[x] >> 24)) ++x;
+                runs.push_back({i16(start), i16(y), u16(x - start), 1});
+                if (runs.size() == 4096) submit_runs();
+            }
+        }
+        if (!runs.empty() || op == XCB_SHAPE_SO_SET) submit_runs();
+    }
+
     void composition(bool active) {
         if (active == composited) return;
         composited = active;
+        if (image && state->role == WindowRole::DragImage) drag_shape();
         if (image && frame.enabled()) {
             snapshot(0, 0, width, height);
             put(0, 0, width, height);
@@ -573,7 +604,7 @@ public:
                 h = p.height;
             }
         }
-        alpha_side = frame.enabled() ? 0 : caption_alpha_side(*state, p);
+        alpha_side = frame.enabled() ? 0 : alpha_extent(*state, p);
 
         auto edge = [&](int n) { return dpi.edge(n); };
         caret = {edge(p.caret.left), edge(p.caret.top), edge(p.caret.right), edge(p.caret.bottom)};
@@ -583,6 +614,7 @@ public:
         y = edge(y);
         if (x >= right || y >= bottom) return;
         snapshot(x, y, right - x, bottom - y);
+        if (!composited && state->role == WindowRole::DragImage) drag_shape();
         put(x, y, right - x, bottom - y);
     }
 

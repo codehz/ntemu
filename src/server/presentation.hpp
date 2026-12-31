@@ -45,7 +45,7 @@ private:
         i32 width = 0, height = 0;
         u32 render_dpi = 96;
         bool resizing = false, maximized = false;
-        bool caption_alpha = false;
+        bool caption_alpha = false, layered_alpha = false;
         WindowRole role{};
         FrameMode requested{}, painted_mode{};
         u32 frame_style{}, frame_exstyle{}, frame_color{};

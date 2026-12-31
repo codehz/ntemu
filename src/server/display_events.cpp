@@ -298,7 +298,9 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         }
         if (req.flags == 2 || set) { // WindowFromPoint and SetCursorPos ignore capture.
             if (conn.thread->desktop != session.input_desktop) return reply;
-            if (!set && (drag_hit.target || ole_capture)) {
+            // Zero means ordinary captured motion (including X11): hit-test
+            // the desktop. Only DragSurface supplies a target or explicit miss.
+            if (!set && drag_hit.target) {
                 auto* held = session.windows.get(capture);
                 if (held && held->tid == conn.tid &&
                     monitor_edge(drag_hit.x, held->dpi, req.window.dpi) == req.window.x &&

@@ -5,9 +5,10 @@
 #include <cstring>
 
 namespace nt {
-// Only the two upper border squares contain premultiplied theme pixels.
-// The rest of the surface is ordinary XRGB, including the caption text.
-inline int caption_alpha_side(const DisplayPacket& state, const DisplayPacket& pixels) {
+// Premultiplied pixels occupy the whole layered bitmap or just the upper
+// corner squares of a themed frame. Ordinary GDI pixels are XRGB.
+inline int alpha_extent(const DisplayPacket& state, const DisplayPacket& pixels) {
+    if (pixels.flags & DisplayPacket::LayeredAlpha) return std::max(pixels.width, pixels.height);
     if (!(pixels.flags & DisplayPacket::CaptionAlpha) || state.shaped ||
         (state.exstyle & 0x80000) || (state.style & 0x21000000)) return 0;
     auto m = frame_metrics(state.style, state.exstyle, pixels.render_dpi);

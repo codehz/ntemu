@@ -143,6 +143,7 @@ struct XHost {
     }
 
     bool unmanaged(WindowRole role) const {
+        if (role == WindowRole::DragImage) return true;
         const char* mode = getenv("NTEMU_X11_WINDOW_MODE");
         if (mode && !strcmp(mode, "managed")) return false;
         return temporary(role) || (mode && !strcmp(mode, "unmanaged"));
@@ -156,7 +157,7 @@ struct XHost {
         xcb_change_property(c, XCB_PROP_MODE_REPLACE, w.xid, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING,
                             8, identity.size() + 1, identity.c_str());
         property(w.xid, "_NET_WM_PID", XCB_ATOM_CARDINAL, {u32(getpid())});
-        static constexpr const char* types[] = {"NORMAL", "DIALOG", "UTILITY", "POPUP_MENU", "COMBO", "TOOLTIP"};
+        static constexpr const char* types[] = {"NORMAL", "DIALOG", "UTILITY", "POPUP_MENU", "COMBO", "TOOLTIP", "DND"};
         auto type = std::string("_NET_WM_WINDOW_TYPE_") + types[unsigned(p.role)];
         property(w.xid, "_NET_WM_WINDOW_TYPE", XCB_ATOM_ATOM, {atom(type.c_str())});
         property(w.xid, "_MOTIF_WM_HINTS", atom("_MOTIF_WM_HINTS"), {2, 0, 0, 0, 0});
@@ -551,6 +552,13 @@ struct XHost {
             auto it = handles.find(id);
             if (it == handles.end()) return;
             auto& w = windows.at(it->second);
+            // Override-redirect drag geometry is entirely guest-driven. A
+            // ConfigureNotify for an earlier move must not reposition it.
+            if (w.state.role == WindowRole::DragImage) {
+                w.actual_width = w.dpi.host(w.state.width);
+                w.actual_height = w.dpi.host(w.state.height);
+                return;
+            }
             w.configure = true;
             w.mapped |= type == XCB_MAP_NOTIFY;
 #ifdef HAVE_XCB_SYNC

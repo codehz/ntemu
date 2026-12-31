@@ -59,7 +59,7 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
     if (in.at != in.n) {
         update = static_cast<SurfaceUpdate>(in.r32());
         cookie = in.r64();
-        if (!generation || update > SurfaceUpdate::Menu) return srv.reply_status(conn, 87);
+        if (!generation || update > SurfaceUpdate::Layered) return srv.reply_status(conn, 87);
     }
     auto w = s.windows.get(hwnd);
     if (!in.ok || in.at != in.n || !w || !s.windows.on_desktop(hwnd, conn.thread->desktop) ||
@@ -88,6 +88,18 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
                 if (id == hwnd) v.client_ready = true;
             }
             return srv.reply_status(conn, 0);
+        }
+        if (update == SurfaceUpdate::Layered) {
+            if (!(w->exstyle & 0x80000) || w->layer_flags || width != v.width || height != v.height)
+                return srv.reply_status(conn, 87);
+            // UpdateLayeredWindow supplies the entire frame, not a WM_PAINT
+            // transaction. It also makes a pending drag image projectable.
+            v.resizing = false;
+            v.layered_alpha = true;
+            if (!v.mapped && v.ready && v.visible) {
+                this->update(srv, s, *w, v);
+                return srv.reply_status(conn, 0);
+            }
         }
         if (update == SurfaceUpdate::Menu) {
             if (v.role != WindowRole::Menu || width != v.width || height != v.height)
@@ -157,6 +169,7 @@ void Presentation::surface(Server& srv, NtSession& s, Conn& conn, BufIn& in) {
         v.height = w->height;
         v.generation = next_generation++;
         v.caption_alpha = false;
+        v.layered_alpha = false;
         v.painted_mode = FrameMode::Classic;
         v.frame_style = v.frame_exstyle = v.frame_color = 0;
     }

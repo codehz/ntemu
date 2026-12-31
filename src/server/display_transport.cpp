@@ -104,9 +104,11 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     p.revision = view.revision;
     p.generation = view.generation;
     if (p.kind == DisplayPacket::Pixels) {
-        if (view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
+        if (view.layered_alpha) p.flags |= DisplayPacket::LayeredAlpha;
+        else if (view.caption_alpha) p.flags |= DisplayPacket::CaptionAlpha;
         p.role = view.role;
-        p.frame_mode = view.role == WindowRole::Menu && view.frame_color ? view.requested : view.painted_mode;
+        p.frame_mode = view.layered_alpha ? FrameMode::Classic :
+                       view.role == WindowRole::Menu && view.frame_color ? view.requested : view.painted_mode;
         p.style = view.frame_style;
         p.exstyle = view.frame_exstyle;
         p.frame_color = view.frame_color;

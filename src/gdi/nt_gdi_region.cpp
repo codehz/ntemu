@@ -7,8 +7,13 @@
 #include "boot.hpp"
 #include "csr.hpp"
 #include "gdi.hpp"
+#include "gdi_dc.hpp"
+#include "gdi_objects.hpp"
+#include "gdi_raster.hpp"
+#include "raster_effects.hpp"
 #include "gdi_region.hpp"
 #include "kernel_client.hpp"
+#include "paint_surface.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -293,6 +298,83 @@ NTSYS(NtUserGetLayeredWindowAttributes) {
     if (key) *gp<u32>(key) = w.color_key;
     if (alpha) *gp<u8>(alpha) = w.alpha;
     if (flags) *gp<u32>(flags) = w.layer_flags;
+    return 1;
+}
+
+NTSYS(NtUserUpdateLayeredWindow) {
+    auto& vm = AddressSpace::get();
+    const u64 hwnd = c.arg(0), dst = c.arg(2), size = c.arg(3);
+    const u64 src = c.arg(4), origin = c.arg(5), blend = c.arg(7);
+    if ((dst && !vm.readable(dst, 8)) || (size && !vm.readable(size, 8)) ||
+        (origin && !vm.readable(origin, 8)) || (blend && !vm.readable(blend, 4))) return shape_error(998);
+
+    WindowRequest lookup{WindowOp::Lookup};
+    lookup.window.hwnd = hwnd;
+    auto window = client().window(lookup);
+    if (window.error) return shape_error(window.error);
+    const auto& w = window.window;
+    if (w.parent || !(w.exstyle & 0x80000) || w.layer_flags) return shape_error(87);
+    if (auto dest_dc = c.arg(1)) {
+        auto guard = lock_gdi();
+        if (!lookup_dc(dest_dc)) return shape_error(6);
+    }
+
+    i32 x = w.x, y = w.y, width = w.width, height = w.height;
+    if (dst) { auto p = gp<i32>(dst); x = p[0]; y = p[1]; }
+    if (size) {
+        auto p = gp<i32>(size);
+        width = p[0];
+        height = p[1];
+    }
+    auto position = [&]() -> u32 {
+        if (x == w.x && y == w.y && width == w.width && height == w.height) return 0;
+        WindowRequest req{WindowOp::Position};
+        req.window.hwnd = hwnd;
+        req.window.x = x;
+        req.window.y = y;
+        req.window.width = width;
+        req.window.height = height;
+        req.window.style = w.style;
+        req.window.exstyle = w.exstyle;
+        req.flags = 4 | 0x10; // SWP_NOZORDER | SWP_NOACTIVATE
+        return client().window(req).error;
+    };
+
+    // A move-only call retains the existing backing store.
+    if (!src) {
+        if (!dst || width != w.width || height != w.height) return shape_error(87);
+        auto error = position();
+        return error ? shape_error(error) : 1;
+    }
+    if (c.arg32(8) != 2 || !blend || width <= 0 || height <= 0 || i64(width) * height > (1ll << 26))
+        return shape_error(87); // ULW_ALPHA
+    const auto mode = *gp<u32>(blend);
+    if (mode & 0xfe00ffff) return shape_error(87); // AC_SRC_OVER, optional AC_SRC_ALPHA
+    i32 ox = 0, oy = 0;
+    if (origin) { auto p = gp<i32>(origin); ox = p[0]; oy = p[1]; }
+    std::shared_ptr<Surface> target;
+    {
+        auto guard = lock_gdi();
+        auto dc = lookup_dc(src);
+        if (!dc || dc->target || dc->screen) return shape_error(6);
+        Raster in(*dc);
+        auto [sx, sy] = in.map(ox, oy);
+        if (sx < 0 || sy < 0 || sx > in.width - width || sy > in.height - height) return shape_error(87);
+        if (auto error = position()) return shape_error(error);
+        target = surface(hwnd);
+        if (!target || target->width != width || target->height != height) return shape_error(87);
+        // Composite onto transparent black, never the previous drag image.
+        for (int row = 0; row < height; ++row) {
+            auto from = in.at(sx, sy + row);
+            auto to = target->pixels + row * width;
+            for (int col = 0; col < width; ++col) {
+                auto pixel = from[col];
+                if (!(mode & 0x01000000)) pixel |= 0xff000000;
+                to[col] = source_over(pixel, 0, mode);
+            }
+        }
+    }
+    finish_surface(*target, SurfaceUpdate::Layered);
     return 1;
 }
 

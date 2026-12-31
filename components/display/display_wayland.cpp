@@ -23,6 +23,7 @@ struct Window : DisplayRole {
 struct Host {
     wl_registry* registry{};
     wl_compositor* compositor{};
+    wl_subcompositor* subcompositor{};
     wl_shm* shm{};
     xdg_wm_base* wm{};
     wl_cursor_theme* theme{};
@@ -43,6 +44,8 @@ struct Host {
     void bind(u32 id, const char* type, u32 version) {
         if (!strcmp(type, wl_compositor_interface.name) && version >= 3) {
             compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, id, &wl_compositor_interface, 3));
+        } else if (!strcmp(type, wl_subcompositor_interface.name)) {
+            subcompositor = static_cast<wl_subcompositor*>(wl_registry_bind(registry, id, &wl_subcompositor_interface, 1));
         } else if (!strcmp(type, wl_shm_interface.name)) {
             shm = static_cast<wl_shm*>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
         } else if (!strcmp(type, xdg_wm_base_interface.name)) {
@@ -178,7 +181,7 @@ struct Host {
         if (it == windows.end()) return;
         for (;;) {
             auto child = std::find_if(windows.begin(), windows.end(), [hwnd](auto& entry) {
-                return entry.second.popup && entry.second.state.owner == hwnd;
+                return (entry.second.popup || entry.second.overlay) && entry.second.state.owner == hwnd;
             });
             if (child == windows.end()) break;
             hide(child->first);
@@ -198,22 +201,43 @@ struct Host {
         auto owner = windows.find(p.owner);
         auto parent = owner == windows.end() ? nullptr : &owner->second;
         auto it = windows.find(p.hwnd);
+        // A drag image follows the guest pointer in the capture surface's
+        // coordinate space. An xdg_toplevel cannot be positioned, and an
+        // xdg_popup would have to be recreated on every motion.
+        bool overlay = p.role == WindowRole::DragImage;
+        if (overlay && (!parent || !subcompositor)) return hide(p.hwnd);
         if (it != windows.end()) {
             auto& old = it->second.state;
-            if (bool(it->second.popup) != (temporary(p.role) && parent) ||
+            if (bool(it->second.overlay) != overlay || (overlay && old.owner != p.owner) ||
+                bool(it->second.popup) != (temporary(p.role) && !overlay && parent) ||
                 (it->second.popup && (old.owner != p.owner || old.render_dpi != p.render_dpi ||
                     (!(p.flags & 2) && (old.x != p.x || old.y != p.y ||
                                         old.width != p.width || old.height != p.height))))) hide(p.hwnd);
         }
         auto& win = windows[p.hwnd];
         if (!win.surface) {
-            win.init(compositor, wm, p, parent);
+            if (overlay) {
+                win.surface = wl_compositor_create_surface(compositor);
+                win.overlay = wl_subcompositor_get_subsurface(subcompositor, win.surface, parent->surface);
+                wl_subsurface_set_desync(win.overlay);
+                auto empty = wl_compositor_create_region(compositor);
+                wl_surface_set_input_region(win.surface, empty);
+                wl_region_destroy(empty);
+                win.configured = true;
+            } else win.init(compositor, wm, p, parent);
             win.scale.init(win.surface, outputs);
             if (win.top) {
                 for (auto& [id, child] : windows) {
                     if (child.top && child.state.owner == p.hwnd) xdg_toplevel_set_parent(child.top, win.top);
                 }
             }
+        }
+        if (overlay) {
+            SurfaceUnits units(p), owner(parent->state);
+            wl_subsurface_set_position(win.overlay, units.logical(p.x) - owner.logical(parent->state.x),
+                                                    units.logical(p.y) - owner.logical(parent->state.y));
+            // Subsurface positions take effect on the parent commit.
+            parent->properties = true;
         }
         // Default (null) input covers the entire surface, including invisible
         // resize margins and clipped corners outside the visible frame.
@@ -255,6 +279,7 @@ struct Host {
 
     bool present(Window& win) {
         if (!win.configured || win.dismissed) return true;
+        if (win.overlay && !win.mapped && !win.buffers.pending.right) return true;
         if (win.popup) {
             auto& parent = windows.at(win.state.owner);
             if (!parent.mapped && !present(parent)) return false;
@@ -314,6 +339,7 @@ struct Host {
         if (theme) wl_cursor_theme_destroy(theme);
         if (wm) xdg_wm_base_destroy(wm);
         if (shm) wl_shm_destroy(shm);
+        if (subcompositor) wl_subcompositor_destroy(subcompositor);
         if (compositor) wl_compositor_destroy(compositor);
         if (registry) wl_registry_destroy(registry);
     }

@@ -6,6 +6,7 @@ struct DisplayRole {
     xdg_surface* shell{};
     xdg_toplevel* top{};
     xdg_popup* popup{};
+    wl_subsurface* overlay{};
     bool configured{}, dismissed{}, mapped{};
     bool awaiting_ack{}, resizing{}, properties{};
     u32 latest_serial{};
@@ -183,6 +184,7 @@ struct DisplayRole {
         if (initial) commit();
     }
     ~DisplayRole() {
+        if (overlay) wl_subsurface_destroy(overlay);
         if (popup) xdg_popup_destroy(popup);
         if (top) xdg_toplevel_destroy(top);
         if (shell) xdg_surface_destroy(shell);

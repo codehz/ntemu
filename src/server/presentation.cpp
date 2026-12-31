@@ -11,6 +11,7 @@ WindowRole role_of(const WindowInfo& w) {
     if (cls == u"#32768") return WindowRole::Menu;
     if (cls == u"COMBOLBOX") return WindowRole::Combo;
     if (cls == u"TOOLTIPS_CLASS32") return WindowRole::Tooltip;
+    if (cls == u"SYSDRAGIMAGE" && (w.exstyle & 0x80020) == 0x80020) return WindowRole::DragImage;
     if (cls == u"#32770") return WindowRole::Dialog;
     if (w.exstyle & 0x80) return WindowRole::Utility;
     return w.owner ? WindowRole::Dialog : WindowRole::Normal;
@@ -57,6 +58,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     // identical outer dimensions the frame and client now occupy new pixels.
     bool maximized = maximized_frame(w.style);
     bool resized = w.width != v.width || w.height != v.height || maximized != v.maximized;
+    if (resized || !(w.exstyle & 0x80000) || w.layer_flags) v.layered_alpha = false;
     bool repaint = visible && (!v.visible || resized || v.render_dpi != w.dpi);
     auto mode = window_frame(w, s.user_table->frame_mode());
     bool switched = mode != v.requested &&
@@ -99,7 +101,9 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     }
     DisplayPacket p{};
     p.hwnd = w.hwnd;
-    if (!visible || !projectable(srv, s, w)) {
+    // The Shell shows its transparent helper before supplying the bitmap.
+    // Never map the unpainted rectangle, even for a single host frame.
+    if (!visible || !projectable(srv, s, w) || (v.role == WindowRole::DragImage && !v.layered_alpha)) {
         if (v.mapped) {
             p.kind = DisplayPacket::Hide;
             send(srv, p);
@@ -111,6 +115,10 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     if (socket < 0) return;
     p.kind = DisplayPacket::Show;
     p.owner = w.owner;
+    if (v.role == WindowRole::DragImage && !p.owner) {
+        auto origin = s.windows.get(capture_surface);
+        if (origin && origin->tid == w.tid && origin->hwnd != w.hwnd) p.owner = origin->hwnd;
+    }
     // A dropdown can be owned by a child control with no host surface.
     while (auto owner = s.windows.get(p.owner)) {
         if (!owner->parent || owner->parent == ~2ull) break;

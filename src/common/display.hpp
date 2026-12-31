@@ -7,9 +7,10 @@
 #include <string_view>
 
 namespace nt {
-enum class WindowRole : u32 { Normal, Dialog, Utility, Menu, Combo, Tooltip };
+enum class WindowRole : u32 { Normal, Dialog, Utility, Menu, Combo, Tooltip, DragImage };
 constexpr bool temporary(WindowRole role) {
-    return role == WindowRole::Menu || role == WindowRole::Combo || role == WindowRole::Tooltip;
+    return role == WindowRole::Menu || role == WindowRole::Combo || role == WindowRole::Tooltip ||
+           role == WindowRole::DragImage;
 }
 // Local SOCK_SEQPACKET protocol. Pixels carries a shared backing-store fd;
 // x,y and wp,lp bound the changed region. Coordinates are surface-local.
@@ -17,6 +18,7 @@ struct DisplayPacket {
     static constexpr u32 DevicePixels = 1; // Output geometry is not compositor-logical.
     static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     static constexpr u32 CaptionAlpha = 1; // Pixels: premultiplied top corners, XRGB elsewhere.
+    static constexpr u32 LayeredAlpha = 2; // Pixels: premultiplied ARGB throughout.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
                       Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop, Composition };
     static constexpr u32 DragSurface = 2, DragOutside = 4; // Message: compositor DND coordinates
