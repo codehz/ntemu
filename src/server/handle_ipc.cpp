@@ -31,6 +31,8 @@ struct Packet {
     ~Packet() {
         if (msg.handle) ss.unpin(msg.handle);
         if (msg.view) ss.unpin(msg.view);
+        if (msg.client_view) ss.unpin(msg.client_view);
+        if (msg.server_view) ss.unpin(msg.server_view);
     }
     NTSTATUS capture(Conn& c, Ipc& io, u16 type) {
         if (io.data.size() < 40) return st::INVALID_PARAMETER;
@@ -51,10 +53,30 @@ struct Packet {
             msg.view = io.view;
             msg.size = io.size;
         }
+        auto pin_view = [&](u64 obj, u64& dest, u64 size) -> NTSTATUS {
+            auto found = ss.find_object(obj);
+            if (!found || found->type != ObjType::Section || !ss.holds_ref(c.pid, obj)) return st::INVALID_HANDLE;
+            auto section = static_cast<ServerSection*>(found.get());
+            if (!size || size > section->size || section->image) return st::INVALID_VIEW_SIZE;
+            ss.pin(obj);
+            dest = obj;
+            return st::SUCCESS;
+        };
+        if (io.client_view) {
+            auto s = pin_view(io.client_view, msg.client_view, io.client_view_size);
+            if (!ok(s)) return s;
+            msg.client_view_size = io.client_view_size;
+        }
+        if (io.server_view) {
+            auto s = pin_view(io.server_view, msg.server_view, io.server_view_size);
+            if (!ok(s)) return s;
+            msg.server_view_size = io.server_view_size;
+        }
         from = io.port;
         msg.data = std::move(io.data);
         msg.allocation = std::move(io.allocation);
         msg.id = io.id;
+        msg.client_view_base = io.client_view_base;
         auto p = msg.data.data();
         std::memcpy(p + 4, &type, 2);
         std::memcpy(p + 8, &c.pid, 8);
@@ -68,8 +90,7 @@ struct Packet {
             return st::BUFFER_TOO_SMALL;
         }
         auto& ps = *ss.procs.at(c.pid);
-        // ALPC delivers visible handles immediately. Reserve capacity for both or neither.
-        if (!ps.transfers.can_stage(!!msg.handle + !!msg.view)) return st::NO_MEMORY;
+        if (!ps.transfers.can_stage(!!msg.handle + !!msg.view + !!msg.client_view + !!msg.server_view)) return st::NO_MEMORY;
         auto stage = [&](u64 id, u32 access) -> u64 {
             return id ? ps.transfers.stage(ss, c.pid, {id, access}) : 0;
         };
@@ -77,6 +98,11 @@ struct Packet {
         io.access = msg.access;
         io.view = stage(msg.view, 6);
         io.size = msg.size;
+        io.client_view = stage(msg.client_view, 6);
+        io.client_view_size = msg.client_view_size;
+        io.client_view_base = msg.client_view_base;
+        io.server_view = stage(msg.server_view, 6);
+        io.server_view_size = msg.server_view_size;
         io.msg_context = msg.msg_context;
         io.sid = std::move(msg.sid);
         io.id = msg.id;
@@ -91,6 +117,8 @@ struct Transaction {
     bool async = false;
     bool identify = false;
     u64 message_context = 0;
+    bool server_view_wanted = false;
+    u64 server_view_limit = 0;
     std::unique_ptr<Packet> reply;
     void finish(NTSTATUS s) { status = s; signal.wake(); }
 };
@@ -219,6 +247,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         ep.peer = obj->server_obj;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;
+        ep.requests[io.id].server_view_wanted = io.server_view_wanted;
+        ep.requests[io.id].server_view_limit = io.server_view_size;
         msg->notify = true;
         msg->from = io.port;
         ep.limit = io.size = listener.limit;
@@ -319,6 +349,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 t.finish(0xc0000041);
                 return st::SUCCESS;
             }
+            if (io.server_view && !t.server_view_wanted) return st::INVALID_PARAMETER;
+            if (io.server_view && t.server_view_limit && io.server_view_size > t.server_view_limit) return st::INVALID_PARAMETER;
             auto msg = std::make_unique<Packet>(ss);
             auto s = msg->capture(c, io, 2);
             if (!ok(s)) return s;

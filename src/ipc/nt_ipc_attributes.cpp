@@ -69,6 +69,13 @@ struct Section {
     u64 size;
 };
 struct View : Section { u64 handle; u32 message_id; };
+struct PendingView { u64 handle, size; };
+struct ConnectionView {
+    u64 client_base = 0, server_base = 0, size = 0;
+    u64 remote = 0;
+    bool client_owned = false, server_owned = false;
+    std::shared_ptr<SectionImage> client_image, server_image;
+};
 struct Resources {
     std::map<u64, Section> sections;
     std::map<u64, View> views;
@@ -77,6 +84,9 @@ struct Resources {
 };
 std::mutex resource_mu;
 std::map<u64, Resources> resources;
+std::map<u64, std::map<u32, PendingView>> pending_client_views;
+std::map<u64, PendingView> pending_server_views;
+std::map<u64, ConnectionView> connection_views;
 
 void close_handle(u64 h) {
     if (!h) return;
@@ -142,22 +152,110 @@ NTSTATUS map_view(u64 port, const Section& section, DataView& view, u32 message_
     return st::SUCCESS;
 }
 }  // namespace
-
 void ipc_cleanup(u64 port_id) {
     Resources released;
+    ConnectionView connection;
+    std::vector<u64> pending;
+    bool has_connection = false;
     {
         std::lock_guard lock(resource_mu);
         auto it = resources.find(port_id);
-        if (it == resources.end()) return;
-        released = std::move(it->second);
-        resources.erase(it);
+        if (it != resources.end()) {
+            released = std::move(it->second);
+            resources.erase(it);
+        }
+        if (auto it = pending_client_views.find(port_id); it != pending_client_views.end())
+            for (auto& [id, view] : it->second) pending.push_back(view.handle);
+        if (auto it = pending_server_views.find(port_id); it != pending_server_views.end())
+            pending.push_back(it->second.handle);
+        pending_client_views.erase(port_id);
+        pending_server_views.erase(port_id);
+        auto cv = connection_views.find(port_id);
+        if (cv != connection_views.end()) {
+            connection = std::move(cv->second);
+            connection_views.erase(cv);
+            has_connection = true;
+        }
     }
+    for (auto handle : pending) close_handle(handle);
+    for (auto& [handle, section] : released.sections) close_section(handle, section);
     auto& vm = AddressSpace::get();
     for (auto& [base, view] : released.views)
         if (vm.section_at(base) == view.image) vm.unmap_view(base);
-    for (auto& [h, section] : released.sections) close_section(h, section);
+    if (has_connection) {
+        if (connection.client_owned && connection.client_base && vm.section_at(connection.client_base) == connection.client_image)
+            vm.unmap_view(connection.client_base);
+        if (connection.server_owned && connection.server_base && vm.section_at(connection.server_base) == connection.server_image)
+            vm.unmap_view(connection.server_base);
+    }
 }
 
+NTSTATUS ipc_capture_lpc_view(u64 handle, u64& server_obj, u64& size) {
+    HandleEntry entry;
+    if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
+    if (entry.obj->type != ObjType::Section) return st::OBJECT_TYPE_MISMATCH;
+    auto image = std::static_pointer_cast<SectionImage>(entry.obj);
+    if (!image->server_obj || image->image || !(image->prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
+        return st::INVALID_PARAMETER;
+    if ((entry.access & 6) != 6 && !(entry.access & 0x10000000)) return st::ACCESS_DENIED;
+    if (!size) size = image->size;
+    if (!size || size > image->size) return st::INVALID_VIEW_SIZE;
+    server_obj = image->server_obj;
+    return st::SUCCESS;
+}
+
+NTSTATUS ipc_map_lpc_view(u64 handle, u64 size, u64& base, std::shared_ptr<SectionImage>& image, bool close_source) {
+    NTSTATUS status;
+    image = ref_as<SectionImage>(handle, ObjType::Section, status);
+    if (close_source) close_handle(handle);
+    if (!image || image->image) return status ? status : st::INVALID_PARAMETER;
+    if (!image->server_obj || !(image->prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))) return st::INVALID_PARAMETER;
+    if (!size || size > image->size) return st::INVALID_VIEW_SIZE;
+    base = 0;
+    status = AddressSpace::get().map_view(base, size, MEM_MAPPED, PAGE_READWRITE, image->fd, 0, true, image, 0);
+    if (!ok(status)) return status;
+    return st::SUCCESS;
+}
+
+NTSTATUS ipc_take_client_view(u64 listener_port_id, u32 message_id, u64& handle, u64& size) {
+    std::lock_guard lock(resource_mu);
+    auto it = pending_client_views.find(listener_port_id);
+    if (it == pending_client_views.end()) return st::INVALID_HANDLE;
+    auto found = it->second.find(message_id);
+    if (found == it->second.end()) return st::INVALID_HANDLE;
+    handle = found->second.handle;
+    size = found->second.size;
+    it->second.erase(found);
+    if (it->second.empty()) pending_client_views.erase(it);
+    return st::SUCCESS;
+}
+
+NTSTATUS ipc_take_server_view(u64 port_id, u64& handle, u64& size) {
+    std::lock_guard lock(resource_mu);
+    auto it = pending_server_views.find(port_id);
+    if (it == pending_server_views.end()) return st::INVALID_HANDLE;
+    handle = it->second.handle;
+    size = it->second.size;
+    pending_server_views.erase(it);
+    return st::SUCCESS;
+}
+
+void ipc_record_connection_view(u64 port_id, u64 client_base, std::shared_ptr<SectionImage> client_image, bool client_owned,
+                               u64 server_base, std::shared_ptr<SectionImage> server_image, bool server_owned, u64 size, u64 remote) {
+    if (!client_base && !server_base) return;
+    std::lock_guard lock(resource_mu);
+    connection_views[port_id] = {client_base, server_base, size, remote, client_owned, server_owned, std::move(client_image), std::move(server_image)};
+}
+
+bool ipc_connection_view(u64 port_id, u64& client_base, u64& server_base, u64& size) {
+    std::lock_guard lock(resource_mu);
+    auto it = connection_views.find(port_id);
+    if (it == connection_views.end()) return false;
+    client_base = it->second.client_base;
+    server_base = it->second.remote;
+    size = it->second.size;
+    return true;
+}
 NTSYS(NtAlpcCreateResourceReserve) {
     u64 port;
     auto status = port_id(c.arg(0), port);
@@ -333,6 +431,14 @@ NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message) {
                 a.valid |= kView;
             }
         }
+    }
+    if (io.client_view) {
+        std::lock_guard lock(resource_mu);
+        pending_client_views[port_id][io.id] = {io.client_view, io.client_view_size};
+    }
+    if (io.server_view) {
+        std::lock_guard lock(resource_mu);
+        pending_server_views[port_id] = {io.server_view, io.server_view_size};
     }
     close_handle(io.view);
     io.view = 0;

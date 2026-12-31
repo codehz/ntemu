@@ -21,6 +21,12 @@ NT NtCompleteConnectPort(HANDLE);
 NT NtRequestWaitReplyPort(HANDLE, Message*, Message*);
 NT NtReplyWaitReceivePort(HANDLE, void**, Message*, Message*);
 NT NtReplyPort(HANDLE, Message*);
+NT NtCreateSection(HANDLE*, DWORD, void*, ULONG_PTR*, DWORD, DWORD, HANDLE);
+
+typedef struct { DWORD length; HANDLE section; DWORD offset; ULONG_PTR size; void* base; void* remote_base; } PortView;
+typedef struct { DWORD length; ULONG_PTR size; void* base; } RemoteView;
+_Static_assert(sizeof(PortView) == 0x30, "PORT_VIEW");
+_Static_assert(sizeof(RemoteView) == 0x18, "REMOTE_PORT_VIEW");
 
 #define CHECK(x) do { if (!(x)) test_fail("lpc failed\n", __LINE__); } while (0)
 #define PORT_NAME L"\\BaseNamedObjects\\ntemu-lpc"
@@ -78,19 +84,45 @@ static void exchange(BOOL child) {
     join(threads[1]);
 }
 
+static void view_sync(BOOL child, void* client_base, void* server_base) {
+    // The child writes the client section, then a zero-length request
+    // synchronizes; the parent checks the value, replies, and the child
+    // checks the server section it was already given.
+    if (child) {
+        *(ULONG_PTR*)client_base = 0x12345678;
+        Message req = {{0, sizeof(Message)}}, reply;
+        CHECK(!NtRequestWaitReplyPort(port, &req, &reply));
+        CHECK(*(ULONG_PTR*)server_base == 0x9abcdef0);
+    } else {
+        CHECK(*(ULONG_PTR*)server_base == 0x9abcdef0);
+        Message incoming;
+        CHECK(!NtReplyWaitReceivePort(port, 0, 0, &incoming));
+        CHECK(incoming.h.type == 1 && incoming.h.id);
+        CHECK(*(ULONG_PTR*)client_base == 0x12345678);
+        CHECK(!NtReplyPort(port, &incoming));
+    }
+}
+
 void mainCRTStartup(void) {
     Unicode name = {sizeof(PORT_NAME) - 2, sizeof(PORT_NAME), PORT_NAME};
     WORD env[4];
     Message msg;
+    HANDLE client_section = 0;
+    ULONG_PTR length = 0x1000;
     if (GetEnvironmentVariableW(L"NTEMU_LPC_CHILD", env, 4)) {
         Qos qos = {sizeof(Qos), 2, 0, 0};
-        CHECK(!NtConnectPort(&port, &name, &qos, 0, 0, 0, 0, 0));
+        PortView cv = {sizeof(cv), 0, 0, 0x1000, 0, 0};
+        RemoteView sv = {sizeof(sv), 0x1000, 0};
+        CHECK(!NtCreateSection(&client_section, 6, 0, &length, 4, 0x8000000, 0));
+        cv.section = client_section;
+        CHECK(!NtConnectPort(&port, &name, &qos, &cv, &sv, 0, 0, 0));
+        CHECK(cv.base && cv.remote_base && sv.base && sv.size == 0x1000);
+        view_sync(1, cv.base, sv.base);
         exchange(1);
         receive(&msg);
         CHECK(msg.value == 99);
         ExitProcess(0); // Leave the request unanswered and the endpoint open.
     }
-
     HANDLE listener;
     Attr attr = {sizeof(Attr), 0, &name, 0, 0, 0};
     CHECK(!NtCreatePort(&listener, &attr, 0, sizeof(Message), 0));
@@ -103,8 +135,16 @@ void mainCRTStartup(void) {
     CHECK(SetEnvironmentVariableW(L"NTEMU_LPC_CHILD", L"1"));
     CHECK(CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, &si, &pi));
     CHECK(!NtListenPort(listener, &msg));
-    CHECK(!NtAcceptConnectPort(&port, 0, &msg, 1, 0, 0));
+    PortView server_view = {sizeof(server_view), 0, 0, 0x1000, 0, 0};
+    RemoteView client_view = {sizeof(client_view), 0, 0};
+    HANDLE server_section;
+    CHECK(!NtCreateSection(&server_section, 6, 0, &length, 4, 0x8000000, 0));
+    server_view.section = server_section;
+    CHECK(!NtAcceptConnectPort(&port, 0, &msg, 1, &server_view, &client_view));
+    CHECK(server_view.base && client_view.base && client_view.size == 0x1000);
     CHECK(!NtCompleteConnectPort(port));
+    *(ULONG_PTR*)server_view.base = 0x9abcdef0;
+    view_sync(0, client_view.base, server_view.base);
     exchange(0);
     HANDLE blocked = start(99);
     DWORD code;

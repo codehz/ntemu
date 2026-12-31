@@ -170,6 +170,7 @@ NTSTATUS create(Call& c, bool alpc) {
 struct Connection {
     u64 out, name, attrs, message, length, send_attrs, receive_attrs, timeout;
     bool alpc, extended;
+    u64 client_view = 0, server_view = 0;
     u64 max_message = 0;
 };
 
@@ -215,13 +216,43 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     }
     length = std::min<u64>(length, kLimit);
     if (length && !vm.writable(args.message, length)) return st::ACCESS_VIOLATION;
+    u64 client_base = 0, server_view_base = 0;
+    std::shared_ptr<SectionImage> client_image, server_image;
+    bool client_mapped = false;
+    if (!args.alpc && args.server_view) {
+        if (!vm.writable(args.server_view, 0x18)) return st::ACCESS_VIOLATION;
+        if (*gp<u32>(args.server_view) != 0x18) return st::INVALID_PARAMETER;
+        io.server_view_wanted = true;
+        io.server_view_size = *reinterpret_cast<u64*>(args.server_view + 0x08);
+    }
+    if (!args.alpc && args.client_view) {
+        if (!vm.writable(args.client_view, 0x30)) return st::ACCESS_VIOLATION;
+        if (*gp<u32>(args.client_view) != 0x30 || *gp<u32>(args.client_view + 0x10)) return st::INVALID_PARAMETER;
+        u64 handle = *reinterpret_cast<u64*>(args.client_view + 0x08);
+        u64 size = *reinterpret_cast<u64*>(args.client_view + 0x18);
+        s = ipc_capture_lpc_view(handle, io.client_view, size);
+        if (!ok(s)) return s;
+        io.client_view_size = size;
+        *gp<u64>(args.client_view + 0x18) = size;
+        s = ipc_map_lpc_view(handle, size, client_base, client_image, false);
+        if (!ok(s)) return s;
+        client_mapped = true;
+        *reinterpret_cast<u64*>(args.client_view + 0x20) = client_base;
+    }
     s = ipc_capture(0, args.send_attrs, io);
-    if (!ok(s)) return s;
+    if (!ok(s)) {
+        if (client_mapped) vm.unmap_view(client_base);
+        return s;
+    }
     int fd;
     auto endpoint = io.name;
     s = client().ipc(io, fd);
-    if (s != st::PENDING) return s;
+    if (s != st::PENDING) {
+        if (client_mapped) vm.unmap_view(client_base);
+        return s;
+    }
     u64 port = io.port;
+    u64 local_size = io.client_view_size;
     u32 max_message = io.size;
     u32 skip = args.alpc ? 0 : sizeof(Message);
     u32 capacity = args.message ? length + skip : kLimit;
@@ -234,17 +265,46 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     }
     if (s == st::SUCCESS) s = ipc_deliver(port, args.receive_attrs, io);
     if (s != st::SUCCESS) {
+        if (client_mapped) vm.unmap_view(client_base);
         client().release_object(port);
         return s;
+    }
+    if (!args.alpc && args.server_view) {
+        u64 handle = 0, size = 0;
+        if (io.server_view) {
+            s = ipc_take_server_view(port, handle, size);
+            if (!ok(s)) {
+                if (client_mapped) vm.unmap_view(client_base);
+                client().release_object(port);
+                return s;
+            }
+            s = ipc_map_lpc_view(handle, size, server_view_base, server_image, true);
+            if (!ok(s)) {
+                if (client_mapped) vm.unmap_view(client_base);
+                client().release_object(port);
+                return s;
+            }
+            *reinterpret_cast<u64*>(args.server_view + 0x08) = size;
+            *reinterpret_cast<u64*>(args.server_view + 0x10) = server_view_base;
+            io.server_view_size = size;
+        }
+        if (args.client_view && io.client_view_base) *reinterpret_cast<u64*>(args.client_view + 0x28) = io.client_view_base;
+    } else if (!args.alpc && args.client_view && io.client_view_base) {
+        *reinterpret_cast<u64*>(args.client_view + 0x28) = io.client_view_base;
     }
     if (args.message && io.data.size() > skip)
         std::memcpy(gp<void>(args.message), io.data.data() + skip, io.data.size() - skip);
     if (args.max_message) *gp<u32>(args.max_message) = max_message;
+    if (!args.alpc && (client_mapped || server_view_base)) {
+        ipc_record_connection_view(port, client_base, client_image, client_mapped, server_view_base, server_image,
+                                   server_view_base != 0, local_size, io.client_view_base);
+    }
     io.port = port;
     io.name = std::move(endpoint);
     publish(args.out, io, attrs);
     return st::SUCCESS;
 }
+
 
 // LPC omits the listener handle from Accept. The thread accepting need not be
 // the listening thread. Keep only a weak association, never a port reference.
@@ -252,9 +312,12 @@ std::mutex listeners_mu;
 std::unordered_map<u32, std::weak_ptr<Port>> listeners;
 
 NTSTATUS accept_port(Call& c, bool alpc) {
+    auto& vm = AddressSpace::get();
     bool accept = c.flag(alpc ? 8 : 3);
-    if (accept && !AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
-    if (!alpc && (c.arg(4) || c.arg(5))) return st::NOT_SUPPORTED;
+    if (accept && !vm.writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    if (!alpc && accept && ((c.arg(4) && !vm.writable(c.arg(4), 0x30)) ||
+        (c.arg(5) && !vm.writable(c.arg(5), 0x18))))
+        return st::ACCESS_VIOLATION;
     Message header;
     Ipc io;
     auto s = capture_message(c.arg(alpc ? 6 : 2), io, header);
@@ -277,11 +340,52 @@ NTSTATUS accept_port(Call& c, bool alpc) {
         s = ipc_capture(listener.get(), c.arg(7), io);
         if (!ok(s)) return s;
     }
+    u64 client_base = 0, server_base = 0, client_section = 0, client_size = 0, server_section = 0, server_view_size = 0;
+    std::shared_ptr<SectionImage> client_image, server_image;
+    bool client_mapped = false, server_mapped = false;
+    if (!alpc && accept) {
+        if (c.arg(4)) {
+            if (*gp<u32>(c.arg(4)) != 0x30 || *gp<u32>(c.arg(4) + 0x10)) return st::INVALID_PARAMETER;
+            server_section = *reinterpret_cast<u64*>(c.arg(4) + 0x08);
+            server_view_size = *reinterpret_cast<u64*>(c.arg(4) + 0x18);
+            if (!server_section || !server_view_size) return st::INVALID_PARAMETER;
+            if ((s = ipc_capture_lpc_view(server_section, io.server_view, server_view_size)) != st::SUCCESS) return s;
+            io.server_view_size = server_view_size;
+        }
+        if (c.arg(5)) {
+            if (*gp<u32>(c.arg(5)) != 0x18) return st::INVALID_PARAMETER;
+            if (ipc_take_client_view(listener->server_obj, header.id, client_section, client_size) != st::SUCCESS) return st::INVALID_HANDLE;
+            if (!client_size) return st::INVALID_VIEW_SIZE;
+            if ((s = ipc_map_lpc_view(client_section, client_size, client_base, client_image, true)) != st::SUCCESS) return s;
+            client_mapped = true;
+            *reinterpret_cast<u64*>(c.arg(5) + 0x08) = client_size;
+            *reinterpret_cast<u64*>(c.arg(5) + 0x10) = client_base;
+        }
+    }
+    if (client_mapped) io.client_view_base = client_base;
     int fd;
     s = client().ipc(io, fd);
+    if (!ok(s)) {
+        if (client_mapped) vm.unmap_view(client_base);
+        if (server_mapped) vm.unmap_view(server_base);
+        return s;
+    }
     if (!alpc) {
         std::lock_guard guard(listeners_mu);
         listeners.erase(header.id);
+    }
+    if (accept) {
+        if (!alpc && c.arg(4)) {
+            if ((s = ipc_map_lpc_view(server_section, server_view_size, server_base, server_image, false)) != st::SUCCESS) {
+                if (client_mapped) vm.unmap_view(client_base);
+                return s;
+            }
+            server_mapped = true;
+            *reinterpret_cast<u64*>(c.arg(4) + 0x20) = server_base;
+            ipc_record_connection_view(io.port, client_base, client_image, client_mapped, server_base, server_image, server_mapped, server_view_size);
+        } else if (!alpc && client_mapped) {
+            ipc_record_connection_view(io.port, client_base, client_image, true, 0, nullptr, false, client_size);
+        }
     }
     if (ok(s) && accept) publish(c.arg(0), io, alpc ? handle_attributes(c.arg(3)) : 0);
     return s;
@@ -289,9 +393,9 @@ NTSTATUS accept_port(Call& c, bool alpc) {
 
 NTSTATUS lpc_connect(Call& c, bool secure) {
     int shift = secure ? 1 : 0;
-    if (c.arg(3) || c.arg(4 + shift) || (secure && c.arg(4))) return st::NOT_SUPPORTED;
+    if (secure && c.arg(4)) return st::NOT_SUPPORTED;
     return connect_port({c.arg(0), c.arg(1), 0, c.arg(6 + shift), c.arg(7 + shift),
-                         0, 0, 0, false, false, c.arg(5 + shift)});
+                         0, 0, 0, false, false, c.arg(3), secure ? c.arg(5) : c.arg(4), secure ? c.arg(6) : c.arg(5)});
 }
 
 NTSTATUS alpc_connect(Call& c, bool extended) {
