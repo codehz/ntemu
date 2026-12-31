@@ -36,7 +36,9 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     if (maximized) {
         border = 0;
     } else if (caption || thick) {
-        border = padded_frame(dpi);
+        // Only WS_THICKFRAME adds SM_CXSIZEFRAME - SM_CXFIXEDFRAME.
+        // UxTheme positions the menu below the actual caption and border.
+        border = thick ? padded_frame(dpi) : fixed_frame + px(4);
         if (!(style & 0xc00000) && !modal) --border;
         if (edge) --border;
     } else if (modal || (style & 0x400000)) {

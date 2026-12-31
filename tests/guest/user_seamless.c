@@ -151,7 +151,9 @@ static void check_geometry(HANDLE hwnd, BOOL maximized) {
     long origin[2] = {0, 0};
     CHECK(GetWindowRect(hwnd, &r) && GetClientRect(hwnd, &c) && ClientToScreen(hwnd, origin));
     int w = r.right-r.left, h = r.bottom-r.top;
-    int border = maximized ? 0 : 8, top = border+23;
+    // The palette has WS_CAPTION without WS_THICKFRAME. Only the main
+    // window gets the extra sizing pixel above the 3px fixed frame.
+    int border = maximized ? 0 : 4 + (hwnd == dialog ? 3 : 4), top = border+23;
     CHECK(origin[0] == r.left+border && origin[1] == r.top+top);
     CHECK(!c.left && !c.top && c.right == w-2*border && c.bottom == h-top-border);
     CHECK(hit_at(hwnd, r, border, top) == 1 && hit_at(hwnd, r, w-border-1, h-border-1) == 1);

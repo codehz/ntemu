@@ -312,13 +312,12 @@ u64 draw(u64 hwnd, u32 length, Frame* p, u64 dc) {
     if (p->client_edge.right) api.edge(dc, &p->client_edge, 10, 15); // EDGE_SUNKEN
     auto& c = p->layout;
     auto icon = c.icon;
-    if (icon.right && !api.icon(dc, icon.left, icon.top, p->icon, icon.right-icon.left,
-                                icon.bottom-icon.top, 0, 0, 3)) {
-        // Shared system HICONs may not have a process-local bitmap.
-        api.edge(dc, &icon, 5, 0x80f); // EDGE_RAISED | BF_RECT | BF_MIDDLE
-        Rect bar{icon.left+2, icon.top+2, icon.right-2, icon.top+(icon.bottom-icon.top)/3};
-        api.fill(dc, &bar, 14);
-    }
+    // Only the real HICON is drawn; a failed DrawIconEx leaves the
+    // caption backing, as in the original nonclient paint. Never invent
+    // a placeholder box for a shared system icon.
+    if (icon.right && p->icon)
+        api.icon(dc, icon.left, icon.top, p->icon, icon.right-icon.left,
+                 icon.bottom-icon.top, 0, 0, 3);
     if (length && c.text.left < c.text.right) {
         const auto title = reinterpret_cast<const char16_t*>(p+1);
         constexpr u32 flags = 0x8824; // SINGLELINE | VCENTER | NOPREFIX | END_ELLIPSIS
