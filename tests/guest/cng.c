@@ -24,13 +24,55 @@ typedef struct { Text file; DWORD count; Interface** interfaces; } Registration;
 typedef struct { Names aliases; Registration *user, *kernel; } Provider;
 typedef DWORD (*Query)(Text, DWORD, DWORD, DWORD*, Provider**);
 
+__declspec(dllimport) HANDLE LoadLibraryW(Text);
+typedef DWORD (*Protect)(void*, DWORD, DWORD);
+
 static int equal(Text a, Text b) {
     if (!a || !b) return 0;
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
 }
 
+// Use only fixed fixture bytes. Pass the protected block through the child
+// environment so parallel runs never share a file or depend on a writable C:.
+static void same_logon(void) {
+    HANDLE base = LoadLibraryW(L"cryptbase.dll");
+    Protect protect = GetProcAddress(base, "SystemFunction040");
+    Protect unprotect = GetProcAddress(base, "SystemFunction041");
+    if (!protect || !unprotect) test_fail("memory exports", 20);
+    BYTE data[32];
+    WORD text[65];
+    if (GetEnvironmentVariableW(L"NTEMU_CNG_BLOCK", text, 65) == 64) {
+        for (DWORD i = 0; i < 32; ++i) data[i] = (text[2*i] - 'A') * 16 + text[2*i+1] - 'A';
+        if (unprotect(data, 16, 2) || unprotect(data + 16, 8, 2) || unprotect(data + 24, 8, 2))
+            test_fail("same-logon unprotect", 21);
+        for (DWORD i = 0; i < 32; ++i) if (data[i] != i) test_fail("same-logon bytes", 22);
+        ExitProcess(0);
+    }
+    for (DWORD i = 0; i < 32; ++i) data[i] = i;
+    if (protect(data, 16, 2) || protect(data + 16, 8, 2) || protect(data + 24, 8, 2))
+        test_fail("same-logon protect", 23);
+    DWORD changed = 0;
+    for (DWORD i = 0; i < 32; ++i) {
+        changed |= data[i] != i;
+        text[2*i] = 'A' + (data[i] >> 4);
+        text[2*i+1] = 'A' + (data[i] & 15);
+    }
+    text[64] = 0;
+    if (!changed || !SetEnvironmentVariableW(L"NTEMU_CNG_BLOCK", text)) test_fail("protect block", 24);
+    char exe[600], cmd[] = "cng.exe";
+    test_sibling(exe, sizeof(exe), cmd);
+    struct STARTUPINFOA si = {sizeof(si)};
+    struct PROCESS_INFORMATION pi;
+    DWORD code;
+    if (!CreateProcessA(exe, cmd, 0, 0, 0, 0, 0, 0, &si, &pi) || WaitForSingleObject(pi.hProcess, 10000) ||
+        !GetExitCodeProcess(pi.hProcess, &code) || code) test_fail("same-logon child", 25);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 void mainCRTStartup(void) {
+    same_logon();
     Resolve resolve = (Resolve)GetProcAddress(GetModuleHandleA("bcrypt.dll"), "BCryptResolveProviders");
     if (!resolve) test_fail("resolve export", 1);
     Text primitive = L"Microsoft Primitive Provider";
@@ -50,7 +92,7 @@ void mainCRTStartup(void) {
         result != (Providers*)storage || cap != size || result->count != 1) test_fail("retry", 5);
     Ref* dsa = result->refs[0];
     if (dsa->interface != 5 || !equal(dsa->function, L"DSA") || !equal(dsa->provider, primitive) ||
-        dsa->kernel || !dsa->user || !equal(dsa->user->file, L"bcryptprimitives.dll")) test_fail("DSA info", 6);
+        dsa->kernel || !equal(dsa->user->file, L"bcryptprimitives.dll")) test_fail("DSA info", 6);
     if (!resolve(0, 2, L"DSA", 0, 1, 0, &size, 0) || !resolve(0, 5, L"DSA", 0, 2, 0, &size, 0) ||
         !resolve(0, 5, L"DSA", L"Missing provider", 1, 0, &size, 0) ||
         !resolve(0, 0, L"Missing algorithm", 0, 1, 0, &size, 0)) test_fail("unexpected match", 7);

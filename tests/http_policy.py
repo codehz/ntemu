@@ -298,7 +298,7 @@ def tunnels(tmp, proxy):
                     assert origin.requests == [('POST', '/result?via=tunnel', BODY)]
                 else:
                     env.pop('SSL_CERT_FILE', None)
-                    error = b'send 0x80090325\n' if client == 'winhttp' else b'post 0x00002f7d\n'
+                    error = b'INVALID_CA\nsend 0x00002f8f\n' if client == 'winhttp' else b'post 0x00002f0d\n'
                     guest(client, origin, '/result?via=tunnel', error, prefix=prefix, env=env, exit_code=1)
                     assert not origin.requests
                 assert proxy.requests == [('CONNECT', f'origin.test:{origin.server_port}')], proxy.requests

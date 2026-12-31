@@ -1,5 +1,8 @@
 #include "server.hpp"
 #include <sys/file.h>
+#include "memory_protector.hpp"
+#include "key_security.hpp"
+#include "process_start.hpp"
 #include "server_internal.hpp"
 #include "window_wire.hpp"
 
@@ -350,6 +353,34 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::FactoryPacket:
         case Op::RemoveCompletion:
             return handle_sync(conn, op, in, in_fd);
+        case Op::KsecMemory: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto it = ss.procs.find(conn.pid);
+            if (it == ss.procs.end() || it->second->exited) return reply_status(conn, st::INVALID_CID);
+            const auto& identity = it->second->identity;
+            u32 flags = in.r32();
+            if (!in.ok || flags > 3 || identity.empty() || in.at == in.n ||
+                (in.n - in.at) % 8 || in.n - in.at > proto::kMaxMessage - 16)
+                return reply_status(conn, st::INVALID_PARAMETER);
+            // One console logon per server. Only SYSTEM may also act for
+            // the desktop user when impersonating an ALPC client.
+            bool desktop = std::ranges::equal(identity, cm::kUserSid);
+            if ((flags & 2) && !desktop && !std::ranges::equal(identity, kLocalSystemSid))
+                return reply_status(conn, st::ACCESS_DENIED);
+            static std::map<std::vector<u8>, MemoryProtector> keys;
+            static const std::vector<u8> console(std::begin(cm::kUserSid), std::end(cm::kUserSid));
+            const auto& scope = keys[flags & 2 ? console : identity];
+            BufOut out;
+            out.w32(st::SUCCESS);
+            const int length = in.n - in.at;
+            out.b.resize(sizeof(u32) + length);
+            auto* data = out.b.data() + sizeof(u32);
+            if (!scope.transform(flags & 1, in.p + in.at, data, length))
+                return reply_status(conn, st::UNSUCCESSFUL);
+            reply(conn, out);
+            if (!out.b.empty()) OPENSSL_cleanse(data, length); // delayed replies own the moved buffer
+            return;
+        }
         default:
             if (in_fd >= 0) ::close(in_fd);
             reply_status(conn, st::NOT_IMPLEMENTED);

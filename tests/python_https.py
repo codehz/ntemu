@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -16,6 +17,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != '/ntemu':
             self.send_error(404)
             return
+        requests.append(self.path)
         body = b'ntemu HTTPS\n'
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
@@ -33,6 +35,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     tls.load_cert_chain(cert, key)
     tls.set_alpn_protocols(['http/1.1'])
     names = []
+    requests = []
     tls.sni_callback = lambda sock, host, ctx: names.append(host)
     os.environ['SSL_CERT_FILE'] = os.path.relpath(cert)
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
@@ -40,8 +43,11 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         worker.start()
         try:
-            check_guest('https', ['verified HTTPS', 'hostname and trust rejection'], str(server.server_port))
-            assert names == ['localhost', None, 'localhost'], names
+            if '--curl-only' not in sys.argv:
+                check_guest('https', ['verified HTTPS', 'hostname and trust rejection'], str(server.server_port))
+                assert names == ['localhost', None, 'localhost'], names
+                names.clear()
+                requests.clear()
             for host, trusted in [('localhost', True), ('127.0.0.1', True), ('localhost', False)]:
                 env = os.environ.copy()
                 if not trusted:
@@ -53,9 +59,12 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
                 if host == 'localhost' and trusted:
                     if result.returncode or result.stdout != b'ntemu HTTPS\n':
                         raise SystemExit(f'curl TLS failure: {result.returncode} {result.stderr!r}')
-                elif result.returncode not in (35, 60) or result.stdout:
-                    raise SystemExit(f'curl certificate rejection: {result.returncode} {result.stderr!r}')
-            assert names[3:] == ['localhost', None, 'localhost'], names
+                else:
+                    reason = b'0x80090322' if trusted else b'0x80090325'
+                    if result.returncode not in (35, 60) or result.stdout or reason not in result.stderr.lower():
+                        raise SystemExit(f'curl certificate rejection: {result.returncode} {result.stderr!r}')
+            assert names == ['localhost', None, 'localhost'], names
+            assert requests == ['/ntemu'], requests
             print('PASS Windows curl HTTPS and certificate rejection')
         finally:
             server.shutdown()

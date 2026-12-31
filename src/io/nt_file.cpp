@@ -15,7 +15,6 @@
 #include "file_pending.hpp"
 #include "ksec_device.hpp"
 #include "key_security.hpp"
-#include "tls.hpp"
 #include "fs.hpp"
 #include "console.hpp"
 #include "kernel_client.hpp"
@@ -94,8 +93,6 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             (!ea_len && d.starts_with(u"AFD\\") && d.size() > 4 && d.find(u'\\', 4) == d.npos)) {
             s = afd_open(f, ea_buf, ea_len);
             if (!ok(s)) return s;
-        } else if (d == u"NTEMUTLS") {
-            f = tls_open();
         } else if (d == u"NSI") {
             f = std::make_shared<File>();
             f->dev = File::Dev::Nsi;

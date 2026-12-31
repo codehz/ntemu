@@ -285,6 +285,7 @@ public:
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
+    NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     bool read_proxy(u64 caller, ProxyConfig& cfg);
     u64 ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference = {}, bool revoke = false);
     u32 live_endpoints();

@@ -524,6 +524,22 @@ NTSTATUS KernelClient::factory_packet(u64 port, u64 cookie, proto::FactoryPacket
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+NTSTATUS KernelClient::ksec_memory(bool encrypt, bool console_user, std::span<u8> data) {
+    if (data.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
+    BufOut out;
+    out.w32((encrypt ? 1 : 0) | (console_user ? 2 : 0));
+    out.raw(data.data(), data.size());
+    std::vector<u8> rsp;
+    call(Op::KsecMemory, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (!in.ok || (ok(status) && in.at + data.size() != in.n)) status = st::UNSUCCESSFUL;
+    if (ok(status)) std::memcpy(data.data(), in.p + in.at, data.size());
+    explicit_bzero(out.b.data(), out.b.size());
+    explicit_bzero(rsp.data(), rsp.size());
+    return status;
+}
+
 int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {

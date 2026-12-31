@@ -108,7 +108,7 @@ static void client_hello(void) {
     CloseHandle(primary);
     static void* callbacks[96] = {[5] = allocate, [6] = release, [16] = client_info, [24] = call_info};
     static Params params = {1, 0x18, 0, 0, {10, 12, L"NTEMU"}, {0, 2, L""}, {0}};
-    // Win11 26100, SECPKG_INTERFACE_VERSION_4, two 43-slot tables.
+    // Win11 26100, SECPKG_INTERFACE_VERSION_3, two 43-slot tables.
     for (DWORD i = 0; i < count; ++i) {
         DWORD (*init)(U, Params*, void**) = table[43 * i + 8];
         CHECK(init && init == table[8]);

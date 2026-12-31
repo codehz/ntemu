@@ -1,6 +1,4 @@
 #include <sys/random.h>
-#include <openssl/evp.h>
-#include <openssl/rand.h>
 #include <unistd.h>
 #include <poll.h>
 #include <algorithm>
@@ -15,9 +13,10 @@
 #include "file_handle.hpp"
 #include "file_pending.hpp"
 #include "ksec_device.hpp"
+#include "key_security.hpp"
+#include "memory_protector.hpp"
 #include "pipe_message.hpp"
 #include "nsi.hpp"
-#include "tls.hpp"
 #include "fs.hpp"
 #include "console.hpp"
 #include "boot.hpp"
@@ -53,14 +52,6 @@ NTSYS(NtDeviceIoControlFile) {
         put_iosb(iosb, st::SUCCESS, outlen);
         return st::SUCCESS;
     }
-    if (f->dev == File::Dev::Tls) {
-        if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
-        u64 bytes = 0;
-        s = tls_ioctl(*f, code, inbuf, inlen, outbuf, outlen, bytes);
-        if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, bytes, !file_is_sync(*f));
-        else put_iosb(iosb, s, 0);
-        return s;
-    }
     if (f->dev == File::Dev::Nsi) {
         s = nsi_ioctl(code, inbuf, inlen);
         if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, 0, !file_is_sync(*f));
@@ -93,33 +84,25 @@ NTSYS(NtDeviceIoControlFile) {
         return st::SUCCESS;
     }
     if (f->dev == File::Dev::Ksec) {
-        // CryptProtectMemory / CryptUnprotectMemory, same process only. The
-        // caller owns a fixed-size in-place buffer and may move it before use.
-        if (code == 0x39000e || code == 0x390012) {
-            // SystemFunction040/041 also accept legacy 8-byte blocks (WinINet).
+        // SystemFunction040/041 accept legacy 8-byte blocks as well as
+        // CryptProtectMemory's 16-byte blocks. Identical in-place ABI.
+        if (code == 0x39000e || code == 0x390012 || code == 0x39001e || code == 0x390022) {
             if (inbuf != outbuf || inlen != outlen || !inlen || inlen % 8 || inlen > INT_MAX)
                 return st::INVALID_PARAMETER;
             auto& vm = AddressSpace::get();
-            if (!vm.readable(inbuf, inlen) || !vm.writable(outbuf, outlen)) return st::ACCESS_VIOLATION;
-            struct ProcessKey {
-                u8 key[32], legacy[24], iv[16];
-                bool ready = RAND_priv_bytes(key, sizeof(key)) == 1 && RAND_priv_bytes(legacy, sizeof(legacy)) == 1 &&
-                             RAND_bytes(iv, sizeof(iv)) == 1;
-                ~ProcessKey() {
-                    OPENSSL_cleanse(key, sizeof(key));
-                    OPENSSL_cleanse(legacy, sizeof(legacy));
-                }
-            };
-            static const ProcessKey secret{};
-            std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-            auto* data = gp<u8>(inbuf);
-            int written, tail;
-            bool legacy = inlen % 16;
-            if (!secret.ready || !ctx || !EVP_CipherInit_ex(ctx.get(), legacy ? EVP_des_ede3_cbc() : EVP_aes_256_cbc(),
-                    nullptr, legacy ? secret.legacy : secret.key, secret.iv, code == 0x39000e) ||
-                !EVP_CIPHER_CTX_set_padding(ctx.get(), 0) ||
-                !EVP_CipherUpdate(ctx.get(), data, &written, data, inlen) || written != (int)inlen ||
-                !EVP_CipherFinal_ex(ctx.get(), data + written, &tail) || tail) return st::UNSUCCESSFUL;
+            if (!vm.readable(inbuf, inlen) || !vm.writable(outbuf, outlen) ||
+                !vm.writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
+            if (code == 0x39000e || code == 0x390012) {
+                static const MemoryProtector process_key{};
+                auto data = gp<u8>(inbuf);
+                if (!process_key.transform(code == 0x39000e, data, data, inlen)) return st::UNSUCCESSFUL;
+            } else {
+                auto token = thread_ref()->impersonation.load();
+                if (token && (token->level < 2 || !std::ranges::equal(
+                        std::span(token->user_sid, token->user_sid_len), cm::kUserSid))) return st::ACCESS_DENIED;
+                s = client().ksec_memory(code == 0x39001e, !!token, {gp<u8>(inbuf), inlen});
+                if (!ok(s)) return s;
+            }
             complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, outlen, !file_is_sync(*f));
             return st::SUCCESS;
         }

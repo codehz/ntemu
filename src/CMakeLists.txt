@@ -26,7 +26,6 @@ add_executable(ntemu
     devices/afd.cpp
     devices/afd_poll.cpp
     devices/nsi.cpp
-    devices/tls.cpp
     executive/nt_atom.cpp
     executive/nt_create_process.cpp
     executive/nt_hard_error.cpp
@@ -180,9 +179,9 @@ add_executable(ntemu
     user/shell_drop.cpp
     user/theme_paint.cpp
 )
-target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring ssl crypto idn2 expat cairo)
+target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring crypto idn2 expat cairo)
 target_link_options(ntemu PRIVATE -Wl,-z,noexecstack)
-add_dependencies(ntemu ntpac netns nttls ntdigest)
+add_dependencies(ntemu ntpac netns lsasrv ntdigest)
 if(TARGET ntdisplay)
     add_dependencies(ntemu ntdisplay)
 endif()

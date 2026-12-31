@@ -49,7 +49,8 @@ static BOOL pending(BOOL success, const char* stage) {
 
 static void complete(Transfer* t, const char* stage) {
     wait_for(t->ready, stage);
-    if (!t->status || t->error) test_fail(stage, 2);
+    if (t->error) report_error(stage, t->error);
+    if (!t->status) test_fail(stage, 2);
 }
 
 static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method, Wide path) {

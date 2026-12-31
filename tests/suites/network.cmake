@@ -21,3 +21,5 @@ nt_scenario(extra.pac-scm LABELS network pac-scm INPUTS ntemu guest_autoproxy gu
     COMMAND "${Python3_EXECUTABLE}" tests/pac_scm.py)
 nt_scenario(extra.schannel LABELS network schannel INPUTS ntemu guest_schannel TIMEOUT 40
     COMMAND sh tests/schannel.sh "$<TARGET_FILE:ntemu>" "${fixtures}/schannel.exe")
+nt_scenario(extra.windows-https.curl LABELS network windows-https schannel INPUTS ntemu
+    COMMAND "${Python3_EXECUTABLE}" tests/python_https.py --curl-only)

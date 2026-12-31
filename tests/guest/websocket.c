@@ -65,6 +65,8 @@ static void upgrade(Socket* s, HANDLE connection, DWORD flags) {
     Socket req = {0};
     HANDLE request = WinHttpOpenRequest(connection, L"GET", target, 0, 0, 0, flags);
     attach(&req, request, SENT | HEADERS);
+    if (!async_mode && flags && WinHttpSetStatusCallback(request, secure_failure, SECURE_FAILURE, 0) == (HttpCallback)-1)
+        fail_http("secure callback");
     if (!WinHttpSetOption(request, 114, 0, 0)) fail_http("upgrade option");
     for (int attempt = 0;; ++attempt) {
         if (!WinHttpSendRequest(request, 0, 0, 0, 0, 0, (ULONG_PTR)&req)) fail_http("send");

@@ -211,16 +211,16 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp,
                           and len({peer for path, peer in requests[:-3]}) == 1
                           and len({peer for path, peer in requests[-3:]}) == 3)
                 else:
-                    # A transport error alone is not proof of certificate rejection.
-                    reason = b'80090322' if mode == 'mismatch' else b'80090325'
-                    with log.open('rb') as trace:
-                        rejected = any(line.startswith(b'[tls] op 222004 ') and line.rstrip().endswith(reason)
-                                       for line in trace)
-                    # WinINet maps both SSPI failures to ERROR_INTERNET_SECURITY_CHANNEL_ERROR.
-                    code = reason if client == 'winhttp' else b'00002f7d'
+                    # WinHTTP supplies the reason in WINHTTP_CALLBACK_STATUS_SECURE_FAILURE.
+                    prefix = b'CN_INVALID\n' if mode == 'mismatch' else b'INVALID_CA\n'
+                    if client == 'winhttp':
+                        code = b'00002f8f'
+                    else:
+                        prefix = b''
+                        code = b'00002f06' if mode == 'mismatch' else b'00002f0d'
                     stage = b'callback' if asynchronous else b'send'
-                    ok = (result.returncode == 1 and result.stdout == stage + b' 0x' + code + b'\n'
-                          and not requests and rejected)
+                    ok = (result.returncode == 1 and result.stdout == prefix + stage + b' 0x' + code + b'\n'
+                          and not requests)
                 if secure:
                     if mode in ('trusted', 'async', 'timeout', 'reset') or mode in uploads:
                         ok = ok and names == ['localhost'] * len({peer for path, peer in requests})
@@ -229,7 +229,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp,
                 if not ok:
                     raise SystemExit(f'{client} {mode} exit={result.returncode}, stdout={result.stdout[:128]!r}, '
                                      f'SNI={names}, requests={requests}; see {log}')
-                detail = f' ({result.stdout.decode().strip()})' if result.returncode else ''
+                detail = f' ({", ".join(result.stdout.decode().splitlines())})' if result.returncode else ''
                 print(f'PASS {client} {suffix}{detail}')
     finally:
         server.shutdown()

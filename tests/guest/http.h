@@ -36,6 +36,17 @@ static const WORD origin_headers[] = L"Authorization: Test origin-only\r\n";
 
 #define HTTP_ASYNC 0x10000000
 typedef void (*HttpCallback)(HANDLE, ULONG_PTR, DWORD, void*, DWORD);
+// WinHTTP reports the chain policy failure separately from the generic
+// ERROR_WINHTTP_SECURE_FAILURE on send. Do not accept a transport failure.
+enum { SECURE_FAILURE = 0x10000 };
+static void secure_failure(HANDLE request, ULONG_PTR context, DWORD status, void* info, DWORD size) {
+    if (!info || size != sizeof(DWORD)) test_fail("secure failure flags", 2);
+    DWORD flags = *(DWORD*)info;
+    if (flags == 0x10) test_out("CN_INVALID\n");
+    else if (flags == 8) test_out("INVALID_CA\n");
+    else test_fail("unexpected certificate failure", 2);
+}
+
 typedef struct { ULONG_PTR result; DWORD error; } AsyncResult;
 typedef struct {
     HANDLE request, ready, closed;

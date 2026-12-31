@@ -151,8 +151,8 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             run(server, 'a' + mode, 'echo')
             run(server, 'a' + mode, 'cancel')
             if context:
-                run(server, mode, 'echo', error=b'send 0x80090325\n')
-                run(server, 'i', 'echo', error=b'send 0x80090322\n')
+                run(server, mode, 'echo', error=b'INVALID_CA\nsend 0x00002f8f\n')
+                run(server, 'i', 'echo', error=b'CN_INVALID\nsend 0x00002f8f\n')
                 with serving(Proxy) as proxy:
                     run(server, mode, 'echo', proxy=proxy)
                     run(server, 'a' + mode, 'echo', proxy=proxy)

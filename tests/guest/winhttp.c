@@ -17,6 +17,7 @@ enum { CLOSING = 0x800, HEADERS = 0x20000, READ = 0x80000, WRITTEN = 0x100000,
        ERROR = 0x200000, SENT = 0x400000 };
 
 static void callback(HANDLE request, ULONG_PTR context, DWORD status, void* info, DWORD size) {
+    if (status == SECURE_FAILURE) return secure_failure(request, context, status, info, size);
     Transfer* t = (Transfer*)context;
     if (!t || t->request != request) test_fail("wrong context", 2);
     if (status == CLOSING) {
@@ -50,7 +51,7 @@ static void open_async(Transfer* t, HANDLE connection, DWORD flags, Wide method,
     t->request = WinHttpOpenRequest(connection, method, path, 0, 0, 0, flags);
     if (!t->request) fail_http("request");
     if (failure == 't' && !WinHttpSetTimeouts(t->request, 0, 3000, 3000, 300)) fail_http("timeouts");
-    if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | WRITTEN | ERROR | CLOSING, 0)
+    if (WinHttpSetStatusCallback(t->request, callback, SENT | HEADERS | READ | WRITTEN | ERROR | CLOSING | SECURE_FAILURE, 0)
         == (HttpCallback)-1) fail_http("callback");
 }
 
@@ -226,6 +227,8 @@ static void run(HANDLE connection, DWORD flags, enum Operation op) {
     BOOL post = op == POST || op == STREAM || op == CHUNKED;
     HANDLE request = WinHttpOpenRequest(connection, post ? L"POST" : L"GET", paths[op], 0, 0, 0, flags);
     if (!request) fail_http("request");
+    if (flags && WinHttpSetStatusCallback(request, secure_failure, SECURE_FAILURE, 0) == (HttpCallback)-1)
+        fail_http("secure callback");
     if (op == TIMEOUT && !WinHttpSetTimeouts(request, 0, 3000, 3000, 300)) fail_http("timeouts");
     if (policy) {
         DWORD option = policy == 'l' ? 89 : 88; // MAX_HTTP_AUTOMATIC_REDIRECTS / REDIRECT_POLICY
