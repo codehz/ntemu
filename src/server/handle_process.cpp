@@ -108,7 +108,6 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     return st::UNSUCCESSFUL;
 }
 
-
 // PublishHost with mask 0 from the reserved CSR host. Unlike LRPC hosts,
 // the host itself creates the real ApiPort listener (inserting the session
 // name via IpcAction::Create); this only verifies that the caller holds
@@ -675,7 +674,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (s == st::PENDING) {
                 BufOut out;
                 out.w32(s);
-                auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return name == e.name; });
+                auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return upcase(name) == upcase(e.name); });
                 if (ep != std::end(endpoints)) {
                     auto& host = hosts.at(ep->identity);
                     out.w64(host.draining ? 0 : host.generation);

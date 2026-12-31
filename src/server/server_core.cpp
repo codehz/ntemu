@@ -117,9 +117,6 @@ void Server::init_namespace() {
         section->size = csr_section_size;
         section->nt_path = csr_section_name(prefix);
         publish(section->nt_path, section);
-        // No permanent ApiPort placeholder. The CSR host creates its real
-        // listener and publish_host(0) materializes this name only once
-        // that endpoint is verified; see publish_csr_host.
     }
 
     auto notification_event = [&](const char16_t* path, bool signaled) {

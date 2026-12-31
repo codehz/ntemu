@@ -219,6 +219,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        // A namespace alias cannot grant access to another session's host.
+        if (auto csr = csr_reservation(listener.owner); csr &&
+            (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
+            return st::ACCESS_DENIED;
         // Only the NetworkService resolver can attest a dynamic endpoint,
         // and only for its authenticated allocating process. The attestation
         // dies with the listener, even if another process reuses the name.
@@ -261,6 +265,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         s = msg->capture(c, io, 10);
         if (!ok(s)) return s;
         auto& ep = create(false);
+        auto connection = static_cast<Port*>(ss.find_object(io.port).get());
+        connection->csr = csr_reservation(listener.owner) != nullptr;
+        io.flags = connection->csr ? 1u : 0u;
         ep.peer = obj->server_obj;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;

@@ -239,7 +239,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 6. 初始化 NLS：`NtInitializeNlsFiles`（需要 `locale.nls`），`PEB->AnsiCodePageData` /
    `OemCodePageData`（`C_936.NLS`，zh-CN）/ `UnicodeCaseTableData`（`l_intl.nls`），
    必要时 `NtGetNlsSectionPtr`（码表/规范化表）。
-7. KernelBase 初始化时连接模拟的 CSR，打开 `\Sessions\1\Windows\SharedSection`，
+7. KernelBase 初始化时连接本会话的 CSR，打开 `\Sessions\1\Windows\SharedSection`，
    `NtConnectPort(\Sessions\1\Windows\ApiPort)`，`NtMapViewOfSection` 映射 SharedSection，
    后续通过 `NtAlpcSendWaitReceivePort` 发 CSR API 消息。这里的 `1` 是交互会话 ID。
 8. 处理隐式 TLS：`NtSetInformationProcess(ProcessTlsInformation=0x23)` 把新 TLS 向量写回 TEB+`0x58`
@@ -274,7 +274,7 @@ path 为空，不能返回 `STATUS_INVALID_PARAMETER`。
 
 这里记录调试时需要的地址约定。会话和调用语义见[用户态服务](services.md#csr启动期的另一条路径)，偏移常量见 [csr_layout.hpp](../src/abi/csr_layout.hpp)。
 
-- [csr_create_section](../src/services/csr.cpp) 为每个 Session 填充并封印一个 `0x10000` 字节的 `memfd`。节内的指针按约定的 `kServerBase` 编码，并非本地映射地址。
+- [csr_create_section](../src/services/csr_section.cpp) 为每个 Session 填充并封印一个 `0x10000` 字节的 `memfd`。节内的指针按约定的 `kServerBase` 编码，并非本地映射地址。
 - 起始处是 `ReadOnlyStaticServerData[16]`。索引 1 指向按 16 字节对齐的 `BASE_STATIC_SERVER_DATA`。其 `+0x00`、`+0x10`、`+0x20` 是 Windows 根目录、系统目录和该 Session 的命名对象目录。KernelBase 用 `+0x9E8` 的自身指针重定位内部字符串。
-- `NtConnectPort` 的 `CSR_API_CONNECTINFO`：`+0x00` 和 `+0x08` 分别指向共享节和起始处的静态表，`+0x28` 是模拟的 CSR 进程 ID。最大消息长度 `0x3B8`。
+- `NtConnectPort` 的 `CSR_API_CONNECTINFO`：`+0x00` 和 `+0x08` 分别指向共享节和起始处的静态表，`+0x28` 是本会话当前 CSR 宿主的 NT PID。最大消息长度 `0x3B8`。
 - x64 CSR 消息从 `PORT_MESSAGE` 开始。`+0x30` 的 `ApiNumber` 高 16 位是 server DLL 索引，低 16 位是 API 编号；`+0x34` 是 `ReturnValue`，`+0x40` 开始是参数体。即使传输成功，仍须检查 `ReturnValue`。例如 `NtCreateUserProcess` 成功后，KernelBase 还会发送 basesrv 创建通知；这一步失败也可能导致子进程被终止。

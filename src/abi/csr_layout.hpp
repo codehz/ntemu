@@ -32,5 +32,24 @@ constexpr u32 Controls = 0x30, FirstFn = 0x29a, MaskStride = 16;
 constexpr u32 DefMax = 0x220, DefMessages = 0x228, ClientMessages = 0x238;
 static_assert(Controls + 31 * MaskStride == DefMax && ClientMessages + 8 <= Size);
 }
+
+// Win11 x64 kernel32!CreateActCtxWWorker; the result is indirect.
+struct SxsInput {
+    u16 format;
+    u8 kind;
+    u8 reserved[5];
+    UnicodeString path;
+    u64 file, section, address, size;
+};
+static_assert(sizeof(SxsInput) == 0x38);
+struct SxsRequest {
+    u32 flags;
+    u16 architecture, reserved;
+    UnicodeString languages;
+    SxsInput manifest, config;
+    UnicodeString directory, application;
+    u64 reserved2, resource, output;
+};
+static_assert(offsetof(SxsRequest, output) == 0xb8);
 } // namespace csr_layout
 } // namespace nt

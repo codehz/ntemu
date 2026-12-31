@@ -1,4 +1,6 @@
 #include "csr.hpp"
+#include "object.hpp"
+#include <cstring>
 #include "log.hpp"
 #include "ipc/ipc_attributes.hpp"
 #include "kernel_client.hpp"
@@ -7,6 +9,25 @@
 
 namespace nt {
 using namespace csr_layout;
+
+NTSTATUS csr_prepare(Ipc& io) {
+    if (io.view || io.handle) return st::INVALID_PARAMETER;
+    u32 api;
+    std::memcpy(&api, io.data.data() + msg::ApiNumber, sizeof(api));
+    if (api == 0x1001e) return csr_sxs_input(io);
+    if (api != 0x1001d || io.data.size() != msg::Data + 0x218) return st::SUCCESS;
+    // The two local handles carry flags in the low bits. Validate them
+    // against CLIENT_ID here; the host verifies the actual parent and session.
+    u64 fields[4];
+    std::memcpy(fields, io.data.data() + msg::Data, sizeof(fields));
+    NTSTATUS s;
+    auto child = ref_as<Process>(fields[0] & ~3ull, ObjType::Process, s);
+    if (!child) return s;
+    auto thread = ref_as<Thread>(fields[1] & ~3ull, ObjType::Thread, s);
+    if (!thread) return s;
+    if (child->pid != fields[2] || thread->pid != fields[2] || thread->tid != fields[3]) return st::INVALID_PARAMETER;
+    return st::SUCCESS;
+}
 
 NTSTATUS csr_finish(u64 port, Ipc& io) {
     auto m = reinterpret_cast<u64>(io.data.data());

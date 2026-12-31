@@ -41,9 +41,13 @@ SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 
 
 ## CSR：启动期的另一条路径
 
-CSR 不经过上述 LRPC 宿主，也没有常驻 `csrss.exe`。[kernel server](../src/server/server_core.cpp)为 Session 发布 `SharedSection` 和 `ApiPort`。同一 Session 的客户共享只读节的底层对象，首个客户退出不会撤销它，各进程的映射地址不必相同。
+CSR 不经过 LRPC 或 SCM。每个 kernel server 分别为 Session 0 和 1 保留 `\Windows\ApiPort` 和 `\Sessions\1\Windows\ApiPort`。首次连接按需启动该会话的 [LocalSystem 原生宿主](../src/host/csr_host.cpp)。连接信息中的 PID 指向可打开、可等待的 NT 进程，不是 Linux PID。没有执行镜像内的 `csrss.exe`。
 
-[客户端 CSR 适配](../src/services/csr.cpp)在本进程处理 `NtConnectPort` 连接和 `NtAlpcSendWaitReceivePort` 消息，校验长度、接收容量和相关指针。`ClientConnect` 处理 USER32 连接信息；创建子进程后的 basesrv 通知不重复注册子进程；SxS 激活上下文在调用进程内处理。未知 API 在回复的 `ReturnValue` 中返回 `STATUS_NOT_SUPPORTED`，与发送或接收本身失败不同。这里没有完整的双端 LPC 视图和捕获缓冲区实现；控制台由 ConDrv 与 console host 处理。
+`SharedSection` 是 [Session 的只读静态节](../src/services/csr_section.cpp)，不会随首个客户或宿主退出而销毁。LPC 连接视图则属于单次连接。原版 ntdll 在发送前已转换捕获指针，宿主按[连接视图](../src/services/csr_capture.hpp)检查范围和偏移。`ClientConnect` 登记模块，USER 共享表由客户端映射；BaseSrv 创建通知校验已有子进程，不再创建进程。控制台仍由 ConDrv 和 console host 处理。
+
+启动时应用直接解析 EXE 清单并应用 DPI 声明。显式 `CreateActCtxW` 由 CSR 异步解析，客户端映射独立的只读结果。两者共用 [WinSxS 绑定规则](../src/memory/sxs.cpp)；缺失必需依赖时不生成部分上下文，缺失可选依赖不阻止构建。未知 API 的 `ReturnValue` 是 `STATUS_NOT_SUPPORTED`，与传输错误不同。
+
+宿主异常退出会使旧端口断开；新连接可启动下一代宿主。不会重放请求或替换 DLL 缓存的旧端口，已启动的应用可能需要重新启动。
 
 ## 按症状定位
 
@@ -51,7 +55,7 @@ CSR 不经过上述 LRPC 宿主，也没有常驻 `csrss.exe`。[kernel server](
 
 | 症状 | 先检查 | 回归入口 |
 | --- | --- | --- |
-| Win32 启动或 USER32 连接失败 | `csr_connect`、`csr_send`，区分映射、传输和 API 返回值 | `guest.csr`、[跨客户 Session](../tests/csr_session.py) |
+| Win32 启动或 USER32 连接失败 | `--log 3` 中的 `[csr]`，区分连接、传输、API 结果与本地映射 | `guest.csr`、[跨客户 Session 与宿主重启](../tests/csr_session.py) |
 | 端口能连但调用失败 | bind 接口版本、语法、方法号、上下文所属关联 | `host.lrpc_codec`、`guest.lrpc_host`、`guest.lsa` |
 | 服务可见但启动失败或删除未完成 | 配置类型、账户、依赖、调度器注册、状态和未关闭句柄 | [独立 PE 服务](../tests/service_pe.sh) |
 | PID 不一致、宿主未退出或意外重启 | 是否同一 server、端点代次、其他客户及注册表 peer | [宿主生命周期](../tests/host_lifecycle.sh)、[server 异常退出](../tests/server_orphan.sh) |

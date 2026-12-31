@@ -132,11 +132,11 @@ NTSTATUS capture_message(u64 ptr, Ipc& io, Message& header, u64 capacity = kLimi
     return st::SUCCESS;
 }
 
-void publish(u64 out, const Ipc& io, u32 attrs) {
+void publish(u64 out, const Ipc& io, u32 attrs, bool csr = false) {
     auto port = std::make_shared<Port>();
     port->server_obj = io.port;
     port->name = io.name;
-    port->csr = csr_endpoint(upcase(io.name));
+    port->csr = csr;
     *gp<u64>(out) = handles().insert(port, 0x1f0001, attrs & (OBJ_INHERIT | OBJ_PROTECT_CLOSE));
 }
 
@@ -253,6 +253,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
         return s;
     }
     u64 port = io.port;
+    bool csr = io.flags & 1;
     u64 local_size = io.client_view_size;
     u32 max_message = io.size;
     u32 skip = args.alpc ? 0 : sizeof(Message);
@@ -302,7 +303,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     }
     io.port = port;
     io.name = std::move(endpoint);
-    publish(args.out, io, attrs);
+    publish(args.out, io, attrs, csr);
     return st::SUCCESS;
 }
 
@@ -483,16 +484,6 @@ NTSTATUS exchange(Exchange args) {
         if (port->csr) {
             if (header.total < csr_layout::msg::Data || header.total > csr_layout::kMaxMessage ||
                 header.length != header.total - sizeof(Message)) return st::INVALID_PARAMETER;
-            if (io.data.size() == 0x258 && *gp<u32>(reinterpret_cast<u64>(io.data.data()) + 0x30) == 0x1001d) {
-                u64 fields[4];
-                std::memcpy(fields, io.data.data() + csr_layout::msg::Data, sizeof(fields));
-                auto child = ref_as<Process>(fields[0] & ~3ull, ObjType::Process, s);
-                if (!child) return s;
-                auto thread = ref_as<Thread>(fields[1] & ~3ull, ObjType::Thread, s);
-                if (!thread) return s;
-                if (child->pid != fields[2] || thread->pid != fields[2] || thread->tid != fields[3])
-                    return st::INVALID_PARAMETER;
-            }
             if (args.receive && capacity < header.total) {
                 *gp<u64>(args.length) = header.total;
                 return st::BUFFER_TOO_SMALL;
@@ -507,9 +498,8 @@ NTSTATUS exchange(Exchange args) {
         s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
         if (!ok(s) || released) return s;
         u64 input_section = 0;
-        if (port->csr && *gp<u32>(reinterpret_cast<u64>(io.data.data()) + csr_layout::msg::ApiNumber) == 0x1001e) {
-            if (io.view || io.handle) return st::INVALID_PARAMETER;
-            s = csr_sxs_input(io);
+        if (port->csr) {
+            s = csr_prepare(io);
             if (!ok(s)) return s;
             input_section = io.view;
         }

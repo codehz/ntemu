@@ -52,7 +52,7 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 ## ALPC、LPC 与系统信息
 
-同一 server 内的端口支持连接、双向请求、乱序应答、超时和对端断开唤醒。[ALPC](../src/ipc/nt_ipc.cpp) 还支持取消、单句柄属性、共享 Section 视图和有限的[资源预留](../src/ipc/nt_ipc_attributes.cpp)，不支持传统 LPC 连接视图或多句柄传递。安全上下文只记录有限信息；对活动请求的客户端识别限同会话普通用户，不能借此取得任意调用方的模拟权限。
+同一 server 内的端口支持连接、双向请求、乱序应答、超时和对端断开唤醒。LPC 连接可在两端映射偏移为零的读写数据节。[ALPC](../src/ipc/nt_ipc.cpp) 还支持取消、单句柄属性、共享 Section 视图和有限的[资源预留](../src/ipc/nt_ipc_attributes.cpp)，不支持多句柄传递。安全上下文只记录有限信息；对活动请求的客户端识别限同会话普通用户，不能借此取得任意调用方的模拟权限。
 
 常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 使用进程内状态表，支持数据和订阅合并通知，不支持跨进程投递。
 
