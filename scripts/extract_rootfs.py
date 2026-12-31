@@ -11,6 +11,8 @@ the WIM with wimlib-imagex. Extra paths may be added with --add; globs are allow
 import argparse
 import fnmatch
 import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -54,6 +56,15 @@ FILES = [
     "ExplorerFrame.dll", "zh-CN/explorerframe.dll.mui",
     "Windows.FileExplorer.Common.dll", "zh-CN/Windows.FileExplorer.Common.dll.mui",
     "WinTypes.dll", "zh-CN/wintypes.dll.mui",  # FileExplorer.Common: RoCreatePropertySetSerializer
+    "StructuredQuery.dll", "icu.dll", "Windows.Storage.Search.dll", "zh-CN/Windows.Storage.Search.dll.mui",
+    "SearchFolder.dll", "zh-CN/searchfolder.dll.mui",
+    # Local search folders, structured storage and the simplified Chinese word breaker.
+    "OneCoreCommonProxyStub.dll", "coml2.dll", "policymanager.dll", "mssvp.dll", "zh-CN/mssvp.dll.mui",
+    "MSWB70804.dll", "NL7Data0804.dll", "NL7Lexicons0804.dll", "NL7Models0804.dll",
+    "actxprxy.dll", "atlthunk.dll", "OneCoreUAPCommonProxyStub.dll",
+    "Windows.Globalization.dll", "zh-CN/Windows.Globalization.dll.mui", "Windows.UI.dll",
+    "twinapi.appcore.dll", "zh-CN/twinapi.appcore.dll.mui",
+    "Windows.System.Launcher.dll", "zh-CN/Windows.System.Launcher.dll.mui",
     "oleacc.dll", "oleaccrc.dll", "zh-CN/oleaccrc.dll.mui",
     "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "IconCodecService.dll", "WindowsCodecsExt.dll", "PhotoMetadataHandler.dll",
@@ -84,6 +95,7 @@ FILES = [
     "Windows/SystemResources/propsys.dll.mun",
     "Windows/SystemResources/imageres.dll.mun", "Windows/SystemResources/shell32.dll.mun",
     "Windows/WinSxS/amd64_microsoft.windows.common-controls_*/comctl32.dll",
+    "Windows/WinSxS/amd64_microsoft.windows.c..-controls.resources_*_6.0.*_zh-cn_*/comctl32.dll.mui",
     "Windows/WinSxS/Manifests/amd64_microsoft.windows.common-controls_*.manifest",
 ] + [f"Windows/Fonts/{name}" for name in (
     "segoeui.ttf", "segoeuib.ttf", "arial.ttf", "tahoma.ttf", "consola.ttf", "msyh.ttc", "marlett.ttf",
@@ -148,6 +160,33 @@ def select_paths(all_paths, requested):
     return wanted, missing
 
 
+def install_control_resources(dest, wanted):
+    # COMCTL32 v6 and its resource satellite can have different servicing
+    # revisions. NTDLL looks next to the loaded assembly for the language DLL.
+    resources = {}
+    controls = []
+    for name in wanted:
+        path = Path(name)
+        if path.parent.parent.as_posix().lower() != "windows/winsxs":
+            continue
+        parts = path.parent.name.lower().rsplit("_", 4)
+        if len(parts) != 5 or not parts[2].startswith("6.0."):
+            continue
+        version, _, revision = parts[2].rpartition(".")
+        family = (parts[1], version)
+        if path.name.lower() == "comctl32.dll.mui" and parts[3] == "zh-cn" and revision.isdecimal():
+            revision = int(revision)
+            if family not in resources or revision > resources[family][0]:
+                resources[family] = revision, path
+        elif path.name.lower() == "comctl32.dll":
+            controls.append((family, path.parent))
+    for family, assembly in controls:
+        if family in resources:
+            folder = Path(dest) / assembly / "zh-CN"
+            folder.mkdir(exist_ok=True)
+            shutil.copyfile(Path(dest) / resources[family][1], folder / "comctl32.dll.mui")
+
+
 def main():
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     args = parse_args(root)
@@ -165,6 +204,7 @@ def main():
     if wanted:
         run(["wimlib-imagex", "extract", wim, str(args.index), *wanted, f"--dest-dir={args.dest}",
              "--preserve-dir-structure", "--no-acls", "--no-attributes"])
+        install_control_resources(args.dest, wanted)
     for d in DIRS:
         os.makedirs(os.path.join(args.dest, d), exist_ok=True)
     print(f"root ready at {args.dest}")
