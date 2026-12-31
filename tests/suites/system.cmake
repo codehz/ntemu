@@ -6,6 +6,8 @@ nt_scenario(extra.registry-cold LABELS system registry-cold INPUTS ntemu guest_r
     COMMAND "${Python3_EXECUTABLE}" tests/registry_cold.py)
 nt_scenario(extra.instance-isolation LABELS system instance-isolation INPUTS ntemu
     COMMAND "${Python3_EXECUTABLE}" tests/instance_isolation.py)
+nt_scenario(extra.administrator LABELS system administrator INPUTS ntemu guest_administrator
+    COMMAND "${Python3_EXECUTABLE}" tests/administrator.py)
 nt_scenario(extra.compat LABELS system compat INPUTS ntemu
     COMMAND "${Python3_EXECUTABLE}" tests/compat.py)
 nt_scenario(extra.file-slow LABELS system file-slow INPUTS ntemu guest_file guest_pipes

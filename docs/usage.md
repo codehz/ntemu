@@ -56,6 +56,7 @@ python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
 
 ```text
 ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
+ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR
 ```
 
 - `--root` 覆盖 `NTEMU_ROOT`，默认 `rootfs`，指定只读安装模板（Installation）。
@@ -72,6 +73,15 @@ ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGR
 ## 实例隔离
 
 首次运行从安装模板创建独立的 `C:`，注册表日志、快照和 owner 锁位于实例的 `registry/`，不在 `C:` 内。实例保留到下次运行，退出程序或停止 server 不会重置它。
+
+要在**新实例**启用 Windows 镜像已有的本地 `Administrator`（RID 500），运行：
+
+```bash
+./build/ntemu --init-administrator .work/admin
+./build/ntemu --instance .work/admin cmd.exe /c set USERNAME
+```
+
+目标目录必须不存在。初始化使用独立的临时 server，不复用 `NTEMU_SERVER` 或 `NTEMU_INSTANCE`；原版 Windows 账户接口确认启用后才发布实例。需要包含原版 SAM 及语言资源的新安装模板。命令不创建同名账户、不设置或重置密码，也不执行登录。**桌面仍是模拟的 `user`**，不会以 Administrator 运行应用。仅使用可信、干净的安装镜像；ntemu 不是沙箱。
 
 | 选择方式（优先级从高到低） | 实例目录 |
 | --- | --- |

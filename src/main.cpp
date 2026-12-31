@@ -6,11 +6,14 @@
 #include <sys/socket.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -30,6 +33,7 @@ using namespace nt;
 static void usage() {
     std::fprintf(stderr,
                  "usage: ntemu [options] PROGRAM [ARGS...]\n"
+                 "       ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR\\n"
                  "  --root DIR     Windows installation template (default rootfs)\n"
                  "  --instance DIR persistent private drive C: and registry\n"
                  "  --cwd PATH     current directory (default C:\\)\n"
@@ -49,6 +53,45 @@ static bool host_file(const std::string& p) {
 
 extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
 extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
+extern "C" const u8 _binary_administrator_pe_start[], _binary_administrator_pe_end[];
+
+static void provision_administrator(const std::string& source, const std::string& stage) {
+    // The kernel normally double-forks. Reap this private server and its
+    // helpers before moving the registry and drive to their permanent path.
+    if (::prctl(PR_SET_CHILD_SUBREAPER, 1)) throw std::runtime_error("cannot supervise setup");
+    auto child = ::fork();
+    if (child < 0) throw std::runtime_error("cannot start setup");
+    if (!child) {
+        ::unsetenv("NTEMU_SERVER");
+        ::unsetenv("NTEMU_SERVER_STATS");
+        ::unsetenv("SSL_CERT_FILE");
+        InstancePaths paths;
+        if (!prepare_instance(paths, source, stage, "")) _exit(70);
+        fs_init(paths.root);
+        AddressSpace::get().init();
+        trap_init();
+        BootSpec spec;
+        spec.image = spec.cmdline = u"C:\\Windows\\System32\\ntsetup.exe";
+        spec.cwd = u"C:\\Windows\\System32";
+        spec.console_decided = true;
+        spec.image_fd = ::memfd_create("ntemu-setup", MFD_CLOEXEC);
+        auto size = _binary_administrator_pe_end - _binary_administrator_pe_start;
+        if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_administrator_pe_start, size) != size) _exit(70);
+        boot(spec);
+    }
+    int result = -1;
+    for (;;) {
+        int status;
+        auto pid = ::waitpid(-1, &status, 0);
+        if (pid < 0) {
+            if (errno == EINTR) continue;
+            if (errno == ECHILD) break;
+            throw std::runtime_error("cannot wait for setup");
+        }
+        if (pid == child && WIFEXITED(status)) result = WEXITSTATUS(status);
+    }
+    if (result) throw std::runtime_error("Administrator initialization failed (stage " + std::to_string(result) + ")");
+}
 
 namespace nt {
 bool is_font_host = false;
@@ -142,6 +185,7 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("NTEMU_ROOT")) root = e;
     std::string instance;
     std::string cwd;
+    std::string init_dir;
 
     int i = 1;
     for (; i < argc; ++i) {
@@ -151,6 +195,9 @@ int main(int argc, char** argv) {
             root = argv[++i];
         } else if (a == "--instance" && i + 1 < argc) {
             instance = argv[++i];
+        } else if (a == "--init-administrator" && i + 1 < argc) {
+            init_dir = argv[++i];
+            if (init_dir.empty()) usage();
         } else if (a == "--cwd" && i + 1 < argc) {
             cwd = argv[++i];
         } else if (a == "--log" && i + 1 < argc) {
@@ -168,6 +215,10 @@ int main(int argc, char** argv) {
         } else {
             break;
         }
+    }
+    if (!init_dir.empty()) {
+        if (i != argc || !cwd.empty()) usage();
+        return create_instance(root, init_dir, provision_administrator) ? 0 : 70;
     }
     if (i >= argc) usage();
     InstancePaths paths;

@@ -77,13 +77,15 @@ void snapshot(const fs::path& source, const fs::path& target, bool top = true) {
     fs::last_write_time(target, fs::last_write_time(source));
 }
 
-void initialize(const fs::path& source, const fs::path& dir) {
+void initialize(const fs::path& source, const fs::path& dir, InstanceSetup setup = nullptr) {
     // Serialize first use, including launchers racing with different templates.
     // Publish all three entries with one rename; never boot a partial snapshot.
     fs::create_directories(dir.parent_path());
     File lock{::open(dir.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX))
         throw std::system_error(errno, std::generic_category(), dir.parent_path());
+    if (setup && fs::exists(fs::symlink_status(dir)))
+        throw std::runtime_error("instance destination already exists: " + dir.string());
     if (fs::exists(dir) && !fs::is_empty(dir)) return;
     if (!fs::is_regular_file(source / "Windows/System32/ntdll.dll"))
         throw std::runtime_error("missing Windows/System32/ntdll.dll under " + source.string());
@@ -97,7 +99,14 @@ void initialize(const fs::path& source, const fs::path& dir) {
         marker << source.native();
         marker.close();
         if (!marker) throw std::runtime_error("cannot record installation in " + temp);
-        fs::rename(stage, dir);
+        if (setup) {
+            // The guest and its server run against the staging directory, not
+            // the final path. Never replace a racing launcher's instance.
+            ::flock(lock.fd, LOCK_UN);
+            setup(source, stage);
+            if (::renameat2(AT_FDCWD, stage.c_str(), AT_FDCWD, dir.c_str(), RENAME_NOREPLACE))
+                throw std::system_error(errno, std::generic_category(), dir);
+        } else fs::rename(stage, dir);
     } catch (...) {
         std::error_code ignored;
         fs::remove_all(stage, ignored);
@@ -113,6 +122,17 @@ fs::path outside(const fs::path& source, const fs::path& path) {
     return result;
 }
 }  // namespace
+
+bool create_instance(const std::string& installation, const std::string& instance, InstanceSetup setup) try {
+    auto source = fs::canonical(installation.empty() ? "rootfs" : installation);
+    if (source == "/" || instance.empty()) throw std::runtime_error("invalid installation or destination");
+    auto dir = outside(source, instance);
+    initialize(source, dir, setup);
+    return true;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "fatal: %s\n", e.what());
+    return false;
+}
 
 bool prepare_instance(InstancePaths& paths, const std::string& installation,
                       const std::string& instance, const std::string& socket) try {
