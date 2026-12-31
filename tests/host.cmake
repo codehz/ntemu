@@ -32,6 +32,7 @@ nt_host_test(cm_hive_io registry/hive_io.cpp ${hive_io})
 nt_host_test(cm_manager registry/manager.cpp ${hive_io} ${store}
     "${reg}/cm_manager.cpp" "${reg}/overlay_codec.cpp" "${src}/common/ntsync.cpp")
 nt_host_test(menu_position menu_position.cpp)
+nt_host_test(user_input user_input.cpp)
 nt_host_test(resize_preview resize_preview.cpp)
 add_test(NAME host.layers COMMAND "${Python3_EXECUTABLE}" tests/check_layers.py WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 set_tests_properties(host.layers PROPERTIES LABELS host ENVIRONMENT "${test_environment}")

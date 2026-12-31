@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "frame_geometry.hpp"
+#include "user_input.hpp"
 #include "user_timers.hpp"
 
 #include <deque>
@@ -102,14 +103,6 @@ bool matches(u32 msg, u32 first, u32 last) {
 
 // The server serializes the empty check and arming. Only the owner can drain
 // or rearm; its client waits on the borrowed event outside the server loop.
-constexpr u32 input_bits = 7; // QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON
-u32 input_category(u32 message) {
-    if (message >= 0x100 && message <= 0x109) return 1;
-    if (message == 0x200) return 2;
-    if (message >= 0x201 && message <= 0x20e) return 4;
-    return 0;
-}
-
 struct MessageQueue {
     // A send stays on both queues through callback completion. Weak links
     // let either thread exit even when sends form a cycle.
@@ -127,8 +120,7 @@ struct MessageQueue {
     std::deque<PostedMessage> messages;
     std::deque<PostedMessage> dpi_changes;
     std::deque<WinEvent> events;
-    std::deque<PostedMessage> input;
-    bool tail_peeked = false;
+    UserInput input;
     std::optional<PostedMessage> quitting;
     std::map<u64, Damage> dirty;
     UserTimers timers;
@@ -160,9 +152,7 @@ struct MessageQueue {
     bool has_sent() const { return !pending.empty() || !dpi_changes.empty() || !events.empty(); }
 
     u32 present() const {
-        u32 bits = 0;
-        for (auto& m : input) bits |= input_category(m.message);
-        return bits | (messages.empty() && !quitting ? 0 : post_bits) | (has_sent() ? sent : 0) |
+        return input.present() | (messages.empty() && !quitting ? 0 : post_bits) | (has_sent() ? sent : 0) |
                (dirty.empty() ? 0 : qs_paint) | (timers.ready() ? qs_timer : 0);
     }
 
@@ -213,13 +203,7 @@ struct MessageQueue {
         msg.time = static_cast<u32>(interrupt_time_100ns() / 10000);
         if (synthetic) quitting = msg;
         else if (category & input_bits) {
-            // Keep the latest hardware position, never rewrite a message already
-            // observed with PM_NOREMOVE or cross a button/key transition.
-            if (msg.message == 0x200 && !input.empty() && !tail_peeked &&
-                input.back().message == msg.message && input.back().hwnd == msg.hwnd &&
-                input.back().wparam == msg.wparam) input.back() = msg;
-            else input.push_back(msg);
-            tail_peeked = false;
+            if (!input.post(msg, queue_limit)) return;
         } else messages.push_back(msg);
         changed |= category;
         if ((mask & category) && matches(msg.message, first, last)) wake();
@@ -267,15 +251,9 @@ struct MessageQueue {
         const auto wanted = categories ? categories & input_bits : input_bits;
         if (wanted) {
             changed &= ~wanted;
-            auto it = std::find_if(input.begin(), input.end(), [&](const auto& m) {
+            if (input.take(msg, [&](const auto& m) {
                 return (wanted & input_category(m.message)) && matches(m.message, r.first, r.last) && accepts(m.hwnd);
-            });
-            if (it != input.end()) {
-                msg = *it;
-                if (remove()) input.erase(it);
-                else if (it == input.end() - 1) tail_peeked = true;
-                return true;
-            }
+            }, remove)) return true;
         }
         if (take_paint(r, msg, accepts, windows)) {
             stamp(msg);
@@ -394,7 +372,7 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
     });
     std::erase_if(q.dpi_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
     if (!q.has_sent()) q.changed &= ~sent;
-    std::erase_if(q.input, [hwnd](const auto& m) { return m.hwnd == hwnd; });
+    q.input.destroy(hwnd);
     q.changed &= ~input_bits | q.present();
 }
 
@@ -432,7 +410,7 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
         queue.redraw(msg.hwnd, {0, 0, i32(msg.wparam), i32(msg.lparam)}, 5);
         session.user_table->set_dirty(msg.hwnd, queue.dirty.contains(msg.hwnd));
     } else if (auto category = input_category(msg.message)) {
-        if (queue.input.size() < queue_limit) queue.post(msg, false, category);
+        queue.post(msg, false, category);
     } else if (queue.messages.size() < queue_limit) queue.post(msg, false);
 }
 
