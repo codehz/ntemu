@@ -132,10 +132,10 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.exstyle = w.exstyle;
     p.frame_mode = mode;
     p.role = v.role;
-    // COMCTL32 may create an ownerless tooltip. Wayland needs a parent
-    // to place it as a popup rather than a new focusable toplevel. This is
-    // a host relationship only; leave the guest's GW_OWNER unchanged.
-    if (p.role == WindowRole::Tooltip && !p.owner && active != w.hwnd) {
+    // COMCTL32 detaches ComboLBox with SetParent(NULL) and can also create
+    // ownerless tooltips. Give Wayland a popup parent without changing
+    // GW_OWNER: a new toplevel would take focus and close the dropdown.
+    if ((p.role == WindowRole::Combo || p.role == WindowRole::Tooltip) && !p.owner && active != w.hwnd) {
         auto host = s.windows.get(active);
         if (host && host->tid == w.tid && !host->parent) p.owner = active;
     }
