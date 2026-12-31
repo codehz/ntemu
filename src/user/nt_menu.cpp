@@ -8,6 +8,7 @@
 #include <optional>
 #include "menu_position.hpp"
 #include "menu_layout.hpp"
+#include "message_internal.hpp"
 #include <cairo/cairo.h>
 #include <unistd.h>
 #include "callback.hpp"
@@ -502,6 +503,9 @@ struct Tracking {
     u32 command_point = 0;
     std::optional<PostedMessage> outside_double;
     u32 command = 0;
+    u64 command_menu = 0;
+    u32 command_pos = 0, char_reply = 0;
+    std::optional<PostedMessage> filtered;
     int tab = -1;
     BarPtr bar;
     // The first popup alone owns capture. Children never replace its surface.
@@ -557,7 +561,11 @@ struct Tracking {
         selection(root, tab, bar->items[tab], mouse);
         action = expand ? OpenTab : Idle;
     }
-    void close(u32 id = 0) {
+    void close(u32 id = 0, u64 menu = 0, u32 pos = 0) {
+        if (menu && (user_view()->menus[u16(menu)].flags & 0x08000000)) { // MNS_NOTIFYBYPOS
+            command_menu = menu;
+            command_pos = pos;
+        }
         command = id;
         closing = true;
         pop_to(0);
@@ -730,7 +738,11 @@ void select(Tracking& t, int i, bool mouse) {
         t.hover = Clock::now() + std::chrono::milliseconds(400); // SPI_GETMENUSHOWDELAY
 }
 
-void keyboard(Tracking& t, u32 key) {
+void keyboard(Tracking& t, u32 key, u32 text) {
+    auto unmatched = [&](u64 menu) {
+        u32 flags = t.system ? 0x2000 : !t.levels.empty() ? 0x10 : 0;
+        if (text >= 32 && text <= 0xffff) t.notify(0x120, text | (flags << 16), menu);
+    };
     if (t.system) t.command_point = UINT32_MAX;
     if (!t.cues) {
         t.cues = true;
@@ -772,9 +784,12 @@ void keyboard(Tracking& t, u32 key) {
     }
     if (t.levels.empty()) {
         if (key == 13 || key == 38 || key == 40) t.action = Tracking::OpenTab;
-        else for (int j = 0; j < int(t.bar->items.size()); ++j) {
-            auto& item = t.bar->items[j];
-            if (item.enabled && item.matches(key)) return t.choose_tab(j, true, false);
+        else {
+            for (int j = 0; j < int(t.bar->items.size()); ++j) {
+                auto& item = t.bar->items[j];
+                if (item.enabled && item.matches(text)) return t.choose_tab(j, true, false);
+            }
+            unmatched(t.root);
         }
         return;
     }
@@ -789,14 +804,14 @@ void keyboard(Tracking& t, u32 key) {
         int match = -1, n = p.items.size();
         for (int step = 1; step <= n; ++step) {
             int j = (p.selected + step) % n;
-            if (!p.items[j].enabled || !p.items[j].matches(key)) continue;
+            if (!p.items[j].enabled || !p.items[j].matches(text)) continue;
             if (match >= 0) return select(t, match, false);
             match = j;
         }
         if (match >= 0) {
             select(t, match, false);
             t.action = Tracking::Accept;
-        }
+        } else unmatched(p.menu);
     }
 }
 
@@ -924,6 +939,12 @@ u64 pump(Call& c, Track t) {
         if (!t->notices.empty()) {
             auto n = t->notices.front();
             t->notices.pop_front();
+            if (n.msg == 0x120) {
+                return call_window_proc(c, t->owner, n.msg, n.wp, n.lp, [t, resume](Call& next, u64 reply) {
+                    t->char_reply = reply;
+                    return resume(next, 0);
+                });
+            }
             return call_window_proc(c, t->owner, n.msg, n.wp, n.lp, resume);
         }
         if (t->closing) {
@@ -939,12 +960,28 @@ u64 pump(Call& c, Track t) {
                                         [](Call&, u64) -> u64 { return 0; });
             }
             if (t->flags & 0x100) return t->command;
-            if (t->command && !(t->flags & 0x80)) {
+            if ((t->command || t->command_menu) && !(t->flags & 0x80) && !window(t->owner.hwnd).error) {
                 QueueRequest post{QueueOp::Post, u32(t->owner.tid)};
-                post.msg = {0x111, 0, u16(t->command), 0, t->owner.hwnd};
+                if (t->command_menu) post.msg = {0x126, 0, t->command_pos, t->command_menu, t->owner.hwnd};
+                else post.msg = {0x111, 0, u16(t->command), 0, t->owner.hwnd};
                 return ok(client().user_queue(post).status);
             }
             return 1;
+        }
+        // Resolve MNC_* only after refreshing any rows edited by WM_MENUCHAR.
+        if (t->char_reply) {
+            u32 mode = t->char_reply >> 16, index = u16(t->char_reply);
+            t->char_reply = 0;
+            if (mode == 1) t->close();
+            if (mode != 2 && mode != 3) continue;
+            const auto& rows = t->levels.empty() ? t->bar->items : t->levels.back().items;
+            if (index >= rows.size() || !rows[index].enabled) continue;
+            if (t->levels.empty()) t->choose_tab(index, mode == 2, false);
+            else {
+                select(*t, index, false);
+                if (mode == 2) t->action = Tracking::Accept;
+            }
+            continue;
         }
         if (t->hover != Clock::time_point{} && Clock::now() >= t->hover) {
             t->hover = {};
@@ -961,7 +998,7 @@ u64 pump(Call& c, Track t) {
         if (action == Tracking::OpenTab) {
             auto& item = t->bar->items[t->tab];
             if (!item.enabled) continue;
-            if (!item.submenu) t->close(item.id);
+            if (!item.submenu) t->close(item.id, t->root, t->tab);
             else {
                 auto tab = t->bar->rect(t->owner, t->tab);
                 t->open(item.submenu, t->tab, tab.left, tab.bottom + 1);
@@ -973,14 +1010,21 @@ u64 pump(Call& c, Track t) {
             int i = p.selected;
             if (i < 0 || !p.items[i].enabled) continue;
             auto& item = p.items[i];
-            if (!item.submenu) t->close(item.id);
+            if (!item.submenu) t->close(item.id, p.menu, i);
             else t->open(item.submenu, i, p.x + p.width, p.rect(i).top - p.inset_y());
             continue;
         }
         int fd = -1;
         QueueRequest get{QueueOp::Get};
         get.flags = QueueRequest::menu_loop;
-        auto result = client().user_queue(get, &fd);
+        bool filtered = t->filtered.has_value();
+        QueueReply result{};
+        if (filtered) {
+            result.status = st::SUCCESS;
+            result.result = 1;
+            result.msg = *t->filtered;
+            t->filtered.reset();
+        } else result = client().user_queue(get, &fd);
         if (!ok(result.status)) { t->close(); continue; }
         if (!result.result) {
             u32 timeout = UINT32_MAX;
@@ -995,6 +1039,13 @@ u64 pump(Call& c, Track t) {
         }
         auto m = result.msg;
         if (result.internal_message()) return dispatch_sent_message(c, result, resume);
+        if (!filtered && messages::has_message_filter() && m.message != 0x12 && m.message != 0x1f &&
+            m.message != 0x215 && m.message != 0x0f) {
+            return messages::filter_menu_message(c, m, [t, resume, m](Call& next, u64 eaten) {
+                if (!eaten) t->filtered = m;
+                return resume(next, 0);
+            });
+        }
         Popup* level = nullptr;
         for (auto& p : t->levels) if (p.popup == m.hwnd) level = &p;
         if (m.message == 0x12) {
@@ -1007,7 +1058,10 @@ u64 pump(Call& c, Track t) {
             // Deliver it only after capture and the modal loop are gone.
             t->outside_double = m;
             t->close();
-        } else if (m.message == 0x100 || m.message == 0x104) keyboard(*t, m.wparam);
+        } else if (m.message == 0x100 || m.message == 0x104) {
+            u32 text = (m.cookie & 1) ? u32(m.lparam >> 32) : 0;
+            keyboard(*t, m.wparam, text ? text : (m.wparam >= '0' && m.wparam <= 'Z' ? m.wparam : 0));
+        } else if (m.message == 0x102 || m.message == 0x106) keyboard(*t, 0, m.wparam);
         else if (m.message >= 0x200 && m.message <= 0x206) pointer(*t, m, level);
         else if (m.message == 0x0f && level) {
             // Consume synthesized WM_PAINT even for a covered parent.

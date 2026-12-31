@@ -246,7 +246,26 @@ static void check_popup_pixels(HANDLE hwnd) {
     CHECK(EndMenu());
 }
 
+__declspec(dllimport) DWORD GetCurrentThreadId(void);
+__declspec(dllimport) HANDLE SetWindowsHookExW(int, LONG_PTR (__stdcall*)(int, ULONG_PTR, LONG_PTR), HANDLE, DWORD);
+__declspec(dllimport) BOOL UnhookWindowsHookEx(HANDLE);
+static HANDLE char_menu;
+static int filtered_keys, menu_chars;
+static LONG_PTR __stdcall menu_filter(int code, ULONG_PTR wp, LONG_PTR lp) {
+    ULONG_PTR* msg = (ULONG_PTR*)lp;
+    if (code == 2 && msg[1] == 0x100 && msg[2] == 27) {
+        ++filtered_keys;
+        return 1;
+    }
+    return 0;
+}
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (char_menu && msg == 0x120) {
+        CHECK((HANDLE)lp == char_menu && (wp >> 16) == 0x10);
+        ++menu_chars;
+        return ((WORD)wp == 0x4e2d ? 0x30000 : 0x20000) | 1;
+    }
     if (pixel_test && msg == 0x92) { // WM_UAHDRAWMENUITEM
         const DWORD *draw = (const DWORD*)lp;
         if (!(draw[0x50 / 4] & 1) && !draw[0x58 / 4]) {
@@ -882,6 +901,22 @@ void mainCRTStartup(void) {
         test_out("user_menu ok\n");
         ExitProcess(0);
     }
+    char_menu = popup();
+    HANDLE hook = SetWindowsHookExW(-1, menu_filter, 0, GetCurrentThreadId());
+    HANDLE target = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, 0, instance, 0);
+    MenuInfo bypos = {sizeof(bypos), 16, 0x08000000};
+    CHECK(target && hook && char_menu && SetMenuInfo(char_menu, &bypos));
+    CHECK(AppendMenuW(char_menu, 0, 700, L"One") && AppendMenuW(char_menu, 0, 700, L"Two"));
+    CHECK(PostMessageW(target, 0x100, 27, 0) && PostMessageW(target, 0x102, 0x4e2d, 0));
+    CHECK(PostMessageW(target, 0x100, 13, 0));
+    CHECK(TrackPopupMenuEx(char_menu, 0, 20, 20, target, 0));
+    ULONG_PTR notice[6];
+    CHECK(filtered_keys == 1 && menu_chars == 1 && UnhookWindowsHookEx(hook));
+    CHECK(PeekMessageW(notice, target, 0x126, 0x126, 1) && notice[2] == 1 && (HANDLE)notice[3] == char_menu);
+    CHECK(PostMessageW(target, 0x100, 'X', 0));
+    CHECK(TrackPopupMenuEx(char_menu, 0x100, 20, 20, target, 0) == 700 && menu_chars == 2);
+    CHECK(!PeekMessageW(notice, target, 0x126, 0x126, 1) && DestroyWindow(target) && destroy(char_menu));
+    char_menu = 0;
     HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, bar, instance, 0);
     CHECK(hwnd && GetMenu(hwnd) == bar);
     long attached[4], detached[4];

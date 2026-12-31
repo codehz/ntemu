@@ -338,6 +338,15 @@ NTSYS(NtUserGetQueueStatusReadonly) {
 
 }  // namespace
 
+bool has_message_filter() { return !filters.empty(); }
+
+u64 filter_menu_message(Call& c, const PostedMessage& m, WindowCompletion resume) {
+    bool key = (m.message == 0x100 || m.message == 0x104) && (m.cookie & 1);
+    GuestMsg msg{m.hwnd, m.message, 0, m.wparam, key ? u32(m.lparam) : m.lparam,
+                 m.time, m.x, m.y, key ? u32(m.lparam >> 32) : 0};
+    return filter_message(c, false, 2, 0, &msg, false, std::move(resume)); // MSGF_MENU
+}
+
 }  // namespace messages
 
 u32 last_message_time() { return messages::message_time; }
