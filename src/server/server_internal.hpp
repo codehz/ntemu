@@ -45,7 +45,17 @@ struct Server {
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
     void monitor_services(Clock::time_point now);
-    int spawn_detached(const char* host_kind, u64 pid, u64 auth);
+    struct CsrHost : Reservation {
+        u32 session_id = 0;
+    };
+    std::map<u32, CsrHost> csr_hosts;
+    CsrHost* csr_reservation(u64 pid) {
+        for (auto& [id, h] : csr_hosts) if (pid && pid == h.pid) return &h;
+        return nullptr;
+    }
+    int spawn_detached(const char* role, u64 pid, u64 auth);
+    NTSTATUS publish_csr_host(Conn&);
+    bool owns_listener(u64 port, u64 pid) const;
     Reservation* reservation(u64 pid) {
         for (auto& [id, h] : hosts) if (pid && pid == h.pid) return &h;
         return nullptr;

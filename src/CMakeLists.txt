@@ -1,6 +1,7 @@
 add_executable(ntemu
     main.cpp
     boot/boot.cpp
+    client/csr_client.cpp
     client/handle_table.cpp
     client/import_object.cpp
     client/kernel_client.cpp
@@ -55,6 +56,7 @@ add_executable(ntemu
     gdi/nt_gdi_objects.cpp
     gdi/nt_gdi_region.cpp
     gdi/nt_gdi_text.cpp
+    host/csr_host.cpp
     host/host.cpp
     io/file_completion.cpp
     io/file_handle.cpp
@@ -129,7 +131,6 @@ add_executable(ntemu
     server/spawn_host.cpp
     server/user_table.cpp
     server/window_store.cpp
-    services/csr.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
     services/dns_rpc.cpp

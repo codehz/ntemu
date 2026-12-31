@@ -32,6 +32,9 @@ __declspec(dllimport) DWORD NtConnectPort(HANDLE*, Unicode*, Qos*, void*, void*,
 __declspec(dllimport) DWORD NtAlpcSendWaitReceivePort(HANDLE, DWORD, Message*, void*, Message*, ULONG_PTR*, void*, void*);
 __declspec(dllimport) HANDLE LoadLibraryW(const WORD*);
 __declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) HANDLE OpenProcess(DWORD, BOOL, DWORD);
+__declspec(dllimport) DWORD GetProcessId(HANDLE);
+__declspec(dllimport) DWORD GetCurrentProcessId(void);
 
 static HANDLE port;
 static UserConnect user;
@@ -60,6 +63,10 @@ void mainCRTStartup(void) {
     size = sizeof(connection);
     CHECK(!NtConnectPort(&port, &name, &qos, 0, 0, &maximum, connection, &size));
     CHECK(port && maximum >= sizeof(request) && connection[0] && connection[1] && connection[5]);
+    HANDLE host = OpenProcess(0x101000, 0, (DWORD)connection[5]);
+    CHECK(host && GetProcessId(host) == connection[5] && connection[5] != GetCurrentProcessId());
+    CHECK(WaitForSingleObject(host, 0) == 258);
+    CHECK(CloseHandle(host));
 
     check_reply(0);
     CHECK(user.server);

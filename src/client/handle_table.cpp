@@ -189,7 +189,7 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
             *e = {};
             free_.push_back(static_cast<u32>(handle / 4 - 1));
         }
-        if (dropped->type == ObjType::Port && !static_cast<Port&>(*dropped).csr)
+        if (dropped->type == ObjType::Port)
             last_port = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; });
         if (dropped->type == ObjType::File || dropped->type == ObjType::WorkerFactory) {
             bool last = std::none_of(entries_.begin(), entries_.end(), [&](const auto& item) { return item.obj == dropped; }) &&

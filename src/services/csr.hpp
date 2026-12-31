@@ -10,9 +10,11 @@ inline std::u16string session_prefix(u32 id) {
 inline std::u16string csr_section_name(const std::u16string& prefix) {
     return prefix + u"\\Windows\\SharedSection";
 }
+inline bool csr_endpoint(std::u16string_view name) {
+    return name == u"\\WINDOWS\\APIPORT" || name == u"\\SESSIONS\\1\\WINDOWS\\APIPORT";
+}
 int csr_create_section(const std::u16string& base_dir);
-NTSTATUS sxs_create(u64 data, u16 total);
-NTSTATUS csr_send(u64 send, u64 recv, u64 length);
-NTSTATUS csr_connect(u64 object_id, u64 out, u64 view, u64 sv, u64 mml, u64 info, u64 length);
+NTSTATUS sxs_create(u64 data, u16 total, u64 delta);
+NTSTATUS csr_finish(u64 port, struct Ipc& io);
 
 }  // namespace nt

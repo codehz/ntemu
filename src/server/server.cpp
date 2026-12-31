@@ -478,6 +478,11 @@ int run_server(const std::string& socket_path, const std::string& root, const st
             running |= host.child != 0;
             draining |= host.draining;
         }
+        for (auto& [session, host] : srv->csr_hosts) {
+            next_wake = std::min(next_wake, srv->monitor_host(host, now));
+            running |= host.child != 0;
+            draining |= host.draining;
+        }
         srv->monitor_services(now);
         if (!srv->services.empty()) {
             running = true;
@@ -549,6 +554,8 @@ int run_server(const std::string& socket_path, const std::string& root, const st
                     socklen_t len = sizeof(peer);
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
                         if (peer.pid == srv->theme.child || peer.pid == srv->font.child) c->host_socket = true;
+                        for (const auto& [session, host] : srv->csr_hosts)
+                            if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [identity, host] : srv->hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [pid, service] : srv->services)
@@ -637,6 +644,14 @@ int run_server(const std::string& socket_path, const std::string& root, const st
                     }
                     if (!running && !has_clients(true)) break;
                     for (auto& [id, host] : srv->hosts) {
+                        if (!host.child || host.draining) continue;
+                        host.draining = true;
+                        host.ready = false;
+                        srv->ss.invalidate_endpoints();
+                        host.deadline = now2 + std::chrono::milliseconds(500);
+                        host.terminate(SIGTERM);
+                    }
+                    for (auto& [session, host] : srv->csr_hosts) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
                         host.ready = false;

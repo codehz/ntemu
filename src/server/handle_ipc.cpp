@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "csr.hpp"
 #include "ipc.hpp"
 
 namespace nt::server {
@@ -170,6 +171,11 @@ void KernelState::disconnect_port(Port& port) {
     }
 }
 
+bool Server::owns_listener(u64 port, u64 pid) const {
+    auto it = ss.ipc_ports.find(port);
+    return it != ss.ipc_ports.end() && it->second->listener && !it->second->closed && it->second->owner == pid;
+}
+
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
@@ -192,6 +198,16 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         std::shared_ptr<Object> obj;
         auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
+        if (csr_endpoint(upcase(io.name))) {
+            auto session = ss.procs.at(c.pid)->proc->session_id;
+            auto it = csr_hosts.find(session);
+            if (it == csr_hosts.end() || it->second.draining ||
+                upcase(io.name) != upcase(session_prefix(session) + u"\\Windows\\ApiPort")) return st::ACCESS_DENIED;
+            if (io.action == A::Create) {
+                if (it->second.pid != c.pid || !c.host_socket) return st::ACCESS_DENIED;
+            } else if (io.action != A::Connect || !it->second.ready || !obj ||
+                       !owns_listener(obj->server_obj, it->second.pid)) return st::ACCESS_DENIED;
+        }
         if (obj && obj->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
         if (io.action == A::Create) {
             if (obj) return st::OBJECT_NAME_COLLISION;

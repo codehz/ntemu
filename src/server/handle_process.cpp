@@ -1,6 +1,7 @@
 #include "server_internal.hpp"
 #include "wire/process.hpp"
 #include "host.hpp"
+#include "csr.hpp"
 
 namespace nt::server {
 
@@ -48,8 +49,12 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) {
         return upcase(name) == upcase(e.name);
     });
-    if (ep == std::end(endpoints)) return st::SUCCESS;
-    auto& host = hosts[ep->identity];
+    const auto session = ss.procs.at(c.pid)->proc->session_id;
+    const bool csr = upcase(name) == upcase(session_prefix(session) + u"\\Windows\\ApiPort");
+    if (!csr && ep == std::end(endpoints)) return st::SUCCESS;
+    if (csr) csr_hosts[session].session_id = session;
+    const auto identity = csr ? Identity::System : ep->identity;
+    Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
     if (host.draining) {
         if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
@@ -63,7 +68,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (!ok(s) || existing) return s;
     auto ps = make_proc_state();
     auto p = ps->proc = std::make_shared<Process>();
-    p->session_id = SessionManager::services;
+    p->session_id = csr ? session : SessionManager::services;
     auto t = std::make_shared<Thread>();
     auto binding = bind_user(*ps, nullptr, nullptr, *t);
     if (!ok(binding)) return binding;
@@ -76,12 +81,12 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     }
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
-    ps->system_kind = kind(ep->identity);
+    ps->system_kind = csr ? "csr" : kind(identity);
     // LocalSystem S-1-5-18, LocalService S-1-5-19 and NetworkService S-1-5-20 are distinct NT processes.
-    if (ep->identity != Identity::User)
-        ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(ep->identity == Identity::System ? 18 : ep->identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
+    if (identity != Identity::User)
+        ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(identity == Identity::System ? 18 : identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
     ps->auth = make_token();
-    p->image_path = u"services.exe";
+    p->image_path = csr ? u"csrss.exe" : u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
     ps->threads[tid] = t;
     ss.acquire(pid, ps->proc_obj = ss.add_object(p));
@@ -89,14 +94,39 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     ss.procs[pid] = std::move(ps);
     host.pid = pid;
     ss.invalidate_endpoints();
-    host.adopt(spawn_host(ep->identity, pid, ss.procs.at(pid)->auth), Clock::now() + std::chrono::seconds(10));
-    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), kind(ep->identity),
+    auto& reserved = *ss.procs.at(pid);
+    host.adopt(spawn_detached(reserved.system_kind.c_str(), pid, reserved.auth), Clock::now() + std::chrono::seconds(10));
+    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), reserved.system_kind.c_str(),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
     host.pid = 0;
     wake_host(host);
     cleanup_process(*ss.procs.at(pid));
     return st::UNSUCCESSFUL;
+}
+
+
+// PublishHost with mask 0 from the reserved CSR host. Unlike LRPC hosts,
+// the host itself creates the real ApiPort listener (inserting the session
+// name via IpcAction::Create); this only verifies that the caller holds
+// that listener and the endpoint is registered, then marks the host ready.
+NTSTATUS Server::publish_csr_host(Conn& conn) {
+    auto* host = csr_reservation(conn.pid);
+    if (!host || !conn.pid || !conn.host_socket || host->draining || !host->pid || conn.pid != host->pid)
+        return st::ACCESS_DENIED;
+    auto pit = ss.procs.find(conn.pid);
+    if (pit == ss.procs.end() || pit->second->exited || !pit->second->ready || host->ready)
+        return st::ACCESS_DENIED;
+    auto path = session_prefix(host->session_id) + u"\\Windows\\ApiPort";
+    std::shared_ptr<Object> obj;
+    if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || obj->type != ObjType::Port)
+        return st::ACCESS_DENIED;
+    if (!ss.holds_ref(conn.pid, obj->server_obj) || !owns_listener(obj->server_obj, conn.pid))
+        return st::INVALID_HANDLE;
+    host->mark_ready();
+    wake_host(*host);
+    ss.invalidate_endpoints();
+    return st::SUCCESS;
 }
 
 Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now) {
@@ -643,9 +673,15 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 BufOut out;
                 out.w32(s);
                 auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return name == e.name; });
-                auto& host = hosts.at(ep->identity);
-                out.w64(host.draining ? 0 : host.generation);
-                reply(conn, out, host.event);
+                if (ep != std::end(endpoints)) {
+                    auto& host = hosts.at(ep->identity);
+                    out.w64(host.draining ? 0 : host.generation);
+                    reply(conn, out, host.event);
+                } else {
+                    auto& host = csr_hosts.at(ss.procs.at(conn.pid)->proc->session_id);
+                    out.w64(host.draining ? 0 : host.generation);
+                    reply(conn, out, host.event);
+                }
             } else reply_status(conn, s);
             break;
         }
@@ -720,6 +756,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             close_in_fd();
             s = st::ACCESS_DENIED;
             auto mask = in.r32();
+            if (in.ok && !mask) {
+                reply_status(conn, publish_csr_host(conn));
+                break;
+            }
             auto owner = std::find_if(hosts.begin(), hosts.end(), [&](auto& h) { return h.second.pid == conn.pid; });
             if (!in.ok || owner == hosts.end() || mask != endpoint_mask(owner->first)) {
                 reply_status(conn, st::ACCESS_DENIED);
@@ -772,10 +812,18 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto host = reservation(pid);
-            if (!kind.empty() && (!host || host->draining || host->child != static_cast<int>(host_pid) ||
+            if (!kind.empty() && kind != "csr" && (!host || host->draining || host->child != static_cast<int>(host_pid) ||
                                   Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
+            }
+            if (kind == "csr") {
+                auto* csr = csr_reservation(pid);
+                if (!csr || csr->draining || !peer_is(conn, csr->child) || csr->child != static_cast<int>(host_pid) ||
+                    Clock::now() >= csr->deadline || ps.proc->session_id != csr->session_id) {
+                    reply_status(conn, st::ACCESS_DENIED);
+                    break;
+                }
             }
             if (ps.host_pid != 0) {
                 reply_status(conn, st::INVALID_PARAMETER);

@@ -8,7 +8,6 @@ namespace csr_layout {
 constexpr u64 kSharedSize = csr_section_size;
 constexpr u16 kMaxMessage = 0x3B8;
 constexpr u64 kServerBase = 0x7FF000000000ull;  // where the shared section is "in the server"
-constexpr u64 kCsrProcessId = 0x1F0;
 
 // PORT_MESSAGE (64-bit) followed by the CSR API header.
 namespace msg {

@@ -44,10 +44,12 @@ NTSTATUS sxs_path(const UnicodeString& s, std::u16string_view& path) {
 
 }  // namespace
 
-NTSTATUS sxs_create(u64 data, u16 total) {
+NTSTATUS sxs_create(u64 data, u16 total, u64 delta) {
     if (total < msg::Data + sizeof(SxsRequest)) return st::INFO_LENGTH_MISMATCH;
     SxsRequest request;
     std::memcpy(&request, gp<void>(data), sizeof(request));
+    request.manifest.path.Buffer += delta;
+    request.directory.Buffer += delta;
     auto& vm = AddressSpace::get();
     if (!vm.writable(request.output, sizeof(u64))) return st::ACCESS_VIOLATION;
 

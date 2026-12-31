@@ -51,4 +51,5 @@ inline u32 endpoint_mask(Identity id) {
     return mask;
 }
 int run_host(Identity id, u64 pid, u64 auth);
+int run_csr_host(u64 pid, u64 auth);
 }

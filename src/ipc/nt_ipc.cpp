@@ -136,6 +136,7 @@ void publish(u64 out, const Ipc& io, u32 attrs) {
     auto port = std::make_shared<Port>();
     port->server_obj = io.port;
     port->name = io.name;
+    port->csr = csr_endpoint(upcase(io.name));
     *gp<u64>(out) = handles().insert(port, 0x1f0001, attrs & (OBJ_INHERIT | OBJ_PROTECT_CLOSE));
 }
 
@@ -476,6 +477,14 @@ NTSTATUS exchange(Exchange args) {
         Message header;
         s = capture_message(args.send, io, header);
         if (!ok(s)) return s;
+        if (port->csr) {
+            if (header.total < csr_layout::msg::Data || header.total > csr_layout::kMaxMessage ||
+                header.length != header.total - sizeof(Message)) return st::INVALID_PARAMETER;
+            if (args.receive && capacity < header.total) {
+                *gp<u64>(args.length) = header.total;
+                return st::BUFFER_TOO_SMALL;
+            }
+        }
         io.action = args.action;
         io.port = port->server_obj;
         if (args.asynchronous && (header.type & 0xff) == 3) io.action = IpcAction::Send;
@@ -501,6 +510,13 @@ NTSTATUS exchange(Exchange args) {
     if (!vm.writable(args.receive, io.data.size())) {
         ipc_deliver(port->server_obj, 0, io);
         return st::ACCESS_VIOLATION;
+    }
+    if (port->csr) {
+        s = csr_finish(port->server_obj, io);
+        if (!ok(s)) {
+            ipc_deliver(port->server_obj, 0, io);
+            return s;
+        }
     }
     s = ipc_deliver(port->server_obj, args.receive_attrs, io, io.msg_context);
     if (!ok(s)) return s;
@@ -613,7 +629,6 @@ NTSYS(NtAlpcQueryInformation) {
     }
     if (c.arg32(3) < sizeof(Basic)) return st::INFO_LENGTH_MISMATCH;
     if (!vm.writable(c.arg(2), sizeof(Basic))) return st::ACCESS_VIOLATION;
-    if (port->csr) return st::NOT_SUPPORTED;
     Ipc io;
     io.action = IpcAction::Query;
     io.port = port->server_obj;
@@ -671,32 +686,35 @@ NTSYS(NtConnectPort) {
     if ((name.Length & 1) || name.Length > name.MaximumLength) return st::INVALID_PARAMETER;
     if (!vm.readable(name.Buffer, name.Length)) return st::ACCESS_VIOLATION;
     std::u16string path(gp<char16_t>(name.Buffer), name.Length / 2);
-    auto ni = client().lookup_name(path);
-    if (!nt::ok(ni.status)) {
-        LOG_INFO("[port] %s not found", narrow(path).c_str());
-        return st::OBJECT_NAME_NOT_FOUND;
+    auto endpoint = upcase(path);
+    if (csr_endpoint(endpoint)) {
+        if (c.arg(6)) {
+            if (!vm.writable(c.arg(7), sizeof(u32))) return st::ACCESS_VIOLATION;
+            auto n = *gp<u32>(c.arg(7));
+            if (n < 0x30 || n > csr_layout::kMaxMessage - sizeof(Message)) return st::INFO_LENGTH_MISMATCH;
+        }
+        u64 generation = 0;
+        for (;;) {
+            int fd = -1;
+            auto s = client().bootstrap(endpoint, generation, fd);
+            if (s == st::SUCCESS) break;
+            if (s != st::PENDING) return s;
+            s = wait_ready(fd, Clock::now() + std::chrono::seconds(11));
+            if (s != st::SUCCESS) return s;
+        }
     }
-    if (ni.kind != static_cast<u32>(ObjType::Port)) {
-        client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
-    if (!(ni.aux & 1)) {
-        client().release_object(ni.objid);
-        return lpc_connect(c, false);
-    }
-    return csr_connect(ni.objid, c.arg(0), c.arg(3), c.arg(4), c.arg(5), c.arg(6), c.arg(7));
+    return lpc_connect(c, false);
 }
 
 NTSYS(NtAlpcSendWaitReceivePort) {
     NTSTATUS s;
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
-    if (port->csr) return csr_send(c.arg(2), c.arg(4), c.arg(5));
     auto flags = c.arg32(1);
     // RPCRT4 sends a response on the listener with RELEASE_MESSAGE,
     // reusing the received PORT_MESSAGE and its transaction ID.
     bool reply = (flags & kReply) || ((flags & 0x10000) && c.arg(2) && !(flags & kSyncRequest));
-    bool sync = flags & kSyncRequest;
+    bool sync = (flags & kSyncRequest) || (port->csr && c.arg(2) && c.arg(4));
     if (!c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;
     if (sync && !reply && c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;
     return exchange({c.arg(0), c.arg(2), c.arg(4), reply ? IpcAction::Reply : IpcAction::Request,
