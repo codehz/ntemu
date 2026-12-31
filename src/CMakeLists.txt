@@ -61,6 +61,7 @@ add_executable(ntemu
     io/file_completion.cpp
     io/file_handle.cpp
     io/file_pending.cpp
+    io/ksec_device.cpp
     io/nt_directory.cpp
     io/nt_file.cpp
     io/nt_file_control.cpp
