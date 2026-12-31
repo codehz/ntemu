@@ -503,7 +503,15 @@ NTSTATUS exchange(Exchange args) {
         bool released = false;
         s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
         if (!ok(s) || released) return s;
+        u64 input_section = 0;
+        if (port->csr && *gp<u32>(reinterpret_cast<u64>(io.data.data()) + csr_layout::msg::ApiNumber) == 0x1001e) {
+            if (io.view || io.handle) return st::INVALID_PARAMETER;
+            s = csr_sxs_input(io);
+            if (!ok(s)) return s;
+            input_section = io.view;
+        }
         s = client().ipc(io, fd);
+        if (input_section) client().release_object(input_section);
         if (s == st::PENDING) {
             receive = IpcAction::Collect;
             id = io.id;

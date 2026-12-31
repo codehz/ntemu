@@ -1,4 +1,7 @@
 #include "csr.hpp"
+#include "fs.hpp"
+#include "sxs.hpp"
+#include <future>
 #include "csr_capture.hpp"
 #include <chrono>
 #include <algorithm>
@@ -51,12 +54,39 @@ struct Registration {
     u64 initial_tid = 0;
 };
 
+struct SxsResult {
+    NTSTATUS status;
+    std::vector<u8> data;
+};
+
+SxsResult activate(int fd, u64 size, std::u16string source, std::u16string directory) {
+    std::string xml(size, '\0');
+    size_t pos = 0;
+    while (pos < size) {
+        auto n = ::pread(fd, xml.data() + pos, size - pos, pos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        pos += n;
+    }
+    ::close(fd);
+    if (pos != size) return {st::UNSUCCESSFUL, {}};
+    u32 unused;
+    SxsResult result;
+    result.status = static_cast<NTSTATUS>(build_activation_data(xml, source, directory, fs_root(), result.data, unused));
+    return result;
+}
+
+struct Activation {
+    Ipc request;
+    std::future<SxsResult> result;
+};
 struct Runtime {
     u64 pid;
     u64 listener;
     u32 session;
     std::map<u64, Peer> peers;
     std::map<u64, Registration> processes;
+    std::vector<Activation> jobs;
 
     void accept(Ipc& io);
     void dispatch(Peer& peer, Ipc& io);
@@ -112,7 +142,7 @@ void Runtime::accept(Ipc& io) {
 }
 
 void Runtime::dispatch(Peer& peer, Ipc& io) {
-    if (io.data.size() < msg::Data || io.handle || io.view) {
+    if (io.data.size() < msg::Data || io.handle) {
         for (auto handle : {io.handle, io.view}) if (handle) {
             auto extra = consume(handle);
             if (extra.fd >= 0) ::close(extra.fd);
@@ -129,6 +159,11 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
     std::memcpy(&api, p + msg::ApiNumber, sizeof(api));
     PortMessage header;
     std::memcpy(&header, p, sizeof(header));
+    DescribeInfo section;
+    if (io.view) {
+        section = consume(io.view);
+        io.view = 0;
+    }
     csr::Capture capture;
     auto view = peer.size ? std::span(static_cast<const u8*>(peer.base), peer.size) : std::span<const u8>{};
     NTSTATUS status = header.pid != peer.pid ? st::ACCESS_DENIED : capture.decode(io.data, view);
@@ -166,12 +201,36 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
             }
             client().release_object(proc.objid);
         }
+    } else if (ok(status) && api == 0x1001e && io.data.size() >= msg::Data + sizeof(SxsRequest)) {
+        SxsRequest request;
+        std::memcpy(&request, p + msg::Data, sizeof(request));
+        const auto& input = request.manifest;
+        auto path = [&](const UnicodeString& s, std::u16string& out) {
+            if (!s.Length) return true;
+            if ((s.Buffer & 1) || (s.Length & 1) || s.Length > s.MaximumLength ||
+                !capture.contains(s.Buffer, s.Length)) return false;
+            out.resize(s.Length / 2);
+            std::memcpy(out.data(), capture.bytes.data() + (s.Buffer - capture.base), s.Length);
+            return out.find(u'\0') == out.npos;
+        };
+        std::u16string source, directory;
+        if (!input.kind) status = 0xc000008b;
+        else if (input.size > 0x800000) status = 0xc0150022;
+        else if (section.fd < 0 || input.size > section.v[3] || section.v[0] ||
+                 !path(input.path, source) || !path(request.directory, directory)) status = st::INVALID_PARAMETER;
+        else if (jobs.size() >= 8) status = st::INSUFFICIENT_RESOURCES;
+        else {
+            jobs.push_back({std::move(io), std::async(std::launch::async, activate, section.fd, input.size,
+                                                     std::move(source), std::move(directory))});
+            return;
+        }
     } else if (ok(status) && api != 0x1001e) {
         status = api == 0 || api == 0x1001d ? st::INFO_LENGTH_MISMATCH : st::NOT_SUPPORTED;
     }
     LOG_TRACE("[csr] session=%u pid=%llu id=%u api=%x total=%zx status=%x", session,
               (unsigned long long)header.pid, io.id, api, io.data.size(), status);
     std::memcpy(io.data.data() + msg::ReturnValue, &status, sizeof(status));
+    if (section.fd >= 0) ::close(section.fd);
     io.action = IpcAction::Reply;
     int fd;
     client().ipc(io, fd);
@@ -190,11 +249,28 @@ int run_csr_host(u64 pid, u64 auth) {
     create.size = kMaxMessage;
     int fd;
     if (!ok(client().ipc(create, fd)) || !ok(client().publish_host(0))) return 70;
-    Runtime runtime{pid, create.port, ap.session_id, {}, {}};
+    Runtime runtime{pid, create.port, ap.session_id, {}, {}, {}};
     auto prune = std::chrono::steady_clock::now();
     int listener_wait = -1;
     std::vector<pollfd> waits;
     while (!stopping) {
+        std::erase_if(runtime.jobs, [&](Activation& job) {
+            if (job.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+            auto result = job.result.get();
+            auto& reply = job.request;
+            if (!runtime.peers.contains(reply.port)) return true;
+            if (ok(result.status)) {
+                reply.view = csr_blob(result.data);
+                reply.size = result.data.size();
+                if (!reply.view) result.status = st::INSUFFICIENT_RESOURCES;
+            }
+            auto id = reply.view;
+            std::memcpy(reply.data.data() + msg::ReturnValue, &result.status, sizeof(result.status));
+            reply.action = IpcAction::Reply;
+            client().ipc(reply, fd);
+            if (id) client().release_object(id);
+            return true;
+        });
         auto now = std::chrono::steady_clock::now();
         if (!runtime.processes.empty() && now >= prune) {
             auto live = client().list_processes();
@@ -235,7 +311,7 @@ int run_csr_host(u64 pid, u64 auth) {
             waits.push_back({peer.wait, POLLIN, 0});
             ++it;
         }
-        if (::poll(waits.data(), waits.size(), busy ? 0 : 100) < 0) {
+        if (::poll(waits.data(), waits.size(), busy ? 0 : runtime.jobs.empty() ? 100 : 2) < 0) {
             if (errno == EINTR) continue;
             return 70;
         }

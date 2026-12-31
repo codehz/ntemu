@@ -71,6 +71,7 @@ add_executable(ntemu
     ipc/nt_ipc_attributes.cpp
     memory/image.cpp
     memory/manifest.cpp
+    memory/sxs.cpp
     memory/nt_mem.cpp
     memory/nt_section.cpp
     memory/vm.cpp
@@ -131,6 +132,7 @@ add_executable(ntemu
     server/spawn_host.cpp
     server/user_table.cpp
     server/window_store.cpp
+    services/csr_blob.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
     services/dns_rpc.cpp

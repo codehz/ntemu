@@ -28,6 +28,9 @@ __declspec(dllimport) BOOL GetClassInfoExW(HANDLE, const WORD*, WNDCLASSEXW*);
 __declspec(dllimport) ULONG_PTR GetClassLongPtrW(HANDLE, int);
 __declspec(dllimport) int GetClassNameW(HANDLE, WORD*, int);
 __declspec(dllimport) DWORD RealGetWindowClassW(HANDLE, WORD*, DWORD);
+__declspec(dllimport) HANDLE __stdcall CreateFileW(const WORD*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
+__declspec(dllimport) BOOL __stdcall DeleteFileW(const WORD*);
+__declspec(dllimport) DWORD __stdcall GetLastError(void);
 __declspec(dllimport) LONG_PTR SendMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) DWORD GetModuleFileNameW(HANDLE, WORD*, DWORD);
@@ -74,6 +77,46 @@ static void sibling(WORD* path, const WORD* file) {
     while ((path[n++] = *file++)) {}
 }
 
+
+// A required dependency that is not installed in WinSxS must fail the whole
+// context (STATUS_SXS_CANT_GEN_ACTCTX), never produce a partial one; an
+// optional dependency may be absent and the context still succeeds.
+static void missing_dependencies(void) {
+    static const WORD required[] = L"<?xml version=\"1.0\"?>"
+        L"<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">"
+        L"<assemblyIdentity name=\"Test.Missing\" version=\"1.0.0.0\" processorArchitecture=\"amd64\" type=\"win32\"/>"
+        L"<dependency><dependentAssembly><assemblyIdentity name=\"NoSuch.Dependency\" version=\"1.0.0.0\" "
+        L"processorArchitecture=\"amd64\" publicKeyToken=\"0123456789abcdef\" type=\"win32\"/></dependentAssembly></dependency>"
+        L"</assembly>";
+    static const WORD optional[] = L"<?xml version=\"1.0\"?>"
+        L"<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">"
+        L"<assemblyIdentity name=\"Test.Optional\" version=\"1.0.0.0\" processorArchitecture=\"amd64\" type=\"win32\"/>"
+        L"<dependency optional=\"yes\"><dependentAssembly><assemblyIdentity name=\"NoSuch.Dependency\" version=\"1.0.0.0\" "
+        L"processorArchitecture=\"amd64\" publicKeyToken=\"0123456789abcdef\" type=\"win32\"/></dependentAssembly></dependency>"
+        L"</assembly>";
+    WORD path[600];
+    sibling(path, L"sxs_missing_required.manifest");
+    HANDLE file = CreateFileW(path, 0x40000000, 0, 0, 2, 0, 0);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    DWORD written;
+    CHECK(WriteFile(file, required, sizeof(required) - 2, &written, 0) && written == sizeof(required) - 2);
+    CHECK(CloseHandle(file));
+    Context spec = {sizeof(spec), 0, path};
+    CHECK(CreateActCtxW(&spec) == INVALID_HANDLE_VALUE);
+    sibling(path, L"sxs_missing_optional.manifest");
+    file = CreateFileW(path, 0x40000000, 0, 0, 2, 0, 0);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    CHECK(WriteFile(file, optional, sizeof(optional) - 2, &written, 0) && written == sizeof(optional) - 2);
+    CHECK(CloseHandle(file));
+    Context optional_spec = {sizeof(optional_spec), 0, path};
+    HANDLE ctx = CreateActCtxW(&optional_spec);
+    CHECK(ctx != INVALID_HANDLE_VALUE);
+    ReleaseActCtx(ctx);
+    sibling(path, L"sxs_missing_required.manifest");
+    CHECK(DeleteFileW(path));
+    sibling(path, L"sxs_missing_optional.manifest");
+    CHECK(DeleteFileW(path));
+}
 static void private_classes(void) {
     WORD path[600];
     sibling(path, L"sxs_control.manifest");
@@ -148,6 +191,7 @@ void mainCRTStartup(void) {
     CHECK(edit_proc() == plain);
     CHECK(DestroyWindow(parent) && DestroyWindow(classic));
     private_classes();
+    missing_dependencies();
     test_out("user_actctx ok\n");
     ExitProcess(0);
 }
