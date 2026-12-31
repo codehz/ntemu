@@ -178,8 +178,10 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
     w.class_menu = cls->menu_wide <= 0xffff ? cls->menu_wide : 0;
     w.class_extra = cls->class_extra;
     w.window_extra = cls->extra_bytes;
-    w.exstyle = c.arg32(0);
     w.style = c.arg32(4);
+    // The low word of USER32's expected Windows version gates the edge
+    // on fixed captions for applications targeting versions before 4.0.
+    w.exstyle = window_edge_style(w.style, c.arg32(0), u16(c.arg32(14)) >= 0x400);
     w.x = c.arg32(5);
     w.y = c.arg32(6);
     w.width = c.arg32(7);

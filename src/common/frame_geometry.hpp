@@ -21,6 +21,16 @@ constexpr bool maximized_frame(u32 style) {
     return (style & 0x61000000) == 0x01000000; // WS_MAXIMIZE, not a child or iconic
 }
 
+// win32k derives WS_EX_WINDOWEDGE on creation and after either style
+// changes. UxTheme reads the published bit to count two outer frame pixels.
+constexpr u32 window_edge_style(u32 style, u32 exstyle, bool modern = true) {
+    constexpr u32 window_edge = 0x100, static_edge = 0x20000, modal = 1;
+    constexpr u32 thick = 0x40000, dialog = 0x400000, caption = 0xc00000;
+    bool framed = (style & thick) || (style & caption) == dialog || (modern && (style & caption) == caption);
+    bool edge = (exstyle & modal) || (!(exstyle & static_edge) && framed);
+    return edge ? exstyle | window_edge : exstyle & ~window_edge;
+}
+
 constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     auto px = [dpi](int n) { return frame_px(n, dpi); };
     bool caption = (style & 0xc00000) == 0xc00000;
@@ -36,9 +46,9 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     if (maximized) {
         border = 0;
     } else if (caption || thick) {
-        // Only WS_THICKFRAME adds SM_CXSIZEFRAME - SM_CXFIXEDFRAME.
-        // UxTheme positions the menu below the actual caption and border.
-        border = thick ? padded_frame(dpi) : fixed_frame + px(4);
+        // With a padded border, UxTheme includes iBorderWidth for both
+        // fixed and resizable captions. Only the latter allow sizing hits.
+        border = padded_frame(dpi);
         if (!(style & 0xc00000) && !modal) --border;
         if (edge) --border;
     } else if (modal || (style & 0x400000)) {

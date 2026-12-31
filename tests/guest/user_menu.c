@@ -57,6 +57,9 @@ __declspec(dllimport) BOOL TextOutW(HANDLE, int, int, const WORD*, int);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, void*, unsigned);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
+__declspec(dllimport) long GetWindowLongW(HANDLE, int);
+__declspec(dllimport) long SetWindowLongW(HANDLE, int, long);
+static int bar_draws;
 static int pixel_test, dark;
 static DWORD tab_widths[2], row_heights[4], columns[4], popup_width_px;
 static HANDLE child, context_target, dynamic, hover_menu, captured;
@@ -81,7 +84,7 @@ static void popup_rect(HANDLE menu, DWORD index, long* r) {
     CHECK(r[0] < r[2] && r[1] < r[3]);
 }
 
-enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup };
+enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup, DismissBar };
 
 static void check_bar_pixels(HANDLE host, HANDLE bar) {
     long tab[4], client[2] = {0};
@@ -171,6 +174,21 @@ static void check_popup_pixels(HANDLE hwnd) {
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (pixel_test && msg == 0x92) { // WM_UAHDRAWMENUITEM
+        const DWORD *draw = (const DWORD*)lp;
+        if (!(draw[0x50 / 4] & 1) && !draw[0x58 / 4]) {
+            // Both the initial UxTheme DC and tracking repaint must match
+            // the screen hit rectangle (test window at the origin).
+            long tab[4];
+            CHECK(GetMenuItemRect(hwnd, GetMenu(hwnd), 0, tab));
+            for (int i = 0; i < 4; ++i) CHECK((long)draw[0x28 / 4 + i] == tab[i]);
+            ++bar_draws;
+        }
+    }
+    if (msg == DismissBar) {
+        CHECK(GetCapture() && EndMenu());
+        return 0;
+    }
     if ((pixel_test || inset_x != 3) && msg == 0x94) { // WM_UAHMEASUREMENUITEM
         LONG_PTR result = DefWindowProcW(hwnd, msg, wp, lp);
         const DWORD *measure = (const DWORD*)lp;
@@ -427,6 +445,16 @@ void mainCRTStartup(void) {
                 GetModuleHandleA("uxtheme.dll"), (const char*)135);
             CHECK(prefer && prefer(2) == 0); // ForceDark, previous mode Default.
         }
+        // Like Notepad, replace the extended style before activation.
+        HANDLE framed = CreateWindowExW(0, L"MenuTest", L"", 0xcf0000, 0, 0, 400, 300, 0,
+                                        LoadMenuW(instance, (const WORD*)100), instance, 0);
+        CHECK(framed && (SetWindowLongW(framed, -20, 0x10) & 0x100));
+        CHECK((GetWindowLongW(framed, -20) & 0x110) == 0x110);
+        CHECK(DefWindowProcW(framed, 0x86, 1, 0) && bar_draws);
+        int before = bar_draws;
+        CHECK(PostMessageW(framed, DismissBar, 0, 0));
+        DefWindowProcW(framed, 0xa1, 5, point(13, 58));
+        CHECK(bar_draws > before && !GetCapture() && DestroyWindow(framed));
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
         // The widest caption and shortcut belong to different rows.
         CHECK(RemoveMenu(file, 103, 0) && AppendMenuW(file, 0, 103, L"E&xit\tAlt+F4"));

@@ -523,6 +523,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         }
         if (req.flags == 4) reply.value = u32(reply.value);
         if (!set) return reply;
+        if (req.index == -16 || req.index == -20) w.exstyle = window_edge_style(w.style, w.exstyle);
     } else if (req.op != Lookup) {
         return failure(invalid_parameter);
     }
