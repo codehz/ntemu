@@ -15,6 +15,7 @@
 #include "ipc_attributes.hpp"
 #include "kernel_client.hpp"
 #include "key_security.hpp"
+#include "process_start.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 
@@ -604,8 +605,21 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     s = client().ipc(io, fd);
     if (!ok(s)) return s;
     const bool self = header.pid == process().pid;
-    if (!self && !std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
-    auto token = std::make_shared<Token>(client().allocate_luid());
+    // Only a System receiver can represent a System caller. IdentifySender
+    // supplies the original sender's SID and logon, not ALPC payload data.
+    const bool system = g_config.local_system && io.context == 0x3e7 &&
+                        std::ranges::equal(io.sid, kLocalSystemSid);
+    if (!self && !system && !std::ranges::equal(io.sid, cm::profile_sid())) return st::NOT_SUPPORTED;
+    std::shared_ptr<Token> token;
+    if (!io.data.empty()) {
+        if (io.data.size() != sizeof(LogonToken)) return st::INVALID_PARAMETER;
+        LogonToken sender;
+        std::memcpy(&sender, io.data.data(), sizeof(sender));
+        if (sender.authentication_id != io.context || !std::ranges::equal(io.sid, sender.sid))
+            return st::ACCESS_DENIED;
+        sender.token_id = client().allocate_luid();
+        token = make_logon_token(sender, io.id);
+    } else token = std::make_shared<Token>(client().allocate_luid());
     token->kind = 2;
     token->level = io.security_level;
     token->session_id = io.id;
@@ -617,10 +631,12 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
         std::lock_guard lock(primary->mu);
         token->logon_reference = primary->logon_reference;
         token->state = primary->state;
-    } else {
+    } else if (io.data.empty()) {
         token->logon_reference = std::make_shared<const u64>(token->authentication_id);
-        token->state.groups |= cm::logon_group;
-        token->state.available_groups |= cm::logon_group;
+        if (!system) {
+            token->state.groups |= cm::logon_group;
+            token->state.available_groups |= cm::logon_group;
+        }
     }
     token->user_sid_len = io.sid.size();
     std::memcpy(token->user_sid, io.sid.data(), io.sid.size());

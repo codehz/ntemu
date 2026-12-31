@@ -139,8 +139,9 @@ NTSTATUS mutate(Call& c, Command op, u32 rights) {
 enum class InternetKey { None, Settings, Lan, WinHttp };
 
 InternetKey internet_key(const std::u16string& path) {
-    static const auto settings = upcase(cm::user_internet);
-    static const auto lan = upcase(cm::user_connections);
+    // Computed per call: the profile SID can appear after initial setup.
+    static const auto settings = upcase(cm::user_internet());
+    static const auto lan = upcase(cm::user_connections());
     static const auto winhttp = upcase(std::u16string(cm::machine_connections));
     if (path.size() != settings.size() && path.size() != lan.size() && path.size() != winhttp.size())
         return InternetKey::None;

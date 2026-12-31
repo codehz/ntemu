@@ -13,6 +13,12 @@
 
 namespace nt::server {
 
+struct IssuedToken : Object {
+    explicit IssuedToken(const LogonToken& value) : Object(ObjType::Token), data(value) {}
+    LogonToken data;
+    std::vector<u8> security;
+};
+
 struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
@@ -36,6 +42,18 @@ struct Server {
         bool draining = false;
     };
     std::map<Identity, Reservation> hosts;
+    std::shared_ptr<const LogonToken> desktop_logon;
+    std::shared_ptr<const LogonToken> candidate;
+    bool provisioning = false, administrator = false;
+    int account_result = -1;
+    NTSTATUS account_status = st::PENDING;
+    void ensure_desktop(Conn& conn);
+    void finish_account();
+    bool is_logon(u64 pid) const {
+        auto it = hosts.find(Identity::Logon);
+        return pid && it != hosts.end() && it->second.pid == pid && !it->second.draining;
+    }
+    NTSTATUS issue_logon(u64 pid, const LogonToken& data, u64& id);
     struct ServiceChild : HostSupervisor {
         ServiceChild(u64 owner, int fd) : owner(owner), exit_fd(fd) {}
         u64 owner;
@@ -62,7 +80,7 @@ struct Server {
         for (auto& [id, h] : csr_hosts) if (pid && pid == h.pid) return &h;
         return nullptr;
     }
-    int spawn_detached(const char* role, u64 pid, u64 auth);
+    int spawn_detached(const char* role, u64 pid, u64 auth, int output = -1, int input = -1);
     NTSTATUS publish_csr_host(Conn&);
     bool owns_listener(u64 port, u64 pid) const;
     Reservation* reservation(u64 pid) {

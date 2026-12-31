@@ -3,8 +3,9 @@
 #include <string_view>
 
 namespace nt {
-enum class Identity { User, System, LocalService, NetworkService, Authority };
+enum class Identity { User, System, LocalService, NetworkService, Authority, Logon };
 inline const char* kind(Identity id) {
+    if (id == Identity::Logon) return "logon";
     if (id == Identity::Authority) return "lsass";
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
@@ -41,6 +42,8 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
     {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
+    {u"\\RPC CONTROL\\LSARPC_ENDPOINT", {0x12345778, 0xabcd1234, 0x230100ef, 0xab896745, 0},
+     Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\LSARPC_ENDPOINT", true},
     {u"\\RPC CONTROL\\SAMSS LPC", {0x12345778, 0xabcd1234, 0x230100ef, 0xac896745, 1},
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\samss lpc", true},
     // Network store change notifications for the image's winnsi.dll.

@@ -13,6 +13,12 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info) {
     if (!ok(di.status)) return {};
     std::shared_ptr<Object> obj;
     switch (static_cast<ObjType>(di.type)) {
+        case ObjType::Token: {
+            LogonToken data;
+            if (!ok(client().read_logon(info.objid, data))) return {};
+            obj = make_logon_token(data, data.session);
+            break;
+        }
         case ObjType::File: {
             auto f = std::make_shared<File>();
             if (di.fd < 0) return {};

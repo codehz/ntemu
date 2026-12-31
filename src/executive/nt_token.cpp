@@ -22,8 +22,39 @@ using cm::kUserSid;
 static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; // Medium
 
 
+static size_t sid_size_of(const u8* sid, size_t capacity) {
+    if (capacity < 8 || sid[0] != 1 || sid[1] > 15) return 0;
+    size_t size = 8 + 4u * sid[1];
+    return size <= capacity ? size : 0;
+}
+
+std::shared_ptr<Token> make_logon_token(const LogonToken& data, u32 session) {
+    auto t = std::make_shared<Token>(data.token_id);
+    t->kind = data.kind == 2 ? 2 : 1;
+    t->level = t->kind == 2 ? data.level : 0;
+    t->session_id = session;
+    t->authentication_id = data.authentication_id;
+    if (size_t n = sid_size_of(data.sid, sizeof(data.sid))) {
+        t->user_sid_len = static_cast<u32>(n);
+        std::memcpy(t->user_sid, data.sid, n);
+    }
+    if (size_t n = sid_size_of(data.logon_sid, sizeof(data.logon_sid)))
+        std::memcpy(t->logon_sid, data.logon_sid, n);
+    if (data.authentication_id) t->logon_reference = std::make_shared<const u64>(data.authentication_id);
+    t->state.groups = data.groups;
+    t->state.integrity = data.integrity;
+    t->state.origin = data.origin;
+    t->state.mandatory_policy = data.mandatory_policy;
+    t->state.available_groups = data.available_groups;
+    t->state.privileges = data.privileges;
+    t->state.available_privileges = data.available_privileges;
+    return t;
+}
+
 std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
+        if (auto owner = process_ref(); owner && owner->logon)
+            return make_logon_token(*owner->logon, owner->session_id);
         auto t = std::make_shared<Token>(client().allocate_luid());
         // Native service hosts also request a registry subject without a guest TEB.
         if (auto owner = process_ref()) {
@@ -47,8 +78,11 @@ std::shared_ptr<Token> current_primary_token() {
 }
 static cm::Subject subject_of(Token& token) {
     auto state = token.snapshot();
+    u32 parts[2]{};
+    std::memcpy(parts, token.logon_sid + 12, sizeof(parts));
     return {state.groups, state.privileges, token.user_sid_len == sizeof(kLocalSystemSid) &&
-            !std::memcmp(token.user_sid, kLocalSystemSid, sizeof(kLocalSystemSid))};
+            !std::memcmp(token.user_sid, kLocalSystemSid, sizeof(kLocalSystemSid)),
+            (u64(parts[0]) << 32) | parts[1]};
 }
 
 cm::Subject cm::effective_subject() {
@@ -83,11 +117,18 @@ static NTSTATUS put_privileges(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled
     return st::SUCCESS;
 }
 
-static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
+static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid = nullptr) {
+    // Tokens minted by NtCreateTokenEx carry their real logon SID; fall back
+    // to the shared console logon only for tokens without one.
+    auto group_sid = [&](u32 index) -> std::span<const u8> {
+        if ((1u << index) == cm::logon_group && logon_sid && sid_size_of(logon_sid, 20))
+            return std::span<const u8>(logon_sid, 20);
+        return cm::group_sids[index];
+    };
     u32 count = std::popcount(mask);
     u32 offset = 8 + count * sizeof(TokenGroup);
     u32 need = offset;
-    for (u32 bits = mask; bits; bits &= bits - 1) need += cm::group_sids[std::countr_zero(bits)].size();
+    for (u32 bits = mask; bits; bits &= bits - 1) need += group_sid(std::countr_zero(bits)).size();
     auto& vm = AddressSpace::get();
     if (ret && !vm.writable(reinterpret_cast<u64>(ret), sizeof(*ret))) return st::ACCESS_VIOLATION;
     if (ret) *ret = need;
@@ -97,7 +138,7 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
     auto out = gp<TokenGroup>(buf + 8);
     for (; mask; mask &= mask - 1) {
         u32 index = std::countr_zero(mask);
-        auto sid = cm::group_sids[index];
+        auto sid = group_sid(index);
         // Administrators is owner-eligible, enabled by default and not mandatory.
         u32 attrs = index == 3 ? 0xau : 3u;
         if ((1u << index) == cm::logon_group) attrs |= 0xc0000000; // SE_GROUP_LOGON_ID
@@ -232,8 +273,10 @@ NTSYS(NtQueryInformationToken) {
             auto state = tok->snapshot();
             u32 mask = state.available_groups;
             if (cls == 28) mask &= cm::logon_group;
-            return put_groups(buf, len, ret, mask, state.groups);
+            return put_groups(buf, len, ret, mask, state.groups, tok->logon_sid);
         }
+        case 11: // TokenRestrictedSids: no restricting SID list on these tokens.
+            return put_groups(buf, len, ret, 0, 0);
         case 3: {
             auto state = tok->snapshot();
             return put_privileges(buf, len, ret, state.available_privileges, state.privileges);
@@ -275,15 +318,20 @@ NTSYS(NtQueryInformationToken) {
             return put_fixed(buf, len, ret, st);
         }
         case 12: return put_fixed<u32>(buf, len, ret, tok->session_id);  // TokenSessionId
+        case 16: // TokenAuditPolicy: no per-user overrides.
+            if (ret) *ret = 0;
+            return st::SUCCESS;
         case 18: return put_fixed<u32>(buf, len, ret, 1);  // TokenElevationTypeDefault
         case 20: return put_fixed<u32>(buf, len, ret, 0);  // TokenElevation
         case 21: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions
         case 23: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationAllowed
         case 24: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationEnabled
-        case 25:  // TokenIntegrityLevel
-            return put_sid_info(buf, len, ret, kIntegritySid, sizeof(kIntegritySid), 0x20, true, 16);
+        case 25: { // TokenIntegrityLevel
+            const u32 sid[] = {0x101, 0x10000000, tok->snapshot().integrity};
+            return put_sid_info(buf, len, ret, reinterpret_cast<const u8*>(sid), sizeof(sid), 0x20, true, 16);
+        }
         case 26: return put_fixed<u32>(buf, len, ret, 0);  // TokenUIAccess
-        case 27: return put_fixed<u32>(buf, len, ret, 1);  // TokenMandatoryPolicy
+        case 27: return put_fixed<u32>(buf, len, ret, tok->snapshot().mandatory_policy);
         case 29: return put_fixed<u32>(buf, len, ret, 0);  // TokenIsAppContainer
         case 30: {  // TokenCapabilities: empty
             if (ret) *ret = 4;
@@ -300,7 +348,7 @@ NTSYS(NtQueryInformationToken) {
             return st::SUCCESS;
         }
         case 39: return empty_attributes(buf, len, c.arg(4));  // TokenSecurityAttributes
-        case 0x11: return put_fixed<u32>(buf, len, ret, 0);
+        case 17: return put_fixed<u64>(buf, len, ret, tok->snapshot().origin);
     }
     LOG_TRACE("[token] NtQueryInformationToken class %u not supported", cls);
     return st::INVALID_INFO_CLASS;
@@ -311,10 +359,33 @@ NTSYS(NtSetInformationToken) {
     auto cls = c.arg32(1);
     auto tok = token_of(c.arg(0), s, cls == 12 || cls == 14 ? 0x100 : 0x80);
     if (!tok) return s;
-    if (cls != 14) return st::NOT_SUPPORTED; // TokenSessionReference
-    if (c.arg32(3) != sizeof(u32)) return st::INFO_LENGTH_MISMATCH;
-    if (!AddressSpace::get().readable(c.arg(2), sizeof(u32))) return st::ACCESS_VIOLATION;
+    if (cls == 16) {
+        if (!(cm::effective_subject().privileges & (1u << 7))) return st::PRIVILEGE_NOT_HELD;
+        // A zero-length list inherits the machine policy. Nonempty
+        // per-user audit overrides are not supported.
+        return c.arg32(3) ? st::NOT_SUPPORTED : st::SUCCESS;
+    }
+    if (cls != 12 && cls != 14 && cls != 17 && cls != 27) return st::NOT_SUPPORTED;
+    const u32 size = cls == 17 ? sizeof(u64) : sizeof(u32);
+    if (c.arg32(3) != size) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), size)) return st::ACCESS_VIOLATION;
     if (!(cm::effective_subject().privileges & (1u << 7))) return st::PRIVILEGE_NOT_HELD;
+    if (cls != 14) {
+        const u64 value = cls == 17 ? *gp<u64>(c.arg(2)) : *gp<u32>(c.arg(2));
+        if (cls == 27 && value > 3) return st::INVALID_PARAMETER;
+        if (tok->server_obj) {
+            auto status = client().set_token_policy(tok->server_obj, cls, value);
+            if (!ok(status)) return status;
+        }
+        std::lock_guard lock(tok->mu);
+        if (cls == 12) tok->session_id = value;
+        else if (cls == 17) {
+            if (tok->state.origin) return st::INVALID_PARAMETER;
+            tok->state.origin = value;
+        } else tok->state.mandatory_policy = value;
+        tok->modified_id = client().allocate_luid();
+        return st::SUCCESS;
+    }
     if (*gp<u32>(c.arg(2))) return st::INVALID_PARAMETER;
     std::lock_guard lock(tok->mu);
     tok->logon_reference.reset();
@@ -457,7 +528,7 @@ static NTSTATUS check_access(Call& c, bool typed) {
     if (!ok(s)) return s;
     if (sd.empty()) return cm::invalid_sd;
     u32 granted = 0;
-    s = cm::access_check(sd, desired, granted, subject, mapping, cm::subject_sid(subject));
+    s = cm::access_check(sd, desired, granted, subject, mapping, std::span(tok->user_sid, tok->user_sid_len));
     if (s == cm::invalid_sd) return s;
     *length = need;
     auto set = gp<u32>(c.arg(base+1));
@@ -492,7 +563,8 @@ static NTSTATUS audit_access(Call& c, bool typed) {
     if (sd.empty()) return cm::invalid_sd;
     const auto subject = subject_of(*caller);
     u32 granted = 0;
-    s = cm::access_check(sd, desired, granted, subject, *gp<cm::Mapping>(c.arg(base)), cm::subject_sid(subject));
+    s = cm::access_check(sd, desired, granted, subject, *gp<cm::Mapping>(c.arg(base)),
+                         std::span(caller->user_sid, caller->user_sid_len));
     if (s == cm::invalid_sd) return s;
     LOG_TRACE("[se] audit access desired=%x granted=%x status=%08x", desired, granted, s);
     *gp<u32>(c.arg(base+2)) = ok(s) ? granted : 0;
@@ -526,6 +598,7 @@ NTSYS(NtDuplicateToken) {
     auto copy = std::make_shared<Token>(client().allocate_luid());
     copy->user_sid_len = tok->user_sid_len;
     std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
+    std::memcpy(copy->logon_sid, tok->logon_sid, sizeof(copy->logon_sid));
     copy->session_id = tok->session_id;
     copy->authentication_id = tok->authentication_id;
     {
@@ -541,6 +614,151 @@ NTSYS(NtDuplicateToken) {
     copy->level = kind == 2 ? level : 0;
     u32 access = c.arg32(1) ? token_access(c.arg32(1)) : original;
     *gp<u64>(c.arg(5)) = handles().insert(copy, access, handle_attributes(c.arg(2)));
+    return st::SUCCESS;
+}
+
+// S-1-5-5-X-Y: the logon-session SID shape. The captured value itself is
+// preserved verbatim; this only distinguishes it from ordinary groups.
+static bool is_logon_sid(const u8* sid, size_t size) {
+    return size == 20 && !std::memcmp(sid, cm::console_logon, 12);
+}
+
+static NTSTATUS capture_sid(u64 ptr, u8* out, size_t capacity, size_t& size) {
+    auto& vm = AddressSpace::get();
+    if (!ptr || !vm.readable(ptr, 8)) return st::ACCESS_VIOLATION;
+    auto hdr = gp<u8>(ptr);
+    if (hdr[0] != 1 || hdr[1] > 15) return st::INVALID_PARAMETER;
+    size = 8 + 4u * hdr[1];
+    if (size > capacity) return st::INVALID_PARAMETER;
+    if (!vm.readable(ptr, size)) return st::ACCESS_VIOLATION;
+    std::memcpy(out, gp<void>(ptr), size);
+    return st::SUCCESS;
+}
+
+NTSYS(NtCreateTokenEx) {
+    // Only the System host (LSASS) may mint tokens. The broker separately
+    // checks that the authentication LUID names a live logon session, so a
+    // caller cannot forge a token for an arbitrary user.
+    if (!g_config.local_system) return st::ACCESS_DENIED;
+    auto& vm = AddressSpace::get();
+    if (!c.arg(0) || !vm.writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    u32 kind = c.arg32(3);
+    if (kind != 1 && kind != 2) return st::INVALID_PARAMETER;
+    // Only the default no-write-up policy is currently representable.
+    if (c.arg(9) || c.arg(10) || c.arg(11)) {
+        LOG_TRACE("[logon] unsupported claims: user=%d device=%d groups=%d", !!c.arg(9), !!c.arg(10), !!c.arg(11));
+        return st::NOT_SUPPORTED;
+    }
+    if (c.arg(12)) {
+        if (!vm.readable(c.arg(12), 4)) return st::ACCESS_VIOLATION;
+        if (*gp<u32>(c.arg(12)) != 1) {
+            LOG_TRACE("[logon] unsupported token mandatory policy=%x", *gp<u32>(c.arg(12)));
+            return st::NOT_SUPPORTED;
+        }
+    }
+    u32 level = 0;
+    if (c.arg(2)) {
+        if (!vm.readable(c.arg(2), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
+        auto attrs = gp<ObjectAttributes>(c.arg(2));
+        if (attrs->Length != sizeof(ObjectAttributes)) return st::INVALID_PARAMETER;
+        // Token objects are unnamed. The creating handle is private to
+        // LSASS; duplication is gated by the broker and the granted mask.
+        if (attrs->SecurityDescriptor) {
+            std::vector<u8> security;
+            auto status = cm::capture_security(attrs->SecurityDescriptor, security);
+            if (!ok(status)) return status;
+        }
+        if (kind == 2) {
+            if (!attrs->SecurityQualityOfService || !vm.readable(attrs->SecurityQualityOfService, 8))
+                return st::INVALID_PARAMETER;
+            auto qos = gp<u32>(attrs->SecurityQualityOfService);
+            if (qos[0] != 12) return st::INVALID_PARAMETER;
+            level = qos[1];
+            if (level < 1 || level > 3) return 0xc00000a5; // STATUS_BAD_IMPERSONATION_LEVEL
+        }
+    } else if (kind == 2) {
+        return st::INVALID_PARAMETER;
+    }
+    if (!c.arg(4) || !vm.readable(c.arg(4), 8)) return st::ACCESS_VIOLATION;
+    LogonToken data{};
+    data.mandatory_policy = 1;
+    data.authentication_id = *gp<u64>(c.arg(4));
+    if (!data.authentication_id) return st::INVALID_PARAMETER;
+    if (c.arg(5) && !vm.readable(c.arg(5), 8)) return st::ACCESS_VIOLATION;
+    size_t user_len = 0;
+    if (!c.arg(6) || !vm.readable(c.arg(6), 8)) return st::ACCESS_VIOLATION;
+    auto s = capture_sid(*gp<u64>(c.arg(6)), data.sid, sizeof(data.sid), user_len);
+    if (!ok(s)) return s;
+    const u32 prefix[] = {0x501, 0x05000000, 21};
+    if (user_len != sizeof(data.sid) || std::memcmp(data.sid, prefix, sizeof(prefix))) return st::NOT_SUPPORTED;
+    if (!c.arg(7) || !vm.readable(c.arg(7), 4)) return st::ACCESS_VIOLATION;
+    u32 group_count = *gp<u32>(c.arg(7));
+    if (group_count > 1024 || !vm.readable(c.arg(7), 8 + group_count * sizeof(TokenGroup)))
+        return st::INVALID_PARAMETER;
+    auto entries = gp<TokenGroup>(c.arg(7) + 8);
+    data.integrity = 0x2000;
+    for (u32 i = 0; i < group_count; ++i) {
+        u8 sid_buf[68];
+        size_t sid_len = 0;
+        s = capture_sid(entries[i].sid, sid_buf, sizeof(sid_buf), sid_len);
+        if (!ok(s)) return s;
+        if ((entries[i].attributes & 0x20) && sid_len == 12 && !std::memcmp(sid_buf, kIntegritySid, 8))
+            std::memcpy(&data.integrity, sid_buf + 8, sizeof(data.integrity));
+        u32 mapped = 0;
+        for (u32 g = 0; g < std::size(cm::group_sids); ++g) {
+            auto known = cm::group_sids[g];
+            if (sid_len == known.size() && !std::memcmp(sid_buf, known.data(), sid_len)) {
+                mapped = 1u << g;
+                break;
+            }
+        }
+        if (is_logon_sid(sid_buf, sid_len) && (entries[i].attributes & 0xc0000000) == 0xc0000000) {
+            std::memcpy(data.logon_sid, sid_buf, sid_len);
+            mapped = cm::logon_group;
+        }
+        if (!mapped) continue;
+        data.available_groups |= mapped;
+        if (entries[i].attributes & 4) data.groups |= mapped;
+    }
+    if (!c.arg(8) || !vm.readable(c.arg(8), 4)) return st::ACCESS_VIOLATION;
+    u32 priv_count = *gp<u32>(c.arg(8));
+    if (priv_count > 1024 || !vm.readable(c.arg(8), 4 + priv_count * sizeof(TokenPrivilege)))
+        return st::INVALID_PARAMETER;
+    auto privs = gp<TokenPrivilege>(c.arg(8) + 4);
+    for (u32 i = 0; i < priv_count; ++i) {
+        // Do not grant privileges outside the supported mask.
+        u32 bit = privs[i].bit();
+        data.available_privileges |= bit;
+        if (privs[i].attributes & 2) data.privileges |= bit;
+    }
+    // Owner and primary group are validated but not stored in the projection.
+    if (c.arg(13)) {
+        if (!vm.readable(c.arg(13), 8)) return st::ACCESS_VIOLATION;
+        u8 scratch[28];
+        size_t n = 0;
+        s = capture_sid(*gp<u64>(c.arg(13)), scratch, sizeof(scratch), n);
+        if (!ok(s)) return s;
+    }
+    if (!c.arg(14) || !vm.readable(c.arg(14), 8)) return st::ACCESS_VIOLATION;
+    {
+        u8 scratch[28];
+        size_t n = 0;
+        s = capture_sid(*gp<u64>(c.arg(14)), scratch, sizeof(scratch), n);
+        if (!ok(s)) return s;
+    }
+    if (c.arg(15) && !vm.readable(c.arg(15), 8)) return st::ACCESS_VIOLATION;
+    if (!c.arg(16) || !vm.readable(c.arg(16), 16)) return st::ACCESS_VIOLATION;
+    data.token_id = client().allocate_luid();
+    data.kind = kind;
+    data.level = kind == 2 ? level : 0;
+    u64 id = 0;
+    s = client().issue_logon(data, id);
+    if (!ok(s)) return s;
+    auto tok = make_logon_token(data, process().session_id);
+    tok->server_obj = id;
+    u64 handle = handles().insert(tok, token_access(c.arg32(1)), handle_attributes(c.arg(2)));
+    if (!handle) return st::UNSUCCESSFUL;
+    *gp<u64>(c.arg(0)) = handle;
     return st::SUCCESS;
 }
 

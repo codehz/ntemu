@@ -7,6 +7,9 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/random.h>
+#include <fcntl.h>
+#include <filesystem>
 #include <unistd.h>
 
 #include <cstdio>
@@ -18,6 +21,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "kernel_client.hpp"
 #include "host.hpp"
 #include "fs.hpp"
 #include "instance.hpp"
@@ -53,9 +57,7 @@ static bool host_file(const std::string& p) {
 
 extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
 extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
-extern "C" const u8 _binary_administrator_pe_start[], _binary_administrator_pe_end[];
-
-static void provision_administrator(const std::string& source, const std::string& stage) {
+static void start_account_server(const std::string& source, const std::string& stage) {
     // The kernel normally double-forks. Reap this private server and its
     // helpers before moving the registry and drive to their permanent path.
     if (::prctl(PR_SET_CHILD_SUBREAPER, 1)) throw std::runtime_error("cannot supervise setup");
@@ -68,16 +70,8 @@ static void provision_administrator(const std::string& source, const std::string
         InstancePaths paths;
         if (!prepare_instance(paths, source, stage, "")) _exit(70);
         fs_init(paths.root);
-        AddressSpace::get().init();
-        trap_init();
-        BootSpec spec;
-        spec.image = spec.cmdline = u"C:\\Windows\\System32\\ntsetup.exe";
-        spec.cwd = u"C:\\Windows\\System32";
-        spec.console_decided = true;
-        spec.image_fd = ::memfd_create("ntemu-setup", MFD_CLOEXEC);
-        auto size = _binary_administrator_pe_end - _binary_administrator_pe_start;
-        if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_administrator_pe_start, size) != size) _exit(70);
-        boot(spec);
+        client().start();
+        _exit(ok(client().ensure_desktop()) ? 0 : 70);
     }
     int result = -1;
     for (;;) {
@@ -91,6 +85,25 @@ static void provision_administrator(const std::string& source, const std::string
         if (pid == child && WIFEXITED(status)) result = WEXITSTATUS(status);
     }
     if (result) throw std::runtime_error("Administrator initialization failed (stage " + std::to_string(result) + ")");
+}
+
+static void provision_administrator(const std::string& source, const std::string& stage) {
+    auto pending = stage + "/login.pending";
+    int marker = ::open(pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (marker < 0) throw std::runtime_error("cannot mark account setup");
+    ::close(marker);
+    int fd = ::open((stage + "/login.key").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) throw std::runtime_error("cannot create instance login material");
+    unsigned char key[32];
+    bool saved = ::getrandom(key, sizeof(key), 0) == sizeof(key) && ::write(fd, key, sizeof(key)) == sizeof(key);
+    ::explicit_bzero(key, sizeof(key));
+    if (::close(fd) || !saved) throw std::runtime_error("cannot initialize instance login material");
+    start_account_server(source, stage);
+    if (::unlink(pending.c_str())) throw std::runtime_error("cannot finish account setup");
+    const auto profile = stage + "/rootfs/Users/Administrator/AppData/";
+    for (auto name : {"Local/Temp", "Roaming"}) std::filesystem::create_directories(profile + name);
+    // Require a real cold logon against the persisted SAM before publication.
+    start_account_server(source, stage);
 }
 
 namespace nt {

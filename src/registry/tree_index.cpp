@@ -153,8 +153,8 @@ bool Tree::proxy_configured() const {
         }
         return false;
     };
-    return configured(user_internet, {u"ProxyEnable", u"ProxyServer", u"ProxyOverride", u"AutoConfigURL"}) ||
-           configured(user_connections, {u"DefaultConnectionSettings"}) ||
+    return configured(user_internet(), {u"ProxyEnable", u"ProxyServer", u"ProxyOverride", u"AutoConfigURL"}) ||
+           configured(user_connections(), {u"DefaultConnectionSettings"}) ||
            configured(machine_connections, {u"WinHttpSettings"});
 }
 

@@ -2,6 +2,8 @@
 #include "wire/process.hpp"
 #include "host.hpp"
 #include "csr.hpp"
+#include "key_security.hpp"
+#include <sys/mman.h>
 
 namespace nt::server {
 
@@ -49,11 +51,12 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) {
         return upcase(name) == upcase(e.name);
     });
-    const auto session = ss.procs.at(c.pid)->proc->session_id;
+    const bool logon = !c.pid;
+    const auto session = logon ? SessionManager::services : ss.procs.at(c.pid)->proc->session_id;
     const bool csr = upcase(name) == upcase(session_prefix(session) + u"\\Windows\\ApiPort");
-    if (!csr && ep == std::end(endpoints)) return st::SUCCESS;
+    if (!logon && !csr && ep == std::end(endpoints)) return st::SUCCESS;
     if (csr) csr_hosts[session].session_id = session;
-    const auto identity = csr ? Identity::System : ep->identity;
+    const auto identity = logon ? Identity::Logon : csr ? Identity::System : ep->identity;
     const bool authority = identity == Identity::Authority;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
     // A process can reconnect as soon as its old endpoint disconnects,
@@ -66,12 +69,14 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
     // Image extensions call their own listeners before publishing readiness.
     // The normal port lookup and owner/descriptor checks still apply.
-    if (host.pid == c.pid) return authority ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
+    if (!logon && host.pid == c.pid) return authority ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
     if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
-    std::shared_ptr<Object> existing;
-    auto path = name;
-    auto s = k.ns().resolve(path, true, true, existing);
-    if (!ok(s) || existing) return s;
+    if (!logon) {
+        std::shared_ptr<Object> existing;
+        auto path = name;
+        auto s = k.ns().resolve(path, true, true, existing);
+        if (!ok(s) || existing) return s;
+    }
     auto ps = make_proc_state();
     auto p = ps->proc = std::make_shared<Process>();
     p->session_id = csr ? session : SessionManager::services;
@@ -87,29 +92,40 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     }
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
-    if (!authority) ps->system_kind = csr ? "csr" : kind(identity);
+    if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
     // LocalSystem S-1-5-18, LocalService S-1-5-19 and NetworkService S-1-5-20 are distinct NT processes.
-    if (authority) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+    if (authority || logon) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     else if (identity != Identity::User)
         ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(identity == Identity::System ? 18 : identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
     if (identity != Identity::User)
         ps->authentication_id = identity == Identity::LocalService ? 0x3e5 : identity == Identity::NetworkService ? 0x3e4 : 0x3e7;
     ps->auth = make_token();
-    if (authority) {
+    if (authority || logon) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
-        p->command_line = p->image_path = ps->boot_cwd + u"lsass.exe";
+        p->image_path = ps->boot_cwd + (logon ? u"ntlogon.exe" : u"lsass.exe");
+        p->command_line = logon ? (provisioning ? u"setup" : u"login") : p->image_path;
     } else p->image_path = csr ? u"csrss.exe" : u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
     ps->threads[tid] = t;
     ss.acquire(pid, ps->proc_obj = ss.add_object(p));
     ss.acquire(pid, ps->thread_objs[tid] = ss.add_object(t));
     ss.procs[pid] = std::move(ps);
-    if (authority) create_gate(*ss.procs.at(pid), tid, false);
+    if (authority || logon) create_gate(*ss.procs.at(pid), tid, false);
     host.pid = pid;
     ss.invalidate_endpoints();
     auto& reserved = *ss.procs.at(pid);
-    host.adopt(spawn_detached(authority ? nullptr : reserved.system_kind.c_str(), pid, reserved.auth),
-               Clock::now() + std::chrono::seconds(10));
+    int child;
+    if (logon) {
+        int input = ::open((system_root + "/../login.key").c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        struct stat sb{};
+        account_result = ::memfd_create("ntemu-account", MFD_CLOEXEC);
+        child = input >= 0 && account_result >= 0 && !::fstat(input, &sb) && S_ISREG(sb.st_mode) &&
+                sb.st_size == 32 && sb.st_uid == ::getuid() && !(sb.st_mode & 077) && sb.st_nlink == 1
+            ? spawn_detached(nullptr, pid, reserved.auth, account_result, input) : -1;
+        close_fd(input);
+        if (child < 0) close_fd(account_result);
+    } else child = spawn_detached(authority ? nullptr : reserved.system_kind.c_str(), pid, reserved.auth);
+    host.adopt(child, Clock::now() + std::chrono::seconds(10));
     LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), authority ? kind(identity) : reserved.system_kind.c_str(),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
@@ -165,12 +181,58 @@ void Server::publish_authority(Reservation& host) {
     LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
 }
 
+void Server::ensure_desktop(Conn& conn) {
+    if (!administrator) return reply_status(conn, st::SUCCESS);
+    // A registry owner can outlive all of its local hosts. A launcher that
+    // arrives during shutdown must wait for the old authority to leave;
+    // its successor cannot resolve the previous generation's logon ID.
+    if (auto it = hosts.find(Identity::Authority); it != hosts.end() && it->second.draining) {
+        auto& host = it->second;
+        if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (host.event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+        BufOut out;
+        out.w32(st::PENDING);
+        return reply(conn, out, host.event);
+    }
+    if (account_status != st::PENDING) return reply_status(conn, account_status);
+    auto status = bootstrap(conn, {}, 0);
+    if (status != st::PENDING) return reply_status(conn, st::ACCESS_DENIED);
+    BufOut out;
+    out.w32(status);
+    reply(conn, out, hosts.at(Identity::Logon).event);
+}
+
+void Server::finish_account() {
+    struct Result { u64 authentication_id; u32 sid[7], error; } result{};
+    const bool complete = ::pread(account_result, &result, sizeof(result), 0) == sizeof(result);
+    close_fd(account_result);
+    account_status = st::ACCESS_DENIED;
+    if (!complete || result.error) {
+        LOG_TRACE("[logon] helper failed: complete=%d error=%08x", complete, result.error);
+    } else if (provisioning) {
+        auto fd = ::open((system_root + "/../account.sid").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0 && ::write(fd, result.sid, sizeof(result.sid)) == sizeof(result.sid)) account_status = st::SUCCESS;
+        close_fd(fd);
+    } else if (candidate && candidate->kind == 1 && candidate->authentication_id == result.authentication_id &&
+               !std::memcmp(candidate->sid, result.sid, sizeof(result.sid)) &&
+               std::ranges::equal(candidate->sid, cm::profile_sid())) {
+        desktop_logon = candidate;
+        account_status = st::SUCCESS;
+    }
+    candidate.reset();
+}
+
 Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now) {
     if (!host.child) return Clock::time_point::max();
     const auto authority = hosts.find(Identity::Authority);
     bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
+        if (is_logon(host.pid)) finish_account();
         if (lsa) {
+            if (desktop_logon) {
+                desktop_logon.reset();
+                account_status = host.draining ? st::PENDING : st::ACCESS_DENIED;
+            }
             authority_ready.reset();
             std::u16string path = u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED";
             std::shared_ptr<Object> obj;
@@ -285,6 +347,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->parent_pid = 0;
             ps->create_time = p->create_time;
             ps->host_pid = host_pid;
+            ps->logon = desktop_logon;
+            if (ps->logon) {
+                ps->authentication_id = ps->logon->authentication_id;
+                ps->identity.assign(std::begin(ps->logon->sid), std::end(ps->logon->sid));
+            }
             u64 auth = make_token();
             ps->auth = auth;
             ps->initial_tid = tid;
@@ -305,7 +372,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto o = wire::success(wire::NewReply<true>{
                 {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
                 wire::Session{p->session_id}, wire::Session{ss.sessions.active_console_id},
-                ss.procs.at(pid)->authentication_id, ss.procs.at(pid)->desktop_name});
+                ss.procs.at(pid)->authentication_id, ss.procs.at(pid)->desktop_name,
+                ss.procs.at(pid)->logon != nullptr, ss.procs.at(pid)->logon ? *ss.procs.at(pid)->logon : LogonToken{}});
             reply(conn, o);
             break;
         }
@@ -667,6 +735,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
                 ps->authentication_id = 0x3e7;
             } else {
+                ps->logon = parent->second->logon;
                 ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;
                 ps->ready_fd = notification;
@@ -861,7 +930,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto host = reservation(pid);
-            if (kind.empty() && host && (!is_authority(pid) || host_pid != static_cast<u64>(host->child) ||
+            if (kind.empty() && host && ((!is_authority(pid) && !is_logon(pid)) || host_pid != static_cast<u64>(host->child) ||
                 !peer_is(conn, host->child) || Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
@@ -908,7 +977,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
                  ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
-                service != services.end()});
+                service != services.end(), ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{}});
             reply(conn, o);
             break;
         }

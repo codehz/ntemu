@@ -128,7 +128,7 @@ NTSYS(NtDeviceIoControlFile) {
             } else {
                 auto token = thread_ref()->impersonation.load();
                 if (token && (token->level < 2 || !std::ranges::equal(
-                        std::span(token->user_sid, token->user_sid_len), cm::kUserSid))) return st::ACCESS_DENIED;
+                        std::span(token->user_sid, token->user_sid_len), cm::profile_sid()))) return st::ACCESS_DENIED;
                 s = client().ksec_memory(code == 0x39001e, !!token, {gp<u8>(inbuf), inlen});
                 if (!ok(s)) return s;
             }

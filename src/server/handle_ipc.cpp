@@ -245,6 +245,19 @@ std::unique_ptr<Packet> monitor_packet(KernelState& ss, u16 type, u32 id, u16 pa
 }
 } // namespace
 
+NTSTATUS Server::issue_logon(u64 pid, const LogonToken& data, u64& id) {
+    if (!is_authority(pid)) return st::ACCESS_DENIED;
+    for (auto& [port, ep] : ss.ipc_ports) {
+        if (!ep->monitor || ep->closed || !ep->peer || ep->owner != pid) continue;
+        if (!ep->monitor->sessions.contains(data.authentication_id)) return 0xc000005f;
+        auto obj = std::make_shared<IssuedToken>(data);
+        id = ss.add_object(obj);
+        ss.acquire(pid, id);
+        return st::SUCCESS;
+    }
+    return st::ACCESS_DENIED;
+}
+
 NTSTATUS Server::register_security_provider(u64 pid, bool ksec) {
     if (!is_authority(pid)) return st::ACCESS_DENIED;
     for (auto& [id, ep] : ss.ipc_ports) {
@@ -459,6 +472,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         io.security_level = level;
         io.id = source.proc->session_id;
         io.context = source.authentication_id;
+        io.data.clear();
+        if (source.logon) {
+            io.data.resize(sizeof(LogonToken));
+            std::memcpy(io.data.data(), source.logon.get(), sizeof(LogonToken));
+        }
         return st::SUCCESS;
     }
     if (io.action == A::Query) {

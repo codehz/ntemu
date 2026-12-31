@@ -29,6 +29,7 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     out.active_console_id = b.active.value;
     out.authentication_id = b.authentication_id;
     out.desktop = std::move(b.desktop);
+    if (b.has_logon) out.logon = std::make_shared<const LogonToken>(b.logon);
     return out;
 }
 
@@ -389,6 +390,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.console_group = b.console.group;
     out.local_system = b.local_system;
     out.managed_service = b.managed_service;
+    if (b.has_logon) out.logon = std::make_shared<const LogonToken>(b.logon);
     return out;
 }
 

@@ -12,9 +12,10 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <climits>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
 
 #include "fs.hpp"
@@ -32,6 +33,7 @@
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
 extern "C" const nt::u8 _binary_service_host_pe_start[], _binary_service_host_pe_end[];
+extern "C" const nt::u8 _binary_administrator_pe_start[], _binary_administrator_pe_end[];
 
 namespace nt {
 
@@ -293,16 +295,19 @@ std::u16string command_line(const std::vector<std::u16string>& argv) {
     return line;
 }
 
-static std::vector<std::u16string> default_environment() {
+static std::vector<std::u16string> default_environment(const std::shared_ptr<const LogonToken>& logon = {}) {
     std::string cpus = std::to_string(g_config.cpus);
+    // The broker admits only the instance's RID 500 desktop logon.
+    const std::string user_name = logon ? "Administrator" : "user";
+    const auto user_dir = "C:\\Users\\" + user_name;
     std::vector<std::string> e = {
         "ALLUSERSPROFILE=C:\\ProgramData",
-        "APPDATA=C:\\Users\\user\\AppData\\Roaming",
+        "APPDATA=" + user_dir + "\\AppData\\Roaming",
         "COMPUTERNAME=NTEMU",
         "ComSpec=C:\\Windows\\system32\\cmd.exe",
         "HOMEDRIVE=C:",
-        "HOMEPATH=\\Users\\user",
-        "LOCALAPPDATA=C:\\Users\\user\\AppData\\Local",
+        "HOMEPATH=\\Users\\" + user_name,
+        "LOCALAPPDATA=" + user_dir + "\\AppData\\Local",
         "NUMBER_OF_PROCESSORS=" + cpus,
         "OS=Windows_NT",
         "Path=C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem",
@@ -317,8 +322,8 @@ static std::vector<std::u16string> default_environment() {
         "TEMP=C:\\Temp",
         "TMP=C:\\Temp",
         "USERDOMAIN=NTEMU",
-        "USERNAME=user",
-        "USERPROFILE=C:\\Users\\user",
+        "USERNAME=" + user_name,
+        "USERPROFILE=" + user_dir,
         "windir=C:\\Windows",
     };
     const auto& proxy = proxy_config();
@@ -411,6 +416,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     proc_ptr->pid = ids.pid;
     proc_ptr->session_id = ids.session_id;
     proc_ptr->authentication_id = ids.authentication_id;
+    proc_ptr->logon = ids.logon;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
     proc_ptr->create_time = create_time;
@@ -630,7 +636,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
             env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
                    u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
                    u"TMP=C:\\Windows\\Temp", u"USERNAME=SYSTEM", u"windir=C:\\Windows"};
-        } else env = default_environment();
+        } else env = default_environment(proc_ptr->logon);
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);
@@ -740,6 +746,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
 
 [[noreturn]] void boot(const BootSpec& spec) {
     client().start();
+    if (!ok(client().ensure_desktop())) {
+        logf("fatal: desktop logon failed");
+        _exit(70);
+    }
     auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
     if (!ok(ids.status)) {
         logf("fatal: kernel server refused process creation (0x%x)", ids.status);
@@ -764,6 +774,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ids.proc_obj = ap.proc_obj;
     ids.thread_obj = ap.thread_obj;
     ids.auth = ap.auth;
+    ids.logon = std::move(ap.logon);
     g_config.local_system = ap.local_system;
     BootSpec spec;
     spec.image = ap.image_path;
@@ -776,6 +787,11 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
     spec.console_decided = true;
     spec.managed_service = ap.managed_service;
+    if (ap.local_system && !ap.parent_pid && spec.image == u"C:\\Windows\\System32\\ntlogon.exe") {
+        spec.image_fd = ::memfd_create("ntemu-logon", MFD_CLOEXEC);
+        auto size = _binary_administrator_pe_end - _binary_administrator_pe_start;
+        if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_administrator_pe_start, size) != size) _exit(70);
+    }
     if (spec.managed_service && spec.image == u"C:\\Windows\\System32\\ntservice.exe") {
         spec.image_fd = ::memfd_create("ntemu-service", MFD_CLOEXEC);
         auto size = _binary_service_host_pe_end - _binary_service_host_pe_start;

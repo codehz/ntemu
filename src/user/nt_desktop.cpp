@@ -206,7 +206,7 @@ NTSYS(NtUserGetObjectInformation) {
         case 3: return winsta ? copy(u"WindowStation", sizeof(u"WindowStation"))
                               : copy(u"Desktop", sizeof(u"Desktop"));
         case 4: return g_config.local_system ? copy(kLocalSystemSid, sizeof(kLocalSystemSid))
-                                             : copy(cm::kUserSid, sizeof(cm::kUserSid));
+                                             : copy(cm::profile_sid().data(), cm::profile_sid().size());
         case 6: { // UOI_IO
             if (winsta) return fail(87);
             u32 input = reply.visible;

@@ -38,6 +38,7 @@
 #include "kernel.hpp"
 #include "ntsync.hpp"
 #include "log.hpp"
+#include "logon.hpp"
 #include "protocol.hpp"
 #include "wire/inherited.hpp"
 #include "user_table.hpp"
@@ -319,6 +320,7 @@ struct ProcState {
     std::string system_kind;
     std::vector<u8> identity;
     u64 authentication_id = 0;
+    std::shared_ptr<const LogonToken> logon;
     int epoch_fd = -1;
     u64* handle_epoch = nullptr;
     std::vector<std::shared_ptr<ServerJob>> jobs;

@@ -4,6 +4,7 @@
 #include "window_wire.hpp"
 #include "abi/user_shared.hpp"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -538,6 +539,58 @@ u64 KernelClient::allocate_luid() {
         end = next + proto::kLuidBatch;
     }
     return next++;
+}
+
+NTSTATUS KernelClient::ensure_desktop() {
+    for (;;) {
+        int fd = -1;
+        std::vector<u8> rsp;
+        call(Op::EnsureDesktop, {}, rsp, -1, &fd);
+        BufIn in(rsp);
+        auto status = in.r32();
+        if (fd < 0) return in.ok && status != st::PENDING ? status : st::UNSUCCESSFUL;
+        pollfd p{fd, POLLIN, 0};
+        int n;
+        do n = ::poll(&p, 1, 15000); while (n < 0 && errno == EINTR);
+        ::close(fd);
+        if (n <= 0 || !(p.revents & POLLIN)) return st::UNSUCCESSFUL;
+    }
+}
+
+NTSTATUS KernelClient::issue_logon(const LogonToken& data, u64& id) {
+    BufOut out;
+    out.raw(&data, sizeof(data));
+    std::vector<u8> rsp;
+    call(Op::IssueLogon, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (ok(status)) id = in.r64();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value) {
+    BufOut out;
+    out.w64(id);
+    out.w32(cls);
+    out.w64(value);
+    std::vector<u8> rsp;
+    call(Op::SetTokenPolicy, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data) {
+    BufOut out;
+    out.w64(id);
+    std::vector<u8> rsp;
+    call(Op::ReadLogon, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (!ok(status)) return status;
+    if (!in.ok || in.n - in.at != sizeof(data)) return st::UNSUCCESSFUL;
+    std::memcpy(&data, in.p + in.at, sizeof(data));
+    return st::SUCCESS;
 }
 
 NTSTATUS KernelClient::register_security_provider(bool ksec) {

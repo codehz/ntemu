@@ -1,4 +1,5 @@
 #include "tree.hpp"
+#include "key_security.hpp"
 
 #include <algorithm>
 #include <array>
@@ -101,6 +102,7 @@ std::u16string control_set(u32 value) {
     for (const char* p = text; *p; ++p) out.push_back(static_cast<char16_t>(*p));
     return out;
 }
+
 }  // namespace
 
 std::u16string Tree::fold(NameView name) const {
@@ -194,7 +196,12 @@ NTSTATUS Tree::init(const std::string& root) {
 
         // Fingerprint the source file without eagerly reading its data cells.
         append32(identity, static_cast<u32>(hive_id));
-        append_string(identity, name);
+        // The single user hive keeps its original journal slot when setup
+        // discovers the account SID. Only its NT mount point changes.
+        if (hive_id == HiveId::User) append_string(identity, kCurrentUserSid);
+        else if (hive_id == HiveId::UserClasses)
+            append_string(identity, std::u16string(kCurrentUserSid) + u"_Classes");
+        else append_string(identity, name);
         append64(identity, static_cast<u64>(stbuf.st_size));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_sec));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_nsec));
@@ -220,24 +227,33 @@ NTSTATUS Tree::init(const std::string& root) {
     if (!ok(status)) return status;
     status = mount(HiveId::Default, "/Windows/System32/config/DEFAULT", kUser, u".DEFAULT");
     if (!ok(status)) return status;
-    status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, kCurrentUserSid);
+    // Administrator logons carry their real account SID in account.sid;
+    // otherwise the fixed desktop-user profile is used. The binary SID is
+    // identity metadata only; it selects the HKCU mount and ProfileList
+    // entry, never a security decision.
+    const std::u16string profile_sid_text = sid_text(profile_sid());
+    const bool administrator = profile_sid_text != kCurrentUserSid;
+    status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, profile_sid_text);
     if (!ok(status)) return status;
 
     // Offline images have a default hive but no ProfileList entry for the
     // interactive SID. ProfAPI expands per-user folders through this key.
     u64 profiles, existing_profile;
     if (ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, profiles)) &&
-        child(profiles, kCurrentUserSid, existing_profile) == st::OBJECT_NAME_NOT_FOUND) {
-        auto& profile = add_synthetic(kProfile, profiles, kCurrentUserSid);
+        child(profiles, profile_sid_text, existing_profile) == st::OBJECT_NAME_NOT_FOUND) {
+        auto& profile = add_synthetic(kProfile, profiles, profile_sid_text);
         auto& parent = baseline_.at(profiles);
         profile.security = parent.security;
-        parent.children[fold(kCurrentUserSid)] = kProfile;
-        constexpr char16_t path[] = u"C:\\Users\\user";
+        parent.children[fold(profile_sid_text)] = kProfile;
+        constexpr char16_t admin_path[] = u"C:\\Users\\Administrator";
+        constexpr char16_t plain_path[] = u"C:\\Users\\user";
+        const char16_t* chosen = administrator ? admin_path : plain_path;
+        size_t bytes = administrator ? sizeof(admin_path) : sizeof(plain_path);
         auto& image = profile.values.emplace_back();
         image.name = u"ProfileImagePath";
         image.type = 2; // REG_EXPAND_SZ
-        image.data.resize(sizeof(path));
-        std::memcpy(image.data.data(), path, sizeof(path));
+        image.data.resize(bytes);
+        std::memcpy(image.data.data(), chosen, bytes);
     }
 
     const auto& children = baseline_.at(kMachine).children;
@@ -269,16 +285,16 @@ NTSTATUS Tree::init(const std::string& root) {
 
     // If the image has no user profile hive, expose a minimal empty Software key.
     if (!hives_.contains(static_cast<u32>(HiveId::User))) {
-        auto& sid = add_synthetic(kSid, kUser, kCurrentUserSid);
+        auto& sid = add_synthetic(kSid, kUser, profile_sid_text);
         sid.children.emplace(fold(u"Software"), kUserSoftware);
         add_synthetic(kUserSoftware, kSid, u"Software");
-        baseline_.at(kUser).children[fold(kCurrentUserSid)] = kSid;
+        baseline_.at(kUser).children[fold(profile_sid_text)] = kSid;
     }
-    const auto classesName = std::u16string(kCurrentUserSid) + u"_Classes";
+    const auto classesName = profile_sid_text + u"_Classes";
     status = mount(HiveId::UserClasses, "/Users/Default/AppData/Local/Microsoft/Windows/UsrClass.dat",
                    kUser, classesName);
     if (!ok(status)) return status;
-    u64 sid = baseline_.at(kUser).children.at(fold(kCurrentUserSid));
+    u64 sid = baseline_.at(kUser).children.at(fold(profile_sid_text));
     u64 software;
     status = child(sid, u"Software", software);
     if (status == st::OBJECT_NAME_NOT_FOUND) {
@@ -302,7 +318,7 @@ NTSTATUS Tree::init(const std::string& root) {
             if (!cls->link) {
                 auto& alias = add_synthetic(kClassesLink, kUser, classesName);
                 alias.link = true;
-                alias.target = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"\\Software\\Classes";
+                alias.target = std::u16string(u"\\REGISTRY\\USER\\") + profile_sid_text + u"\\Software\\Classes";
                 baseline_.at(kUser).children[fold(classesName)] = kClassesLink;
                 return st::SUCCESS;
             }
@@ -420,10 +436,10 @@ Tree::ViewPath Tree::view_path(const Request& req) const {
     if (req.key) path += u'\\';
     path += req.name;
     auto upper = fold(path);
-    static const auto userSoftware = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"\\SOFTWARE";
+    static const auto userSoftware = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) + u"\\SOFTWARE";
     const bool machine = under(upper, machineSoftware);
     size_t pos = machine ? machineSoftware.size() : userSoftware.size();
-    static const auto userClasses = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid + u"_CLASSES";
+    static const auto userClasses = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) + u"_CLASSES";
     bool classes = under(upper, userClasses);
     if (classes) pos = userClasses.size();
     else if (!machine && !under(upper, userSoftware)) return {st::SUCCESS, req.key, req.name};

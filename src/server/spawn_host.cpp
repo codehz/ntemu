@@ -6,20 +6,20 @@ int Server::spawn_host(Identity id_kind, u64 pid, u64 auth) {
     return spawn_detached(kind(id_kind), pid, auth);
 }
 
-static pid_t fork_detached(int output = -1) {
+static pid_t fork_detached(int output = -1, int input = -1) {
     auto parent = ::getpid();
     auto child = ::fork();
     if (child != 0) return child;
     if (::setsid() < 0 || ::prctl(PR_SET_PDEATHSIG, SIGKILL) || ::getppid() != parent) _exit(126);
     int fd = ::open("/dev/null", O_RDWR);
-    if (fd < 0 || ::dup2(fd, 0) < 0 || ::dup2(output >= 0 ? output : fd, 1) < 0 ||
+    if (fd < 0 || ::dup2(input >= 0 ? input : fd, 0) < 0 || ::dup2(output >= 0 ? output : fd, 1) < 0 ||
         ::dup2(fd, 2) < 0 || ::syscall(SYS_close_range, 3u, ~0u, 0)) _exit(126);
     return 0;
 }
 
-int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth) {
+int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth, int output, int input) {
     auto id = std::to_string(pid), token = std::to_string(auth), level = std::to_string(g_verbose);
-    if (auto child = fork_detached()) return child;
+    if (auto child = fork_detached(output, input)) return child;
     if (host_kind)
         ::execl("/proc/self/exe", "ntemu", "--system-process", host_kind, id.c_str(), token.c_str(),
                 system_root.c_str(), level.c_str(), static_cast<char*>(nullptr));

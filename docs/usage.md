@@ -74,14 +74,16 @@ ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR
 
 首次运行从安装模板创建独立的 `C:`，注册表日志、快照和 owner 锁位于实例的 `registry/`，不在 `C:` 内。实例保留到下次运行，退出程序或停止 server 不会重置它。
 
-要在**新实例**启用 Windows 镜像已有的本地 `Administrator`（RID 500），运行：
+要在**新实例**中自动登录 Windows 内置本地 `Administrator`（RID 500），运行：
 
 ```bash
 ./build/ntemu --init-administrator .work/admin
 ./build/ntemu --instance .work/admin cmd.exe /c set USERNAME
 ```
 
-目标目录必须不存在。初始化使用独立的临时 server，不复用 `NTEMU_SERVER` 或 `NTEMU_INSTANCE`；原版 Windows 账户接口确认启用后才发布实例。需要包含原版 SAM 及语言资源的新安装模板。命令不创建同名账户、不设置或重置密码，也不执行登录。**桌面仍是模拟的 `user`**，不会以 Administrator 运行应用。仅使用可信、干净的安装镜像；ntemu 不是沙箱。
+目标目录必须不存在。使用可信、干净且包含 SAM 和 MSV1_0 的安装模板。初始化时补齐空的工作组名，为实例账户设置独立的随机密码，再冷启动验证本地交互登录。只有成功后才发布实例；不复用 `NTEMU_SERVER` 或 `NTEMU_INSTANCE`。之后该实例每次启动 server 都会自动登录，应用和子进程无需输入密码。认证失败会拒绝启动，不会切换到 `user` 或重置密码。
+
+`login.key` 是自动登录凭据，权限为 `0600`，与 `account.sid` 一同保存在实例目录、`C:` 之外。备份时保护整个目录，不要单独复制或分享这些文件。ntemu 不是沙箱，切勿运行不可信程序。普通实例和旧版仅启用账户的实例仍使用模拟 `user`；请另建实例使用自动登录。
 
 | 选择方式（优先级从高到低） | 实例目录 |
 | --- | --- |

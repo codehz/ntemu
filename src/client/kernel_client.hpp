@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "nt.hpp"
+#include "logon.hpp"
 #include "window.hpp"
 #include "vm.hpp"
 #include "protocol.hpp"
@@ -39,6 +40,7 @@ struct ProcIds {
     u64 authentication_id = 0;
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
+    std::shared_ptr<const LogonToken> logon;
 };
 
 struct ProcessInfo {
@@ -72,6 +74,7 @@ struct AttachProcessInfo {
     u32 console_flags = 0;
     u32 console_group = 0;
     u64 std_handle[3] = {};
+    std::shared_ptr<const LogonToken> logon;
 };
 
 struct ProcessStateInfo {
@@ -291,6 +294,10 @@ public:
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     u64 allocate_luid();
+    NTSTATUS ensure_desktop();
+    NTSTATUS issue_logon(const LogonToken& data, u64& id);
+    NTSTATUS read_logon(u64 id, LogonToken& data);
+    NTSTATUS set_token_policy(u64 id, u32 cls, u64 value);
     NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     bool read_proxy(u64 caller, ProxyConfig& cfg);

@@ -881,7 +881,7 @@ NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
 }
 
 static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file,
-                                  bool* directory = nullptr, bool* event = nullptr) {
+                                  bool* directory = nullptr, bool* shared_security = nullptr) {
     HandleEntry entry;
     if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
     if (entry.obj->type == ObjType::File) {
@@ -889,8 +889,8 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
         if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
     } else if (directory && entry.obj->type == ObjType::Directory) {
         *directory = true;
-    } else if (event && entry.obj->type == ObjType::Event) {
-        *event = true;
+    } else if (shared_security && (entry.obj->type == ObjType::Event || entry.obj->type == ObjType::Token)) {
+        *shared_security = true;
     } else if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
     if (!file && !entry.obj->server_obj) return st::INVALID_HANDLE;
     req.key = entry.obj->server_obj;
@@ -899,7 +899,7 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
     if (req.options & 0x50000008) return st::PRIVILEGE_NOT_HELD;
     u32 need = 0;
     if (!set) need = 0x20000; // READ_CONTROL
-    if (set && (req.options & 3)) need |= 0x80000; // WRITE_OWNER
+    if (set && (req.options & 0x13)) need |= 0x80000; // WRITE_OWNER (also mandatory label)
     if (set && (req.options & 0xa0000004)) need |= 0x40000; // WRITE_DAC
     return (entry.access & need) == need ? st::SUCCESS : st::ACCESS_DENIED;
 }

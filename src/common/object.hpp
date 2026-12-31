@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "nt.hpp"
+#include "logon.hpp"
 
 namespace nt {
 
@@ -28,6 +29,7 @@ inline bool is_registry_object(ObjType t) {
 }
 
 inline bool transferable_type(ObjType t) {
+    if (t == ObjType::Token) return true;
     if (t == ObjType::WindowStation || t == ObjType::Desktop) return true;
     if (t == ObjType::Directory || t == ObjType::SymbolicLink) return true;
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
@@ -160,6 +162,7 @@ struct Process : Object {
     u64 arena_base = 0, arena_size = 0; // broker-managed remote allocation range
     u32 session_id = 0;
     u64 authentication_id = 0;
+    std::shared_ptr<const LogonToken> logon;
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
     u64 parent_pid = 0;
@@ -255,11 +258,15 @@ struct Token : Object {
     u32 kind = 1, level = 0;
     u32 user_sid_len = 0;
     u8 user_sid[40] = {};  // own SID
+    u8 logon_sid[20] = {};
     u32 session_id = 0;
     // Dropping the reference does not change the token's AuthenticationId.
     u64 authentication_id = 0;
     std::shared_ptr<const u64> logon_reference;
     struct State {
+        u32 mandatory_policy = 1;
+        u32 integrity = 0x2000;
+        u64 origin = 0;
         u32 groups = 15, available_groups = 15;
         u32 privileges = 1u << 23;  // SeChangeNotifyPrivilege
         u32 available_privileges = (1u << 23) | (1u << 9);  // also SeTakeOwnershipPrivilege
@@ -272,6 +279,7 @@ struct Token : Object {
 };
 
 std::shared_ptr<Token> current_primary_token();
+std::shared_ptr<Token> make_logon_token(const LogonToken& data, u32 session);
 HandleTable& handles();
 
 template <class T>

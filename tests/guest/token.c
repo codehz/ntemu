@@ -13,6 +13,18 @@ __declspec(dllimport) DWORD NtAccessCheckAndAuditAlarm(void*, void*, void*, void
 typedef DWORD (*QueryAttributes)(HANDLE, void*, DWORD, void*, DWORD, DWORD*);
 
 __declspec(dllimport) DWORD NtAllocateLocallyUniqueId(ULONG_PTR*);
+typedef DWORD (*CreateToken)(HANDLE*, DWORD, void*, DWORD, void*, void*, void*, void*,
+                                            void*, void*, void*, void*, void*, void*, void*, void*, void*);
+
+// An ordinary user may not mint tokens: the System-only gate rejects before
+// any input is consulted, so even a fully formed primary-token request fails.
+static void check_create_token_denied(void) {
+    HANDLE h = 0;
+    CreateToken NtCreateTokenEx = (CreateToken)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtCreateTokenEx");
+    if (!NtCreateTokenEx) test_fail("no NtCreateTokenEx\n", 32);
+    DWORD status = NtCreateTokenEx(&h, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (status != 0xc0000022 || h) test_fail("ordinary user create token\n", 31);
+}
 
 // The child shares the logon, but neither its token ID nor a newly
 // allocated LUID may collide with one allocated by the parent.
@@ -72,6 +84,8 @@ typedef struct { DWORD count; Group groups[12]; DWORD storage[64]; } Groups;
 static void check_logon(HANDLE primary, HANDLE copy) {
     Groups all, logon;
     DWORD need, len;
+    if (NtQueryInformationToken(primary, 11, &all, sizeof(all), &len) || all.count || len != 8)
+        test_fail("restricted SIDs\n", 20);
     if (NtQueryInformationToken(primary, 2, 0, 0, &need) != 0xc0000023 || need > sizeof(all) ||
         NtQueryInformationToken(primary, 2, &all, need, &len) || len != need || all.count > 12 ||
         NtQueryInformationToken(copy, 28, &logon, sizeof(logon), &len) || logon.count != 1)
@@ -111,6 +125,7 @@ static DWORD __stdcall isolated(void* arg) {
 }
 
 void mainCRTStartup(void) {
+    check_create_token_denied();
     check_luid_uniqueness();
     HANDLE self = (HANDLE)-2, primary, copy, opened, empty = 0;
     DWORD qos[3] = {12, 2, 0};

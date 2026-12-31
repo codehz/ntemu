@@ -1,6 +1,8 @@
 #pragma once
+#include <cstring>
 #include <type_traits>
 #include "handle.hpp"
+#include "logon.hpp"
 
 namespace nt::wire {
 // Outgoing messages borrow variable-length data; incoming messages own it.
@@ -53,12 +55,24 @@ inline void decode(BufIn& i, Console<>& r) {
     r.group = i.r32();
 }
 
+inline void encode(BufOut& o, const LogonToken& r) { o.raw(&r, sizeof(r)); }
+inline void decode(BufIn& i, LogonToken& r) {
+    if (!i.ok || i.n - i.at < sizeof(r)) {
+        i.ok = false;
+        return;
+    }
+    std::memcpy(&r, i.p + i.at, sizeof(r));
+    i.at += sizeof(r);
+}
+
 template<bool B = false> struct NewReply {
     ProcessIds ids;
     Session session;
     Session active;
     u64 authentication_id;
     Field<B, std::u16string> desktop;
+    bool has_logon = false;
+    LogonToken logon{};
 };
 template<bool B> inline void encode(BufOut& o, const NewReply<B>& r) {
     encode(o, r.ids);
@@ -66,6 +80,8 @@ template<bool B> inline void encode(BufOut& o, const NewReply<B>& r) {
     o.w32(r.active.value);
     o.w64(r.authentication_id);
     o.wstr(r.desktop);
+    o.w8(r.has_logon ? 1 : 0);
+    encode(o, r.logon);
 }
 inline void decode(BufIn& i, NewReply<>& r) {
     decode(i, r.ids);
@@ -73,6 +89,8 @@ inline void decode(BufIn& i, NewReply<>& r) {
     r.active = Session{i.r32()};
     r.authentication_id = i.r64();
     r.desktop = i.rstr();
+    r.has_logon = i.r8() != 0;
+    decode(i, r.logon);
 }
 
 template<bool B = false> struct NewProcess {
@@ -158,6 +176,8 @@ template<bool B = false> struct AttachReply {
     Console<B> console;
     bool local_system;
     bool managed_service;
+    bool has_logon = false;
+    LogonToken logon{};
 };
 template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.ids);
@@ -175,6 +195,8 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.console);
     o.w8(r.local_system);
     o.w8(r.managed_service);
+    o.w8(r.has_logon ? 1 : 0);
+    encode(o, r.logon);
 }
 inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.ids);
@@ -192,6 +214,8 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.console);
     r.local_system = i.r8() != 0;
     r.managed_service = i.r8() != 0;
+    r.has_logon = i.r8() != 0;
+    decode(i, r.logon);
 }
 
 template<bool B = false> struct AttachProcess {

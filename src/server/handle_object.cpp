@@ -371,6 +371,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto type = ss.find_object(it->second.objid)->type;
+            if (type == ObjType::Token && (conn.pid != src || (dst != src && !is_authority(src)))) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             if ((type == ObjType::Desktop || type == ObjType::WindowStation) &&
                 source->second->proc->session_id != dest.proc->session_id) {
                 reply_status(conn, st::ACCESS_DENIED);
@@ -393,6 +397,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!h) {
                 reply_status(conn, st::NO_MEMORY);
                 break;
+            }
+            if (type == ObjType::Token && is_authority(src) && is_logon(dst)) {
+                auto token = std::static_pointer_cast<IssuedToken>(ss.find_object(entry.objid));
+                candidate = std::make_shared<const LogonToken>(token->data);
             }
             if (options & 1) source->second->transfers.revoke(ss, src, handle, source->second->handle_epoch);
             auto o = wire::success(wire::DuplicateReply{wire::Handle{h}});

@@ -1,15 +1,25 @@
 #pragma once
 #include "cm.hpp"
 #include "registry.hpp"
+#include "key_security.hpp"
+#include <string>
 
 namespace nt::cm {
 // Internal Open/QueryKey probe: Reply::granted on QueryKey indicates a
 // guest override. No process-specific data travels to the registry owner.
 inline constexpr u32 kInternetView = 0x80000000;
 inline constexpr u32 kEnumWithoutStats = 1; // EnumKey: Basic/Node information
-inline const std::u16string user_internet = std::u16string(u"\\REGISTRY\\USER\\") + kCurrentUserSid +
-    u"\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-inline const std::u16string user_connections = user_internet + u"\\Connections";
+// Derived from the instance's account.sid when present so the profile
+// redirect follows the Administrator logon; kCurrentUserSid otherwise.
+inline const std::u16string& user_internet() {
+    static const auto path = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) +
+                             u"\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    return path;
+}
+inline const std::u16string& user_connections() {
+    static const auto path = user_internet() + u"\\Connections";
+    return path;
+}
 inline constexpr NameView machine_connections =
     u"\\REGISTRY\\MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections";
 

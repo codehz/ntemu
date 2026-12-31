@@ -91,16 +91,21 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            auto ev = lookup_held(conn, id, ObjType::Event, s);
-            if (!ev) {
-                reply_status(conn, s);
+            auto obj = ss.find_object(id);
+            const bool token = obj && obj->type == ObjType::Token;
+            if (!obj || !ss.holds_ref(conn.pid, id) || (!token && obj->type != ObjType::Event)) {
+                reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
-            auto& event = static_cast<Event&>(*ev);
+            if (token && (!mode || (mode == 2 && !is_authority(conn.pid)))) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
+            auto& security = token ? static_cast<IssuedToken&>(*obj).security : static_cast<Event&>(*obj).security;
             const auto& identity = ss.procs.at(conn.pid)->identity;
             if (mode == 0) {
                 u32 granted = 0;
-                s = cm::access_check(event.security, value, granted,
+                s = cm::access_check(security, value, granted,
                                      {groups, privileges}, cm::event_mapping, identity);
                 BufOut o;
                 o.w32(s);
@@ -108,7 +113,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply(conn, o);
             } else if (mode == 1) {
                 std::vector<u8> out;
-                s = cm::query_security(event.security, value, out);
+                s = cm::query_security(security, value, out);
                 if (!ok(s)) return reply_status(conn, s);
                 if (out.size() > proto::kMaxMessage - 12) return reply_status(conn, st::BUFFER_TOO_SMALL);
                 BufOut o;
@@ -119,7 +124,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 // The handle's granted rights were checked by NtSetSecurityObject.
                 // Re-evaluating a changed DACL would revoke existing handles.
                 std::vector<u8> supplied(in.p + in.at, in.p + in.n);
-                reply_status(conn, cm::set_security(event.security, value, supplied, identity));
+                reply_status(conn, cm::set_security(security, value, supplied, identity));
             }
             break;
         }

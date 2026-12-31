@@ -1,44 +1,120 @@
-// Runs only in a new, unpublished instance. Account policy belongs to the
-// Windows SAM service. Do not create an account, set a password or log on.
+// Embedded Session 0 client. Only setup may initialize policy or set the
+// password. Every subsequent run must authenticate against the existing SAM.
 typedef unsigned int DWORD;
 typedef unsigned short WCHAR;
+typedef unsigned long long QWORD;
+typedef void* HANDLE;
 typedef struct {
     WCHAR *name, *full_name, *comment;
     DWORD flags;
     DWORD *sid;
 } UserInfo23;
-#define API __declspec(dllimport) DWORD
-API NetUserGetInfo(const WCHAR*, const WCHAR*, DWORD, UserInfo23**);
-// Not exported by all build-time import archives.
-typedef DWORD (*SetInfo)(const WCHAR*, const WCHAR*, DWORD, DWORD*, DWORD*);
-__declspec(dllimport) void* GetModuleHandleW(const WCHAR*);
-__declspec(dllimport) void* GetProcAddress(void*, const char*);
-API NetApiBufferFree(void*);
-__declspec(dllimport) __declspec(noreturn) void ExitProcess(DWORD);
+typedef struct { WCHAR length, capacity; WCHAR* buffer; void* sid; } Domain;
+typedef DWORD (*SetInfo)(const WCHAR*, const WCHAR*, DWORD, void*, DWORD*);
+typedef DWORD (*SetPolicy)(HANDLE, DWORD, Domain*);
+#define API __declspec(dllimport)
+API DWORD NetUserGetInfo(const WCHAR*, const WCHAR*, DWORD, UserInfo23**);
+API DWORD NetApiBufferFree(void*);
+API DWORD LsaOpenPolicy(void*, void*, DWORD, HANDLE*);
+API DWORD LsaQueryInformationPolicy(HANDLE, DWORD, Domain**);
+API DWORD LsaFreeMemory(void*);
+API DWORD LsaClose(HANDLE);
+API DWORD LogonUserW(const WCHAR*, const WCHAR*, const WCHAR*, DWORD, DWORD, HANDLE*);
+API DWORD GetTokenInformation(HANDLE, DWORD, void*, DWORD, DWORD*);
+API DWORD GetComputerNameW(WCHAR*, DWORD*);
+API HANDLE GetModuleHandleW(const WCHAR*);
+API void* GetProcAddress(HANDLE, const char*);
+API HANDLE GetStdHandle(DWORD);
+API DWORD ReadFile(HANDLE, void*, DWORD, DWORD*, void*);
+API DWORD WriteFile(HANDLE, const void*, DWORD, DWORD*, void*);
+API DWORD GetLastError(void);
+API WCHAR* GetCommandLineW(void);
+API __declspec(noreturn) void ExitProcess(DWORD);
 
 enum { ACCOUNT_DISABLED = 2 };
 static const WCHAR account[] = L"Administrator";
+static struct { QWORD authentication_id; DWORD sid[7], error; } result;
+
+static __declspec(noreturn) void finish(DWORD error) {
+    DWORD written;
+    result.error = error;
+    if (!WriteFile(GetStdHandle(-11), &result, sizeof(result), &written, 0) || written != sizeof(result))
+        ExitProcess(1);
+    ExitProcess(error != 0);
+}
 
 static DWORD query_flags(void) {
     UserInfo23* user = 0;
-    if (NetUserGetInfo(0, account, 23, &user)) ExitProcess(1);
-    // Domain-relative S-1-5-21-X-Y-Z-500, not a namesake account.
+    DWORD status = NetUserGetInfo(0, account, 23, &user);
+    if (status) finish(status);
     const DWORD* sid = user->sid;
     if (!sid || sid[0] != 0x501 || sid[1] != 0x05000000 || sid[2] != 21 || sid[6] != 500)
-        ExitProcess(2);
+        finish(1337);
+    for (int i = 0; i < 7; ++i) result.sid[i] = sid[i];
     DWORD flags = user->flags;
     NetApiBufferFree(user);
     return flags;
 }
 
+static void setup(WCHAR* password, DWORD flags) {
+    // MSV1_0 requires a nonempty primary domain name even on a standalone
+    // workstation. Never replace an existing domain or join a network.
+    QWORD attributes[6] = {48};
+    HANDLE policy;
+    Domain* primary;
+    DWORD status = LsaOpenPolicy(0, attributes, 9 /* VIEW_LOCAL_INFORMATION | TRUST_ADMIN */, &policy);
+    if (status) finish(status);
+    status = LsaQueryInformationPolicy(policy, 3, &primary);
+    if (status) finish(status);
+    if (primary->sid) finish(1355);
+    if (!primary->length) {
+        Domain group = {18, 20, L"WORKGROUP", 0};
+        SetPolicy set = (SetPolicy)GetProcAddress(GetModuleHandleW(L"advapi32.dll"), "LsaSetInformationPolicy");
+        if (!set) finish(127);
+        status = set(policy, 3, &group);
+        if (status) finish(status);
+    }
+    LsaFreeMemory(primary);
+    LsaClose(policy);
+    SetInfo set = (SetInfo)GetProcAddress(GetModuleHandleW(L"netapi32.dll"), "NetUserSetInfo");
+    if (!set) finish(127);
+    DWORD field;
+    status = set(0, account, 1003, &password, &field);
+    if (status) finish(status);
+    if (flags & ACCOUNT_DISABLED) {
+        flags &= ~ACCOUNT_DISABLED;
+        status = set(0, account, 1008, &flags, &field);
+        if (status) finish(status);
+        if (query_flags() != flags) finish(13);
+    }
+}
+
 void mainCRTStartup(void) {
     DWORD flags = query_flags();
-    if (flags & ACCOUNT_DISABLED) {
-        DWORD field = 0;
-        flags &= ~ACCOUNT_DISABLED;
-        SetInfo set = (SetInfo)GetProcAddress(GetModuleHandleW(L"netapi32.dll"), "NetUserSetInfo");
-        if (!set || set(0, account, 1008, &flags, &field)) ExitProcess(3);
-        if (query_flags() != flags) ExitProcess(4);
+    unsigned char input[32];
+    DWORD n;
+    if (!ReadFile(GetStdHandle(-10), input, sizeof(input), &n, 0) || n != sizeof(input)) finish(13);
+    WCHAR password[37];
+    // Printable, policy-compatible encoding with 192 random bits per instance.
+    const char* alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    for (int i = 0; i < 32; ++i) {
+        password[i] = alphabet[input[i] & 63];
+        ((volatile unsigned char*)input)[i] = 0;
     }
-    ExitProcess(0);
+    password[32] = 'A'; password[33] = 'z'; password[34] = '4'; password[35] = '!'; password[36] = 0;
+    if (*GetCommandLineW() == 's') {
+        setup(password, flags);
+    } else {
+        WCHAR computer[64];
+        n = 64;
+        if (!GetComputerNameW(computer, &n)) finish(GetLastError());
+        HANDLE token;
+        if (!LogonUserW(account, computer, password, 2 /* Interactive */, 2 /* WINNT40 */, &token))
+            finish(GetLastError());
+        QWORD statistics[7];
+        if (!GetTokenInformation(token, 10, statistics, sizeof(statistics), &n)) finish(GetLastError());
+        result.authentication_id = statistics[1];
+    }
+    for (int i = 0; i < 37; ++i) ((volatile WCHAR*)password)[i] = 0;
+    finish(0);
 }

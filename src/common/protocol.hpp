@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 17; // Process authentication IDs and kernel-wide LUID allocation.
+constexpr u32 kProtocolVersion = 18; // Primary token projection on process creation and attach.
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
@@ -200,6 +200,10 @@ enum class Op : u32 {
     RegisterSecurityProvider = 125, // no payload -> status
     ConnectKsec = 126, // register the authority with KsecDD
     AllocateLuids = 127,
+    IssueLogon = 128,
+    ReadLogon = 129,
+    EnsureDesktop = 130,
+    SetTokenPolicy = 131,
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

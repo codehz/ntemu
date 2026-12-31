@@ -281,7 +281,7 @@ void Association::dispatch(Ipc& io) {
             word(bytes); word(0x20004); word(bytes);
             for (unsigned i = 0; i < 4; ++i) {
                 std::memcpy(response.data() + pos, descriptor, sizeof(descriptor));
-                std::memcpy(response.data() + pos + 36, cm::kUserSid, sizeof(cm::kUserSid));
+                std::memcpy(response.data() + pos + 36, cm::profile_sid().data(), sizeof(cm::kUserSid));
                 pos += sizeof(descriptor);
             }
             word(0);

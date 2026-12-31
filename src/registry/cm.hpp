@@ -12,6 +12,7 @@ namespace nt::cm {
 struct Subject {
     u32 groups = 15, privileges = 1u << 23;
     bool system = false;
+    u64 logon_id = 0;
 };
 
 using NameView = std::u16string_view;

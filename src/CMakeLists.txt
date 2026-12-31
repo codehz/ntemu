@@ -205,7 +205,7 @@ nt_pe(service_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/service_host.pe"
     COMPILE_OPTIONS -ffreestanding LIBS libadvapi32.a)
 nt_pe(administrator OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/administrator.pe"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/boot/administrator.c"
-    COMPILE_OPTIONS -ffreestanding LIBS libnetapi32.a)
+    COMPILE_OPTIONS -ffreestanding LIBS libnetapi32.a libadvapi32.a)
 
 # objcopy derives the ELF symbol names from the literal input basename.
 foreach(host font_host theme_host service_host administrator)

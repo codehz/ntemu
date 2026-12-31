@@ -314,7 +314,8 @@ struct Manager::State {
         // on NAME_NOT_FOUND but not PATH_NOT_FOUND. Provide empty parents,
         // never a redirection or process-specific connection settings.
         constexpr NameView redirection = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\StateSeparation\\RedirectionMap";
-        for (NameView path : {redirection, machine_connections, NameView(user_connections)}) {
+        const auto& connections = user_connections();
+        for (NameView path : {redirection, machine_connections, NameView(connections)}) {
             Request profile;
             profile.op = Command::Create;
             Reply opened;

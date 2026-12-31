@@ -1,9 +1,15 @@
 #include "key_security.hpp"
+#include "registry.hpp"
 #include "process_start.hpp"
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 namespace nt::cm {
+
 namespace {
 using Bytes = std::vector<u8>;
 using View = std::span<const u8>;
@@ -106,20 +112,27 @@ Bytes default_acl(View owner, u32 mask, u32 public_access = 0) {
     return acl;
 }
 
+bool same(View a, View b) { return std::ranges::equal(a, b); }
+
 bool load(View v, SD& sd) {
     if (!v.empty()) return parse(v, sd);
-    static const Bytes acl = default_acl(kUserSid, key_mapping.all);
-    sd = {present, kUserSid, kUserSid, {}, acl};
+    View profile = profile_sid();
+    static const Bytes acl = default_acl(profile, key_mapping.all);
+    sd = {present, profile, profile, {}, acl};
     return true;
 }
 
-bool same(View a, View b) { return std::ranges::equal(a, b); }
 bool member(View sid, Subject subject, View user) {
     if (same(sid, user)) return true;
+    if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), console_logon, 12)) {
+        return (subject.groups & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
+               get<u32>(sid, 16) == u32(subject.logon_id);
+    }
     for (unsigned i = 0; i < std::size(group_sids); ++i)
         if ((subject.groups & (1u << i)) && same(sid, group_sids[i])) return true;
     return false;
 }
+
 
 
 template<class F> void each_ace(View acl, F visit) {
@@ -148,8 +161,44 @@ u32 map_access(u32 mask, Mapping mapping) {
     return rights;
 }
 
+std::span<const u8> profile_sid() {
+    // Provisioning and logon always use separate processes. Never change a
+    // running process's profile in response to a file replacement.
+    static const auto profile = [] {
+        std::array<u8, sizeof(kUserSid)> sid{};
+        if (const char* instance = std::getenv("NTEMU_INSTANCE")) {
+            std::ifstream in(std::string(instance) + "/account.sid", std::ios::binary);
+            const u32 prefix[] = {0x501, 0x05000000, 21};
+            if (in.read(reinterpret_cast<char*>(sid.data()), sid.size()) && in.peek() == EOF &&
+                !std::memcmp(sid.data(), prefix, sizeof(prefix)) && get<u32>(sid, 24) == 500) return sid;
+        }
+        std::memcpy(sid.data(), kUserSid, sizeof(kUserSid));
+        return sid;
+    }();
+    return profile;
+}
+
+std::u16string sid_text(std::span<const u8> sid) {
+    if (sid_size(sid) != sid.size() || sid.empty()) return std::u16string(kCurrentUserSid);
+    std::u16string out = u"S-1-";
+    auto append = [&](u64 value) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(value));
+        for (const char* p = buf; *p; ++p) out += static_cast<char16_t>(*p);
+    };
+    append(sid[7] | (static_cast<u64>(sid[6]) << 8) | (static_cast<u64>(sid[5]) << 16) |
+           (static_cast<u64>(sid[4]) << 24) | (static_cast<u64>(sid[3]) << 32) |
+           (static_cast<u64>(sid[2]) << 40));
+    for (unsigned i = 0; i < sid[1]; ++i) {
+        out += u'-';
+        append(static_cast<u32>(sid[8 + 4 * i]) | (static_cast<u32>(sid[9 + 4 * i]) << 8) |
+               (static_cast<u32>(sid[10 + 4 * i]) << 16) | (static_cast<u32>(sid[11 + 4 * i]) << 24));
+    }
+    return out;
+}
+
 View subject_sid(Subject subject) {
-    return subject.system ? View(kLocalSystemSid) : View(kUserSid);
+    return subject.system ? View(kLocalSystemSid) : profile_sid();
 }
 
 bool valid_security(const Bytes& v) {
@@ -168,10 +217,8 @@ NTSTATUS single_allow_sid(const Bytes& v, u32 required, Bytes& sid) {
 }
 
 const Bytes& default_file_security() {
-    static const Bytes descriptor = [] {
-        auto acl = default_acl(kUserSid, file_mapping.all);
-        return pack({present, kUserSid, kUserSid, {}, acl});
-    }();
+    const auto profile = profile_sid();
+    static const Bytes descriptor = pack({present, profile, profile, {}, default_acl(profile, file_mapping.all)});
     return descriptor;
 }
 
@@ -230,13 +277,19 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject
 
 NTSTATUS query_security(const Bytes& v, u32 info, Bytes& out) {
     if (info & 8) return st::PRIVILEGE_NOT_HELD;
-    if (!info || (info & ~7u)) return st::INVALID_PARAMETER;
+    if (!info || (info & ~0x17u)) return st::INVALID_PARAMETER;
     SD sd;
     if (!load(v, sd)) return invalid_sd;
     SD result;
     if (info & 1) { result.owner = sd.owner; result.control |= sd.control & 1; }
     if (info & 2) { result.group = sd.group; result.control |= sd.control & 2; }
     if (info & 4) { result.dacl = sd.dacl; result.control |= sd.control & 0x150c; }
+    if (info & 16) {
+        if (!sd.sacl.empty() && (get<u16>(sd.sacl, 4) != 1 || sd.sacl.size() < 28 || sd.sacl[8] != 17))
+            return st::NOT_SUPPORTED;
+        result.sacl = sd.sacl;
+        result.control |= sd.control & 16;
+    }
     out = pack(result);
     return st::SUCCESS;
 }
@@ -244,12 +297,22 @@ NTSTATUS query_security(const Bytes& v, u32 info, Bytes& out) {
 NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied, View user) {
     if (info & 0x50000008) return st::PRIVILEGE_NOT_HELD;
     u32 protection = info & 0xa0000000;
-    if (!(info & 7) || info & ~0xa0000007u || (protection && !(info & 4)) || protection == 0xa0000000)
+    if (!(info & 0x17) || info & ~0xa0000017u || (protection && !(info & 4)) || protection == 0xa0000000)
         return st::INVALID_PARAMETER;
     SD sd, input;
     if (!load(v, sd) || !parse(supplied, input)) return invalid_sd;
     auto s = principals(input, info, user);
     if (!ok(s)) return s;
+    if (info & 16) { // LABEL_SECURITY_INFORMATION: one SYSTEM_MANDATORY_LABEL_ACE.
+        const auto acl = input.sacl;
+        constexpr u8 authority[] = {1,1,0,0,0,0,0,16};
+        if (acl.size() < 28 || get<u16>(acl, 4) != 1 || acl[8] != 17 || get<u16>(acl, 10) != 20 ||
+            (get<u32>(acl, 12) & ~7u) || !same(acl.subspan(16, 8), authority)) return invalid_sd;
+        if (!sd.sacl.empty() && (get<u16>(sd.sacl, 4) != 1 || sd.sacl.size() < 28 || sd.sacl[8] != 17))
+            return st::NOT_SUPPORTED;
+        sd.sacl = acl;
+        sd.control |= 16;
+    }
     if (info & 1) { sd.owner = input.owner; sd.control &= ~1; }
     if (info & 2) { sd.group = input.group; sd.control &= ~2; }
     if (info & 4) {

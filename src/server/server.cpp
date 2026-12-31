@@ -263,7 +263,58 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
+        case Op::EnsureDesktop:
+            if (in_fd >= 0) ::close(in_fd);
+            if (in_fd >= 0 || in.n || conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
+            return ensure_desktop(conn);
+        case Op::IssueLogon: {
+            if (in_fd >= 0) ::close(in_fd);
+            LogonToken data;
+            if (in_fd >= 0 || in.n != sizeof(data)) return reply_status(conn, st::INVALID_PARAMETER);
+            std::memcpy(&data, in.p, sizeof(data));
+            u64 id;
+            auto status = issue_logon(conn.pid, data, id);
+            if (!ok(status)) return reply_status(conn, status);
+            BufOut out;
+            out.w32(status);
+            out.w64(id);
+            return reply(conn, out);
+        }
+        case Op::SetTokenPolicy: {
+            if (in_fd >= 0) ::close(in_fd);
+            const auto id = in.r64();
+            const auto cls = in.r32();
+            const auto value = in.r64();
+            if (!in.ok || in.at != in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
+            if (!is_authority(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
+            NTSTATUS status;
+            auto obj = lookup_held(conn, id, ObjType::Token, status);
+            if (!obj) return reply_status(conn, status);
+            auto& data = static_cast<IssuedToken&>(*obj).data;
+            if (cls == 27 && value <= 3) data.mandatory_policy = value;
+            else if (cls == 17 && !data.origin) data.origin = value;
+            else if (cls == 12 && (value == 0 || value == ss.sessions.active_console_id)) data.session = value;
+            else return reply_status(conn, st::INVALID_PARAMETER);
+            return reply_status(conn, st::SUCCESS);
+        }
+        case Op::ReadLogon: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto id = in.r64();
+            if (!in.ok || in.at != in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
+            NTSTATUS status;
+            auto obj = lookup_held(conn, id, ObjType::Token, status);
+            if (!obj) return reply_status(conn, status);
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.raw(&static_cast<IssuedToken&>(*obj).data, sizeof(LogonToken));
+            return reply(conn, out);
+        }
         case Op::NewProcess:
+            if (administrator && !desktop_logon) {
+                if (in_fd >= 0) ::close(in_fd);
+                return reply_status(conn, st::ACCESS_DENIED);
+            }
+            [[fallthrough]];
         case Op::SetProcessImage:
         case Op::OpenProcess:
         case Op::OpenThread:
@@ -379,11 +430,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::INVALID_PARAMETER);
             // One console logon per server. Only SYSTEM may also act for
             // the desktop user when impersonating an ALPC client.
-            bool desktop = std::ranges::equal(identity, cm::kUserSid);
+            bool desktop = std::ranges::equal(identity, cm::profile_sid());
             if ((flags & 2) && !desktop && !std::ranges::equal(identity, kLocalSystemSid))
                 return reply_status(conn, st::ACCESS_DENIED);
             static std::map<std::vector<u8>, MemoryProtector> keys;
-            static const std::vector<u8> console(std::begin(cm::kUserSid), std::end(cm::kUserSid));
+            static const std::vector<u8> console(cm::profile_sid().begin(), cm::profile_sid().end());
             const auto& scope = keys[flags & 2 ? console : identity];
             BufOut out;
             out.w32(st::SUCCESS);
@@ -462,6 +513,12 @@ int run_server(const std::string& socket_path, const std::string& root, const st
     ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;
+    auto base = root + "/../";
+    const bool pending = !::access((base + "login.pending").c_str(), F_OK);
+    const bool bound = !::access((base + "account.sid").c_str(), F_OK);
+    srv->provisioning = pending && !bound && root.ends_with("/rootfs") &&
+                        root.substr(0, root.size() - 7).find("/.ntemu-init-") != std::string::npos;
+    srv->administrator = pending || bound || !::access((base + "login.key").c_str(), F_OK);
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         ::close(lfd);
         ::unlink(socket_path.c_str());
