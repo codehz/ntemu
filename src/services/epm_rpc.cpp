@@ -1,6 +1,9 @@
 #include "epm_rpc.hpp"
 #include <cstring>
 #include "log.hpp"
+#include "kernel_client.hpp"
+#include "ipc.hpp"
+#include <algorithm>
 
 namespace nt {
 namespace {
@@ -23,6 +26,98 @@ u32 word(const u8* data) {
     return value;
 }
 
+bool local_tower(std::span<const u8> tower, lrpc::Interface& iface) {
+    if (tower.size() < sizeof(tower_prefix) + 2 || std::memcmp(tower.data(), tower_prefix, 5) ||
+        word(tower.data() + 21) >> 16 != 2 ||
+        std::memcmp(tower.data() + 27, tower_prefix + 27, sizeof(tower_prefix) - 27)) return false;
+    auto rhs = tower.subspan(sizeof(tower_prefix));
+    if (rhs.size() != 2u + rhs[0] + 256u * rhs[1]) return false;
+    std::memcpy(iface.data, tower.data() + 5, 16);
+    iface.version = (word(tower.data() + 21) & 0xffff) | (word(tower.data() + 25) << 16);
+    return true;
+}
+
+struct LocalEntry {
+    lrpc::Interface interface;
+    std::string endpoint;
+    u64 owner, port = 0;
+};
+
+// Accessed only on the EPM host thread. Neither a reused listener name nor a
+// recycled PID should revive a registration after its port has gone away.
+std::vector<LocalEntry> entries;
+
+u64 listener(const LocalEntry& entry, std::span<const u8> sid = {}, bool publish = false) {
+    Ipc io;
+    io.action = IpcAction::CheckListener;
+    io.flags = OBJ_CASE_INSENSITIVE;
+    io.name = u"\\RPC Control\\";
+    io.name.append(entry.endpoint.begin(), entry.endpoint.end());
+    io.context = entry.owner;
+    if (publish) io.port = entry.port;
+    int fd;
+    if (!ok(client().ipc(io, fd)) || (!sid.empty() && !std::ranges::equal(io.sid, sid))) return 0;
+    return io.port;
+}
+
+// ept_insert and ept_delete: conformant array of nil object UUID, tower
+// pointer and varying annotation, followed by the deferred twr_t values.
+u32 update(std::span<const Registration> reserved, u64 caller, bool insert, std::span<const u8> in) {
+    constexpr u32 invalid = 1751; // EPT_S_INVALID_ENTRY
+    if (in.size() < 8) return invalid;
+    const auto initial = in.size();
+    u32 count = word(in.data());
+    if (!count || count > 64 || word(in.data() + 4) != count) return invalid;
+    in = in.subspan(8);
+    for (u32 i = 0; i < count; ++i) {
+        constexpr u8 nil[16]{};
+        if (in.size() < 28 || std::memcmp(in.data(), nil, 16) || !word(in.data() + 16) || word(in.data() + 20)) return invalid;
+        u32 n = word(in.data() + 24);
+        if (n > 64 || in.size() < 28 + aligned(n) || (n && in[27 + n])) return invalid;
+        in = in.subspan(28 + aligned(n));
+    }
+    std::vector<LocalEntry> batch;
+    for (u32 i = 0; i < count; ++i) {
+        if (in.size() < 8) return invalid;
+        u32 n = word(in.data());
+        if (word(in.data() + 4) != n || in.size() < 8 + aligned(n)) return invalid;
+        auto tower = in.subspan(8, n);
+        in = in.subspan(8 + aligned(n));
+        lrpc::Interface iface;
+        if (!local_tower(tower, iface)) return invalid;
+        auto name = tower.subspan(sizeof(tower_prefix) + 2);
+        if (name.size() < 2 || name.size() > 255 || name.back()) return invalid;
+        name = name.first(name.size() - 1);
+        for (u8 ch : name) if (ch < 32 || ch > 126 || std::strchr("[]\\,", ch)) return invalid;
+        for (const auto& reg : reserved) if (iface == reg.interface) return 5;
+        LocalEntry entry{iface, std::string(name.begin(), name.end()), caller};
+        entry.port = listener(entry);
+        if (!entry.port) return 5;
+        batch.push_back(std::move(entry));
+    }
+    // Insert: three ULONGs and a hyper, aligned relative to the stub
+    // (including the 20-byte context); delete: one ULONG.
+    size_t tail = insert ? 20 + ((20 + initial - in.size()) & 4) : 4;
+    if (in.size() != tail) return invalid;
+    if (insert && entries.size() + count > 1024) {
+        std::erase_if(entries, [](const auto& e) { return e.port != listener(e); });
+        if (entries.size() + count > 1024) return 1723;
+    }
+    if (insert) for (const auto& entry : batch)
+        if (listener(entry, {}, true) != entry.port) return 5;
+    bool replace = insert && word(in.data());
+    bool found = false;
+    for (auto& item : batch) {
+        found |= std::erase_if(entries, [&](const auto& e) {
+            return e.owner == caller && e.interface == item.interface && (replace || e.port == item.port);
+        }) != 0;
+        LOG_TRACE("[epm] %s %08x v%u on %s", insert ? "insert" : "delete", item.interface.data[0],
+                  item.interface.version, item.endpoint.c_str());
+        if (insert) entries.push_back(std::move(item));
+    }
+    return insert || found ? 0 : 1753;
+}
+
 struct MapReply {
     u32 context[5];
     u32 count;
@@ -30,7 +125,26 @@ struct MapReply {
 };
 } // namespace
 
-NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::span<const u8> input, std::span<u8> output, u32& written) {
+// Local EPM v1.1 has a separate interface for registration. The first
+// parameter is an in/out context; the listener, not the opaque context,
+// establishes ownership and determines registration lifetime.
+NTSTATUS epm_update(std::span<const Registration> registrations, u64 caller, u32 method,
+                    std::span<const u8> input, std::span<u8> output, u32& written) {
+    if (method != 2 && method != 3) return st::NOT_SUPPORTED;
+    if (input.size() < 20) return st::INVALID_PARAMETER;
+    if (output.size() < 24) return st::BUFFER_TOO_SMALL;
+    const u32 context[5] = {0, u32(caller), u32(caller >> 32), 0x454d4150, 1};
+    constexpr u32 nil[5]{};
+    if (std::memcmp(input.data(), nil, 20) && std::memcmp(input.data(), context, 20)) return st::INVALID_HANDLE;
+    u32 status = update(registrations, caller, method == 2, input.subspan(20));
+    std::memcpy(output.data(), status ? input.data() : static_cast<const void*>(context), 20);
+    std::memcpy(output.data() + 20, &status, 4);
+    written = 24;
+    return st::SUCCESS;
+}
+
+NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
+                 std::span<const u8> input, std::span<u8> output, u32& written) {
     written = 0;
     if (method != 3 && method != 7 && method != 8) return st::NOT_SUPPORTED;
     // Both SID-aware variants use reference pointers for object and
@@ -52,6 +166,7 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::s
     if (word(input.data()) != length || input.size() < 8 + aligned(length) + 24) return st::INVALID_PARAMETER;
     auto tower = input.subspan(8, length);
     input = input.subspan(8 + aligned(length));
+    std::span<const u8> server_sid;
     if (with_sid) {
         if (input.size() < 28) return st::INVALID_PARAMETER;
         bool sid = word(input.data());
@@ -60,6 +175,7 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::s
             u32 count = word(input.data());
             if (count > 15 || input.size() < 12 + count * 4 + 24 || input[4] != 1 || input[5] != count)
                 return st::INVALID_PARAMETER;
+            server_sid = input.subspan(4, 8 + count * 4);
             input = input.subspan(12 + count * 4);
         }
     }
@@ -67,27 +183,30 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method, std::s
     auto tail = input.last(24);
     u32 capacity = word(tail.data() + 20);
     if (!capacity) return st::INVALID_PARAMETER;
-    match = match && !std::memcmp(tail.data(), nil, sizeof(nil)) &&
-            length >= sizeof(tower_prefix) + 2 &&
-            !std::memcmp(tower.data(), tower_prefix, 5) && word(tower.data() + 21) >> 16 == 2 &&
-            !std::memcmp(tower.data() + 27, tower_prefix + 27, sizeof(tower_prefix) - 27);
+    lrpc::Interface iface;
+    match = match && !std::memcmp(tail.data(), nil, sizeof(nil)) && local_tower(tower, iface);
     std::string_view endpoint;
     if (match) {
-        u32 version = (word(tower.data() + 21) & 0xffff) | (word(tower.data() + 25) << 16);
-        for (const auto& reg : registrations) {
-            if (reg.interface.version == version && !std::memcmp(reg.interface.data, tower.data() + 5, 16)) {
-                endpoint = reg.endpoint;
+        auto mask = client().live_endpoints();
+        for (size_t i = 0; i < registrations.size(); ++i) {
+            if ((mask & (1u << i)) && registrations[i].interface == iface) {
+                endpoint = registrations[i].endpoint;
                 break;
+            }
+        }
+        if (endpoint.empty()) {
+            std::erase_if(entries, [&](const auto& e) { return e.interface == iface && listener(e) != e.port; });
+            for (const auto& e : entries) {
+                if (e.interface == iface && (server_sid.empty() || listener(e, server_sid) == e.port)) {
+                    endpoint = e.endpoint;
+                    break;
+                }
             }
         }
         match = !endpoint.empty();
     }
     u32 tower_size = sizeof(tower_prefix) + 2 + endpoint.size() + 1;
     LOG_TRACE("[epm] match %d capacity %u", match, capacity);
-    if (match) {
-        auto rhs = tower.subspan(sizeof(tower_prefix));
-        if (rhs.size() != 2u + rhs[0] + 256u * rhs[1]) return st::INVALID_PARAMETER;
-    }
 
     // One registration exhausts the lookup, so the returned context is nil.
     MapReply reply{};

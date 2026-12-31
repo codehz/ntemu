@@ -121,6 +121,7 @@ nt_case(alpc_sid "alpc sid ok")
 nt_case(alpc_async "alpc async ok")
 nt_case(lrpc_host "lrpc host ok")
 nt_case(epm_resolve "ncalrpc:[NTSVCS] scm ok")
+nt_case(epm_dynamic "epm_dynamic ok")
 nt_case(lsa "lsa catalog and username ok")
 nt_case(scm_query "scm query ok")
 nt_scenario(guest.service_pe LABELS guest INPUTS guest_service_client guest_service_pe TIMEOUT 180

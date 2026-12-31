@@ -48,7 +48,7 @@ NTSYS(NtSetInformationWorkerFactory) {
     NTSTATUS s;
     auto f = ref_as<WorkerFactory>(c.arg(0), ObjType::WorkerFactory, s);
     if (!f) return s;
-    u32 cls = c.arg32(1), size = cls == 2 ? 8 : 4;
+    u32 cls = c.arg32(1), size = cls == 10 ? 16 : cls == 2 ? 8 : 4;
     if (c.arg32(3) != size) return st::INFO_LENGTH_MISMATCH;
     if (!AddressSpace::get().readable(c.arg(2), size)) return st::ACCESS_VIOLATION;
     std::unique_lock lk(f->mu);
@@ -102,6 +102,13 @@ NTSYS(NtSetInformationWorkerFactory) {
             if (f->counted >= f->maximum) return 0xc0000129; // STATUS_TOO_MANY_THREADS
             if (f->pending) break;
             return f->grow(lk, f->counted + 1);
+        }
+        case 10: { // WorkerFactoryStackInformation, applied on subsequent growth
+            struct Stack { u64 reserve, commit; } stack;
+            std::memcpy(&stack, gp<void>(c.arg(2)), sizeof(stack));
+            f->reserve = stack.reserve;
+            f->commit = stack.commit;
+            break;
         }
         case 13: f->flags = value; break;
         case 14: f->soft_maximum = value; break;

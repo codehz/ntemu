@@ -116,7 +116,7 @@ struct Transaction {
     Signal signal;
     NTSTATUS status = st::PENDING;
     bool async = false;
-    bool identify = false;
+    u32 security_level = ~0u;
     u64 message_context = 0;
     bool server_view_wanted = false;
     u64 server_view_limit = 0;
@@ -129,6 +129,7 @@ struct KernelState::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
     bool local_exporter = false;
+    u32 security_level = ~0u;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0, sequence = 0;
     u64 completion = 0, key = 0;
@@ -194,7 +195,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         return *ep;
     };
     auto id = [&] { if (!ss.next_ipc_transaction) ++ss.next_ipc_transaction; return ss.next_ipc_transaction++; };
-    if (io.action == A::Create || io.action == A::Connect || io.action == A::RegisterExporter) {
+    if (io.action == A::Create || io.action == A::Connect || io.action == A::RegisterExporter ||
+        io.action == A::CheckListener) {
         if (io.server_view || (io.client_view && io.action != A::Connect)) return st::INVALID_PARAMETER;
         std::shared_ptr<Object> obj;
         auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
@@ -226,11 +228,18 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         // Only the NetworkService resolver can attest a dynamic endpoint,
         // and only for its authenticated allocating process. The attestation
         // dies with the listener, even if another process reuses the name.
-        if (io.action == A::RegisterExporter) {
+        if (io.action == A::RegisterExporter || io.action == A::CheckListener) {
             auto host = hosts.find(Identity::NetworkService);
             if (!c.host_socket || host == hosts.end() || host->second.pid != c.pid || !host->second.ready ||
                 !listener.listener || listener.owner != io.context) return st::ACCESS_DENIED;
-            listener.local_exporter = true;
+            if (io.action == A::RegisterExporter) listener.local_exporter = true;
+            else {
+                auto owner = ss.procs.find(listener.owner);
+                if (owner == ss.procs.end() || owner->second->exited) return disconnected;
+                if (io.port == obj->server_obj) listener.local_exporter = true;
+                io.port = obj->server_obj;
+                io.sid = owner->second->identity;
+            }
             return st::SUCCESS;
         }
         if (!io.sid.empty()) {
@@ -239,7 +248,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto owner = ss.procs.find(listener.owner);
             if (owner == ss.procs.end() || owner->second->exited || owner->second->identity.empty())
                 return st::NOT_SUPPORTED;
-            // RPCRT4 requests an anonymous local binding for COM. Require
+            // RPCRT4 requests an anonymous local binding for COM and local RPC. Require
             // both the attested endpoint and matching user identities.
             bool local = listener.local_exporter && io.server_descriptor &&
                          owner->second->identity == ss.procs.at(c.pid)->identity &&
@@ -269,6 +278,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         connection->csr = csr_reservation(listener.owner) != nullptr;
         io.flags = connection->csr ? 1u : 0u;
         ep.peer = obj->server_obj;
+        ep.security_level = io.security_level;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;
         ep.requests[io.id].server_view_wanted = io.server_view_wanted;
@@ -291,13 +301,21 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             return disconnected;
         const auto& sender = *peer->second;
         auto request = sender.requests.find(io.id);
-        if (request == sender.requests.end() || request->second.status != st::PENDING || !request->second.identify ||
+        if (request == sender.requests.end() || request->second.status != st::PENDING ||
             sender.owner != io.context || !ss.procs.contains(sender.owner)) return st::ACCESS_DENIED;
         const auto& source = *ss.procs.at(sender.owner);
         const auto& target = *ss.procs.at(c.pid);
-        if (source.exited || source.identity != target.identity || source.proc->session_id != target.proc->session_id)
-            return st::ACCESS_DENIED;
+        const u32 level = request->second.security_level;
+        bool local = level == 1 && source.identity == target.identity &&
+                     source.proc->session_id == target.proc->session_id;
+        // A managed PE service can act for the connecting user only when
+        // the client explicitly requested SecurityImpersonation. Never
+        // infer a level from the server's flags or a guest PORT_MESSAGE.
+        bool service = services.contains(c.pid) && sender.security_level == 2 && level == 2;
+        if (source.exited || (!local && !service)) return st::ACCESS_DENIED;
         io.sid = source.identity;
+        io.security_level = level;
+        io.id = source.proc->session_id;
         return st::SUCCESS;
     }
     if (io.action == A::Query) {
@@ -449,7 +467,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
             t.async = io.flags & 1;
-            t.identify = io.security_level == 1;
+            if (ep.owner == c.pid)
+                t.security_level = io.security_level == ~0u ? ep.security_level : io.security_level;
             t.message_context = io.msg_context;
             if (!t.async && t.signal.pending(fd) != st::PENDING) {
                 ep.requests.erase(io.id);

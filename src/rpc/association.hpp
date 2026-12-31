@@ -18,7 +18,7 @@ struct Association {
     ScmState scm;
     NsiState nsi;
     std::optional<u16> primary, dispatcher;
-    std::optional<u16> resolver, ole_window;
+    std::optional<u16> resolver, ole_window, local_mapper;
     u64 resolver_context = 0;
     std::shared_ptr<void> exporter_scope;
     Association(size_t index, u64 pid, std::span<const Registration> ports)

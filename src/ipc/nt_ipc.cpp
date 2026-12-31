@@ -408,9 +408,12 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
     if (extended) namespace_path(c.arg(1), name);
     else if (AddressSpace::get().readable(c.arg(1), sizeof(UnicodeString))) name = read_ustr(c.arg(1));
     name = upcase(name);
-    if (c.arg(3) && AddressSpace::get().readable(c.arg(3), 16))
-        LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), *gp<u32>(c.arg(3) + 8));
     Ipc io;
+    if (c.arg(3)) {
+        if (!AddressSpace::get().readable(c.arg(3), 16)) return st::ACCESS_VIOLATION;
+        if (*gp<u32>(c.arg(3) + 4) == 12) io.security_level = *gp<u32>(c.arg(3) + 8);
+        LOG_TRACE("[alpc] connect endpoint=%s qos level=%u", narrow(name).c_str(), io.security_level);
+    }
     if (extended && c.arg(5)) {
         // Only a single unconditional READ_CONTROL | PORT_CONNECT grant can be
         // reduced to a required principal. Never discard additional ACEs.
@@ -595,8 +598,8 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
 }
 
-// Local COM uses SecurityIdentification. Never install an identity from
-// PORT_MESSAGE alone, or promote a remote token to impersonation level.
+// Only install a broker-verified interactive caller for a pending request.
+// The server checks the connection QoS and returns the original session.
 NTSYS(NtAlpcImpersonateClientOfPort) {
     if (c.arg32(2) > 1) return st::NOT_SUPPORTED;
     NTSTATUS s;
@@ -615,8 +618,8 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     if (!std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
     auto token = std::make_shared<Token>();
     token->kind = 2;
-    token->level = 1;
-    token->session_id = process().session_id;
+    token->level = io.security_level;
+    token->session_id = io.id;
     token->state.groups |= cm::logon_group;
     token->state.available_groups |= cm::logon_group;
     token->user_sid_len = io.sid.size();
@@ -684,8 +687,10 @@ NTSYS(NtAlpcSetInformation) {
 }
 
 NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
-    if (!message || (flags & (kReply | kSyncRequest))) return st::INVALID_PARAMETER;
-    return exchange({port, message, 0, IpcAction::Request, 0, 0, 0, 0, 0, true, true});
+    if (!message || (flags & kSyncRequest)) return st::INVALID_PARAMETER;
+    bool reply = flags & (kReply | 0x10000); // RELEASE_MESSAGE, as in NtAlpcSendWaitReceivePort
+    return exchange({port, message, 0, reply ? IpcAction::Reply : IpcAction::Request,
+                     0, 0, 0, 0, 0, true, !reply});
 }
 
 NTSYS(NtConnectPort) {

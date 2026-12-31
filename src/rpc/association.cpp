@@ -69,17 +69,22 @@ void Association::dispatch(Ipc& io) {
         constexpr Interface control{0xa2c45f7c, 0x46ad7d32, 0xafadf596, 0x74be86b4, 1};
         constexpr Interface local_resolver{0xe60c73e6, 0x11cf88f9, 0x2000f19a, 0xf4726eaf, 2};
         constexpr Interface window_properties{0x412f241e, 0x11cec12a, 0x2000ffab, 0x177a6eaf, 0x20000};
+        constexpr Interface local_epm{0x0b0a6584, 0x11cf9e0f, 0x8000cfa3, 0x1bcb685f, 0x10001};
         u16 id;
         std::memcpy(&id, message.data() + 76, sizeof(id));
         if (endpoints[endpoint].service == ServiceKind::Scm && accepts(*bind, control) && primary != id)
             dispatcher = id;
         else if (endpoints[endpoint].service == ServiceKind::EndpointMapper && accepts(*bind, window_properties) &&
-                 primary != id && resolver != id)
+                 primary != id && resolver != id && local_mapper != id)
             ole_window = id;
         else if (endpoints[endpoint].service == ServiceKind::EndpointMapper && accepts(*bind, local_resolver) &&
-                 primary != id && ole_window != id)
+                 primary != id && ole_window != id && local_mapper != id)
             resolver = id;
-        else if (accepts(*bind, listeners[endpoint].interface) && dispatcher != id && resolver != id && ole_window != id)
+        else if (endpoints[endpoint].service == ServiceKind::EndpointMapper && accepts(*bind, local_epm) &&
+                 primary != id && ole_window != id && resolver != id)
+            local_mapper = id;
+        else if (accepts(*bind, listeners[endpoint].interface) && dispatcher != id && resolver != id &&
+                 ole_window != id && local_mapper != id)
             primary = id;
         else return fault(message, 1717);
         put(message, syntax_mask_offset, 1);
@@ -89,7 +94,8 @@ void Association::dispatch(Ipc& io) {
     if (!req) return fault(message, 1783);
     u16 id;
     std::memcpy(&id, message.data() + 56, sizeof(id));
-    if (id != primary && id != dispatcher && id != resolver && id != ole_window) return fault(message, 1717);
+    if (id != primary && id != dispatcher && id != resolver && id != ole_window && id != local_mapper)
+        return fault(message, 1717);
     auto service = endpoints[endpoint].service;
     bool enumeration = service == ServiceKind::Scm && (req->opnum == 14 || req->opnum == 42);
     std::vector<u8> response(enumeration ? 64 + 256 * 1024 + 24 : 56 * 1024);
@@ -283,11 +289,9 @@ void Association::dispatch(Ipc& io) {
             s = st::SUCCESS;
             break;
         }
-        std::vector<Registration> live;
-        auto mask = client().live_endpoints();
-        for (size_t i = 0; i < listeners.size(); ++i)
-            if (mask & (1u << i)) live.push_back(listeners[i]);
-        s = epm_rpc(live, req->opnum, req->input, payload, written);
+        if (id == local_mapper)
+            s = epm_update(listeners, caller, req->opnum, req->input, payload, written);
+        else s = epm_rpc(listeners, req->opnum, req->input, payload, written);
         break;
     }
     case ServiceKind::LsaPolicy:
