@@ -81,9 +81,11 @@ void WindowStore::update_descendants(UserTable& table, const Node& node) {
 }
 
 void WindowStore::refresh_menu_rows(UserTable& table, u64 menu) {
-    auto rows = table.menu_rows(menu);
     for (auto& [hwnd, node] : nodes_) {
+        (void)hwnd;
         if (node.info.menu != menu || !has_menu(node.info)) continue;
+        u32 rows = table.menu_rows(menu, node.info);
+        if (rows == node.info.menu_rows) continue;
         node.info.menu_rows = rows;
         table.update_window(node.info);
         update_descendants(table, node);
@@ -202,6 +204,7 @@ std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 m
             w.dpi = dpi;
             // A normal window may decline WM_DPICHANGED's suggested size.
             if (!(w.style & (minimized | maximized))) node.placement.remember(w);
+            if (has_menu(w)) w.menu_rows = table.menu_rows(w.menu, w);
             table.update_window(w);
         }
         order.insert(order.end(), node.children.begin(), node.children.end());
@@ -266,7 +269,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             w.dpi = parent.dpi;
             w.dpi_context = parent.dpi_context;
         }
-        w.menu_rows = has_menu(w) ? table.menu_rows(w.menu) : 1;
+        w.menu_rows = has_menu(w) ? table.menu_rows(w.menu, w) : 1;
         w.hwnd = table.create_window(w, req.flags, req.value);
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];
@@ -352,6 +355,21 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (pid != w.pid || tid != w.tid) return failure(denied);
         auto drop = node->drops.extract(req.value);
         if (!drop.empty() && drop_target(w.hwnd) == &w) reply.window.title = std::move(drop.mapped());
+        return reply;
+    }
+    if (req.op == MenuRows) {
+        // The client reports measured themed widths. Accept only a report
+        // for the live menu at the live geometry, and let the server's
+        // canonical estimate override it on the next resize or edit.
+        if (pid != w.pid || tid != w.tid || !has_menu(w) || in.menu != w.menu ||
+            in.width != w.width || in.dpi != w.dpi || !in.menu_rows || in.menu_rows > 128)
+            return failure(invalid_parameter);
+        if (in.menu_rows == w.menu_rows) return reply;
+        w.menu_rows = in.menu_rows;
+        table.update_window(w);
+        update_descendants(table, *node);
+        if (changes) changes->appearance = true;
+        reply.window = w;
         return reply;
     }
     if (req.op == SetDarkCaption) {
@@ -486,6 +504,10 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         w.height = std::max(0, in.height);
         w.style = in.style;
         w.exstyle = in.exstyle;
+        // A resize reflows the bar; a move-only change keeps the measured
+        // row count the client last reported.
+        if (has_menu(w) && (in.width != width || in.style != old_style || in.exstyle != old_exstyle))
+            w.menu_rows = table.menu_rows(w.menu, w);
         node->placement.update(w, old_style, req.op == SetPlacement ? &req.placement : nullptr);
         reply.value = 1;
     } else if (req.op == SetParent) {
@@ -549,7 +571,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         // GWLP_ID (-12) also replaces the menu bar, so its line count moves
         // with the new handle. A style switch can reveal or hide it.
         if (req.index == -12 || req.index == -16 || req.index == -20)
-            w.menu_rows = table.menu_rows(has_menu(w) ? w.menu : 0);
+            w.menu_rows = table.menu_rows(has_menu(w) ? w.menu : 0, w);
     } else if (req.op != Lookup) {
         return failure(invalid_parameter);
     }

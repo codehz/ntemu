@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "user_table.hpp"
+#include "frame_geometry.hpp"
 #include "menu_layout.hpp"
 
 namespace nt::server {
@@ -117,9 +118,13 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     }
     // Canonical classic extents only. UAH dimensions belong to the owner and its DPI.
     auto old_rows = menu_row_count(items, m->count);
+    // Any edit that can move a tab (insert, delete, type change or a new
+    // caption) may change the wrapped row count even when the explicit
+    // break count is unchanged; refresh from the owner window then.
+    bool may_reflow = action == 1 || action == 4 || action == 5 || (flags & 0x150);
     auto layout = [&] {
         bool popup = m->flags & 1;
-        if (menu_row_count(items, m->count) != old_rows) reflow = m->handle;
+        if (may_reflow || menu_row_count(items, m->count) != old_rows) reflow = m->handle;
         int x = popup ? menu_inset : 0, y = popup ? menu_inset : 0;
         for (u32 first = 0; first < m->count;) {
             // A break flag on the first item of a column or line is its start.
@@ -206,11 +211,24 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     return 1;
 }
 
-u32 UserTable::menu_rows(u64 handle) const {
-    if (!handle || !offset(handle, UserShared::menu_type)) return 1;
+u32 UserTable::menu_rows(u64 handle, const WindowInfo& w) const {
+    if (!handle || !has_menu(w) || !offset(handle, UserShared::menu_type)) return 1;
     auto& m = view_->menus[static_cast<u16>(handle)];
-    if (!m.items) return 1;
+    if (!m.items || !m.count) return 1;
     auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(view_) + m.items);
-    return menu_row_count(items, m.count);
+    // Base insets only: the menu top is the value being derived.
+    auto frame = frame_insets(w.style, w.exstyle, w.dpi);
+    int available = w.width - frame.left - frame.right;
+    u32 rows = 1;
+    int x = 0;
+    for (u32 i = 0; i < m.count; ++i) {
+        int width = frame_px(menu_tab_width(items[i].caption_width), w.dpi);
+        if (i && menu_new_line(x, width, available, items[i].type)) {
+            ++rows;
+            x = 0;
+        }
+        x += width;
+    }
+    return rows;
 }
 }  // namespace nt::server

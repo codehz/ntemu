@@ -103,7 +103,7 @@ public:
     u32 create_menu(u64 pid, bool popup);
     u32 change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags, const UserMenuItem& value,
                     const std::u16string& text, u64& reflow);
-    u32 menu_rows(u64 handle) const;
+    u32 menu_rows(u64 handle, const WindowInfo& w) const;
     // USER32 requests zero dimensions for shared system images, even for
     // LoadImage at an explicit size. Cache by resource type and ordinal.
     u32 system_icon(u32 type, u32 id) {

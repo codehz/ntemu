@@ -196,11 +196,24 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
     }
     if (has_menu(w)) {
         if (!valid_menu(w.menu)) return fail(1401);
-        // resolve_initial_bounds runs before the server creates the window.
+        // resolve_initial_bounds runs before the server creates the window;
+        // the server re-derives this from the request's own width and DPI.
         auto shared = user_view();
         auto& menu = shared->menus[u16(w.menu)];
         auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(shared) + menu.items);
-        w.menu_rows = menu_row_count(items, menu.count);
+        auto frame = frame_insets(w.style, w.exstyle, current_dpi());
+        int available = w.width - frame.left - frame.right;
+        u32 rows = menu.count ? 1 : 0;
+        int x = 0;
+        for (u32 i = 0; i < menu.count; ++i) {
+            int width = frame_px(menu_tab_width(items[i].caption_width), current_dpi());
+            if (i && menu_new_line(x, width, available, items[i].type)) {
+                ++rows;
+                x = 0;
+            }
+            x += width;
+        }
+        w.menu_rows = rows ? rows : 1;
     }
     w.dpi_context = current_dpi_context();
     w.dpi = current_dpi();

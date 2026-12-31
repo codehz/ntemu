@@ -250,6 +250,10 @@ __declspec(dllimport) DWORD GetCurrentThreadId(void);
 __declspec(dllimport) HANDLE SetWindowsHookExW(int, LONG_PTR (__stdcall*)(int, ULONG_PTR, LONG_PTR), HANDLE, DWORD);
 __declspec(dllimport) BOOL UnhookWindowsHookEx(HANDLE);
 static HANDLE char_menu;
+__declspec(dllimport) BOOL SetWindowPos(HANDLE, HANDLE, int, int, int, int, DWORD);
+__declspec(dllimport) BOOL GetWindowRect(HANDLE, long*);
+static HANDLE tall_menu;
+static long first_top;
 static int filtered_keys, menu_chars;
 static LONG_PTR __stdcall menu_filter(int code, ULONG_PTR wp, LONG_PTR lp) {
     ULONG_PTR* msg = (ULONG_PTR*)lp;
@@ -261,6 +265,23 @@ static LONG_PTR __stdcall menu_filter(int code, ULONG_PTR wp, LONG_PTR lp) {
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (tall_menu && msg == 0x800a) {
+        long bounds[4], r[4];
+        CHECK(GetWindowRect(GetCapture(), bounds));
+        CHECK(bounds[3] - bounds[1] == 96);
+        CHECK(bounds[0] >= 220 || bounds[1] >= 180 || bounds[2] <= 100 || bounds[3] <= 100);
+        popup_rect(tall_menu, wp == 2 ? 11 : 0, r);
+        if (wp == 0) first_top = r[1];
+        if (wp == 1) CHECK(r[1] < first_top);
+        if (wp != 1) {
+            CHECK(r[1] > bounds[1] && r[3] < bounds[3]);
+            MenuPoint pt = {middle(r[0], r[2]), middle(r[1], r[3])};
+            CHECK(MenuItemFromPoint(0, tall_menu, pt) == (wp ? 11 : 0));
+            pt.y = bounds[1] + 6;
+            CHECK(MenuItemFromPoint(0, tall_menu, pt) == -1);
+        }
+        return 0;
+    }
     if (char_menu && msg == 0x120) {
         CHECK((HANDLE)lp == char_menu && (wp >> 16) == 0x10);
         ++menu_chars;
@@ -917,6 +938,29 @@ void mainCRTStartup(void) {
     CHECK(TrackPopupMenuEx(char_menu, 0x100, 20, 20, target, 0) == 700 && menu_chars == 2);
     CHECK(!PeekMessageW(notice, target, 0x126, 0x126, 1) && DestroyWindow(target) && destroy(char_menu));
     char_menu = 0;
+    HANDLE narrow = create();
+    CHECK(narrow && AppendMenuW(narrow, 0, 801, L"First column") && AppendMenuW(narrow, 0, 802, L"Second column"));
+    HANDLE sizing = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, narrow, instance, 0);
+    long wide[4], small[4], row1[4], row2[4];
+    CHECK(sizing && GetClientRect(sizing, wide));
+    CHECK(SetWindowPos(sizing, 0, 0, 0, 123, 300, 0x16));
+    CHECK(GetMenuItemRect(sizing, narrow, 0, row1) && GetMenuItemRect(sizing, narrow, 1, row2));
+    CHECK(row1[3] == row2[1] && row1[0] == row2[0]);
+    CHECK(GetClientRect(sizing, small) && small[3] + row1[3] - row1[1] == wide[3]);
+    CHECK(SetWindowPos(sizing, 0, 0, 0, 400, 300, 0x16));
+    CHECK(GetMenuItemRect(sizing, narrow, 1, row2) && row2[1] == row1[1]);
+    CHECK(GetClientRect(sizing, small) && small[3] == wide[3]);
+    tall_menu = popup();
+    MenuInfo limit = {sizeof(limit), 1, 0, 96};
+    CHECK(tall_menu && SetMenuInfo(tall_menu, &limit));
+    for (int i = 0; i < 12; ++i) CHECK(AppendMenuW(tall_menu, 0, 820 + i, L"Scrolling"));
+    long params[] = {20, 100, 100, 220, 180};
+    CHECK(PostMessageW(sizing, 0x800a, 0, 0) && PostMessageW(sizing, 0x20a, 0xff880000, 0));
+    CHECK(PostMessageW(sizing, 0x800a, 1, 0) && PostMessageW(sizing, 0x100, 35, 0));
+    CHECK(PostMessageW(sizing, 0x800a, 2, 0) && PostMessageW(sizing, 0x100, 13, 0));
+    CHECK(TrackPopupMenuEx(tall_menu, 0x100, 120, 120, sizing, params) == 831);
+    CHECK(destroy(tall_menu) && DestroyWindow(sizing));
+    tall_menu = 0;
     HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, bar, instance, 0);
     CHECK(hwnd && GetMenu(hwnd) == bar);
     long attached[4], detached[4];

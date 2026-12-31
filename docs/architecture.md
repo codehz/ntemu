@@ -72,7 +72,7 @@ flowchart TB
 
 [主题宿主](../src/user/theme_host.c)加载 Aero 时与应用枚举相同的[显示器](../src/user/nt_monitor.cpp)。原版 UxTheme 按加载时的拓扑决定保留哪些资源，离屏请求更高 DPI 不保证有对应图像。[绘制流](../src/gdi/nt_gdi_drawstream.cpp)按调用方指定的位图、源和目标矩形、九宫格边距及裁剪绘制，不按控件或图集重选资源、重新着色。合成标题栏单独使用 DWMWindow 图集。
 
-[菜单布局](../src/user/nt_menu.cpp)按 `MFT_MENUBREAK` 和 `MFT_MENUBARBREAK` 让菜单栏换行、弹出菜单分列。菜单栏行数决定客户区上沿；弹出菜单各列独立测宽，高度取最高列。只有 `MFT_MENUBARBREAK` 在列间绘制竖线。
+[菜单栏](../src/user/nt_menu.cpp)按窗口可用宽度自动换行，行数决定客户区上沿。`MFT_MENUBREAK` 和 `MFT_MENUBARBREAK` 强制菜单栏换行、弹出菜单分列，只有后者绘制列间竖线。弹出菜单各列独立测宽，高度取最高列；超过工作区或 `MENUINFO.cyMax` 时，可用键盘、滚轮和上下箭头滚动。`TrackPopupMenuEx` 定位时会尽量避开 `TPMPARAMS.rcExclude`。
 
 `MFT_OWNERDRAW` 和 `HBMMENU_CALLBACK` 菜单项由所属窗口响应 `WM_MEASUREITEM` 和 `WM_DRAWITEM`。启用主题时，UxTheme 在应用测量的基础上计算边距，并在同一菜单 DC 上合成应用绘制的内容。
 

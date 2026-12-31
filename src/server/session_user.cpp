@@ -56,12 +56,16 @@ void SessionUser::scale(const WindowInfo& w, u32 dpi, u32 monitor, bool reprojec
         }
         return;
     }
+    // set_dpi may have reflowed the menu bar; update() reposts WM_SIZE
+    // from the published geometry, so do not post a duplicate here.
+    auto current = s.windows.get(w.hwnd);
     // PMv2 BEFOREPARENT bottom-up, AFTERPARENT top-down.
     bool v2 = w.dpi_context == dpi_monitor_v2;
     if (v2) for (size_t i = order.size(); i > 1; --i) display.post(s, order[i - 1], 0x2e2);
     display.post(s, w.hwnd, 0x2e0, dpi | (dpi << 16), old);
     if (v2) for (size_t i = 1; i < order.size(); ++i) display.post(s, order[i], 0x2e3);
-    display.update(srv, s, w, view, true);
+    if (current) display.update(srv, s, *current, view, true);
+    else display.update(srv, s, w, view, true);
 }
 
 }  // namespace nt::server

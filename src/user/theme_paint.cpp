@@ -110,14 +110,18 @@ u64 complete(Call& c, const Job& job, bool success) {
 u64 draw(Call& c, const Job& job, u32 index) {
     const auto& bounds = job->bounds;
     const auto& rows = job->layout->rows;
+    int scroll = job->state.scroll;
+    if (!index && job->popup.hwnd && bounds.bottom - bounds.top < job->layout->height)
+        clip_dc(job->menu.dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
     // An overflowing bar item does not hide later lines.
     while (index < rows.size() && (rows[index].rect.left >= bounds.right - bounds.left ||
+           rows[index].rect.bottom <= scroll || rows[index].rect.top >= scroll + bounds.bottom - bounds.top ||
            (!job->themed && !rows[index].custom))) ++index;
     if (index == rows.size()) return complete(c, job, true);
     const auto& row = rows[index];
     auto r = row.rect;
-    WindowRect rect{bounds.left + r.left, bounds.top + r.top,
-                    std::min(bounds.left + r.right, bounds.right), bounds.top + r.bottom};
+    WindowRect rect{bounds.left + r.left, bounds.top + r.top - scroll,
+                    std::min(bounds.left + r.right, bounds.right), bounds.top + r.bottom - scroll};
     // ODS_INACTIVE affects the bar's ink for this paint only, not the cached
     // item state or the command's availability (ODS_DISABLED).
     u32 state = row.state | (job->state.selected == int(index) ? 1 : 0) |

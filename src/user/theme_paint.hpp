@@ -39,6 +39,7 @@ struct MenuPaintState {
     int selected;
     bool cues;
     bool active = true;
+    int scroll = 0;
 };
 // The owner receives UAH item messages. The popup owns its DC and nonclient
 // border; it has no application window procedure.

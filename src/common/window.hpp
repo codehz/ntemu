@@ -19,7 +19,7 @@ enum class WindowOp : u32 {
     SetLayered, SetRegion, SetDialog, CreateCaret, DestroyCaret, ShowCaret, HideCaret,
     SetCaretPos, GetCaretPos, SetCaretBlink, GetCaretBlink, SetScroll, SetIcon, SetHelpId,
     // 32 and 33 were the private Shell folder operations.
-    TakeHostDrop = 34, GetPlacement, SetPlacement, GetCallProc, SetDarkCaption
+    TakeHostDrop = 34, GetPlacement, SetPlacement, GetCallProc, SetDarkCaption, MenuRows
 };
 
 constexpr u32 kMaxWindowRects = 64;

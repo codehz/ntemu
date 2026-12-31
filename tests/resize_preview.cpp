@@ -1,4 +1,5 @@
 #include "display_preview.hpp"
+#include "menu_layout.hpp"
 #include <cassert>
 #include <numeric>
 #include <vector>
@@ -147,7 +148,36 @@ static void check_buffer_edges() {
     }
 }
 
+// Greedy wrap shared by the server inset and the client bar layout:
+// break flags force a line, an item that would overhang starts a new one,
+// and an item wider than the line still gets its own line.
+static void check_menu_wrap() {
+    auto rows = [](const std::vector<int>& widths, const std::vector<u32>& types, int available) {
+        u32 rows = 1;
+        int x = 0;
+        for (size_t i = 0; i < widths.size(); ++i) {
+            if (i && menu_new_line(x, widths[i], available, types[i])) {
+                ++rows;
+                x = 0;
+            }
+            x += widths[i];
+        }
+        return rows;
+    };
+    assert(rows({50, 50, 50}, {0, 0, 0}, 200) == 1);
+    assert(rows({50, 50, 50}, {0, 0, 0}, 100) == 2); // exact fit stays on the line
+    assert(rows({50, 50, 50}, {0, 0, 0}, 99) == 3);
+    assert(rows({50, 50, 50}, {0, 0x20, 0}, 200) == 2); // MFT_MENUBARBREAK
+    assert(rows({50, 50, 50}, {0, 0x40, 0}, 200) == 2); // MFT_MENUBREAK
+    assert(rows({50, 50, 50}, {0x40, 0, 0}, 200) == 1); // break on first item
+    assert(rows({50, 200, 50}, {0, 0, 0}, 100) == 3); // oversize item alone
+    assert(rows({0, 0, 0}, {0, 0, 0}, 0) == 1); // degenerate width
+    assert(rows({50}, {0}, 10) == 1);
+    assert(rows({50, 50}, {0, 0}, -1) == 2);
+}
+
 int main() {
+    check_menu_wrap();
     check_buffer_edges();
     DisplayPacket state{};
     state.style = 0x00cf0000;
