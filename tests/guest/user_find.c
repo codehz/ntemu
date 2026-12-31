@@ -82,10 +82,18 @@ void mainCRTStartup(void) {
     CHECK(SetPropW(message, L"NtemuKey", other));
     CHECK(RemovePropW(message, L"NtemuKey") == other);
     CHECK(!GetPropW(message, L"NtemuKey") && !RemovePropW(message, L"NtemuKey"));
+    // Repeated atom lookups must observe overwrites, removals and destruction.
+    const WORD* atom = (const WORD*)0x4321;
+    CHECK(SetPropW(message, atom, top));
+    CHECK(GetPropW(message, atom) == top && GetPropW(message, atom) == top);
+    CHECK(SetPropW(message, atom, other) && GetPropW(message, atom) == other);
+    CHECK(RemovePropW(message, atom) == other && !GetPropW(message, atom));
+    CHECK(SetPropW(message, atom, top) && GetPropW(message, atom) == top);
     CHECK(SetWindowLongPtrW(message, GWLP_USERDATA, 0) == value);
     CHECK(!GetWindowLongPtrW(message, GWLP_USERDATA));
 
     CHECK(DestroyWindow(message) && !FindWindowExW(HWND_MESSAGE, 0, name, 0));
+    CHECK(!GetPropW(message, atom));
     CHECK(DestroyWindow(top) && IsWindow(child));
     CHECK(DestroyWindow(other) && !IsWindow(child));
     CHECK(UnregisterClassW(name, instance));

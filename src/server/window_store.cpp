@@ -122,6 +122,7 @@ void WindowStore::destroy(UserTable& table, u64 hwnd, WindowChanges* changes) {
             table.destroy_window(w.pid, w.hwnd);
             if (changes) changes->destroyed.push_back({w.hwnd, w.tid});
             for (const auto& prop : node.properties) atoms.release_property(prop.first);
+            if (!node.properties.empty()) table.invalidate_properties();
             nodes_.erase(it);
             path.pop_back();
         }
@@ -358,12 +359,14 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (req.op == SetProp) {
             if (!props.contains(key)) atoms.retain_property(key);
             props.insert_or_assign(key, req.value);
+            table.invalidate_properties();
             reply.value = 1;
         } else if (auto it = props.find(key); it != props.end()) {
             reply.value = it->second;
             if (req.op == RemoveProp) {
                 atoms.release_property(key);
                 props.erase(it);
+                table.invalidate_properties();
             }
         }
         return reply;

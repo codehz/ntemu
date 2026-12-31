@@ -169,7 +169,21 @@ u64 property(Call& c, WindowOp op, bool named = false) {
     return op == WindowOp::SetProp ? 1 : reply.value;
 }
 
-NTSYS(NtUserGetProp) { return property(c, WindowOp::GetProp); }
+NTSYS(NtUserGetProp) {
+    // COMCTL32 repeatedly resolves the same atom while dispatching a single
+    // mouse move. Cache just the last successful lookup, not a property map.
+    struct LastProperty { u64 serial, hwnd, value; u16 atom; };
+    static thread_local LastProperty last;
+    auto view = user_view();
+    u64 hwnd = c.arg(0);
+    u16 atom = c.arg32(1);
+    u64 serial = view ? __atomic_load_n(&view->property_serial, __ATOMIC_ACQUIRE) : 0;
+    if (serial && last.serial == serial && last.hwnd == hwnd && last.atom == atom) return last.value;
+    auto value = property(c, WindowOp::GetProp);
+    // A concurrent mutation during the RPC invalidates the *old* serial.
+    if (value) last = {serial, hwnd, value, atom};
+    return value;
+}
 NTSYS(NtUserGetProp2) { return property(c, WindowOp::GetProp, true); }
 NTSYS(NtUserSetProp) { return property(c, WindowOp::SetProp); }
 NTSYS(NtUserSetProp2) { return property(c, WindowOp::SetProp, true); }

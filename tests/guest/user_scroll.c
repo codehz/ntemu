@@ -463,6 +463,7 @@ static void themed_bars(HANDLE pane) {
     CHECK(dc);
     track_color = GetPixel(dc, 191, 60);
     CHECK(track_color != 0xffffffff && GetPixel(dc, 191, 121) != track_color);
+    int vertical_styles = style_changes;
     CHECK(GetPixel(dc, 191, 8) == GetPixel(dc, 184, 8));
     // 208px track, 17px minimum. Grab near the end, outside the classic
     // 8px thumb. The original offset must be retained all the way to zero.
@@ -476,11 +477,16 @@ static void themed_bars(HANDLE pane) {
     motion(pane, 7, 191, 128);
     check_thumb(dc, 1, 113, 130);
     CHECK(GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
+    int prior_tracks = tracks;
+    mouse(pane, 0x200, 191, 96);
+    mouse(pane, 0x200, 191, 64);
     mouse(pane, 0x200, 191, 32);
     CHECK(PostMessageW(pane, 0x8002, 0, 0));
     mouse(pane, 0x202, 191, 0);
     press(pane, 7, 191, 128);
     CHECK(checks == 1 && GetScrollPos(pane, 1) == 0);
+    CHECK(tracks >= prior_tracks + 3); // Intermediate SB_THUMBTRACKs are not coalesced away.
+    CHECK(style_changes == vertical_styles);
     motion(pane, 0, 20, 20);
     ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
@@ -503,8 +509,10 @@ static void themed_bars(HANDLE pane) {
     // Horizontal minimum at a negative lower bound. A 66px move covers
     // exactly half the themed travel (149 - 17), not the classic travel.
     ScrollInfo wide = {sizeof(wide), 7, -5, 99995, 1, -5};
-    CHECK(SetScrollInfo(pane, 0, &wide, 1) == -5);
     check_ranges = 1;
+    before = style_changes;
+    CHECK(SetScrollInfo(pane, 0, &wide, 1) == -5);
+    CHECK(style_changes > before); // Range changes still exercise reentrant style notifications.
     before = style_changes;
     motion(pane, 6, 32, 233);
     CHECK(GetPixel(dc, 32, 233) != track_color && GetPixel(dc, 34, 233) == track_color);
@@ -518,7 +526,7 @@ static void themed_bars(HANDLE pane) {
     press(pane, 6, 84, 233);
     CHECK(GetScrollPos(pane, 0) == 99995 && GetScrollPos(pane, 1) == 0);
     check_ranges = 0;
-    CHECK(style_changes > before); // The range checks ran inside native style changes.
+    CHECK(style_changes == before); // Acknowledging a thumb drag must not relayout the control.
     CHECK(ReleaseDC(pane, dc));
 }
 

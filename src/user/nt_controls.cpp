@@ -9,6 +9,7 @@
 #include "abi/user_shared.hpp"
 #include "boot.hpp"
 #include "kernel_client.hpp"
+#include "image.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
@@ -185,7 +186,8 @@ thread_local u64 tracking_window;
 struct ScrollTracking {
     u32 flags, pad;
     u64 window;
-    u8 reserved[0x28];
+    u8 reserved[0x20];
+    u64 handler;
     u32 command;
     u8 reserved3c[0x14];
     i32 committed, pending;
@@ -200,6 +202,43 @@ const ScrollTracking* active_track(u64 hwnd) {
     auto state = gp<ScrollTracking>(tracking);
     return state->window == reinterpret_cast<u64>(&view->windows[u16(hwnd)]) && !(state->flags & 4)
         ? state : nullptr;
+}
+
+// Win11 x64 COMCTL32 keeps a copy of both axes after the tracking record
+// in ThemePropScrollBarCtl. Its thumb loop sends SB_THUMBTRACK *before*
+// committing pending and draws the new thumb itself after the reply.
+struct ThemeScroll {
+    u64 vtable, hwnd;
+    ScrollTracking track;
+    u64 reserved68, layout;
+    UserScroll scroll;
+};
+static_assert(offsetof(ThemeScroll, scroll) == 0x78);
+
+void acknowledge_thumb(u64 hwnd, u32 axis, const WindowBar& previous, i32 pos) {
+    auto view = user_view();
+    if (tracking_window || !view || view->capture != hwnd || !view->windows[u16(hwnd)].theme_data) return;
+    WindowRequest prop{WindowOp::GetProp};
+    prop.window.hwnd = hwnd;
+    prop.name = u"ThemePropScrollBarCtl";
+    auto address = client().window(prop).value;
+    auto& vm = AddressSpace::get();
+    if (!address || address % alignof(ThemeScroll) || !vm.writable(address, sizeof(ThemeScroll))) return;
+    auto& theme = *gp<ThemeScroll>(address);
+    const auto& track = theme.track;
+    if (theme.hwnd != hwnd || track.window != hwnd || track.command != 4 ||
+        (track.flags & 6) != axis * 2 || track.pending != pos || track.committed != previous.pos) return;
+    auto& copy = theme.scroll.axes[axis];
+    if (copy.min != previous.min || copy.max != previous.max || copy.page != previous.page ||
+        copy.pos != previous.pos) return;
+    auto image = vm.section_at(theme.vtable);
+    if (!image || !image->image || vm.section_at(track.handler) != image ||
+        !upcase(image->nt_path).ends_with(u"\\COMCTL32.DLL")) return;
+    // Let UxTheme's following CCSetScrollInfo see the accepted position.
+    // Otherwise it clears and restores WS_*SCROLL for every move, causing
+    // WM_STYLECHANGED to remeasure whole controls (including offscreen rows).
+    // Do not touch the tracking record, ranges, or the other axis.
+    copy.pos = pos;
 }
 
 // Win11 x64 KernelCallbackTable[137]: draw one window scrollbar. Keep
@@ -357,6 +396,10 @@ u64 scroll_info(Call& c, bool set) {
         return 0;
     }
     u32 flag = c.arg32(1) ? vertical_scroll : horizontal_scroll;
+    if (!c.arg32(3) && (w.style & flag) && previous.pos != bar.pos &&
+        previous.min == bar.min && previous.max == bar.max && previous.page == bar.page &&
+        previous.disabled == bar.disabled)
+        acknowledge_thumb(w.hwnd, c.arg32(1), previous, bar.pos);
     if (si.mask & 3) {
         bool show = bar.last() > bar.min || (si.mask & 8);
         if (show != bool(w.style & flag)) {

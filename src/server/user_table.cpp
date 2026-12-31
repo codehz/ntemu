@@ -100,6 +100,7 @@ UserTable::UserTable() {
     close(writable);
     view_ = static_cast<UserShared*>(host);
     view_->handle_count = UserShared::capacity;
+    view_->property_serial = 1;
     // Win11 USER32!LookupIconIdFromDirectoryEx reads the display depth
     // directly from SERVERINFO when choosing among equal-sized images.
     view_->display_depth = 32;

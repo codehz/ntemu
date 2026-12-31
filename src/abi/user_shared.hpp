@@ -176,7 +176,8 @@ struct UserShared {
     u16 dpi_serial;
     u8 unknown1b68[0x1de0 - 0x1b68];
     u64 foreground; // win32u!ABI_Get_ForegroundWindow
-    u8 section_gap[0x8000 - 0x1de8]; // ntemu placement, not a native SERVERINFO size
+    u8 section_gap[0x8000 - 0x1de8 - sizeof(u64)]; // ntemu placement, not a native SERVERINFO size
+    u64 property_serial; // Invalidate client-side GetProp results across processes.
     UserEntry entries[capacity];
     UserMenu menus[capacity];
     // Slot zero and the final extra slot anchor top-level and message lists.

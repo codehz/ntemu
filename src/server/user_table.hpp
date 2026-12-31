@@ -126,6 +126,7 @@ public:
         else w.state &= ~0x10000u;
     }
     void update_window(const WindowInfo& info);
+    void invalidate_properties() { __atomic_add_fetch(&view_->property_serial, 1, __ATOMIC_RELEASE); }
     void set_scroll(u64 hwnd, int axis, UserScroll::Axis state, u32 disabled = 0) {
         auto index = u16(hwnd);
         auto& w = view_->windows[index];
