@@ -53,6 +53,7 @@ FILES = [
     "zh-CN/dui70.dll.mui", "zh-CN/duser.dll.mui",
     "ExplorerFrame.dll", "zh-CN/explorerframe.dll.mui",
     "Windows.FileExplorer.Common.dll", "zh-CN/Windows.FileExplorer.Common.dll.mui",
+    "WinTypes.dll", "zh-CN/wintypes.dll.mui",  # FileExplorer.Common: RoCreatePropertySetSerializer
     "oleacc.dll", "oleaccrc.dll", "zh-CN/oleaccrc.dll.mui",
     "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
     "IconCodecService.dll", "WindowsCodecsExt.dll", "PhotoMetadataHandler.dll",
