@@ -69,6 +69,12 @@ void mainCRTStartup(void) {
     CHECK(CloseHandle(host));
 
     check_reply(0);
+    request.capture = (void*)1;
+    check_reply(0xc0000005);
+    request.capture = 0;
+    request.index = 0xffff;
+    check_reply(0xc00000bb);
+    request.index = 3;
     CHECK(user.server);
     // SERVERINFO's ANSI-to-OEM table is an identity map for CP936.
     for (unsigned i = 0; i < 256; ++i) CHECK(user.server[0x664 + i] == i);

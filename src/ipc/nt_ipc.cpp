@@ -480,6 +480,16 @@ NTSTATUS exchange(Exchange args) {
         if (port->csr) {
             if (header.total < csr_layout::msg::Data || header.total > csr_layout::kMaxMessage ||
                 header.length != header.total - sizeof(Message)) return st::INVALID_PARAMETER;
+            if (io.data.size() == 0x258 && *gp<u32>(reinterpret_cast<u64>(io.data.data()) + 0x30) == 0x1001d) {
+                u64 fields[4];
+                std::memcpy(fields, io.data.data() + csr_layout::msg::Data, sizeof(fields));
+                auto child = ref_as<Process>(fields[0] & ~3ull, ObjType::Process, s);
+                if (!child) return s;
+                auto thread = ref_as<Thread>(fields[1] & ~3ull, ObjType::Thread, s);
+                if (!thread) return s;
+                if (child->pid != fields[2] || thread->pid != fields[2] || thread->tid != fields[3])
+                    return st::INVALID_PARAMETER;
+            }
             if (args.receive && capacity < header.total) {
                 *gp<u64>(args.length) = header.total;
                 return st::BUFFER_TOO_SMALL;

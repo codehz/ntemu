@@ -1,4 +1,7 @@
 #include "csr.hpp"
+#include "csr_capture.hpp"
+#include <chrono>
+#include <algorithm>
 #include "host.hpp"
 #include "ipc.hpp"
 #include "kernel_client.hpp"
@@ -43,11 +46,17 @@ struct Peer {
     }
 };
 
+struct Registration {
+    u32 modules = 0;
+    u64 initial_tid = 0;
+};
+
 struct Runtime {
     u64 pid;
     u64 listener;
     u32 session;
     std::map<u64, Peer> peers;
+    std::map<u64, Registration> processes;
 
     void accept(Ipc& io);
     void dispatch(Peer& peer, Ipc& io);
@@ -120,16 +129,23 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
     std::memcpy(&api, p + msg::ApiNumber, sizeof(api));
     PortMessage header;
     std::memcpy(&header, p, sizeof(header));
-    NTSTATUS status = st::NOT_SUPPORTED;
-    if (header.pid != peer.pid) status = st::ACCESS_DENIED;
-    else if (!api && io.data.size() >= msg::Data + 20) {
+    csr::Capture capture;
+    auto view = peer.size ? std::span(static_cast<const u8*>(peer.base), peer.size) : std::span<const u8>{};
+    NTSTATUS status = header.pid != peer.pid ? st::ACCESS_DENIED : capture.decode(io.data, view);
+    if (ok(status) && (header.total != io.data.size() || header.length != header.total - sizeof(header)))
+        status = st::INVALID_PARAMETER;
+    if (ok(status) && !api && io.data.size() >= msg::Data + 20) {
         u32 index, size;
         std::memcpy(&index, p + msg::Data, sizeof(index));
         std::memcpy(&size, p + msg::Data + 16, sizeof(size));
         LOG_TRACE("[csr] connect index=%u size=%x", index, size);
-        if (index == 3) status = size == user_connect::Size ? st::SUCCESS : st::INFO_LENGTH_MISMATCH;
-        else if (index == 1 || index == 2) status = st::SUCCESS;
-    } else if (api == 0x1001d && io.data.size() == msg::Data + 0x218) {
+        auto address = csr::Capture::load<u64>(p + msg::Data + 8);
+        if (index < 1 || index > 3) status = st::NOT_SUPPORTED;
+        else if (index == 3 && size != user_connect::Size) status = st::INFO_LENGTH_MISMATCH;
+        else if (capture.base && size && (!capture.slot(msg::Data + 8) || !capture.contains(address, size)))
+            status = st::ACCESS_VIOLATION;
+        else processes[peer.pid].modules |= 1u << index;
+    } else if (ok(status) && api == 0x1001d && io.data.size() == msg::Data + 0x218) {
         // KernelBase!CreateProcessInternalW supplies CLIENT_ID after the two handles.
         u64 child, thread;
         std::memcpy(&child, p + msg::Data + 16, sizeof(child));
@@ -141,12 +157,17 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
             if (proc.parent_pid == peer.pid && proc.session_id == session) {
                 auto t = client().open_thread(child, thread);
                 status = t.status;
-                if (ok(status)) client().release_object(t.objid);
+                if (ok(status)) {
+                    client().release_object(t.objid);
+                    auto& record = processes[child];
+                    if (t.exited || (record.initial_tid && record.initial_tid != thread)) status = st::INVALID_PARAMETER;
+                    else record.initial_tid = thread;
+                }
             }
             client().release_object(proc.objid);
         }
-    } else if (api == 0x1001e && io.data.size() >= msg::Data + 0xc0) {
-        status = st::SUCCESS;
+    } else if (ok(status) && api != 0x1001e) {
+        status = api == 0 || api == 0x1001d ? st::INFO_LENGTH_MISMATCH : st::NOT_SUPPORTED;
     }
     LOG_TRACE("[csr] session=%u pid=%llu id=%u api=%x total=%zx status=%x", session,
               (unsigned long long)header.pid, io.id, api, io.data.size(), status);
@@ -169,10 +190,19 @@ int run_csr_host(u64 pid, u64 auth) {
     create.size = kMaxMessage;
     int fd;
     if (!ok(client().ipc(create, fd)) || !ok(client().publish_host(0))) return 70;
-    Runtime runtime{pid, create.port, ap.session_id, {}};
+    Runtime runtime{pid, create.port, ap.session_id, {}, {}};
+    auto prune = std::chrono::steady_clock::now();
     int listener_wait = -1;
     std::vector<pollfd> waits;
     while (!stopping) {
+        auto now = std::chrono::steady_clock::now();
+        if (!runtime.processes.empty() && now >= prune) {
+            auto live = client().list_processes();
+            std::erase_if(runtime.processes, [&](const auto& item) {
+                return std::ranges::none_of(live, [&](auto& proc) { return proc.pid == item.first; });
+            });
+            prune = now + std::chrono::seconds(1);
+        }
         waits.clear();
         if (listener_wait < 0) {
             Ipc io;
