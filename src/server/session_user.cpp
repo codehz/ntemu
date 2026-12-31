@@ -20,6 +20,8 @@ WindowReply SessionUser::request(Conn& conn, const WindowRequest& r) {
         display.remove_view(srv, s, hwnd);
     }
     const auto& w = result.window;
+    if (r.op == SetDarkCaption && (w.style & 0x10000000))
+        display.post(s, w.hwnd, 0x85, 1); // WM_NCPAINT only on a change
     bool input = changes.position || changes.parent || changes.visibility || changes.style;
     if (input) display.reconcile_input(srv, s, conn, w.hwnd, changes.was_disabled);
     if (input || changes.appearance) {

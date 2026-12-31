@@ -1,4 +1,5 @@
 #include "theme_paint.hpp"
+#include "boot.hpp"
 #include "frame_geometry.hpp"
 #include "csr.hpp"
 #include "gdi/menu_gdi.hpp"
@@ -18,6 +19,7 @@ struct Batch {
     i32 (__attribute__((ms_abi)) *defined)(u64, int, int);
     i32 (__attribute__((ms_abi)) *margins)(u64, u64, int, int, int, const int*, int*);
     i32 (__attribute__((ms_abi)) *size)(u64, u64, int, int, const int*, int, int*);
+    u64 base, loader;
     char16_t name[32];
     ThemeInk ink;
 };
@@ -26,8 +28,27 @@ struct Batch {
 // syscall handler. No libc, TLS, locks or host object references here.
 __attribute__((ms_abi, no_stack_protector))
 u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
+    // The menu class follows the guest process's effective dark-mode policy,
+    // not the session palette. Only the matching UxTheme exposes the private
+    // ordinals; resolve them through the guest loader and require both the
+    // app opt-in (#139) and the system/app decision (#132). Neither call
+    // has side effects.
+    bool dark = false;
+    if (b->base && b->loader) {
+        using Resolve = i32 (__attribute__((ms_abi)) *)(u64, void*, u32, void*);
+        auto resolve = reinterpret_cast<Resolve>(b->loader);
+        u8 (__attribute__((ms_abi)) *allowed)();
+        u8 (__attribute__((ms_abi)) *should_dark)();
+        if (resolve(b->base, nullptr, 139, &allowed) == 0 &&
+            resolve(b->base, nullptr, 132, &should_dark) == 0)
+            dark = allowed() && should_dark();
+    }
+    const char16_t* name = dark ? u"DarkMode::Menu" : u"MENU";
+    for (u32 i = 0;; ++i) {
+        b->name[i] = name[i];
+        if (!name[i]) break;
+    }
     auto theme = b->open(0, b->name, dpi);
-    if (!theme) return 0;
     auto parts = reinterpret_cast<const ThemePart*>(b + 1);
     bool bar = parts[0].part == 7;
     bool dark_bar = bar && b->name[0] == u'D';
@@ -110,7 +131,6 @@ u64 paint_menu_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi,
                      const std::vector<ThemePart>& parts, ThemeCompletion done, FrameClip clip) {
     if (parts.empty() || !theme_available()) return done(c, nullptr);
     auto& vm = AddressSpace::get();
-    bool dark = session_color_mode() == ColorMode::Dark;
     auto base = theme_module();
     if (!base) return done(c, nullptr);
     Batch b{};
@@ -122,8 +142,12 @@ u64 paint_menu_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi,
     b.margins = reinterpret_cast<decltype(b.margins)>(pe_export(base, "GetThemeMargins"));
     b.size = reinterpret_cast<decltype(b.size)>(pe_export(base, "GetThemePartSize"));
     if (!b.open || !b.draw || !b.color || !b.close) return done(c, nullptr);
-    std::u16string_view name = dark ? u"DarkMode::Menu" : u"MENU";
-    std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
+    // The private #132/#139 policy ordinals are only trusted for the
+    // matched 26100.9444 UxTheme (PE time stamp); other versions paint
+    // with the light class.
+    if (*gp<u32>(base + *gp<u32>(base + 60) + 8) == 0x2bcdff75)
+        b.loader = pe_export(g_ntdll.base, "LdrGetProcedureAddress");
+    b.base = base;
     b.ink = {0, 0, 0x6d6d6d, 0x6d6d6d};
     u64 rsp = c.rsp(), bytes = sizeof(b) + parts.size() * sizeof(ThemePart);
     u64 ptr = align_down(rsp - bytes, 16);

@@ -31,19 +31,32 @@ WindowRequest request(WindowOp op, u64 hwnd = 0) {
 
 WindowReply lookup(u64 hwnd) { return client().window(request(WindowOp::Lookup, hwnd)); }
 
-NTSYS(NtUserGetWindowCompositionAttribute) {
-    struct Attribute { u32 id, pad; u64 data; u32 size, reserved; };
+// DWMAPI maps DWMWA_USE_IMMERSIVE_DARK_MODE (19/20) to WCA_USEDARKMODECOLORS.
+constexpr u32 wca_nc_rendering = 1, wca_dark_colors = 26;
+struct CompositionAttribute { u32 id, pad; u64 data; u32 size, reserved; };
+
+u64 composition_attribute(Call& c, bool set) {
     auto& vm = AddressSpace::get();
-    if (!vm.readable(c.arg(1), sizeof(Attribute))) return fail(998);
-    auto attr = *gp<Attribute>(c.arg(1));
-    if (attr.id != 1) return fail(87); // WCA_NCRENDERING_ENABLED
+    if (!vm.readable(c.arg(1), sizeof(CompositionAttribute))) return fail(998);
+    auto attr = *gp<CompositionAttribute>(c.arg(1));
+    if (attr.id != wca_dark_colors && (set || attr.id != wca_nc_rendering)) return fail(87);
     if (attr.size < sizeof(u32)) return fail(122);
+    if (set) {
+        if (!vm.readable(attr.data, sizeof(u32))) return fail(998);
+        auto req = request(WindowOp::SetDarkCaption, c.arg(0));
+        req.value = *gp<u32>(attr.data) != 0;
+        auto reply = client().window(req);
+        return reply.error ? fail(reply.error) : 1;
+    }
     if (!vm.writable(attr.data, sizeof(u32))) return fail(998);
     auto target = lookup(c.arg(0));
     if (target.error) return fail(target.error);
-    *gp<u32>(attr.data) = managed_caption(target.window);
+    *gp<u32>(attr.data) = attr.id == wca_dark_colors ? target.window.dark_caption : managed_caption(target.window);
     return 1;
 }
+
+NTSYS(NtUserGetWindowCompositionAttribute) { return composition_attribute(c, false); }
+NTSYS(NtUserSetWindowCompositionAttribute) { return composition_attribute(c, true); }
 
 NTSYS(NtUserGetWindowContextHelpId) {
     auto hwnd = c.arg(0);

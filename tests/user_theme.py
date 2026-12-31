@@ -140,17 +140,21 @@ with watch(light, '--watch', 'watching') as watcher:
         print(run(light, base + [fixture(control)]), end='')
     run(light, consumer + ['--finish'])
 
+preference = session(themed=True)
+preference.pop('NTEMU_INSTANCE', None)
+print(run(preference, consumer + ['--app-preference']), end='')
+
 for mode in ('dark', 'high-contrast'):
     if run(session(mode), consumer + ['--' + mode]) != 'palette ok\n':
         raise RuntimeError(f'{mode} system colors failed')
     print(mode, 'palette ok')
 
-for mode, arg in [('light', '--pixels'), ('dark', '--pixels-dark')]:
+for mode, arg in [('light', '--pixels'), ('dark', '--pixels'), ('dark', '--pixels-dark')]:
     for frame in ('basic', 'composited'):
         env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192', NTEMU_FRAME=frame)
         if run(env, base + [fixture('user_menu'), arg]) != 'menu pixels ok\n':
-            raise RuntimeError(f'{mode} {frame} popup pixels failed')
-        print(mode, frame, 'menu pixels ok')
+            raise RuntimeError(f'{mode} {frame} {arg} popup pixels failed')
+        print(mode, frame, arg, 'menu pixels ok')
 
 dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
 socket = Path(dark['NTEMU_SERVER'])

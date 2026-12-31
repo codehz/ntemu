@@ -75,7 +75,7 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 10; // Animated cursor timelines.
+constexpr u32 kProtocolVersion = 11; // Window replies carry the caption preference.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 

@@ -125,6 +125,45 @@ API BOOL InvalidateRect(HANDLE, const Bounds*, BOOL);
 API HANDLE GetWindowDC(HANDLE);
 API int ReleaseDC(HANDLE, HANDLE);
 API DWORD GetPixel(HANDLE, int, int);
+API long DwmSetWindowAttribute(HANDLE, DWORD, const void*, DWORD);
+API long DwmGetWindowAttribute(HANDLE, DWORD, void*, DWORD);
+
+API DWORD RegCreateKeyExW(HANDLE, const WORD*, DWORD, WORD*, DWORD, DWORD, void*, HANDLE*, DWORD*);
+API DWORD RegSetValueExW(HANDLE, const WORD*, DWORD, DWORD, const void*, DWORD);
+API DWORD RegCloseKey(HANDLE);
+
+// Only run in a private test instance. Refresh the DLL's own cached preference.
+static void app_preference(void) {
+    HANDLE ux = GetModuleHandleA("uxtheme.dll"), key;
+    void (*refresh)(void) = GetProcAddress(ux, (const char*)104);
+    BYTE (*should_dark)(void) = GetProcAddress(ux, (const char*)132);
+    BYTE (*allowed)(void) = GetProcAddress(ux, (const char*)139);
+    unsigned (*prefer)(unsigned) = GetProcAddress(ux, (const char*)135);
+    CHECK(refresh && should_dark && allowed && prefer);
+    CHECK(!RegCreateKeyExW((HANDLE)(long long)-2147483647,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, 0, 0, 2, 0, &key, 0));
+    for (DWORD light = 0; light <= 1; ++light) {
+        CHECK(!RegSetValueExW(key, L"AppsUseLightTheme", 0, 4, &light, sizeof(light)));
+        refresh();
+        CHECK(!allowed() && !!should_dark() == !light);
+        CHECK(prefer(1) == 0 && allowed() && !!should_dark() == !light);
+        CHECK(prefer(0) == 1 && GetSysColor(5) == 0xffffff && GetSysColor(8) == 0);
+    }
+    CHECK(!RegCloseKey(key));
+    test_out("app preference ok\n");
+    ExitProcess(0);
+}
+
+static BOOL dark_attribute(HANDLE hwnd) {
+    BOOL enabled = -1;
+    CHECK(DwmGetWindowAttribute(hwnd, 20, &enabled, sizeof(enabled)) == 0);
+    return enabled;
+}
+
+static void dark_caption(HANDLE hwnd, BOOL enabled) {
+    CHECK(DwmSetWindowAttribute(hwnd, 20, &enabled, sizeof(enabled)) == 0);
+    CHECK(dark_attribute(hwnd) == enabled);
+}
 
 // Inspect a PMv2 window, not an upscaled 96-DPI client. A procedural
 // rectangle would have solid corners and would grow past 20px at 300%.
@@ -136,6 +175,11 @@ static void caption_pixels(BOOL dark) {
     int width = 480*dpi/96, height = 200*dpi/96;
     HANDLE hwnd = CreateWindowExW(0, L"CaptionPixels", L"", 0x10cf0000, 0, 0, width, height, 0, 0, instance, 0);
     CHECK(hwnd && GetDpiForWindow(hwnd) == (DWORD)dpi);
+    CHECK(!dark_attribute(hwnd));
+    HANDLE other = create_window(L"CaptionPixels", L"", 0);
+    dark_caption(hwnd, 1);
+    CHECK(!dark_attribute(other));
+    CHECK(DwmSetWindowAttribute(hwnd, 20, &dark, 1) < 0 && dark_attribute(hwnd));
     HANDLE dc = GetWindowDC(hwnd);
     CHECK(dc && DefWindowProcW(hwnd, 0x86, 1, 0));
     int face = dark ? 32 : 243;
@@ -161,6 +205,10 @@ static void caption_pixels(BOOL dark) {
         int faded = GetPixel(dc, left+5, top) & 255;
         CHECK(dark ? (faded == 121) : (faded == 146));
     }
+    dark_caption(hwnd, 0);
+    CHECK(DefWindowProcW(hwnd, 0x86, 1, 0));
+    CHECK(GetPixel(dc, width/2, border+2) == 0xf3f3f3);
+    CHECK(DestroyWindow(other));
     CHECK(ReleaseDC(hwnd, dc) && DestroyWindow(hwnd));
     test_out("caption pixels ok\n");
     ExitProcess(0);
@@ -409,6 +457,7 @@ static void arrow_pixels(void) {
 static void watch_colors(void) {
     register_class(L"PaletteWatcher", DefWindowProcW);
     HANDLE hwnd = create_window(L"PaletteWatcher", L"", 0);
+    dark_caption(hwnd, 1);
     InitCommonControls();
     HANDLE tree = create_window(L"SysTreeView32", L"", hwnd);
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
@@ -420,7 +469,7 @@ static void watch_colors(void) {
     HANDLE bitmap = CreateDIBSection(dc, &info, 0, (void**)&pixel, 0, 0);
     CHECK(hwnd && brush && bitmap && pixel && SelectObject(dc, bitmap));
     test_out("watching colors\n");
-    const DWORD colors[] = {0xffffff, 0, 0x202020};
+    const DWORD colors[] = {0xffffff, 0, 0xffffff};
     for (int step = 0; step < 3; ++step) {
         SendMessageW(tree, 0x111d, 0, 0x345678); // TVM_SETBKCOLOR
         SendMessageW(tree, 0x111e, 0, 0x876543); // TVM_SETTEXTCOLOR
@@ -446,6 +495,7 @@ static void watch_colors(void) {
         struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
         CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0));
         CHECK((hc.flags & 1) == (step == 1) && !!IsThemeActive() == (step != 1));
+        CHECK(dark_attribute(hwnd));
         CHECK(GetSysColor(5) == colors[step] && GetSysColorBrush(5) == brush);
         Bounds rect = {0, 0, 1, 1};
         *pixel = 0xabcdef;
@@ -464,6 +514,7 @@ void mainCRTStartup(void) {
         ++arg;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!lstrcmpA(arg, "--app-preference")) app_preference();
     if (!lstrcmpA(arg, "--signal-classic")) signal_event("Local\\ntemu.theme.classic");
     if (!lstrcmpA(arg, "--signal-aero")) signal_event("Local\\ntemu.theme.aero");
     if (!lstrcmpA(arg, "--signal-stop")) signal_event("Local\\ntemu.theme.stop");
@@ -518,8 +569,8 @@ void mainCRTStartup(void) {
         struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
         CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0));
         CHECK((hc.flags & 1) == contrast);
-        CHECK(GetSysColor(5) == (contrast ? 0 : 0x202020));
-        CHECK(GetSysColor(8) == (contrast ? 0xffffff : 0xf2f2f2));
+        CHECK(GetSysColor(5) == (contrast ? 0 : 0xffffff));
+        CHECK(GetSysColor(8) == (contrast ? 0xffffff : 0));
         HANDLE dc = CreateCompatibleDC(0);
         Info info = {sizeof(info), 2, -1, 1, 32};
         DWORD* pixels = 0;
@@ -528,7 +579,7 @@ void mainCRTStartup(void) {
         Bounds left = {0,0,1,1}, right = {1,0,2,1};
         CHECK(FillRect(dc, &left, GetSysColorBrush(13)));
         CHECK(FillRect(dc, &right, GetSysColorBrush(14)) && GdiFlush());
-        CHECK((pixels[0] & 0xffffff) == (contrast ? 0xffff00 : 0x005099));
+        CHECK((pixels[0] & 0xffffff) == (contrast ? 0xffff00 : 0x0078d7));
         CHECK((pixels[1] & 0xffffff) == (contrast ? 0 : 0xffffff));
         if (contrast) {
             // DrawState renders disabled text through a monochrome mask. Both

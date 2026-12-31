@@ -332,6 +332,15 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (!drop.empty() && drop_target(w.hwnd) == &w) reply.window.title = std::move(drop.mapped());
         return reply;
     }
+    if (req.op == SetDarkCaption) {
+        if (pid != w.pid) return failure(denied);
+        bool dark = req.value != 0;
+        if (w.dark_caption != dark) {
+            w.dark_caption = dark;
+            reply.window = w;
+        }
+        return reply;
+    }
     if (req.op == SetIcon || req.op == SetHelpId) {
         if (pid != w.pid) return failure(denied);
         if (req.op == SetIcon) {

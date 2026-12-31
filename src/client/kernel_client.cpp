@@ -331,6 +331,7 @@ WindowReply KernelClient::window(const WindowRequest& request) {
     reply.error = in.r32();
     if (in.ok && !reply.error) {
         reply.window = proto::read_window(in);
+        reply.window.dark_caption = in.r32() != 0;
         reply.value = in.r64();
         auto count = in.r32();
         while (count-- && in.ok) reply.handles.push_back(in.r64());

@@ -96,6 +96,10 @@ struct Basic {
     u32 background;
 };
 
+bool dark_caption(const WindowInfo& w) {
+    return w.dark_caption && session_color_mode() == ColorMode::Dark;
+}
+
 Basic basic_style(const WindowInfo& w, bool active) {
     Basic b{};
     auto base = theme_module();
@@ -110,7 +114,7 @@ Basic basic_style(const WindowInfo& w, bool active) {
     b.caption = (w.style & 0x01000000 ? 5 : w.style & (1u << 29) ? 3 : 1) + tool;
     b.edge = tool ? 10 : 7;
     b.state = active ? 1 : 2;
-    if (system_dark()) b.background = dark_colors[active ? 2 : 3];
+    if (dark_caption(w)) b.background = active ? 0x303030 : 0x252525;
     return b;
 }
 
@@ -127,7 +131,7 @@ struct Modern {
 };
 
 Modern modern_style(const WindowInfo& w, bool active, u8* bits) {
-    bool dark = system_dark();
+    bool dark = dark_caption(w);
     // uDWM UpdateButtonVisuals selects the highest available DPI plateau.
     unsigned bank = (dark ? 4 : 0) + (w.dpi >= 192 ? 3 : w.dpi >= 144 ? 2 : w.dpi >= 120 ? 1 : 0);
     auto view = user_view();
@@ -255,8 +259,8 @@ void draw_button(const Api& a, const Basic& b, u64 theme, u64 dc, Rect r, u32 fl
 __attribute__((ms_abi, no_stack_protector))
 bool draw_basic(Frame* p, u64 theme, u64 dc) {
     auto& b = p->basic;
-    // Aero has no DarkMode::Window. Use the system caption color for the
-    // backing bands, retaining the native button strips in dark mode.
+    // Aero has no DarkMode::Window. Tint the backing bands for opted-in
+    // captions, retaining the native button strips.
     auto brush = b.background && p->api.brush && p->api.remove ? p->api.brush(b.background) : 0;
     bool painted = true;
     for (int i = 0; i < 4; ++i) {
@@ -513,8 +517,8 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
         for (int i = 0; i < m.buttons; ++i)
             f.states[i] = button_state(w, i) | (button_enabled(w, i) ? 0 : 0x100);
         if (!modern) {
-            const auto& colors = f.basic.background ? dark_colors : session_colors();
-            menu_dc_color(dc, colors[active ? 9 : 19]);
+            const auto& colors = session_colors();
+            menu_dc_color(dc, f.basic.background ? (active ? 0xffffff : 0xcccccc) : colors[active ? 9 : 19]);
             auto vertex = [](int x, int y, u32 color) -> Vertex {
                 return {x, y, u16(color << 8), u16(color & 0xff00), u16((color >> 8) & 0xff00), 0};
             };

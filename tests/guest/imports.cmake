@@ -39,6 +39,7 @@ list(APPEND libs_user_font_dialog libcomdlg32.a libuser32.a)
 foreach(name IN ITEMS user_common user_common6 user_theme)
     list(APPEND libs_${name} libcomctl32.a libuxtheme.a)
 endforeach()
+list(APPEND libs_user_theme libdwmapi.a libadvapi32.a)
 foreach(name IN ITEMS user_position user_gdi user_paint user_monitor user_seamless user_shape
         user_dpi user_dpi_pmv2 user_shortcut user_metrics user_icons user_branding user_font
         user_font_host user_enumfont user_glyph user_dib user_blit user_gradient user_dc

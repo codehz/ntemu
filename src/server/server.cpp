@@ -110,6 +110,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             // Activation handles are addresses in the creating process.
             if (result.window.pid != conn.pid) result.window.activation_context = 0;
             proto::write_window(out, result.window);
+            out.w32(result.window.dark_caption);
             out.w64(result.value);
             out.w32(result.handles.size());
             for (auto handle : result.handles) out.w64(handle);

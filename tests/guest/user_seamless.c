@@ -199,7 +199,7 @@ static void check_frame(void) {
     int sample = composited ? 300 : 8;
     DWORD active = GetPixel(dc, sample, 12);
     if (composited) {
-        CHECK(active == 0xf3f3f3 || active == 0x202020);
+        CHECK(active == 0xf3f3f3);
         CHECK(GetPixel(dc, 8, 31) == 0x40271c);
     } else if (!themed) {
         CHECK(active == GetSysColor(2));

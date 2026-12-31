@@ -350,6 +350,13 @@ void mainCRTStartup(void) {
     }
     if (pixel_test) {
         CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));
+        if (dark) {
+            // Opt this process into dark mode explicitly; the menu paint
+            // must follow the guest policy, not the session palette.
+            unsigned (*prefer)(unsigned) = (unsigned (*)(unsigned))GetProcAddress(
+                GetModuleHandleA("uxtheme.dll"), (const char*)135);
+            CHECK(prefer && prefer(2) == 0); // ForceDark, previous mode Default.
+        }
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
         CHECK(host && CheckMenuItem(file, 101, 8) == 0 && SetTimer(host, 46, 20, 0));
         check_bar_pixels(host, bar);

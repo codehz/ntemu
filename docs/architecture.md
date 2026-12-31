@@ -71,7 +71,9 @@ flowchart TB
 | [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
 | [菜单主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 菜单自行选择主题部件和状态，可选合成边框近似 uDWM | 区分视觉策略与 win32k 负责的窗口管理和菜单跟踪 |
 
-系统配色与应用是否启用深色模式相互独立。窗口创建和消息出队不替应用选择进程模式、窗口主题或控件颜色。[公共控件回归](../tests/guest/user_common.c)检查默认策略和应用显式选择，[切色回归](../tests/guest/user_theme.c)在取出 `WM_SYSCOLORCHANGE` 后、分发前检查进程策略和 TreeView 自定义颜色。分发后由原版窗口过程决定如何响应。
+普通深色偏好不替换传统 `GetSysColor` 颜色和画刷；高对比度另行处理。窗口创建和消息出队不代应用设置主题或控件颜色。菜单区分原版 UxTheme 的应用许可和配色偏好，标题栏则按窗口响应 `DWMWA_USE_IMMERSIVE_DARK_MODE`。两者独立，不能根据程序名或控件类名推断。
+
+[公共控件回归](../tests/guest/user_common.c)检查默认策略和应用显式选择，[主题回归](../tests/guest/user_theme.c)检查个性化设置、窗口间隔离和标题栏像素，并在取出 `WM_SYSCOLORCHANGE` 后、分发前检查进程策略和 TreeView 自定义颜色。分发后由原版窗口过程决定如何响应。
 
 窗口[滚动条](../src/user/nt_controls.cpp)的非客户区点击先发送 `WM_SYSCOMMAND`，应用可拦截。原版 UxTheme 通过窗口主题数据和 COMCTL32 处理绘制、悬停和跟踪，未接管的命令走 USER32 经典回调。拖动滑块时，指针移出滚动条甚至远离到使滑块回弹，箭头仍保持可见；松手后按指针所在区域恢复悬停状态。Basic 和 Composited 的顶层标题栏仍由窗口装饰路径负责，不代表提供了完整 DWM。[滚动条回归](../tests/guest/user_scroll.c)检查双轴重入、滑块边缘、端点和跟踪期间的窗口 DC。
 
