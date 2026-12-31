@@ -1,6 +1,5 @@
 #include "display_backend.hpp"
 #include <wayland-client.h>
-#include <wayland-cursor.h>
 #include "xdg-shell.h"
 #include <climits>
 #include "display_outputs.hpp"
@@ -26,13 +25,8 @@ struct Host {
     wl_subcompositor* subcompositor{};
     wl_shm* shm{};
     xdg_wm_base* wm{};
-    wl_cursor_theme* theme{};
-    wl_surface* cursor{};
-    u32 cursor_serial{};
-    int cursor_edge = -1;
     wl_surface* drag_icon{};
-    wl_cursor_theme* drag_theme{};
-    int drag_scale{};
+    WaylandCursorTheme drag_theme;
     int hotspot_x{}, hotspot_y{};
     DisplayInput input;
     WaylandClipboard clipboard;
@@ -64,6 +58,7 @@ struct Host {
         } else {
             if (auto ime = getenv("NTEMU_WAYLAND_IME"); ime && !strcmp(ime, "1"))
                 text_input.bind(registry, id, type);
+            input.cursor.bind(registry, id, type);
             outputs.bind(registry, id, type, version);
             identity.bind(registry, id, type);
         }
@@ -71,6 +66,7 @@ struct Host {
 
     void remove(u32 id) {
         input.remove(id);
+        input.cursor.remove(id);
         clipboard.remove(id, input.current_seat());
         text_input.attach(input.current_seat());
         auto it = outputs.screens.find(id);
@@ -112,31 +108,17 @@ struct Host {
         capability.kind = DisplayPacket::Composition;
         capability.flags = 1;
         display_send(capability);
-        theme = wl_cursor_theme_load(nullptr, 24, shm);
-        input.cursor = [this](wl_pointer* pointer, u32 serial, u64 hwnd, int x, int y) {
-            auto& p = windows.at(hwnd).state;
+        input.update_cursor = [this](wl_pointer* pointer, u32 serial, u64 hwnd, int x, int y) {
+            auto& win = windows.at(hwnd);
+            auto& p = win.state;
             auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
             int edge = m.sizing ? frame_edge(m, p.width, p.height, x, y) : 0;
-            if (cursor_serial == serial && cursor_edge == edge) return;
-            cursor_serial = serial;
-            cursor_edge = edge;
-            static constexpr const char* shapes[] = {"left_side", "right_side", "top_side", "top_left_corner",
-                                                     "top_right_corner", "bottom_side", "bottom_left_corner", "bottom_right_corner"};
-            auto arrow = theme && edge ? wl_cursor_theme_get_cursor(theme, shapes[edge - 10]) : nullptr;
-            if (theme && !arrow) arrow = wl_cursor_theme_get_cursor(theme, "left_ptr");
-            if (!arrow || !arrow->image_count) return;
-            auto image = arrow->images[0];
-            if (!cursor) cursor = wl_compositor_create_surface(compositor);
-            wl_pointer_set_cursor(pointer, serial, cursor, image->hotspot_x, image->hotspot_y);
-            wl_surface_attach(cursor, wl_cursor_image_get_buffer(image), 0, 0);
-            wl_surface_damage(cursor, 0, 0, image->width, image->height);
-            wl_surface_commit(cursor);
+            input.cursor.set(pointer, serial, edge, win.scale.current, compositor, shm);
         };
         return wl_display_roundtrip(display) >= 0;
     }
 
     void stop_drag() {
-        cursor_edge = -1;
         clipboard.stop_drag();
         if (drag_icon) wl_surface_destroy(drag_icon);
         drag_icon = nullptr;
@@ -150,30 +132,20 @@ struct Host {
                 stop_drag();
                 return;
             }
-            int scale = std::clamp(int(origin.scale.current + 60) / 120, 1, 8);
-            if (scale != drag_scale) {
-                if (drag_theme) wl_cursor_theme_destroy(drag_theme);
-                drag_theme = wl_cursor_theme_load(nullptr, 24 * scale, shm);
-                drag_scale = scale;
-            }
+            drag_theme.load(shm, origin.scale.current);
         }
-        if (!drag_theme) return;
         // The guest OLE source owns feedback; no drop effect is implied
         // by starting the compositor's pointer transport.
-        for (auto name : {"default", "left_ptr"}) {
-            auto shape = wl_cursor_theme_get_cursor(drag_theme, name);
-            if (!shape || !shape->image_count) continue;
-            auto image = shape->images[0];
-            int scale = image->width % drag_scale || image->height % drag_scale ? 1 : drag_scale;
-            int x = image->hotspot_x / scale, y = image->hotspot_y / scale;
-            wl_surface_set_buffer_scale(drag_icon, scale);
-            wl_surface_attach(drag_icon, wl_cursor_image_get_buffer(image), hotspot_x - x, hotspot_y - y);
-            wl_surface_damage(drag_icon, 0, 0, image->width, image->height);
-            wl_surface_commit(drag_icon);
-            hotspot_x = x;
-            hotspot_y = y;
-            break;
-        }
+        auto image = drag_theme.image(0);
+        if (!image) return;
+        int scale = drag_theme.buffer_scale(image);
+        int x = image->hotspot_x / scale, y = image->hotspot_y / scale;
+        wl_surface_set_buffer_scale(drag_icon, scale);
+        wl_surface_attach(drag_icon, wl_cursor_image_get_buffer(image), hotspot_x - x, hotspot_y - y);
+        wl_surface_damage(drag_icon, 0, 0, image->width, image->height);
+        wl_surface_commit(drag_icon);
+        hotspot_x = x;
+        hotspot_y = y;
     }
 
     void hide(u64 hwnd) {
@@ -330,13 +302,10 @@ struct Host {
 
     ~Host() {
         stop_drag();
-        if (drag_theme) wl_cursor_theme_destroy(drag_theme);
         while (!windows.empty()) hide(windows.begin()->first);
         text_input.shutdown();
         clipboard.shutdown();
         input.shutdown();
-        if (cursor) wl_surface_destroy(cursor);
-        if (theme) wl_cursor_theme_destroy(theme);
         if (wm) xdg_wm_base_destroy(wm);
         if (shm) wl_shm_destroy(shm);
         if (subcompositor) wl_subcompositor_destroy(subcompositor);

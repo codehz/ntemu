@@ -10,13 +10,15 @@
 #include <xkbcommon/xkbcommon.h>
 #include "display.hpp"
 #include "display_keyboard.hpp"
+#include "display_wayland_cursor.hpp"
 
 namespace nt {
 
 // The host owns the surfaces and drives repeat from its display poll loop.
 class DisplayInput {
 public:
-    std::function<void(wl_pointer*, u32, u64, int, int)> cursor;
+    WaylandCursor cursor;
+    std::function<void(wl_pointer*, u32, u64, int, int)> update_cursor;
     wl_seat* current_seat() const { return seat; }
     std::optional<u32> selection_serial;
     wl_surface* drag_origin{};
@@ -68,7 +70,7 @@ private:
         if (!hwnd) return;
         x = std::floor(wl_fixed_to_double(surface_x) * dpi / 96);
         y = std::floor(wl_fixed_to_double(surface_y) * dpi / 96);
-        if (msg == 0x200 && cursor) cursor(pointer, enter_serial, hwnd, x, y);
+        if (msg == 0x200 && update_cursor) update_cursor(pointer, enter_serial, hwnd, x, y);
         u32 flags = buttons | (mod(XKB_MOD_NAME_SHIFT) ? 4 : 0) | (mod(XKB_MOD_NAME_CTRL) ? 8 : 0);
         message(hover, msg, flags | (u32(extra) << 16), (x & 0xffff) | (u32(y) << 16));
     }
@@ -214,6 +216,7 @@ private:
             }
         } else if (pointer) {
             leave();
+            cursor.release_pointer();
             if (wl_pointer_get_version(pointer) >= WL_POINTER_RELEASE_SINCE_VERSION) wl_pointer_release(pointer);
             else wl_pointer_destroy(pointer);
             pointer = nullptr;
@@ -237,6 +240,7 @@ public:
     u32 begin_drag(wl_surface* origin) {
         if (!serial || hover != origin || !(buttons & 1)) return 0;
         drag_origin = origin;
+        cursor.invalidate();
         if (pointer) wl_pointer_set_cursor(pointer, enter_serial, nullptr, 0, 0);
         return serial;
     }
