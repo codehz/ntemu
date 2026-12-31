@@ -849,8 +849,8 @@ void mainCRTStartup(void) {
         test_out("user_menu breaks ok\n");
         ExitProcess(0);
     }
-    if (!interactive && inset_x != 3) {
-        CHECK(LoadLibraryW(L"uxtheme.dll"));
+    if (!interactive && !pixel_test) {
+        if (inset_x != 3) CHECK(LoadLibraryW(L"uxtheme.dll"));
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, 0, instance, 0);
         CHECK(host && DefWindowProcW(host, 0x86, 1, 0));
         image_menu = popup();

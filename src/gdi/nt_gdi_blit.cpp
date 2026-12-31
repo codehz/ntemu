@@ -7,6 +7,7 @@
 #include "gdi_objects.hpp"
 #include "cursor.hpp"
 #include "gdi_raster.hpp"
+#include "menu_gdi.hpp"
 #include "raster_color.hpp"
 #include "raster_clip.hpp"
 #include "stretch.hpp"
@@ -609,4 +610,31 @@ NTSYS(NtUserDrawIconEx) {
 }
 
 }  // namespace
+
+bool menu_brush(u32 dc, u64 brush, WindowRect bounds) {
+    auto guard = gdi_detail::lock_gdi();
+    auto d = gdi_detail::lookup_dc(dc);
+    return d && gdi_detail::pattern(*d, {bounds.left, bounds.top, bounds.right, bounds.bottom}, 0xf00021, brush);
+}
+
+bool menu_bitmap(u32 dc, u64 bitmap, WindowRect slot, u32 ink) {
+    using namespace gdi_detail;
+    auto guard = lock_gdi();
+    auto d = lookup_dc(dc);
+    auto image = lookup_bitmap(bitmap);
+    if (!d || !image || (!image->dib && image->bits.empty())) return false;
+    int w = std::min(image->width, slot.right - slot.left);
+    int h = std::min(image->height, slot.bottom - slot.top);
+    if (w <= 0 || h <= 0) return false;
+    int x = slot.left + (slot.right - slot.left - w) / 2;
+    int y = slot.top + (slot.bottom - slot.top - h) / 2;
+    Raster out(*d);
+    Box src{0, 0, image->width, image->height};
+    auto pixels = image->dib ? image->dib->pixels : image->bits.data();
+    auto stride = image->dib ? image->dib->stride : image->width;
+    return transfer(out, {x, y, x + w, y + h}, src, src, [&](i64 sx, i64 sy) {
+        u32 p = pixels[sy * stride + sx];
+        return image->monochrome ? (mono_bit(p) ? white : swap_rb(ink)) : p;
+    }, false, image->monochrome ? Transfer::key : Transfer::copy, white, {0xcc, 0xcc});
+}
 }  // namespace nt

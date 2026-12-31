@@ -63,7 +63,9 @@ struct Item {
     u64 data, bitmap, checked_bitmap, unchecked_bitmap;
     u32 type, state;
     bool custom() const { return (type & 0x100) || bitmap == UINT64_MAX; }
-    int width() const { return frame_px(menu_tab_width(caption), dpi); }
+    int width() const {
+        return frame_px(menu_tab_width(caption), dpi) + (bitmap && !custom() ? menu_item_height(dpi) : 0);
+    }
     int text_top(int y, int height) const { return y + (height - text_height) / 2; }
     bool operator==(const Item&) const = default;
     bool matches(u32 key) const {
@@ -198,7 +200,7 @@ thread_local std::map<u64, BarPtr> bars;
 u64 with_bar(Call& c, const WindowInfo& w, std::function<u64(Call&, BarPtr)> done) {
     auto items = entries(w.menu, w.dpi);
     bool measure = w.tid == t_self->tid && !items.empty() &&
-                   (theme_available() || std::ranges::any_of(items, &Item::custom));
+                   (theme_available() || std::ranges::any_of(items, [](const Item& i) { return i.custom() || i.bitmap; }));
     if (measure) {
         auto it = bars.find(w.hwnd);
         if (it != bars.end() && it->second->matches(w, items)) return done(c, it->second);
@@ -374,6 +376,25 @@ void color(cairo_t* cr, int index) {
     cairo_set_source_rgb(cr, (rgb & 255) / 255., ((rgb >> 8) & 255) / 255., (rgb >> 16) / 255.);
 }
 
+// Use the window DC so GDI and the classic frame painter share surface
+// coordinates. Never retain a DC (or a GDI object pointer) over a callback.
+struct ClassicGraphics {
+    u32 dc = 0;
+    ClassicGraphics(const Surface& s, u32 dpi, u64 menu, WindowRect bounds, const FrameClip& clip,
+                    const std::vector<Item>& items) {
+        auto brush = user_view()->menus[u16(menu)].background;
+        if (!brush && !std::ranges::any_of(items, [](const Item& item) {
+            return !item.custom() && (item.bitmap || item.checked_bitmap || item.unchecked_bitmap);
+        })) return;
+        dc = acquire_menu_dc(s.hwnd, true, dpi);
+        if (!dc) return;
+        if (clip) clip_dc(dc, clip);
+        clip_dc(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+        if (brush) menu_brush(dc, brush, bounds);
+    }
+    ~ClassicGraphics() { if (dc) release_menu_dc(dc); }
+};
+
 struct Canvas {
     cairo_t* cr;
     explicit Canvas(Surface& s) {
@@ -467,6 +488,7 @@ struct Popup {
         cairo_save(cr);
         cairo_rectangle(cr, inset_x(), top(), layout->width, visible);
         cairo_clip(cr);
+        ClassicGraphics graphics(*s, dpi, menu, {inset_x(), top(), width - inset_x(), top() + visible}, {}, items);
         std::vector<MenuRun> runs;
         const auto& system_colors = session_colors();
         cairo_set_line_width(cr, px(2));
@@ -498,10 +520,15 @@ struct Popup {
             if (item.shortcut) runs.push_back({item.label.shortcut, right - px(menu_arrow + item.shortcut),
                                                top, system_colors[ink], item.enabled, highlight});
             color(cr, ink);
-            if (item.checked && item.radio) {
+            u64 mark = item.checked ? item.checked_bitmap : item.unchecked_bitmap;
+            if (!mark && (!item.checked || !(menu_flags & 0x04000000))) mark = item.bitmap;
+            bool painted = graphics.dc && mark && menu_bitmap(graphics.dc, mark,
+                {left + px(2), y, left + px(menu_gutter - 2), bottom}, system_colors[ink]);
+            bool check = !painted && item.checked && !(menu_flags & 0x80000000);
+            if (check && item.radio) {
                 cairo_arc(cr, left + px(10), mid, px(3), 0, 2 * std::numbers::pi);
                 cairo_fill(cr);
-            } else if (item.checked) {
+            } else if (check) {
                 cairo_move_to(cr, left + px(6), mid);
                 cairo_line_to(cr, left + px(9), mid + px(3));
                 cairo_line_to(cr, left + px(15), mid - px(4));
@@ -1339,6 +1366,8 @@ static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surfa
     clip_menu(cr, clip);
     color(cr, 30);
     cairo_paint(cr);
+    ClassicGraphics graphics(*s, w.dpi, bar.menu,
+        {bounds.left, bounds.top, bounds.right, bounds.top + bar.layout->height}, clip, bar.items);
     bool active = tracking && tracking->owner.hwnd == w.hwnd;
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
@@ -1354,6 +1383,8 @@ static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surfa
             cairo_fill(cr);
         }
         if (item.custom()) continue;
+        if (graphics.dc && item.bitmap && menu_bitmap(graphics.dc, item.bitmap,
+            {x, y, x + item_height, y + item_height}, system_colors[7])) x += item_height;
         runs.push_back({item.label.caption, x + frame_px(8, w.dpi), item.text_top(y, item_height),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7], item.enabled, selected,
                         cues || (active && tracking->cues) ? item.label.mnemonic : -1});
