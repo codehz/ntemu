@@ -685,8 +685,12 @@ std::mutex& wnf_mutex() {
 }
 
 std::unordered_map<u64, WnfState>& wnf_states() {
-    // The well-known state queried by RpcServerRegisterIf3 exists before its first publication.
-    static std::unordered_map<u64, WnfState> states{{0x07851e3fa3bc0875ull, {}}};
+    // These notification names exist even before their first publication.
+    // A missing name makes ntdll abandon and retry its one-time subscription.
+    static std::unordered_map<u64, WnfState> states{
+        {0x07851e3fa3bc0875ull, {}}, // RpcServerRegisterIf3
+        {0x0280032ea3bc0875ull, {}}, // RtlRegisterFeatureConfigurationChangeNotification
+    };
     return states;
 }
 

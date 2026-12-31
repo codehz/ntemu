@@ -11,6 +11,10 @@ typedef DWORD (*PfnQueryWnf)(void* name, void* type, void* scope, DWORD* stamp, 
 typedef DWORD (*Subscribe)(void*, DWORD, DWORD, ULONG_PTR*);
 typedef DWORD (*Complete)(void*, ULONG_PTR, DWORD, DWORD, void*, DWORD);
 typedef DWORD (*Unsubscribe)(void*);
+typedef DWORD (*RegisterChange)(void (*)(void*), void*, ULONG_PTR*, HANDLE*);
+typedef void (*UnregisterChange)(HANDLE);
+
+static void changed(void* context) { (void)context; }
 
 static int wnf_equal(const unsigned char* a, const unsigned char* b, DWORD n) {
     while (n--) {
@@ -85,6 +89,14 @@ void mainCRTStartup(void) {
     if (query(&name, 0, 0, &stamp, buf, &size) != 0xC0000034u)
         test_fail("wnf: deleted name still queryable\n", 15);
     if (delete_name(&name) != 0xC0000034u) test_fail("wnf: missing delete status\n", 16);
+
+    // Registration must work before any feature configuration update.
+    RegisterChange reg = (RegisterChange)GetProcAddress(ntdll, "RtlRegisterFeatureConfigurationChangeNotification");
+    UnregisterChange unreg = (UnregisterChange)GetProcAddress(ntdll, "RtlUnregisterFeatureConfigurationChangeNotification");
+    HANDLE registration = 0;
+    if (!reg || !unreg || reg(changed, 0, 0, &registration) || !registration)
+        test_fail("wnf: feature notifications unavailable\n", 19);
+    unreg(registration);
 
     test_out("wnf ok\n");
     ExitProcess(0);
