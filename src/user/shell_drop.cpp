@@ -64,7 +64,7 @@ i32 shell_data(Drop* d) {
 
 __attribute__((ms_abi, no_stack_protector))
 u64 export_files(Drop* d, u32, u64, u64) {
-    // Ask the classic dialog's active Shell view for its selection. Never
+    // Ask the dialog's active Shell view for its selection. Never
     // reconstruct paths from list labels, directory scans or hidden extensions.
     using ActiveView = i32 (__attribute__((ms_abi)) *)(void*, void*);
     using ItemObject = i32 (__attribute__((ms_abi)) *)(void*, u32, const u32*, void*);
@@ -229,7 +229,14 @@ u64 offer_host_drag(Call& c, u64 capture, u64 origin, u64 previous) {
     auto list = lookup(origin).window;
     auto view = lookup(list.parent).window;
     auto dialog = lookup(view.parent).window;
-    if (list.tid != t_self->tid || list.class_name != u"SysListView32" ||
+    // DirectUI reparents the view into the browser's control host after
+    // creation. Follow only same-thread child links, never popup owners.
+    if (list.class_name == u"DirectUIHWND") {
+        for (unsigned i = 0; i < 8 && dialog.atom != 0x8002 && dialog.tid == t_self->tid &&
+                             (dialog.style & 0x40000000) && dialog.parent; ++i)
+            dialog = lookup(dialog.parent).window;
+    }
+    if (list.tid != t_self->tid || (list.class_name != u"SysListView32" && list.class_name != u"DirectUIHWND") ||
         view.tid != t_self->tid || view.class_name != u"SHELLDLL_DefView" ||
         dialog.tid != t_self->tid || dialog.atom != 0x8002) {
         begin();
@@ -245,6 +252,7 @@ u64 offer_host_drag(Call& c, u64 capture, u64 origin, u64 previous) {
     dialog.hwnd = ptr;
     dialog.proc = reinterpret_cast<u64>(export_files);
     return call_window_proc(c, dialog, 0, 0, 0, [ptr, begin, previous](Call&, u64 count) {
+        LOG_TRACE("[shell] drag selection %u", u32(count));
         auto& vm = AddressSpace::get();
         std::vector<std::u16string> files;
         if (count && count <= 256 && vm.readable(ptr, sizeof(Drop))) {
