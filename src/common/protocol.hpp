@@ -24,6 +24,10 @@ enum class QueueOp : u32 {
     SetEventHook, UnhookEvent, NotifyEvent
 };
 
+// Uncaptured hardware moves only. OLE uses the cookie for a target HWND
+// (or UINT64_MAX for a miss), and PostMessage has no input side effects.
+constexpr u64 cursor_motion_cookie = UINT64_MAX - 1;
+
 struct PostedMessage {
     u32 message = 0, time = 0;
     u64 wparam = 0, lparam = 0;

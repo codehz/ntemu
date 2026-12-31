@@ -113,6 +113,13 @@ public:
         }
         return 0;
     }
+    u32 cursor_shape(u64 handle) const {
+        for (auto& icon : view_->icons) {
+            if (!icon.handle) break;
+            if (icon.handle == handle && icon.type == 1) return icon.id;
+        }
+        return 0;
+    }
     u32 create_event_hook(u64 tid);
     void release_event_hook(u32 handle) { release(u16(handle)); }
     void set_event_mask(u32 mask) { __atomic_store_n(&view_->win_event_mask, mask, __ATOMIC_RELEASE); }

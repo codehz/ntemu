@@ -74,8 +74,17 @@ private:
         bool nonclient = false;
         bool operator==(const PointerTarget&) const = default;
     } pointer, leave_target;
+    int cursor_hit = 0;
+    bool cursor_override = false;
+    struct CursorProjection {
+        u64 projection = 0;
+        u32 shape = 32512;
+        bool override_edges = false;
+        bool operator==(const CursorProjection&) const = default;
+    } shown_cursor;
+    void update_cursor(Server&, NtSession&);
     void check_leave(NtSession&);
-    void point_at(NtSession&, u64 hwnd, int hit);
+    void point_at(Server&, NtSession&, u64 hwnd, int hit);
     WindowReply track_mouse(NtSession&, Conn&, const WindowRequest&);
     struct Click {
         u64 hwnd;

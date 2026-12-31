@@ -468,6 +468,11 @@ struct ServerTimer : Object {
 u32 input_tick();
 
 struct MessageQueue;
+struct QueueCursor {
+    u64 handle = 0;
+    u32 shape = 32512;
+    i32 show_count = 0;
+};
 
 struct NtSession {
     u32 id;
@@ -478,6 +483,7 @@ struct NtSession {
     WindowStore windows{};
     AtomTable& atoms() { return windows.atoms; }
     std::map<u64, std::shared_ptr<MessageQueue>> queues{};
+    QueueCursor& cursor(u64 tid);
     struct EventHook {
         u64 pid, tid, procedure;
         u32 first, last, filter_pid, filter_tid, flags, mask;

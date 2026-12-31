@@ -10,6 +10,9 @@ enum ClipboardInput : i32 {
     ClipCount, ClipEnum, ClipOwner, ClipWindow, ClipSequence
 };
 
+// WindowOp::Input, index 3. The lower selectors handle position and tracking.
+enum CursorRequest : u32 { CursorGet = 5, CursorSet, CursorDefault, CursorShow };
+
 enum class WindowOp : u32 {
     Create, Lookup, Destroy, Children, Enumerate, Find, GetLong, SetLong,
     GetProp, SetProp, RemoveProp, SetText, SetParent, Position, Display, Input, Monitor, Ready,

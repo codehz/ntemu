@@ -138,6 +138,7 @@ void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) co
 // Bind the compositor hit to the dequeued event, not the latest packet:
 // the pointer may already have moved when OLE calls WindowFromPoint.
 void Presentation::record_pointer_target(const PostedMessage& msg) {
+    if (msg.cookie == cursor_motion_cookie) return;
     if (!capture || msg.hwnd != capture || !ole_capture) return;
     drag_hit = {msg.cookie, msg.x, msg.y};
 }
@@ -171,6 +172,8 @@ void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
         send(srv, p);
         capture_surface = surface;
     }
+    cursor_override = false;
+    update_cursor(srv, session);
     if (old) post(session, old, 0x215, 0, next);
     if (old) check_leave(session);
 }
@@ -193,8 +196,35 @@ void Presentation::check_leave(NtSession& session) {
     leave_target = {};
 }
 
-void Presentation::point_at(NtSession& session, u64 hwnd, int hit) {
-    pointer = {hit ? hwnd : 0, hit > 1};
+void Presentation::update_cursor(Server& srv, NtSession& session) {
+    // A queue can change its cursor before it has a window. Only the queue
+    // under the pointer (or holding capture) controls the visible cursor.
+    auto target = session.windows.get(capture ? capture : pointer.hwnd);
+    if (!target) return;
+    auto hwnd = capture ? capture_surface : root(session.windows, target->hwnd);
+    auto view = views.find(hwnd);
+    if (view == views.end() || !view->second.mapped) return;
+    auto& cursor = session.cursor(target->tid);
+    u32 shape = cursor.show_count < 0 ? 0 : cursor.shape;
+    CursorProjection next{view->second.projection, shape, capture || cursor_override || !shape};
+    if (shown_cursor == next) return;
+    shown_cursor = next;
+    DisplayPacket p{};
+    p.kind = DisplayPacket::Cursor;
+    p.hwnd = hwnd;
+    p.wp = shape;
+    p.flags = next.override_edges;
+    send(srv, p);
+}
+
+void Presentation::point_at(Server& srv, NtSession& session, u64 hwnd, int hit) {
+    PointerTarget next{hit ? hwnd : 0, hit > 1};
+    if (pointer != next || cursor_hit != hit) {
+        pointer = next;
+        cursor_hit = hit;
+        cursor_override = false;
+        update_cursor(srv, session);
+    }
     check_leave(session);
 }
 
@@ -302,6 +332,29 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             if (next) post(session, next, 6, 1, old);
         }
     } else if (req.index == 3) {
+        if (req.flags >= CursorGet && req.flags <= CursorShow) {
+            auto& cursor = session.cursor(conn.tid);
+            reply.value = cursor.handle;
+            if (req.flags == CursorGet) return reply;
+            auto owner = session.windows.get(capture ? capture : pointer.hwnd);
+            bool current = owner && owner->tid == conn.tid;
+            if (req.flags == CursorShow) {
+                cursor.show_count += req.value ? 1 : -1;
+                reply.value = u32(cursor.show_count);
+            } else {
+                auto handle = req.value;
+                auto shape = handle ? session.user_table->cursor_shape(handle) : 0;
+                if (handle && !shape) {
+                    reply.error = 1402; // ERROR_INVALID_CURSOR_HANDLE
+                    return reply;
+                }
+                cursor.handle = handle;
+                cursor.shape = shape;
+                if (current) cursor_override = req.flags == CursorSet && pointer.nonclient;
+            }
+            if (current) update_cursor(srv, session);
+            return reply;
+        }
         if (req.flags == 4) return track_mouse(session, conn, req);
         if (set) {
             cursor_outside = false;
@@ -340,7 +393,7 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
                 break;
             }
             if (!set) return reply;
-            point_at(session, reply.value, hit);
+            point_at(srv, session, reply.value, hit);
             DisplayPacket p{};
             p.kind = DisplayPacket::Warp;
             p.hwnd = root(session.windows, active);
@@ -404,7 +457,7 @@ WindowReply Presentation::monitor(NtSession& session, const WindowRequest& req) 
 
 void Presentation::lost(Server& srv, NtSession& session, u64 hwnd) {
     if (pointer.hwnd == hwnd || (pointer.hwnd && root(session.windows, pointer.hwnd) == hwnd))
-        point_at(session, 0, 0);
+        point_at(srv, session, 0, 0);
     if (click.hwnd == hwnd) click = {};
     if (focus == hwnd) focus = 0;
     if (active == hwnd) set_active(session, 0);
@@ -535,7 +588,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
     }
     if (msg == 0x2a3) {
         // Host surfaces contain a whole tree of guest HWNDs, not just the root.
-        if (root(session.windows, pointer.hwnd) == p.hwnd) point_at(session, 0, 0);
+        if (root(session.windows, pointer.hwnd) == p.hwnd) point_at(srv, session, 0, 0);
         return;
     }
     if (msg >= 0x200 && msg <= 0x20e) {
@@ -559,7 +612,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             // Wayland knows the actual top-level under the pointer. Never
             // re-hit-test against guessed desktop positions after enqueue.
             int hit = (p.flags & DisplayPacket::DragOutside) ? 0 : mouse_target(session, w, cursor_x, cursor_y);
-            point_at(session, hit ? w->hwnd : 0, hit);
+            point_at(srv, session, hit ? w->hwnd : 0, hit);
             u64 target = hit ? w->hwnd : 0;
             auto rect = session.user_table->screen_rect(held->hwnd);
             auto frame = frame_insets(*held);
@@ -584,7 +637,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
         }
         // Capture redirects delivery, not the physical client/nonclient boundary.
         int hit = mouse_target(session, w, cursor_x, cursor_y);
-        point_at(session, w->hwnd, hit);
+        point_at(srv, session, w->hwnd, hit);
         if (held) {
             w = held;
             hit = 1;

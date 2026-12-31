@@ -104,6 +104,7 @@ bool matches(u32 msg, u32 first, u32 last) {
 // The server serializes the empty check and arming. Only the owner can drain
 // or rearm; its client waits on the borrowed event outside the server loop.
 struct MessageQueue {
+    QueueCursor cursor;
     // A send stays on both queues through callback completion. Weak links
     // let either thread exit even when sends form a cycle.
     struct Incoming {
@@ -356,6 +357,11 @@ void NtSession::notify_event(const Conn& source, u32 event, u64 hwnd, i32 object
 void ensure_window_queue(NtSession& session, u64 tid) {
     auto& slot = session.queues[tid];
     if (!slot) slot = std::make_shared<MessageQueue>();
+}
+
+QueueCursor& NtSession::cursor(u64 tid) {
+    ensure_window_queue(*this, tid);
+    return queues.at(tid)->cursor;
 }
 
 void clear_window_paint(NtSession& session, u64 tid, u64 hwnd) {

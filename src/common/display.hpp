@@ -1,6 +1,7 @@
 #pragma once
 #include "nt.hpp"
 #include "window.hpp"
+#include "cursor.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +21,8 @@ struct DisplayPacket {
     static constexpr u32 CaptionAlpha = 1; // Pixels: premultiplied top corners, XRGB elsewhere.
     static constexpr u32 LayeredAlpha = 2; // Pixels: premultiplied ARGB throughout.
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
-                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop, Composition };
+                      Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop, Composition,
+                      Cursor }; // wp: IDC ordinal (0 hides); flags: override host resize edges
     static constexpr u32 DragSurface = 2, DragOutside = 4; // Message: compositor DND coordinates
     Kind kind;
     WindowRole role;

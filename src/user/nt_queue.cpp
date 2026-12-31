@@ -11,6 +11,7 @@
 #include "frame.hpp"
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
+#include "protocol.hpp"
 
 namespace nt {
 void input_message(PostedMessage& msg);
@@ -172,6 +173,18 @@ NTSYS(NtUserCallNextHookEx) {
     return filter_message(c, current_mouse, c.arg32(0), c.arg(1), gp<void>(c.arg(2)), true);
 }
 
+// The hook has accepted a removed move. Send WM_SETCURSOR before returning
+// the original MSG, but never for PostMessage, capture, or OLE drag motion.
+u64 mouse_motion(Call& c, const PostedMessage& m) {
+    u32 edge = m.message == 0xa0 ? u16(m.wparam) : 0;
+    if (m.cookie != cursor_motion_cookie) return frame_motion(c, m.hwnd, edge);
+    auto target = lookup(m.hwnd);
+    if (target.error || target.window.tid != t_self->tid) return 1;
+    u32 lp = (0x200u << 16) | (edge ? edge : 1); // WM_MOUSEMOVE and HT*
+    return call_window_proc(c, target.window, 0x20, m.hwnd, lp,
+        [hwnd = m.hwnd, edge](Call& next, u64) { return frame_motion(next, hwnd, edge); });
+}
+
 u64 receive(Call& c, bool blocking) {
     const u32 error = blocking ? UINT32_MAX : 0;
     u64 hwnd = c.arg(1);
@@ -235,15 +248,14 @@ u64 receive(Call& c, bool blocking) {
                 const u32 hit = m.message < 0x200 ? u16(m.wparam) : 1;
                 MouseHook event{m.x, m.y, m.hwnd, hit, 0, 0, u32(m.wparam) & 0xffff0000u, 0};
                 return filter_message(c, true, removed ? 0 : 3, m.message, &event, false,
-                    [blocking, removed, msg, hit](Call& next, u64 eaten) -> u64 {
+                    [blocking, removed, m](Call& next, u64 eaten) -> u64 {
                         if (eaten) return removed ? receive(next, blocking) : 0;
-                        if (removed && (msg.message == 0xa0 || msg.message == 0x200))
-                            return frame_motion(next, msg.hwnd, msg.message == 0xa0 ? hit : 0);
+                        if (removed && (m.message == 0xa0 || m.message == 0x200)) return mouse_motion(next, m);
                         return 1;
                     });
             }
-            if (removed && (m.message == 0xa0 || m.message == 0x200 || m.message == 0x2a2))
-                return frame_motion(c, m.hwnd, m.message == 0xa0 ? u16(m.wparam) : 0);
+            if (removed && (m.message == 0xa0 || m.message == 0x200)) return mouse_motion(c, m);
+            if (removed && m.message == 0x2a2) return frame_motion(c, m.hwnd, 0);
             if (removed && m.message == 0x15 && m.hwnd && m.cookie) {
                 auto target = lookup(m.hwnd);
                 if (!target.error && target.window.tid == t_self->tid)

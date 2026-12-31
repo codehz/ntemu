@@ -24,6 +24,18 @@ public:
     wl_surface* drag_origin{};
     wl_surface* drag_target{};
     u32 enter_serial{};
+    wl_surface* hovered_surface() const { return hover; }
+    // Re-apply the cursor for the current hover without sending a mouse
+    // message. Used when a Cursor packet arrives for the hovered window.
+    void refresh_cursor() {
+        if (drag_origin || !hover || !pointer || !update_cursor) return;
+        u32 dpi;
+        auto hwnd = lookup(hover, dpi);
+        if (!hwnd) return;
+        x = std::floor(wl_fixed_to_double(surface_x) * dpi / 96);
+        y = std::floor(wl_fixed_to_double(surface_y) * dpi / 96);
+        update_cursor(pointer, enter_serial, hwnd, x, y);
+    }
 private:
     using Clock = std::chrono::steady_clock;
     using Ms = std::chrono::milliseconds;

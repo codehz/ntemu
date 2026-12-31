@@ -2,6 +2,9 @@
 
 #define API __declspec(dllimport)
 API HANDLE LoadCursorW(HANDLE, const WORD*);
+API HANDLE SetCursor(HANDLE);
+API HANDLE GetCursor(void);
+API int ShowCursor(BOOL);
 API HANDLE LoadIconW(HANDLE, const WORD*);
 API HANDLE LoadImageW(HANDLE, const WORD*, unsigned, int, int, unsigned);
 API BOOL DestroyCursor(HANDLE);
@@ -50,8 +53,34 @@ void mainCRTStartup(void) {
     CHECK(!LoadIconW(0, RES(32649)));
     CHECK(!LoadCursorW(0, RES(1234)));
 
+    HANDLE previous = GetCursor();
+    CHECK(SetCursor(arrow) == previous && GetCursor() == arrow);
+    CHECK(SetCursor(hand) == arrow && SetCursor(hand) == hand);
+    CHECK(!SetCursor((HANDLE)((ULONG_PTR)hand ^ 0x10000)) && GetLastError() == 1402);
+    CHECK(GetCursor() == hand && SetCursor(0) == hand && !GetCursor());
+    CHECK(!SetCursor(arrow) && GetCursor() == arrow);
+    int hidden = ShowCursor(0);
+    CHECK(ShowCursor(0) == hidden - 1 && GetCursor() == arrow);
+    CHECK(ShowCursor(1) == hidden && ShowCursor(1) == hidden + 1);
+    CHECK(SetCursor(previous) == arrow);
+
     HANDLE menu = CreateMenu();
     CHECK(menu && !DestroyIcon(menu) && IsMenu(menu));
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    instance = GetModuleHandleW(0);
+    wc.hInstance = instance;
+    wc.hCursor = hand;
+    wc.lpszClassName = L"CursorWindow";
+    CHECK(RegisterClassExW(&wc));
+    HANDLE target = create_window(wc.lpszClassName, L"", 0);
+    SetCursor(arrow);
+    SendMessageW(target, 0x20, (ULONG_PTR)target, 0x02000001); // WM_SETCURSOR, HTCLIENT
+    CHECK(GetCursor() == hand);
+    SendMessageW(target, 0x20, (ULONG_PTR)target, 0x02000002); // HTCAPTION
+    CHECK(GetCursor() == arrow);
+    CHECK(DestroyWindow(target));
     register_class(L"IconWindow", DefWindowProcW);
     HANDLE hwnd = create_window(L"IconWindow", L"", 0);
     CHECK(!GetWindowContextHelpId(hwnd) && SetWindowContextHelpId(hwnd, 0x80001001));

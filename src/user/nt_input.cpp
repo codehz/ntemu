@@ -7,6 +7,7 @@
 #include "syscall.hpp"
 #include "message_internal.hpp"
 #include "user_thread.hpp"
+#include "user_cursor.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
@@ -114,6 +115,19 @@ NTSYS(NtUserReleaseCapture) { return change(Capture, 0, true); }
 NTSYS(NtUserSetActiveWindow) { return change(Active, c.arg(0)); }
 NTSYS(NtUserSetForegroundWindow) { return change(Active, c.arg(0), true); }
 NTSYS(NtUserGetForegroundWindow) { return query(Active).value; }
+
+u64 cursor_request(CursorRequest action, u64 value = 0) {
+    WindowRequest request{WindowOp::Input};
+    request.index = Cursor;
+    request.flags = action;
+    request.value = value;
+    auto reply = client().window(request);
+    return reply.error ? fail(reply.error) : reply.value;
+}
+
+NTSYS(NtUserGetCursor) { return cursor_request(CursorGet); }
+NTSYS(NtUserSetCursor) { return cursor_request(CursorSet, c.arg(0)); }
+NTSYS(NtUserShowCursor) { return cursor_request(CursorShow, c.arg32(0)); }
 
 struct CursorPoint { i32 x, y; };
 
@@ -246,6 +260,18 @@ NTSYS(NtUserTranslateMessage) {
 }
 
 }  // namespace
+
+void default_cursor(const WindowInfo& w, int hit) {
+    if (hit == 1) {
+        if (w.class_cursor) cursor_request(CursorDefault, w.class_cursor);
+        return;
+    }
+    // HTLEFT..HTBOTTOMRIGHT. The host keeps its directional edge cursor
+    // while GetCursor reports the matching Windows bidirectional handle.
+    static constexpr u32 sizes[] = {32644, 32644, 32645, 32642, 32643, 32645, 32643, 32642};
+    auto id = hit >= 10 && hit <= 17 ? sizes[hit - 10] : 32512;
+    if (auto handle = client().system_icon(1, id)) cursor_request(CursorDefault, handle);
+}
 
 u64 input_state(u32 index) { return query(index).value; }
 void refresh_input() { refresh(); }

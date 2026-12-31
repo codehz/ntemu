@@ -33,6 +33,8 @@ typedef struct {
 } MSG;
 
 __declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) HANDLE LoadCursorW(HANDLE, const WORD*);
+__declspec(dllimport) HANDLE SetCursor(HANDLE);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, unsigned, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetClientRect(HANDLE, RECT*);
 __declspec(dllimport) BOOL GetWindowRect(HANDLE, RECT*);
@@ -248,8 +250,16 @@ static void check_frame(void) {
     check_geometry(frame, 0);
 }
 
+static HANDLE arrow_cursor, hand_cursor, wait_cursor;
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     switch (msg) {
+    case 0x20: // WM_SETCURSOR: clickable child, ordinary client, native frame.
+        if (wp == (ULONG_PTR)hwnd && (WORD)lp == 1) {
+            SetCursor(hwnd == tile ? (clicked ? wait_cursor : hand_cursor) : arrow_cursor);
+            return 1;
+        }
+        break;
     case 0xa1: // Report real sizing presses without starting a modal drag under Xvfb.
         if (hwnd == frame && composited && resize_probe && wp >= 10 && wp <= 17) {
             char text[] = "hit 10\n";
@@ -286,8 +296,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         redraw(tile);
         return 0;
     case WM_LBUTTONDOWN:
+        if (hwnd == tile) SetCursor(0);
         clicked = !clicked;
         redraw(tile);
+        return 0;
+    case 0x202: // WM_LBUTTONUP: restore even if the pointer never moved.
+        if (hwnd == tile) SetCursor(clicked ? wait_cursor : hand_cursor);
         return 0;
     case WM_CLOSE:
         CHECK(DestroyWindow(hwnd));
@@ -328,6 +342,10 @@ static BOOL interactive_mode(void) {
 
 void mainCRTStartup(void) {
     BOOL interactive = interactive_mode();
+    arrow_cursor = LoadCursorW(0, (const WORD*)32512);
+    hand_cursor = LoadCursorW(0, (const WORD*)32649);
+    wait_cursor = LoadCursorW(0, (const WORD*)32514);
+    CHECK(arrow_cursor && hand_cursor && wait_cursor);
     register_class(frame_class, proc);
     register_class(tile_class, proc);
     frame = CreateWindowExW(0, frame_class, L"ntemu - press a key or click",

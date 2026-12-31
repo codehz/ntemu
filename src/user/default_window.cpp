@@ -2,6 +2,7 @@
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
 #include "user_thread.hpp"
+#include "user_cursor.hpp"
 #include "vm.hpp"
 #include "gdi/gdi.hpp"
 #include "frame.hpp"
@@ -78,6 +79,24 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
     if (message >= 0x132 && message <= 0x138) return default_control_brush(wp, message);
     auto& vm = AddressSpace::get();
     switch (message) {
+        case 0x20: { // WM_SETCURSOR: ancestors may override the target's class cursor.
+            auto hit = i16(lp);
+            if (window.parent && !(hit >= 10 && hit <= 17)) {
+                auto parent = lookup(window.parent);
+                if (!parent.error && parent.window.tid == t_self->tid) {
+                    return call_window_proc(c, parent.window, message, wp, lp,
+                        [hwnd = window.hwnd, wp, hit](Call&, u64 handled) -> u64 {
+                            if (handled) return 1;
+                            if (wp != hwnd) return 0;
+                            auto target = lookup(hwnd);
+                            if (!target.error) default_cursor(target.window, hit);
+                            return 0;
+                        });
+                }
+            }
+            if (wp == window.hwnd) default_cursor(window, hit);
+            return 0;
+        }
         case 0x55: // WM_NOTIFYFORMAT: NF_QUERY for a Unicode parent
             return lp == 3 ? 2 : 0; // NFR_UNICODE
         case 0x100: // WM_KEYDOWN

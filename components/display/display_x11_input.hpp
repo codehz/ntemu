@@ -4,6 +4,7 @@
 #include "display_keyboard.hpp"
 #include "display_xim.hpp"
 #include <cstdlib>
+#include <map>
 #include <xcb/xcb.h>
 #ifdef HAVE_XCB_CURSOR
 #include <xcb/xcb_cursor.h>
@@ -31,6 +32,8 @@ class XInput {
     u32 extra_buttons = 0;
     xcb_cursor_t cursors[11]{}; // DND effects, then HTLEFT through HTBOTTOMRIGHT
     bool cursors_loaded = false;
+    std::map<u32, xcb_cursor_t> app_cursors; // IDC ordinal (0 hides) to host cursor
+    bool dragging = false; // OLE DND owns the active grab cursor until restored
 
     void load_cursors([[maybe_unused]] xcb_screen_t* screen) {
         cursors_loaded = true;
@@ -72,6 +75,70 @@ class XInput {
             else cursors[i] = id;
         }
         xcb_close_font(conn, font);
+    }
+
+    xcb_cursor_t glyph_cursor(u16 glyph) {
+        auto font = xcb_generate_id(conn);
+        if (auto* error = xcb_request_check(conn, xcb_open_font_checked(conn, font, 6, "cursor"))) {
+            std::free(error);
+            return 0;
+        }
+        auto id = xcb_generate_id(conn);
+        auto request = xcb_create_glyph_cursor_checked(conn, id, font, font, glyph, glyph + 1,
+                                                         0, 0, 0, 65535, 65535, 65535);
+        xcb_close_font(conn, font);
+        if (auto* error = xcb_request_check(conn, request)) { std::free(error); return 0; }
+        return id;
+    }
+
+    // 1x1 empty source and mask: a cursor the compositor draws as nothing.
+    xcb_cursor_t blank_cursor(xcb_screen_t* screen) {
+        auto pixmap = xcb_generate_id(conn);
+        auto request = xcb_create_pixmap_checked(conn, 1, pixmap, screen->root, 1, 1);
+        if (auto* error = xcb_request_check(conn, request)) { std::free(error); return 0; }
+        // Pixmaps have undefined initial contents. Clear the mask explicitly.
+        auto gc = xcb_generate_id(conn);
+        const u32 clear = XCB_GX_CLEAR;
+        xcb_create_gc(conn, gc, pixmap, XCB_GC_FUNCTION, &clear);
+        const xcb_rectangle_t pixel{0, 0, 1, 1};
+        xcb_poly_fill_rectangle(conn, pixmap, gc, 1, &pixel);
+        xcb_free_gc(conn, gc);
+        auto id = xcb_generate_id(conn);
+        auto made = xcb_create_cursor_checked(conn, id, pixmap, pixmap, 0, 0, 0, 65535, 65535, 65535, 0, 0);
+        xcb_free_pixmap(conn, pixmap);
+        if (auto* error = xcb_request_check(conn, made)) { std::free(error); return 0; }
+        return id;
+    }
+
+    xcb_cursor_t app_cursor_load(xcb_screen_t* screen, u32 id) {
+        if (id == 32512) return XCB_NONE; // Inherit the desktop arrow.
+        auto [it, inserted] = app_cursors.try_emplace(id, 0);
+        if (!inserted) return it->second;
+        xcb_cursor_t cursor = 0;
+        if (id == 0) cursor = blank_cursor(screen);
+        else {
+            auto style = cursor_style(id);
+#ifdef HAVE_XCB_CURSOR
+            xcb_cursor_context_t* theme = nullptr;
+            if (xcb_cursor_context_new(conn, screen, &theme) == 0) {
+                cursor = xcb_cursor_load_cursor(theme, style.name);
+                if (!cursor) cursor = xcb_cursor_load_cursor(theme, style.alias);
+                xcb_cursor_context_free(theme);
+            }
+#endif
+            if (!cursor) cursor = glyph_cursor(style.glyph);
+        }
+        it->second = cursor;
+        return cursor;
+    }
+
+    // Window attributes always track the value; the active grab follows only
+    // when a DND effect does not own it, so an app cursor never clobbers the
+    // OLE icon (the window attribute is picked up when the grab restores).
+    void apply_cursor(xcb_window_t xid, xcb_cursor_t id) {
+        xcb_change_window_attributes(conn, xid, XCB_CW_CURSOR, &id);
+        if (grabbed == xid && !dragging)
+            xcb_change_active_pointer_grab(conn, id, XCB_CURRENT_TIME, pointer_mask);
     }
 
     void reload() {
@@ -179,18 +246,20 @@ public:
     XInput& operator=(const XInput&) = delete;
     ~XInput() {
         for (auto cursor : cursors) if (cursor) xcb_free_cursor(conn, cursor);
+        for (auto& [id, cursor] : app_cursors) if (cursor) xcb_free_cursor(conn, cursor);
         xkb_state_unref(state);
         xkb_context_unref(context);
     }
 
-    void frame_cursor(xcb_window_t xid, xcb_screen_t* screen, int edge) {
+    void frame_cursor(xcb_window_t xid, xcb_screen_t* screen, int edge, u32 app_id) {
         if (edge && !cursors_loaded) load_cursors(screen);
-        xcb_cursor_t id = edge ? cursors[3 + edge - 10] : 0;
-        xcb_change_window_attributes(conn, xid, XCB_CW_CURSOR, &id);
+        xcb_cursor_t id = edge ? cursors[3 + edge - 10] : app_cursor_load(screen, app_id);
+        apply_cursor(xid, id);
     }
 
     void drag_cursor(xcb_window_t xid, xcb_screen_t* screen, u64 effect) {
         if (!grabbed || grabbed != xid) return;
+        dragging = effect < 3;
         if (effect < 3 && !cursors_loaded) load_cursors(screen);
         // None restores normal cursor selection without changing the window cursor.
         xcb_cursor_t cursor = effect < 3 ? cursors[effect] : 0;
@@ -200,6 +269,7 @@ public:
     void ungrab() {
         xcb_ungrab_pointer(conn, XCB_CURRENT_TIME);
         grabbed = 0;
+        dragging = false;
     }
 
     void capture(xcb_window_t xid, const DisplayPacket& win, bool enable) {
@@ -215,7 +285,7 @@ public:
         auto* reply = xcb_grab_pointer_reply(conn, cookie, nullptr);
         bool success = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
         std::free(reply);
-        if (success) grabbed = xid;
+        if (success) { grabbed = xid; dragging = false; }
         else {
             capture(grabbed, win, false);
             lost(win);

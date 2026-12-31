@@ -42,6 +42,8 @@ struct XWindow {
     bool configure{}, mapped{}, expose{};
     int actual_width{}, actual_height{};
     int cursor_edge{};
+    u32 cursor_id = 32512; // Current SetCursor ordinal; 0 hides.
+    bool cursor_override = false; // flags 1: explicit, bypasses host resize edges.
     XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
@@ -401,9 +403,15 @@ struct XHost {
             }
             free(pos);
         }
+        if (p.kind == DisplayPacket::Cursor) {
+            w.cursor_id = u32(p.wp);
+            w.cursor_override = p.flags & 1;
+            input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id);
+        }
         if (p.kind == DisplayPacket::Capture) {
             if (!p.wp) drag.lost(w.xid);
             input.capture(w.xid, w.state, p.wp);
+            if (p.wp) input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id);
         }
         if (p.kind == DisplayPacket::DragCursor && p.count) {
             drag.offer(w.xid, p);
@@ -527,9 +535,9 @@ struct XHost {
                 auto event = reinterpret_cast<xcb_motion_notify_event_t*>(e);
                 auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
                 int edge = m.sizing ? frame_edge(m, p.width, p.height, w.dpi.sample(event->event_x),
-                                                   w.dpi.sample(event->event_y)) : 0;
+                                                 w.dpi.sample(event->event_y)) : 0;
                 if (w.cursor_edge != edge) {
-                    input.frame_cursor(target, screen, edge);
+                    if (!w.cursor_override) input.frame_cursor(target, screen, edge, w.cursor_id);
                     w.cursor_edge = edge;
                 }
             }

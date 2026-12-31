@@ -26,6 +26,7 @@ void Presentation::post(NtSession& s, u64 hwnd, u32 message, u64 wp, u64 lp) {
     if (auto w = s.windows.get(hwnd)) {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch());
         PostedMessage msg{message, u32(ms.count()), wp, lp, hwnd};
+        if (!capture && (message == 0x200 || message == 0xa0)) msg.cookie = cursor_motion_cookie;
         stamp_cursor(s, msg);
         post_display_message(s, w->tid, msg);
     }
