@@ -22,7 +22,7 @@ using cm::kUserSid;
 static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; // Medium
 
 
-static std::shared_ptr<Token> current_primary_token() {
+std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
         auto t = std::make_shared<Token>(client().allocate_luid());
         // Native service hosts also request a registry subject without a guest TEB.
@@ -34,8 +34,9 @@ static std::shared_ptr<Token> current_primary_token() {
         std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
         t->logon_reference = std::make_shared<const u64>(t->authentication_id);
         if (g_config.local_system) {
-            t->state.privileges |= 1u << 7; // SeTcbPrivilege
-            t->state.available_privileges |= 1u << 7;
+            constexpr u32 service_privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
+            t->state.privileges |= service_privileges;
+            t->state.available_privileges |= service_privileges;
         } else {
             t->state.groups |= cm::logon_group;
             t->state.available_groups |= cm::logon_group;
@@ -470,6 +471,38 @@ static NTSTATUS check_access(Call& c, bool typed) {
 
 NTSYS(NtAccessCheck) { return check_access(c, false); }
 NTSYS(NtAccessCheckByType) { return check_access(c, true); }
+
+static NTSTATUS audit_access(Call& c, bool typed) {
+    // SeAudit belongs to the server process; evaluate the descriptor against
+    // the impersonated caller, never against that privileged primary token.
+    if (!(current_primary_token()->snapshot().privileges & (1u << 21))) return st::PRIVILEGE_NOT_HELD;
+    auto caller = thread_ref()->impersonation.load();
+    if (!caller) return 0xc000005c; // STATUS_NO_IMPERSONATION_TOKEN
+    if (!caller->level) return 0xc00000a5;
+    const u32 desired = c.arg32(typed ? 6 : 5);
+    const int base = typed ? 11 : 6;
+    if (desired & 0xf0000000) return 0xc00000e6;
+    if (typed && (c.arg32(10) || c.arg32(7) > 1 || (c.arg32(8) & ~1u))) return st::NOT_SUPPORTED;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(base), sizeof(cm::Mapping)) || !vm.writable(c.arg(base+2), sizeof(u32)) ||
+        !vm.writable(c.arg(base+3), sizeof(NTSTATUS)) || !vm.writable(c.arg(base+4), 1)) return st::ACCESS_VIOLATION;
+    std::vector<u8> sd;
+    auto s = cm::capture_security(c.arg(4), sd);
+    if (!ok(s)) return s;
+    if (sd.empty()) return cm::invalid_sd;
+    const auto subject = subject_of(*caller);
+    u32 granted = 0;
+    s = cm::access_check(sd, desired, granted, subject, *gp<cm::Mapping>(c.arg(base)), cm::subject_sid(subject));
+    if (s == cm::invalid_sd) return s;
+    LOG_TRACE("[se] audit access desired=%x granted=%x status=%08x", desired, granted, s);
+    *gp<u32>(c.arg(base+2)) = ok(s) ? granted : 0;
+    *gp<NTSTATUS>(c.arg(base+3)) = s;
+    *gp<u8>(c.arg(base+4)) = 0; // No close-audit subscription.
+    return st::SUCCESS;
+}
+
+NTSYS(NtAccessCheckAndAuditAlarm) { return audit_access(c, false); }
+NTSYS(NtAccessCheckByTypeAndAuditAlarm) { return audit_access(c, true); }
 
 NTSYS(NtDuplicateToken) {
     NTSTATUS s;

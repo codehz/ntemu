@@ -46,6 +46,7 @@ FILES = [
     "cryptsp.dll", "rsaenh.dll", "ncrypt.dll", "ntasn1.dll",
     "keyiso.dll", "ncryptprov.dll", "ncryptsslp.dll", "schannel.dll", "dssenh.dll",
     "lsass.exe", "lsasrv.dll", "lsaadt.dll", "sspisrv.dll", "samsrv.dll",
+    "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "dpapisrv.dll", "dsrole.dll",
     "vbsapi.dll", "wldp.dll", "bcd.dll", "zh-CN/lsasrv.dll.mui",
     "msprivs.dll", "zh-CN/msprivs.dll.mui",
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",

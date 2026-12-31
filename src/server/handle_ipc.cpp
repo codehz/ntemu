@@ -378,12 +378,14 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                          !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
             if (!local && owner->second->identity != io.sid) {
                 auto* host = reservation(listener.owner);
-                if (!io.server_descriptor || !host || !host->ready) return st::ACCESS_DENIED;
+                const bool self = c.pid == listener.owner && is_authority(c.pid);
+                if (!io.server_descriptor || !host || (!host->ready && !self)) return st::ACCESS_DENIED;
                 bool matched = false;
                 auto name = upcase(io.name);
                 for (size_t i = 0; i < std::size(endpoints); ++i) {
                     const auto& ep = endpoints[i];
-                    if (!(host->published & (1u << i)) || name != ep.name) continue;
+                    if (name != ep.name) continue;
+                    if (self ? ep.identity != Identity::Authority : !(host->published & (1u << i))) continue;
                     matched = ep.descriptor_sid.size_bytes() == io.sid.size() &&
                               !std::memcmp(ep.descriptor_sid.data(), io.sid.data(), io.sid.size());
                     break;

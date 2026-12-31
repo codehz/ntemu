@@ -586,7 +586,7 @@ NTSYS(NtAlpcDeleteSecurityContext) {
     return port->security_levels.erase(c.arg(2)) ? st::SUCCESS : st::INVALID_HANDLE;
 }
 
-// Only install a broker-verified interactive caller for a pending request.
+// Only install a broker-verified caller for a pending request.
 // The server checks the connection QoS and returns the original session.
 NTSYS(NtAlpcImpersonateClientOfPort) {
     if (c.arg32(2) > 1) return st::NOT_SUPPORTED;
@@ -603,15 +603,25 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     int fd = -1;
     s = client().ipc(io, fd);
     if (!ok(s)) return s;
-    if (!std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
+    const bool self = header.pid == process().pid;
+    if (!self && !std::ranges::equal(io.sid, cm::kUserSid)) return st::NOT_SUPPORTED;
     auto token = std::make_shared<Token>(client().allocate_luid());
     token->kind = 2;
     token->level = io.security_level;
     token->session_id = io.id;
     token->authentication_id = io.context;
-    token->logon_reference = std::make_shared<const u64>(token->authentication_id);
-    token->state.groups |= cm::logon_group;
-    token->state.available_groups |= cm::logon_group;
+    if (self) {
+        auto primary = current_primary_token();
+        if (io.context != primary->authentication_id || io.sid.size() != primary->user_sid_len ||
+            std::memcmp(io.sid.data(), primary->user_sid, io.sid.size())) return st::ACCESS_DENIED;
+        std::lock_guard lock(primary->mu);
+        token->logon_reference = primary->logon_reference;
+        token->state = primary->state;
+    } else {
+        token->logon_reference = std::make_shared<const u64>(token->authentication_id);
+        token->state.groups |= cm::logon_group;
+        token->state.available_groups |= cm::logon_group;
+    }
     token->user_sid_len = io.sid.size();
     std::memcpy(token->user_sid, io.sid.data(), io.sid.size());
     thread_ref()->impersonation.store(std::move(token));

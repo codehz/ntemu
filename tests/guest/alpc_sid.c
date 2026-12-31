@@ -69,6 +69,10 @@ void mainCRTStartup(void) {
     Object reserved = {sizeof(Object), 0, &commands, 0x40, 0, 0};
     CHECK(NtAlpcCreatePort(&listener, &reserved, &limits) == 0xc0000022);
     CHECK(NtAlpcConnectPort(&port, &monitor, 0, &limits, SYNC_REQUEST, 0, 0, 0, 0, 0, &timeout) == 0xc0000022);
+    WORD sam[] = L"\\RPC Control\\SamSs LPC";
+    String endpoint = {sizeof(sam) - 2, sizeof(sam), sam};
+    Object account = {sizeof(Object), 0, &endpoint, 0x40, 0, 0};
+    CHECK(NtAlpcCreatePort(&listener, &account, &limits) == 0xc0000022);
     DWORD returned = 0;
     CHECK(NtTraceControl(0x18, 0, 0, 0, 0, &returned) == 0xc0000022);
     CHECK(!NtAlpcCreatePort(&listener, &object, &limits));

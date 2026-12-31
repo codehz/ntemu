@@ -64,7 +64,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
     }
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
-    if (host.pid == c.pid) return st::OBJECT_NAME_NOT_FOUND;
+    // Image extensions call their own listeners before publishing readiness.
+    // The normal port lookup and owner/descriptor checks still apply.
+    if (host.pid == c.pid) return authority ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
     if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
     std::shared_ptr<Object> existing;
     auto path = name;
@@ -143,13 +145,20 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
 void Server::publish_authority(Reservation& host) {
     bool manual, signaled;
     if (!authority_ready || ntsync::event_read(authority_ready->sync_fd, manual, signaled) || !signaled) return;
-    for (auto& ep : endpoints) {
+    u32 published = 0;
+    for (size_t i = 0; i < std::size(endpoints); ++i) {
+        const auto& ep = endpoints[i];
         if (ep.identity != Identity::Authority) continue;
         std::u16string path = ep.name;
         std::shared_ptr<Object> obj;
-        if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || !owns_listener(obj->server_obj, host.pid)) return;
+        if (!ok(k.ns().resolve(path, true, true, obj)) || !obj) {
+            if (ep.optional) continue;
+            return;
+        }
+        if (!owns_listener(obj->server_obj, host.pid)) return;
+        published |= 1u << i;
     }
-    host.published = endpoint_mask(Identity::Authority);
+    host.published = published;
     host.mark_ready();
     wake_host(host);
     ss.invalidate_endpoints();

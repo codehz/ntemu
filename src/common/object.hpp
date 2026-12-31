@@ -271,6 +271,7 @@ struct Token : Object {
     }
 };
 
+std::shared_ptr<Token> current_primary_token();
 HandleTable& handles();
 
 template <class T>

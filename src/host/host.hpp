@@ -20,6 +20,7 @@ struct EndpointConfig {
     std::u16string_view service_name{};
     std::span<const u32> descriptor_sid{};
     const char16_t* listener_name = name;
+    bool optional = false;
 };
 inline constexpr char16_t winhttp_endpoint[] = u"\\RPC CONTROL\\NTEMU-WINHTTP";
 // NT SERVICE\Dnscache, as required by DNSAPI's server security descriptor.
@@ -40,6 +41,8 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
     {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
+    {u"\\RPC CONTROL\\SAMSS LPC", {0x12345778, 0xabcd1234, 0x230100ef, 0xac896745, 1},
+     Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\samss lpc", true},
     // Network store change notifications for the image's winnsi.dll.
     {u"\\RPC CONTROL\\NSI", {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1},
      Identity::NetworkService, ServiceKind::Nsi, Execution::Inline, u"NSI", anonymous_logon},

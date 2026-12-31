@@ -8,6 +8,8 @@ __declspec(dllimport) DWORD NtQueryInformationToken(HANDLE, DWORD, void*, DWORD,
 __declspec(dllimport) DWORD NtSetInformationToken(HANDLE, DWORD, void*, DWORD);
 __declspec(dllimport) DWORD NtAdjustGroupsToken(HANDLE, BYTE, void*, DWORD, void*, DWORD*);
 __declspec(dllimport) DWORD NtAccessCheck(void*, HANDLE, DWORD, DWORD*, void*, DWORD*, DWORD*, DWORD*);
+__declspec(dllimport) DWORD NtAccessCheckAndAuditAlarm(void*, void*, void*, void*, void*, DWORD,
+                                                      DWORD*, BYTE, DWORD*, DWORD*, BYTE*);
 typedef DWORD (*QueryAttributes)(HANDLE, void*, DWORD, void*, DWORD, DWORD*);
 
 __declspec(dllimport) DWORD NtAllocateLocallyUniqueId(ULONG_PTR*);
@@ -96,6 +98,9 @@ static void check_logon(HANDLE primary, HANDLE copy) {
     len = sizeof(priv);
     if (NtAccessCheck(sd, copy, 6, mapping, priv, &len, &granted, &status) || status || granted != 6)
         test_fail("logon ACL\n", 18);
+    BYTE close = 0;
+    if (NtAccessCheckAndAuditAlarm(0, 0, 0, 0, sd, 6, mapping, 0, &granted, &status, &close) != 0xc0000061)
+        test_fail("audit requires SeAuditPrivilege\n", 19);
 }
 
 static DWORD __stdcall isolated(void* arg) {

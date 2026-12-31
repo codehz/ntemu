@@ -13,6 +13,7 @@ Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表�
 | `NTSVCS` | LocalSystem | [SCM 管理接口](../src/services/scm_rpc.cpp)和受管 PE 服务的[调度器接口](../src/services/service_control.cpp) |
 | `LSASSPIRPC` | LocalSystem | 原版 `lsass.exe` 加载 `lsasrv.dll` 和 `sspisrv.dll`，接收 SSPICLI 的本地 RPC 调用 |
 | `LSAPOLICYLOOKUP` | LocalSystem | 同一个 `lsass.exe` 发布的策略查询接口。模拟器没有域控制器，不提供域登录 |
+| `SAMSS LPC` | LocalSystem | 镜像 `samsrv.dll` 提供本地 SAMR 账户查询和管理。仅在该进程确实发布端口时可用 |
 | `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
 | `DNSRESOLVER` | NetworkService | [DNS 配置查询](../src/services/dns_rpc.cpp)（`Dnscache`）：网络信息和适配器列表，DNS 服务器来自宿主全局配置，不是完整 DNS 缓存服务 |
 | `NTEMU-WINHTTP` | LocalService | [自动代理决策](../src/services/winhttp_rpc.cpp)（`WinHttpAutoProxySvc`）。按调用进程取代理配置，慢速代理工作交给 worker，等待 PAC 下载不阻塞其他应用查询 SCM。配置与限制见[网络](network.md) |
@@ -32,7 +33,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。无 `ServiceDll` 的可执行服务限空账户或 `LocalSystem` 且无依赖。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
-- **LSASS**：首次访问 LSA 初始化事件或上述两个端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。两个监听端口属于该进程且子系统初始化事件置位后，等待的调用方才会继续。安装镜像缺少组件时没有宿主安全包目录作为后备。该路径不代表已实现完整的 Windows 登录、审计或账户管理。
+- **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。
   桌面令牌由模拟器创建，并未向 Windows 登录账户。因此原版 `GetUserNameExW` 不再返回合成的 `NTEMU\user`，而是报告 `ERROR_NO_SUCH_LOGON_SESSION`（1312）。这也会导致 WinINet 初始化失败，详见[网络](network.md#https-与认证)。
 - **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
   KeyIso 与客户端之间的同登录内存保护只在同一个 ntemu server 内有效。目前每个 server 只有一个桌面登录，不支持同一账户的多个独立登录会话。
