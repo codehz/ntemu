@@ -26,6 +26,8 @@ http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
 
 ## HTTPS 与认证
 
+`extra.schannel` 是离线兼容性测试：在独立实例显式启动原版 KeyIso，打开并释放软件密钥存储提供程序，直接调用镜像的 Schannel 安全包生成 `localhost` 的 ClientHello。测试不加载 `nttls.dll`，不连接服务器，不验证证书或完整握手。需使用包含 `keyiso.dll`、`ncryptprov.dll`、`ncryptsslp.dll`、`schannel.dll` 和 `dssenh.dll` 的 Windows 11 安装模板。这不是普通 SSPI 客户的默认路径。
+
 Windows 自带的 `curl.exe`、WinHTTP 和 WinINet 可经 SSPI、`nttls.dll` 与[宿主 OpenSSL](../src/devices/tls.cpp)建立出站 TLS 连接。默认使用系统 CA；可指定宿主 PEM 文件，例如：
 
 ```bash
