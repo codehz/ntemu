@@ -2,6 +2,8 @@
 #include "nt.hpp"
 
 namespace nt {
+constexpr u32 cursor_max_side = 512;
+
 // Windows stock cursor ordinals, not guest handles. Xcursor/CSS, legacy
 // Xcursor name, and X11 cursor-font glyph for hosts without a theme.
 struct CursorStyle { const char* name; const char* alias; u16 glyph; };

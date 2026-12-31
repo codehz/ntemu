@@ -1,10 +1,18 @@
 #pragma once
 #include <unordered_map>
+#include <memory>
 #include "abi/user_shared.hpp"
 
 namespace nt {
 struct WindowInfo;
 namespace server {
+struct CursorBitmap {
+    int fd = -1;
+    u32 width{}, height{}, x{}, y{};
+    u64 serial{};
+    ~CursorBitmap();
+};
+
 
 // The server loop serializes mutations. Only the initial mapping can write.
 class UserTable {
@@ -124,6 +132,11 @@ public:
     void release_event_hook(u32 handle) { release(u16(handle)); }
     void set_event_mask(u32 mask) { __atomic_store_n(&view_->win_event_mask, mask, __ATOMIC_RELEASE); }
     u32 create_cursor(u64 pid);
+    bool publish_cursor(u64 pid, u64 handle, const std::shared_ptr<CursorBitmap>& image);
+    std::shared_ptr<const CursorBitmap> cursor_bitmap(u64 handle) const {
+        auto it = cursors_.find(handle);
+        return it == cursors_.end() ? nullptr : it->second;
+    }
     bool destroy_cursor(u64 pid, u64 handle);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
@@ -165,6 +178,8 @@ private:
     bool used_blocks_[512]{};
     std::unordered_map<u64, u64> menu_parents_; // submenu handle -> parent; never alias dwMenuData
     std::unordered_map<u64, u16> callproc_heads_; // HWND -> saved procedures, including replaced ones
+    std::unordered_map<u64, std::shared_ptr<const CursorBitmap>> cursors_;
+    u64 next_cursor_ = 1;
     u32 next_ = 1;
     u16 free_ = 0;
 };

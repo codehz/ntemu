@@ -2,6 +2,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <sys/mman.h>
+#include <sys/sendfile.h>
+#include <unistd.h>
+#include "viewporter.h"
 #include <wayland-cursor.h>
 #if __has_include("cursor-shape-v1.h")
 #include "cursor-shape-v1.h"
@@ -9,6 +13,44 @@
 #include "cursor.hpp"
 
 namespace nt {
+// Immutable storage: the compositor retains its mapping after proxy
+// destruction. No need to wait for release before replacing the image.
+struct WaylandBitmap {
+    wl_buffer* buffer{};
+    u64 seq{};
+    int width{}, height{}, hot_x{}, hot_y{};
+    u32 dpi{};
+
+    void clear() {
+        if (buffer) wl_buffer_destroy(buffer);
+        buffer = nullptr;
+    }
+    ~WaylandBitmap() { clear(); }
+    bool load(wl_shm* shm, int fd, const DisplayPacket& p) {
+        if (buffer && seq == p.wp && dpi == p.render_dpi) return true;
+        // libwayland-server maps wl_shm pools read/write. Keep the server's
+        // sealed snapshot private and give the compositor a writable copy.
+        int storage = memfd_create("ntemu-cursor-shm", MFD_CLOEXEC);
+        if (storage < 0) return false;
+        off_t offset = 0;
+        int bytes = p.width * p.height * 4;
+        auto pool = sendfile(storage, fd, &offset, bytes) == bytes ? wl_shm_create_pool(shm, storage, bytes) : nullptr;
+        close(storage);
+        if (!pool) return false;
+        auto next = wl_shm_pool_create_buffer(pool, 0, p.width, p.height, p.width * 4, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        if (!next) return false;
+        clear();
+        buffer = next;
+        seq = p.wp;
+        width = p.width;
+        height = p.height;
+        hot_x = p.x;
+        hot_y = p.y;
+        dpi = p.render_dpi;
+        return true;
+    }
+};
 
 // Bitmap fallback for older compositors and for the separate DND icon surface.
 struct WaylandCursorTheme {
@@ -62,10 +104,14 @@ struct WaylandCursor {
 #endif
     WaylandCursorTheme theme;
     wl_surface* surface{};
+    wl_surface* bitmap_surface{};
+    wp_viewport* bitmap_viewport{};
     u32 serial{}, style{};
+    u64 presented_seq{};
+    u32 presented_dpi{};
     int hit = -1;
 
-    void invalidate() { hit = -1; }
+    void invalidate() { hit = -1; presented_seq = 0; }
 
     void bind(wl_registry* registry, u32 id, const char* type) {
 #if __has_include("cursor-shape-v1.h")
@@ -100,6 +146,8 @@ struct WaylandCursor {
 #if __has_include("cursor-shape-v1.h")
         remove(global);
 #endif
+        if (bitmap_viewport) wp_viewport_destroy(bitmap_viewport);
+        if (bitmap_surface) wl_surface_destroy(bitmap_surface);
         if (surface) wl_surface_destroy(surface);
     }
 
@@ -113,6 +161,38 @@ struct WaylandCursor {
         wl_surface_attach(surface, wl_cursor_image_get_buffer(image), 0, 0);
         wl_surface_damage(surface, 0, 0, image->width / scale, image->height / scale);
         wl_surface_commit(surface);
+    }
+
+    // Hotspots and viewport destinations are surface-local, not output pixels.
+    void set_bitmap_cursor(wl_pointer* ptr, u32 enter, const WaylandBitmap& b,
+                           wl_compositor* compositor, wp_viewporter* viewporter) {
+        if (!bitmap_surface) {
+            bitmap_surface = wl_compositor_create_surface(compositor);
+            if (!bitmap_surface) return;
+            if (viewporter) bitmap_viewport = wp_viewporter_get_viewport(viewporter, bitmap_surface);
+        }
+        int width = b.width, height = b.height;
+        if (bitmap_viewport) {
+            width = std::max(1, density_edge(b.width, b.dpi, 96));
+            height = std::max(1, density_edge(b.height, b.dpi, 96));
+            wp_viewport_set_destination(bitmap_viewport, width, height);
+        } else {
+            int factor = std::max(1u, (b.dpi + 48) / 96);
+            if (width % factor || height % factor) factor = 1;
+            wl_surface_set_buffer_scale(bitmap_surface, factor);
+            width /= factor;
+            height /= factor;
+        }
+        int x = std::min(width - 1, density_edge(b.hot_x, b.width, width));
+        int y = std::min(height - 1, density_edge(b.hot_y, b.height, height));
+        wl_pointer_set_cursor(ptr, enter, bitmap_surface, x, y);
+        wl_surface_attach(bitmap_surface, b.buffer, 0, 0);
+        wl_surface_damage(bitmap_surface, 0, 0, width, height);
+        wl_surface_commit(bitmap_surface);
+        presented_seq = b.seq;
+        presented_dpi = b.dpi;
+        serial = enter;
+        hit = -1;
     }
 
 #if __has_include("cursor-shape-v1.h")
@@ -147,7 +227,14 @@ struct WaylandCursor {
     }
 #endif
 
-    void set(wl_pointer* ptr, u32 enter, int edge, u32 id, u32 scale120, wl_compositor* compositor, wl_shm* shm) {
+    void set(wl_pointer* ptr, u32 enter, int edge, u32 id, u32 scale120, wl_compositor* compositor,
+             wl_shm* shm, const WaylandBitmap& bitmap, wp_viewporter* viewporter) {
+        if (!edge && bitmap.buffer) {
+            if (presented_seq == bitmap.seq && presented_dpi == bitmap.dpi && serial == enter) return;
+            set_bitmap_cursor(ptr, enter, bitmap, compositor, viewporter);
+            return;
+        }
+        presented_seq = 0;
         // An edge and an application shape are mutually exclusive. Zero
         // means hidden only when no host resize edge is active.
         bool changed = serial != enter || hit != edge || (!edge && style != id);

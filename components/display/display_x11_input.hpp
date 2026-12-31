@@ -34,7 +34,6 @@ class XInput {
     bool cursors_loaded = false;
     std::map<u32, xcb_cursor_t> app_cursors; // IDC ordinal (0 hides) to host cursor
     bool dragging = false; // OLE DND owns the active grab cursor until restored
-
     void load_cursors([[maybe_unused]] xcb_screen_t* screen) {
         cursors_loaded = true;
 #ifdef HAVE_XCB_CURSOR
@@ -251,9 +250,9 @@ public:
         xkb_context_unref(context);
     }
 
-    void frame_cursor(xcb_window_t xid, xcb_screen_t* screen, int edge, u32 app_id) {
+    void frame_cursor(xcb_window_t xid, xcb_screen_t* screen, int edge, u32 app_id, xcb_cursor_t bitmap) {
         if (edge && !cursors_loaded) load_cursors(screen);
-        xcb_cursor_t id = edge ? cursors[3 + edge - 10] : app_cursor_load(screen, app_id);
+        xcb_cursor_t id = edge ? cursors[3 + edge - 10] : bitmap ? bitmap : app_cursor_load(screen, app_id);
         apply_cursor(xid, id);
     }
 

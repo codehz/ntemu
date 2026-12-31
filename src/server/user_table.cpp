@@ -7,6 +7,8 @@
 #include "system_colors.hpp"
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include "cursor.hpp"
 #include <unistd.h>
 
 #include "log.hpp"
@@ -257,6 +259,23 @@ u32 UserTable::create_cursor(u64 pid) {
     return handle;
 }
 
+CursorBitmap::~CursorBitmap() { if (fd >= 0) close(fd); }
+
+bool UserTable::publish_cursor(u64 pid, u64 handle, const std::shared_ptr<CursorBitmap>& image) {
+    if (!offset(handle, UserShared::cursor_type) || view_->entries[u16(handle)].owner != pid ||
+        view_->private_cursors[u16(handle)] != handle || cursors_.contains(handle)) return false;
+    if (image->width > cursor_max_side || image->height > cursor_max_side ||
+        image->x >= image->width || image->y >= image->height) return false;
+    constexpr int required = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
+    int seals = fcntl(image->fd, F_GET_SEALS);
+    struct stat st{};
+    if (seals < 0 || (seals & required) != required || fstat(image->fd, &st) < 0 ||
+        st.st_size != off_t(image->width * image->height * 4)) return false;
+    image->serial = next_cursor_++;
+    cursors_.emplace(handle, image);
+    return true;
+}
+
 bool UserTable::destroy_cursor(u64 pid, u64 handle) {
     if (!offset(handle, UserShared::cursor_type)) return false;
     u16 index = u16(handle);
@@ -488,6 +507,7 @@ void UserTable::release(u16 index) {
     } else if (type == UserShared::callproc_type) {
         view_->callprocs[index] = {};
     } else if (type == UserShared::cursor_type) {
+        cursors_.erase(view_->private_cursors[index]);
         view_->private_cursors[index] = 0;
     } else if (type == UserShared::menu_type) {
         menu_parents_.erase(view_->menus[index].handle);

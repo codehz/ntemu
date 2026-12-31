@@ -3,6 +3,7 @@
 #include <unordered_map>
 #include "boot.hpp"
 #include "gdi_objects.hpp"
+#include "cursor.hpp"
 #include "gdi_raster.hpp"
 #include "raster_color.hpp"
 #include "raster_clip.hpp"
@@ -388,6 +389,8 @@ struct Icon {
 };
 std::unordered_map<u64, Icon> icons;
 
+constexpr u32 premultiply_icon(u32 p);
+
 NTSYS(NtUserCreateEmptyCursorObject) {
     auto handle = client().create_cursor();
     if (handle) {
@@ -404,19 +407,40 @@ NTSYS(NtUserSetCursorIconDataEx) {
     auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
     auto mask = lookup_bitmap(data.mask), color = lookup_bitmap(data.color);
-    if (it == icons.end() || it->second.width || !mask || !color || mask == color ||
-        mask->width != color->width || mask->height != 2 * color->height || mask->dib || color->dib ||
-        !mask->monochrome || color->monochrome || (data.mask | data.color) & 0x800000) return 0;
+    if (it == icons.end() || it->second.width || (data.type != 1 && data.type != 3) ||
+        !mask || mask->dib || !mask->monochrome || (mask->height & 1) ||
+        (data.mask | data.color) & 0x800000) return 0;
+    int width = mask->width, height = mask->height / 2;
+    if (width <= 0 || height <= 0 || data.width != u32(width) || data.double_height != u32(mask->height)) return 0;
+    if (data.color && (!color || mask == color || color->dib || color->monochrome ||
+                       width != color->width || height != color->height)) return 0;
+    size_t count = size_t(width) * height;
+    if (mask->bits.size() != 2 * count || (color && color->bits.size() != count)) return 0;
+    bool alpha = color && std::any_of(color->bits.begin(), color->bits.end(), [](u32 p) { return p >> 24; });
+    if (data.type == 1) {
+        if (u32(width) > cursor_max_side || u32(height) > cursor_max_side || data.x >= width || data.y >= height)
+            return 0;
+        // Preserve the original planes for GetIconInfo and DrawIconEx. Host
+        // cursors have no destination XOR; represent inversion as white.
+        std::vector<u32> pixels(count);
+        for (size_t i = 0; i < count; ++i) {
+            u32 p = color ? color->bits[i] : mask->bits[count + i];
+            if (alpha) pixels[i] = premultiply_icon(p);
+            else if (!mono_bit(mask->bits[i]) || mono_bit(p)) pixels[i] = 0xff000000 | p;
+        }
+        if (!client().publish_cursor(c.arg(0), width, height, data.x, data.y, pixels)) return 0;
+    }
     auto& icon = it->second;
     icon.info = {data.type == 3, data.x, data.y, 0, 0, 0};
-    icon.width = color->width;
-    icon.height = color->height;
-    // The internal mask stacks AND and XOR planes. Color icons expose only AND.
-    icon.mask.assign(mask->bits.begin(), mask->bits.begin() + color->bits.size());
-    icon.color = color->bits;
-    icon.alpha = std::any_of(icon.color.begin(), icon.color.end(), [](u32 p) { return p >> 24; });
+    icon.width = width;
+    icon.height = height;
+    icon.alpha = alpha;
+    if (color) {
+        icon.mask.assign(mask->bits.begin(), mask->bits.begin() + count);
+        icon.color = std::move(color->bits);
+        remove_object(data.color);
+    } else icon.mask = std::move(mask->bits);
     remove_object(data.mask);
-    remove_object(data.color);
     return 1;
 }
 
@@ -454,17 +478,19 @@ NTSYS(NtUserGetIconInfo) {
     auto clone = [&](const std::vector<u32>& pixels, bool mono) {
         GraphicObject o;
         o.width = icon.width;
-        o.height = icon.height;
+        o.height = mono && icon.color.empty() ? 2 * icon.height : icon.height;
         o.monochrome = mono;
         o.bits = pixels;
         return create_graphic(bitmap, std::move(o));
     };
     info.mask = clone(icon.mask, true);
     if (!info.mask) return 0;
-    info.color = clone(icon.color, false);
-    if (!info.color) { remove_object(info.mask); return 0; }
+    if (!icon.color.empty()) {
+        info.color = clone(icon.color, false);
+        if (!info.color) { remove_object(info.mask); return 0; }
+    }
     std::memcpy(gp<void>(c.arg(1)), &info, sizeof(info));
-    if (c.arg(4)) *gp<u32>(c.arg(4)) = 32;
+    if (c.arg(4)) *gp<u32>(c.arg(4)) = icon.color.empty() ? 1 : 32;
     return 1;
 }
 
@@ -497,7 +523,7 @@ NTSYS(NtUserDrawIconEx) {
             if (!out.visible(i,j)) continue;
             auto k = row + sample_axis(i,dst.l,dst.r,0,icon.width);
             auto& pixel = *out.at(i,j);
-            auto p = icon.color[k];
+            auto p = icon.color.empty() ? icon.mask[size_t(icon.width) * icon.height + k] : icon.color[k];
             if (flags == 3 && icon.alpha) pixel = source_over(premultiply_icon(p),pixel,0x01ff0000);
             else if (flags == 3) pixel = (pixel & icon.mask[k]) ^ p;
             else pixel = flags == 1 ? icon.mask[k] : p;

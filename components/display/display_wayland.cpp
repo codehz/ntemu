@@ -19,6 +19,7 @@ struct Window : DisplayRole {
     DisplayBuffers buffers;
     u32 cursor_style = 32512; // Last guest style (IDC_*); 0 hides.
     bool cursor_override{}; // Last packet had flags=1: style wins over frame edges.
+    WaylandBitmap bitmap; // Last guest bitmap cursor (flags & BitmapCursor).
 };
 
 struct Host {
@@ -115,7 +116,8 @@ struct Host {
             auto& p = win.state;
             auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
             int edge = !win.cursor_override && m.sizing ? frame_edge(m, p.width, p.height, x, y) : 0;
-            input.cursor.set(pointer, serial, edge, win.cursor_style, win.scale.current, compositor, shm);
+            input.cursor.set(pointer, serial, edge, win.cursor_style, win.scale.current, compositor, shm,
+                             win.bitmap, outputs.viewporter);
         };
         return wl_display_roundtrip(display) >= 0;
     }
@@ -237,7 +239,12 @@ struct Host {
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
                 if (p.kind == DisplayPacket::Cursor) {
-                    win.cursor_style = p.wp;
+                    if (p.flags & DisplayPacket::BitmapCursor) {
+                        if (!win.bitmap.load(shm, fd, p)) return;
+                    } else {
+                        win.bitmap.clear();
+                        win.cursor_style = p.wp;
+                    }
                     win.cursor_override = p.flags & 1;
                     if (input.hovered_surface() == win.surface) input.refresh_cursor();
                     return;

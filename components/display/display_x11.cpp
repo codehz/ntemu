@@ -4,6 +4,7 @@
 #include "frame_geometry.hpp"
 #include "display_x11_input.hpp"
 #include "display_x11_surface.hpp"
+#include "display_x11_bitmap_cursor.hpp"
 #include "display_backend.hpp"
 #include "display_x11_clipboard.hpp"
 #include "display_x11_drag.hpp"
@@ -44,6 +45,7 @@ struct XWindow {
     int cursor_edge{};
     u32 cursor_id = 32512; // Current SetCursor ordinal; 0 hides.
     bool cursor_override = false; // flags 1: explicit, bypasses host resize edges.
+    XBitmapCursor bitmap;
     XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
@@ -279,6 +281,10 @@ struct XHost {
         auto& w = windows[p.hwnd];
         bool rescale = w.dpi.render != dpi.render || w.dpi.dpi != dpi.dpi;
         w.dpi = dpi;
+        if (rescale && w.bitmap.serial) {
+            w.bitmap.scale(screen->root, dpi, extensions.cursor_format);
+            apply_cursor(w);
+        }
         bool create = !w.xid;
         if (create) {
             w.xid = xcb_generate_id(c);
@@ -372,6 +378,10 @@ struct XHost {
         }
     }
 
+    void apply_cursor(const XWindow& w) {
+        input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id, w.bitmap.id);
+    }
+
     void receive(const DisplayPacket& p, int fd) {
         if (p.kind == DisplayPacket::Clipboard) return clipboard.receive(p);
         if (p.kind == DisplayPacket::Show) return show(p);
@@ -404,14 +414,21 @@ struct XHost {
             free(pos);
         }
         if (p.kind == DisplayPacket::Cursor) {
-            w.cursor_id = u32(p.wp);
+            if (p.flags & DisplayPacket::BitmapCursor) {
+                if (!w.bitmap.load(c, p, fd)) return;
+                w.bitmap.scale(screen->root, dpi, extensions.cursor_format);
+                w.cursor_id = 32512;
+            } else {
+                w.bitmap.clear();
+                w.cursor_id = u32(p.wp);
+            }
             w.cursor_override = p.flags & 1;
-            input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id);
+            apply_cursor(w);
         }
         if (p.kind == DisplayPacket::Capture) {
             if (!p.wp) drag.lost(w.xid);
             input.capture(w.xid, w.state, p.wp);
-            if (p.wp) input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id);
+            if (p.wp) apply_cursor(w);
         }
         if (p.kind == DisplayPacket::DragCursor && p.count) {
             drag.offer(w.xid, p);
@@ -537,8 +554,8 @@ struct XHost {
                 int edge = m.sizing ? frame_edge(m, p.width, p.height, w.dpi.sample(event->event_x),
                                                  w.dpi.sample(event->event_y)) : 0;
                 if (w.cursor_edge != edge) {
-                    if (!w.cursor_override) input.frame_cursor(target, screen, edge, w.cursor_id);
                     w.cursor_edge = edge;
+                    if (!w.cursor_override) apply_cursor(w);
                 }
             }
             if (type == XCB_BUTTON_PRESS && w.unmanaged && !temporary(w.state.role) && !(w.state.exstyle & 0x08000000))

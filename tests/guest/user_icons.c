@@ -30,6 +30,9 @@ API DWORD GetWindowContextHelpId(HANDLE);
 
 #define RES(id) ((const WORD*)(ULONG_PTR)(id))
 
+API HANDLE CreateCursor(HANDLE, int, int, int, int, const void*, const void*);
+API HANDLE CreateIconIndirect(const IconInfo*);
+
 void mainCRTStartup(void) {
     // RT_GROUP_ICON: same size, increasing color depth, then a larger icon.
     WORD group[] = {0, 1, 4,
@@ -128,6 +131,32 @@ void mainCRTStartup(void) {
     CHECK(DrawIconEx(dc, 0, 0, icon, 2, 2, 0, 0, 2));
     CHECK(GetPixel(dc, 1, 1) == 0xc08040 && DestroyIcon(icon));
     CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap) && DeleteDC(dc));
+    // A monochrome cursor exposes one double-height AND/XOR bitmap. The
+    // first four pixels are black, white, transparent, and inverted.
+    unsigned char and_plane[] = {0x30, 0, 0xff, 0};
+    unsigned char xor_plane[] = {0x50, 0, 0, 0};
+    HANDLE mono = CreateCursor(0, 1, 1, 4, 2, and_plane, xor_plane);
+    CHECK(mono && GetIconInfo(mono, &info) && !info.icon && info.x == 1 && info.y == 1);
+    CHECK(info.mask && !info.color && DeleteObject(info.mask));
+    DWORD fill[] = {0x123456, 0x123456, 0x123456, 0x123456};
+    dc = CreateCompatibleDC(0);
+    bitmap = CreateBitmap(4, 1, 1, 32, fill);
+    old = SelectObject(dc, bitmap);
+    CHECK(old && DrawIconEx(dc, 0, 0, mono, 4, 2, 0, 0, 3));
+    CHECK(GetPixel(dc, 0, 0) == 0 && GetPixel(dc, 1, 0) == 0xffffff);
+    CHECK(GetPixel(dc, 2, 0) == 0x563412 && GetPixel(dc, 3, 0) == 0xa9cbed);
+    CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap) && DeleteDC(dc));
+    DWORD colors[] = {0xffff0000, 0x8000ff00, 0xff0000ff, 0};
+    IconInfo source = {0, 1, 0, CreateBitmap(2, 2, 1, 1, 0), CreateBitmap(2, 2, 1, 32, colors)};
+    HANDLE custom = CreateIconIndirect(&source);
+    CHECK(custom && DeleteObject(source.mask) && DeleteObject(source.color));
+    CHECK(GetIconInfo(custom, &info) && !info.icon && info.x == 1 && !info.y);
+    CHECK(DeleteObject(info.mask) && DeleteObject(info.color));
+    CHECK(SetCursor(mono) == arrow && GetCursor() == mono);
+    CHECK(SetCursor(custom) == mono && GetCursor() == custom);
+    CHECK(DestroyCursor(mono) && !SetCursor(mono) && GetCursor() == custom);
+    CHECK(SetCursor(arrow) == custom && DestroyCursor(custom));
+    CHECK(!SetCursor(custom) && GetCursor() == arrow);
     test_out("user_icons ok\n");
     ExitProcess(0);
 }

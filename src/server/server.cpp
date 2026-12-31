@@ -117,6 +117,21 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (out.b.size() > proto::kMaxMessage) return reply_status(conn, 122);
             return reply(conn, out);
         }
+        case Op::PublishCursor: {
+            auto image = std::make_shared<CursorBitmap>();
+            image->fd = in_fd;
+            auto handle = in.r64();
+            image->width = in.r32();
+            image->height = in.r32();
+            image->x = in.r32();
+            image->y = in.r32();
+            if (!in.ok || in.at != in.n || in_fd < 0) return reply_status(conn, st::INVALID_PARAMETER);
+            auto it = ss.procs.find(conn.pid);
+            if (it == ss.procs.end() || it->second->exited || !conn.thread || conn.thread->exited)
+                return reply_status(conn, st::INVALID_CID);
+            auto& table = *ss.sessions.entries.at(it->second->proc->session_id).user_table;
+            return reply_status(conn, table.publish_cursor(conn.pid, handle, image) ? st::SUCCESS : st::INVALID_PARAMETER);
+        }
         case Op::UserShared:
         case Op::CreateMenu:
         case Op::DestroyMenu:

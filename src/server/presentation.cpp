@@ -168,6 +168,7 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     bool first = !v.mapped;
     v.mapped = true;
     send(srv, p);
+    if (first || shown_cursor.bitmap) update_cursor(srv, s);
     if ((first || (menu && switched)) && v.fd >= 0) {
         p.kind = DisplayPacket::Pixels;
         p.x = p.y = 0;

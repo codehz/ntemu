@@ -53,6 +53,11 @@ __declspec(dllimport) BOOL UpdateWindow(HANDLE);
 __declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
 __declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
 __declspec(dllimport) BOOL DeleteObject(HANDLE);
+__declspec(dllimport) HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
+__declspec(dllimport) HANDLE CreateCursor(HANDLE, int, int, int, int, const void*, const void*);
+__declspec(dllimport) BOOL DestroyCursor(HANDLE);
+typedef struct { DWORD icon, x, y; HANDLE mask, color; } IconInfo;
+__declspec(dllimport) HANDLE CreateIconIndirect(const IconInfo*);
 __declspec(dllimport) BOOL PatBlt(HANDLE, int, int, int, int, DWORD);
 __declspec(dllimport) BOOL PostMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) BOOL GetMessageW(MSG*, HANDLE, DWORD, DWORD);
@@ -313,6 +318,29 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static BOOL bitmap_cursors;
+
+static void create_cursors(void) {
+    // Off-centre hotspot at the white cross, with a translucent orange field.
+    DWORD pixels[32 * 24];
+    unsigned char mask[24 * 4], image[24 * 4];
+    for (int y = 0; y < 24; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            int dx = x - 9, dy = y - 7;
+            pixels[y * 32 + x] = (!dx && dy >= -6 && dy <= 6) || (!dy && dx >= -6 && dx <= 6)
+                ? 0xffffffff : (x < 2 || x >= 30 || y < 2 || y >= 22) ? 0 : x < 16 ? 0xff0088ff : 0x80ff6600;
+        }
+        for (int i = 0; i < 4; ++i) {
+            mask[y * 4 + i] = y < 2 || y >= 22 || i == 3 ? 0xff : 0;
+            image[y * 4 + i] = y >= 5 && y < 19 && i == 1 ? 0xff : 0;
+        }
+    }
+    IconInfo source = {0, 9, 7, CreateBitmap(32, 24, 1, 1, mask), CreateBitmap(32, 24, 1, 32, pixels)};
+    hand_cursor = CreateIconIndirect(&source);
+    CHECK(hand_cursor && DeleteObject(source.mask) && DeleteObject(source.color));
+    wait_cursor = CreateCursor(0, 9, 7, 32, 24, mask, image);
+}
+
 static BOOL interactive_mode(void) {
     const WORD* p = GetCommandLineW();
     BOOL quoted = 0;
@@ -333,6 +361,7 @@ static BOOL interactive_mode(void) {
         while (start != end) arg[n++] = *start++;
         arg[n] = 0;
         if (same_text(arg, L"--interactive")) interactive = 1;
+        if (same_text(arg, L"--bitmap-cursors")) bitmap_cursors = 1;
         if (same_text(arg, L"--resize-probe")) resize_probe = 1;
         if (same_text(arg, L"--aero")) themed = 1;
         if (same_text(arg, L"--composited")) composited = 1;
@@ -345,6 +374,7 @@ void mainCRTStartup(void) {
     arrow_cursor = LoadCursorW(0, (const WORD*)32512);
     hand_cursor = LoadCursorW(0, (const WORD*)32649);
     wait_cursor = LoadCursorW(0, (const WORD*)32514);
+    if (bitmap_cursors) create_cursors();
     CHECK(arrow_cursor && hand_cursor && wait_cursor);
     register_class(frame_class, proc);
     register_class(tile_class, proc);
@@ -397,6 +427,10 @@ void mainCRTStartup(void) {
     CHECK(!IsWindow(frame) && !IsWindow(tile) && !IsWindow(dialog));
     CHECK(UnregisterClassW(tile_class, instance));
     CHECK(UnregisterClassW(frame_class, instance));
+    if (bitmap_cursors) {
+        SetCursor(arrow_cursor);
+        CHECK(DestroyCursor(hand_cursor) && DestroyCursor(wait_cursor));
+    }
     test_out("user_seamless ok\n");
     ExitProcess(0);
 }

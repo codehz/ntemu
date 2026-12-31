@@ -21,6 +21,9 @@
 #include "fs.hpp"
 #include "log.hpp"
 #include "object.hpp"
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
 
 namespace nt {
 
@@ -241,6 +244,28 @@ u32 KernelClient::create_cursor() {
     call(Op::CreateCursor, {}, response);
     BufIn in(response);
     return ok(in.r32()) ? in.r32() : 0;
+}
+
+bool KernelClient::publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 y, std::span<const u32> pixels) {
+    int fd = memfd_create("ntemu-cursor", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    if (fd < 0) return false;
+    auto size = pixels.size_bytes();
+    if (pwrite(fd, pixels.data(), size, 0) != ssize_t(size) ||
+        fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) {
+        ::close(fd);
+        return false;
+    }
+    BufOut out;
+    out.w64(handle);
+    out.w32(width);
+    out.w32(height);
+    out.w32(x);
+    out.w32(y);
+    std::vector<u8> response;
+    call(Op::PublishCursor, out.b, response, fd);
+    ::close(fd);
+    BufIn in(response);
+    return ok(in.r32()) && in.ok;
 }
 
 bool KernelClient::destroy_cursor(u64 handle) {

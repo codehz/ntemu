@@ -27,6 +27,7 @@ namespace nt {
 struct XExtensions {
     u8 shm_event{};
     bool argb{};
+    u32 cursor_format{};
 #ifdef HAVE_XCB_RENDER
     xcb_render_pictformat_t format{};
 #endif
@@ -62,16 +63,17 @@ struct XExtensions {
             for (auto d = xcb_render_pictscreen_depths_iterator(screen.data); d.rem; xcb_render_pictdepth_next(&d))
                 for (auto p = xcb_render_pictdepth_visuals_iterator(d.data); p.rem; xcb_render_pictvisual_next(&p))
                     if (p.data->visual == visual) format = p.data->format;
-        if (argb) {
-            argb = false;
-            for (auto f = xcb_render_query_pict_formats_formats_iterator(formats); f.rem; xcb_render_pictforminfo_next(&f)) {
-                if (f.data->id != format || f.data->type != XCB_RENDER_PICT_TYPE_DIRECT || f.data->depth != 32) continue;
-                const auto& d = f.data->direct;
-                argb = d.alpha_shift == 24 && d.alpha_mask == 255 && d.red_shift == 16 && d.green_shift == 8 &&
-                       d.blue_shift == 0 && d.red_mask == 255 && d.green_mask == 255 && d.blue_mask == 255;
-                break;
+        // A 24-bit root visual can still have an ARGB32 cursor format.
+        for (auto f = xcb_render_query_pict_formats_formats_iterator(formats); f.rem; xcb_render_pictforminfo_next(&f)) {
+            if (f.data->type != XCB_RENDER_PICT_TYPE_DIRECT || f.data->depth != 32) continue;
+            const auto& d = f.data->direct;
+            if (d.alpha_shift == 24 && d.alpha_mask == 255 && d.red_shift == 16 && d.green_shift == 8 &&
+                d.blue_shift == 0 && d.red_mask == 255 && d.green_mask == 255 && d.blue_mask == 255) {
+                cursor_format = f.data->id;
+                if (cursor_format == format) break;
             }
         }
+        argb = argb && format && cursor_format == format;
         free(formats);
 #endif
     }

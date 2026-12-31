@@ -89,7 +89,7 @@ void Presentation::disconnect(Server& srv) {
     retry = Clock::now() + std::chrono::seconds(2);
 }
 
-void Presentation::send(Server& srv, DisplayPacket p) {
+void Presentation::send(Server& srv, DisplayPacket p, std::shared_ptr<const CursorBitmap> bitmap) {
     if (socket < 0) return;
     auto& view = views.at(p.hwnd);
     // Also gate remap, output reprojection and caret damage on the first
@@ -120,18 +120,19 @@ void Presentation::send(Server& srv, DisplayPacket p) {
     if (p.kind == DisplayPacket::Hide) view.projection = 0;
     // A stalled compositor must not block NT waits or grow the control queue forever.
     if (pending.size() >= 1024) return disconnect(srv);
-    pending.push_back(p);
+    pending.emplace_back(p, std::move(bitmap));
     if (pending.size() == 1) flush(srv);
 }
 
 void Presentation::flush(Server& srv) {
     while (!pending.empty()) {
-        auto& p = pending.front();
+        auto& [p, bitmap] = pending.front();
         iovec data{&p, sizeof(p)};
         msghdr msg{};
         msg.msg_iov = &data;
         msg.msg_iovlen = 1;
         alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
+        int fd = bitmap ? bitmap->fd : -1;
         if (p.kind == DisplayPacket::Pixels) {
             auto it = views.find(p.hwnd);
             if (it == views.end() || it->second.fd < 0 || it->second.generation != p.generation ||
@@ -139,13 +140,16 @@ void Presentation::flush(Server& srv) {
                 pending.pop_front();
                 continue;
             }
+            fd = it->second.fd;
+        }
+        if (fd >= 0) {
             msg.msg_control = control;
             msg.msg_controllen = sizeof(control);
             auto c = CMSG_FIRSTHDR(&msg);
             c->cmsg_level = SOL_SOCKET;
             c->cmsg_type = SCM_RIGHTS;
             c->cmsg_len = CMSG_LEN(sizeof(int));
-            memcpy(CMSG_DATA(c), &it->second.fd, sizeof(int));
+            memcpy(CMSG_DATA(c), &fd, sizeof(fd));
         }
         if (sendmsg(socket, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
             if (errno == EINTR) continue;

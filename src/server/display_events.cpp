@@ -205,8 +205,10 @@ void Presentation::update_cursor(Server& srv, NtSession& session) {
     auto view = views.find(hwnd);
     if (view == views.end() || !view->second.mapped) return;
     auto& cursor = session.cursor(target->tid);
+    auto image = cursor.show_count < 0 ? nullptr : cursor.bitmap;
     u32 shape = cursor.show_count < 0 ? 0 : cursor.shape;
-    CursorProjection next{view->second.projection, shape, capture || cursor_override || !shape};
+    CursorProjection next{view->second.projection, shape, capture || cursor_override || (!shape && !image),
+                          image ? image->serial : 0, image ? view->second.render_dpi : 0};
     if (shown_cursor == next) return;
     shown_cursor = next;
     DisplayPacket p{};
@@ -214,7 +216,15 @@ void Presentation::update_cursor(Server& srv, NtSession& session) {
     p.hwnd = hwnd;
     p.wp = shape;
     p.flags = next.override_edges;
-    send(srv, p);
+    if (image) {
+        p.flags |= DisplayPacket::BitmapCursor;
+        p.wp = image->serial;
+        p.width = image->width;
+        p.height = image->height;
+        p.x = image->x;
+        p.y = image->y;
+    }
+    send(srv, p, std::move(image));
 }
 
 void Presentation::point_at(Server& srv, NtSession& session, u64 hwnd, int hit) {
@@ -344,12 +354,14 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
             } else {
                 auto handle = req.value;
                 auto shape = handle ? session.user_table->cursor_shape(handle) : 0;
-                if (handle && !shape) {
+                auto image = handle && !shape ? session.user_table->cursor_bitmap(handle) : nullptr;
+                if (handle && !shape && !image) {
                     reply.error = 1402; // ERROR_INVALID_CURSOR_HANDLE
                     return reply;
                 }
                 cursor.handle = handle;
                 cursor.shape = shape;
+                cursor.bitmap = std::move(image);
                 if (current) cursor_override = req.flags == CursorSet && pointer.nonclient;
             }
             if (current) update_cursor(srv, session);

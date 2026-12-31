@@ -80,6 +80,8 @@ private:
         u64 projection = 0;
         u32 shape = 32512;
         bool override_edges = false;
+        u64 bitmap = 0;
+        u32 render_dpi = 0;
         bool operator==(const CursorProjection&) const = default;
     } shown_cursor;
     void update_cursor(Server&, NtSession&);
@@ -124,11 +126,15 @@ private:
     u64 next_generation = 1;
     HostSupervisor host;
     Clock::time_point retry{};
-    std::deque<DisplayPacket> pending;
+    struct PendingPacket {
+        DisplayPacket packet;
+        std::shared_ptr<const CursorBitmap> bitmap;
+    };
+    std::deque<PendingPacket> pending;
     void start(Server&);
     void disconnect(Server&);
     void flush(Server&);
-    void send(Server&, DisplayPacket);
+    void send(Server&, DisplayPacket, std::shared_ptr<const CursorBitmap> bitmap = {});
     void update(Server&, NtSession&, const WindowInfo&, View&, bool from_host = false);
     void configure(Server&, NtSession&, const WindowInfo&, View&, Geometry, u32 style);
     void post(NtSession&, u64 hwnd, u32 message, u64 wp = 0, u64 lp = 0);

@@ -42,7 +42,8 @@ template<class F> bool receive_packet(F handle) {
                 else { close(fds[i]); valid = false; }
             }
         }
-        valid = valid && ((fd >= 0) == (p.kind == DisplayPacket::Pixels));
+        bool bitmap = p.kind == DisplayPacket::Cursor && (p.flags & DisplayPacket::BitmapCursor);
+        valid = valid && ((fd >= 0) == (p.kind == DisplayPacket::Pixels || bitmap));
     if (valid && p.kind == DisplayPacket::Clipboard && !p.hwnd) handle(p, fd);
     else if (valid && p.hwnd && p.hwnd != p.owner) {
         p.title[sizeof(p.title) - 1] = p.app[sizeof(p.app) - 1] = 0;

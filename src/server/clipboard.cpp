@@ -37,7 +37,7 @@ void Presentation::collect_clipboard(Server& srv) {
         clip_exported = clip_shared;
         clipboard_send(text, ++clip_revision, [&](const DisplayPacket& p) {
             if (pending.size() >= 1024) return disconnect(srv);
-            if (socket >= 0) pending.push_back(p);
+            if (socket >= 0) pending.push_back({p, {}});
         });
         if (socket >= 0) flush(srv);
         return;
