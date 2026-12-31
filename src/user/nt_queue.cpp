@@ -1,4 +1,6 @@
 #include <unistd.h>
+#include "abi/callbacks.hpp"
+#include "callback.hpp"
 #include "user_wait.hpp"
 #include "message_internal.hpp"
 #include "user_thread.hpp"
@@ -155,8 +157,37 @@ u64 receive(Call& c, bool blocking) {
     }
 }
 
-NTSYS(NtUserGetMessage) { return receive(c, true); }
-NTSYS(NtUserPeekMessage) { return receive(c, false); }
+// USER32 owns the process hook table. Its pump receives a private MSG and
+// can call the Real* services to dequeue without recursively entering itself.
+struct PumpReply { u64 result; u32 bytes, pad; u64 data; };
+static_assert(sizeof(PumpReply) == 24);
+
+u64 pump_receive(Call& c, bool blocking) {
+    if (!message_pump_hooked()) return receive(c, blocking);
+    const u32 error = blocking ? UINT32_MAX : 0;
+    auto output = c.arg(0);
+    if (!AddressSpace::get().writable(output, sizeof(GuestMsg))) return fail(998, error);
+    struct Packet { u64 hwnd; u32 first, last, flags, get; };
+    Packet packet{c.arg(1), c.arg32(2), c.arg32(3), blocking ? 1u : c.arg32(4), blocking};
+    auto done = [output, error, blocking](Call&, NTSTATUS s, u64 buf, u32 len) -> u64 {
+        auto& vm = AddressSpace::get();
+        if (!ok(s) || len != sizeof(PumpReply) || !vm.readable(buf, len)) return error;
+        PumpReply reply;
+        std::memcpy(&reply, gp<void>(buf), sizeof(reply));
+        const auto result = u32(reply.result);
+        if (blocking ? result != UINT32_MAX : result != 0) {
+            if (reply.bytes != sizeof(GuestMsg) || !vm.readable(reply.data, reply.bytes) ||
+                !vm.writable(output, reply.bytes)) return fail(998, error);
+            std::memmove(gp<void>(output), gp<void>(reply.data), reply.bytes);
+        }
+        return result;
+    };
+    return ok(dispatch_user_callback(c, callback_slot::PumpGetMessage, &packet, sizeof(packet), done)) ? 0 : error;
+}
+
+NTSYS(NtUserGetMessage) { return pump_receive(c, true); }
+NTSYS(NtUserPeekMessage) { return pump_receive(c, false); }
+NTSYS(NtUserRealInternalGetMessage) { return receive(c, c.flag(5)); }
 
 u64 message_wait(Call& c, u32 count, u64 handles, u32 timeout, u32 wake, u32 flags) {
     attach_user_thread();
@@ -172,7 +203,21 @@ NTSYS(NtUserMsgWaitForMultipleObjectsEx) {
     return message_wait(c, c.arg32(0), c.arg(1), c.arg32(2), c.arg32(3), c.arg32(4));
 }
 
-NTSYS(NtUserWaitMessage) { return message_wait(c, 0, 0, UINT32_MAX, 0x04ff, 0) == 0; }
+NTSYS(NtUserRealWaitMessageEx) {
+    return message_wait(c, 0, 0, c.arg32(1), c.arg32(0), 0) == 0;
+}
+
+NTSYS(NtUserWaitMessage) {
+    constexpr u32 wake = 0x04ff;
+    if (!message_pump_hooked()) return message_wait(c, 0, 0, UINT32_MAX, wake, 0) == 0;
+    u32 packet[] = {wake, UINT32_MAX};
+    auto done = [](Call&, NTSTATUS s, u64 buf, u32 len) -> u64 {
+        if (!ok(s) || len != sizeof(PumpReply) || !AddressSpace::get().readable(buf, len)) return 0;
+        return *gp<u32>(buf);
+    };
+    dispatch_user_callback(c, callback_slot::PumpWaitMessage, packet, sizeof(packet), done);
+    return 0;
+}
 
 NTSYS(NtUserGetQueueStatus) {
     attach_user_thread();

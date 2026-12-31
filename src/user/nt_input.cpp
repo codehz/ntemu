@@ -6,6 +6,7 @@
 #include "keyboard.hpp"
 #include "syscall.hpp"
 #include "message_internal.hpp"
+#include "user_thread.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
@@ -29,8 +30,10 @@ WindowReply query(u32 index, u32 value = 0) {
 
 // Win11 USER32 reads focus and activation directly through Win32ClientInfo.
 struct ClientInput {
-    u64 reserved[4], focus, active;
+    u32 reserved[7], pump_hooks;
+    u64 focus, active;
 };
+static_assert(offsetof(ClientInput, pump_hooks) == 0x1c && offsetof(ClientInput, focus) == 0x20);
 thread_local ClientInput cached;
 thread_local u32 modifiers;
 
@@ -39,6 +42,19 @@ void refresh() {
     cached.focus = snapshot.value;
     cached.active = snapshot.window.hwnd;
     *gp<u64>(t_self->teb + teb::InputCache) = reinterpret_cast<u64>(&cached);
+}
+
+NTSYS(NtUserDoInitMessagePumpHook) {
+    attach_user_thread();
+    refresh();
+    ++cached.pump_hooks;
+    return 1;
+}
+
+NTSYS(NtUserDoUninitMessagePumpHook) {
+    if (!cached.pump_hooks) return 0;
+    --cached.pump_hooks;
+    return 1;
 }
 
 u64 change(Input index, u64 hwnd, bool boolean = false, Call* capture_call = nullptr) {
@@ -233,6 +249,7 @@ NTSYS(NtUserTranslateMessage) {
 
 u64 input_state(u32 index) { return query(index).value; }
 void refresh_input() { refresh(); }
+bool message_pump_hooked() { return cached.pump_hooks != 0; }
 
 u32 accelerator_modifiers() {
     if (modifiers) return modifiers & 28;

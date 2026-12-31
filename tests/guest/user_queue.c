@@ -42,6 +42,52 @@ static void __stdcall apc(ULONG_PTR value) { delivered = value; }
 
 static HANDLE start, ready;
 
+typedef BOOL (*Receive)(MSG*, HANDLE, DWORD, DWORD, DWORD, BOOL);
+typedef BOOL (*Wait)(DWORD, DWORD);
+typedef struct { ULONG_PTR size; Receive receive; Wait wait; void* extra[2]; } Pump;
+typedef BOOL (*RegisterPump)(BOOL (*)(BOOL, Pump*));
+static Receive real_receive;
+static DWORD peeks, gets, waits;
+
+static BOOL pump_receive(MSG* msg, HANDLE hwnd, DWORD lo, DWORD hi, DWORD flags, BOOL get) {
+    if (get) ++gets; else ++peeks;
+    BOOL result = real_receive(msg, hwnd, lo, hi, flags, get);
+    if (result > 0 && msg->message == FIRST) msg->wParam += 10;
+    return result;
+}
+
+static BOOL pump_wait(DWORD mask, DWORD timeout) {
+    ++waits;
+    return PostThreadMessageW(GetCurrentThreadId(), FIRST, 32, 0);
+}
+
+static BOOL install(BOOL remove, Pump* pump) {
+    if (!remove) {
+        CHECK(pump && pump->size == sizeof(*pump) && pump->receive);
+        real_receive = pump->receive;
+        pump->receive = pump_receive;
+        pump->wait = pump_wait;
+    }
+    return 1;
+}
+
+static void check_pump(void) {
+    HANDLE user = GetModuleHandleA("user32.dll");
+    RegisterPump add = (RegisterPump)GetProcAddress(user, "RegisterMessagePumpHook");
+    RegisterPump remove = (RegisterPump)GetProcAddress(user, "UnregisterMessagePumpHook");
+    MSG msg;
+    CHECK(add && remove && add(install) && add(install));
+    CHECK(WaitMessage() && waits == 1);
+    CHECK(PeekMessageW(&msg, 0, FIRST, FIRST, PM_NOREMOVE) && msg.wParam == 42 && peeks == 1);
+    CHECK(remove(install));
+    CHECK(GetMessageW(&msg, 0, FIRST, FIRST) > 0 && msg.wParam == 42 && gets == 1);
+    PostQuitMessage(19);
+    CHECK(!GetMessageW(&msg, 0, 0, 0) && msg.message == WM_QUIT && msg.wParam == 19);
+    CHECK(remove(install));
+    CHECK(PostThreadMessageW(GetCurrentThreadId(), FIRST, 32, 0));
+    CHECK(PeekMessageW(&msg, 0, FIRST, FIRST, PM_REMOVE) && msg.wParam == 32 && peeks == 1);
+}
+
 static void check_waits(void) {
     DWORD id = GetCurrentThreadId();
     MSG msg;
@@ -165,6 +211,7 @@ void mainCRTStartup(void) {
     CHECK(CloseHandle(thread));
     CHECK(CloseHandle(ready));
     CHECK(CloseHandle(start));
+    check_pump();
     test_out("user queue ok\n");
     ExitProcess(0);
 }
