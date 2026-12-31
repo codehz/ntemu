@@ -55,6 +55,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (csr) csr_hosts[session].session_id = session;
     const auto identity = csr ? Identity::System : ep->identity;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
+    // A process can reconnect as soon as its old endpoint disconnects,
+    // before the periodic supervisor tick observes the child's exit.
+    if (csr && host.child) monitor_host(host, Clock::now());
     if (host.draining) {
         if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;

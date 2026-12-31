@@ -88,6 +88,16 @@ void mainCRTStartup(void) {
         DWORD count;
         test_out("csr ready\n");
         CHECK(ReadFile(GetStdHandle((DWORD)-10), &byte, 1, &count, 0) && count == 1);
+        if (byte == 'r') {
+            ULONG_PTR capacity = sizeof(reply);
+            CHECK(send(&capacity) == 0xc0000037); // STATUS_PORT_DISCONNECTED
+            CHECK(CloseHandle(port));
+            ULONG_PTR old = connection[5];
+            CHECK(!NtConnectPort(&port, &name, &qos, 0, 0, &maximum, connection, &size));
+            CHECK(connection[5] && connection[5] != old);
+            check_reply(0);
+            CHECK(CloseHandle(port));
+        }
         ExitProcess(0);
     }
 

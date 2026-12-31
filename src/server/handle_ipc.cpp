@@ -195,6 +195,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     };
     auto id = [&] { if (!ss.next_ipc_transaction) ++ss.next_ipc_transaction; return ss.next_ipc_transaction++; };
     if (io.action == A::Create || io.action == A::Connect || io.action == A::RegisterExporter) {
+        if (io.server_view || (io.client_view && io.action != A::Connect)) return st::INVALID_PARAMETER;
         std::shared_ptr<Object> obj;
         auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
@@ -409,8 +410,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         });
     if (dest == ports.end() || dest->second->closed) return disconnected;
     auto& peer = *dest->second;
+    if (io.client_view || io.server_view) return st::INVALID_PARAMETER;
     if (io.action == A::Complete) {
-        if (!ep.handshake || !peer.requests.count(ep.handshake)) return mismatch;
+        if (!ep.handshake || !peer.requests.count(ep.handshake) ||
+            peer.requests.at(ep.handshake).status != st::PENDING) return mismatch;
         peer.requests.at(ep.handshake).finish(st::SUCCESS);
         ep.handshake = 0;
         return st::SUCCESS;

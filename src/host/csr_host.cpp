@@ -224,8 +224,8 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
                                                      std::move(source), std::move(directory))});
             return;
         }
-    } else if (ok(status) && api != 0x1001e) {
-        status = api == 0 || api == 0x1001d ? st::INFO_LENGTH_MISMATCH : st::NOT_SUPPORTED;
+    } else if (ok(status)) {
+        status = !api || api == 0x1001d || api == 0x1001e ? st::INFO_LENGTH_MISMATCH : st::NOT_SUPPORTED;
     }
     LOG_TRACE("[csr] session=%u pid=%llu id=%u api=%x total=%zx status=%x", session,
               (unsigned long long)header.pid, io.id, api, io.data.size(), status);

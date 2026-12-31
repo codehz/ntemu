@@ -3,6 +3,9 @@ from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import select
+import signal
+import socket as unix
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,8 +30,27 @@ def backing(proc):
     return identities.pop()
 
 
+def crash_csr(path):
+    # Restrict fault injection to children of this scenario's private server.
+    with unix.socket(unix.AF_UNIX, unix.SOCK_SEQPACKET) as sock:
+        sock.connect(str(path))
+        pid, _, _ = struct.unpack('3i', sock.getsockopt(unix.SOL_SOCKET, unix.SO_PEERCRED, 12))
+    children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+    hosts = [int(child) for child in children if
+             Path(f'/proc/{child}/cmdline').read_bytes().split(b'\0')[1:3] == [b'--system-process', b'csr']]
+    if len(hosts) != 1:
+        raise RuntimeError(f'expected one CSR host, got {hosts}')
+    fd = os.pidfd_open(hosts[0])
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        if not select.select([fd], [], [], 5)[0]:
+            raise RuntimeError('CSR did not exit')
+    finally:
+        os.close(fd)
+
+
 @contextmanager
-def guest(socket):
+def guest(socket, restart=False):
     with subprocess.Popen(
         [ntemu, "--log", "0", guest_exe, "hold"],
         env=dict(os.environ, NTEMU_SERVER=str(socket)),
@@ -47,7 +69,7 @@ def guest(socket):
                 if not chunk or not marker.startswith(received):
                     raise RuntimeError(f"guest {proc.pid}: expected {marker!r}, got {received!r}")
             yield proc
-            proc.stdin.write(b"x")
+            proc.stdin.write(b'r' if restart else b'x')
             proc.stdin.flush()
             if proc.wait(timeout=20):
                 raise RuntimeError(f"guest {proc.pid}: exit {proc.returncode}")
@@ -83,4 +105,9 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as peers:
             raise RuntimeError("CSR backing changed after the first client exited")
         if backing(other) == original:
             raise RuntimeError("independent servers shared a CSR backing")
+    with guest(server, restart=True) as survivor:
+        crash_csr(server)
+    with guest(server) as replacement:
+        if backing(replacement) != original:
+            raise RuntimeError('host restart replaced the Session backing')
 print("PASS CSR session backing identity and isolation")

@@ -363,6 +363,14 @@ NTSTATUS accept_port(Call& c, bool alpc) {
             *reinterpret_cast<u64*>(c.arg(5) + 0x10) = client_base;
         }
     }
+    if (server_section) {
+        s = ipc_map_lpc_view(server_section, server_view_size, server_base, server_image, false);
+        if (!ok(s)) {
+            if (client_mapped) vm.unmap_view(client_base);
+            return s;
+        }
+        server_mapped = true;
+    }
     if (client_mapped) io.client_view_base = client_base;
     int fd;
     s = client().ipc(io, fd);
@@ -377,11 +385,6 @@ NTSTATUS accept_port(Call& c, bool alpc) {
     }
     if (accept) {
         if (!alpc && c.arg(4)) {
-            if ((s = ipc_map_lpc_view(server_section, server_view_size, server_base, server_image, false)) != st::SUCCESS) {
-                if (client_mapped) vm.unmap_view(client_base);
-                return s;
-            }
-            server_mapped = true;
             *reinterpret_cast<u64*>(c.arg(4) + 0x20) = server_base;
             ipc_record_connection_view(io.port, client_base, client_image, client_mapped, server_base, server_image, server_mapped, server_view_size);
         } else if (!alpc && client_mapped) {
