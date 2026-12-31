@@ -1,4 +1,5 @@
 #include "kernel_client.hpp"
+#include "cursor.hpp"
 #include "window_wire.hpp"
 #include "abi/user_shared.hpp"
 
@@ -264,6 +265,25 @@ bool KernelClient::publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 
     std::vector<u8> response;
     call(Op::PublishCursor, out.b, response, fd);
     ::close(fd);
+    BufIn in(response);
+    return ok(in.r32()) && in.ok;
+}
+
+bool KernelClient::publish_animation(u64 handle, const CursorSequence& sequence) {
+    size_t bytes = 16 + 8 * (sequence.frames.size() + sequence.steps.size());
+    if (bytes + 2 * sizeof(u32) > proto::kMaxMessage) return false; // size + opcode
+    BufOut out;
+    out.b.reserve(bytes);
+    out.w64(handle);
+    out.w32(sequence.frames.size());
+    out.w32(sequence.steps.size());
+    for (auto frame : sequence.frames) out.w64(frame);
+    for (auto step : sequence.steps) {
+        out.w32(step.frame);
+        out.w32(step.jiffies);
+    }
+    std::vector<u8> response;
+    call(Op::PublishAnimation, out.b, response);
     BufIn in(response);
     return ok(in.r32()) && in.ok;
 }

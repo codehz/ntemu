@@ -19,7 +19,7 @@ struct Window : DisplayRole {
     DisplayBuffers buffers;
     u32 cursor_style = 32512; // Last guest style (IDC_*); 0 hides.
     bool cursor_override{}; // Last packet had flags=1: style wins over frame edges.
-    WaylandBitmap bitmap; // Last guest bitmap cursor (flags & BitmapCursor).
+    CursorFrames<WaylandBitmap> bitmap;
 };
 
 struct Host {
@@ -117,7 +117,7 @@ struct Host {
             auto m = frame_metrics(p.style, p.exstyle, p.render_dpi);
             int edge = !win.cursor_override && m.sizing ? frame_edge(m, p.width, p.height, x, y) : 0;
             input.cursor.set(pointer, serial, edge, win.cursor_style, win.scale.current, compositor, shm,
-                             win.bitmap, outputs.viewporter);
+                             *win.bitmap.current, outputs.viewporter);
         };
         return wl_display_roundtrip(display) >= 0;
     }
@@ -140,8 +140,9 @@ struct Host {
         }
         // The guest OLE source owns feedback; no drop effect is implied
         // by starting the compositor's pointer transport.
-        auto image = drag_theme.image(0);
-        if (!image) return;
+        auto cursor = drag_theme.lookup(0);
+        if (!cursor) return;
+        auto image = cursor->images[0];
         int scale = drag_theme.buffer_scale(image);
         int x = image->hotspot_x / scale, y = image->hotspot_y / scale;
         wl_surface_set_buffer_scale(drag_icon, scale);
@@ -240,7 +241,7 @@ struct Host {
                 auto& win = it->second;
                 if (p.kind == DisplayPacket::Cursor) {
                     if (p.flags & DisplayPacket::BitmapCursor) {
-                        if (!win.bitmap.load(shm, fd, p)) return;
+                        if (!win.bitmap.select(shm, p, fd)) return;
                     } else {
                         win.bitmap.clear();
                         win.cursor_style = p.wp;
@@ -282,6 +283,7 @@ struct Host {
             if (wl_display_dispatch_pending(display) < 0) return 1;
             if (drag_icon && !clipboard.drag_source) stop_drag();
             input.repeat();
+            input.animate_cursor(compositor);
             outputs.publish();
             for (auto it = windows.begin(); it != windows.end();) {
                 auto& win = it->second;
@@ -296,7 +298,7 @@ struct Host {
             clipboard.update(input.selection_serial);
             if (!flush_events()) return 1;
             pollfd fds[2 + WaylandClipboard::slots] = {{wl_display_get_fd(display), POLLIN, 0}, {channel, POLLIN, 0}};
-            int timeout = input.timeout();
+            int timeout = input.cursor.timeout(input.timeout());
             auto count = clipboard.prepare(fds + 2, timeout);
             if (!outgoing.empty()) fds[1].events |= POLLOUT;
             if (wl_display_flush(display) < 0) {

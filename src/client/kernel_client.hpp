@@ -171,6 +171,7 @@ public:
     u32 system_icon(u32 type, u32 id);
     u32 create_cursor();
     bool publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 y, std::span<const u32> pixels);
+    bool publish_animation(u64 handle, const struct CursorSequence& sequence);
     bool destroy_cursor(u64 handle);
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     WindowReply window(const WindowRequest& request);

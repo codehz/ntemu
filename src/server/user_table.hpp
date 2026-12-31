@@ -2,6 +2,7 @@
 #include <unordered_map>
 #include <memory>
 #include "abi/user_shared.hpp"
+#include "cursor.hpp"
 
 namespace nt {
 struct WindowInfo;
@@ -10,9 +11,19 @@ struct CursorBitmap {
     int fd = -1;
     u32 width{}, height{}, x{}, y{};
     u64 serial{};
+    bool owned_frame{};
     ~CursorBitmap();
 };
 
+struct CursorAnimation {
+    struct Step {
+        u64 end; // Exclusive cumulative deadline, in jiffies.
+        std::shared_ptr<const CursorBitmap> image;
+    };
+    std::vector<u64> frames;
+    std::vector<Step> steps;
+    u64 serial{};
+};
 
 // The server loop serializes mutations. Only the initial mapping can write.
 class UserTable {
@@ -137,6 +148,11 @@ public:
         auto it = cursors_.find(handle);
         return it == cursors_.end() ? nullptr : it->second;
     }
+    bool publish_animation(u64 pid, u64 handle, CursorSequence sequence);
+    std::shared_ptr<const CursorAnimation> cursor_animation(u64 handle) const {
+        auto it = animations_.find(handle);
+        return it == animations_.end() ? nullptr : it->second;
+    }
     bool destroy_cursor(u64 pid, u64 handle);
     bool destroy_menu(u64 pid, u64 handle);
     u32 create_window(const WindowInfo& info, u32 extra, u64 client_extra);
@@ -178,7 +194,8 @@ private:
     bool used_blocks_[512]{};
     std::unordered_map<u64, u64> menu_parents_; // submenu handle -> parent; never alias dwMenuData
     std::unordered_map<u64, u16> callproc_heads_; // HWND -> saved procedures, including replaced ones
-    std::unordered_map<u64, std::shared_ptr<const CursorBitmap>> cursors_;
+    std::unordered_map<u64, std::shared_ptr<CursorBitmap>> cursors_;
+    std::unordered_map<u64, std::shared_ptr<const CursorAnimation>> animations_;
     u64 next_cursor_ = 1;
     u32 next_ = 1;
     u16 free_ = 0;

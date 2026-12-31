@@ -20,7 +20,7 @@ struct DisplayPacket {
     static constexpr u32 Reproject = 2; // Scale: host DPI changed even for fixed-resolution clients.
     static constexpr u32 CaptionAlpha = 1; // Pixels: premultiplied top corners, XRGB elsewhere.
     static constexpr u32 LayeredAlpha = 2; // Pixels: premultiplied ARGB throughout.
-    // Cursor: sealed premultiplied ARGB fd; wp identifies the image, x/y the hotspot.
+    // Cursor: sealed ARGB fd; wp identifies the frame, lp the animation (0 for still), x/y the hotspot.
     static constexpr u32 BitmapCursor = 2;
     enum Kind : u32 { Show, Hide, Pixels, Move, Resize, Configure, Message, Scale, Output,
                       Capture, CaptureLost, Stack, Activate, Warp, Clipboard, DragCursor, HostDrop, Composition,

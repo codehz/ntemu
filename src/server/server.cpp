@@ -138,6 +138,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ChangeMenu:
         case Op::SystemIcon:
         case Op::CreateCursor:
+        case Op::PublishAnimation:
         case Op::DestroyCursor:
         case Op::UserQueue: {
             if (in_fd >= 0) ::close(in_fd);
@@ -151,6 +152,19 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto& table = *session.user_table;
             BufOut out;
+            if (op == Op::PublishAnimation) {
+                auto handle = in.r64();
+                u32 images = in.r32(), count = in.r32();
+                if (!in.ok || !CursorSequence::valid_counts(images, count) || in.n - in.at != (images + count) * 8)
+                    return reply_status(conn, st::INVALID_PARAMETER);
+                CursorSequence sequence;
+                sequence.frames.reserve(images);
+                sequence.steps.reserve(count);
+                for (u32 i = 0; i < images; ++i) sequence.frames.push_back(in.r64());
+                for (u32 i = 0; i < count; ++i) sequence.steps.push_back({in.r32(), in.r32()});
+                return reply_status(conn, table.publish_animation(conn.pid, handle, std::move(sequence))
+                                          ? st::SUCCESS : st::INVALID_PARAMETER);
+            }
             if (op == Op::UserShared) {
                 if (table.fd() < 0) return reply_status(conn, st::NO_MEMORY);
                 // The publisher and its dependencies need USER during startup too.

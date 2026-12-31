@@ -1,4 +1,6 @@
 #include "abi/environment.hpp"
+#include "abi/user_shared.hpp"
+#include "csr.hpp"
 #include <cmath>
 #include <unordered_map>
 #include "boot.hpp"
@@ -375,8 +377,11 @@ struct CursorData {
     u64 mask, color;
     u64 variants[4];
     u32 depth, width, double_height;
+    u32 reserved2, frames, steps;
+    u64 frame_data, sequence_offset, rate_offset, reserved3;
 };
 static_assert(offsetof(CursorData, mask) == 0x20 && offsetof(CursorData, width) == 0x54);
+static_assert(offsetof(CursorData, frames) == 0x60 && sizeof(CursorData) == 0x88);
 struct IconInfo {
     u32 icon, x, y, padding;
     u64 mask, color;
@@ -386,6 +391,8 @@ struct Icon {
     int width = 0, height = 0;
     std::vector<u32> mask, color;
     bool alpha = false;
+    bool frame = false;
+    std::unique_ptr<CursorSequence> animation;
 };
 std::unordered_map<u64, Icon> icons;
 
@@ -400,14 +407,76 @@ NTSYS(NtUserCreateEmptyCursorObject) {
     return handle;
 }
 
+// Win11 USER32 builds one temporary block: HCURSORs, DWORD rates, then
+// DWORD frame indices. Neither the block nor its string arguments survive
+// NtUserSetCursorIconDataEx. Only the parent owns the child handles.
+bool install_animation(u64 handle, Icon& icon, const CursorData& data) {
+    if (data.type != 1 || !CursorSequence::valid_counts(data.frames, data.steps) ||
+        data.rate_offset != data.frames * 8 || data.sequence_offset != data.rate_offset + data.steps * 4 ||
+        !AddressSpace::get().readable(data.frame_data, (data.frames + data.steps) * 8)) return false;
+    auto sequence = std::make_unique<CursorSequence>();
+    sequence->frames.resize(data.frames);
+    std::memcpy(sequence->frames.data(), gp<void>(data.frame_data), data.rate_offset);
+    for (auto frame : sequence->frames) {
+        auto it = icons.find(frame);
+        if (it == icons.end() || !it->second.frame) return false;
+    }
+    sequence->steps.reserve(data.steps);
+    for (u32 i = 0; i < data.steps; ++i) {
+        CursorSequence::Step step;
+        std::memcpy(&step.frame, gp<void>(data.frame_data + data.sequence_offset + i * 4), 4);
+        std::memcpy(&step.jiffies, gp<void>(data.frame_data + data.rate_offset + i * 4), 4);
+        if (step.frame >= data.frames) return false;
+        sequence->steps.push_back(step);
+    }
+    if (!client().publish_animation(handle, *sequence)) return false;
+    icon.animation = std::move(sequence);
+    return true;
+}
+
+auto icon_step(u64 handle, u32 step) {
+    auto it = icons.find(handle);
+    if (it == icons.end() || !it->second.animation) return it;
+    auto& a = *it->second.animation;
+    if (step >= a.steps.size()) return icons.end();
+    return icons.find(a.frames[a.steps[step].frame]);
+}
+
+NTSYS(NtUserGetCursorFrameInfo) {
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(2), 4) || !vm.writable(c.arg(3), 4)) return 0;
+    auto guard = lock_gdi();
+    u64 frame = c.arg(0);
+    u32 rate = 0, count = 1;
+    if (auto it = icons.find(frame); it != icons.end()) {
+        if (auto& a = it->second.animation) {
+            u32 index = c.arg32(1);
+            if (index >= a->steps.size()) return 0;
+            auto step = a->steps[index];
+            rate = step.jiffies;
+            count = a->steps.size();
+            frame = a->frames[step.frame];
+        } else if (!it->second.width) return 0;
+    } else {
+        auto view = user_view();
+        if (!frame || !view || std::none_of(std::begin(view->icons), std::end(view->icons),
+                [frame](const auto& icon) { return icon.handle == frame; })) return 0;
+    }
+    std::memcpy(gp<void>(c.arg(2)), &rate, 4);
+    std::memcpy(gp<void>(c.arg(3)), &count, 4);
+    return frame;
+}
+
 NTSYS(NtUserSetCursorIconDataEx) {
     if (!AddressSpace::get().readable(c.arg(3), sizeof(CursorData))) return 0;
     CursorData data;
     std::memcpy(&data, gp<void>(c.arg(3)), sizeof(data));
     auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
+    if (it == icons.end() || it->second.width || it->second.animation) return 0;
+    if (data.flags & 8) return install_animation(c.arg(0), it->second, data);
     auto mask = lookup_bitmap(data.mask), color = lookup_bitmap(data.color);
-    if (it == icons.end() || it->second.width || (data.type != 1 && data.type != 3) ||
+    if ((data.type != 1 && data.type != 3) ||
         !mask || mask->dib || !mask->monochrome || (mask->height & 1) ||
         (data.mask | data.color) & 0x800000) return 0;
     int width = mask->width, height = mask->height / 2;
@@ -417,7 +486,8 @@ NTSYS(NtUserSetCursorIconDataEx) {
     size_t count = size_t(width) * height;
     if (mask->bits.size() != 2 * count || (color && color->bits.size() != count)) return 0;
     bool alpha = color && std::any_of(color->bits.begin(), color->bits.end(), [](u32 p) { return p >> 24; });
-    if (data.type == 1) {
+    bool frame = data.flags & 0x40;
+    if (data.type == 1 || frame) {
         if (u32(width) > cursor_max_side || u32(height) > cursor_max_side || data.x >= width || data.y >= height)
             return 0;
         // Preserve the original planes for GetIconInfo and DrawIconEx. Host
@@ -435,6 +505,7 @@ NTSYS(NtUserSetCursorIconDataEx) {
     icon.width = width;
     icon.height = height;
     icon.alpha = alpha;
+    icon.frame = frame;
     if (color) {
         icon.mask.assign(mask->bits.begin(), mask->bits.begin() + count);
         icon.color = std::move(color->bits);
@@ -448,7 +519,11 @@ NTSYS(NtUserDestroyCursor) {
     auto guard = lock_gdi();
     auto it = icons.find(c.arg(0));
     if ((c.arg32(1) == 1 || it != icons.end()) && client().destroy_cursor(c.arg(0))) {
-        if (it != icons.end()) icons.erase(it);
+        if (it != icons.end()) {
+            if (it->second.animation)
+                for (auto frame : it->second.animation->frames) icons.erase(frame);
+            icons.erase(it);
+        }
         return 1;
     }
     *gp<u32>(t_self->teb + teb::LastErrorValue) = 1402;
@@ -457,7 +532,7 @@ NTSYS(NtUserDestroyCursor) {
 
 NTSYS(NtUserGetIconSize) {
     auto guard = lock_gdi();
-    auto it = icons.find(c.arg(0));
+    auto it = icon_step(c.arg(0), c.arg32(1));
     if (it == icons.end() || !it->second.width) return 0;
     auto& vm = AddressSpace::get();
     if (!vm.writable(c.arg(2), 4) || !vm.writable(c.arg(3), 4)) return 0;
@@ -468,7 +543,7 @@ NTSYS(NtUserGetIconSize) {
 
 NTSYS(NtUserGetIconInfo) {
     auto guard = lock_gdi();
-    auto it = icons.find(c.arg(0));
+    auto it = icon_step(c.arg(0), 0);
     auto& vm = AddressSpace::get();
     if (it == icons.end() || !vm.writable(c.arg(1), sizeof(IconInfo)) ||
         (c.arg(4) && !vm.writable(c.arg(4), 4))) return 0;
@@ -505,7 +580,7 @@ constexpr u32 premultiply_icon(u32 p) {
 
 NTSYS(NtUserDrawIconEx) {
     auto guard = lock_gdi();
-    auto it = icons.find(c.arg(3));
+    auto it = icon_step(c.arg(3), c.arg32(6));
     auto dc = lookup_dc(c.arg(0));
     if (!dc || it == icons.end()) return 0;
     auto& icon = it->second;

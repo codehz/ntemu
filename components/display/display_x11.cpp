@@ -45,7 +45,7 @@ struct XWindow {
     int cursor_edge{};
     u32 cursor_id = 32512; // Current SetCursor ordinal; 0 hides.
     bool cursor_override = false; // flags 1: explicit, bypasses host resize edges.
-    XBitmapCursor bitmap;
+    CursorFrames<XBitmapCursor> bitmap;
     XDpi dpi;
     XSurface surface;
     DisplayPacket state{};
@@ -281,8 +281,8 @@ struct XHost {
         auto& w = windows[p.hwnd];
         bool rescale = w.dpi.render != dpi.render || w.dpi.dpi != dpi.dpi;
         w.dpi = dpi;
-        if (rescale && w.bitmap.serial) {
-            w.bitmap.scale(screen->root, dpi, extensions.cursor_format);
+        if (rescale && w.bitmap.current->serial) {
+            w.bitmap.current->scale(screen->root, dpi, extensions.cursor_format);
             apply_cursor(w);
         }
         bool create = !w.xid;
@@ -379,7 +379,7 @@ struct XHost {
     }
 
     void apply_cursor(const XWindow& w) {
-        input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id, w.bitmap.id);
+        input.frame_cursor(w.xid, screen, w.cursor_override ? 0 : w.cursor_edge, w.cursor_id, w.bitmap.current->id);
     }
 
     void receive(const DisplayPacket& p, int fd) {
@@ -415,8 +415,8 @@ struct XHost {
         }
         if (p.kind == DisplayPacket::Cursor) {
             if (p.flags & DisplayPacket::BitmapCursor) {
-                if (!w.bitmap.load(c, p, fd)) return;
-                w.bitmap.scale(screen->root, dpi, extensions.cursor_format);
+                if (!w.bitmap.select(c, p, fd)) return;
+                w.bitmap.current->scale(screen->root, dpi, extensions.cursor_format);
                 w.cursor_id = 32512;
             } else {
                 w.bitmap.clear();

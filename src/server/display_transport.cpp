@@ -304,6 +304,8 @@ void Presentation::collect(Server& srv, NtSession& s, Clock::time_point& wake) {
         }
         ++it;
     }
+    if (cursor_deadline <= Clock::now()) update_cursor(srv, s);
+    wake = std::min(wake, cursor_deadline);
     collect_caret(srv, s, wake);
 }
 }  // namespace nt::server

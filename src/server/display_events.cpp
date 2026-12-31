@@ -197,6 +197,7 @@ void Presentation::check_leave(NtSession& session) {
 }
 
 void Presentation::update_cursor(Server& srv, NtSession& session) {
+    cursor_deadline = Clock::time_point::max();
     // A queue can change its cursor before it has a window. Only the queue
     // under the pointer (or holding capture) controls the visible cursor.
     auto target = session.windows.get(capture ? capture : pointer.hwnd);
@@ -206,6 +207,26 @@ void Presentation::update_cursor(Server& srv, NtSession& session) {
     if (view == views.end() || !view->second.mapped) return;
     auto& cursor = session.cursor(target->tid);
     auto image = cursor.show_count < 0 ? nullptr : cursor.bitmap;
+    if (cursor.animation && cursor.show_count >= 0) {
+        // Resolve from the original epoch, not the previous wake. A late
+        // host skips missed frames without drifting or replaying a backlog.
+        using Jiffies = std::chrono::duration<i64, std::ratio<1, 60>>;
+        auto now = Clock::now();
+        auto elapsed = now - cursor.animation_start;
+        auto whole = std::chrono::duration_cast<Jiffies>(elapsed);
+        u64 ticks = whole.count();
+        const auto& steps = cursor.animation->steps;
+        u64 phase = ticks % steps.back().end;
+        auto step = std::upper_bound(steps.begin(), steps.end(), phase,
+            [](u64 tick, const auto& s) { return tick < s.end; });
+        image = step->image;
+        if (steps.size() > 1) {
+            // Convert only the remaining part of this step; cumulative
+            // DWORD rates can exceed the steady clock's nanosecond range.
+            auto fraction = elapsed - std::chrono::duration_cast<Clock::duration>(whole);
+            cursor_deadline = now - fraction + std::chrono::ceil<Clock::duration>(Jiffies(step->end - phase));
+        }
+    }
     u32 shape = cursor.show_count < 0 ? 0 : cursor.shape;
     CursorProjection next{view->second.projection, shape, capture || cursor_override || (!shape && !image),
                           image ? image->serial : 0, image ? view->second.render_dpi : 0};
@@ -219,6 +240,7 @@ void Presentation::update_cursor(Server& srv, NtSession& session) {
     if (image) {
         p.flags |= DisplayPacket::BitmapCursor;
         p.wp = image->serial;
+        if (cursor.animation) p.lp = cursor.animation->serial;
         p.width = image->width;
         p.height = image->height;
         p.x = image->x;
@@ -355,13 +377,17 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
                 auto handle = req.value;
                 auto shape = handle ? session.user_table->cursor_shape(handle) : 0;
                 auto image = handle && !shape ? session.user_table->cursor_bitmap(handle) : nullptr;
-                if (handle && !shape && !image) {
+                auto animation = handle && !shape && !image ? session.user_table->cursor_animation(handle) : nullptr;
+                if (handle && !shape && !image && !animation) {
                     reply.error = 1402; // ERROR_INVALID_CURSOR_HANDLE
                     return reply;
                 }
                 cursor.handle = handle;
                 cursor.shape = shape;
                 cursor.bitmap = std::move(image);
+                // WM_SETCURSOR often selects the same cursor on every move.
+                if (animation && cursor.animation != animation) cursor.animation_start = Clock::now();
+                cursor.animation = std::move(animation);
                 if (current) cursor_override = req.flags == CursorSet && pointer.nonclient;
             }
             if (current) update_cursor(srv, session);

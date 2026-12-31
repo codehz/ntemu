@@ -95,6 +95,8 @@ NTEMU_DISPLAY=x11 new_desktop build-extra/ntemu build-extra/tests/user_seamless.
 2. 拖动边缘改变尺寸，再最大化、还原，比较还原矩形。连续拖动时观察中间帧是否闪白、残留或错位；在不同缩放下复查边缘和子控件命中。
 3. 按 Esc 退出。不带 `--interactive` 时探针自行投递输入并结束；`user_seamless ok` 不证明无闪烁。
 
+在 `--interactive` 后加 `--animated-cursor`，将鼠标停在子色块内，检查 `.ani` 光标是否按不同帧时长循环，十字热点保持不动。按住左键隐藏，松开切换为系统等待光标，再单击恢复动画。移出色块后应恢复箭头或边框缩放光标。用 `--bitmap-cursors` 对照静态彩色和单色光标。
+
 以下脚本自行分配 socket，固定使用 X11/XWayland，不会因外部设置 `NTEMU_DISPLAY=wayland` 而改测原生 Wayland。逐个运行：
 
 ```bash

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <sys/mman.h>
@@ -26,7 +27,7 @@ struct WaylandBitmap {
         buffer = nullptr;
     }
     ~WaylandBitmap() { clear(); }
-    bool load(wl_shm* shm, int fd, const DisplayPacket& p) {
+    bool load(wl_shm* shm, const DisplayPacket& p, int fd) {
         if (buffer && seq == p.wp && dpi == p.render_dpi) return true;
         // libwayland-server maps wl_shm pools read/write. Keep the server's
         // sealed snapshot private and give the compositor a writable copy.
@@ -73,7 +74,7 @@ struct WaylandCursorTheme {
         theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), size * scale, shm);
     }
 
-    wl_cursor_image* image(int edge, u32 id = 32512) const {
+    wl_cursor* lookup(int edge, u32 id = 32512) const {
         if (!theme) return nullptr;
         // HTLEFT through HTBOTTOMRIGHT, then fall back to the standard arrow.
         static constexpr const char* names[][2] = {
@@ -86,9 +87,9 @@ struct WaylandCursorTheme {
         const auto& candidates = edge ? names[edge - 10] : app;
         for (auto name : candidates) {
             auto cursor = wl_cursor_theme_get_cursor(theme, name);
-            if (cursor && cursor->image_count) return cursor->images[0];
+            if (cursor && cursor->image_count) return cursor;
         }
-        return edge || id != 32512 ? image(0) : nullptr;
+        return edge || id != 32512 ? lookup(0) : nullptr;
     }
 
     int buffer_scale(const wl_cursor_image* image) const {
@@ -111,7 +112,18 @@ struct WaylandCursor {
     u32 presented_dpi{};
     int hit = -1;
 
-    void invalidate() { hit = -1; presented_seq = 0; }
+    using Clock = std::chrono::steady_clock;
+    using Ms = std::chrono::milliseconds;
+    wl_cursor* animated{};
+    Clock::time_point start{}, next{};
+
+    void invalidate() { hit = -1; presented_seq = 0; animated = nullptr; }
+
+    int timeout(int other) const {
+        if (!animated) return other;
+        auto ms = std::clamp<i64>(std::chrono::ceil<Ms>(next - Clock::now()).count(), 0, INT_MAX);
+        return other < 0 ? int(ms) : std::min(other, int(ms));
+    }
 
     void bind(wl_registry* registry, u32 id, const char* type) {
 #if __has_include("cursor-shape-v1.h")
@@ -161,6 +173,17 @@ struct WaylandCursor {
         wl_surface_attach(surface, wl_cursor_image_get_buffer(image), 0, 0);
         wl_surface_damage(surface, 0, 0, image->width / scale, image->height / scale);
         wl_surface_commit(surface);
+    }
+
+    // Without cursor-shape the client owns the Xcursor theme's animation.
+    void animate(wl_pointer* ptr, u32 enter, wl_compositor* compositor) {
+        auto now = Clock::now();
+        if (!animated || now < next) return;
+        u32 delay = 0;
+        auto elapsed = std::chrono::duration_cast<Ms>(now - start);
+        int frame = wl_cursor_frame_and_duration(animated, u32(elapsed.count()), &delay);
+        next = start + elapsed + Ms(std::max(1u, delay));
+        set_bitmap(ptr, enter, animated->images[frame], compositor);
     }
 
     // Hotspots and viewport destinations are surface-local, not output pixels.
@@ -231,6 +254,7 @@ struct WaylandCursor {
              wl_shm* shm, const WaylandBitmap& bitmap, wp_viewporter* viewporter) {
         if (!edge && bitmap.buffer) {
             if (presented_seq == bitmap.seq && presented_dpi == bitmap.dpi && serial == enter) return;
+            animated = nullptr;
             set_bitmap_cursor(ptr, enter, bitmap, compositor, viewporter);
             return;
         }
@@ -238,6 +262,7 @@ struct WaylandCursor {
         // An edge and an application shape are mutually exclusive. Zero
         // means hidden only when no host resize edge is active.
         bool changed = serial != enter || hit != edge || (!edge && style != id);
+        if (changed) animated = nullptr;
         serial = enter;
         hit = edge;
         style = id;
@@ -256,7 +281,14 @@ struct WaylandCursor {
 #endif
         int previous = theme.scale;
         theme.load(shm, scale120);
-        if (changed || previous != theme.scale) set_bitmap(ptr, enter, theme.image(edge, id), compositor);
+        if (!changed && previous == theme.scale) return;
+        animated = nullptr;
+        auto cursor = theme.lookup(edge, id);
+        if (!cursor) return;
+        if (cursor->image_count == 1) return set_bitmap(ptr, enter, cursor->images[0], compositor);
+        animated = cursor;
+        start = next = Clock::now();
+        animate(ptr, enter, compositor);
     }
 };
 } // namespace nt

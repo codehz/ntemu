@@ -473,6 +473,8 @@ struct QueueCursor {
     u32 shape = 32512;
     i32 show_count = 0;
     std::shared_ptr<const CursorBitmap> bitmap;
+    std::shared_ptr<const CursorAnimation> animation;
+    Clock::time_point animation_start{};
 };
 
 struct NtSession {

@@ -1,4 +1,5 @@
 #include "user_window.h"
+#include "animated_cursor.h"
 
 #define API __declspec(dllimport)
 API HANDLE LoadCursorW(HANDLE, const WORD*);
@@ -10,7 +11,6 @@ API HANDLE LoadImageW(HANDLE, const WORD*, unsigned, int, int, unsigned);
 API BOOL DestroyCursor(HANDLE);
 API BOOL DestroyIcon(HANDLE);
 typedef struct { DWORD icon, x, y; HANDLE mask, color; } IconInfo;
-API HANDLE CreateIconFromResourceEx(void*, DWORD, BOOL, DWORD, int, int, unsigned);
 API BOOL GetIconInfo(HANDLE, IconInfo*);
 API int LookupIconIdFromDirectoryEx(void*, BOOL, int, int, unsigned);
 API BOOL DrawIconEx(HANDLE, int, int, HANDLE, int, int, unsigned, HANDLE, unsigned);
@@ -157,6 +157,41 @@ void mainCRTStartup(void) {
     CHECK(DestroyCursor(mono) && !SetCursor(mono) && GetCursor() == custom);
     CHECK(SetCursor(arrow) == custom && DestroyCursor(custom));
     CHECK(!SetCursor(custom) && GetCursor() == arrow);
+    typedef HANDLE (*FrameInfo)(HANDLE, DWORD, DWORD, DWORD*, DWORD*);
+    FrameInfo get_frame = (FrameInfo)GetProcAddress(GetModuleHandleA("user32.dll"), "GetCursorFrameInfo");
+    DWORD rate = 1, steps = 0;
+    CHECK(get_frame && get_frame(arrow, 0, 0, &rate, &steps) == arrow && !rate && steps == 1);
+    HANDLE ani = animated_cursor();
+    CHECK(ani && SetCursor(ani) == arrow && GetCursor() == ani);
+    HANDLE first = get_frame(ani, 0, 0, &rate, &steps);
+    CHECK(first && first != ani && rate == 6 && steps == 4);
+    CHECK(GetIconInfo(first, &info) && info.x == 5 && info.y == 7);
+    CHECK(DeleteObject(info.mask) && DeleteObject(info.color));
+    HANDLE second = get_frame(ani, 0, 1, &rate, &steps);
+    CHECK(second && second != first && rate == 12 && steps == 4);
+    CHECK(get_frame(ani, 0, 3, &rate, &steps) == second && rate == 18);
+    CHECK(!get_frame(ani, 0, 4, &rate, &steps));
+    CHECK(GetIconInfo(ani, &info) && info.x == 5 && info.y == 7);
+    CHECK(DeleteObject(info.mask) && DeleteObject(info.color));
+    dc = CreateCompatibleDC(0);
+    bitmap = CreateBitmap(24, 24, 1, 32, 0);
+    old = SelectObject(dc, bitmap);
+    CHECK(old && DrawIconEx(dc, 0, 0, ani, 24, 24, 0, 0, 3) && GetPixel(dc, 5, 7) == 0xff8800);
+    CHECK(DrawIconEx(dc, 0, 0, ani, 24, 24, 1, 0, 3) && GetPixel(dc, 7, 7) == 0x0066ff);
+    CHECK(!DrawIconEx(dc, 0, 0, ani, 24, 24, 4, 0, 3));
+    CHECK(SelectObject(dc, old) == bitmap && DeleteObject(bitmap) && DeleteDC(dc));
+    CHECK(SetCursor(arrow) == ani && DestroyCursor(ani));
+    CHECK(!SetCursor(first) && !GetIconInfo(second, &info) && !SetCursor(ani) && GetCursor() == arrow);
+    // Exercise the original USER32 file decoder, not just resource creation.
+    DWORD size, written;
+    void* resource_data = animation_resource(&size);
+    HANDLE file = CreateFileA("C:\\ntemu-cursor.ani", 0x40000000, 0, 0, 1, 0, 0);
+    CHECK(file != INVALID_HANDLE_VALUE && WriteFile(file, resource_data, size, &written, 0));
+    CHECK(written == size && CloseHandle(file));
+    ani = LoadImageW(0, L"C:\\ntemu-cursor.ani", 2, 24, 24, 0x10);
+    CHECK(DeleteFileA("C:\\ntemu-cursor.ani"));
+    CHECK(ani && get_frame(ani, 0, 2, &rate, &steps) && rate == 9 && steps == 4);
+    CHECK(DestroyCursor(ani));
     test_out("user_icons ok\n");
     ExitProcess(0);
 }

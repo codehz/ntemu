@@ -1,8 +1,19 @@
 #pragma once
 #include "nt.hpp"
+#include <vector>
 
 namespace nt {
 constexpr u32 cursor_max_side = 512;
+
+// USER32 resolves missing ANI rate and sequence chunks before the syscall.
+struct CursorSequence {
+    struct Step { u32 frame, jiffies; }; // 1/60 second per jiffy
+    std::vector<u64> frames;
+    std::vector<Step> steps;
+    static bool valid_counts(u32 images, u32 count) {
+        return images && count && images <= 0xffff && count <= 0xffff;
+    }
+};
 
 // Windows stock cursor ordinals, not guest handles. Xcursor/CSS, legacy
 // Xcursor name, and X11 cursor-font glyph for hosts without a theme.

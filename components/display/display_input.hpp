@@ -107,6 +107,7 @@ private:
     }
 
     void leave() {
+        cursor.invalidate();
         if (drag_origin) {
             hover = nullptr;
             return;
@@ -325,6 +326,10 @@ public:
         if (p.kind == DisplayPacket::Move) xdg_toplevel_move(top, seat, serial);
         else if (p.kind == DisplayPacket::Resize) xdg_toplevel_resize(top, seat, serial, p.wp);
         serial = 0;
+    }
+
+    void animate_cursor(wl_compositor* compositor) {
+        if (hover && pointer && !drag_origin) cursor.animate(pointer, enter_serial, compositor);
     }
 
     int timeout() const {

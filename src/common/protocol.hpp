@@ -75,7 +75,7 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 9; // Private cursor bitmap publication.
+constexpr u32 kProtocolVersion = 10; // Animated cursor timelines.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
@@ -193,6 +193,7 @@ enum class Op : u32 {
     CompletionActivity = 119, // current consumer entering or returning from a wait
     FactoryPacket = 120, // port, per-process factory cookie, action -> outstanding count
     PublishCursor = 121, // u64 HCURSOR, u32 width, height, hotspot x, y + sealed ARGB fd
+    PublishAnimation = 122, // HCURSOR, frame/step counts, HCURSORs, (index, jiffies) pairs
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

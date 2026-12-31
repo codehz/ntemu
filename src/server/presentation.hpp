@@ -84,6 +84,7 @@ private:
         u32 render_dpi = 0;
         bool operator==(const CursorProjection&) const = default;
     } shown_cursor;
+    Clock::time_point cursor_deadline = Clock::time_point::max();
     void update_cursor(Server&, NtSession&);
     void check_leave(NtSession&);
     void point_at(Server&, NtSession&, u64 hwnd, int hit);

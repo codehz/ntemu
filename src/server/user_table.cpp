@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <cstdlib>
 #include <cstring>
 #include "system_colors.hpp"
@@ -263,7 +264,7 @@ CursorBitmap::~CursorBitmap() { if (fd >= 0) close(fd); }
 
 bool UserTable::publish_cursor(u64 pid, u64 handle, const std::shared_ptr<CursorBitmap>& image) {
     if (!offset(handle, UserShared::cursor_type) || view_->entries[u16(handle)].owner != pid ||
-        view_->private_cursors[u16(handle)] != handle || cursors_.contains(handle)) return false;
+        view_->private_cursors[u16(handle)] != handle || cursors_.contains(handle) || animations_.contains(handle)) return false;
     if (image->width > cursor_max_side || image->height > cursor_max_side ||
         image->x >= image->width || image->y >= image->height) return false;
     constexpr int required = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
@@ -276,12 +277,43 @@ bool UserTable::publish_cursor(u64 pid, u64 handle, const std::shared_ptr<Cursor
     return true;
 }
 
+bool UserTable::publish_animation(u64 pid, u64 handle, CursorSequence sequence) {
+    if (!offset(handle, UserShared::cursor_type) || view_->entries[u16(handle)].owner != pid ||
+        view_->private_cursors[u16(handle)] != handle || cursors_.contains(handle) || animations_.contains(handle)) return false;
+    std::unordered_set<u64> seen;
+    for (auto frame : sequence.frames) {
+        auto image = cursor_bitmap(frame);
+        if (!image || image->owned_frame || view_->entries[u16(frame)].owner != pid || !seen.insert(frame).second)
+            return false;
+    }
+    auto animation = std::make_shared<CursorAnimation>();
+    animation->steps.reserve(sequence.steps.size());
+    u64 end = 0;
+    for (auto step : sequence.steps) {
+        if (step.frame >= sequence.frames.size()) return false;
+        if (!step.jiffies) continue;
+        end += step.jiffies;
+        animation->steps.push_back({end, cursor_bitmap(sequence.frames[step.frame])});
+    }
+    if (!end) return false;
+    // Transfer ownership only after the complete timeline has validated.
+    for (auto frame : sequence.frames) cursors_.at(frame)->owned_frame = true;
+    animation->frames = std::move(sequence.frames);
+    animation->serial = next_cursor_++;
+    animations_.emplace(handle, std::move(animation));
+    return true;
+}
+
 bool UserTable::destroy_cursor(u64 pid, u64 handle) {
     if (!offset(handle, UserShared::cursor_type)) return false;
     u16 index = u16(handle);
     auto owner = view_->entries[index].owner;
     if (!owner) return true; // Stock images stay cached for the session.
     if (owner != pid) return false;
+    if (auto image = cursor_bitmap(handle); image && image->owned_frame) return false;
+    if (auto animation = cursor_animation(handle)) {
+        for (auto frame : animation->frames) release(u16(frame));
+    }
     release(index);
     return true;
 }
@@ -508,6 +540,7 @@ void UserTable::release(u16 index) {
         view_->callprocs[index] = {};
     } else if (type == UserShared::cursor_type) {
         cursors_.erase(view_->private_cursors[index]);
+        animations_.erase(view_->private_cursors[index]);
         view_->private_cursors[index] = 0;
     } else if (type == UserShared::menu_type) {
         menu_parents_.erase(view_->menus[index].handle);

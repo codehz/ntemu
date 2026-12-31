@@ -36,6 +36,8 @@ set(compile_registry_read -DREGISTRY_READ_ONLY)
 set(compile_user_dpi_pmv2 -DDPI_PMV2)
 set(link_user_dpi_pmv2 /manifest:embed "/manifestinput:${manifest}")
 set(dep_user_dpi_pmv2 "${manifest}")
+set(dep_user_icons "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
+set(dep_user_seamless "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
 
 file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.c")
 list(REMOVE_ITEM sources "${CMAKE_CURRENT_SOURCE_DIR}/user_menu.c")

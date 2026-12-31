@@ -1,4 +1,5 @@
 #include "user_window.h"
+#include "animated_cursor.h"
 
 #define WS_OVERLAPPEDWINDOW 0x00cf0000u
 #define WS_VISIBLE 0x10000000u
@@ -319,6 +320,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
 }
 
 static BOOL bitmap_cursors;
+static BOOL animated;
 
 static void create_cursors(void) {
     // Off-centre hotspot at the white cross, with a translucent orange field.
@@ -362,6 +364,7 @@ static BOOL interactive_mode(void) {
         arg[n] = 0;
         if (same_text(arg, L"--interactive")) interactive = 1;
         if (same_text(arg, L"--bitmap-cursors")) bitmap_cursors = 1;
+        if (same_text(arg, L"--animated-cursor")) animated = 1;
         if (same_text(arg, L"--resize-probe")) resize_probe = 1;
         if (same_text(arg, L"--aero")) themed = 1;
         if (same_text(arg, L"--composited")) composited = 1;
@@ -374,7 +377,8 @@ void mainCRTStartup(void) {
     arrow_cursor = LoadCursorW(0, (const WORD*)32512);
     hand_cursor = LoadCursorW(0, (const WORD*)32649);
     wait_cursor = LoadCursorW(0, (const WORD*)32514);
-    if (bitmap_cursors) create_cursors();
+    if (animated) hand_cursor = animated_cursor();
+    else if (bitmap_cursors) create_cursors();
     CHECK(arrow_cursor && hand_cursor && wait_cursor);
     register_class(frame_class, proc);
     register_class(tile_class, proc);
@@ -427,9 +431,10 @@ void mainCRTStartup(void) {
     CHECK(!IsWindow(frame) && !IsWindow(tile) && !IsWindow(dialog));
     CHECK(UnregisterClassW(tile_class, instance));
     CHECK(UnregisterClassW(frame_class, instance));
-    if (bitmap_cursors) {
+    if (bitmap_cursors || animated) {
         SetCursor(arrow_cursor);
-        CHECK(DestroyCursor(hand_cursor) && DestroyCursor(wait_cursor));
+        CHECK(DestroyCursor(hand_cursor));
+        if (!animated) CHECK(DestroyCursor(wait_cursor));
     }
     test_out("user_seamless ok\n");
     ExitProcess(0);
