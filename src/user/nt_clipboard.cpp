@@ -4,6 +4,7 @@
 #include <mutex>
 #include "boot.hpp"
 #include "kernel_client.hpp"
+#include "message_internal.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -133,11 +134,12 @@ NTSYS(NtUserSetClipboardData) {
     auto req = request(ClipSet, c.arg32(0));
     std::lock_guard lock(memory_mutex);
     auto it = memory.find(c.arg(1));
-    if (it == memory.end()) return fail(6);
-    req.window.title = it->second.storage;
+    if (c.arg(1) && it == memory.end()) return fail(6);
+    if (it != memory.end()) req.window.title = it->second.storage;
     if (!submit(req)) return 0;
     u32 format = c.arg32(0);
-    formats[format] = {it->first, format};
+    if (it == memory.end()) formats.erase(format);
+    else formats[format] = {it->first, format};
     if (format == unicode_text) {
         for (u32 derived : {ansi_text, oem_text}) {
             auto cached = formats.find(derived);
@@ -151,19 +153,30 @@ NTSYS(NtUserSetClipboardData) {
     return 1;
 }
 
-NTSYS(NtUserGetClipboardData) {
-    if (!AddressSpace::get().writable(c.arg(1), 12)) return fail(998);
-    auto reply = client().window(request(ClipGet, c.arg32(0)));
+u64 get_data(Call& c, u32 format, u64 output, bool render) {
+    if (!AddressSpace::get().writable(output, 12)) return fail(998);
+    auto reply = client().window(request(ClipGet, format));
     if (reply.error) return fail(reply.error);
     if (!reply.value) return 0;
-    auto* info = gp<u32>(c.arg(1));
-    info[0] = c.arg32(0);
+    u32 source = reply.value >> 32;
+    if (auto hwnd = reply.window.hwnd) {
+        if (!render) return 0;
+        auto target = messages::lookup(hwnd);
+        if (target.error) return 0;
+        // Never hold the cache lock over a reentrant owner callback. Revalidate
+        // the guest output and fetch the actual bytes after WM_RENDERFORMAT.
+        auto done = [format, output](Call& next, u64) { return get_data(next, format, output, false); };
+        if (target.window.tid != t_self->tid)
+            return messages::send_remote(c, hwnd, 0x305, source, 0, false, done);
+        return call_window_proc(c, target.window, 0x305, source, 0, done);
+    }
+    auto* info = gp<u32>(output);
+    info[0] = format;
     info[1] = 0;
     info[2] = 1;
     std::lock_guard lock(memory_mutex);
     auto cached = formats.find(info[0]);
     if (cached != formats.end()) return cached->second.handle;
-    u32 source = reply.value >> 32;
     ClipboardMemory data{std::move(reply.window.title)};
     data.size = data.storage.size() * 2;
     if (source == unicode_text && info[0] != unicode_text && !narrow_text(data, info[0] == oem_text))
@@ -172,6 +185,10 @@ NTSYS(NtUserGetClipboardData) {
     memory.emplace(handle, std::move(data));
     formats[info[0]] = {handle, source};
     return handle;
+}
+
+NTSYS(NtUserGetClipboardData) {
+    return get_data(c, c.arg32(0), c.arg(1), true);
 }
 }  // namespace
 }  // namespace nt

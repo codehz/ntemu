@@ -101,6 +101,7 @@ private:
     struct ClipData {
         u32 format, serial;
         std::u16string bytes;
+        bool rendering = false;
     };
     std::vector<ClipData> clipboard;
     bool clip_connected = false, clip_exported = false;

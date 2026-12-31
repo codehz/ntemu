@@ -60,6 +60,7 @@ API unsigned EnumClipboardFormats(unsigned);
 enum { location_change = 0x800b };
 static HANDLE hook, source;
 static DWORD owner_tid, worker_tid, calls;
+static unsigned renders;
 
 static void __stdcall location(HANDLE id, DWORD event, HANDLE hwnd, long object, long child, DWORD tid, DWORD time) {
     CHECK(id == hook && event == location_change && hwnd == source);
@@ -133,6 +134,15 @@ static ULONG_PTR command;
 static HANDLE disable_on_init;
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == WM_NCCREATE) return 1;
+    if (msg == 0x305) { // WM_RENDERFORMAT: the reader already has the clipboard open
+        CHECK(wp == 13 && !renders++);
+        HANDLE mem = GlobalAlloc(2, 4);
+        WORD* text = GlobalLock(mem);
+        CHECK(text);
+        text[0] = 'R'; text[1] = 0;
+        GlobalUnlock(mem);
+        CHECK(SetClipboardData(13, mem));
+    }
     if (msg == 7) focused = hwnd;
     if (msg == 8) focused = 0;
     if (msg == 0x117 && disable_on_init && (HANDLE)wp == disable_on_init) {
@@ -277,6 +287,15 @@ void mainCRTStartup(void) {
     CHECK(EmptyClipboard() && CloseClipboard());
     CHECK(!IsClipboardFormatAvailable(13));
     CHECK(!IsClipboardFormatAvailable(1) && !IsClipboardFormatAvailable(7));
+    CHECK(OpenClipboard(frame) && EmptyClipboard());
+    SetClipboardData(13, 0);
+    CHECK(CloseClipboard() && IsClipboardFormatAvailable(13) && !renders);
+    CHECK(OpenClipboard(0));
+    check_narrow(1, 0, L"R");
+    mem = GetClipboardData(13);
+    CHECK(mem && same_text(GlobalLock(mem), L"R") && renders == 1);
+    GlobalUnlock(mem);
+    CHECK(EmptyClipboard() && CloseClipboard());
     CHECK(DestroyWindow(frame));
     test_out("user_shortcut ok\n");
     ExitProcess(0);

@@ -34,17 +34,20 @@ bool reply_sent(u64 result) {
 
 NTSYS(NtUserReplyMessage) { return reply_sent(c.arg(0)); }
 
-u64 poll_send(Call& c, u64 cookie, bool status_only) {
+u64 poll_send(Call& c, u64 cookie, bool status_only, WindowCompletion done) {
     QueueRequest poll{QueueOp::PollSend};
     poll.msg.cookie = cookie;
     for (;;) {
         int fd = -1;
         auto reply = client().user_queue(poll, &fd);
         if (!ok(reply.status)) return fail(reply.status == st::THREAD_IS_TERMINATING ? 1400 : 8);
-        if (reply.result == 1) return status_only ? 1 : reply.msg.wparam;
+        if (reply.result == 1) {
+            if (done) return done(c, reply.msg.wparam);
+            return status_only ? 1 : reply.msg.wparam;
+        }
         if (reply.result)
-            return dispatch_sent_message(c, reply, [cookie, status_only](Call& next, u64) {
-                return poll_send(next, cookie, status_only);
+            return dispatch_sent_message(c, reply, [cookie, status_only, done = std::move(done)](Call& next, u64) mutable {
+                return poll_send(next, cookie, status_only, std::move(done));
             });
         auto result = wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd);
         if (fd >= 0) ::close(fd);
@@ -54,13 +57,13 @@ u64 poll_send(Call& c, u64 cookie, bool status_only) {
 
 }  // namespace
 
-u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only) {
+u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only, WindowCompletion done) {
     QueueRequest send{QueueOp::Send};
     send.msg = {message, 0, wp, lp, hwnd};
     auto reply = client().user_queue(send);
     if (reply.status == st::NOT_SUPPORTED) return fail(50);
     if (!ok(reply.status)) return fail(reply.status == st::INSUFFICIENT_RESOURCES ? 8 : 1400);
-    return poll_send(c, reply.msg.cookie, status_only);
+    return poll_send(c, reply.msg.cookie, status_only, std::move(done));
 }
 
 NTSYS(NtUserMessageCall) {

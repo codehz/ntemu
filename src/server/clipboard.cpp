@@ -57,6 +57,13 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
     WindowReply r;
     auto thread = clipboard_thread.lock();
     if (thread && thread->exited) thread.reset();
+    // Empty payloads advertise delayed formats. They expire with their owner;
+    // already rendered payloads remain available after the owner exits.
+    if (clipboard_owner && !session.windows.get(clipboard_owner)) {
+        clipboard_owner = 0;
+        if (std::erase_if(clipboard, [](const ClipData& d) { return d.bytes.empty(); }))
+            ++clipboard_sequence;
+    }
     auto hwnd = req.window.hwnd;
     auto find = [&](u32 format) {
         return std::find_if(clipboard.begin(), clipboard.end(), [&](const ClipData& d) {
@@ -65,6 +72,7 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
     };
     switch (req.index) {
     case ClipOpen:
+        if (!thread) for (auto& data : clipboard) data.rendering = false;
         if (hwnd && !session.windows.on_desktop(hwnd, conn.thread->desktop)) r.error = 1400;
         else if (thread && (thread != conn.thread || hwnd != clipboard_window)) r.error = 5;
         else {
@@ -74,7 +82,7 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
         }
         return r;
     case ClipWindow: r.value = thread ? clipboard_window : 0; return r;
-    case ClipOwner: r.value = session.windows.get(clipboard_owner) ? clipboard_owner : 0; return r;
+    case ClipOwner: r.value = clipboard_owner; return r;
     case ClipSequence: r.value = clipboard_sequence; return r;
     case ClipAvailable:
         r.value = find(req.value) != clipboard.end() ||
@@ -88,7 +96,14 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
         }
         return r;
     }
-    if (thread != conn.thread) {
+    // WM_RENDERFORMAT runs on the owner thread while a reader holds the open.
+    bool rendering = false;
+    if (thread && req.index == ClipSet && !req.window.title.empty() && clipboard_owner) {
+        auto it = find(req.value);
+        rendering = it != clipboard.end() && it->rendering &&
+                    session.windows.get(clipboard_owner)->tid == conn.tid;
+    }
+    if (thread != conn.thread && !rendering) {
         r.error = 1418;
         return r;
     }
@@ -119,7 +134,7 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
         break;
     }
     case ClipSet:
-        if (!req.value || req.window.title.empty()) r.error = 87;
+        if (!req.value || req.value > 0xffff || (req.window.title.empty() && !clipboard_owner)) r.error = 87;
         else {
             clip_dirty = true;
             ClipData data{u32(req.value), ++clipboard_sequence, req.window.title};
@@ -133,7 +148,12 @@ WindowReply Presentation::clip(NtSession& session, Conn& conn, const WindowReque
         if (it == clipboard.end() && (req.value == ansi_text || req.value == oem_text))
             it = find(unicode_text);
         if (it == clipboard.end()) r.value = 0;
-        else {
+        else if (it->bytes.empty()) {
+            if (it->rendering) { r.value = 0; return r; }
+            it->rendering = true;
+            r.window.hwnd = clipboard_owner;
+            r.value = u64(it->format) << 32;
+        } else {
             // Return the source format above the serial so the reader can use its own NLS tables.
             r.value = (u64(it->format) << 32) | it->serial;
             r.window.title = it->bytes;
