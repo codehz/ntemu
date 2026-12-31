@@ -372,7 +372,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     if (req.op == SetScroll) {
         if (pid != w.pid || tid != w.tid) return failure(denied);
         if (req.index < 0 || req.index > 1) return failure(invalid_parameter);
-        table.set_scroll(w.hwnd, req.index, {in.x, in.y, u32(req.value), i32(req.value >> 32)});
+        table.set_scroll(w.hwnd, req.index, {in.x, in.y, u32(req.value), i32(req.value >> 32)}, req.flags);
         return reply;
     }
 

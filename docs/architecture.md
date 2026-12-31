@@ -73,6 +73,8 @@ flowchart TB
 
 窗口[滚动条](../src/user/nt_controls.cpp)的非客户区点击先发送 `WM_SYSCOMMAND`，应用可拦截。原版 UxTheme 通过窗口主题数据和 COMCTL32 处理绘制、悬停和跟踪，未接管的命令走 USER32 经典回调。Basic 和 Composited 的顶层标题栏仍由窗口装饰路径负责，不代表提供了完整 DWM。[滚动条回归](../tests/guest/user_scroll.c)检查双轴重入、滑块边缘、端点和跟踪期间的窗口 DC。
 
+`GetScrollBarInfo` 返回屏幕坐标的滚动条矩形，滑块起止位置相对条首。窗口横纵轴的查询使用经典几何，主题绘制的最小滑块可能更长。独立 `ScrollBar` 控件的 `OBJID_CLIENT` 查询由 USER32 或控件自身处理。
+
 经典打开、保存对话框的导航、刷新、图标排列和拖动由原版 Shell、公共控件和 OLE 处理。`FFlags` 只是普通注册表值；目录枚举不建立视图索引，`EndPaint` 不恢复图标位置。旧实例中的 `NtemuSnapToGrid`、`NtemuIconPositions` 和 `ShellIconLocations` 不再使用，也不主动删除。
 
 [对话框回归](../tests/guest/user_file_dialog.c)对照同版本工具栏窗口过程取得的小图标尺寸，检查列表能取出 F2/F5、视图能自行处理 `LVN_BEGINDRAG`。这不验证现代文件对话框，也不保证快捷键最终生效、外部目录变动自动刷新或手动排列跨进程保存。[OLE 回归](../tests/guest/user_ole.c)检查目标注册、撤销、捕获及同线程 `DoDragDrop` 的接收、拒绝和取消；[宿主文件桥接](../src/user/shell_drop.cpp)是单独的[可选功能](desktop.md#输入与宿主数据共享)，不决定 Windows 窗口间的复制或移动。

@@ -3,6 +3,11 @@ __declspec(dllimport) BOOL SetKeyboardState(BYTE*);
 __declspec(dllimport) BOOL GetKeyboardState(BYTE*);
 
 typedef struct { DWORD size, mask; int min, max; DWORD page; int pos, track; } ScrollInfo;
+typedef struct { DWORD size; int rect[4], button, top, bottom, reserved; DWORD state[6]; } BarInfo;
+enum { ObjClient = -4, ObjVertical = -5, ObjHorizontal = -6, Invisible = 0x8000 };
+__declspec(dllimport) BOOL GetScrollBarInfo(HANDLE, long, BarInfo*);
+__declspec(dllimport) BOOL EnableScrollBar(HANDLE, unsigned, unsigned);
+static BOOL (*native_bar_info)(HANDLE, long, BarInfo*);
 typedef struct { HANDLE hwnd; DWORD msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; long x, y; DWORD extra; } MSG;
 __declspec(dllimport) LONG_PTR SendMessageW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) LONG_PTR DefWindowProcW(HANDLE, DWORD, ULONG_PTR, LONG_PTR);
@@ -178,7 +183,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         SetScrollInfo(bar, 2, &si, 1);
         return 0;
     }
-    if (msg == WM_DESTROY) PostQuitMessage(0);
+    if (msg == WM_DESTROY && interactive) PostQuitMessage(0);
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -296,6 +301,71 @@ static HANDLE long_list(HANDLE frame) {
     return pane;
 }
 
+static BarInfo query_bar(HANDLE pane, int id) {
+    BarInfo result = {sizeof(result)}, native = {sizeof(native)};
+    CHECK(GetScrollBarInfo(pane, id, &result));
+    CHECK(native_bar_info(pane, id, &native));
+    for (int i = 0; i < 4; ++i) CHECK(native.rect[i] == result.rect[i]);
+    CHECK(native.button == result.button && native.top == result.top && native.bottom == result.bottom);
+    for (int i = 0; i < 6; ++i) CHECK(native.state[i] == result.state[i]);
+    return native;
+}
+
+static DWORD __stdcall query_other_thread(void* pane) {
+    BarInfo v = {sizeof(v)};
+    CHECK(native_bar_info(pane, ObjVertical, &v));
+    CHECK(v.button == 17 && v.top == 117 && v.bottom == 125);
+    return 0;
+}
+
+static void bar_queries(HANDLE frame) {
+    HANDLE pane = long_list(frame);
+    BarInfo b = {sizeof(b)};
+    CHECK(GetScrollBarInfo(vertical, ObjClient, &b));
+    CHECK(b.rect[3] - b.rect[1] == 300 && b.button == 17 && b.top == 124 && b.bottom == 177);
+    CHECK(!native_bar_info(vertical, ObjClient, &b));
+    CHECK(!native_bar_info(pane, 0, &b) && GetLastError() == 87 && b.top == 124);
+    b.size--;
+    CHECK(!native_bar_info(pane, ObjVertical, &b) && GetLastError() == 87 && b.top == 124);
+    CHECK(!native_bar_info(pane, ObjVertical, 0) && GetLastError() == 998);
+    b = query_bar(pane, ObjHorizontal);
+    CHECK(b.state[0] == Invisible && !b.button && !b.rect[2]);
+    HANDLE thread = CreateThread(0, 0, query_other_thread, pane, 0, 0);
+    CHECK(thread && WaitForSingleObject(thread, 3000) == WAIT_OBJECT_0 && CloseHandle(thread));
+
+    ScrollInfo si = {sizeof(si), 7, -10, 89, 20, 30};
+    CHECK(SetScrollInfo(pane, 0, &si, 0) == 30);
+    b = query_bar(pane, ObjHorizontal);
+    CHECK(b.button == 17 && b.top == 77 && b.bottom == 107 && !b.state[2] && !b.state[4]);
+    CHECK(EnableScrollBar(pane, 0, 1));
+    b = query_bar(pane, ObjHorizontal);
+    CHECK(!b.state[0] && b.state[1] == 1 && b.state[2] == 1 && !b.state[5]);
+    CHECK(!query_bar(pane, ObjVertical).state[1]);
+    CHECK(EnableScrollBar(pane, 0, 0));
+    si.mask |= 8; // SIF_DISABLENOSCROLL keeps the axis visible but unavailable.
+    si.page = 100;
+    CHECK(SetScrollInfo(pane, 0, &si, 0) == -10);
+    b = query_bar(pane, ObjHorizontal);
+    CHECK(b.state[0] == 1 && b.state[1] == 1 && b.state[5] == 1 && !b.state[3] && b.top == 16);
+    si.page = 0;
+    si.pos = 89;
+    CHECK(SetScrollInfo(pane, 0, &si, 0) == 89);
+    b = query_bar(pane, ObjHorizontal);
+    CHECK(!b.state[0] && b.top == 149 && b.bottom == 166 && b.state[4] == Invisible);
+    CHECK(DestroyWindow(pane));
+    CHECK(!native_bar_info(pane, ObjHorizontal, &b) && GetLastError() == 1400);
+
+    // On a short bar the arrows share the available length, but the
+    // page-based minimum thumb still uses half of the system metric.
+    pane = CreateWindowExW(0, L"ScrollProbe", L"", WS_CHILD, 12, 30, 50, 25, frame, 0, instance, 0);
+    CHECK(pane);
+    si = (ScrollInfo){sizeof(si), 7, 0, 100, 1, 0};
+    CHECK(SetScrollInfo(pane, 1, &si, 0) == 0);
+    b = query_bar(pane, ObjVertical);
+    CHECK(b.button == 12 && b.top == 12 && b.bottom == 20 && b.state[2] == Invisible);
+    CHECK(DestroyWindow(pane));
+}
+
 __declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
 
 static void motion(HANDLE pane, int hit, int x, int y) {
@@ -355,6 +425,14 @@ static void arrow_bars(HANDLE pane) {
     CHECK(GetClientRect(pane, client));
     int w = client[2], h = client[3];
     CHECK(w + side == 200 && h + side == 242);
+    int origin[2] = {0};
+    CHECK(ClientToScreen(pane, origin));
+    BarInfo v = query_bar(pane, ObjVertical), b = query_bar(pane, ObjHorizontal);
+    CHECK(v.button == side && b.button == side);
+    CHECK(v.rect[0] == origin[0] + w && v.rect[1] == origin[1]);
+    CHECK(v.rect[2] == origin[0] + 200 && v.rect[3] == origin[1] + h);
+    CHECK(b.rect[0] == origin[0] && b.rect[1] == origin[1] + h);
+    CHECK(b.rect[2] == origin[0] + w && b.rect[3] == origin[1] + 242);
     HANDLE dc = GetWindowDC(pane);
     CHECK(dc);
     for (int vert = 0; vert < 2; ++vert) {
@@ -389,6 +467,8 @@ static void themed_bars(HANDLE pane) {
     // 208px track, 17px minimum. Grab near the end, outside the classic
     // 8px thumb. The original offset must be retained all the way to zero.
     check_thumb(dc, 1, 113, 130);
+    BarInfo v = query_bar(pane, ObjVertical);
+    CHECK(v.top == 117 && v.bottom == 125); // Accessibility uses the classic minimum.
     veto_scroll = 1;
     press(pane, 7, 191, 128);
     veto_scroll = 0;
@@ -481,6 +561,8 @@ static void embedded(HANDLE pane) {
     press(pane, 7, 191, 121);
     CHECK(tracks >= 3);
     CHECK(GetScrollPos(pane, 1) == 0 && !GetCapture());
+    BarInfo v = query_bar(pane, ObjVertical);
+    CHECK(v.top == 17 && v.bottom == 25 && v.state[2] == Invisible && !v.state[4]);
     check_track(window, 183, 121, 1, 17);
     CHECK(GetPixel(window, 191, 21) == middle);
     CHECK(GetPixel(window, 182, 121) == 0x135724 && ReleaseDC(pane, window));
@@ -503,6 +585,8 @@ static void embedded(HANDLE pane) {
     mouse(pane, 0x202, 191, 240);
     press(pane, 7, 191, 21);
     CHECK(GetScrollPos(pane, 1) == 100001 && commits == 3 && ends == 3);
+    v = query_bar(pane, ObjVertical);
+    CHECK(v.top == 217 && v.bottom == 225 && !v.state[2] && v.state[4] == Invisible);
 
     HANDLE dc = GetWindowDC(pane);
     CHECK(dc);
@@ -587,6 +671,8 @@ void mainCRTStartup(void) {
     CHECK(LoadLibraryW(L"comctl32.dll"));
 #endif
     register_class(L"ScrollProbe", proc);
+    native_bar_info = GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserGetScrollBarInfo");
+    CHECK(native_bar_info);
     HANDLE frame = CreateWindowExW(0, L"ScrollProbe", L"Scroll - drag or wheel, Esc closes", 0x12cf0000,
                                     80, 80, 430, 400, 0, 0, instance, 0);
     CHECK(frame && UpdateWindow(frame));
@@ -612,6 +698,7 @@ void mainCRTStartup(void) {
         themed_bars(long_list(frame));
         CHECK(DestroyWindow(frame));
     } else {
+        bar_queries(frame);
         embedded(long_list(frame));
         window_bars(frame);
         regression();

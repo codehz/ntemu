@@ -14,6 +14,8 @@
 #include "window_call.hpp"
 #include "window.hpp"
 #include "frame_geometry.hpp"
+#include "message_internal.hpp"
+#include "position.hpp"
 #include "scroll.hpp"
 
 namespace nt {
@@ -79,11 +81,102 @@ struct ScrollInfo {
 struct WindowBar {
     i32 min = 0, max = 100, pos = 0;
     u32 page = 0;
+    u32 disabled = 0; // ESB_DISABLE_* for this axis
     i32 last() const { return i64(max) - std::max(1u, page) + 1; }
     bool dirty = true;
     bool operator==(const WindowBar&) const = default;
 };
 thread_local std::unordered_map<u64, WindowBar> bars;
+
+bool publish_bar(u64 hwnd, u32 axis, const WindowBar& bar) {
+    WindowRequest publish{WindowOp::SetScroll};
+    publish.window.hwnd = hwnd;
+    publish.index = axis;
+    publish.window.x = bar.min;
+    publish.window.y = bar.max;
+    publish.value = bar.page | (u64(u32(bar.pos)) << 32);
+    publish.flags = bar.disabled;
+    return !client().window(publish).error;
+}
+
+struct ScrollBarInfo {
+    u32 size;
+    UserWindow::Rect rect;
+    i32 button, thumb_top, thumb_bottom, reserved;
+    u32 state[6]; // bar, arrow, page, thumb, page, arrow
+};
+static_assert(sizeof(ScrollBarInfo) == 60 && offsetof(ScrollBarInfo, state) == 36);
+
+// Win11 win32kfull uses the classic layout even when COMCTL32 draws a
+// larger themed thumb. Only the screen rectangle is DPI-virtualized.
+void scroll_geometry(ScrollBarInfo& info, const UserWindow& w, bool vertical, UserScroll::Axis axis) {
+    auto r = w.client;
+    int side = frame_px(scroll_thickness, w.dpi);
+    if (vertical) {
+        bool left = bool(w.exstyle & 0x4000) != bool(w.exstyle & 0x400000); // LEFTSCROLLBAR, LAYOUTRTL
+        r.left = left ? i32(u32(r.left) - side) : r.right;
+        r.right = i32(u32(r.left) + side);
+    } else {
+        r.top = r.bottom;
+        r.bottom = i32(u32(r.bottom) + side);
+    }
+    info.rect = monitor_bounds(r, w.dpi, placement_dpi(w));
+    int length = vertical ? i32(u32(r.bottom) - r.top) : i32(u32(r.right) - r.left);
+    info.button = std::min(side, length / 2);
+    int track = length - 2 * info.button;
+    i64 count = i64(axis.max) - axis.min + 1;
+    i64 travel = count - std::max(1u, axis.page);
+    // MulDiv rounds to nearest, including negative travel on short bars.
+    auto rounded = [](i64 n, i64 d) { return int((n + (n < 0 ? -d : d) / 2) / d); };
+    int thumb = side;
+    if (axis.page && count > 0)
+        thumb = std::max(side / 2, rounded(i64(track) * axis.page, count));
+    int offset = travel > 0 ? rounded((i64(axis.pos) - axis.min) * (track - thumb), travel) : -1;
+    info.thumb_top = info.button + offset;
+    info.thumb_bottom = info.thumb_top + thumb;
+    if (!offset) info.state[2] |= 0x8000; // STATE_SYSTEM_INVISIBLE
+    if (info.thumb_bottom == length - info.button) info.state[4] |= 0x8000;
+}
+
+NTSYS(NtUserGetScrollBarInfo) {
+    const u64 hwnd = c.arg(0), ptr = c.arg(2);
+    const i32 id = c.arg32(1);
+    auto view = user_view();
+    if (!view || !hwnd) return messages::fail(1400);
+    const auto& w = view->windows[u16(hwnd)];
+    if (w.handle != hwnd) return messages::fail(1400);
+    // OBJID_CLIENT is handled in USER32 (including SBM_GETSCROLLBARINFO).
+    if (id == -4) return 0;
+    auto& vm = AddressSpace::get();
+    if ((ptr & 3) || !vm.writable(ptr, sizeof(ScrollBarInfo))) return messages::fail(998);
+    if (*gp<u32>(ptr) != sizeof(ScrollBarInfo) || (id != -5 && id != -6)) return messages::fail(87);
+
+    // Accessibility clients need other threads' and processes' positions,
+    // not the calling thread's mutable SetScrollInfo cache.
+    const bool vertical = id == -5;
+    ScrollBarInfo info{};
+    info.size = sizeof(info);
+    if (!(w.style & (vertical ? vertical_scroll : horizontal_scroll))) {
+        info.state[0] = 0x8000; // STATE_SYSTEM_INVISIBLE
+    } else {
+        const auto& scroll = view->scrolls[u16(hwnd)];
+        u32 disabled = (scroll.flags >> (2 * vertical)) & 3;
+        if (disabled & 1) info.state[1] = info.state[2] = 1;
+        if (disabled & 2) info.state[4] = info.state[5] = 1;
+        if (disabled == 3) info.state[0] = 1; // STATE_SYSTEM_UNAVAILABLE
+        u32 pressed = w.state2 >> 16;
+        if ((pressed & 0x10) && (!vertical || (pressed & 0x20))) {
+            if (pressed & 1) info.state[1] |= 8;
+            if (pressed & 2) info.state[2] |= 8;
+            if (pressed & 4) info.state[4] |= 8;
+            if (pressed & 8) info.state[5] |= 8;
+        }
+        if (w.state & (vertical ? 2 : 4)) scroll_geometry(info, w, vertical, scroll.axes[vertical]);
+        else info.state[0] |= 0x10000; // STATE_SYSTEM_OFFSCREEN
+    }
+    *gp<ScrollBarInfo>(ptr) = info;
+    return 1;
+}
 
 // Win11 x64 USER32 publishes its modal tracking record through TEB+0x918.
 // The full position survives capture release through SB_THUMBPOSITION.
@@ -202,6 +295,28 @@ NTSYS(NtUserShowScrollBar) {
     return show_bars(c, reply.window, mask, c.arg32(2), 1);
 }
 
+NTSYS(NtUserEnableScrollBar) {
+    u32 which = c.arg32(1), arrows = c.arg32(2);
+    if (which == 2 || which > 3 || arrows > 3) return messages::fail(87);
+    auto reply = messages::lookup(c.arg(0));
+    if (reply.error) return messages::fail(reply.error);
+    const auto& w = reply.window;
+    if (w.tid != t_self->tid) return messages::fail(5);
+    u32 changed = 0;
+    for (u32 axis = 0; axis < 2; ++axis) {
+        if (which != 3 && which != axis) continue;
+        auto& bar = bars[w.hwnd * 2 + axis];
+        WindowBar next = bar;
+        next.disabled = arrows ? bar.disabled | arrows : 0;
+        if (next.disabled == bar.disabled || !publish_bar(w.hwnd, axis, next)) continue;
+        next.dirty = true;
+        bar = next;
+        changed |= axis ? vertical_scroll : horizontal_scroll;
+    }
+    if (changed && (w.style & 0x10000000)) return draw_axis(c, w.hwnd, changed & w.style, 1);
+    return changed != 0;
+}
+
 u64 scroll_info(Call& c, bool set) {
     auto& vm = AddressSpace::get();
     // SBGetParms gets the shared axis as arg 2 and the output SCROLLINFO as arg 3.
@@ -236,13 +351,8 @@ u64 scroll_info(Call& c, bool set) {
     bar.page = std::min<i64>(bar.page, i64(bar.max) - bar.min + 1);
     bar.pos = std::clamp(bar.pos, bar.min, bar.last());
     auto& w = reply.window;
-    WindowRequest publish{WindowOp::SetScroll};
-    publish.window.hwnd = w.hwnd;
-    publish.index = c.arg32(1);
-    publish.window.x = bar.min;
-    publish.window.y = bar.max;
-    publish.value = bar.page | (u64(u32(bar.pos)) << 32);
-    if (previous != bar && client().window(publish).error) {
+    if ((si.mask & 3) && (si.mask & 8)) bar.disabled = bar.last() > bar.min ? 0 : 3;
+    if (previous != bar && !publish_bar(w.hwnd, c.arg32(1), bar)) {
         bar = previous;
         return 0;
     }

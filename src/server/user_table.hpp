@@ -126,12 +126,14 @@ public:
         else w.state &= ~0x10000u;
     }
     void update_window(const WindowInfo& info);
-    void set_scroll(u64 hwnd, int axis, UserScroll::Axis state) {
+    void set_scroll(u64 hwnd, int axis, UserScroll::Axis state, u32 disabled = 0) {
         auto index = u16(hwnd);
         auto& w = view_->windows[index];
         auto& scroll = view_->scrolls[index];
         if (!w.scroll) scroll = {0, {{0, 100, 0, 0}, {0, 100, 0, 0}}};
         scroll.axes[axis] = state;
+        unsigned shift = axis * 2;
+        scroll.flags = (scroll.flags & ~(3u << shift)) | ((disabled & 3) << shift);
         w.scroll = offsetof(UserShared, scrolls) + index * sizeof(UserScroll);
         view_->foreign[index].scroll = w.scroll;
     }

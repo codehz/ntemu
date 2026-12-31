@@ -4,9 +4,9 @@
 #include "window.hpp"
 
 namespace nt {
-// Both APIs virtualize in the calling thread's coordinates. A PM caller
-// addressing a PM window uses that output's pixels even outside its WndProc.
-inline u32 placement_dpi(const WindowInfo& w) {
+// Placement and accessibility APIs virtualize in the calling thread's coordinates.
+// A PM caller addressing a PM window uses that output's pixels even outside its WndProc.
+inline u32 placement_dpi(const auto& w) {
     if ((current_dpi_context() & 15) == (dpi_monitor & 15) &&
         (w.dpi_context & 15) == (dpi_monitor & 15)) return w.dpi;
     return current_dpi();
