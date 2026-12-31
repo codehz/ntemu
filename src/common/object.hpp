@@ -235,6 +235,7 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info);
 
 struct Key : Object {
     Key() : Object(ObjType::Key) {}
+    std::atomic<u32> handle_tags{0};  // per open, not part of the hive
 };
 
 struct Port : Object {

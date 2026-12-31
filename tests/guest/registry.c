@@ -12,6 +12,7 @@ typedef NTSTATUS (*PfnDeleteValue)(HANDLE, USTR*);
 typedef NTSTATUS (*PfnSetValue)(HANDLE, USTR*, DWORD, DWORD, const void*, DWORD);
 typedef NTSTATUS (*PfnQueryValue)(HANDLE, USTR*, DWORD, void*, DWORD, DWORD*);
 typedef NTSTATUS (*PfnQueryKey)(HANDLE, DWORD, void*, DWORD, DWORD*);
+typedef NTSTATUS (*PfnSetInfo)(HANDLE, DWORD, const void*, DWORD);
 typedef NTSTATUS (*PfnEnumKey)(HANDLE, DWORD, DWORD, void*, DWORD, DWORD*);
 typedef NTSTATUS (*PfnEnumValue)(HANDLE, DWORD, DWORD, void*, DWORD, DWORD*);
 typedef NTSTATUS (*PfnRenameKey)(HANDLE, USTR*);
@@ -56,6 +57,7 @@ void mainCRTStartup(void) {
     PfnSetValue NtSetValueKey = (PfnSetValue)GetProcAddress(ntdll, "NtSetValueKey");
     PfnQueryValue NtQueryValueKey = (PfnQueryValue)GetProcAddress(ntdll, "NtQueryValueKey");
     PfnQueryKey NtQueryKey = (PfnQueryKey)GetProcAddress(ntdll, "NtQueryKey");
+    PfnSetInfo set_info = (PfnSetInfo)GetProcAddress(ntdll, "NtSetInformationKey");
     PfnEnumKey NtEnumerateKey = (PfnEnumKey)GetProcAddress(ntdll, "NtEnumerateKey");
     PfnEnumValue NtEnumerateValueKey = (PfnEnumValue)GetProcAddress(ntdll, "NtEnumerateValueKey");
     PfnRenameKey NtRenameKey = (PfnRenameKey)GetProcAddress(ntdll, "NtRenameKey");
@@ -128,6 +130,15 @@ void mainCRTStartup(void) {
         NtQueryKey(h, 3, buf, sizeof(buf), &ret) || ret < 4 ||
         !u16_eq_ascii(buf + 4, ret - 4, "\\REGISTRY\\MACHINE\\SYSTEM\\ControlSet001\\Control\\Nls\\CodePage"))
         test_fail("registry: enumerate-only handle metadata\n", 60);
+    DWORD tags = 2, observed = 0;
+    HANDLE other = 0;
+    if (!set_info || set_info(h, 5, &tags, 3) != 0xc0000004u ||
+        set_info(h, 5, 0, 4) != 0xc0000005u || set_info(h, 5, &tags, 4) ||
+        NtQueryKey(h, 7, 0, 0, &ret) != 0xc0000023u || ret != 4 ||
+        NtQueryKey(h, 7, &observed, 4, &ret) || observed != tags ||
+        NtOpenKey(&other, 8, &oa) || NtQueryKey(other, 7, &observed, 4, &ret) || observed)
+        test_fail("registry: per-open handle tags\n", 62);
+    CloseHandle(other);
     if (NtQueryValueKey(h, &av, 2, buf, sizeof(buf), &ret) != 0xc0000022u ||
         NtEnumerateValueKey(h, 0, 0, buf, sizeof(buf), &ret) != 0xc0000022u ||
         NtQueryKey(h, 2, buf, sizeof(buf), &ret) != 0xc0000022u)

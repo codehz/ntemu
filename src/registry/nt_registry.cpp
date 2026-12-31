@@ -268,6 +268,13 @@ NTSTATUS query(Call& c, Command op) {
         if (cls > (indexed ? 2u : 4u)) return st::INVALID_PARAMETER;
     } else if (cls > (indexed ? 2u : 8u)) return st::INVALID_INFO_CLASS;
     if (!writable(result, sizeof(u32)) || !writable(buf, len)) return st::ACCESS_VIOLATION;
+    if (op == Command::QueryKey && cls == 7) {
+        *gp<u32>(result) = sizeof(u32);
+        if (len < sizeof(u32)) return st::BUFFER_TOO_SMALL;
+        const u32 tags = key->handle_tags.load(std::memory_order_relaxed);
+        std::memcpy(gp<void>(buf), &tags, sizeof(tags));
+        return st::SUCCESS;
+    }
     if (value && cls >= 3 && (buf & 7)) return st::DATATYPE_MISALIGNMENT;
     if (indexed) req.index = c.arg32(1);
     if (op == Command::EnumKey && cls < 2) req.options = cm::kEnumWithoutStats;
@@ -412,6 +419,20 @@ NTSYS(NtOpenKeyTransactedEx) { return open_key(c, Command::Open, c.arg32(3), 4);
 NTSYS(NtCreateKeyTransacted) { return open_key(c, Command::Create, c.arg32(5), 6); }
 
 NTSYS(NtSetInformationKey) {
+    if (c.arg32(1) == 5) {  // KeySetHandleTagsInformation
+        // RegOpenKeyExW tags explicit WOW64 views even for read-only opens.
+        if (c.arg32(3) != sizeof(u32)) return st::INFO_LENGTH_MISMATCH;
+        cm::Request req;
+        std::shared_ptr<Key> key;
+        NTSTATUS s = key_ref(c.arg(0), 0, req, &key);
+        if (!ok(s)) return s;
+        const u64 data = c.arg(2);
+        if (!data || !AddressSpace::get().readable(data, sizeof(u32))) return st::ACCESS_VIOLATION;
+        u32 tags;
+        std::memcpy(&tags, gp<const void>(data), sizeof(tags));
+        key->handle_tags.store(tags, std::memory_order_relaxed);
+        return st::SUCCESS;
+    }
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;  // KeyWriteTimeInformation
     if (c.arg32(3) != sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
     cm::Request req;
