@@ -183,6 +183,17 @@ static NTSTATUS put_sid_info(u64 buf, u32 len, u32* ret, const u8* sid, size_t s
     return st::SUCCESS;
 }
 
+static NTSTATUS empty_attributes(u64 buf, u32 len, u64 ret) {
+    auto& vm = AddressSpace::get();
+    struct Attributes { u16 version, reserved; u32 count; u64 entries; } result{1, 0, 0, 0};
+    if (!vm.writable(ret, sizeof(u32))) return st::ACCESS_VIOLATION;
+    *gp<u32>(ret) = sizeof(result);
+    if (len < sizeof(result)) return st::BUFFER_TOO_SMALL;
+    if (!vm.writable(buf, sizeof(result))) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(buf), &result, sizeof(result));
+    return st::SUCCESS;
+}
+
 NTSYS(NtQuerySecurityAttributesToken) {
     NTSTATUS s;
     if (!token_of(c.arg(0), s)) return s;
@@ -192,13 +203,7 @@ NTSYS(NtQuerySecurityAttributesToken) {
     // Local tokens have no package identity or claim attributes. Named
     // queries distinguish missing claims from a successful full enumeration.
     if (count) return st::NOT_FOUND;
-    struct Attributes { u16 version, reserved; u32 count; u64 entries; } result{1, 0, 0, 0};
-    if (!vm.writable(c.arg(5), 4)) return st::ACCESS_VIOLATION;
-    *gp<u32>(c.arg(5)) = sizeof(result);
-    if (c.arg32(4) < sizeof(result)) return st::BUFFER_TOO_SMALL;
-    if (!vm.writable(c.arg(3), sizeof(result))) return st::ACCESS_VIOLATION;
-    std::memcpy(gp<void>(c.arg(3)), &result, sizeof(result));
-    return st::SUCCESS;
+    return empty_attributes(c.arg(3), c.arg32(4), c.arg(5));
 }
 
 NTSYS(NtQueryInformationToken) {
@@ -283,7 +288,7 @@ NTSYS(NtQueryInformationToken) {
             if (ret) *ret = 0x120;
             return st::SUCCESS;
         }
-        case 0x27: return put_fixed<u32>(buf, len, ret, 1);
+        case 39: return empty_attributes(buf, len, c.arg(4));  // TokenSecurityAttributes
         case 0x11: return put_fixed<u32>(buf, len, ret, 0);
     }
     LOG_TRACE("[token] NtQueryInformationToken class %u not supported", cls);
