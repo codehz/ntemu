@@ -176,10 +176,10 @@ void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
 }
 
 void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
-    // The first menu popup holds the pointer grab, but its owner has keyboard focus.
-    // A child control can own the menu without having its own host surface.
-    auto* menu = session.windows.get(capture);
-    if (owner && menu && menu->atom == 32768 && root(session.windows, menu->owner) == owner)
+    // The first popup holds capture, but its anchor has keyboard focus.
+    // The notification HWND may be a hidden window on that thread.
+    auto it = views.find(capture);
+    if (owner && it != views.end() && it->second.menu_parent == owner)
         change_capture(srv, session, 0);
 }
 

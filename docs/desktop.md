@@ -22,7 +22,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 | --- | --- |
 | `auto`（默认） | 有 `DISPLAY` 时先尝试 X11，再尝试原生 Wayland。两个显示变量都没有时不启动显示宿主。在 Wayland 桌面上也可能实际走 XWayland。 |
 | `x11` | X11 或 XWayland。`NTEMU_X11_WINDOW_MODE=hybrid`（默认）让窗口管理器管理主窗与对话框，菜单、下拉列表和提示用 override-redirect。用 `managed` 或 `unmanaged` 强制切换；后者通常没有任务栏和 Alt+Tab 集成。 |
-| `wayland` | 原生 Wayland。组合框的下拉列表随所属窗口定位，展开时不抢走键盘焦点。合成器决定顶层窗口位置，不能保证 Windows 屏幕坐标与实际全局位置一致。 |
+| `wayland` | 原生 Wayland。组合框下拉列表和文件对话框的“组织”等菜单随所属窗口定位，展开时不抢走键盘焦点。合成器决定顶层窗口位置，不能保证 Windows 屏幕坐标与实际全局位置一致。 |
 | `headless` | 运行窗口逻辑和软件绘制，不连接宿主显示，不能手动操作窗口。 |
 
 ## 调整缩放和外观

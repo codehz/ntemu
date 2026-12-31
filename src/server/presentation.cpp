@@ -111,9 +111,6 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
         }
         return;
     }
-    start(srv);
-    if (socket < 0) return;
-    p.kind = DisplayPacket::Show;
     p.owner = w.owner;
     if (v.role == WindowRole::DragImage && !p.owner) {
         auto origin = s.windows.get(capture_surface);
@@ -124,6 +121,26 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
         if (!owner->parent || owner->parent == ~2ull) break;
         p.owner = owner->parent;
     }
+    // Shell menus can notify a hidden helper. Detached combo lists and
+    // tooltips may have no owner at all. Anchor them to the active window
+    // without changing GW_OWNER or the destination of menu commands.
+    if (menu || v.role == WindowRole::Combo || v.role == WindowRole::Tooltip) {
+        auto visible_root = [&](u64 hwnd) -> const WindowInfo* {
+            auto host = s.windows.get(hwnd);
+            if (!host || host->parent) return nullptr;
+            auto it = views.find(hwnd);
+            return it != views.end() && it->second.visible ? host : nullptr;
+        };
+        if (active != w.hwnd && !visible_root(p.owner)) {
+            auto host = visible_root(active);
+            if (host && host->tid == w.tid) p.owner = active;
+        }
+        // Headless menu tracking needs the same activation boundary.
+        if (menu) v.menu_parent = p.owner;
+    }
+    start(srv);
+    if (socket < 0) return;
+    p.kind = DisplayPacket::Show;
     p.x = w.x;
     p.y = w.y;
     p.width = w.width;
@@ -132,13 +149,6 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     p.exstyle = w.exstyle;
     p.frame_mode = mode;
     p.role = v.role;
-    // COMCTL32 detaches ComboLBox with SetParent(NULL) and can also create
-    // ownerless tooltips. Give Wayland a popup parent without changing
-    // GW_OWNER: a new toplevel would take focus and close the dropdown.
-    if ((p.role == WindowRole::Combo || p.role == WindowRole::Tooltip) && !p.owner && active != w.hwnd) {
-        auto host = s.windows.get(active);
-        if (host && host->tid == w.tid && !host->parent) p.owner = active;
-    }
     p.layer_flags = w.layer_flags;
     p.color_key = w.color_key;
     p.alpha = w.alpha;

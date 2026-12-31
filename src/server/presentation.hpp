@@ -40,6 +40,7 @@ private:
         u64 projection = 0, revision = 0;
         u64 tid = 0, generation = 0;
         u64 saved_focus = 0;
+        u64 menu_parent = 0; // Host anchor, not necessarily the notification HWND.
         bool saved_active = false;
         int fd = -1;
         i32 width = 0, height = 0;

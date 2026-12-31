@@ -467,6 +467,14 @@ void mainCRTStartup(void) {
     CHECK(SetTimer(hwnd, 45, 20, 0));
     CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
     CHECK(!GetCapture() && !IsWindow(captured));
+    // Shell context menus can send notifications to a hidden window while
+    // a different, visible window on the same thread owns activation.
+    HANDLE anchor = CreateWindowExW(0, L"MenuTest", L"anchor", 0x10c80000, 0, 0, 400, 300, 0, 0, instance, 0);
+    CHECK(anchor);
+    SetActiveWindow(anchor);
+    CHECK(SetTimer(anchor, 45, 20, 0));
+    CHECK(!TrackPopupMenuEx(edit, 0x100, 30, 50, hwnd, 0));
+    CHECK(!GetCapture() && !IsWindow(captured) && DestroyWindow(anchor));
     child = create_window(L"MenuTest", L"child", hwnd);
     // An already queued client press must outlive the menu loop in place,
     // ahead of its release, even when no popup has captured the pointer yet.
