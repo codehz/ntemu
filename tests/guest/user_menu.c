@@ -55,6 +55,7 @@ __declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
 __declspec(dllimport) BOOL DeleteObject(HANDLE);
 __declspec(dllimport) BOOL TextOutW(HANDLE, int, int, const WORD*, int);
 __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
+__declspec(dllimport) int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, void*, unsigned);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 static int pixel_test, dark;
 static HANDLE child, context_target, dynamic, hover_menu, captured;
@@ -111,13 +112,32 @@ static void check_bar_pixels(HANDLE host, HANDLE bar) {
     CHECK(ReleaseDC(host, dc));
 }
 
+static void check_popup_border(HANDLE dc) {
+    // MENU_POPUPBORDERS emits a 3x3 grid with one-pixel margins even at
+    // 192 DPI. Compare its center scanline, not a DPI-scaled border width.
+    HANDLE ux = GetModuleHandleA("uxtheme.dll");
+    HANDLE (*open)(HANDLE, const WORD*, DWORD) = GetProcAddress(ux, "OpenThemeDataForDpi");
+    long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
+    long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
+    CHECK(open && bitmap && close);
+    HANDLE theme = open(0, dark ? L"DarkMode::Menu" : L"Menu", 192), image = 0;
+    CHECK(theme && !bitmap(theme, 10, 0, 2, 1, &image) && image);
+    DWORD pixels[9], info[10] = {40, 3, (DWORD)-3, (32u << 16) | 1};
+    CHECK(GetDIBits(dc, image, 0, 3, pixels, info, 0) == 3);
+    // These Aero texels are opaque gray: RGB and COLORREF agree.
+    CHECK(pixels[3] != pixels[4]);
+    CHECK(GetPixel(dc, 0, 20) == (pixels[3] & 0xffffff));
+    CHECK(GetPixel(dc, 1, 20) == (pixels[4] & 0xffffff));
+    CHECK(!close(theme));
+}
+
 static void check_popup_pixels(void) {
     HANDLE popup = GetCapture(), dc = GetDC(popup);
     CHECK(popup && dc);
     // 192 DPI, first row checked, third row disabled and under the pointer.
-    DWORD edge = dark ? 0x808080 : 0xe5e5e5, fill = dark ? 0x2c2c2c : 0xf9f9f9;
+    DWORD fill = dark ? 0x2c2c2c : 0xf9f9f9;
     DWORD line = dark ? 0x3e3e3e : 0xd7d7d7, hot = dark ? 0x353535 : 0xf0f0f0;
-    CHECK(GetPixel(dc, 0, 20) == edge && GetPixel(dc, 1, 20) == edge);
+    check_popup_border(dc);
     CHECK(GetPixel(dc, 2, 20) == fill && GetPixel(dc, 10, 15) == fill);
     CHECK(GetPixel(dc, 14, 53) == fill && GetPixel(dc, 15, 53) == line);
     CHECK(GetPixel(dc, 15, 52) == fill && GetPixel(dc, 15, 54) == fill);

@@ -195,7 +195,7 @@ static void fail(const char* what, DWORD status) {
 
 typedef BOOL (*Parameters)(DWORD, DWORD, void*, ULONG_PTR);
 
-static HANDLE publish(Parameters set) {
+static HANDLE publish(void) {
     // The server currently runs desktop applications in Console (1).
     DWORD id;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &id) || id != 1)
@@ -209,10 +209,8 @@ static HANDLE publish(Parameters set) {
     if (!load || file == INVALID_HANDLE_VALUE || !resources)
         fatal("theme host: missing Aero resources or loader\n");
     HANDLE data, session, images;
-    if (!set(0x10003, 1, 0, 0)) fatal("theme host: cannot request DPI resources\n");
     long hr = load(file, resources, path, L"NormalColor", L"NormalSize", &data, names.data, 260,
                    &session, names.session, 260, 0, &images, 0, 1);
-    set(0x10003, 0, 0, 0);
     if (hr < 0) fail("Aero load (check msstyles and matching MUI)", hr);
     DWORD* header = MapViewOfFile(session, 2, 0, 0, 0);
     if (!header || !(header[0] & 1) || !header[2] || !names.data[0] || !names.session[0])
@@ -247,29 +245,6 @@ static void activate(void) {
     if (!reg || !reg(&hook)) fatal("theme host: USER hook failed\n");
 }
 
-// Aero SBP_ARROWBTN has a prefix selected by MINSIZE, then larger
-// images gated by MINDPI. LoadTheme compacts MINDPI independently of
-// IMAGEFILE: its first entry belongs to the first DPI-gated image.
-static void arrow_rules(HANDLE ux, HANDLE theme, ThemeSizeRule* rules) {
-    long (*integer)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemeInt");
-    long (*enumeration)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemeEnumValue");
-    long (*position)(HANDLE, int, int, int, int*) = GetProcAddress(ux, "GetThemePosition");
-    int type, states;
-    if (!integer || !enumeration || !position || enumeration(theme, 1, 1, 4013, &type) || type != 1 ||
-        integer(theme, 1, 1, 2401, &states) || states <= 0) return;
-    static const int sizes[] = {3404, 3405, 3406, 3407, 3408, 3410, 3411};
-    static const int dpis[] = {2420, 2421, 2422, 2423, 2424, 2433, 2434};
-    unsigned gated = 0;
-    for (unsigned i = 0; i < sizeof(sizes)/sizeof(sizes[0]); ++i) {
-        int size[2], dpi;
-        if (!position(theme, 1, 1, sizes[i], size)) {
-            rules[i] = (ThemeSizeRule){states, size[0], size[1], 0};
-        } else if (!integer(theme, 1, 1, dpis[gated++], &dpi)) {
-            rules[i] = (ThemeSizeRule){states, 0, 0, dpi};
-        }
-    }
-}
-
 static void publish_caption(Parameters set, HANDLE ux, HANDLE theme) {
     long (*stream)(HANDLE, int, int, int, const void**, unsigned*, HANDLE) = GetProcAddress(ux, "GetThemeStream");
     long (*rect)(HANDLE, int, int, int, void*) = GetProcAddress(ux, "GetThemeRect");
@@ -290,74 +265,27 @@ static void publish_caption(Parameters set, HANDLE ux, HANDLE theme) {
     if (!set(0x10004, sizeof(atlas), &atlas, 0)) diagnostic("theme host: DWMWindow atlas unavailable\n");
 }
 
-// The pinned UxTheme exposes seven image properties per family. Holes
-// are legal: keep the slot stable even when the resource is absent.
-static void publish_images(Parameters set) {
-    static const DWORD properties[] = {3, 4, 5, 6, 7, 22, 23};
+static void publish_frame(Parameters set) {
+    static BOOL checked;
+    if (checked) return;
+    checked = 1;
+    WORD frame[16];
+    DWORD n = GetEnvironmentVariableW(L"NTEMU_FRAME", frame, 16);
+    if (!n || n >= 16 || lstrcmpW(frame, L"composited")) return;
     HANDLE ux = GetModuleHandleA("uxtheme.dll");
     HANDLE (*open)(HANDLE, const WORD*, DWORD) = GetProcAddress(ux, "OpenThemeDataForDpi");
-    long (*bitmap)(HANDLE, int, int, int, DWORD, HANDLE*) = GetProcAddress(ux, "GetThemeBitmap");
     long (*close)(HANDLE) = GetProcAddress(ux, "CloseThemeData");
-    if (!open || !bitmap || !close) return;
-    static BOOL caption_checked;
-    if (!caption_checked) {
-        caption_checked = 1;
-        WORD frame[16];
-        DWORD n = GetEnvironmentVariableW(L"NTEMU_FRAME", frame, 16);
-        if (n && n < 16 && !lstrcmpW(frame, L"composited")) {
-            HANDLE theme = open(0, L"DWMWindow", 96);
-            if (theme) {
-                publish_caption(set, ux, theme);
-                close(theme);
-            }
-        }
-    }
-    static const struct { const WORD* name; DWORD part; } families[] = {
-        {L"Button", 2}, {L"Button", 3},
-        {L"DarkMode_DarkTheme::Button", 2}, {L"DarkMode_DarkTheme::Button", 3},
-        {L"Menu", 11}, {L"DarkMode::Menu", 11}, // MENU_POPUPCHECK: checkmarks and radio bullets
-        {L"ScrollBar", 1}, {L"DarkMode_DarkTheme::ScrollBar", 1},
-        {L"Window", 15}, {L"Window", 17}, {L"Window", 18}, {L"Window", 21}, {L"Window", 23},
-        {L"Menu", 16}, {L"DarkMode::Menu", 16},
-        {L"ScrollBar", 2}, {L"ScrollBar", 3},
-        {L"DarkMode_DarkTheme::ScrollBar", 2}, {L"DarkMode_DarkTheme::ScrollBar", 3},
-    };
-    enum { slots = sizeof(properties)/sizeof(properties[0]) };
-    static const struct { const WORD* name; DWORD part; } grids[] = {
-        {L"Menu", 10}, {L"DarkMode::Menu", 10}, {L"Menu", 8},
-    };
-    static BYTE published[sizeof(families)/sizeof(families[0])][slots];
-    for (unsigned i = 0; i < sizeof(families)/sizeof(families[0]); ++i) {
-        HANDLE theme = open(0, families[i].name, 96);
-        if (!theme) continue;
-        ThemeSizeRule rules[slots] = {0};
-        if (families[i].part == 1) arrow_rules(ux, theme, rules);
-        for (DWORD scale = 0; scale < slots; ++scale) {
-            if (published[i][scale]) continue;
-            HANDLE image = 0;
-            if (bitmap(theme, families[i].part, 1, properties[scale], 1, &image) || !image) continue;
-            ULONG_PTR rule = rules[scale].states ? (ULONG_PTR)&rules[scale] : 0;
-            if (!set(0x10002, i*slots + scale, image, rule)) fatal("theme host: theme resource rejected\n");
-            published[i][scale] = 1;
-        }
-        close(theme);
-    }
-    // These grids only have one IMAGEFILE. Scale their destination margins,
-    // not the source atlas or the one-device-pixel separator.
-    for (unsigned i = 0; i < sizeof(grids)/sizeof(grids[0]); ++i) {
-        HANDLE theme = open(0, grids[i].name, 96), image = 0;
-        if (!theme) continue;
-        DWORD slot = sizeof(families)/sizeof(families[0]) * slots + i;
-        if (!bitmap(theme, grids[i].part, 1, 2, 1, &image) && image && !set(0x10002, slot, image, 0))
-            fatal("theme host: menu grid rejected\n");
-        close(theme);
-    }
+    if (!open || !close) return;
+    HANDLE theme = open(0, L"DWMWindow", 96);
+    if (!theme) return;
+    publish_caption(set, ux, theme);
+    close(theme);
 }
 
 void mainCRTStartup(void) {
     Parameters set_mode = GetProcAddress(LoadLibraryExW(L"win32u.dll", 0, 0x800), "NtUserSystemParametersInfo");
     if (!set_mode) fatal("theme host: missing system parameters entry\n");
-    HANDLE section = publish(set_mode);
+    HANDLE section = publish();
     HANDLE requests[COMMAND_COUNT + 1];
     for (int i = 0; i < COMMAND_COUNT; ++i) {
         requests[i] = CreateEventA(0, 0, 0, events[i]);
@@ -374,7 +302,7 @@ void mainCRTStartup(void) {
     activate();
     if (!set_mode(0x10000, mode, 0, 0)) fatal("theme host: color mode failed\n");
     if (!set_mode(0x10001, accent, 0, 0)) fatal("theme host: accent failed\n");
-    if (mode != CONTRAST) publish_images(set_mode);
+    if (mode != CONTRAST) publish_frame(set_mode);
 
     // The server closes its end of the readiness pipe after this byte.
     DWORD written;
@@ -390,7 +318,7 @@ void mainCRTStartup(void) {
             if (command == STOP) break;
         } else if (command == AERO) {
             activate();
-            if (mode != CONTRAST) publish_images(set_mode);
+            if (mode != CONTRAST) publish_frame(set_mode);
         } else {
             BOOL apply = 1;
             if (command == COMMAND_COUNT || command == RELOAD) {
@@ -409,7 +337,7 @@ void mainCRTStartup(void) {
             }
             if (!apply) continue;
             if (!set_mode(0x10000, mode, 0, 0)) fatal("theme host: color mode failed\n");
-            if (mode != CONTRAST) publish_images(set_mode);
+            if (mode != CONTRAST) publish_frame(set_mode);
         }
     }
     if (root) RegCloseKey(root);

@@ -78,6 +78,10 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
     if run(arrows, consumer + ['--arrows']) != f'arrow pixels ok ({dpi} DPI)\n':
         raise RuntimeError(f'offscreen scrollbar arrow pixels failed at {dpi} DPI')
     print(f'light/dark scrollbar arrow pixels ok ({dpi} DPI)')
+    if dpi in (120, 144, 192):
+        if run(arrows, consumer + ['--glyphs']) != 'glyphs ok\n':
+            raise RuntimeError(f'native glyph pixels failed at {dpi} DPI')
+        print(f'native glyph pixels ok ({dpi} DPI)')
     for mode, arg in [('light', '--caption'), ('dark', '--caption-dark')]:
         env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi),
                    NTEMU_FRAME='composited')

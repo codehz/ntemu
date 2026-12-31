@@ -50,11 +50,6 @@ public:
         return true;
     }
     void clear_glyphs() { __atomic_store_n(&view_->glyph_banks, 0, __ATOMIC_RELEASE); }
-    void set_theme_image(unsigned slot, u32 handle, u32 width = 0, ThemeSizeRule rule = {}) {
-        if (UserShared::arrow_slot(slot)) view_->arrow_rules[slot - UserShared::arrow_start] = rule;
-        view_->theme_widths[slot] = width;
-        __atomic_store_n(&view_->theme_images[slot], handle, __ATOMIC_RELEASE);
-    }
     void set_theme_hook(bool active) {
         if (active) view_->flags |= 0x10;
         else view_->flags &= ~u64(0x10);

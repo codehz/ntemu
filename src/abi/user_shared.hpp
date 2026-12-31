@@ -217,20 +217,6 @@ struct UserShared {
     u64 private_cursors[capacity];
     ColorMode color_mode;
     bool system_dark;
-    u32 reserved_color; // Preserve the shared theme image offsets.
-    // Match publish_images: square BUTTON and MENU marks, scrollbar arrows,
-    // caption glyphs, submenu arrows, scrollbar thumbs, then single-image grids.
-    static constexpr unsigned plateaus = 7, button_end = 4 * plateaus;
-    static constexpr unsigned square_end = button_end + 2 * plateaus;
-    static constexpr unsigned arrow_start = square_end, caption_start = arrow_start + 2 * plateaus;
-    static constexpr unsigned menu_start = caption_start + 5 * plateaus, thumb_start = menu_start + 2 * plateaus;
-    static constexpr bool arrow_slot(unsigned slot) { return slot >= arrow_start && slot < caption_start; }
-    static constexpr unsigned grid_start = thumb_start + 4 * plateaus;
-    static constexpr unsigned image_count = grid_start + 3;
-    u32 theme_images[image_count];
-    u32 theme_widths[image_count]; // select the plateau before importing a DIB
-    u32 theme_accent;
-    ThemeSizeRule arrow_rules[caption_start - arrow_start];
     FrameMode frame_mode;
     u32 glyph_banks;
     CaptionGlyphs caption_glyphs[8];

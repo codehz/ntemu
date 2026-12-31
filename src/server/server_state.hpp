@@ -575,7 +575,6 @@ struct KernelState : ObjectStore {
         if (session.theme_publisher == ps.proc->pid) {
             session.switch_theme(false);
             session.user_table->clear_glyphs();
-            for (unsigned i = 0; i < UserShared::image_count; ++i) session.user_table->set_theme_image(i, 0);
             auto& control = session.theme_control;
             auto parent = kernel().ns().remove(control->name, control.get());
             if (parent) drop_if_unused(parent);

@@ -72,7 +72,6 @@ void init_metrics(UserShared& view, u16 dpi) {
 void UserTable::set_colors(ColorMode mode, bool system_dark, u32 accent) {
     const auto& colors = mode == ColorMode::HighContrast ? contrast_colors : default_colors;
     std::copy_n(colors, std::size(view_->colors), view_->colors);
-    view_->theme_accent = mode == ColorMode::HighContrast ? UINT32_MAX : accent;
     if (accent != UINT32_MAX && mode != ColorMode::HighContrast) {
         auto& palette = view_->colors;
         palette[13] = palette[29] = accent; // COLOR_HIGHLIGHT, COLOR_MENUHILIGHT

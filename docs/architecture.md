@@ -68,8 +68,9 @@ flowchart TB
 
 | 入口 | 与原版的差异 | 验收重点 |
 | --- | --- | --- |
-| [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
 | [菜单主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 菜单自行选择主题部件和状态，可选合成边框近似 uDWM | 区分视觉策略与 win32k 负责的窗口管理和菜单跟踪 |
+
+[主题宿主](../src/user/theme_host.c)加载 Aero 时与应用枚举相同的[显示器](../src/user/nt_monitor.cpp)。原版 UxTheme 按加载时的拓扑决定保留哪些资源，离屏请求更高 DPI 不保证有对应图像。[绘制流](../src/gdi/nt_gdi_drawstream.cpp)按调用方指定的位图、源和目标矩形、九宫格边距及裁剪绘制，不按控件或图集重选资源、重新着色。合成标题栏单独使用 DWMWindow 图集。
 
 普通深色偏好不替换传统 `GetSysColor` 颜色和画刷；高对比度另行处理。窗口创建和消息出队不代应用设置主题或控件颜色。菜单区分原版 UxTheme 的应用许可和配色偏好，标题栏则按窗口响应 `DWMWA_USE_IMMERSIVE_DARK_MODE`。两者独立，不能根据程序名或控件类名推断。
 

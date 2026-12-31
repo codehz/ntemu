@@ -387,6 +387,9 @@ static void check_arrows(BOOL dark, int dpi, int frame) {
     HANDLE dc = CreateCompatibleDC(0);
     CHECK(theme && dc);
     HANDLE native = native_strip(theme, dc, SBP_ARROWBTN, frame, rows);
+    // A 96 DPI display must not bring the MINDPI=240 strip into the atlas,
+    // even when the caller requests a large offscreen destination.
+    if (GetDpiForSystem() == 96) CHECK(!native_strip(theme, dc, SBP_ARROWBTN, 32, 32 * states));
     CHECK(native && frame * rows <= (int)(sizeof(strip)/sizeof(strip[0])));
     Info info = {sizeof(info), frame, -rows, 1, 32};
     CHECK(GetDIBits(dc, native, 0, rows, strip, &info, 0) == rows);
@@ -538,6 +541,19 @@ void mainCRTStartup(void) {
         CHECK(light == 3 && dark == 5 && lookup(L"ImmersiveSystemAccent") == 4);
         DWORD white = lookup(L"ImmersiveSystemTextDarkTheme");
         CHECK(white != 0xffffffff && (color(100, white, 1, 0) & 0xffffff) == 0xffffff);
+        test_out("immersive colors ok\n");
+        ExitProcess(0);
+    }
+    if (!lstrcmpA(arg, "--glyphs")) {
+        CHECK(SetThreadDpiAwarenessContext((HANDLE)-4));
+        DWORD dpi = GetDpiForSystem();
+        if (dpi == 120 || dpi == 144) {
+            int side = dpi == 120 ? 20 : 24;
+            check_glyph(L"Explorer::TreeView", 2, dpi, side, side, 2);
+            test_out("glyphs ok\n");
+            ExitProcess(0);
+        }
+        CHECK(dpi == 192);
         check_plateaus(L"Button");
         check_plateaus(L"DarkMode_DarkTheme::Button");
         check_glyph(L"Menu", 11, 192, 32, 32, 4);
@@ -547,13 +563,11 @@ void mainCRTStartup(void) {
             check_glyph(L"Explorer::TreeView", part, 192, 32, 32, 2);
             check_glyph(L"DarkMode_Explorer::TreeView", part, 192, 32, 32, 2);
         }
-        check_glyph(L"Explorer::TreeView", 2, 120, 20, 20, 2);
-        check_glyph(L"Explorer::TreeView", 2, 144, 24, 24, 2);
         check_glyph(L"TreeView", 2, 192, 18, 18, 2);
         check_glyph(L"ItemsView::ListView", 8, 192, 30, 30, 3);
         check_glyph(L"ItemsView::ListView", 9, 192, 30, 30, 3);
         check_glyph(L"Header", 4, 192, 26, 9, 2);
-        test_out("immersive colors ok\n");
+        test_out("glyphs ok\n");
         ExitProcess(0);
     }
     if (!lstrcmpA(arg, "--native-dark")) {

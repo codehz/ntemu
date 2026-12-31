@@ -73,9 +73,6 @@ struct DC {
     bool painted = false;
     i64 screen_x = 0, screen_y = 0;
     u32 dpi = 96;
-    // The next UxTheme stream can overlay a native-size glyph on this grid.
-    Box theme_grid{};
-    int theme_states = 0;
     std::shared_ptr<const std::vector<WindowRect>> system_region{};
     u32 owned_region = 0;
     const std::vector<WindowRect>* mask() const {

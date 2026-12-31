@@ -309,7 +309,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             if (op == Op::RegisterThemeHook) {
                 u8 command = in.r8();
-                if (!in.ok || command >= 8 + UserShared::image_count) return reply_status(conn, st::INVALID_PARAMETER);
+                if (!in.ok || command > 7) return reply_status(conn, st::INVALID_PARAMETER);
                 bool active = command == 1;
                 if (!session.theme_publisher && active) {
                     if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
@@ -344,25 +344,6 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                     session.theme_generation = 0;
                 }
                 if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
-                if (command >= 8) {
-                    u32 handle = in.r32();
-                    auto it = table.find(u16(handle));
-                    if (!in.ok || it == table.end() || it->second.handle != handle || it->second.producer != conn.pid)
-                        return reply_status(conn, st::INVALID_HANDLE);
-                    ThemeSizeRule rule{in.r32(), in.r32(), in.r32(), in.r32()};
-                    if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
-                    if (rule.states) {
-                        const auto& info = it->second.info;
-                        i64 rows = std::abs(i64(info.height));
-                        if (!UserShared::arrow_slot(command - 8) || rows % rule.states ||
-                            rule.min_width > INT32_MAX || rule.min_height > INT32_MAX || rule.min_dpi > UINT16_MAX)
-                            return reply_status(conn, st::INVALID_PARAMETER);
-                        if (!rule.min_width) rule.min_width = info.width;
-                        if (!rule.min_height) rule.min_height = rows / rule.states;
-                    }
-                    session.user_table->set_theme_image(command - 8, handle, it->second.info.width, rule);
-                    return reply_status(conn, st::SUCCESS);
-                }
                 if (command == 7) {
                     auto accent = in.r32();
                     if (!in.ok || (accent > 0x1ffffff && accent != UINT32_MAX))
