@@ -37,9 +37,17 @@ __declspec(dllimport) BOOL SetProcessDPIAware(void);
 __declspec(dllimport) LONG_PTR GetWindowLongPtrW(HANDLE, int);
 __declspec(dllimport) LONG_PTR CallWindowProcW(WNDPROC, HANDLE, DWORD, ULONG_PTR, LONG_PTR);
 __declspec(dllimport) int wsprintfA(char*, const char*, ...);
+typedef struct { HANDLE hwnd; unsigned msg; ULONG_PTR wp; LONG_PTR lp; DWORD time; int x, y; DWORD priv; } MSG;
+__declspec(dllimport) BOOL PeekMessageW(MSG*, HANDLE, unsigned, unsigned, unsigned);
+__declspec(dllimport) LONG_PTR SetWindowLongPtrW(HANDLE, int, LONG_PTR);
+typedef void (__stdcall *TIMERPROC)(HANDLE, unsigned, ULONG_PTR, DWORD);
+__declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, unsigned, TIMERPROC);
+__declspec(dllimport) BOOL KillTimer(HANDLE, ULONG_PTR);
 
 static HANDLE owner, dialog;
 static int stock_width, stock_height;
+static WNDPROC view_proc;
+static int checked;
 
 // Ask COMCTL32 directly for the small View strip, bypassing SendMessage's
 // dispatch path. Do not impose a DPI scaling policy on the classic picker.
@@ -51,6 +59,34 @@ static void measure_stock_strip(void) {
     HANDLE images = (HANDLE)SendMessageW(bar, 0x431, 0, 0);
     CHECK(images && ImageList_GetIconSize(images, &stock_width, &stock_height));
     CHECK(stock_width > 0 && stock_height > 0 && DestroyWindow(bar));
+}
+
+static LONG_PTR __stdcall observe(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg == 0x4e && ((DWORD*)lp)[4] == (DWORD)-109) return 0x1234; // LVN_BEGINDRAG
+    return CallWindowProcW(view_proc, hwnd, msg, wp, lp);
+}
+
+// Run after WM_INITDIALOG returns, before the dialog translates accelerators.
+static void __stdcall check_view(HANDLE hwnd, unsigned msg, ULONG_PTR timer, DWORD time) {
+    CHECK(KillTimer(hwnd, timer));
+    HANDLE view = FindWindowExW(dialog, 0, L"SHELLDLL_DefView", 0);
+    CHECK(view);
+    HANDLE list = FindWindowExW(view, 0, L"SysListView32", 0);
+    CHECK(list);
+    for (unsigned key = 0x71; key <= 0x74; key += 3) { // F2, F5
+        MSG m;
+        CHECK(PostMessageW(list, 0x100, key, 1));
+        CHECK(PeekMessageW(&m, list, 0x100, 0x100, 0) && m.wp == key);
+        CHECK(PeekMessageW(&m, list, 0x100, 0x100, 1) && m.wp == key && m.lp == 1);
+    }
+    // The view can decline a drag, including one with no selected files.
+    struct { HANDLE from; ULONG_PTR id; int code, item, sub, state, old, changed, x, y; LONG_PTR data; } notice =
+        {.from = list, .code = -109};
+    view_proc = (WNDPROC)SetWindowLongPtrW(view, -4, (LONG_PTR)observe);
+    CHECK(view_proc && SendMessageW(view, 0x4e, 0, (LONG_PTR)&notice) == 0x1234);
+    CHECK(SetWindowLongPtrW(view, -4, (LONG_PTR)view_proc) == (LONG_PTR)observe);
+    ++checked;
+    CHECK(PostMessageW(dialog, 0x111, 2, 0)); // WM_COMMAND, IDCANCEL
 }
 
 static LONG_PTR __stdcall cancel(HANDLE child, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
@@ -65,7 +101,7 @@ static LONG_PTR __stdcall cancel(HANDLE child, unsigned msg, ULONG_PTR wp, LONG_
         CHECK(GetDpiForWindow(bar) == GetDpiForWindow(owner));
         CHECK(images && ImageList_GetIconSize(images, &width, &height));
         CHECK(width == stock_width && height == stock_height && ImageList_GetImageCount(images) >= 17);
-        CHECK(PostMessageW(dialog, 0x111, 2, 0)); // WM_COMMAND, IDCANCEL
+        CHECK(SetTimer(0, 0, 20, check_view));
     }
     return 0;
 }
@@ -85,6 +121,7 @@ void mainCRTStartup(void) {
         BOOL result = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
         CHECK(!result && !CommDlgExtendedError());
         CHECK(dialog && !IsWindow(dialog) && IsWindowEnabled(owner));
+        CHECK(checked == (int)save + 1);
     }
     char result[64];
     wsprintfA(result, "user_file_dialog ok (%u DPI)\n", GetDpiForWindow(owner));

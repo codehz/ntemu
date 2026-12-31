@@ -79,9 +79,6 @@ NTSYS(NtUserMessageCall) {
     }
     auto target = lookup(hwnd, fn == 0x29e && message == 0x205 ? 2 : 0);
     if (target.error) return fail(target.error);
-    if (message == 0x4e && fn == 0x2b1 && target.window.tid == t_self->tid &&
-        target.window.class_name == u"SHELLDLL_DefView" && AddressSpace::get().readable(lp, 20) &&
-        *gp<i32>(lp + 16) == -109) return icon_drag(c, target.window, wp, lp);
     // Same-thread callbacks consume wide strings. Keep the translated
     // buffer on the guest stack until the receiving procedure returns.
     auto& w = target.window;
@@ -135,8 +132,6 @@ NTSYS(NtUserMessageCall) {
         return call_window_proc(c, target.window, message, wp, lp, [wp, message](Call&, u64 brush) {
             return brush ? brush : default_control_brush(wp, message);
         });
-    if (message == 0x110 && target.window.atom == 0x8002 && target.window.tid == t_self->tid)
-        return initialize_dialog(c, target.window, wp, lp);
     if (target.window.tid == t_self->tid)
         return call_window_proc(c, target.window, message, wp, lp, [](Call&, u64 value) { return value; });
     return send_remote(c, target.window.hwnd, message, wp, lp, false);

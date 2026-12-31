@@ -47,7 +47,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::NOT_FOUND);
             if (action) {
                 if (windows.get(hwnd)->pid != caller->first) return reply_status(conn, st::ACCESS_DENIED);
-                windows.set_drop_target(hwnd, action == 1 ? in.p + in.at : nullptr);
+                windows.set_drop_target(hwnd, action == 1);
             }
             BufOut out;
             out.w32(st::SUCCESS);

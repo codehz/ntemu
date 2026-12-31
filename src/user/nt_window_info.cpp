@@ -11,7 +11,6 @@
 #include "vm.hpp"
 #include "window.hpp"
 #include "window_call.hpp"
-#include "shell_view.hpp"
 #include "frame_geometry.hpp"
 
 namespace nt {
@@ -188,10 +187,6 @@ u64 window_long(Call& c, WindowOp op, u32 width) {
                     req.value = gp<Style>(buf)->after;
                     auto reply = client().window(req);
                     if (reply.error) return fail(reply.error);
-                    // Shell temporarily enables auto-arrange while refreshing
-                    // the list, even after its first paint has completed.
-                    if (req.index == -16 && (old & 0x100) && !(req.value & 0x100))
-                        messages::icons_reflowed(reply.window.hwnd);
                     gp<Style>(buf)->before = old;
                     next.reg(REG_RSP) = buf;
                     return call_window_proc(next, reply.window, 0x7d, req.index, buf,

@@ -141,7 +141,6 @@ struct Host {
     }
 
     void drag_cursor(Window& origin, const DisplayPacket& p) {
-        auto effect = p.wp;
         if (!drag_icon) {
             drag_icon = wl_compositor_create_surface(compositor);
             if (!clipboard.start_drag(origin.surface, drag_icon, p)) {
@@ -156,9 +155,9 @@ struct Host {
             }
         }
         if (!drag_theme) return;
-        const char* names[][3] = {{"dnd-none", "not-allowed", "crossed_circle"},
-                                  {"dnd-copy", "copy", "plus"}, {"dnd-move", "move", "fleur"}};
-        for (auto name : names[effect]) {
+        // The guest OLE source owns feedback; no drop effect is implied
+        // by starting the compositor's pointer transport.
+        for (auto name : {"default", "left_ptr"}) {
             auto shape = wl_cursor_theme_get_cursor(drag_theme, name);
             if (!shape || !shape->image_count) continue;
             auto image = shape->images[0];
@@ -239,7 +238,7 @@ struct Host {
             else if (p.kind == DisplayPacket::Show && p.hwnd != p.owner) show(p);
             else if (auto it = windows.find(p.hwnd); it != windows.end()) {
                 auto& win = it->second;
-                if (p.kind == DisplayPacket::DragCursor && p.wp <= 2) drag_cursor(win, p);
+                if (p.kind == DisplayPacket::DragCursor) drag_cursor(win, p);
                 if (p.caret_mask) {
                     SurfaceUnits units(win.state);
                     auto r = p.caret;

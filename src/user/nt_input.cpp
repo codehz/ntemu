@@ -6,6 +6,7 @@
 #include "keyboard.hpp"
 #include "scroll.hpp"
 #include "syscall.hpp"
+#include "message_internal.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
 
@@ -41,7 +42,7 @@ void refresh() {
     *gp<u64>(t_self->teb + teb::InputCache) = reinterpret_cast<u64>(&cached);
 }
 
-u64 change(Input index, u64 hwnd, bool boolean = false) {
+u64 change(Input index, u64 hwnd, bool boolean = false, Call* capture_call = nullptr) {
     WindowRequest request{WindowOp::Input};
     request.index = index;
     request.flags = 1;
@@ -49,6 +50,8 @@ u64 change(Input index, u64 hwnd, bool boolean = false) {
     auto result = client().window(request);
     if (result.error) return fail(result.error);
     if (index != Capture) refresh();
+    if (capture_call && result.window.hwnd)
+        return messages::offer_host_drag(*capture_call, hwnd, result.window.hwnd, result.value);
     return boolean ? 1 : result.value;
 }
 
@@ -91,7 +94,7 @@ NTSYS(NtUserSetFocus) {
 }
 NTSYS(NtUserSetCapture) {
     restore_scroll_range(c.arg(0));
-    return change(Capture, c.arg(0));
+    return change(Capture, c.arg(0), false, &c);
 }
 NTSYS(NtUserReleaseCapture) { return change(Capture, 0, true); }
 NTSYS(NtUserSetActiveWindow) { return change(Active, c.arg(0)); }
@@ -99,6 +102,10 @@ NTSYS(NtUserSetForegroundWindow) { return change(Active, c.arg(0), true); }
 NTSYS(NtUserGetForegroundWindow) { return query(Active).value; }
 
 struct CursorPoint { i32 x, y; };
+
+// No DirectComposition input sinks are published. This is a BOOL query:
+// a nonzero NTSTATUS would report a hit and suppress HWND hit testing.
+NTSYS(NtUserCompositionInputSinkLuidFromPoint) { return 0; }
 
 NTSYS(NtUserWindowFromPoint) {
     WindowRequest request{WindowOp::Input};

@@ -171,8 +171,6 @@ add_executable(ntemu
     user/nt_window.cpp
     user/nt_window_info.cpp
     user/shell_drop.cpp
-    user/shell_icons.cpp
-    user/shell_view.cpp
     user/theme_paint.cpp
 )
 target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring ssl crypto idn2 expat cairo)

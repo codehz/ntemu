@@ -68,12 +68,13 @@ flowchart TB
 
 | 入口 | 与原版的差异 | 验收重点 |
 | --- | --- | --- |
-| [Shell 视图](../src/user/shell_view.cpp)、[图标](../src/user/shell_icons.cpp)、[拖放](../src/user/shell_drop.cpp) | 注册表和目录枚举收集 `FFlags` 与文件名；消息队列改写 F2/F5，结束绘制时恢复自定义图标位置，截获拖动并决定复制或移动 | 分开验证原版 Shell 的导航、刷新、排列、OLE 拖放与可选的宿主文件传输。不能把宿主桥接当作视图内部操作的依据 |
 | [滚动条](../src/user/nt_controls.cpp)、[窗口 DC](../src/user/nt_paint.cpp) | 主题路径自算状态，部分跟踪临时改写范围，针对 USER32 的跟踪绘制返回空裁剪区 | 对照原版绘制和跟踪回调，检查双轴重入、滑块边缘、端点和应用取得的 DC |
 | [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
 | [控件主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 主题模式下代应用选择控件样式和颜色，可选合成边框近似 uDWM；菜单另有视觉策略 | 区分应用显式选择、系统默认与宿主增强。窗口管理和菜单跟踪本身也有 win32k 职责 |
 
-经典打开、保存对话框的工具栏尺寸由原版公共控件决定。[对话框回归](../tests/guest/user_file_dialog.c)直接调用同一版本工具栏的窗口过程取得小图标尺寸，核对消息分发后没有额外缩放。它不验证现代文件对话框。
+经典打开、保存对话框的导航、刷新、图标排列和拖动由原版 Shell、公共控件和 OLE 处理。`FFlags` 只是普通注册表值；目录枚举不建立视图索引，`EndPaint` 不恢复图标位置。旧实例中的 `NtemuSnapToGrid`、`NtemuIconPositions` 和 `ShellIconLocations` 不再使用，也不主动删除。
+
+[对话框回归](../tests/guest/user_file_dialog.c)对照同版本工具栏窗口过程取得的小图标尺寸，检查列表能取出 F2/F5、视图能自行处理 `LVN_BEGINDRAG`。这不验证现代文件对话框，也不保证快捷键最终生效、外部目录变动自动刷新或手动排列跨进程保存。[OLE 回归](../tests/guest/user_ole.c)检查目标注册、撤销、捕获及同线程 `DoDragDrop` 的接收、拒绝和取消；[宿主文件桥接](../src/user/shell_drop.cpp)是单独的[可选功能](desktop.md#输入与宿主数据共享)，不决定 Windows 窗口间的复制或移动。
 
 **其次区分服务替代与没有实际效果的成功回复。** 缺少完整 Windows 启动环境时，独立宿主可以提供有限服务，但应明确其数据来源和不支持的操作。优先检查以下可观察差异：
 

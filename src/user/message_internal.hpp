@@ -19,12 +19,7 @@ inline WindowReply lookup(u64 hwnd, u32 flags = 0) {
 }
 
 u64 post(u32 tid, u32 message, u64 wparam, u64 lparam, u64 hwnd = 0);
-u64 initialize_dialog(Call& c, const WindowInfo& w, u64 wp, u64 lp);
-u64 icon_drag(Call& c, const WindowInfo& view, u64 wp, u64 lp);
-u64 drop_files(Call& c, const WindowInfo& list, const std::u16string& source,
-               const std::vector<std::u16string>& files);
-void drag_motion(const PostedMessage& msg);
-void update_drag_cursor();
+u64 offer_host_drag(Call& c, u64 capture, u64 origin, u64 previous);
 u64 receive_drop(Call& c, const PostedMessage& msg, WindowCompletion done);
 u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only);
 u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp);

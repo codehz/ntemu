@@ -14,7 +14,6 @@
 #include "log.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
-#include "user/shell_view.hpp"
 
 namespace nt {
 namespace {
@@ -153,10 +152,6 @@ NTSTATUS query_directory(Call& c, bool extended) {
     u32 name_off = directory_name_offset(cls);
     if (name_off == static_cast<u32>(-1)) return st::INVALID_INFO_CLASS;
 
-    // Reuse the Shell's own FileIdBothDirectoryInformation enumeration.
-    // Single-entry path probes do not describe the view's contents.
-    bool capture = cls == 37 && !single && messages::collecting_files();
-    std::vector<messages::IconFile> batch;
     std::lock_guard lk(f->mu);
     const bool first = !f->dir_pattern_set;
     if (first) {
@@ -220,8 +215,6 @@ NTSTATUS query_directory(Call& c, bool extended) {
             BasicInfo bi = directory_entry_basic(f->fd, dname, sb);
             std::memset(gp<void>(buf + used), 0, padded);
             fill_directory_entry(cls, buf + used, index++, name, sb, bi, name_off);
-            if (capture && sb.st_ino && batch.size() < 4096)
-                batch.push_back({name, sb.st_dev, sb.st_ino, bi.CreationTime});
             prev_off = used;
             used += padded;
             ++count;
@@ -233,13 +226,11 @@ NTSTATUS query_directory(Call& c, bool extended) {
         }
     }
     ::lseek(f->fd, resume, SEEK_SET);
-    if (capture && restart && !count) messages::collect_files(batch, true, f->fd);
     if (!count) {
         s = first ? st::NO_SUCH_FILE : st::NO_MORE_FILES;
         complete_plain(event, iosb, s, 0);
         return s;
     }
-    if (capture) messages::collect_files(batch, restart, f->fd);
     complete_plain(event, iosb, st::SUCCESS, used);
     return st::SUCCESS;
 }

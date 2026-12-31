@@ -6,7 +6,6 @@
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
-#include "shell_view.hpp"
 #include "scroll.hpp"
 
 namespace nt {
@@ -180,7 +179,7 @@ NTSYS(NtUserEndPaint) {
     PaintStruct ps;
     if (!AddressSpace::get().readable(c.arg(1), sizeof(ps))) return fail(998);
     std::memcpy(&ps, gp<void>(c.arg(1)), sizeof(ps));
-    return messages::restore_icons(c, c.arg(0), release_dc(ps.dc, true));
+    return release_dc(ps.dc, true);
 }
 
 NTSYS(NtUserGetDC) { return acquire_dc(c.arg(0), false); }

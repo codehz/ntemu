@@ -60,7 +60,6 @@ struct XHost {
     std::map<std::string, xcb_atom_t, std::less<>> atoms;
     XClipboard clipboard{c, screen->root, [this](const char* name) { return atom(name); }};
     XDrag drag{c, screen->root, [this](const char* name) { return atom(name); }};
-    u64 guest_effect{};
 
     XExtensions extensions;
     xcb_atom_t compositor{};
@@ -405,9 +404,8 @@ struct XHost {
             if (!p.wp) drag.lost(w.xid);
             input.capture(w.xid, w.state, p.wp);
         }
-        if (p.kind == DisplayPacket::DragCursor) {
-            guest_effect = p.wp;
-            input.drag_cursor(w.xid, screen, drag.cursor(w.xid, p));
+        if (p.kind == DisplayPacket::DragCursor && p.count) {
+            drag.offer(w.xid, p);
         }
         if (p.kind == DisplayPacket::Warp)
             xcb_warp_pointer(c, XCB_NONE, screen->root, 0, 0, 0, 0, u32(dpi.host(p.x)) + origin_x, u32(dpi.host(p.y)) + origin_y);
@@ -542,7 +540,7 @@ struct XHost {
             auto flags = drag.pointer(target, e, handles);
             if (target == drag.out.origin && !drag.out.released &&
                 (outside != drag.out.outside || accepted != drag.out.accepted))
-                input.drag_cursor(target, screen, drag.out.outside ? drag.out.accepted : guest_effect);
+                input.drag_cursor(target, screen, drag.out.outside ? drag.out.accepted : 3);
             bool handled = input.event(e, w.state, origin_x, origin_y, w.dpi, flags);
             if (type == XCB_FOCUS_OUT && !input.captured(target)) drag.lost(target);
             if (handled) return;

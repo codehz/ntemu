@@ -10,12 +10,12 @@ inline bool regular_file(const std::string& path) {
     return !lstat(path.c_str(), &sb) && S_ISREG(sb.st_mode);
 }
 
-inline std::u16string drag_uris(const std::u16string& folder, const std::vector<std::u16string>& files) {
+inline std::u16string drag_uris(const std::vector<std::u16string>& files) {
     constexpr char hex[] = "0123456789ABCDEF";
     std::string text;
     for (auto& name : files) {
         ResolvedPath item;
-        if (!ok(resolve_nt_path(dos_to_nt(folder + u"\\" + name), item)) || !regular_file(item.host)) return {};
+        if (!ok(resolve_nt_path(dos_to_nt(name), item)) || !regular_file(item.host)) return {};
         text += "file://";
         for (unsigned char c : item.host) {
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||

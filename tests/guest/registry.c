@@ -184,6 +184,26 @@ void mainCRTStartup(void) {
     st = NtCreateKey(&child, 0xf003f, &coa, 0, 0, 0, &disp);
     if (st != 0 || disp != 1 || !child) test_fail("registry: create child failed\n", 16);
 
+    // A Shell-shaped key is still ordinary storage: setting FFlags must
+    // not create companion values or overwrite unrelated preferences.
+    const WCHAR* parts[] = {L"Shell", L"Bags", L"1", L"ComDlgLegacy", L"{test}"};
+    HANDLE keys[6] = {child};
+    for (unsigned i = 0; i < 5; ++i) {
+        USTR part = wstr(parts[i]);
+        OA attrs = {sizeof(OA), 0, keys[i], &part, 0x40, 0, 0, 0};
+        if (NtCreateKey(&keys[i+1], 0xf003f, &attrs, 0, 0, 0, &disp))
+            test_fail("registry: create bag failed\n", 62);
+    }
+    USTR flags = wstr(L"FFlags");
+    DWORD grid = 0x44;
+    if (NtSetValueKey(keys[5], &flags, 0, 4, &grid, 4) ||
+        NtEnumerateValueKey(keys[5], 1, 0, buf, sizeof(buf), &ret) != 0x8000001a)
+        test_fail("registry: unexpected companion value\n", 63);
+    for (unsigned i = 5; i; --i) {
+        if (NtDeleteKey(keys[i])) test_fail("registry: delete bag failed\n", 64);
+        CloseHandle(keys[i]);
+    }
+
     static WCHAR vname[] = L"TestValue";
     USTR vn = wstr(vname);
     static const WCHAR hello[] = L"h\0i\0\0\0";

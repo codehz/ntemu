@@ -153,10 +153,20 @@ u64 WindowStore::queue_drop(u64 hwnd, std::u16string uris) {
     return next_drop_;
 }
 
-void WindowStore::set_drop_target(u64 hwnd, const u8* reference) {
-    auto& target = nodes_.at(hwnd).drop_target;
-    target.resize(reference ? 5 : 0);
-    if (reference) std::memcpy(target.data(), reference, 40); // STDOBJREF, not an interface pointer
+void WindowStore::set_drop_target(u64 hwnd, bool registered) {
+    auto& node = nodes_.at(hwnd);
+    node.registered_drop_target = registered;
+    if (!registered) node.drops.clear();
+}
+
+const WindowInfo* WindowStore::drop_target(u64 hwnd) const {
+    // A registered ancestor can own the entire application client area.
+    while (auto* w = get(hwnd)) {
+        if ((w->style & 0x18000000) != 0x10000000) break;
+        if (nodes_.at(hwnd).registered_drop_target) return w;
+        hwnd = w->parent;
+    }
+    return nullptr;
 }
 
 // Parent-first publication keeps screen-relative shared client rectangles coherent.
@@ -311,28 +321,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     if (req.op == TakeHostDrop) {
         if (pid != w.pid || tid != w.tid) return failure(denied);
         auto drop = node->drops.extract(req.value);
-        if (!drop.empty()) reply.window.title = std::move(drop.mapped());
-        return reply;
-    }
-    if (req.op == SetDropFolder || req.op == GetDropFolder) {
-        if (req.op == GetDropFolder) {
-            // A registered ancestor can own the entire application client area.
-            for (auto* current = node; current; current = lookup(current->info.parent)) {
-                if ((current->info.style & 0x18000000) != 0x10000000) return reply;
-                if (!current->drop_target.empty()) {
-                    reply.handles = current->drop_target;
-                    reply.value = current->info.hwnd;
-                    break;
-                }
-            }
-        }
-        if (w.class_name != u"SysListView32") return reply;
-        if (req.op == SetDropFolder) {
-            if (pid != w.pid || tid != w.tid) return failure(denied);
-            node->drop_folder = req.name;
-        } else if ((w.style & 0x18000000) == 0x10000000) {
-            reply.window.title = node->drop_folder;
-        }
+        if (!drop.empty() && drop_target(w.hwnd) == &w) reply.window.title = std::move(drop.mapped());
         return reply;
     }
     if (req.op == SetIcon || req.op == SetHelpId) {

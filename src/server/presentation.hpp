@@ -25,6 +25,7 @@ struct Presentation {
     void dispatch(Server&, NtSession&, u32 events);
     void collect(Server&, NtSession&, Clock::time_point& wake);
     void stamp_cursor(const NtSession&, PostedMessage&) const;
+    void record_pointer_target(const PostedMessage& msg);
 
 private:
     WindowReply host_request(Server&, NtSession&, Conn&, const WindowRequest&);
@@ -62,6 +63,8 @@ private:
     std::map<int, u64> output_waiters; // connection fd -> serial
     u64 focus = 0, capture = 0, capture_surface = 0, active = 0;
     bool capture_menu_bar = false;
+    bool ole_capture = false;
+    struct { u64 target; i32 x, y; } drag_hit{};
     i32 cursor_x = 0, cursor_y = 0;
     u32 cursor_dpi = 96;
     bool cursor_outside = false; // Wayland leave has no global coordinates.

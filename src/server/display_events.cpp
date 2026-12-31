@@ -135,9 +135,18 @@ void Presentation::stamp_cursor(const NtSession& session, PostedMessage& msg) co
     msg.y = monitor_edge(cursor_y, cursor_dpi, dpi);
 }
 
+// Bind the compositor hit to the dequeued event, not the latest packet:
+// the pointer may already have moved when OLE calls WindowFromPoint.
+void Presentation::record_pointer_target(const PostedMessage& msg) {
+    if (!capture || msg.hwnd != capture || !ole_capture) return;
+    drag_hit = {msg.cookie, msg.x, msg.y};
+}
+
 void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
     auto old = capture;
     capture = next;
+    drag_hit = {};
+    ole_capture = false;
     capture_menu_bar = false;
     session.user_table->set_capture(next);
     DisplayPacket p{};
@@ -210,23 +219,23 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
     if (req.index >= ClipOpen) return clip(session, conn, req);
     if (req.index == 3 && req.flags == 3) {
         auto owner = session.windows.get(capture);
-        if (!owner || owner->tid != conn.tid || req.value > 2) return reply;
+        if (!owner || owner->tid != conn.tid || capture != req.value || req.name.size() > drag_limit ||
+            (!req.name.empty() && !host_drag_enabled())) return reply;
         auto origin = root(session.windows, req.window.hwnd);
         auto source = session.windows.get(origin);
         if (!source || source->tid != conn.tid || !views.contains(origin) || !views.at(origin).mapped) return reply;
-        if (!capture_surface) capture_surface = origin;
-        if (capture_surface != origin) return reply;
+        if (capture_surface != origin || click.hwnd != req.window.hwnd || !(keys[1] & 128)) return reply;
         DisplayPacket cursor{};
         cursor.kind = DisplayPacket::DragCursor;
-        if (host_drag_enabled() && req.name.size() <= drag_limit) {
+        // A Wayland drag surface also carries pointer events between guest
+        // windows. It does not imply permission to offer files to the host.
+        if (!req.name.empty()) {
             auto uris = narrow(req.name);
-            if (uris.size() <= drag_limit) {
-                cursor.count = uris.size();
-                std::memcpy(cursor.region, uris.data(), cursor.count);
-            }
+            if (uris.size() > drag_limit) return reply;
+            cursor.count = uris.size();
+            std::memcpy(cursor.region, uris.data(), cursor.count);
         }
         cursor.hwnd = capture_surface;
-        cursor.wp = req.value;
         send(srv, cursor);
         reply.value = 1;
         return reply;
@@ -252,6 +261,16 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         if (req.index == 1) {
             change_capture(srv, session, next);
             capture_menu_bar = req.value != 0;
+            // A message-only helper has no surface of its own. Only OLE's
+            // channel hook gets the real button-down origin and fine
+            // pointer positions; every other helper keeps native semantics.
+            if (next && click.message == 0x201 && click.hit == 1 && (keys[1] & 128) && capture_surface &&
+                session.windows.get(next)->parent == ~2ull && root(session.windows, click.hwnd) == capture_surface &&
+                session.windows.get(next)->class_name == u"CLIPBRDWNDCLASS") {
+                reply.window.hwnd = click.hwnd;
+                reply.value = 1;
+                ole_capture = true;
+            }
             return reply;
         }
         if (req.index == 0) {
@@ -279,6 +298,17 @@ WindowReply Presentation::input(Server& srv, NtSession& session, Conn& conn, con
         }
         if (req.flags == 2 || set) { // WindowFromPoint and SetCursorPos ignore capture.
             if (conn.thread->desktop != session.input_desktop) return reply;
+            if (!set && (drag_hit.target || ole_capture)) {
+                auto* held = session.windows.get(capture);
+                if (held && held->tid == conn.tid &&
+                    monitor_edge(drag_hit.x, held->dpi, req.window.dpi) == req.window.x &&
+                    monitor_edge(drag_hit.y, held->dpi, req.window.dpi) == req.window.y) {
+                    // A foreign surface obscures any guest HWND beneath it.
+                    if (drag_hit.target != UINT64_MAX && session.windows.on_desktop(drag_hit.target, conn.thread->desktop))
+                        reply.value = drag_hit.target;
+                    return reply;
+                }
+            }
             int hit = 0;
             WindowRequest roots{WindowOp::Children};
             auto order = session.windows.request(roots, *session.user_table, conn.pid, conn.tid, conn.thread->desktop);
@@ -393,10 +423,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             p.x < 0 || p.y < 0 || p.x >= w->width || p.y >= w->height) return;
         i32 x = w->x + p.x, y = w->y + p.y;
         if (mouse_target(session, w, x, y) != 1) return;
-        WindowRequest req{WindowOp::GetDropFolder};
-        req.window.hwnd = w->hwnd;
-        auto target = session.windows.request(req, *session.user_table, w->pid, w->tid, session.input_desktop);
-        if (target.window.title.empty()) w = session.windows.get(target.value);
+        w = session.windows.drop_target(w->hwnd);
         if (!w) return;
         cursor_outside = false;
         cursor_x = x;
@@ -517,7 +544,7 @@ void Presentation::event(Server& srv, NtSession& session, const DisplayPacket& p
             // Wayland knows the actual top-level under the pointer. Never
             // re-hit-test against guessed desktop positions after enqueue.
             int hit = (p.flags & DisplayPacket::DragOutside) ? 0 : mouse_target(session, w, cursor_x, cursor_y);
-            point_at(session, w->hwnd, hit);
+            point_at(session, hit ? w->hwnd : 0, hit);
             u64 target = hit ? w->hwnd : 0;
             auto rect = session.user_table->screen_rect(held->hwnd);
             auto frame = frame_insets(*held);

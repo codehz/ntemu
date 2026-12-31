@@ -27,7 +27,8 @@ public:
     void release_thread(UserTable&, u64 tid);
     bool owns_windows(u64 tid) const;
     const WindowInfo* get(u64 hwnd) const;
-    void set_drop_target(u64 hwnd, const u8* reference);
+    void set_drop_target(u64 hwnd, bool registered);
+    const WindowInfo* drop_target(u64 hwnd) const;
     u64 queue_drop(u64 hwnd, std::u16string uris);
     std::vector<u64> set_dpi(UserTable&, u64 hwnd, u32 dpi, u32 monitor);
     bool paints_before(u64 hwnd, u64 other) const;
@@ -54,8 +55,7 @@ private:
         Order::iterator position, owner_position;
         std::map<u32, u64> properties;
         std::vector<u8> extra;
-        std::u16string drop_folder;
-        std::vector<u64> drop_target;
+        bool registered_drop_target = false;
         std::map<u64, std::u16string> drops;
     };
     std::map<u64, Node> nodes_;

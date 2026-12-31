@@ -727,6 +727,11 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                 if (auto display = displays.find(session.id); display != displays.end())
                     display->second.stamp_cursor(session, generated);
             });
+            if (result == 1 && (r.op == QueueOp::Get || (r.flags & 1)) &&
+                (msg.message == 0x200 || msg.message == 0x202)) {
+                if (auto display = displays.find(session.id); display != displays.end())
+                    display->second.record_pointer_target(msg);
+            }
             if (!result && r.op == QueueOp::Get) {
                 if (!queue.arm(ntsync_device(), post_bits | sent | input_bits | qs_paint | qs_timer, false,
                                r.first, r.last))

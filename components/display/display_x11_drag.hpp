@@ -123,17 +123,16 @@ struct XDrag {
         return other;
     }
 
-    u64 cursor(xcb_window_t window, const DisplayPacket& p) {
+    void offer(xcb_window_t window, const DisplayPacket& p) {
         if (aware && p.count) {
             if (p.count > drag_limit) {
                 cancel();
-                return p.wp;
+                return;
             }
             cancel();
             out.origin = window;
             out.data.assign(reinterpret_cast<const char*>(p.region), p.count);
         }
-        return out.origin == window && out.outside ? out.accepted : p.wp;
     }
 
     void propose() {
