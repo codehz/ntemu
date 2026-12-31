@@ -13,6 +13,7 @@ struct MenuRow {
     u32 id, state;
     u64 data;
     size_t first; // First item of this popup column or menu bar line.
+    bool custom; // MFT_OWNERDRAW or HBMMENU_CALLBACK
     struct Size { int width, height; } size[4]{};
     int width = 0, height = 0;
     int columns[4]{}; // UAH maxima on the first item of each popup column.
@@ -21,6 +22,7 @@ struct MenuRow {
 struct MenuLayout {
     std::vector<MenuRow> rows;
     bool themed = false;
+    bool custom = false;
     int width = 0, height = 0;
     int hit(int x, int y) const {
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -40,7 +42,7 @@ struct MenuPaintState {
 };
 // The owner receives UAH item messages. The popup owns its DC and nonclient
 // border; it has no application window procedure.
-u64 paint_menu_theme(Call&, const WindowInfo& owner, const std::shared_ptr<Surface>&, u64 menu,
-                     MenuMeasuredLayout, WindowRect bounds, MenuPaintState, WindowCompletion,
+u64 paint_menu_items(Call&, const WindowInfo& owner, const std::shared_ptr<Surface>&, u64 menu,
+                     MenuMeasuredLayout, bool themed, WindowRect bounds, MenuPaintState, WindowCompletion,
                      FrameClip clip = {}, u32 dc = 0);
 } // namespace nt

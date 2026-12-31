@@ -60,6 +60,16 @@ __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 __declspec(dllimport) long GetWindowLongW(HANDLE, int);
 __declspec(dllimport) long SetWindowLongW(HANDLE, int, long);
 __declspec(dllimport) BOOL DrawMenuBar(HANDLE);
+__declspec(dllimport) BOOL SetMenuItemInfoW(HANDLE, DWORD, BOOL, void*);
+__declspec(dllimport) BOOL GetMenuItemInfoW(HANDLE, DWORD, BOOL, void*);
+__declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
+__declspec(dllimport) int FillRect(HANDLE, const int*, HANDLE);
+typedef struct {
+    DWORD size, mask, type, state, id, pad;
+    HANDLE submenu, checked, unchecked;
+    ULONG_PTR data;
+    WORD* text; DWORD length, pad2; HANDLE bitmap;
+} MenuItemInfo;
 typedef struct { long x, y; } MenuPoint;
 __declspec(dllimport) int MenuItemFromPoint(HANDLE, HANDLE, MenuPoint);
 static int bar_draws;
@@ -77,6 +87,40 @@ static HANDLE measuring;
 static long measured_width;
 static int breaks, break_line, break_count, break_draws, break_init, break_themed;
 static HANDLE break_popup;
+// Owner-draw slots: popup owner-draw, popup HBMMENU_CALLBACK, bar owner-draw,
+// bar HBMMENU_CALLBACK. The normal item 503 must get no callbacks.
+static const DWORD od_ids[4] = {501, 502, 601, 602};
+static const ULONG_PTR od_data[4] = {0x501001, 0x501002, 0x501003, 0x501004};
+static const DWORD od_widths[4] = {96, 72, 110, 90};
+static const DWORD od_heights[4] = {30, 24, 22, 22};
+static const DWORD od_colors[4] = {0x112233, 0x445566, 0x778899, 0x99aabb};
+static int od_test, od_uah_accepted, od_mutate, od_mutated;
+static HANDLE od_menu;
+static int od_measured[4], od_uah_measured[4], od_drawn[4], od_uah_drawn[4];
+static int od_slot_by_id(DWORD id) {
+    for (int i = 0; i < 4; ++i) if (od_ids[i] == id) return i;
+    return -1;
+}
+static int od_slot_by_data(ULONG_PTR data) {
+    for (int i = 0; i < 4; ++i) if (od_data[i] == data) return i;
+    return -1;
+}
+static void od_reset(void) {
+    od_uah_accepted = od_mutate = od_mutated = 0;
+    for (int i = 0; i < 4; ++i)
+        od_measured[i] = od_uah_measured[i] = od_drawn[i] = od_uah_drawn[i] = 0;
+}
+static void od_info(HANDLE menu, DWORD id, int slot, DWORD type, int callback_bitmap) {
+    MenuItemInfo info;
+    test_zero(&info, sizeof(info));
+    info.size = sizeof(info);
+    info.mask = 0x100 | 0x20 | (callback_bitmap ? 0x80 : 0); // MIIM_FTYPE|MIIM_DATA|MIIM_BITMAP
+    info.type = type;
+    info.id = id;
+    info.data = od_data[slot];
+    if (callback_bitmap) info.bitmap = (HANDLE)-1; // HBMMENU_CALLBACK
+    CHECK(SetMenuItemInfoW(menu, id, 0, &info));
+}
 
 static LONG_PTR point(long x, long y) {
     return (WORD)x | ((LONG_PTR)(WORD)y << 16);
@@ -207,14 +251,66 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             ++bar_draws;
         }
     }
+    if (od_test && msg == 0x93) { // WM_UAHINITMENU: record whether theming was accepted.
+        LONG_PTR accepted = DefWindowProcW(hwnd, msg, wp, lp);
+        od_uah_accepted = accepted != 0;
+        return accepted;
+    }
+    if (od_test && msg == 0x92) { // WM_UAHDRAWMENUITEM follows WM_DRAWITEM.
+        const DWORD *draw = (const DWORD*)lp;
+        int s = od_slot_by_id(draw[0x08 / 4]);
+        if (s >= 0) {
+            CHECK(od_drawn[s]);
+            od_uah_drawn[s] = 1;
+        }
+    }
+    if (od_test && msg == 0x2c) { // WM_MEASUREITEM: application sizes the row.
+        const DWORD *item = (const DWORD*)lp;
+        int s = od_slot_by_data((ULONG_PTR)item[6] | ((ULONG_PTR)item[7] << 32));
+        CHECK(s >= 0 && item[0] == 1 && item[2] == od_ids[s]); // ODT_MENU
+        ((DWORD*)lp)[3] = od_widths[s];
+        ((DWORD*)lp)[4] = od_heights[s];
+        od_measured[s] = 1;
+        return 1;
+    }
+    if (od_test && msg == 0x2b) { // WM_DRAWITEM: application paints the row.
+        const DWORD *item = (const DWORD*)lp;
+        int s = od_slot_by_data((ULONG_PTR)item[14] | ((ULONG_PTR)item[15] << 32));
+        CHECK(s >= 0 && item[0] == 1 && item[2] == od_ids[s] && item[3] == 1);
+        CHECK(((HANDLE*)lp)[3] == od_menu);
+        if (!od_uah_accepted) {
+            CHECK(item[12] - item[10] >= od_widths[s]);
+            CHECK(item[13] - item[11] == (s < 2 ? od_heights[s] : 19));
+        }
+        HANDLE brush = CreateSolidBrush(od_colors[s]);
+        CHECK(brush && FillRect(((HANDLE*)lp)[4], (const int*)item + 10, brush) && DeleteObject(brush));
+        od_drawn[s] = 1;
+        if (od_mutate && s == 0 && !od_mutated) {
+            od_mutated = 1;
+            if (od_mutate == 1) CHECK(RemoveMenu(od_menu, 502, 0));
+            else CHECK(EndMenu());
+        }
+        return 1;
+    }
     if (msg == DismissBar) {
         CHECK(GetCapture() && EndMenu());
         return 0;
     }
     if ((pixel_test || inset_x != 3) && msg == 0x94) { // WM_UAHMEASUREMENUITEM
-        LONG_PTR result = DefWindowProcW(hwnd, msg, wp, lp);
         const DWORD *measure = (const DWORD*)lp;
         DWORD index = measure[0x38 / 4];
+        if (od_test) {
+            int s = od_slot_by_id(measure[0x08 / 4]);
+            if (s >= 0) {
+                // UAH measures after the application sized the row and
+                // must see the application's dimensions in the packet.
+                CHECK(od_measured[s]);
+                CHECK(measure[3] == od_widths[s] && measure[4] == od_heights[s]);
+                od_uah_measured[s] = 1;
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+        }
+        LONG_PTR result = DefWindowProcW(hwnd, msg, wp, lp);
         if (!pixel_test) {
             if ((measure[0x30 / 4] & 1) && index == 1) row_heights[1] = measure[4];
             return result;
@@ -372,6 +468,27 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         break_themed = accepted != 0;
         return accepted;
     }
+    if (msg == 0x113 && wp == 53 && od_test) {
+        CHECK(KillTimer(hwnd, wp));
+        HANDLE popup = GetCapture(), dc = GetWindowDC(popup);
+        CHECK(popup && dc);
+        long r[4];
+        popup_rect(od_menu, 0, r);
+        if (!od_uah_accepted) CHECK(r[3] - r[1] == 30);
+        CHECK(GetPixel(dc, middle(r[0], r[2]) - 30, middle(r[1], r[3]) - 50) == od_colors[0]);
+        popup_rect(od_menu, 1, r);
+        if (!od_uah_accepted) CHECK(r[3] - r[1] == 24);
+        CHECK(GetPixel(dc, r[0] + 2 - 30, middle(r[1], r[3]) - 50) == od_colors[1]);
+        popup_rect(od_menu, 2, r);
+        CHECK(GetPixel(dc, middle(r[0], r[2]) - 30, middle(r[1], r[3]) - 50) != od_colors[0]);
+        CHECK(ReleaseDC(popup, dc));
+        CHECK(od_measured[0] && od_measured[1] && od_drawn[0] && od_drawn[1]);
+        CHECK(!od_measured[2] && !od_drawn[2]);
+        if (od_uah_accepted)
+            CHECK(od_uah_measured[0] && od_uah_measured[1] && od_uah_drawn[0] && od_uah_drawn[1]);
+        CHECK(EndMenu());
+        return 0;
+    }
     if (breaks && msg == 0x92 && (((const DWORD*)lp)[0x50 / 4] & 1)) ++break_draws;
     if (msg == 0x113 && wp == 51) {
         CHECK(KillTimer(hwnd, wp));
@@ -509,6 +626,76 @@ static void check_breaks(Create create, Create popup, Query destroy) {
     CHECK(destroy(keys));
     CHECK(DestroyWindow(hwnd));
 }
+static void check_owner_draw(Create create, Create popup, Query destroy, Query count) {
+    HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, 0, instance, 0);
+    CHECK(hwnd);
+    od_test = 1;
+    HANDLE menu = popup();
+    CHECK(menu && AppendMenuW(menu, 0x100, 501, L"Owner one"));
+    CHECK(AppendMenuW(menu, 0, 502, L"Callback"));
+    CHECK(AppendMenuW(menu, 0, 503, L"Plain"));
+    od_info(menu, 501, 0, 0x100, 0); // MFT_OWNERDRAW
+    od_info(menu, 502, 1, 0, 1); // HBMMENU_CALLBACK only
+    MenuItemInfo info;
+    test_zero(&info, sizeof(info));
+    info.size = sizeof(info);
+    info.mask = 0x10 | 0x20;
+    CHECK(GetMenuItemInfoW(menu, 501, 0, &info) && (info.type & 0x100) && info.data == od_data[0]);
+    test_zero(&info, sizeof(info));
+    info.size = sizeof(info);
+    info.mask = 0x100 | 0x20 | 0x80;
+    CHECK(GetMenuItemInfoW(menu, 502, 0, &info) && info.data == od_data[1] && info.bitmap == (HANDLE)-1);
+    od_menu = menu;
+    od_reset();
+    CHECK(SetTimer(hwnd, 53, 20, 0));
+    CHECK(!TrackPopupMenuEx(menu, 0x100, 30, 50, hwnd, 0));
+    CHECK(destroy(menu));
+    HANDLE bar = create();
+    HANDLE sub = popup();
+    CHECK(bar && sub && AppendMenuW(sub, 0, 901, L"Sub"));
+    CHECK(AppendMenuW(bar, 0x10, (ULONG_PTR)sub, L"Plain"));
+    CHECK(AppendMenuW(bar, 0x100, 601, L"Bar one"));
+    CHECK(AppendMenuW(bar, 0, 602, L"Bar callback"));
+    od_info(bar, 601, 2, 0x100, 0);
+    od_info(bar, 602, 3, 0, 1);
+    od_menu = bar;
+    od_reset();
+    CHECK(SetMenu(hwnd, bar) && DrawMenuBar(hwnd));
+    CHECK(DefWindowProcW(hwnd, 0x86, 1, 0));
+    long r[4];
+    CHECK(GetMenuItemRect(hwnd, bar, 1, r));
+    if (!od_uah_accepted) CHECK(r[3] - r[1] == 19);
+    CHECK(GetMenuItemRect(hwnd, bar, 2, r));
+    if (!od_uah_accepted) CHECK(r[3] - r[1] == 19);
+    CHECK(od_measured[2] && od_measured[3] && od_drawn[2] && od_drawn[3]);
+    if (od_uah_accepted)
+        CHECK(od_uah_measured[2] && od_uah_measured[3] && od_uah_drawn[2] && od_uah_drawn[3]);
+    HANDLE dc = GetWindowDC(hwnd);
+    CHECK(dc && GetMenuItemRect(hwnd, bar, 1, r));
+    CHECK(GetPixel(dc, middle(r[0], r[2]), middle(r[1], r[3])) == od_colors[2]);
+    CHECK(ReleaseDC(hwnd, dc));
+    CHECK(SetMenu(hwnd, 0));
+    CHECK(destroy(bar));
+    for (int mut = 1; mut <= 2; ++mut) {
+        HANDLE m = popup();
+        CHECK(m && AppendMenuW(m, 0x100, 501, L"Owner one"));
+        CHECK(AppendMenuW(m, 0, 502, L"Callback"));
+        CHECK(AppendMenuW(m, 0, 503, L"Plain"));
+        od_info(m, 501, 0, 0x100, 0);
+        od_info(m, 502, 1, 0, 1);
+        od_menu = m;
+        od_reset();
+        od_mutate = mut;
+        if (mut == 1) CHECK(PostMessageW(hwnd, 0x100, 27, 0));
+        CHECK(!TrackPopupMenuEx(m, 0x100, 30, 50, hwnd, 0));
+        od_mutate = 0;
+        if (mut == 1) CHECK(count(m) == 2 && !od_drawn[1]);
+        else CHECK(od_mutated && !od_drawn[1] && count(m) == 3);
+        CHECK(destroy(m));
+    }
+    od_test = 0;
+    CHECK(DestroyWindow(hwnd));
+}
 
 void mainCRTStartup(void) {
     HANDLE user = LoadLibraryW(L"user32.dll");
@@ -584,6 +771,7 @@ void mainCRTStartup(void) {
         test_out("user_menu breaks ok\n");
         ExitProcess(0);
     }
+    if (!pixel_test) check_owner_draw(create, popup, destroy, count);
     if (pixel_test) {
         CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));
         if (dark) {

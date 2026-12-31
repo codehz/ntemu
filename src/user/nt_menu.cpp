@@ -61,6 +61,7 @@ struct Item {
     u32 dpi;
     u64 data, bitmap, checked_bitmap, unchecked_bitmap;
     u32 type, state;
+    bool custom() const { return (type & 0x100) || bitmap == UINT64_MAX; }
     int width() const { return frame_px(menu_tab_width(caption), dpi); }
     int text_top(int y, int height) const { return y + (height - text_height) / 2; }
     bool operator==(const Item&) const = default;
@@ -102,7 +103,7 @@ std::vector<MenuRow> measure_rows(const std::vector<Item>& items) {
     for (auto& item : items) {
         u32 state = (item.enabled ? 0 : 0x84) | (item.checked ? 8 : 0);
         if (item.type & menu_break_mask) first = rows.size();
-        rows.push_back({item.id, state, item.data, first});
+        rows.push_back({item.id, state, item.data, first, item.custom()});
     }
     return rows;
 }
@@ -125,7 +126,7 @@ MenuMeasuredLayout arrange(const std::vector<Item>& items, u32 dpi, bool popup,
                 x = 0;
                 y += height;
             }
-            int right = x + (layout->themed ? row.width : items[i].width());
+            int right = x + (layout->themed || (row.custom && row.width) ? row.width : items[i].width());
             row.rect = {x, y, right, y + height};
             x = right;
         }
@@ -137,16 +138,16 @@ MenuMeasuredLayout arrange(const std::vector<Item>& items, u32 dpi, bool popup,
         MenuColumns columns;
         int width = 0;
         while (end < rows.size() && rows[end].first == first) {
-            if (layout->themed) width = std::max(width, rows[end].width);
+            if (layout->themed || rows[end].custom) width = std::max(width, rows[end].width);
             else columns.include(items[end].caption, items[end].shortcut);
             ++end;
         }
-        if (!layout->themed) width = frame_px(columns.width(), dpi);
+        if (!layout->themed) width = std::max(width, frame_px(columns.width(), dpi));
         int left = layout->width + (first ? frame_px(menu_column_gap, dpi) : 0);
         int y = 0;
         for (size_t i = first; i < end; ++i) {
             auto& row = rows[i];
-            int h = layout->themed ? row.height : frame_px(menu_row_height(items[i].separator), dpi);
+            int h = row.height ? row.height : frame_px(menu_row_height(items[i].separator), dpi);
             row.rect = {left, y, left + width, y + h};
             y += h;
         }
@@ -191,8 +192,9 @@ thread_local std::map<u64, BarPtr> bars;
 // sees classic dimensions rather than sending another round of callbacks.
 u64 with_bar(Call& c, const WindowInfo& w, std::function<u64(Call&, BarPtr)> done) {
     auto items = entries(w.menu, w.dpi);
-    bool themed = theme_available() && w.tid == t_self->tid && !items.empty();
-    if (themed) {
+    bool measure = w.tid == t_self->tid && !items.empty() &&
+                   (theme_available() || std::ranges::any_of(items, &Item::custom));
+    if (measure) {
         auto it = bars.find(w.hwnd);
         if (it != bars.end() && it->second->matches(w, items)) return done(c, it->second);
     }
@@ -202,7 +204,7 @@ u64 with_bar(Call& c, const WindowInfo& w, std::function<u64(Call&, BarPtr)> don
     bar->active = user_view()->foreground == w.hwnd;
     bar->flags = user_view()->menus[u16(w.menu)].flags;
     bar->layout = arrange(bar->items, w.dpi, false);
-    if (!themed) return done(c, bar);
+    if (!measure) return done(c, bar);
     bars[w.hwnd] = bar;
     return measure_menu_theme(c, w, w.hwnd, w.menu, measure_rows(bar->items),
         [bar, w, done = std::move(done)](Call& next, std::shared_ptr<MenuLayout> layout) {
@@ -393,19 +395,21 @@ struct Popup {
         dirty = false;
         auto s = surface(popup);
         if (!s) return done(c, 0);
-        if (!layout->themed) return classic(c, s, cues, std::move(done));
+        if (!layout->themed) return classic(c, owner, s, cues, std::move(done));
         // UAH draws in client coordinates inside the nonclient outline.
         WindowRect content{inset_x() - 1, inset_y() - 1, width - inset_x() - 1, s->height - inset_y() - 1};
-        return paint_menu_theme(c, owner, s, menu, layout, content, {selected, cues},
-            [this, s, cues, done = std::move(done)](Call& next, u64 painted) mutable {
-                if (!painted) return classic(next, s, cues, std::move(done));
+        return paint_menu_items(c, owner, s, menu, layout, true, content, {selected, cues},
+            [this, owner, s, cues, done = std::move(done)](Call& next, u64 painted) mutable {
+                if (!painted && (menu_cancelled() || items != entries(menu, dpi) || window(owner.hwnd).error))
+                    return done(next, 0);
+                if (!painted) return classic(next, owner, s, cues, std::move(done));
                 if (layout->rows.back().first) dividers(Canvas(*s).cr);
                 finish_surface(*s, SurfaceUpdate::Menu, s->pixels[s->width / 2] | 0xff000000u);
                 return done(next, 0);
             });
     }
 
-    u64 classic(Call& c, const std::shared_ptr<Surface>& s, bool cues, WindowCompletion done) const {
+    u64 classic(Call& c, const WindowInfo& owner, const std::shared_ptr<Surface>& s, bool cues, WindowCompletion done) const {
         Canvas canvas(*s);
         auto cr = canvas.cr;
         color(cr, 4); // COLOR_MENU
@@ -431,6 +435,7 @@ struct Popup {
                 cairo_rectangle(cr, left, y, right - left, h);
                 cairo_fill(cr);
             }
+            if (item.custom()) continue;
             int ink = selected == i ? 14 : item.enabled ? 7 : 17;
             int top = item.text_top(y, h);
             runs.push_back({item.label.caption, left + px(menu_gutter), top, system_colors[ink],
@@ -459,7 +464,11 @@ struct Popup {
         cairo_set_line_width(cr, 1);
         cairo_rectangle(cr, .5, .5, width - 1, s->height - 1);
         cairo_stroke(cr);
-        return paint_menu_text(c, s, false, dpi, std::move(runs), 0, std::move(done));
+        int x = inset_x() - themed, y = inset_y() - themed;
+        return paint_menu_items(c, owner, s, menu, layout, false, {x, y, x + layout->width, y + layout->height},
+            {selected, cues}, [s, dpi = dpi, runs = std::move(runs), done = std::move(done)](Call& next, u64) mutable {
+                return paint_menu_text(next, s, false, dpi, std::move(runs), 0, std::move(done));
+            });
     }
 };
 
@@ -824,7 +833,8 @@ u64 pump(Call&, Track);
 u64 layout_popup(Call& c, Track t, size_t depth, std::vector<Item> items, bool initial) {
     auto& p = t->levels[depth];
     auto flags = user_view()->menus[u16(p.menu)].flags;
-    auto rows = p.themed ? measure_rows(items) : std::vector<MenuRow>{};
+    bool measure = p.themed || std::ranges::any_of(items, &Item::custom);
+    auto rows = measure ? measure_rows(items) : std::vector<MenuRow>{};
     auto apply = [t, depth, initial, flags, items = std::move(items)](Call& next, std::shared_ptr<MenuLayout> layout) mutable {
         auto& level = t->levels[depth];
         // A measure callback can destroy the owner, end tracking or edit
@@ -843,7 +853,7 @@ u64 layout_popup(Call& c, Track t, size_t depth, std::vector<Item> items, bool i
         t->refresh = true;
         return pump(next, t);
     };
-    if (!p.themed) return apply(c, {});
+    if (!measure) return apply(c, {});
     return measure_menu_theme(c, t->owner, p.popup, p.menu, std::move(rows), std::move(apply));
 }
 
@@ -1129,6 +1139,8 @@ NTSYS(NtUserGetSystemMenu) {
 }
 }  // namespace
 
+bool menu_cancelled() { return tracking && tracking->cancelled && !tracking->closing; }
+
 void forget_system_menu(u64 hwnd) {
     bars.erase(hwnd);
     auto node = system_menus.extract(hwnd);
@@ -1184,11 +1196,16 @@ static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surfa
             cairo_rectangle(cr, x, y, r.right - r.left, item_height);
             cairo_fill(cr);
         }
+        if (item.custom()) continue;
         runs.push_back({item.label.caption, x + frame_px(8, w.dpi), item.text_top(y, item_height),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7], item.enabled, selected,
                         cues || (active && tracking->cues) ? item.label.mnemonic : -1});
     }
-    return paint_menu_text(c, s, true, w.dpi, std::move(runs), 0, std::move(done), clip);
+    return paint_menu_items(c, w, s, bar.menu, bar.layout, false, bounds,
+        {active ? tracking->tab : -1, cues || (active && tracking->cues), bar.active},
+        [s, dpi = w.dpi, runs = std::move(runs), done = std::move(done), clip](Call& next, u64) mutable {
+            return paint_menu_text(next, s, true, dpi, std::move(runs), 0, std::move(done), clip);
+        }, clip);
 }
 
 static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done,
@@ -1209,10 +1226,12 @@ static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, Wi
         cairo_fill(canvas.cr);
     }
     bounds.bottom = bottom;
-    return paint_menu_theme(c, w, s, w.menu, bar->layout, bounds, {tab, cues, bar->active},
+    return paint_menu_items(c, w, s, w.menu, bar->layout, true, bounds, {tab, cues, bar->active},
         [w, s, done = std::move(done), clip, dc, bounds, cues, bar](Call& next, u64 painted) mutable {
             if (!painted) {
                 bars.erase(w.hwnd);
+                if (menu_cancelled() || window(w.hwnd).error || !bar->matches(w, entries(w.menu, w.dpi)))
+                    return done(next, 0);
                 return classic_bar(next, w, s, std::move(done), clip, bounds, cues, *bar);
             }
             if (!dc) finish_surface(*s, SurfaceUpdate::Frame);

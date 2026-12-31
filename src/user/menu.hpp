@@ -13,4 +13,5 @@ u64 open_system_menu(Call&, const WindowInfo&, int screen_x, int screen_y, bool 
 void forget_system_menu(u64 hwnd);
 bool system_close_enabled(const WindowInfo&);
 bool valid_menu(u64 handle);
+bool menu_cancelled();
 }  // namespace nt

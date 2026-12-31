@@ -74,6 +74,8 @@ flowchart TB
 
 [菜单布局](../src/user/nt_menu.cpp)按 `MFT_MENUBREAK` 和 `MFT_MENUBARBREAK` 让菜单栏换行、弹出菜单分列。菜单栏行数决定客户区上沿；弹出菜单各列独立测宽，高度取最高列。只有 `MFT_MENUBARBREAK` 在列间绘制竖线。
 
+`MFT_OWNERDRAW` 和 `HBMMENU_CALLBACK` 菜单项由所属窗口响应 `WM_MEASUREITEM` 和 `WM_DRAWITEM`。启用主题时，UxTheme 在应用测量的基础上计算边距，并在同一菜单 DC 上合成应用绘制的内容。
+
 普通深色偏好不替换传统 `GetSysColor` 颜色和画刷；高对比度另行处理。窗口创建和消息出队不代应用设置主题或控件颜色。[菜单主题](../src/user/theme_paint.cpp)通过窗口过程发送 UAH 初始化、测量和绘制消息。菜单栏项宽、弹出菜单各行高度和列宽来自原版 UxTheme 的目标 DPI 测量，未接管时走经典布局和绘制。USER 合并列宽，按同一份布局定位窗口、绘制、查询矩形和跟踪输入。标题栏按窗口响应 `DWMWA_USE_IMMERSIVE_DARK_MODE`，与菜单配色独立。
 
 [公共控件回归](../tests/guest/user_common.c)检查默认策略和应用显式选择，[主题回归](../tests/guest/user_theme.c)检查个性化设置、窗口间隔离和标题栏像素，并在取出 `WM_SYSCOLORCHANGE` 后、分发前检查进程策略和 TreeView 自定义颜色。分发后由原版窗口过程决定如何响应。
