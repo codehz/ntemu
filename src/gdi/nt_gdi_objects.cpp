@@ -11,7 +11,7 @@
 namespace nt {
 namespace gdi_detail {
 u32 make_bitmap(i32 width, i32 height, u64 data) {
-    if (width < 1 || height < 1 || width > 32767 || height > 32767 || i64(width)*height > 67108864) return 0;
+    if (!valid_bitmap_size(width, height)) return 0;
     size_t count = size_t(width) * height;
     if (data && !AddressSpace::get().readable(data, count * 4)) return 0;
     GraphicObject o;

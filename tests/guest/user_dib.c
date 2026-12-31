@@ -27,6 +27,8 @@ _Static_assert(sizeof(Info) == 40 && sizeof(Bitmap) == 32 && sizeof(Dib) == 104,
 
 #define API __declspec(dllimport)
 API HANDLE CreateDIBSection(HANDLE, const Info*, unsigned, void**, HANDLE, DWORD);
+API HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
+API int SetDIBitsToDevice(HANDLE, int, int, DWORD, DWORD, int, int, unsigned, unsigned, const void*, const Info*, unsigned);
 API HANDLE CreateCompatibleDC(HANDLE);
 API HANDLE SelectObject(HANDLE, HANDLE);
 API HANDLE GetCurrentObject(HANDLE, DWORD);
@@ -59,9 +61,35 @@ static void check_object(HANDLE image, void* bits, HANDLE section, DWORD offset)
     CHECK(dib.info.image_size == 24 && dib.section == section && dib.offset == offset);
 }
 
+// A vertical image-list strip and its monochrome mask must address the
+// last row without truncating the height or the source/destination Y.
+static void check_tall_strip(HANDLE src, HANDLE dst) {
+    enum { rows = 192 * 256 };
+    Info info = {sizeof(Info), 2, -rows, 1, 32, 0, 0, 0, 0, 0, 0};
+    void* bits = 0;
+    HANDLE strip = CreateDIBSection(src, &info, 0, &bits, 0, 0);
+    HANDLE mask = CreateBitmap(2, rows, 1, 1, 0);
+    CHECK(strip && bits && mask);
+    HANDLE old_src = SelectObject(src, strip), old_dst = SelectObject(dst, mask);
+    CHECK(old_src && old_dst && GdiFlush());
+    ((DWORD*)bits)[2 * (rows - 1)] = 0xffffff;
+    CHECK(BitBlt(dst, 0, rows - 1, 2, 1, src, 0, rows - 1, 0xcc0020));
+    CHECK(GetPixel(dst, 0, rows - 1) == 0xffffff && GetPixel(dst, 1, rows - 1) == 0);
+    CHECK(GetPixel(dst, 0, 0) == 0);
+    DWORD row[] = {0x123456, 0xabcdef};
+    CHECK(SetDIBitsToDevice(src, 0, 0, 2, 1, 0, rows - 1, rows - 1, 1, row, &info, 0) == 1);
+    CHECK(GetPixel(src, 0, 0) == 0x563412 && GetPixel(src, 1, 0) == 0xefcdab);
+    CHECK(SelectObject(src, old_src) == strip && SelectObject(dst, old_dst) == mask);
+    CHECK(DeleteObject(strip) && DeleteObject(mask));
+    info.height = (-2147483647 - 1);
+    CHECK(!CreateDIBSection(src, &info, 0, &bits, 0, 0));
+    CHECK(!CreateBitmap(16384, 4097, 1, 1, 0));
+}
+
 void mainCRTStartup(void) {
     HANDLE src = CreateCompatibleDC(0), dst = CreateCompatibleDC(0);
     CHECK(src && dst);
+    check_tall_strip(src, dst);
     Info info = {sizeof(Info), 3, -2, 1, 32, 0, 0, 0, 0, 0, 0};
     void *a = 0, *b = 0;
     HANDLE top = CreateDIBSection(src, &info, 0, &a, 0, 0);

@@ -7,6 +7,16 @@
 #include "vm.hpp"
 
 namespace nt {
+// Image lists stack many icons in a single bitmap. Limit the backing
+// store (64M pixels), not either axis to the size of a signed WORD.
+constexpr bool valid_bitmap_size(i32 width, i64 height) {
+    return width > 0 && height > 0 && width * height <= 67108864;
+}
+
+constexpr bool valid_dib_size(i32 width, i32 height) {
+    return valid_bitmap_size(width, height < 0 ? -i64(height) : height);
+}
+
 struct BitmapInfoHeader {
     u32 size;
     i32 width, height;
@@ -55,11 +65,10 @@ struct DibStorage {
     }
 
     bool init(BitmapInfoHeader h, u64 section, u32 offset) {
-        if (h.size < sizeof(h) || h.planes != 1 || h.depth != 32 || h.width <= 0 || h.width > 32767 ||
-            !h.height || h.height < -32767 || h.height > 32767 || (offset & 3) || (!section && offset)) return false;
+        if (h.size < sizeof(h) || h.planes != 1 || h.depth != 32 || !valid_dib_size(h.width, h.height) ||
+            (offset & 3) || (!section && offset)) return false;
         bool bottom_up = h.height > 0;
         if (!bottom_up) h.height = -h.height;
-        if (i64(h.width) * h.height > 67108864) return false;
         h.bytes = h.width * h.height * 4;
         h.size = sizeof(h);
         if (section) {

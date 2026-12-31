@@ -200,8 +200,7 @@ struct DibInput {
         if (info_size < sizeof(h) || !vm.readable(info,sizeof(h))) return false;
         std::memcpy(&h,gp<void>(info),sizeof(h));
         if (h.size < sizeof(h) || h.size > info_size || h.planes != 1 ||
-            h.width <= 0 || h.width > 32767 || !h.height || h.height < -32767 || h.height > 32767 ||
-            !supported(h.depth)) return false;
+            h.width <= 0 || !h.height || h.height == INT32_MIN || !supported(h.depth)) return false;
         if (!direct_format(format,h,info,info_size)) return false;
         if (h.depth <= 8) {
             format.colors = h.used ? h.used : 1u << h.depth;
@@ -213,7 +212,10 @@ struct DibInput {
         if (start >= u32(height) || !lines) return false;
         first = start;
         count = std::min(lines,u32(height)-start);
-        stride = ((h.width*h.depth+31)/32)*4;
+        // A partial upload need not fit in a single allocated bitmap. Bound
+        // the supplied rows separately from the image's full height.
+        if (!valid_bitmap_size(h.width, count)) return false;
+        stride = ((i64(h.width)*h.depth+31)/32)*4;
         u64 bytes = u64(count)*stride;
         if (bytes > data_size || !vm.readable(data,bytes)) return false;
         bits = gp<u8>(data);

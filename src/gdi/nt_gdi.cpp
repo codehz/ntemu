@@ -156,10 +156,8 @@ std::shared_ptr<SessionView> session_view(const SessionBitmap& info, u32 handle,
 bool session_image(GraphicObject& image, const SessionBitmap& info, u32 handle,
                    const SectionImage* section = nullptr) {
     if (!info.section_id || info.bpp != 32 || info.offset > UINT32_MAX || (info.offset & 3) ||
-        info.width <= 0 || info.width > 32767 || !info.height || info.height < -32767 || info.height > 32767)
-        return false;
+        !valid_dib_size(info.width, info.height)) return false;
     i32 height = std::abs(info.height);
-    if (i64(info.width) * height > 67108864) return false;
     u32 bytes = info.width * height * 4;
     auto view = session_view(info, handle, section);
     if (!view || info.offset + bytes > view->size) return false;
