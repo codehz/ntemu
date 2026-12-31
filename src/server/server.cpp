@@ -310,7 +310,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             return reply(conn, out);
         }
         case Op::NewProcess:
-            if (administrator && !desktop_logon) {
+            if (!desktop_logon) {
                 if (in_fd >= 0) ::close(in_fd);
                 return reply_status(conn, st::ACCESS_DENIED);
             }
@@ -457,7 +457,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
 
 namespace nt {
 
-int run_server(const std::string& socket_path, const std::string& root, const std::string& registry) {
+int run_server(const InstancePaths& paths) {
+    const auto& [root, registry, socket_path, provisioning] = paths;
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
 
@@ -513,12 +514,7 @@ int run_server(const std::string& socket_path, const std::string& root, const st
     ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;
-    auto base = root + "/../";
-    const bool pending = !::access((base + "login.pending").c_str(), F_OK);
-    const bool bound = !::access((base + "account.sid").c_str(), F_OK);
-    srv->provisioning = pending && !bound && root.ends_with("/rootfs") &&
-                        root.substr(0, root.size() - 7).find("/.ntemu-init-") != std::string::npos;
-    srv->administrator = pending || bound || !::access((base + "login.key").c_str(), F_OK);
+    srv->provisioning = provisioning;
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         ::close(lfd);
         ::unlink(socket_path.c_str());

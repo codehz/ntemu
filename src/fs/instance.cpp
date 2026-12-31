@@ -1,4 +1,5 @@
 #include "instance.hpp"
+#include "key_security.hpp"
 #include "registry_roots.hpp"
 
 #include <fcntl.h>
@@ -77,15 +78,13 @@ void snapshot(const fs::path& source, const fs::path& target, bool top = true) {
     fs::last_write_time(target, fs::last_write_time(source));
 }
 
-void initialize(const fs::path& source, const fs::path& dir, InstanceSetup setup = nullptr) {
+void initialize(const fs::path& source, const fs::path& dir) {
     // Serialize first use, including launchers racing with different templates.
-    // Publish all three entries with one rename; never boot a partial snapshot.
+    // A competing launcher must see either no instance or a verified login.
     fs::create_directories(dir.parent_path());
     File lock{::open(dir.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX))
         throw std::system_error(errno, std::generic_category(), dir.parent_path());
-    if (setup && fs::exists(fs::symlink_status(dir)))
-        throw std::runtime_error("instance destination already exists: " + dir.string());
     if (fs::exists(dir) && !fs::is_empty(dir)) return;
     if (!fs::is_regular_file(source / "Windows/System32/ntdll.dll"))
         throw std::runtime_error("missing Windows/System32/ntdll.dll under " + source.string());
@@ -99,14 +98,8 @@ void initialize(const fs::path& source, const fs::path& dir, InstanceSetup setup
         marker << source.native();
         marker.close();
         if (!marker) throw std::runtime_error("cannot record installation in " + temp);
-        if (setup) {
-            // The guest and its server run against the staging directory, not
-            // the final path. Never replace a racing launcher's instance.
-            ::flock(lock.fd, LOCK_UN);
-            setup(source, stage);
-            if (::renameat2(AT_FDCWD, stage.c_str(), AT_FDCWD, dir.c_str(), RENAME_NOREPLACE))
-                throw std::system_error(errno, std::generic_category(), dir);
-        } else fs::rename(stage, dir);
+        provision_administrator(source, stage);
+        fs::rename(stage, dir);
     } catch (...) {
         std::error_code ignored;
         fs::remove_all(stage, ignored);
@@ -122,17 +115,6 @@ fs::path outside(const fs::path& source, const fs::path& path) {
     return result;
 }
 }  // namespace
-
-bool create_instance(const std::string& installation, const std::string& instance, InstanceSetup setup) try {
-    auto source = fs::canonical(installation.empty() ? "rootfs" : installation);
-    if (source == "/" || instance.empty()) throw std::runtime_error("invalid installation or destination");
-    auto dir = outside(source, instance);
-    initialize(source, dir, setup);
-    return true;
-} catch (const std::exception& e) {
-    std::fprintf(stderr, "fatal: %s\n", e.what());
-    return false;
-}
 
 bool prepare_instance(InstancePaths& paths, const std::string& installation,
                       const std::string& instance, const std::string& socket) try {
@@ -159,13 +141,7 @@ bool prepare_instance(InstancePaths& paths, const std::string& installation,
             throw std::runtime_error("SSL_CERT_FILE must be a readable file");
         if (::setenv("SSL_CERT_FILE", path.c_str(), 1))
             throw std::system_error(errno, std::generic_category(), "setting SSL_CERT_FILE");
-        fs::path endpoint = paths.socket;
-        const auto id = path_id(endpoint.filename().string() + roots::trust_profile());
-        paths.socket = endpoint.parent_path() / ("ca-" + id + ".sock");
-        outside(source, paths.socket);
     }
-    if (paths.socket.size() >= sizeof(sockaddr_un::sun_path))
-        throw std::runtime_error("server socket path too long");
     if (auto stats = env("NTEMU_SERVER_STATS"); !stats.empty()) outside(source, stats);
     paths.root = dir / "rootfs";
     paths.registry = dir / "registry";
@@ -179,9 +155,31 @@ bool prepare_instance(InstancePaths& paths, const std::string& installation,
     std::ifstream input(marker);
     std::string bound(std::istreambuf_iterator<char>{input}, {});
     if (bound != source.native()) throw std::runtime_error("NTEMU_ROOT does not match instance " + dir.string());
+    const auto sid = dir / "account.sid";
+    const auto key = dir / "login.key";
+    paths.provisioning = !fs::exists(fs::symlink_status(sid)) &&
+                         dir.filename().native().starts_with(".ntemu-init-") &&
+                         fs::is_regular_file(fs::symlink_status(dir / "login.pending"));
+    if (!fs::is_regular_file(fs::symlink_status(key)) || fs::file_size(key) != 32 ||
+        (!paths.provisioning && (!fs::is_regular_file(fs::symlink_status(sid)) || fs::file_size(sid) != 28)))
+        throw std::runtime_error("missing Administrator login data; restore the instance or choose a new --instance directory: " + dir.string());
+    // The private setup server runs without the caller's trust bundle.
+    // Cache the caller's trust profile only after forking the setup client.
+    if (socket.empty() && !env("SSL_CERT_FILE").empty()) {
+        fs::path endpoint = paths.socket;
+        const auto id = path_id(endpoint.filename().string() + roots::trust_profile());
+        paths.socket = endpoint.parent_path() / ("ca-" + id + ".sock");
+        outside(source, paths.socket);
+    }
+    if (paths.socket.size() >= sizeof(sockaddr_un::sun_path))
+        throw std::runtime_error("server socket path too long");
     if (::setenv("NTEMU_ROOT", source.c_str(), 1) || ::setenv("NTEMU_INSTANCE", dir.c_str(), 1) ||
         ::setenv("NTEMU_SERVER", paths.socket.c_str(), 1))
         throw std::system_error(errno, std::generic_category(), "setting instance environment");
+    // Pin the validated account mapping before connecting to a running
+    // server. Only the first, System-only setup boot can lack an account.
+    if (!paths.provisioning && cm::profile_sid().size() != 28)
+        throw std::runtime_error("invalid Administrator account SID: " + dir.string());
     return true;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "fatal: %s\n", e.what());

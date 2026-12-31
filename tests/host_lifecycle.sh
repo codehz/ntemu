@@ -68,7 +68,8 @@ def demanded(keys, service_pid, epm=None):
     system = [key for key in keys if key[0] == 'System']
     check(len(system) == 1 and ('LocalService', service_pid) in keys and
           (not epm or any(k == 'NetworkService' for k, _ in keys)) and
-          len({k for k, _ in keys}) == len({pid for _, pid in keys}) == len(keys),
+          sum(k == 'csr' for k, _ in keys) == 2 and
+          len({k for k, _ in keys}) + 1 == len({pid for _, pid in keys}) == len(keys),
           f'service_pid={service_pid} EPM={epm} hosts={keys}')
     return system[0]
 
@@ -194,9 +195,14 @@ def startup():
     anchor = launch('P', executable=str(private))
     until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
     server = one('server')
-    # The anchor has already started the session's CSR, but not SCM.
+    # Login already used SCM and EPM. Release NTSVCS for the collision
+    # probe before denying the private server's next host exec.
+    scm, = [key for key in hosts() if key[0] == 'System']
+    kill(scm)
+    until(lambda: scm not in hosts(), 'SCM shutdown')
     before = hosts()
-    check(len(before) == 1 and next(iter(before))[0] == 'csr', f'unexpected anchor hosts: {before}')
+    # Both the login client (Session 0) and the application (Session 1) use CSR.
+    check(sorted(k for k, _ in before) == ['NetworkService', 'csr', 'csr'], f'unexpected anchor hosts: {before}')
     private.chmod(0o600)
     try:
         error = finish(launch('C'))

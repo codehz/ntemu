@@ -1,4 +1,5 @@
 #include "win.h"
+#include "current_sid.h"
 
 typedef struct { WORD len, cap; DWORD pad; WORD* buf; } Unicode;
 typedef struct { DWORD size, pad; HANDLE root; Unicode* name; DWORD flags, pad2; void *sd, *qos; } Attr;
@@ -17,9 +18,10 @@ void mainCRTStartup(void) {
     Query query = (Query)GetProcAddress(dll, "NtQuerySecurityObject");
     Set set = (Set)GetProcAddress(dll, "NtSetSecurityObject");
     CHECK(create && open && del && query && set);
-    static WORD path[] = L"\\Registry\\User\\S-1-5-21-1385211251-3013365463-2380344196-1000\\NtemuSecurity";
+    WORD path[128];
+    WORD path_len = current_user_path(path, 128, L"\\Registry\\User\\", L"\\NtemuSecurity");
     static WORD sub[] = L"Child";
-    Unicode name = {sizeof(path)-2, sizeof(path), 0, path};
+    Unicode name = {2 * path_len, sizeof(path), 0, path};
     Unicode child = {sizeof(sub)-2, sizeof(sub), 0, sub};
     Attr oa = {sizeof(Attr), 0, 0, &name, 64, 0, 0, 0};
     HANDLE h, k, limited;

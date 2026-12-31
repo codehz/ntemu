@@ -2,24 +2,16 @@
 #include "cm.hpp"
 
 namespace nt::cm {
-inline constexpr u8 kUserSid[] = {
-    1,5,0,0,0,0,0,5,21,0,0,0,0x73,0xa5,0x90,0x52,0xd7,0x4e,0x9c,0xb3,
-    0x84,0x2b,0xe1,0x8d,0xe8,3,0,0
-};
 inline constexpr u8 world[] = {1,1,0,0,0,0,0,1,0,0,0,0};
 inline constexpr u8 authenticated[] = {1,1,0,0,0,0,0,5,11,0,0,0};
 inline constexpr u8 users[] = {1,2,0,0,0,0,0,5,32,0,0,0,33,2,0,0};
 inline constexpr u8 admins[] = {1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
-// The single interactive logon is shared by the console user's processes.
-// Its S-1-5-5-X-Y SID is distinct from both the account and the session ID.
-inline constexpr u8 console_logon[] = {1,3,0,0,0,0,0,5,5,0,0,0,0,0,0,0,0,0x10,0,0};
+// S-1-5-5-X-Y is supplied by the logon token, not a static group SID.
+inline constexpr u8 logon_prefix[] = {1,3,0,0,0,0,0,5,5,0,0,0};
 inline constexpr u32 logon_group = 1u << 4;
-inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins, console_logon};
-// Cached at first use from the instance's account.sid file (28-byte binary
-// SID, e.g. the Administrator account's S-1-5-21-...-500). Falls back to
-// kUserSid when the file is absent, unreadable, or not exactly one SID.
-// Metadata only: never authority on its own. Do not read the environment
-// here on every call; the result is cached for the process lifetime.
+inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins};
+// The desktop account is mounted after provisioning. During the private
+// setup boot only LocalSystem runs; the profile is not proof of logon.
 std::span<const u8> profile_sid();
 // Render a binary SID as its S-1-5-21-... text form.
 std::u16string sid_text(std::span<const u8> sid);

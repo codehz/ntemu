@@ -3,12 +3,12 @@
 #include <string_view>
 
 namespace nt {
-enum class Identity { User, System, LocalService, NetworkService, Authority, Logon };
+enum class Identity { System, LocalService, NetworkService, Authority, Logon };
 inline const char* kind(Identity id) {
     if (id == Identity::Logon) return "logon";
     if (id == Identity::Authority) return "lsass";
     if (id == Identity::LocalService) return "LocalService";
-    return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
+    return id == Identity::System ? "System" : "NetworkService";
 }
 enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Image, Nsi };
 enum class Execution { Inline, ProxyWorker };

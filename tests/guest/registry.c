@@ -1,5 +1,5 @@
-// Native hive reads and guest registry mutations.
 #include "win.h"
+#include "current_sid.h"
 
 typedef unsigned short WCHAR; typedef unsigned int NTSTATUS;
 typedef struct { WORD Length, MaximumLength; DWORD pad; WCHAR* Buffer; } USTR;
@@ -43,9 +43,6 @@ static int bytes_eq(const unsigned char* a, const unsigned char* b, DWORD n) {
     while (n--) if (*a++ != *b++) return 0;
     return 1;
 }
-
-static const WCHAR kUserSid[] =
-    L"S-1-5-21-1385211251-3013365463-2380344196-1000";
 
 void mainCRTStartup(void) {
     void* ntdll = GetModuleHandleA("ntdll.dll");
@@ -146,15 +143,17 @@ void mainCRTStartup(void) {
     CloseHandle(h);
 
     static WCHAR profile[] = L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
-    USTR list = wstr(profile), user = wstr(kUserSid), image = wstr(L"ProfileImagePath");
+    WCHAR sid_string[96];
+    current_user_path(sid_string, 96, L"", L"");
+    USTR list = wstr(profile), user = wstr(sid_string), image = wstr(L"ProfileImagePath");
     OA poa = {sizeof(OA), 0, 0, &list, 0x40, 0, 0, 0};
     HANDLE parent_profile;
     if (NtOpenKey(&parent_profile, 0x20019, &poa)) test_fail("registry: profile list\n", 63);
     poa.RootDirectory = parent_profile;
     poa.ObjectName = &user;
     if (NtOpenKey(&h, 1, &poa) || NtQueryValueKey(h, &image, 2, buf, sizeof(buf), &ret) ||
-        ret != 12 + sizeof(L"C:\\Users\\user") || buf[4] != 2 ||
-        !bytes_eq(buf + 12, (const unsigned char*)L"C:\\Users\\user", ret - 12))
+        ret != 12 + sizeof(L"C:\\Users\\Administrator") || buf[4] != 2 ||
+        !bytes_eq(buf + 12, (const unsigned char*)L"C:\\Users\\Administrator", ret - 12))
         test_fail("registry: profile path\n", 64);
     CloseHandle(h);
     CloseHandle(parent_profile);
@@ -181,15 +180,8 @@ void mainCRTStartup(void) {
     CloseHandle(h);
 
     // Create nested key relative to HKCU\Software, set/update/query values, enumerate, rename, delete.
-    static WCHAR hkcu[] = L"\\Registry\\User\\";
-    WCHAR userpath[160];
-    unsigned k = 0;
-    for (; hkcu[k]; ++k) userpath[k] = hkcu[k];
-    unsigned sidn = 0;
-    while (kUserSid[sidn]) { userpath[k++] = kUserSid[sidn++]; }
-    static WCHAR rest[] = L"\\Software";
-    for (unsigned j = 0; rest[j]; ++j) userpath[k++] = rest[j];
-    userpath[k] = 0;
+    WCHAR userpath[128];
+    current_user_path(userpath, 128, L"\\Registry\\User\\", L"\\Software");
     USTR uu = wstr(userpath);
     OA uoa = {sizeof(OA), 0, 0, &uu, 0x40, 0, 0, 0};
     HANDLE parent = 0;

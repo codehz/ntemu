@@ -32,7 +32,7 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 普通用户 APC、可警报等待和定时器 APC 限于同进程；不支持特殊或跨进程 APC。线程优先级和亲和性不控制宿主实际调度。Job 支持活动进程数、嵌套继承、脱离、最后句柄关闭时终止和完成端口通知；不实施 CPU 或内存配额。
 
-令牌支持模拟桌面用户或单一的本地 Administrator 登录、组/特权调整、线程模拟、复制、普通 ACE、通用权限映射、`MAXIMUM_ALLOWED` 和 DACL 继承。`NtCreateTokenEx` 仅支持原版 LSASS 的本地登录路径。控制台用户进程共享一个登录会话，LocalSystem 服务不属于该登录组。不支持多用户登录、SACL、条件 ACE、完整 LSASS/审计或宿主隔离。
+令牌支持单一的本地 Administrator 登录、组/特权调整、线程模拟、复制、普通 ACE、通用权限映射、`MAXIMUM_ALLOWED` 和 DACL 继承。`NtCreateTokenEx` 仅支持原版 LSASS 的本地登录路径。控制台用户进程共享一个登录会话，LocalSystem 服务不属于该登录组。不支持多用户登录、SACL、条件 ACE、完整 LSASS/审计或宿主隔离。
 
 ## 同步、对象和句柄
 

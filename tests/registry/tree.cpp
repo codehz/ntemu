@@ -1,4 +1,5 @@
 #include "tree.hpp"
+#include "key_security.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -105,7 +106,7 @@ int main() {
     CHECK(classes == open_key(tree, software.id, u"Classes").id);
     CHECK(open_view(tree, classes, u"CLSID", 0x200) == open_key(tree, classes, u"Wow6432Node\\CLSID").id);
     CHECK(open_view(tree, classes, u"CLSID", 0x100) != open_view(tree, classes, u"CLSID", 0x200));
-    const auto profile = std::u16string(u"\\Registry\\User\\") + kCurrentUserSid;
+    const auto profile = std::u16string(u"\\Registry\\User\\") + sid_text(profile_sid());
     auto user = open_key(tree, 0, profile + u"_Classes");
     CHECK(user.id != classes);
     CHECK(open_view(tree, 0, profile + u"\\Software\\Classes", 0x200) == user.id);

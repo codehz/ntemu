@@ -27,9 +27,9 @@ ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path
     out.auth = b.ids.auth;
     out.session_id = b.session.value;
     out.active_console_id = b.active.value;
-    out.authentication_id = b.authentication_id;
+    out.authentication_id = b.logon.authentication_id;
     out.desktop = std::move(b.desktop);
-    if (b.has_logon) out.logon = std::make_shared<const LogonToken>(b.logon);
+    out.logon = std::make_shared<const LogonToken>(b.logon);
     return out;
 }
 

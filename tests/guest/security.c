@@ -1,5 +1,5 @@
 #include "win.h"
-
+#include "current_sid.h"
 typedef struct { WORD len, cap; DWORD pad; WORD* buf; } Unicode;
 typedef struct { DWORD size, pad; HANDLE root; Unicode* name; DWORD flags, pad2; void *sd, *qos; } Attr;
 #define NT __declspec(dllimport) DWORD
@@ -68,16 +68,17 @@ static int access_result(HANDLE token, DWORD desired, DWORD expected, DWORD mask
 }
 
 void mainCRTStartup(void) {
-    static WORD path[] = L"\\??\\C:\\NtemuSE-0000000000000000";
-    static WORD reg[] = L"\\Registry\\User\\S-1-5-21-1385211251-3013365463-2380344196-1000\\NtemuSE-0000000000000000";
     static WORD leaf[] = L"inherited";
-    Unicode dn = NAME(path), kn = NAME(reg), fn = NAME(leaf);
+    WORD regpath[128];
+    WORD reg_len = current_user_path(regpath, 128, L"\\Registry\\User\\", L"\\NtemuSE-0000000000000000");
+    static WORD dn[] = L"\\??\\C:\\NtemuSE-0000000000000000";
+    Unicode dir_name = NAME(dn), key_name = {2 * reg_len, sizeof(regpath), 0, regpath}, file_name = NAME(leaf);
     // Protected DACL: inheritable GENERIC_ALL for BUILTIN\Administrators only.
     DWORD sd[] = {0x90040001, 0, 0, 0, 20, 0x00200002, 1,
                   0x00180300, 0x10000000, 0x201, 0x05000000, 32, 544};
-    Attr dir = {sizeof(Attr), 0, 0, &dn, 64, 0, sd, 0};
-    Attr key = {sizeof(Attr), 0, 0, &kn, 64, 0, sd, 0};
-    Attr file = {sizeof(Attr), 0, 0, &fn, 64, 0, 0, 0};
+    Attr dir = {sizeof(Attr), 0, 0, &dir_name, 64, 0, sd, 0};
+    Attr key = {sizeof(Attr), 0, 0, &key_name, 64, 0, sd, 0};
+    Attr file = {sizeof(Attr), 0, 0, &file_name, 64, 0, 0, 0};
     DWORD qos[] = {12, 2, 0};
     Attr attrs = {sizeof(Attr), 0, 0, 0, 0, 0, 0, qos};
     struct { DWORD count, pad; DWORD* sid; DWORD flags, reserved; } groups = {1, 0, sd + 9, 0, 0};
@@ -87,8 +88,8 @@ void mainCRTStartup(void) {
     DWORD disposition = 0, buf[128], size, failed = 0;
     int error = 0, assigned = 0;
     CHECK(!NtQuerySystemTime(&stamp));
-    suffix(&dn, stamp);
-    suffix(&kn, stamp);
+    suffix(&dir_name, stamp);
+    suffix(&key_name, stamp);
     CHECK(!NtOpenProcessTokenEx((HANDLE)-1, 0x6e, 0, &primary));
     CHECK(!NtDuplicateToken(primary, 0x6c, &attrs, 0, 2, &token));
     CHECK(privilege(token, 1));

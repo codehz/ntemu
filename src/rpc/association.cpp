@@ -274,14 +274,15 @@ void Association::dispatch(Ipc& io) {
             constexpr u32 descriptor[] = {0x80040001, 64, 76, 0, 20, 0x2c0002, 1, 0x240000, 3,
                                           0, 0, 0, 0, 0, 0, 0,
                                           0x101, 0x05000000, 18, 0x101, 0x05000000, 18};
-            static_assert(sizeof(cm::kUserSid) == 28);
+            const auto profile = cm::profile_sid();
+            if (profile.size() != 28) { s = st::ACCESS_DENIED; break; }
             constexpr u32 bytes = 4 * sizeof(descriptor);
             for (unsigned i = 0; i < 4; ++i) word(sizeof(descriptor));
             word(0);
             word(bytes); word(0x20004); word(bytes);
             for (unsigned i = 0; i < 4; ++i) {
                 std::memcpy(response.data() + pos, descriptor, sizeof(descriptor));
-                std::memcpy(response.data() + pos + 36, cm::profile_sid().data(), sizeof(cm::kUserSid));
+                std::memcpy(response.data() + pos + 36, profile.data(), profile.size());
                 pos += sizeof(descriptor);
             }
             word(0);

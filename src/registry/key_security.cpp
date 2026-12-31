@@ -124,7 +124,7 @@ bool load(View v, SD& sd) {
 
 bool member(View sid, Subject subject, View user) {
     if (same(sid, user)) return true;
-    if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), console_logon, 12)) {
+    if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), logon_prefix, sizeof(logon_prefix))) {
         return (subject.groups & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
                get<u32>(sid, 16) == u32(subject.logon_id);
     }
@@ -165,21 +165,21 @@ std::span<const u8> profile_sid() {
     // Provisioning and logon always use separate processes. Never change a
     // running process's profile in response to a file replacement.
     static const auto profile = [] {
-        std::array<u8, sizeof(kUserSid)> sid{};
+        std::array<u8, 28> sid{};
         if (const char* instance = std::getenv("NTEMU_INSTANCE")) {
             std::ifstream in(std::string(instance) + "/account.sid", std::ios::binary);
             const u32 prefix[] = {0x501, 0x05000000, 21};
             if (in.read(reinterpret_cast<char*>(sid.data()), sid.size()) && in.peek() == EOF &&
                 !std::memcmp(sid.data(), prefix, sizeof(prefix)) && get<u32>(sid, 24) == 500) return sid;
         }
-        std::memcpy(sid.data(), kUserSid, sizeof(kUserSid));
+        sid[0] = 0;
         return sid;
     }();
-    return profile;
+    return profile[0] ? View(profile) : View(kLocalSystemSid);
 }
 
 std::u16string sid_text(std::span<const u8> sid) {
-    if (sid_size(sid) != sid.size() || sid.empty()) return std::u16string(kCurrentUserSid);
+    if (sid_size(sid) != sid.size() || sid.empty()) return {};
     std::u16string out = u"S-1-";
     auto append = [&](u64 value) {
         char buf[24];

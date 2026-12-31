@@ -37,7 +37,6 @@ using namespace nt;
 static void usage() {
     std::fprintf(stderr,
                  "usage: ntemu [options] PROGRAM [ARGS...]\n"
-                 "       ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR\\n"
                  "  --root DIR     Windows installation template (default rootfs)\n"
                  "  --instance DIR persistent private drive C: and registry\n"
                  "  --cwd PATH     current directory (default C:\\)\n"
@@ -57,15 +56,19 @@ static bool host_file(const std::string& p) {
 
 extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
 extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
+
 static void start_account_server(const std::string& source, const std::string& stage) {
     // The kernel normally double-forks. Reap this private server and its
     // helpers before moving the registry and drive to their permanent path.
-    if (::prctl(PR_SET_CHILD_SUBREAPER, 1)) throw std::runtime_error("cannot supervise setup");
+    int prior;
+    if (::prctl(PR_GET_CHILD_SUBREAPER, &prior) || ::prctl(PR_SET_CHILD_SUBREAPER, 1))
+        throw std::runtime_error("cannot supervise setup");
     auto child = ::fork();
     if (child < 0) throw std::runtime_error("cannot start setup");
     if (!child) {
         ::unsetenv("NTEMU_SERVER");
         ::unsetenv("NTEMU_SERVER_STATS");
+        ::unsetenv("NTEMU_THEME"); // Staging has no desktop or theme clients.
         ::unsetenv("SSL_CERT_FILE");
         InstancePaths paths;
         if (!prepare_instance(paths, source, stage, "")) _exit(70);
@@ -84,10 +87,11 @@ static void start_account_server(const std::string& source, const std::string& s
         }
         if (pid == child && WIFEXITED(status)) result = WEXITSTATUS(status);
     }
+    if (::prctl(PR_SET_CHILD_SUBREAPER, prior)) throw std::runtime_error("cannot restore child supervision");
     if (result) throw std::runtime_error("Administrator initialization failed (stage " + std::to_string(result) + ")");
 }
 
-static void provision_administrator(const std::string& source, const std::string& stage) {
+void nt::provision_administrator(const std::string& source, const std::string& stage) {
     auto pending = stage + "/login.pending";
     int marker = ::open(pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (marker < 0) throw std::runtime_error("cannot mark account setup");
@@ -100,8 +104,9 @@ static void provision_administrator(const std::string& source, const std::string
     if (::close(fd) || !saved) throw std::runtime_error("cannot initialize instance login material");
     start_account_server(source, stage);
     if (::unlink(pending.c_str())) throw std::runtime_error("cannot finish account setup");
-    const auto profile = stage + "/rootfs/Users/Administrator/AppData/";
-    for (auto name : {"Local/Temp", "Roaming"}) std::filesystem::create_directories(profile + name);
+    const auto profile = std::filesystem::path(stage) / "rootfs/Users/Administrator";
+    for (auto name : {"Desktop", "Documents", "Downloads", "AppData/Local/Temp", "AppData/Roaming"})
+        std::filesystem::create_directories(profile / name);
     // Require a real cold logon against the persisted SAM before publication.
     start_account_server(source, stage);
 }
@@ -164,7 +169,7 @@ int main(int argc, char** argv) {
         const char* root = argc >= 4 ? argv[3] : std::getenv("NTEMU_ROOT");
         InstancePaths paths;
         if (argc < 3 || !prepare_instance(paths, root ? root : "", "", argv[2])) return 2;
-        return run_server(paths.socket, paths.root, paths.registry);
+        return run_server(paths);
     }
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
         return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
@@ -198,7 +203,6 @@ int main(int argc, char** argv) {
     if (const char* e = std::getenv("NTEMU_ROOT")) root = e;
     std::string instance;
     std::string cwd;
-    std::string init_dir;
 
     int i = 1;
     for (; i < argc; ++i) {
@@ -208,9 +212,6 @@ int main(int argc, char** argv) {
             root = argv[++i];
         } else if (a == "--instance" && i + 1 < argc) {
             instance = argv[++i];
-        } else if (a == "--init-administrator" && i + 1 < argc) {
-            init_dir = argv[++i];
-            if (init_dir.empty()) usage();
         } else if (a == "--cwd" && i + 1 < argc) {
             cwd = argv[++i];
         } else if (a == "--log" && i + 1 < argc) {
@@ -228,10 +229,6 @@ int main(int argc, char** argv) {
         } else {
             break;
         }
-    }
-    if (!init_dir.empty()) {
-        if (i != argc || !cwd.empty()) usage();
-        return create_instance(root, init_dir, provision_administrator) ? 0 : 70;
     }
     if (i >= argc) usage();
     InstancePaths paths;

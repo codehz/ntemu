@@ -14,9 +14,8 @@ trap 'exit 1' HUP INT TERM
 template=$work/template
 instance=$work/instance
 dest="$template/Windows/System32"
-mkdir -p "$dest/config"
-find "$system" -maxdepth 1 \( -iname '*.nls' -o -iregex '.*/\(ntdll\|kernel32\|kernelbase\|apisetschema\|kernel.appcore\|ucrtbase\|msvcrt\|advapi32\|sechost\|rpcrt4\|bcrypt\|bcryptprimitives\|cryptbase\)\.dll' \) -exec cp -L -t "$dest" {} +
-cp -L "$system/config/SYSTEM" "$dest/config/SYSTEM"
+mkdir -p "$dest"
+cp -as "$system/." "$dest/"
 cp "$dir/service_pe.exe" "$template/service_pe.exe"
 export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance" NTEMU_SERVER="$work/service.sock"
 rc=0
@@ -100,7 +99,9 @@ def lifecycle(stuck):
         raise RuntimeError('STOP while observer still connected')
 
     # Track the actual Linux child, not the server-local Windows PID.
-    pattern = r'^ntemu --child [0-9]+ [0-9]+ ' + re.escape(str(root.resolve())) + ' [0-9]+$'
+    # Match the PID reported by SCM, not the other PE children (LSASS).
+    service = int((work / 'A').read_text().splitlines()[0])
+    pattern = rf'^ntemu --child {service} [0-9]+ ' + re.escape(str(root.resolve())) + ' [0-9]+$'
     pid = sp.check_output(['pgrep', '-f', pattern], text=True, timeout=5)
     process = Path('/proc') / str(int(pid))
     released = time.monotonic()

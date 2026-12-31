@@ -1,6 +1,7 @@
 """Exercise instance snapshots with real Windows file operations and child processes."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -16,18 +17,10 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     work = Path(tmp)
     source = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
     template = work / 'template'
-    # Ordinary file symlinks in a minimal installation must become independent files.
+    # Keep original image components available for the login boot. Ordinary
+    # file symlinks must become independent files in each instance.
     system = template / 'Windows/System32'
-    (system / 'config').mkdir(parents=True)
-    for path in (source / 'Windows/System32').iterdir():
-        if path.suffix.lower() == '.nls' or path.name.lower() in {
-            'ntdll.dll', 'kernel32.dll', 'kernelbase.dll', 'apisetschema.dll', 'kernel.appcore.dll',
-            'ucrtbase.dll', 'msvcrt.dll', 'cmd.exe', 'cmdext.dll', 'advapi32.dll', 'sechost.dll',
-            'rpcrt4.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'cryptbase.dll', 'user32.dll',
-            'win32u.dll', 'gdi32.dll', 'gdi32full.dll', 'msvcp_win.dll', 'imm32.dll', 'shlwapi.dll',
-        }:
-            (system / path.name).symlink_to(path)
-    (system / 'config/SYSTEM').symlink_to(source / 'Windows/System32/config/SYSTEM')
+    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
     seed = template / 'seed.txt'
     seed.write_bytes(b'original\r\n')
     os.link(seed, template / 'second.txt')

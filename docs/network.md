@@ -30,7 +30,7 @@ http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
 
 `extra.windows-https.curl` 用镜像的 `curl.exe` 访问本地 HTTPS 服务器，校验响应正文、主机名不匹配和根证书不受信任三种情况，不要求安装 Windows Python。排查 WinHTTP 的 `ERROR_WINHTTP_SECURE_FAILURE` 时，查看安全失败回调里的 `CN_INVALID` 或 `INVALID_CA`；仅凭发送失败无法区分证书错误和连接中断。
 
-**WinINet 需要登录会话**：普通实例的模拟桌面令牌没有对应的 Windows 登录会话。WinINet 在 `InternetOpen` 内调用 `GetUserNameExA` 返回 1312（`ERROR_NO_SUCH_LOGON_SESSION`），此时尚未联网。要使用本地登录会话，参见[创建 Administrator 实例](usage.md#实例隔离)。修改 CA 或代理配置不能解决该错误。
+**WinINet**：`InternetOpen` 使用当前登录会话的 `GetUserNameExA` 初始化用户配置。新实例会在启动程序前[自动登录 Administrator](usage.md#实例隔离)，无需另行初始化账户。
 
 Windows 自带的 `curl.exe` 和 WinHTTP 通过原版 SSPI 使用镜像中的 Schannel。安全包目录由独立的 `lsass.exe` 提供，`lsasrv.dll`、`sspisrv.dll` 必须来自同一 Windows 镜像的 System32。无需在 `ntemu` 旁放置同名 DLL。TLS 握手、协商和记录保护由 Windows 组件完成。默认使用系统 CA；可指定宿主 PEM 文件，例如：
 

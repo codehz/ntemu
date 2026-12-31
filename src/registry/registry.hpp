@@ -6,9 +6,6 @@
 
 namespace nt {
 
-// SID used by the token emulation and the per-user hive mount under \REGISTRY\USER.
-inline constexpr const char16_t* kCurrentUserSid = u"S-1-5-21-1385211251-3013365463-2380344196-1000";
-
 struct RegValue {
     u64 id = 0;
     std::u16string name;

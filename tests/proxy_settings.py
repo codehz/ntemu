@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(
     system = root / 'Windows/System32'
     (system / 'config').mkdir(parents=True)
     for path in (source / 'Windows/System32').iterdir():
-        if path.suffix.lower() in {'.dll', '.nls'}:
+        if path.suffix.lower() in {'.dll', '.nls'} or path.name.lower() == 'lsass.exe':
             try:
                 os.link(path, system / path.name)
             except OSError:

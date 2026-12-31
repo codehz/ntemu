@@ -1,4 +1,4 @@
-"""An explicit SAM change survives a cold boot and cannot target an existing instance."""
+"""New instances log on without a setup command. Existing instances never reset accounts."""
 import os
 from pathlib import Path
 import subprocess
@@ -8,41 +8,58 @@ from paths import NTEMU, fixture
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
-    plain, selected = root / 'plain', root / 'selected'
-    env = dict(os.environ, NTEMU_INSTANCE=str(plain), NTEMU_SERVER=str(root / 'plain.sock'))
+    first, second = root / 'first', root / 'second'
+    env = dict(os.environ, NTEMU_INSTANCE=str(first), XDG_STATE_HOME=str(root / 'state'), XDG_RUNTIME_DIR=work)
+    env.pop('NTEMU_SERVER', None)
 
-    def query(instance, sock, expected):
-        result = subprocess.run([NTEMU, '--log', '0', '--instance', instance, fixture('administrator')],
-                                env=env | {'NTEMU_SERVER': str(root / sock)}, check=True,
-                                stdout=subprocess.PIPE, timeout=20)
-        assert result.stdout.strip() == expected, result.stdout
+    def query(instance=None, sock=None, *, child=False, reject=False, default=False):
+        settings = env.copy()
+        if default:
+            del settings['NTEMU_INSTANCE']
+        if sock:
+            settings['NTEMU_SERVER'] = str(root / sock)
+        args = [NTEMU, '--log', '0']
+        if instance:
+            args.extend(['--instance', instance])
+        exe = fixture('administrator')
+        if child:
+            args.extend(['cmd.exe', '/d', '/c', 'Z:' + str(Path(exe).resolve()).replace('/', '\\')])
+        else:
+            args.append(exe)
+        result = subprocess.run(args, env=settings, stdout=subprocess.PIPE, timeout=25)
+        if reject:
+            assert result.returncode == 70 and not result.stdout, result.returncode
+        else:
+            assert result.returncode == 0 and result.stdout.strip() == b'enabled', result.stdout
 
-    def create(path, expected):
-        result = subprocess.run([NTEMU, '--log', '0', '--init-administrator', path], env=env, timeout=25)
-        assert result.returncode == expected, result.returncode
+    query(default=True)
+    query()
+    query(first, 'cold.sock')
+    query(first, 'child.sock', child=True)
+    second.mkdir()
+    query(second, 'second.sock')
+    for instance in (first, second):
+        assert (instance / 'login.key').stat().st_mode & 0o777 == 0o600
+        assert (instance / 'rootfs/Users/Administrator/Documents').is_dir()
+        assert not (instance / 'login.pending').exists()
 
-    query(plain, 'plain.sock', b'disabled')
-    create(plain, 70)
-    create(selected, 0)
-    # The initializer and its server have exited. No inherited socket,
-    # process-local name, or cached flag can make this check succeed.
-    query(selected, 'cold.sock', b'enabled')
-    create(selected, 70)
-    query(selected, 'second.sock', b'enabled')
-    # cmd creates a separate PE child, not another top-level launcher.
-    child = subprocess.run([NTEMU, '--log', '0', '--instance', selected, 'cmd.exe', '/d', '/c',
-                            'Z:' + str(Path(fixture('administrator')).resolve()).replace('/', '\\')],
-                           env=env | {'NTEMU_SERVER': str(root / 'child.sock')},
-                           stdout=subprocess.PIPE, check=True, timeout=20)
-    assert child.stdout.strip() == b'enabled', child.stdout
-    # A different instance secret must fail native authentication. No silent
-    # fallback to the synthetic desktop or resetting the SAM on first use.
-    key = selected / 'login.key'
-    assert key.stat().st_mode & 0o777 == 0o600
+    # Even a warm server must not let a launcher use invalid account metadata.
+    sid = first / 'account.sid'
+    sid.rename(first / 'saved.sid')
+    sid.write_bytes(bytes(28))
+    query(first, 'cold.sock', reject=True)
+    (first / 'saved.sid').replace(sid)
+
+    # Each attempt uses a fresh server. Never repair missing login material,
+    # silently fall back to a different desktop or modify another instance.
+    key = second / 'login.key'
     key.write_bytes(os.urandom(32))
-    rejected = subprocess.run([NTEMU, '--instance', selected, fixture('administrator')],
-                              env=env | {'NTEMU_SERVER': str(root / 'reject.sock')},
-                              stdout=subprocess.PIPE, timeout=20)
-    assert rejected.returncode == 70 and not rejected.stdout, rejected.returncode
-    query(plain, 'plain.sock', b'disabled')
-    query(root / 'fresh', 'fresh.sock', b'disabled')
+    query(second, 'mismatch.sock', reject=True)
+    query(second, 'retry.sock', reject=True)
+    key.unlink()
+    query(second, 'missing.sock', reject=True)
+    assert not key.exists()
+    (second / 'account.sid').unlink()
+    query(second, 'legacy.sock', reject=True)
+    assert not key.exists() and not (second / 'account.sid').exists()
+    query(first, 'isolated.sock')

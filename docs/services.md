@@ -35,7 +35,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。无 `ServiceDll` 的可执行服务限空账户或 `LocalSystem` 且无依赖。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
 - **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。
-  `--init-administrator` 创建的实例由 Session 0 登录客户端通过原版 `LogonUserW` 完成本地交互登录。桌面使用原版 LSASS 签发的账户 SID 和登录 ID。普通实例没有注册交互登录，原版 `GetUserNameExW` 返回 `ERROR_NO_SUCH_LOGON_SESSION`（1312），详见[网络](network.md#https-与认证)。
+  每个实例都由 Session 0 登录客户端通过原版 `LogonUserW` 完成本地 Administrator 交互登录。应用及其子进程使用 LSASS 签发的身份；登录失败时不启动应用。服务仍在 Session 0 使用各自的服务账户。
 - **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
   KeyIso 与客户端之间的同登录内存保护只在同一个 ntemu server 内有效。目前每个 server 只有一个桌面登录，不支持同一账户的多个独立登录会话。
 - **仅配置**：其他服务 DLL 仍可查询或枚举。不支持通用 `svchost`、驱动启动、账户密码、启动参数或 Windows 服务状态变更通知。不能把受管 PE 的停止控制推广到任意原生端点。

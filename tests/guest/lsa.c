@@ -10,11 +10,14 @@ typedef struct {
 } Package;
 API EnumerateSecurityPackagesW(DWORD*, Package**);
 API FreeContextBuffer(void*);
-API GetLastError(void);
+
 __declspec(dllimport) BYTE __stdcall GetUserNameExW(DWORD, WORD*, DWORD*);
 
 static int named(const WORD* a, const WORD* b) {
-    while (*a && *a == *b) { ++a; ++b; }
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        ++a; ++b;
+    }
     return *a == *b;
 }
 
@@ -34,15 +37,16 @@ void mainCRTStartup(void) {
     CHECK(!FreeContextBuffer(list));
 
     CHECK(!GetModuleHandleA("lsasrv.dll") && !GetModuleHandleA("sspisrv.dll"));
-    // The emulator's desktop token has no interactive logon registered in
-    // LSASS. Both formats must report ERROR_NO_SUCH_LOGON_SESSION rather
-    // than fabricate an account name or claim a valid logon.
-    WORD name[32];
-    for (DWORD format = 2; format <= 3; ++format) {
-        DWORD count = sizeof(name) / sizeof(*name);
-        CHECK(!GetUserNameExW(format, name, &count));
-        CHECK(GetLastError() == 1312);
-    }
+    WORD name[64];
+    DWORD size = sizeof(name) / sizeof(*name);
+    CHECK(GetUserNameExW(2, name, &size));
+    CHECK(named(name, L"NTEMU\\Administrator"));
+    WORD username[64];
+    CHECK(GetEnvironmentVariableW(L"USERNAME", username, sizeof(username) / sizeof(*username)));
+    CHECK(named(username, L"Administrator"));
+    WORD domain[64];
+    CHECK(GetEnvironmentVariableW(L"USERDOMAIN", domain, sizeof(domain) / sizeof(*domain)));
+    CHECK(named(domain, L"NTEMU"));
     test_out("lsa packages and logon status ok\n");
     ExitProcess(0);
 }

@@ -295,11 +295,10 @@ std::u16string command_line(const std::vector<std::u16string>& argv) {
     return line;
 }
 
-static std::vector<std::u16string> default_environment(const std::shared_ptr<const LogonToken>& logon = {}) {
+static std::vector<std::u16string> default_environment() {
     std::string cpus = std::to_string(g_config.cpus);
-    // The broker admits only the instance's RID 500 desktop logon.
-    const std::string user_name = logon ? "Administrator" : "user";
-    const auto user_dir = "C:\\Users\\" + user_name;
+    const std::string user_name = "Administrator";
+    const std::string user_dir = "C:\\Users\\Administrator";
     std::vector<std::string> e = {
         "ALLUSERSPROFILE=C:\\ProgramData",
         "APPDATA=" + user_dir + "\\AppData\\Roaming",
@@ -410,6 +409,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     auto& as = AddressSpace::get();
     if (ntsync_device_fd() < 0) {
         logf("fatal: /dev/ntsync is required on Linux 7.1+");
+        _exit(70);
+    }
+    if (!g_config.local_system && !ids.logon) {
+        logf("fatal: missing desktop logon");
         _exit(70);
     }
     auto proc_ptr = std::make_shared<Process>();
@@ -636,7 +639,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
             env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
                    u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
                    u"TMP=C:\\Windows\\Temp", u"USERNAME=SYSTEM", u"windir=C:\\Windows"};
-        } else env = default_environment(proc_ptr->logon);
+        } else env = default_environment();
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);

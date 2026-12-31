@@ -23,7 +23,7 @@ struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
     u64 instance_id = 0;
-    u64 next_luid = 0x1001; // 0x1000 is reserved for the standalone desktop.
+    u64 next_luid = 0x1000; // Above the well-known system logon IDs.
     KernelState ss;
     std::map<u32, Presentation> displays;
     HostSupervisor theme, font;
@@ -44,7 +44,7 @@ struct Server {
     std::map<Identity, Reservation> hosts;
     std::shared_ptr<const LogonToken> desktop_logon;
     std::shared_ptr<const LogonToken> candidate;
-    bool provisioning = false, administrator = false;
+    bool provisioning = false;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
     void ensure_desktop(Conn& conn);
@@ -137,8 +137,6 @@ struct Server {
     static void put_section_reply(BufOut& o, NTSTATUS status, u64 id, const ServerSection& sec);
 
     void send_section_reply(Conn& conn, NTSTATUS status, u64 id, const ServerSection& sec, bool with_fd);
-
-    std::unique_ptr<ProcState> make_proc_state();
 
     static void put_thread_tail(BufOut& o, const Thread& t, u64 id, bool last);
 

@@ -153,7 +153,7 @@ class Display:
             Image.new('RGB', (240, 160), color).save(folder / f'sample{n}.bmp')
         old = self.image(310, 70, 540, 46)
         self.tool('key', 'alt+n', 'ctrl+a')
-        self.tool('type', '--delay', 12, r'C:\Users\user\Documents\pictures\*.bmp')
+        self.tool('type', '--delay', 12, r'C:\Users\Administrator\Documents\pictures\*.bmp')
         self.tool('key', 'Return')
         until(lambda: ImageChops.difference(old, self.image(310, 70, 540, 46)).getbbox(),
               'directory combo change')
@@ -224,7 +224,7 @@ def session(args, dialog, shortcut, restart, samples):
                       f'{g.width}x{g.height}+{g.x}+{g.y} map={times[0]:.3f}ms '
                       f'visible={times[1]:.3f}ms', flush=True)
             if args.smoke and restart == 1:
-                d.smoke(args, Path(tmp) / 'server.sock.instance/rootfs/Users/user/Documents/pictures', dialog)
+                d.smoke(args, Path(tmp) / 'server.sock.instance/rootfs/Users/Administrator/Documents/pictures', dialog)
             d.tool('key', 'Escape')
             until(lambda: not d.named(dialog), 'dialog close')
             d.tool('key', 'alt+F4')

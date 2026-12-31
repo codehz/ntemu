@@ -119,15 +119,28 @@ HiveView* Tree::hive(u64 id) const {
 }
 
 bool Tree::matches_identity(std::span<const u8> saved) const {
-    // WIM re-extraction preserves timestamps but can replace every inode. Skip
-    // only v1 device/inode pairs at offsets derived from the mounted hives.
-    if (saved.size() != identity.size()) return false;
-    size_t start = 0;
+    // V1: compare the hive slot, file metadata and header fingerprint.
+    // Re-extraction may change device/inode. For the two profile hives the
+    // mount label used to be a SID; it is not part of their storage identity.
+    if (saved.size() < 4 || std::memcmp(saved.data(), identity.data(), 4)) return false;
+    size_t start = 4;
+    saved = saved.subspan(4);
     for (size_t offset : location_offsets_) {
-        if (std::memcmp(saved.data() + start, identity.data() + start, offset - start)) return false;
-        start = offset + 2 * sizeof(u64);
+        if (saved.size() < 8 || std::memcmp(saved.data(), identity.data() + start, 4)) return false;
+        u32 slot, chars;
+        std::memcpy(&slot, saved.data(), 4);
+        std::memcpy(&chars, saved.data() + 4, 4);
+        const size_t label_end = 8 + size_t(chars) * 2;
+        if (saved.size() < label_end + 48) return false;
+        if (slot != u32(HiveId::User) && slot != u32(HiveId::UserClasses) &&
+            (start + label_end + 24 != offset || std::memcmp(saved.data(), identity.data() + start, label_end)))
+            return false;
+        if (std::memcmp(saved.data() + label_end, identity.data() + offset - 24, 24) ||
+            std::memcmp(saved.data() + label_end + 40, identity.data() + offset + 16, 8)) return false;
+        saved = saved.subspan(label_end + 48);
+        start = offset + 24;
     }
-    return !std::memcmp(saved.data() + start, identity.data() + start, saved.size() - start);
+    return saved.empty();
 }
 
 NTSTATUS Tree::init(const std::string& root) {
@@ -196,11 +209,9 @@ NTSTATUS Tree::init(const std::string& root) {
 
         // Fingerprint the source file without eagerly reading its data cells.
         append32(identity, static_cast<u32>(hive_id));
-        // The single user hive keeps its original journal slot when setup
-        // discovers the account SID. Only its NT mount point changes.
-        if (hive_id == HiveId::User) append_string(identity, kCurrentUserSid);
-        else if (hive_id == HiveId::UserClasses)
-            append_string(identity, std::u16string(kCurrentUserSid) + u"_Classes");
+        // Keep the persistent slot independent of the transient mount name.
+        if (hive_id == HiveId::User) append_string(identity, u"NTUSER.DAT");
+        else if (hive_id == HiveId::UserClasses) append_string(identity, u"UsrClass.dat");
         else append_string(identity, name);
         append64(identity, static_cast<u64>(stbuf.st_size));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_sec));
@@ -227,33 +238,26 @@ NTSTATUS Tree::init(const std::string& root) {
     if (!ok(status)) return status;
     status = mount(HiveId::Default, "/Windows/System32/config/DEFAULT", kUser, u".DEFAULT");
     if (!ok(status)) return status;
-    // Administrator logons carry their real account SID in account.sid;
-    // otherwise the fixed desktop-user profile is used. The binary SID is
-    // identity metadata only; it selects the HKCU mount and ProfileList
-    // entry, never a security decision.
     const std::u16string profile_sid_text = sid_text(profile_sid());
-    const bool administrator = profile_sid_text != kCurrentUserSid;
     status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, profile_sid_text);
     if (!ok(status)) return status;
 
     // Offline images have a default hive but no ProfileList entry for the
     // interactive SID. ProfAPI expands per-user folders through this key.
     u64 profiles, existing_profile;
-    if (ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, profiles)) &&
+    if (profile_sid().size() == 28 &&
+        ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, profiles)) &&
         child(profiles, profile_sid_text, existing_profile) == st::OBJECT_NAME_NOT_FOUND) {
         auto& profile = add_synthetic(kProfile, profiles, profile_sid_text);
         auto& parent = baseline_.at(profiles);
         profile.security = parent.security;
         parent.children[fold(profile_sid_text)] = kProfile;
-        constexpr char16_t admin_path[] = u"C:\\Users\\Administrator";
-        constexpr char16_t plain_path[] = u"C:\\Users\\user";
-        const char16_t* chosen = administrator ? admin_path : plain_path;
-        size_t bytes = administrator ? sizeof(admin_path) : sizeof(plain_path);
+        constexpr char16_t path[] = u"C:\\Users\\Administrator";
         auto& image = profile.values.emplace_back();
         image.name = u"ProfileImagePath";
         image.type = 2; // REG_EXPAND_SZ
-        image.data.resize(bytes);
-        std::memcpy(image.data.data(), chosen, bytes);
+        image.data.resize(sizeof(path));
+        std::memcpy(image.data.data(), path, sizeof(path));
     }
 
     const auto& children = baseline_.at(kMachine).children;

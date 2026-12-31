@@ -16,7 +16,7 @@ __declspec(dllimport) DWORD NtAllocateLocallyUniqueId(ULONG_PTR*);
 typedef DWORD (*CreateToken)(HANDLE*, DWORD, void*, DWORD, void*, void*, void*, void*,
                                             void*, void*, void*, void*, void*, void*, void*, void*, void*);
 
-// An ordinary user may not mint tokens: the System-only gate rejects before
+// Administrator is not LocalSystem: the System-only gate rejects before
 // any input is consulted, so even a fully formed primary-token request fails.
 static void check_create_token_denied(void) {
     HANDLE h = 0;
@@ -91,7 +91,10 @@ static void check_logon(HANDLE primary, HANDLE copy) {
         NtQueryInformationToken(copy, 28, &logon, sizeof(logon), &len) || logon.count != 1)
         test_fail("logon query\n", 12);
     DWORD* sid = logon.groups[0].sid;
-    if (sid[0] != 0x301 || sid[1] != 0x05000000 || sid[2] != 5 || logon.groups[0].attributes != 0xc0000007)
+    // The logon SID has its own LUID, distinct from the account SID.
+    if (sid[0] != 0x301 || sid[1] != 0x05000000 || sid[2] != 5 ||
+        !(sid[3] || sid[4]) ||
+        logon.groups[0].attributes != 0xc0000007)
         test_fail("logon SID\n", 13);
     DWORD found = 0;
     for (DWORD i = 0; i < all.count; ++i) {
@@ -132,13 +135,17 @@ void mainCRTStartup(void) {
     ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};
     if (NtOpenProcessTokenEx((HANDLE)-1, 0x4e, 0, &primary) || query(primary, 8) != 1)
         test_fail("primary\n", 3);
+    ULONG_PTR stats[7];
+    DWORD need;
+    if (NtQueryInformationToken(primary, 10, stats, sizeof(stats), &need) || need != sizeof(stats) ||
+        !stats[0] || !stats[1] || stats[0] == stats[1])
+        test_fail("primary statistics\n", 3);
     DWORD release = 0;
     if (NtDuplicateToken(primary, 0x100, attrs, 0, 2, &copy) ||
         NtSetInformationToken(copy, 14, &release, sizeof(release)) != 0xc0000061)
         test_fail("session reference privilege\n", 20);
     CloseHandle(copy);
     ULONG_PTR claims[2] = {~0ull, ~0ull};
-    DWORD need;
     QueryAttributes attributes = (QueryAttributes)GetProcAddress(GetModuleHandleA("ntdll.dll"),
                                                                "NtQuerySecurityAttributesToken");
     if (!attributes || attributes(primary, 0, 0, 0, 0, &need) != 0xc0000023 || need != sizeof(claims) ||

@@ -1,4 +1,4 @@
-#include "win.h"
+#include "current_sid.h"
 
 #define CHECK(x) do { if (!(x)) test_fail("alpc: " #x "\n", __LINE__); } while (0)
 #define VIEW_ATTR 0x40000000u
@@ -38,13 +38,13 @@ static PortAttrs limits = {.flags = 0x20000, .qos_length = 12, .impersonation = 
                            .max_message = 512, .section = 65536, .view = 65536, .total = 65536, .types = ~0u};
 static long long timeout = -50000000;
 
-static BYTE user[] = {1,5,0,0,0,0,0,5,21,0,0,0,0x73,0xa5,0x90,0x52,0xd7,0x4e,0x9c,0xb3,
-                      0x84,0x2b,0xe1,0x8d,0xe8,3,0,0};
 static BYTE system_sid[] = {1,1,0,0,0,0,0,5,18,0,0,0};
 static void child(void) {
     HANDLE port;
+    CurrentUser user;
+    current_user(&user);
     CHECK(NtAlpcConnectPort(&port, &name, 0, &limits, 0, system_sid, 0, 0, 0, 0, &timeout) == 0xc0000022);
-    CHECK(!NtAlpcConnectPort(&port, &name, 0, &limits, 0, user, 0, 0, 0, 0, &timeout));
+    CHECK(!NtAlpcConnectPort(&port, &name, 0, &limits, 0, user.sid, 0, 0, 0, 0, &timeout));
     CloseHandle(port);
     ExitProcess(0);
 }

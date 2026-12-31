@@ -117,7 +117,7 @@ void mainCRTStartup(void) {
     for (unsigned save = 0; save < 2; ++save) {
         dialog = 0;
         OpenFileName ofn = {.size = sizeof(ofn), .owner = owner, .file = path, .capacity = 260,
-                            .directory = L"C:\\Users\\user\\Documents", .flags = 0x80028, .hook = cancel};
+                            .directory = L"C:\\Users\\Administrator\\Documents", .flags = 0x80028, .hook = cancel};
         BOOL result = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
         CHECK(!result && !CommDlgExtendedError());
         CHECK(dialog && !IsWindow(dialog) && IsWindowEnabled(owner));

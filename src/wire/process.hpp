@@ -69,27 +69,21 @@ template<bool B = false> struct NewReply {
     ProcessIds ids;
     Session session;
     Session active;
-    u64 authentication_id;
     Field<B, std::u16string> desktop;
-    bool has_logon = false;
     LogonToken logon{};
 };
 template<bool B> inline void encode(BufOut& o, const NewReply<B>& r) {
     encode(o, r.ids);
     o.w32(r.session.value);
     o.w32(r.active.value);
-    o.w64(r.authentication_id);
     o.wstr(r.desktop);
-    o.w8(r.has_logon ? 1 : 0);
     encode(o, r.logon);
 }
 inline void decode(BufIn& i, NewReply<>& r) {
     decode(i, r.ids);
     r.session = Session{i.r32()};
     r.active = Session{i.r32()};
-    r.authentication_id = i.r64();
     r.desktop = i.rstr();
-    r.has_logon = i.r8() != 0;
     decode(i, r.logon);
 }
 

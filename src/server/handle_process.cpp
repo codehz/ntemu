@@ -77,7 +77,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
         auto s = k.ns().resolve(path, true, true, existing);
         if (!ok(s) || existing) return s;
     }
-    auto ps = make_proc_state();
+    auto ps = std::make_unique<ProcState>();
     auto p = ps->proc = std::make_shared<Process>();
     p->session_id = csr ? session : SessionManager::services;
     auto t = std::make_shared<Thread>();
@@ -94,11 +94,10 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
     if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
     // LocalSystem S-1-5-18, LocalService S-1-5-19 and NetworkService S-1-5-20 are distinct NT processes.
-    if (authority || logon) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
-    else if (identity != Identity::User)
-        ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(identity == Identity::System ? 18 : identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
-    if (identity != Identity::User)
-        ps->authentication_id = identity == Identity::LocalService ? 0x3e5 : identity == Identity::NetworkService ? 0x3e4 : 0x3e7;
+    const bool local = identity == Identity::LocalService;
+    const bool network = identity == Identity::NetworkService;
+    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(local ? 19 : network ? 20 : 18), 0, 0, 0};
+    ps->authentication_id = local ? 0x3e5 : network ? 0x3e4 : 0x3e7;
     ps->auth = make_token();
     if (authority || logon) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
@@ -182,7 +181,6 @@ void Server::publish_authority(Reservation& host) {
 }
 
 void Server::ensure_desktop(Conn& conn) {
-    if (!administrator) return reply_status(conn, st::SUCCESS);
     // A registry owner can outlive all of its local hosts. A launcher that
     // arrives during shutdown must wait for the old authority to leave;
     // its successor cannot resolve the previous generation's logon ID.
@@ -340,7 +338,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 pid = p->pid, tid = t->tid;
             u64 proc_obj = ss.add_object(p);
             u64 thread_obj = ss.add_object(t);
-            auto ps = make_proc_state();
+            auto ps = std::make_unique<ProcState>();
             ps->proc = p;
             bind_user(*ps, nullptr, nullptr, *t);
             ps->proc_obj = proc_obj;
@@ -348,10 +346,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->create_time = p->create_time;
             ps->host_pid = host_pid;
             ps->logon = desktop_logon;
-            if (ps->logon) {
-                ps->authentication_id = ps->logon->authentication_id;
-                ps->identity.assign(std::begin(ps->logon->sid), std::end(ps->logon->sid));
-            }
+            ps->authentication_id = desktop_logon->authentication_id;
+            ps->identity.assign(std::begin(desktop_logon->sid), std::end(desktop_logon->sid));
             u64 auth = make_token();
             ps->auth = auth;
             ps->initial_tid = tid;
@@ -372,8 +368,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto o = wire::success(wire::NewReply<true>{
                 {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
                 wire::Session{p->session_id}, wire::Session{ss.sessions.active_console_id},
-                ss.procs.at(pid)->authentication_id, ss.procs.at(pid)->desktop_name,
-                ss.procs.at(pid)->logon != nullptr, ss.procs.at(pid)->logon ? *ss.procs.at(pid)->logon : LogonToken{}});
+                ss.procs.at(pid)->desktop_name, *desktop_logon});
             reply(conn, o);
             break;
         }
@@ -703,7 +698,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             p->sync_fd = pfd;
             t->sync_fd = tfd;
             u64 pid = p->pid, tid = t->tid;
-            auto ps = make_proc_state();
+            auto ps = std::make_unique<ProcState>();
             ps->proc = p;
             ps->desktop_name = std::move(desktop);
             s = bind_user(*ps, service ? nullptr : parent->second.get(), conn.thread.get(), *t);

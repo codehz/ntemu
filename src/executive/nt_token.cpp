@@ -18,7 +18,6 @@
 
 namespace nt {
 
-using cm::kUserSid;
 static const u8 kIntegritySid[] = {1, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x20, 0, 0}; // Medium
 
 
@@ -53,24 +52,25 @@ std::shared_ptr<Token> make_logon_token(const LogonToken& data, u32 session) {
 
 std::shared_ptr<Token> current_primary_token() {
     static std::shared_ptr<Token> tok = [] {
-        if (auto owner = process_ref(); owner && owner->logon)
-            return make_logon_token(*owner->logon, owner->session_id);
-        auto t = std::make_shared<Token>(client().allocate_luid());
-        // Native service hosts also request a registry subject without a guest TEB.
-        if (auto owner = process_ref()) {
-            t->session_id = owner->session_id;
-            t->authentication_id = owner->authentication_id;
+        auto owner = process_ref();
+        const auto id = client().allocate_luid();
+        if (owner->logon) {
+            // Each process adjusts its own primary token, but shares the
+            // LSASS logon session and logon SID with its parent.
+            auto primary = *owner->logon;
+            primary.token_id = id;
+            return make_logon_token(primary, owner->session_id);
         }
-        t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
-        std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
+        auto t = std::make_shared<Token>(id);
+        t->session_id = owner->session_id;
+        t->authentication_id = owner->authentication_id;
+        t->user_sid_len = sizeof(kLocalSystemSid);
+        std::memcpy(t->user_sid, kLocalSystemSid, sizeof(kLocalSystemSid));
         t->logon_reference = std::make_shared<const u64>(t->authentication_id);
         if (g_config.local_system) {
             constexpr u32 service_privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
             t->state.privileges |= service_privileges;
             t->state.available_privileges |= service_privileges;
-        } else {
-            t->state.groups |= cm::logon_group;
-            t->state.available_groups |= cm::logon_group;
         }
         return t;
     }();
@@ -86,6 +86,8 @@ static cm::Subject subject_of(Token& token) {
 }
 
 cm::Subject cm::effective_subject() {
+    // Native service hosts have no PE process or guest primary token.
+    if (!process_ref()) return {};
     if (auto thread = thread_ref()) {
         if (auto token = thread->impersonation.load()) return subject_of(*token);
     }
@@ -118,11 +120,8 @@ static NTSTATUS put_privileges(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled
 }
 
 static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid = nullptr) {
-    // Tokens minted by NtCreateTokenEx carry their real logon SID; fall back
-    // to the shared console logon only for tokens without one.
     auto group_sid = [&](u32 index) -> std::span<const u8> {
-        if ((1u << index) == cm::logon_group && logon_sid && sid_size_of(logon_sid, 20))
-            return std::span<const u8>(logon_sid, 20);
+        if ((1u << index) == cm::logon_group) return {logon_sid, 20};
         return cm::group_sids[index];
     };
     u32 count = std::popcount(mask);
@@ -459,6 +458,8 @@ NTSYS(NtAdjustGroupsToken) {
                 if (size == sid.size() && !std::memcmp(gp<void>(entry.sid), sid.data(), size)) break;
                 bit <<= 1;
             }
+            if (bit == cm::logon_group && (size != sizeof(tok->logon_sid) ||
+                std::memcmp(gp<void>(entry.sid), tok->logon_sid, size))) bit = 0;
             if (!(tok->state.available_groups & bit)) s = not_all_assigned;
             else if (entry.attributes & 4) next |= bit;
             else if (bit != 8) return 0xc000005d;  // STATUS_CANT_DISABLE_MANDATORY
@@ -467,7 +468,8 @@ NTSYS(NtAdjustGroupsToken) {
     }
     if (previous) {
         if (!c.arg(5)) return st::ACCESS_VIOLATION;
-        auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups, tok->state.groups);
+        auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups,
+                                 tok->state.groups, tok->logon_sid);
         if (!ok(status)) return status;
     }
     if (next != tok->state.groups) tok->modified_id = client().allocate_luid();
@@ -620,7 +622,7 @@ NTSYS(NtDuplicateToken) {
 // S-1-5-5-X-Y: the logon-session SID shape. The captured value itself is
 // preserved verbatim; this only distinguishes it from ordinary groups.
 static bool is_logon_sid(const u8* sid, size_t size) {
-    return size == 20 && !std::memcmp(sid, cm::console_logon, 12);
+    return size == 20 && !std::memcmp(sid, cm::logon_prefix, sizeof(cm::logon_prefix));
 }
 
 static NTSTATUS capture_sid(u64 ptr, u8* out, size_t capacity, size_t& size) {

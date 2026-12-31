@@ -9,8 +9,7 @@ namespace nt::cm {
 // guest override. No process-specific data travels to the registry owner.
 inline constexpr u32 kInternetView = 0x80000000;
 inline constexpr u32 kEnumWithoutStats = 1; // EnumKey: Basic/Node information
-// Derived from the instance's account.sid when present so the profile
-// redirect follows the Administrator logon; kCurrentUserSid otherwise.
+// Match the active profile's HKCU mount.
 inline const std::u16string& user_internet() {
     static const auto path = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) +
                              u"\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";

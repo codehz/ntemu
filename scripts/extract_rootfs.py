@@ -108,8 +108,6 @@ FILES = [
 
 # Directories the default environment points at.
 DIRS = [
-    "Users/user/Desktop", "Users/user/Documents", "Users/user/Downloads",
-    "Users/user/AppData/Local/Temp", "Users/user/AppData/Roaming",
     "Users/Public", "Temp", "ProgramData", "Program Files", "Program Files (x86)",
 ]
 

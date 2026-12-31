@@ -631,12 +631,10 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
         std::lock_guard lock(primary->mu);
         token->logon_reference = primary->logon_reference;
         token->state = primary->state;
+        std::memcpy(token->logon_sid, primary->logon_sid, sizeof(token->logon_sid));
     } else if (io.data.empty()) {
         token->logon_reference = std::make_shared<const u64>(token->authentication_id);
-        if (!system) {
-            token->state.groups |= cm::logon_group;
-            token->state.available_groups |= cm::logon_group;
-        }
+        if (!system) return st::ACCESS_DENIED;
     }
     token->user_sid_len = io.sid.size();
     std::memcpy(token->user_sid, io.sid.data(), io.sid.size());

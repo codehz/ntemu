@@ -15,15 +15,10 @@ with tempfile.TemporaryDirectory() as tmp:
     template = root / 'template'
     instance = root / 'shared'
     system = template / 'Windows/System32'
-    (system / "config").mkdir(parents=True)
-    for path in source.iterdir():
-        if path.suffix.lower() == ".nls" or path.name.lower() in {
-            "ntdll.dll", "kernel32.dll", "kernelbase.dll", "apisetschema.dll",
-            "kernel.appcore.dll", "ucrtbase.dll", "msvcrt.dll",
-        }:
-            shutil.copyfile(path, system / path.name)
+    # Login requires the image's LSASS, policy resources and private hives.
+    shutil.copytree(source, system, copy_function=os.symlink)
     baseline = system / 'config/SYSTEM'
-    baseline.symlink_to(source / 'config/SYSTEM')
+    assert baseline.is_symlink()
     legacy = template / '.ntemu/registry/registry.log'
     legacy.parent.mkdir(parents=True)
     legacy.write_bytes(b'legacy journal')

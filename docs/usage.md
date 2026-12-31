@@ -56,7 +56,6 @@ python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
 
 ```text
 ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGRAM [ARG...]
-ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR
 ```
 
 - `--root` 覆盖 `NTEMU_ROOT`，默认 `rootfs`，指定只读安装模板（Installation）。
@@ -74,16 +73,15 @@ ntemu [--root DIR] --init-administrator NEW_INSTANCE_DIR
 
 首次运行从安装模板创建独立的 `C:`，注册表日志、快照和 owner 锁位于实例的 `registry/`，不在 `C:` 内。实例保留到下次运行，退出程序或停止 server 不会重置它。
 
-要在**新实例**中自动登录 Windows 内置本地 `Administrator`（RID 500），运行：
+新实例默认启用并自动登录 Windows 内置本地 `Administrator`（RID 500）。首次启动和后续运行使用同一条命令：
 
 ```bash
-./build/ntemu --init-administrator .work/admin
 ./build/ntemu --instance .work/admin cmd.exe /c set USERNAME
 ```
 
-目标目录必须不存在。使用可信、干净且包含 SAM 和 MSV1_0 的安装模板。初始化时补齐空的工作组名，为实例账户设置独立的随机密码，再冷启动验证本地交互登录。只有成功后才发布实例；不复用 `NTEMU_SERVER` 或 `NTEMU_INSTANCE`。之后该实例每次启动 server 都会自动登录，应用和子进程无需输入密码。认证失败会拒绝启动，不会切换到 `user` 或重置密码。
+使用可信、干净且包含 SAM 和 MSV1_0 的安装模板。首次启动时，ntemu 在临时目录中补齐空的工作组名、为实例账户设置独立的随机密码并冷启动验证登录，成功后才发布实例。每次启动 server 都会自动登录，应用和子进程无需输入密码。认证失败会拒绝启动，不会重置密码。
 
-`login.key` 是自动登录凭据，权限为 `0600`，与 `account.sid` 一同保存在实例目录、`C:` 之外。备份时保护整个目录，不要单独复制或分享这些文件。ntemu 不是沙箱，切勿运行不可信程序。普通实例和旧版仅启用账户的实例仍使用模拟 `user`；请另建实例使用自动登录。
+`login.key` 是自动登录凭据，权限为 `0600`，与 `account.sid` 一同保存在实例目录、`C:` 之外。备份时保护整个目录，不要单独复制或分享这些文件。已有的 Administrator 自动登录实例可继续使用；没有登录材料的旧实例不再支持。请保留旧目录并用 `--instance` 指定新目录，不要删除或覆盖原数据。ntemu 不是沙箱，切勿运行不可信程序。
 
 | 选择方式（优先级从高到低） | 实例目录 |
 | --- | --- |

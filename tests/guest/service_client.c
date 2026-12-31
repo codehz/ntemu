@@ -28,7 +28,7 @@ API BOOL CloseServiceHandle(HANDLE);
 enum { STOPPED = 1, START_PENDING, STOP_PENDING, RUNNING };
 static ULONG_PTR buffer[1024];
 
-static __declspec(noreturn) void fail(const char* what, DWORD code) {
+static void print_number(DWORD code) {
     char digits[11];
     char* p = digits + 10;
     *p = 0;
@@ -36,10 +36,14 @@ static __declspec(noreturn) void fail(const char* what, DWORD code) {
         *--p = '0' + code % 10;
         code /= 10;
     } while (code);
+    test_out(p);
+}
+
+static __declspec(noreturn) void fail(const char* what, DWORD code) {
     test_out("service_client: ");
     test_out(what);
     test_out(": ");
-    test_out(p);
+    print_number(code);
     test_fail("\n", 1);
 }
 
@@ -155,6 +159,8 @@ void mainCRTStartup(void) {
         HANDLE held = OpenServiceW(scm, name, 5);
         CHECK(held);
         DWORD pid = await_state(held, RUNNING, 0x10);
+        print_number(pid);
+        test_out("\n");
         gate("C:\\renamed");
         check_display(held, changed);
         gate("C:\\deleted");
