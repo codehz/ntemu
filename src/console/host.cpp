@@ -271,15 +271,16 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
         case 0x02000006:  // SetCursorInfo {CursorSize, Visible}
             st.cursor_size = m.get32(0);
             st.cursor_visible = m.desc.size() > 4 && static_cast<u8>(m.desc[4]) != 0;
-            emit_raw(st.cursor_visible ? "\x1b[?25h" : "\x1b[?25l");
+            flush_paint(st);
             break;
         case 0x02000007: {  // GetConsoleScreenBufferInfo
             m.set32(0x00, coord(st.w, st.h));
             m.set32(0x04, coord(st.cx, st.cy));
-            m.set32(0x08, 0);
+            // KernelBase reconstructs the inclusive rectangle from origin and extent.
+            m.set32(0x08, coord(st.view.x, st.view.y));
             m.set16(0x0C, st.attr);
-            m.set32(0x0E, coord(st.w, st.h));
-            m.set32(0x12, coord(st.w, st.h));
+            m.set32(0x0E, coord(st.view.w, st.view.h));
+            m.set32(0x12, coord(std::min(st.w, st.max_w), std::min(st.h, st.max_h)));
             m.set16(0x16, 0xF5);
             if (m.desc.size() > 0x18) m.desc[0x18] = 0;
             static const u32 colors[16] = {0x0C0C0C, 0xDA3700, 0x0EA113, 0xDD963A, 0x1F0FC5, 0x981788,
@@ -295,10 +296,11 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
         case 0x02000009: {  // SetScreenBufferSize {Size}
             int nw = static_cast<int16_t>(m.get16(0));
             int nh = static_cast<int16_t>(m.get16(2));
-            if (nw < 1 || nh < 1 || nw > 1000 || nh > 1000) {
+            if (nw < st.view.w || nh < st.view.h || nw > 1000 || nh > 1000) {
                 status = st::INVALID_PARAMETER;
                 break;
             }
+            if (nw == st.w && nh == st.h) break;
             std::vector<Cell> ng(static_cast<size_t>(nw) * nh, Cell{u' ', st.attr});
             int cw = std::min(st.w, nw), chh = std::min(st.h, nh);
             for (int y = 0; y < chh; ++y)
@@ -306,6 +308,8 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             st.w = nw;
             st.h = nh;
             st.grid.swap(ng);
+            st.view.x = std::min(st.view.x, nw - st.view.w);
+            st.view.y = std::min(st.view.y, nh - st.view.h);
             st.cx = std::min(st.cx, nw - 1);
             st.cy = std::min(st.cy, nh - 1);
             st.mark_all();
@@ -321,11 +325,11 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
             }
             st.cx = x;
             st.cy = y;
-            flush_paint(st);
+            follow_cursor(st);
             break;
         }
         case 0x0200000b: {  // GetLargestWindowSize
-            m.set32(0, coord(st.w, st.h));
+            m.set32(0, coord(st.max_w, st.max_h));
             break;
         }
         case 0x0200000c: {  // ScrollScreenBuffer
@@ -373,8 +377,30 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
         case 0x0200000d:  // SetTextAttribute
             st.attr = m.get16(0);
             break;
-        case 0x0200000e:  // SetWindowInfo
+        case 0x0200000e: {  // SetWindowInfo {BOOLEAN Absolute, padding, SMALL_RECT Window}
+            if (m.desc.size() != 10) {
+                status = st::INVALID_PARAMETER;
+                break;
+            }
+            int left = static_cast<int16_t>(m.get16(2));
+            int top = static_cast<int16_t>(m.get16(4));
+            int right = static_cast<int16_t>(m.get16(6));
+            int bottom = static_cast<int16_t>(m.get16(8));
+            if (!m.desc[0]) {
+                left += st.view.x;
+                top += st.view.y;
+                right += st.view.x + st.view.w - 1;
+                bottom += st.view.y + st.view.h - 1;
+            }
+            int width = right - left + 1, height = bottom - top + 1;
+            if (left < 0 || top < 0 || right >= st.w || bottom >= st.h ||
+                width <= 0 || height <= 0 || width > st.max_w || height > st.max_h) {
+                status = st::INVALID_PARAMETER;
+                break;
+            }
+            set_viewport(st, {left, top, width, height});
             break;
+        }
         case 0x0200000f: {  // ReadConsoleOutputString
             int x = static_cast<int16_t>(m.get16(0));
             int y = static_cast<int16_t>(m.get16(2));
@@ -457,6 +483,7 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
                     break;
                 }
                 std::string data;
+                const int first_row = y;
                 for (auto& s : m.inputs) data += s;
                 std::u16string chars;
                 if (type == 1) chars = bytes_to_utf16(st.out_cp, data);
@@ -470,7 +497,7 @@ void issue(const std::vector<u8>& body, std::vector<u8>& rsp) {
                     if (++x >= st.w) { x = 0; ++y; }
                 }
                 m.set32(8, n);
-                st.mark(std::min(y, st.h - 1), std::min(y, st.h - 1));
+                st.mark(first_row, std::min(y, st.h - 1));
                 flush_paint(st);
             }
             break;
@@ -582,7 +609,7 @@ void host_init(bool tty) {
     st.in_tty = isatty(st.in_fd);
     st.out_tty = isatty(st.out_fd);
     if (st.in_tty && tcgetattr(st.in_fd, &st.saved) == 0) st.saved_ok = true;
-    // The terminal size is the console window.
+    // The terminal bounds the viewport, not the backing buffer.
     winsize ws{};
     if (st.out_tty && ioctl(st.out_fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col && ws.ws_row) {
         st.w = ws.ws_col;
@@ -594,6 +621,9 @@ void host_init(bool tty) {
         st.w = 120;
         st.h = 30;
     }
+    st.max_w = st.w;
+    st.max_h = st.h;
+    st.view = {0, 0, st.w, st.h};
     st.grid.assign(static_cast<size_t>(st.w) * st.h, Cell{});
     st.out_cp = st.in_cp = 936;
     if (tty && st.in_tty) set_raw_terminal(st, true);
@@ -669,9 +699,9 @@ void handle_client(int fd) {
             o.w32(count);
             if (count) o.raw(bytes.data(), count);
         } else if (op == conproto::RawWrite) {
-            u32 kind = in.r32();
-            (void)kind;
-            std::string d(reinterpret_cast<const char*>(in.p + in.at), in.n - in.at);
+            (void)in.r32(); // kind
+            std::string d = in.rbytes(); // The length prefix is not console text.
+            if (!in.ok || in.at != in.n) break;
             State& st = state();
             std::lock_guard lk(st.mu);
             std::string bytes = st.out_partial + d;

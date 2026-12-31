@@ -77,7 +77,7 @@ flowchart TB
 
 **其次区分服务替代与没有实际效果的成功回复。** 缺少完整 Windows 启动环境时，独立宿主可以提供有限服务，但应明确其数据来源和不支持的操作。优先检查以下可观察差异：
 
-- [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetActiveScreenBuffer`、`SetWindowInfo` 和未知请求可能未改变状态却返回成功。验收应读回状态并覆盖错误路径。
+- [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetConsoleWindowInfo` 调整缓冲区的可见区域，不改变宿主终端尺寸；[伪终端回归](../tests/console_tty.py)检查窗口读回、越界失败、绘制裁剪和光标跟随。当前只有一个屏幕缓冲区，`SetActiveScreenBuffer` 和未知请求仍可能未改变状态却返回成功。
 - [CSR](../src/services/csr.cpp)在客户端代答并提供固定进程标识。[SxS](../src/memory/manifest.cpp)自行选择 WinSxS 程序集、编码激活上下文并解析进程 DPI 声明。分别验证进程启动与显式 `CreateActCtxW`，包括缺失依赖；这不等于替换整个 NTDLL 加载器。
 - [网络](network.md)通过[注册表](../src/registry/cm_manager.cpp)接入自制 `netns`、`nttls` 和 `ntdigest` 提供程序，代理脚本由[宿主执行](../components/pac/pac.cpp)。使用原版 Winsock、WinHTTP 或 SSPI 客户端不证明使用了原版解析器、Schannel 或 WDigest。
 - [用户态服务](services.md)中的 SCM、自动代理、LSA、DNS 和端点映射由原生宿主提供。[LSA](../src/services/lsa_rpc.cpp)合成账户映射和 SSPI 目录；[DNS](../src/services/dns_rpc.cpp)按全局配置回答各接口；[本地 COM 解析器](../src/rpc/association.cpp)自行维护对象登记和策略。这些不是 ALPC 传输本身的功能。

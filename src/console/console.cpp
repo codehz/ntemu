@@ -503,22 +503,32 @@ NTSTATUS console_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 outp, u32 out_
         auto [hdr, hdr_len] = buf(0);
         if (hdr_len < 8) return st::INVALID_PARAMETER;
         File* target = &f;
-        std::shared_ptr<Object> keep;
+        HandleEntry entry;
+        const u32 api = *gp<u32>(hdr);
         LOG_TRACE("[console] issue client=%llx hdr=%llx api=%x nin=%u nout=%u", (unsigned long long)client,
-                  (unsigned long long)hdr, *gp<u32>(hdr), nin, nout);
+                  (unsigned long long)hdr, api, nin, nout);
         if (client) {
-            keep = handles().get(client);
-            if (!keep || keep->type != ObjType::File) return st::INVALID_HANDLE;
-            target = static_cast<File*>(keep.get());
+            if (!handles().entry(client, entry) || entry.obj->type != ObjType::File) return st::INVALID_HANDLE;
+            target = static_cast<File*>(entry.obj.get());
             if (target->dev != File::Dev::Console) return st::INVALID_HANDLE;
+        }
+        // Geometry requests address an output handle, not the ConDrv connection.
+        // Check the grant on this slot before sending the kind to the host.
+        if (api == 0x02000007 || api == 0x02000009 || api == 0x0200000a ||
+            api == 0x0200000b || api == 0x0200000e) {
+            auto kind = static_cast<ConKind>(target->con);
+            if (!client || (kind != ConKind::Output && kind != ConKind::CurrentOut)) return st::INVALID_HANDLE;
+            duplicate_access(ObjType::File, 0x1f01ff, entry.access);
+            if (!(entry.access & (api == 0x02000007 ? 1u : 2u))) return st::ACCESS_DENIED;
         }
         proto::BufOut o;
         o.w32(0);  // tag: user-defined console IO
         o.w32(static_cast<u32>(target->con));
-        o.w32(*gp<u32>(hdr));
+        o.w32(api);
         u32 dsize = *gp<u32>(hdr + 4);
+        if (dsize > hdr_len - 8) return st::INVALID_PARAMETER;
         o.w32(dsize);
-        o.raw(gp<void>(hdr + 8), std::min<u32>(dsize, hdr_len - 8));
+        o.raw(gp<void>(hdr + 8), dsize);
         o.w32(nin - 1);
         for (u32 i = 1; i < nin; ++i) {
             auto [p, n] = buf(i);

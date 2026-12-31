@@ -155,10 +155,8 @@ NTSTATUS read_console(State& st, std::unique_lock<std::mutex>& lock, std::u16str
         }
         if (c == '\r' || c == '\n') {
             if (echo) {
-                st.cx = 0;
-                st.cy = std::min(st.h - 1, st.cy);
                 newline(st);
-                flush_paint(st);
+                follow_cursor(st);
             }
             line += u"\r\n";
             return st::SUCCESS;
@@ -170,7 +168,7 @@ NTSTATUS read_console(State& st, std::unique_lock<std::mutex>& lock, std::u16str
                     if (st.cx > 0) --st.cx;
                     st.at(st.cx, st.cy) = Cell{u' ', st.attr};
                     st.mark(st.cy, st.cy);
-                    flush_paint(st);
+                    follow_cursor(st);
                 }
             }
             continue;

@@ -27,6 +27,10 @@ struct KeyEvent {
     bool down = true;
 };
 
+struct Viewport {
+    int x, y, w, h;
+};
+
 struct State {
     std::mutex mu;
     std::mutex reader;
@@ -42,6 +46,8 @@ struct State {
     u32 in_mode = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
     u32 out_mode = ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT;
     int w = 80, h = 25, cx = 0, cy = 0;
+    int max_w = w, max_h = h;
+    Viewport view{0, 0, w, h};
     u16 attr = 7;
     bool cursor_visible = true;
     u32 cursor_size = 25;
@@ -67,6 +73,8 @@ std::u16string bytes_to_utf16(u32 cp, const std::string& in);
 std::string utf16_to_bytes(u32 cp, const std::u16string& in);
 void emit_raw(const std::string& s);
 void flush_paint(State& st);
+void set_viewport(State& st, Viewport view);
+void follow_cursor(State& st);
 void newline(State& st);
 void write_text(State& st, const std::u16string& text);
 bool tty_ready(int timeout_ms);

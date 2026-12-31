@@ -59,13 +59,15 @@ void clear_row(State& st, int y, int x0, int x1) {
     st.mark(y, y);
 }
 
-void paint_rows(State& st, int y0, int y1) {
+void flush_paint(State& st) {
     if (!st.out_tty) {
         st.dirty_y1 = -1;
         return;
     }
-    y0 = std::max(0, y0);
-    y1 = std::min(st.h - 1, y1);
+    const auto& v = st.view;
+    const int y0 = std::max(v.y, st.dirty_y0);
+    const int y1 = std::min(v.y + v.h - 1, st.dirty_y1);
+    const int right = v.x + v.w;
     std::string s;
     u16 emitted = 7;
     auto sgr = [&](u16 a) {
@@ -75,38 +77,51 @@ void paint_rows(State& st, int y0, int y1) {
         emitted = a;
     };
     for (int y = y0; y <= y1; ++y) {
-        s += cup(0, y);
-        int end = st.w;
-        u16 tail = st.at(st.w - 1, y).attr;
-        while (end > 0) {
+        s += cup(0, y - v.y);
+        int end = right;
+        // Erase-to-end must not extend a colored background past the viewport.
+        u16 tail = v.w == st.max_w ? st.at(right - 1, y).attr : 7;
+        while (end > v.x) {
             const Cell& c = st.at(end - 1, y);
             if (c.ch == u' ' && c.attr == tail) --end;
             else break;
         }
-        for (int x = 0; x < end; ++x) {
+        for (int x = v.x; x < end; ++x) {
             const Cell& c = st.at(x, y);
-            if (c.ch == 0) continue;
+            if (c.ch == 0 && x != v.x) continue;
+            // A wide glyph crossing either edge occupies just one visible cell.
+            const bool clipped = x == right - 1 && char_width(c.ch) == 2;
             sgr(c.attr);
-            s += utf16_to_bytes(65001, std::u16string(1, c.ch < 0x20 ? u' ' : c.ch));
+            s += utf16_to_bytes(65001, std::u16string(1, c.ch < 0x20 || clipped ? u' ' : c.ch));
         }
-        if (end < st.w) {
+        if (end < right || v.w < st.max_w) {
             sgr(tail);
             s += "\x1b[K";
         }
     }
     sgr(7);
-    s += cup(st.cx, st.cy);
-    if (st.cursor_visible) s += "\x1b[?25h";
-    else s += "\x1b[?25l";
+    bool inside = st.cx >= v.x && st.cx < right && st.cy >= v.y && st.cy < v.y + v.h;
+    if (inside) s += cup(st.cx - v.x, st.cy - v.y);
+    s += inside && st.cursor_visible ? "\x1b[?25h" : "\x1b[?25l";
     emit_raw(s);
     st.dirty_y1 = -1;
 }
 
-void flush_paint(State& st) {
-    if (st.dirty_y1 < st.dirty_y0) return;
-    int y0 = st.dirty_y0, y1 = st.dirty_y1;
-    st.dirty_y1 = -1;
-    paint_rows(st, y0, y1);
+void set_viewport(State& st, Viewport view) {
+    if (st.out_tty && view.h < st.view.h) emit_raw(cup(0, view.h) + "\x1b[J");
+    st.view = view;
+    st.mark_all();
+    flush_paint(st);
+}
+
+// Only cursor motion follows the cursor. Panning and addressed output may
+// deliberately leave it outside the visible part of the buffer.
+void follow_cursor(State& st) {
+    auto& v = st.view;
+    int x = std::clamp(v.x, st.cx - v.w + 1, st.cx);
+    int y = std::clamp(v.y, st.cy - v.h + 1, st.cy);
+    if (x != v.x || y != v.y) set_viewport(st, {x, y, v.w, v.h});
+    else flush_paint(st);
 }
 
 void newline(State& st) {
@@ -174,26 +189,27 @@ size_t apply_vt(State& st, const std::u16string& text, size_t i) {
                 // cursor visibility
                 if (params[0] == 25) {
                     st.cursor_visible = fin == 'h';
-                    emit_raw(fin == 'h' ? "\x1b[?25h" : "\x1b[?25l");
                 }
             }
             return j + 1;
         }
+        const auto& v = st.view;
+        const int right = v.x + v.w - 1, bottom = v.y + v.h - 1;
         switch (fin) {
             case 'H':
             case 'f': {
                 int row = params.size() > 0 ? p0(1) : 1;
                 int col = params.size() > 1 && params[1] > 0 ? params[1] : 1;
-                st.cx = std::clamp(col - 1, 0, st.w - 1);
-                st.cy = std::clamp(row - 1, 0, st.h - 1);
+                st.cx = v.x + std::min(col - 1, v.w - 1);
+                st.cy = v.y + std::min(row - 1, v.h - 1);
                 break;
             }
-            case 'A': st.cy = std::max(0, st.cy - p0(1)); break;
-            case 'B': st.cy = std::min(st.h - 1, st.cy + p0(1)); break;
-            case 'C': st.cx = std::min(st.w - 1, st.cx + p0(1)); break;
-            case 'D': st.cx = std::max(0, st.cx - p0(1)); break;
-            case 'G': st.cx = std::clamp(p0(1) - 1, 0, st.w - 1); break;
-            case 'd': st.cy = std::clamp(p0(1) - 1, 0, st.h - 1); break;
+            case 'A': st.cy = std::max(v.y, st.cy - p0(1)); break;
+            case 'B': st.cy += std::min(bottom - st.cy, p0(1)); break;
+            case 'C': st.cx += std::min(right - st.cx, p0(1)); break;
+            case 'D': st.cx = std::max(v.x, st.cx - p0(1)); break;
+            case 'G': st.cx = v.x + std::min(p0(1) - 1, v.w - 1); break;
+            case 'd': st.cy = v.y + std::min(p0(1) - 1, v.h - 1); break;
             case 'J': {
                 int mode = params.empty() ? 0 : params[0];
                 if (mode == 2 || mode == 3) {
@@ -244,6 +260,7 @@ void write_text(State& st, const std::u16string& text) {
     bool vt = (st.out_mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
     bool processed = (st.out_mode & ENABLE_PROCESSED_OUTPUT) != 0;
     bool wrap = (st.out_mode & ENABLE_WRAP_AT_EOL_OUTPUT) != 0;
+    const int old_x = st.cx, old_y = st.cy;
     for (size_t i = 0; i < text.size(); ++i) {
         char16_t ch = text[i];
         if (vt && ch == 0x1B) {
@@ -262,6 +279,10 @@ void write_text(State& st, const std::u16string& text) {
                         ++st.cx;
                     }
                     st.mark(st.cy, st.cy);
+                    if (st.cx == st.w) {
+                        if (wrap) newline(st);
+                        else --st.cx;
+                    }
                     break;
                 }
                 case 7: break;  // BEL
@@ -283,7 +304,8 @@ void write_text(State& st, const std::u16string& text) {
             else st.cx = st.w - 1;
         }
     }
-    flush_paint(st);
+    if (old_x != st.cx || old_y != st.cy) follow_cursor(st);
+    else if (!text.empty()) flush_paint(st);
 }
 
 }  // namespace nt::console_host

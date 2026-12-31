@@ -43,6 +43,9 @@ def exercise(proc, master):
                         send(b'\x1b[1;1R')
         del data[fd][:data[fd].index(token) + len(token)]
 
+    expect(master, b'\x1b[1;1HVIEW\x1b[K')  # Both adjacent buffer cells are off screen.
+    expect(master, b'\x1b[?25l')  # Panning left the cursor outside the viewport.
+    expect(master, b'\x1b[2;2H\x1b[?25h')
     expect(stderr, b'tty:idle\n')
     send(b'\x03')
     expect(stderr, b'tty:line\n')
