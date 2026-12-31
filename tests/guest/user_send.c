@@ -7,7 +7,7 @@
 #define LP (-0x123456789abcdefLL)
 #define RESULT 0x12345678deadbeefLL
 
-enum { LOCAL = 0x8001, POSTED, REMOTE, OUTER, BACK, INNER, STOP };
+enum { LOCAL = 0x8001, POSTED, REMOTE, OUTER, BACK, INNER, STOP, NOTIFY, CALLBACK };
 enum { ISMEX_SEND = 1, ISMEX_REPLIED = 8 };
 
 typedef long long LRESULT;
@@ -38,6 +38,9 @@ __declspec(dllimport) HANDLE CreateWindowExW(DWORD, const WORD*, const WORD*, DW
 __declspec(dllimport) BOOL DestroyWindow(HANDLE);
 __declspec(dllimport) LRESULT DefWindowProcW(HANDLE, DWORD, ULONG_PTR, long long);
 __declspec(dllimport) LRESULT SendMessageW(HANDLE, DWORD, ULONG_PTR, long long);
+typedef void (__stdcall *SendCallback)(HANDLE, DWORD, ULONG_PTR, LRESULT);
+__declspec(dllimport) BOOL SendMessageCallbackW(HANDLE, DWORD, ULONG_PTR, long long, SendCallback, ULONG_PTR);
+__declspec(dllimport) BOOL SendNotifyMessageW(HANDLE, DWORD, ULONG_PTR, long long);
 __declspec(dllimport) BOOL InSendMessage(void);
 __declspec(dllimport) DWORD InSendMessageEx(void*);
 __declspec(dllimport) BOOL ReplyMessage(LRESULT);
@@ -51,11 +54,28 @@ static HANDLE instance, ready, caller, receiver, resumed;
 static DWORD caller_id, receiver_id;
 static unsigned local_calls, posted_calls, back_calls, remote_calls;
 static BOOL sending;
+static unsigned notifications, completions;
+
+static void __stdcall complete(HANDLE hwnd, DWORD msg, ULONG_PTR data, LRESULT result) {
+    CHECK(GetCurrentThreadId() == caller_id && !InSendMessageEx(0));
+    CHECK(msg == CALLBACK && data == WP);
+    CHECK(result == (completions == 2 ? 0 : -RESULT));
+    CHECK(hwnd == (completions ? receiver : caller));
+    ++completions;
+}
 
 static LRESULT __stdcall window_proc(HANDLE hwnd, DWORD msg, ULONG_PTR wp, long long lp) {
     switch (msg) {
     case WM_NCCREATE:
         return 1;
+    case NOTIFY:
+    case CALLBACK:
+        CHECK(wp == WP && lp == LP);
+        CHECK(InSendMessageEx(0) == (hwnd == caller ? 0 : msg == NOTIFY ? 2 : 4));
+        CHECK(!ReplyMessage(42));
+        if (msg == NOTIFY) ++notifications;
+        else CHECK(notifications == (hwnd == caller ? 1 : 2));
+        return -RESULT;
     case LOCAL:
     case POSTED:
     case BACK:
@@ -112,6 +132,7 @@ static DWORD __stdcall worker(void* unused) {
     receiver_id = GetCurrentThreadId();
     receiver = create_window();
     CHECK(SetEvent(ready));
+    CHECK(WaitForSingleObject(resumed, 5000) == WAIT_OBJECT_0);
     MSG msg;
     for (;;) {
         CHECK(GetMessageW(&msg, 0, 0, 0) > 0);
@@ -136,6 +157,8 @@ void mainCRTStartup(void) {
     caller = create_window();
     CHECK(SendMessageW(caller, LOCAL, WP, LP) == RESULT);
     CHECK(local_calls == 1);
+    CHECK(SendNotifyMessageW(caller, NOTIFY, WP, LP) && notifications == 1);
+    CHECK(SendMessageCallbackW(caller, CALLBACK, WP, LP, complete, WP) && completions == 1);
 
     CHECK(PostMessageW(caller, POSTED, WP, LP));
     CHECK(posted_calls == 0);
@@ -154,6 +177,16 @@ void mainCRTStartup(void) {
     CHECK(thread);
     CHECK(WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0);
     CHECK(receiver_id != caller_id && receiver != caller);
+    // The receiver cannot pump until both async calls have returned.
+    CHECK(SendNotifyMessageW(receiver, NOTIFY, WP, LP));
+    CHECK(SendMessageCallbackW(receiver, CALLBACK, WP, LP, complete, WP));
+    CHECK(notifications == 1 && completions == 1);
+    CHECK(SetEvent(resumed));
+    CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5000, 0x40, 4) == WAIT_OBJECT_0);
+    CHECK(completions == 1);
+    CHECK(PostMessageW(caller, POSTED, WP, LP));
+    CHECK(GetMessageW(&msg, caller, POSTED, POSTED) > 0 && msg.message == POSTED);
+    CHECK(completions == 2 && notifications == 2);
     CHECK(SendMessageW(receiver, REMOTE, WP, LP) == -RESULT);
 
     // Only the blocked SendMessageW can service BACK; the caller never pumps here.
@@ -166,7 +199,12 @@ void mainCRTStartup(void) {
 
     CHECK(PostMessageW(receiver, STOP, 0, 0));
     CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
+    // Destruction must also release the pending sender's callback context.
+    CHECK(SendMessageCallbackW(receiver, CALLBACK, WP, LP, complete, WP));
     CHECK(!SendMessageW(receiver, REMOTE, WP, LP));
+    CHECK(PostMessageW(caller, POSTED, WP, LP));
+    CHECK(GetMessageW(&msg, caller, POSTED, POSTED) > 0 && msg.message == POSTED);
+    CHECK(completions == 3);
     CHECK(SetEvent(resumed));
     CHECK(WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0);
     CHECK(CloseHandle(thread));

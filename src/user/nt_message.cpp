@@ -2,6 +2,8 @@
 #include "abi/user_shared.hpp"
 #include "csr.hpp"
 #include <algorithm>
+#include <cstring>
+#include <map>
 #include <unistd.h>
 #include "callback.hpp"
 #include "dpi.hpp"
@@ -22,8 +24,50 @@ struct SentCall {
 };
 thread_local SentCall active_send;
 
-bool reply_sent(u64 result) {
-    if (active_send.flags != ismex_send) return false;
+// SENDASYNCPROC has the same four arguments as a DWORD window message.
+// Keep the procedure and dwData on the issuing thread through dispatch.
+struct SendCallback {
+    u64 hwnd;
+    u32 message, padding;
+    u64 data, result, extra, procedure;
+};
+static_assert(sizeof(SendCallback) == 0x30);
+thread_local std::map<u64, SendCallback> callbacks;
+
+u64 run_callback(Call& c, SendCallback packet, u64 result, WindowCompletion done) {
+    packet.result = result;
+    auto finish = [done](Call& next, NTSTATUS, u64, u32) { return done(next, 0); };
+    if (ok(dispatch_user_callback(c, callback_slot::FnDword, &packet, sizeof(packet), std::move(finish)))) return 0;
+    return done(c, 0);
+}
+
+u64 send_async(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, bool callback) {
+    SendCallback packet{w.hwnd, message, 0, 0, 0, 0, 0};
+    if (callback) {
+        if (!AddressSpace::get().readable(c.arg(4), 16)) return fail(998);
+        std::memcpy(&packet.procedure, gp<void>(c.arg(4)), sizeof(u64));
+        std::memcpy(&packet.data, gp<void>(c.arg(4) + 8), sizeof(u64));
+        if (!packet.procedure) return fail(87);
+    }
+    if (w.tid == t_self->tid) {
+        auto success = [](Call&, u64) -> u64 { return 1; };
+        return call_window_proc(c, w, message, wp, lp, [packet, success](Call& next, u64 result) -> u64 {
+            return packet.procedure ? run_callback(next, packet, result, success) : 1;
+        });
+    }
+    QueueRequest send{QueueOp::Send};
+    send.flags = callback ? QueueRequest::callback : QueueRequest::notify;
+    send.msg = {message, 0, wp, lp, w.hwnd};
+    if (callback && callbacks.size() >= 10000) return fail(1816);
+    auto reply = client().user_queue(send);
+    if (reply.status == st::NOT_SUPPORTED) return fail(1159); // ERROR_MESSAGE_SYNC_ONLY
+    if (!ok(reply.status)) return fail(reply.status == st::INSUFFICIENT_RESOURCES ? 1816 : 1400);
+    if (callback) callbacks.emplace(reply.msg.cookie, packet);
+    return 1;
+}
+
+bool reply_sent(u64 result, bool returning = false) {
+    if (active_send.flags != ismex_send && !(returning && active_send.flags == QueueRequest::callback)) return false;
     QueueRequest reply{QueueOp::ReplySend};
     reply.msg.cookie = active_send.cookie;
     reply.msg.wparam = result;
@@ -143,6 +187,7 @@ NTSYS(NtUserMessageCall) {
     }
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
     if (call_proc) return call_window_proc(c, w, message, wp, lp, [](Call&, u64 result) { return result; });
+    if (fn == 0x2b7 || fn == 0x2b8) return send_async(c, w, message, wp, lp, fn == 0x2b8);
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
     // Common controls send WM_CTLCOLOR* directly. An unhandled dialog
     // message needs the same default colors as a native control query.
@@ -168,6 +213,11 @@ u64 dispatch_sent_message(Call& c, const QueueReply& reply, WindowCompletion don
         return done(c, 0);
     }
     const auto& msg = reply.msg;
+    if (reply.result == QueueReply::callback_result) {
+        auto node = messages::callbacks.extract(msg.cookie);
+        if (node.empty()) return done(c, 0);
+        return messages::run_callback(c, node.mapped(), msg.wparam, std::move(done));
+    }
     auto target = messages::lookup(msg.hwnd);
     // Server-originated DPI notifications have no waiting sender. Never put
     // a pointer on the wire: build a separate RECT for each nested callback.
@@ -189,11 +239,13 @@ u64 dispatch_sent_message(Call& c, const QueueReply& reply, WindowCompletion don
             });
     }
     auto complete = [previous = messages::active_send, done = std::move(done)](Call& call, u64 result) {
-        messages::reply_sent(result);
+        messages::reply_sent(result, true);
         messages::active_send = previous;
         return done(call, result);
     };
-    messages::active_send = {msg.cookie, messages::ismex_send};
+    auto flags = reply.result == QueueReply::notify ? QueueRequest::notify :
+                 reply.result == QueueReply::callback ? QueueRequest::callback : messages::ismex_send;
+    messages::active_send = {msg.cookie, flags};
     if (target.error || target.window.tid != t_self->tid) return complete(c, 0);
     return call_window_proc(c, target.window, msg.message, msg.wparam, msg.lparam, complete);
 }

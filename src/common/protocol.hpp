@@ -33,6 +33,8 @@ struct PostedMessage {
 
 struct QueueRequest {
     static constexpr u32 menu_loop = 2; // Get: leave already targeted outside presses for the caller.
+    // Send: async requests don't wait in PollSend. Values match ISMEX_*.
+    static constexpr u32 notify = 2, callback = 4;
     QueueOp op;
     u32 tid = 0, first = 0, last = 0, flags = 0;
     PostedMessage msg{};
@@ -51,6 +53,8 @@ static_assert(sizeof(WinEvent) == 0x30 && offsetof(WinEvent, hwnd) == 0x18);
 
 struct QueueReply {
     static constexpr u32 win_event = 3; // Get/Peek/PollSend: internal callback, not an MSG
+    static constexpr u32 notify = 4, callback = 5, callback_result = 6;
+    bool internal_message() const { return result > 1; } // Get/Peek only
     NTSTATUS status = st::UNSUCCESSFUL;
     u32 result = 0;
     PostedMessage msg{};
@@ -67,7 +71,7 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 7; // Shared USER call-procedure objects.
+constexpr u32 kProtocolVersion = 8; // Asynchronous send and callback queue results.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 

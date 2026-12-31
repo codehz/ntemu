@@ -109,6 +109,7 @@ struct MessageQueue {
     struct Incoming {
         PostedMessage msg;
         std::weak_ptr<MessageQueue> sender;
+        u32 delivery = 2;
     };
     struct Outgoing {
         std::weak_ptr<MessageQueue> receiver;
@@ -133,6 +134,26 @@ struct MessageQueue {
         waiting = 0;
     }
 
+    // Return the server-issued cookie. Only the sender can associate a
+    // callback address and context with it.
+    void complete(const Incoming& call, std::optional<u64> value) {
+        auto sender = call.sender.lock();
+        if (!sender) return;
+        if (call.delivery == QueueReply::callback) {
+            PostedMessage reply{};
+            reply.cookie = call.msg.cookie;
+            reply.wparam = value.value_or(0);
+            sender->pending.emplace(++next_cookie, Incoming{reply, {}, QueueReply::callback_result});
+            sender->changed |= sent;
+            if (sender->mask & sent) sender->wake();
+            return;
+        }
+        auto& out = sender->outgoing.at(call.msg.cookie);
+        out.result = value;
+        out.receiver.reset();
+        if (sender->waiting == call.msg.cookie) sender->wake();
+    }
+
     ~MessageQueue() {
         for (auto& [id, call] : outgoing) {
             if (auto target = call.receiver.lock()) {
@@ -142,9 +163,7 @@ struct MessageQueue {
             }
         }
         for (auto calls : {&pending, &active}) {
-            for (auto& [id, call] : *calls) {
-                if (auto sender = call.sender.lock(); sender && sender->waiting == id) sender->wake();
-            }
+            for (auto& [id, call] : *calls) complete(call, {});
         }
         if (event >= 0) ::close(event);
     }
@@ -195,8 +214,10 @@ struct MessageQueue {
         if (pending.empty()) return 0;
         auto call = pending.extract(pending.begin());
         msg = call.mapped().msg;
-        active.insert(std::move(call));
-        return 2;
+        auto delivery = call.mapped().delivery;
+        if (delivery != QueueReply::notify && delivery != QueueReply::callback_result)
+            active.insert(std::move(call));
+        return delivery;
     }
 
     void post(PostedMessage msg, bool synthetic, u32 category = post_bits) {
@@ -362,12 +383,9 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
     // A callback already executing can destroy its own HWND and still return
     // a result. Only abandon sends that have not entered the window proc.
     std::erase_if(q.pending, [&](const auto& entry) {
-        const auto& [cookie, call] = entry;
+        const auto& call = entry.second;
         if (call.msg.hwnd != hwnd) return false;
-        if (auto sender = call.sender.lock()) {
-            sender->outgoing.at(cookie).receiver.reset();
-            if (sender->waiting == cookie) sender->wake();
-        }
+        q.complete(call, {});
         return true;
     });
     std::erase_if(q.dpi_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
@@ -641,7 +659,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                 lookup.window.hwnd = r.msg.hwnd;
                 auto target = session.windows.request(lookup, *session.user_table, conn.pid, conn.tid, desktop);
                 if (target.error) return reply_status(conn, st::INVALID_HANDLE);
-                if ((r.op == QueueOp::Post || target.window.pid != conn.pid) &&
+                if ((r.op == QueueOp::Post || r.flags || target.window.pid != conn.pid) &&
                     needs_capture(r.msg.message, r.msg.wparam)) return reply_status(conn, st::NOT_SUPPORTED);
                 tid = target.window.tid;
                 r.msg.hwnd = target.window.hwnd;
@@ -652,9 +670,17 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                 if (!r.msg.hwnd || tid == conn.tid) return reply_status(conn, st::INVALID_PARAMETER);
                 auto& target = *it->second;
                 if (target.pending.size() >= queue_limit) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-                msg.cookie = r.msg.cookie = ++next_cookie;
-                queue.outgoing.emplace(msg.cookie, MessageQueue::Outgoing{it->second, {}});
-                target.pending.emplace(msg.cookie, MessageQueue::Incoming{r.msg, slot});
+                MessageQueue::Incoming call{r.msg, slot};
+                msg.cookie = call.msg.cookie = ++next_cookie;
+                if (r.flags == QueueRequest::notify) {
+                    call.delivery = QueueReply::notify;
+                    call.sender.reset();
+                } else if (r.flags == QueueRequest::callback) {
+                    call.delivery = QueueReply::callback;
+                } else if (!r.flags) {
+                    queue.outgoing.emplace(msg.cookie, MessageQueue::Outgoing{it->second, {}});
+                } else return reply_status(conn, st::INVALID_PARAMETER);
+                target.pending.emplace(msg.cookie, std::move(call));
                 target.changed |= sent;
                 if (target.mask & sent) target.wake();
                 result = 1;
@@ -686,12 +712,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
         case QueueOp::ReplySend: {
             auto call = queue.active.extract(r.msg.cookie);
             if (call.empty()) return reply_status(conn, st::INVALID_PARAMETER);
-            if (auto sender = call.mapped().sender.lock()) {
-                auto& out = sender->outgoing.at(r.msg.cookie);
-                out.result = r.msg.wparam;
-                out.receiver.reset();
-                if (sender->waiting == r.msg.cookie) sender->wake();
-            }
+            queue.complete(call.mapped(), r.msg.wparam);
             break;
         }
         case QueueOp::Quit:

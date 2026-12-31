@@ -189,7 +189,7 @@ u64 receive(Call& c, bool blocking) {
         int fd;
         auto reply = client().user_queue(request, &fd);
         if (!ok(reply.status)) return fail(8, error);
-        if (reply.result == 2 || reply.result == QueueReply::win_event)
+        if (reply.internal_message())
             return dispatch_sent_message(c, reply, [blocking](Call& next, u64) {
                 return receive(next, blocking);
             });

@@ -776,7 +776,7 @@ u64 pump(Call& c, Track t) {
             continue;
         }
         auto m = result.msg;
-        if (result.result == 2 || result.result == QueueReply::win_event) return dispatch_sent_message(c, result, resume);
+        if (result.internal_message()) return dispatch_sent_message(c, result, resume);
         Popup* level = nullptr;
         for (auto& p : t->levels) if (p.popup == m.hwnd) level = &p;
         if (m.message == 0x12) {
