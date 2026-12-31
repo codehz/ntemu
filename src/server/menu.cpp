@@ -97,7 +97,7 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         item.state = (item.state & ~mask) | (flags & mask);
         return old;
     }
-    // Publish menu-relative rectangles with the same metrics used for drawing.
+    // Canonical classic extents only. UAH dimensions belong to the owner and its DPI.
     auto layout = [&] {
         bool popup = m->flags & 1;
         MenuColumns columns;

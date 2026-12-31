@@ -58,7 +58,7 @@ __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, void*, unsigned);
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 static int pixel_test, dark;
-static int bar_measured, popup_measured;
+static DWORD tab_widths[2], row_heights[4], columns[4], popup_width_px;
 static HANDLE child, context_target, dynamic, hover_menu, captured;
 static LONG_PTR context_point;
 static DWORD hover_start;
@@ -85,10 +85,16 @@ enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup };
 
 static void check_bar_pixels(HANDLE host, HANDLE bar) {
     long tab[4], client[2] = {0};
-    CHECK(GetMenuItemRect(host, bar, 0, tab) && ClientToScreen(host, client));
-    CHECK(tab[3] - tab[1] == 38 && tab[3] + 1 == client[1]);
+    // The hidden host has no UxTheme nonclient state before activation.
+    CHECK(GetMenuItemRect(host, bar, 0, tab) && tab[0] < tab[2]);
     HANDLE dc = GetWindowDC(host);
     CHECK(dc && DefWindowProcW(host, 0x86, 1, 0));
+    CHECK(GetMenuItemRect(host, bar, 0, tab) && ClientToScreen(host, client));
+    long second[4];
+    CHECK(GetMenuItemRect(host, bar, 1, second));
+    CHECK(tab_widths[0] && tab[2] - tab[0] == (long)tab_widths[0]);
+    CHECK(second[0] == tab[2] && second[2] - second[0] == (long)tab_widths[1]);
+    CHECK(tab[3] - tab[1] == 38 && tab[3] + 1 == client[1]);
     CHECK(GetPixel(dc, 300, tab[3]) == GetSysColor(4));
     if (!dark) {
         CHECK(GetPixel(dc, 300, tab[3] - 1) == 0xf2f2f2);
@@ -147,9 +153,16 @@ static void check_popup_theme(HANDLE dc) {
     CHECK(!close(theme));
 }
 
-static void check_popup_pixels(void) {
+static void check_popup_pixels(HANDLE hwnd) {
     HANDLE popup = GetCapture(), dc = GetWindowDC(popup);
     CHECK(popup && dc);
+    long row[4];
+    HANDLE menu = GetSubMenu(GetMenu(hwnd), 0);
+    for (int i = 0; i < 4; ++i) {
+        popup_rect(menu, i, row);
+        CHECK(row[3] - row[1] == (long)row_heights[i]);
+        CHECK(row[2] - row[0] == (long)popup_width_px);
+    }
     // 192 DPI, first row checked, third row disabled and under the pointer.
     check_popup_theme(dc);
     CHECK(ReleaseDC(popup, dc));
@@ -158,12 +171,27 @@ static void check_popup_pixels(void) {
 }
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
-    if (pixel_test && msg == 0x94) { // WM_UAHMEASUREMENUITEM: outputs in the guest packet
+    if ((pixel_test || inset_x != 3) && msg == 0x94) { // WM_UAHMEASUREMENUITEM
         LONG_PTR result = DefWindowProcW(hwnd, msg, wp, lp);
         const DWORD *measure = (const DWORD*)lp;
-        if (measure[0x38 / 4] == 0) {
-            if (measure[0x30 / 4] & 1) popup_measured = measure[4] && measure[0x4c / 4];
-            else bar_measured = measure[3] && measure[4] && measure[0x44 / 4];
+        DWORD index = measure[0x38 / 4];
+        if (!pixel_test) {
+            if ((measure[0x30 / 4] & 1) && index == 1) row_heights[1] = measure[4];
+            return result;
+        }
+        if (measure[0x30 / 4] & 1) {
+            CHECK(index < 4 && measure[4]);
+            row_heights[index] = measure[4];
+            DWORD width = measure[3] + 2 * 14; // two average menu characters at 192 DPI
+            for (int i = 0; i < 4; ++i) {
+                DWORD column = measure[0x3c / 4 + 2 * i];
+                if (column > columns[i]) columns[i] = column;
+                width += columns[i];
+            }
+            if (width > popup_width_px) popup_width_px = width;
+        } else {
+            CHECK(index < 2 && measure[3] && measure[4] == 38);
+            tab_widths[index] = measure[3];
         }
         return result;
     }
@@ -174,7 +202,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             CHECK(SetTimer(hwnd, 47, 20, 0));
         } else {
             CHECK(wp == 47);
-            check_popup_pixels();
+            check_popup_pixels(hwnd);
         }
         return 0;
     }
@@ -291,6 +319,7 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         CHECK(origin[0] + bounds[2] == rows[0][2] + inset_x - outline);
         CHECK(origin[1] + bounds[3] == rows[3][3] + inset_y - outline);
         long separator = rows[1][3] - rows[1][1];
+        if (outline) CHECK(separator == (long)row_heights[1]);
         CHECK(separator < rows[0][3] - rows[0][1] && separator < rows[2][3] - rows[2][1]);
         CHECK(!GetMenuItemRect(0, file, 4, invalid));
         timed_out = 1;
@@ -399,10 +428,12 @@ void mainCRTStartup(void) {
             CHECK(prefer && prefer(2) == 0); // ForceDark, previous mode Default.
         }
         HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc00000, 0, 0, 400, 300, 0, bar, instance, 0);
+        // The widest caption and shortcut belong to different rows.
+        CHECK(RemoveMenu(file, 103, 0) && AppendMenuW(file, 0, 103, L"E&xit\tAlt+F4"));
         CHECK(host && CheckMenuItem(file, 101, 8) == 0 && SetTimer(host, 46, 20, 0));
         check_bar_pixels(host, bar);
         CHECK(!TrackPopupMenuEx(file, 0x100, 30, 50, host, 0) && !pixel_test);
-        CHECK(bar_measured && popup_measured);
+        CHECK(columns[0] && columns[2] && columns[3] && row_heights[1] < row_heights[0]);
         CHECK(DestroyWindow(host));
         test_out("menu pixels ok\n");
         ExitProcess(0);
@@ -486,6 +517,10 @@ void mainCRTStartup(void) {
     DispatchMessageW(msg);
     CHECK(command == 103);
     command = 0;
+    // The first nonclient message initializes UxTheme on this hidden window.
+    // Query the new edge and hit the last pixel of the first tab.
+    CHECK(DefWindowProcW(hwnd, 0x86, 1, 0));
+    CHECK(GetMenuItemRect(hwnd, bar, 0, first));
     CHECK(PostMessageW(hwnd, ClickExit, 0, 0));
     DefWindowProcW(hwnd, 0xa1, 5, point(first[2] - 1, middle(first[1], first[3])));
     CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1));

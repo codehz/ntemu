@@ -7,6 +7,7 @@
 #include "image.hpp"
 #include "log.hpp"
 #include "menu.hpp"
+#include "menu_layout.hpp"
 #include "vm.hpp"
 #include <algorithm>
 
@@ -30,7 +31,7 @@ struct Menu {
 };
 struct Metrics {
     u32 index;
-    struct { int width, height; } size[4];
+    MenuRow::Size size[4];
     int columns[4];
     u32 flags;
 };
@@ -56,9 +57,11 @@ enum Message : u32 { Destroy = 0x90, Background, DrawItem, Init, MeasureItem, Nc
 struct Paint {
     WindowInfo owner, popup;
     Menu menu;
-    std::vector<MenuRow> rows;
-    std::vector<Metrics> metrics;
-    int columns[4]{};
+    MenuMeasuredLayout layout;
+    std::shared_ptr<MenuLayout> measuring;
+    WindowRect bounds;
+    int selected;
+    bool cues;
     WindowCompletion done;
     u32 saved;
 };
@@ -83,21 +86,32 @@ u64 send(Call& c, const Job& job, const WindowInfo& target, Message message, con
         auto view = user_view();
         if (!view || view->windows[u16(job->owner.hwnd)].handle != job->owner.hwnd ||
             (job->popup.hwnd && view->windows[u16(job->popup.hwnd)].handle != job->popup.hwnd) ||
-            !valid_menu(job->menu.handle) ||
+            !valid_menu(job->menu.handle) || view->menus[u16(job->menu.handle)].count !=
+                (job->measuring ? job->measuring : job->layout)->rows.size() ||
             !AddressSpace::get().readable(ptr, sizeof(Packet))) return finish(call, job, false);
         return next(call, result, *gp<Packet>(ptr));
     });
 }
 
+u64 complete(Call& c, const Job& job, bool success) {
+    if (!job->popup.hwnd) return finish(c, job, success);
+    return call_window_proc(c, job->popup, Destroy, 0, 0, [job, success](Call& call, u64) {
+        return finish(call, job, success);
+    });
+}
+
 u64 draw(Call& c, const Job& job, u32 index) {
-    if (index == job->rows.size()) {
-        if (!job->popup.hwnd) return finish(c, job, true);
-        return call_window_proc(c, job->popup, Destroy, 0, 0, [job](Call& call, u64) { return finish(call, job, true); });
-    }
-    auto& row = job->rows[index];
-    Draw packet{1, 0, row.id, 1, row.state, 0, job->menu.handle, job->menu.dc, row.rect,
-                row.data, job->menu, job->metrics[index]};
-    std::copy_n(job->columns, 4, packet.item.columns);
+    auto& bounds = job->bounds;
+    if (index == job->layout->rows.size() || bounds.left >= bounds.right) return complete(c, job, true);
+    auto& row = job->layout->rows[index];
+    WindowRect rect = bounds;
+    if (job->popup.hwnd) bounds.top = rect.bottom = rect.top + row.height;
+    else bounds.left = rect.right = std::min(rect.left + row.width, bounds.right);
+    u32 state = row.state | (job->selected == int(index) ? 1 : 0) | (job->cues ? 0 : 0x100);
+    Draw packet{1, 0, row.id, 1, state, 0, job->menu.handle, job->menu.dc, rect, row.data, job->menu, {}};
+    packet.item.index = index;
+    std::copy_n(row.size, 4, packet.item.size);
+    std::copy_n(job->layout->columns, 4, packet.item.columns);
     return send(c, job, job->owner, DrawItem, packet, [job, index](Call& call, u64, const Draw&) {
         return draw(call, job, index + 1);
     });
@@ -114,24 +128,38 @@ u64 background(Call& c, const Job& job) {
 }
 
 u64 measure(Call& c, const Job& job, u32 index) {
-    if (index == job->rows.size()) {
-        if (!job->popup.hwnd) return background(c, job);
-        return send(c, job, job->popup, NcPaint, job->menu, [job](Call& call, u64, const Menu&) {
-            return background(call, job);
-        });
-    }
-    Measure packet{1, 0, job->rows[index].id, 0, 0, 0, job->rows[index].data, job->menu, {}};
+    auto& layout = *job->measuring;
+    if (index == layout.rows.size()) return complete(c, job, true);
+    auto& row = layout.rows[index];
+    Measure packet{1, 0, row.id, 0, 0, 0, row.data, job->menu, {}};
+    std::copy_n(layout.columns, 4, packet.item.columns);
     packet.item.index = index;
     return send(c, job, job->owner, MeasureItem, packet, [job, index](Call& call, u64, const Measure& reply) {
         LOG_TRACE("[menu] UAH measure index=%u size=%ux%u columns=%d,%d,%d,%d", index, reply.width, reply.height,
                   reply.item.size[0].width, reply.item.size[1].width, reply.item.size[2].width, reply.item.size[3].width);
-        auto& m = job->metrics[index];
-        m.index = index;
+        auto& layout = *job->measuring;
+        auto& row = layout.rows[index];
+        if (!reply.height || reply.height > 65535 || reply.width > 65535 || (!job->popup.hwnd && !reply.width))
+            return complete(call, job, false);
+        row.width = reply.width;
+        row.height = reply.height;
         for (int i = 0; i < 4; ++i) {
             if (u32(reply.item.size[i].width) > 65535 || u32(reply.item.size[i].height) > 65535)
-                return finish(call, job, false);
-            m.size[i] = reply.item.size[i];
-            job->columns[i] = std::max(job->columns[i], m.size[i].width);
+                return complete(call, job, false);
+            row.size[i] = reply.item.size[i];
+            if (job->popup.hwnd) {
+                layout.columns[i] = std::max(layout.columns[i], row.size[i].width);
+                row.width += layout.columns[i];
+            }
+        }
+        if (job->popup.hwnd) {
+            // win32k adds the running column maxima to itemWidth and
+            // reserves two average menu characters outside those columns.
+            layout.width = std::max(layout.width, row.width + 2 * message_char_width(job->owner.dpi));
+            layout.height += row.height;
+        } else {
+            layout.width += row.width;
+            layout.height = std::max(layout.height, row.height);
         }
         return measure(call, job, index + 1);
     });
@@ -149,17 +177,16 @@ FrameMode frame_visual(const WindowInfo& w) {
     return window_frame(w, user_view()->frame_mode);
 }
 
-u64 paint_menu_theme(Call& c, const WindowInfo& owner, const std::shared_ptr<Surface>& s, u64 menu,
-                     std::vector<MenuRow> rows, WindowCompletion done, FrameClip clip, u32 dc) {
-    if (!theme_available() || !theme_module()) return done(c, 0);
-    auto job = std::make_shared<Paint>();
+static u64 begin(Call& c, const Job& job, const WindowInfo& owner, u64 hwnd, u64 menu,
+                 WindowCompletion done, FrameClip clip, u32 dc) {
+    if (!theme_available() || !theme_module() || owner.tid != t_self->tid) return done(c, 0);
     job->owner = owner;
-    bool popup = owner.hwnd != s->hwnd;
+    bool popup = owner.hwnd != hwnd;
     if (popup) {
         // USER32!DefWindowProcW forwards to NTDLL; pe_export skips forwarders.
         auto proc = pe_export(g_ntdll.base, "NtdllDefWindowProc_W");
         if (!proc) return done(c, 0);
-        job->popup.hwnd = s->hwnd;
+        job->popup.hwnd = hwnd;
         job->popup.pid = owner.pid;
         job->popup.tid = owner.tid;
         job->popup.dpi = owner.dpi;
@@ -169,16 +196,41 @@ u64 paint_menu_theme(Call& c, const WindowInfo& owner, const std::shared_ptr<Sur
     if (dc) {
         job->saved = begin_menu_dc(dc, owner.dpi);
         if (!job->saved) return done(c, 0);
-    } else dc = acquire_menu_dc(s->hwnd, true, owner.dpi);
+    } else dc = acquire_menu_dc(hwnd, true, owner.dpi);
     if (!dc) return done(c, 0);
     if (clip) clip_dc(dc, clip);
-    job->menu = {menu, dc, popup, 0};
+    u32 style = user_view()->menus[u16(menu)].flags & menu_style_mask;
+    job->menu = {menu, dc, style | u32(popup), 0};
     job->done = std::move(done);
-    job->metrics.resize(rows.size());
-    job->rows = std::move(rows);
     return send(c, job, job->owner, Init, job->menu, [job](Call& next, u64 result, const Menu&) {
         LOG_TRACE("[menu] UAH init menu=%lx popup=%u result=%lx", job->menu.handle, job->menu.flags, result);
-        return result ? measure(next, job, 0) : finish(next, job, false);
+        if (!result) return finish(next, job, false);
+        if (job->measuring) return measure(next, job, 0);
+        if (!job->popup.hwnd) return background(next, job);
+        return send(next, job, job->popup, NcPaint, job->menu, [job](Call& call, u64, const Menu&) {
+            return background(call, job);
+        });
     });
+}
+
+u64 measure_menu_theme(Call& c, const WindowInfo& owner, u64 hwnd, u64 menu, std::vector<MenuRow> rows,
+                       MenuLayoutCompletion done) {
+    auto job = std::make_shared<Paint>();
+    auto layout = job->measuring = std::make_shared<MenuLayout>();
+    layout->rows = std::move(rows);
+    return begin(c, job, owner, hwnd, menu, [layout, done = std::move(done)](Call& next, u64 ok) {
+        return done(next, ok ? layout : nullptr);
+    }, {}, 0);
+}
+
+u64 paint_menu_theme(Call& c, const WindowInfo& owner, const std::shared_ptr<Surface>& s, u64 menu,
+                     MenuMeasuredLayout layout, WindowRect bounds, int selected, bool cues,
+                     WindowCompletion done, FrameClip clip, u32 dc) {
+    auto job = std::make_shared<Paint>();
+    job->layout = std::move(layout);
+    job->bounds = bounds;
+    job->selected = selected;
+    job->cues = cues;
+    return begin(c, job, owner, s->hwnd, menu, std::move(done), clip, dc);
 }
 } // namespace nt

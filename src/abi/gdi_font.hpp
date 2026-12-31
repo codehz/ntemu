@@ -39,6 +39,7 @@ inline constexpr LogFont message_font(u32 dpi) {
 }
 // Win11 zh-CN NONCLIENTMETRICS uses the message face and size for menus.
 inline constexpr LogFont menu_font(u32 dpi) { return message_font(dpi); }
+inline constexpr int message_char_width(u32 dpi) { return font_px(7, dpi); }
 
 // Fixed stock slots following the system brushes, identical in every process.
 inline constexpr u32 message_font_slot = 64;

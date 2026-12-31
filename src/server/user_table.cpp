@@ -47,7 +47,7 @@ void init_metrics(UserShared& view, u16 dpi) {
         // Keep all plateaus ready: read-only guest mappings cannot fill them.
         // Scale the measured 96-DPI zh-CN cells, not the bitmap stock font.
         auto px = [scale](u32 n) { return i32((n*scale + 48)/96); };
-        view.dpi_info[row] = {row > 1, px(1), stock_font_handle(message_font_slot + row), px(7), px(17),
+        view.dpi_info[row] = {row > 1, px(1), stock_font_handle(message_font_slot + row), message_char_width(scale), px(17),
                               stock_font_handle(13 + 1),px(8),px(16),scaled_system_metric(scale),0};
     }
     sm[5] = sm[6] = 1; // border

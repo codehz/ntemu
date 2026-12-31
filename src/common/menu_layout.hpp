@@ -12,8 +12,8 @@ struct MenuColumns {
         if (left > caption) caption = left;
         if (right > shortcut) shortcut = right;
     }
-    int width(int gutter = menu_gutter) const {
-        return gutter + caption + (shortcut ? menu_gap + shortcut : 0) + menu_arrow;
+    int width() const {
+        return menu_gutter + caption + (shortcut ? menu_gap + shortcut : 0) + menu_arrow;
     }
 };
 constexpr u32 menu_info_action = 6;

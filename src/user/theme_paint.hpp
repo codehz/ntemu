@@ -12,10 +12,20 @@ u64 theme_module();
 struct MenuRow {
     u32 id, state;
     u64 data;
-    WindowRect rect;
+    struct Size { int width, height; } size[4]{};
+    int width = 0, height = 0;
 };
+struct MenuLayout {
+    std::vector<MenuRow> rows;
+    int columns[4]{};
+    int width = 0, height = 0;
+};
+using MenuMeasuredLayout = std::shared_ptr<const MenuLayout>;
+using MenuLayoutCompletion = std::function<u64(Call&, MenuMeasuredLayout)>;
+u64 measure_menu_theme(Call&, const WindowInfo&, u64 hwnd, u64 menu, std::vector<MenuRow>, MenuLayoutCompletion);
 // The owner receives UAH item messages. The popup owns its DC and nonclient
 // border; it has no application window procedure.
 u64 paint_menu_theme(Call&, const WindowInfo& owner, const std::shared_ptr<Surface>&, u64 menu,
-                     std::vector<MenuRow>, WindowCompletion, FrameClip clip = {}, u32 dc = 0);
+                     MenuMeasuredLayout, WindowRect bounds, int selected, bool cues, WindowCompletion,
+                     FrameClip clip = {}, u32 dc = 0);
 } // namespace nt
