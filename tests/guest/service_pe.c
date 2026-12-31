@@ -17,12 +17,16 @@ API HANDLE RegisterServiceCtrlHandlerExW(WORD*, Handler, void*);
 API BOOL SetServiceStatus(HANDLE, Status*);
 
 enum { STOPPED = 1, START_PENDING, STOP_PENDING, RUNNING };
+enum { SERVICE_WIN32_OWN_PROCESS = 0x10, SERVICE_WIN32_SHARE_PROCESS = 0x20 };
 static WORD name[] = L"NtemuTestService";
+static WORD shared_name[] = L"NtemuSharedService";
 static HANDLE registration;
+static WORD *service_name = name;
+static DWORD service_type = SERVICE_WIN32_OWN_PROCESS;
 
 static void report(DWORD state, DWORD error, const char* failure) {
     DWORD pending = state == START_PENDING || state == STOP_PENDING;
-    Status status = {0x10, state, state == RUNNING, error, 0, pending, pending ? 5000 : 0};
+    Status status = {service_type, state, state == RUNNING, error, 0, pending, pending ? 5000 : 0};
     if (!SetServiceStatus(registration, &status)) test_fail(failure, GetLastError());
 }
 
@@ -76,7 +80,7 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     (void)argv;
     HANDLE event = CreateEventA(0, 1, 0, 0);
     if (!event) test_fail("service_pe: CreateEvent failed\n", GetLastError());
-    registration = RegisterServiceCtrlHandlerExW(name, control, event);
+    registration = RegisterServiceCtrlHandlerExW(service_name, control, event);
     if (!registration) test_fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
     check_session();
@@ -107,14 +111,18 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     if (error) test_out("service_pe: stop event wait failed or timed out\n");
     report(STOPPED, error, "service_pe: STOPPED failed\n");
 }
-
+static void __stdcall shared_main(DWORD argc, WORD** argv) {
+    service_name = shared_name;
+    service_type = SERVICE_WIN32_SHARE_PROCESS;
+    service_main(argc, argv);
+}
 void mainCRTStartup(void) {
     WORD marker[2];
     if (GetEnvironmentVariableW(L"NTEMU_PE_CHILD", marker, 2) == 1) {
         check_session();
         ExitProcess(42);
     }
-    static Entry table[] = {{name, service_main}, {0, 0}};
+    static Entry table[] = {{name, service_main}, {shared_name, shared_main}, {0, 0}};
     if (!StartServiceCtrlDispatcherW(table))
         test_fail("service_pe: StartServiceCtrlDispatcherW failed\n", GetLastError());
     ExitProcess(0);

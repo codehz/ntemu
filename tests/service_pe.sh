@@ -27,6 +27,14 @@ if [ "$rc" -ne 0 ] || [ "$out" != 'service_pe ok' ]; then
     exit 1
 fi
 
+rc=0
+timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" S >"$work/shared-output" 2>&1 || rc=$?
+out=$(cat "$work/shared-output")
+if [ "$rc" -ne 0 ] || [ "$out" != 'service_pe shared ok' ]; then
+    printf 'FAIL service_pe shared (exit %s): %s\n' "$rc" "$out" >&2
+    exit 1
+fi
+
 python3 - "$ntemu" "$dir/service_client.exe" "$work" <<'PY'
 import os
 from pathlib import Path

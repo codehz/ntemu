@@ -91,7 +91,7 @@ static void check_events(void) {
     CHECK(CloseHandle(local));
 }
 
-static DWORD await_state(HANDLE service, DWORD target) {
+static DWORD await_state(HANDLE service, DWORD target, DWORD expect_type) {
     ProcessStatus info;
     DWORD need;
     for (unsigned i = 0; i < 200; ++i) {
@@ -99,7 +99,7 @@ static DWORD await_state(HANDLE service, DWORD target) {
         Status s = info.status;
         if (s.state == STOPPED && s.exit) fail("service exit code", s.exit);
         if (s.state == target) {
-            if (s.type != 0x10) fail("unexpected service type", s.type);
+            if (s.type != expect_type) fail("unexpected service type", s.type);
             if (target == RUNNING && !(s.controls & 1)) fail("STOP not accepted, controls", s.controls);
             if ((target == RUNNING) != (info.pid != 0)) fail("unexpected service PID", info.pid);
             return info.pid;
@@ -112,7 +112,8 @@ static DWORD await_state(HANDLE service, DWORD target) {
     fail(target == RUNNING ? "RUNNING timeout, last state" : "STOPPED timeout, last state", info.status.state);
 }
 
-static WORD name[] = L"NtemuTestService";
+static WORD own_name[] = L"NtemuTestService";
+static WORD shared_name[] = L"NtemuSharedService";
 static WORD display[] = L"Ntemu renamed test service";
 static WORD changed[] = L"Changed by B";
 
@@ -145,16 +146,18 @@ static void gate(const char* path) {
 void mainCRTStartup(void) {
     char* cmd = GetCommandLineA();
     char mode = cmd[test_strlen(cmd) - 1]; // Single-letter argument; basic invocation ends in .exe or quote.
+    WORD* name = mode == 'S' ? shared_name : own_name;
+    DWORD type = mode == 'S' ? 0x20 : 0x10;
     HANDLE scm = OpenSCManagerW(0, 0, 3); // CONNECT | CREATE_SERVICE
     if (!scm) fail("OpenSCManagerW", GetLastError());
     if (mode == 'A') {
         HANDLE held = OpenServiceW(scm, name, 5);
         CHECK(held);
-        DWORD pid = await_state(held, RUNNING);
+        DWORD pid = await_state(held, RUNNING, 0x10);
         gate("C:\\renamed");
         check_display(held, changed);
         gate("C:\\deleted");
-        if (await_state(held, RUNNING) != pid) fail("service PID changed", pid);
+        if (await_state(held, RUNNING, 0x10) != pid) fail("service PID changed", pid);
         if (OpenServiceW(scm, name, 4) || GetLastError() != 1060) fail("new open after B deletion", GetLastError());
         CHECK(CloseServiceHandle(held));
         CHECK(CloseServiceHandle(scm));
@@ -178,14 +181,14 @@ void mainCRTStartup(void) {
         ExitProcess(0);
     }
     // DELETE | START | STOP | QUERY_STATUS | CHANGE_CONFIG | QUERY_CONFIG
-    HANDLE service = CreateServiceW(scm, name, L"Ntemu test service", 0x10037, 0x10, 3, 1,
+    HANDLE service = CreateServiceW(scm, name, L"Ntemu test service", 0x10037, type, 3, 1,
                                     L"C:\\service_pe.exe", 0, 0, 0, L"LocalSystem", 0);
     if (!service) fail("CreateServiceW", GetLastError());
     rename_service(service, display);
     check_display(service, display);
 
     CHECK(StartServiceW(service, 0, 0));
-    check_sessions(await_state(service, RUNNING));
+    check_sessions(await_state(service, RUNNING, type));
     check_events();
     if (mode == 'L') {
         gate("C:\\observed");
@@ -199,7 +202,7 @@ void mainCRTStartup(void) {
     Status reply;
     if (ControlService(observer, 1, &reply) || GetLastError() != 5) fail("unauthorized stop", GetLastError());
     CHECK(ControlService(service, 1, &reply));
-    await_state(observer, STOPPED);
+    await_state(observer, STOPPED, type);
     CHECK(DeleteService(service));
     CHECK(CloseServiceHandle(service));
     if (OpenServiceW(scm, name, 4) || GetLastError() != 1072) fail("not marked for deletion", GetLastError());
@@ -216,6 +219,6 @@ void mainCRTStartup(void) {
         Sleep(25); // Dispatcher may still be exiting while marked for deletion.
     }
     CHECK(CloseServiceHandle(scm));
-    test_out("service_pe ok\n");
+    test_out(mode == 'S' ? "service_pe shared ok\n" : "service_pe ok\n");
     ExitProcess(0);
 }

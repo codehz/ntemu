@@ -202,9 +202,12 @@ nt_pe(theme_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/theme_host.pe"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/user/theme_host.c"
     COMPILE_OPTIONS -ffreestanding LIBS libntdll.a libadvapi32.a
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/common/theme_image.hpp")
+nt_pe(service_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/service_host.pe"
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/services/service_host.c"
+    COMPILE_OPTIONS -ffreestanding LIBS libadvapi32.a)
 
 # objcopy derives the ELF symbol names from the literal input basename.
-foreach(host font_host theme_host)
+foreach(host font_host theme_host service_host)
     set(object "${CMAKE_CURRENT_BINARY_DIR}/${host}.o")
     add_custom_command(OUTPUT "${object}"
         COMMAND "${NTEMU_OBJCOPY}" -I binary -O elf64-x86-64 -B i386:x86-64

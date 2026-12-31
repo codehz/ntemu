@@ -44,6 +44,7 @@ FILES = [
     "curl.exe", "Wldap32.dll", "crypt32.dll", "sspicli.dll", "cryptbase.dll", "dpapi.dll", "msasn1.dll",
     "secur32.dll", "normaliz.dll", "wintrust.dll", "bcrypt.dll", "bcryptprimitives.dll",
     "cryptsp.dll", "rsaenh.dll", "ncrypt.dll", "ntasn1.dll",
+    "keyiso.dll", "ncryptprov.dll", "ncryptsslp.dll", "schannel.dll", "dssenh.dll",
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",
     "zh-CN/KernelBase.dll.mui",
     "zh-CN/wininet.dll.mui", "zh-CN/iertutil.dll.mui", "zh-CN/winhttp.dll.mui",

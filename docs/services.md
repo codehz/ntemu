@@ -10,12 +10,14 @@ Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表�
 
 | 端点 | 宿主身份 | 可用范围 |
 | --- | --- | --- |
-| `NTSVCS` | LocalSystem | [SCM 管理接口](../src/services/scm_rpc.cpp)和独立 PE 服务的[调度器接口](../src/services/service_control.cpp) |
+| `NTSVCS` | LocalSystem | [SCM 管理接口](../src/services/scm_rpc.cpp)和受管 PE 服务的[调度器接口](../src/services/service_control.cpp) |
 | `LSASSPIRPC` | LocalSystem | [本地 SSPI 目录和有限的用户名查询](../src/services/lsa_rpc.cpp)。`LsaCall` 返回的两个字符串在接收进程内共用一块私有内存，释放 RPC 消息后仍有效，用 `LsaFreeReturnBuffer` 释放 |
 | `LSAPOLICYLOOKUP` | LocalSystem | 打开和关闭本地策略，查询 `PolicyAccountDomainInformation`（`NTEMU` 域名及机器 SID）。不提供完整 LSASS 或域认证 |
 | `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
 | `DNSRESOLVER` | NetworkService | [DNS 配置查询](../src/services/dns_rpc.cpp)（`Dnscache`）：网络信息和适配器列表，DNS 服务器来自宿主全局配置，不是完整 DNS 缓存服务 |
 | `NTEMU-WINHTTP` | LocalService | [自动代理决策](../src/services/winhttp_rpc.cpp)（`WinHttpAutoProxySvc`）。按调用进程取代理配置，慢速代理工作交给 worker，等待 PAC 下载不阻塞其他应用查询 SCM。配置与限制见[网络](network.md) |
+
+PE 服务也可以用 `RpcEpRegisterW` 和 `RpcEpUnregister` 发布和撤销本地端点。支持无对象 UUID 的 NDR32 `ncalrpc` 绑定，按接口和版本精确匹配，返回一个存活端点。登记者必须拥有监听端口，端口关闭或进程退出后原登记失效，同名新端口需要重新登记。不能覆盖表中的原生接口。
 
 ### LRPC 请求如何分发
 
@@ -29,8 +31,9 @@ SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 
 
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
-- **独立 PE 服务**：显式无参数启动限 `SERVICE_WIN32_OWN_PROCESS`、空账户或 `LocalSystem`、无 `ServiceDll` 且无依赖的可执行服务。SCM 通过 server 启动受管 PE，进程创建成功不等于 `SERVICE_RUNNING`。服务通过 Windows 调度器注册、报告状态并接收停止控制；SCM 监视进程退出。禁用服务不能启动，声明依赖的独立 PE 返回 `ERROR_SERVICE_DEPENDENCY_FAIL`，不会递归启动依赖。
-- **仅配置**：不满足执行条件的条目仍可能被查询或枚举。不支持共享 PE 宿主、服务 DLL 托管、驱动启动、账户密码、启动参数或 Windows 服务状态变更通知。不能把独立 PE 的停止控制推广到任意原生端点。
+- **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。无 `ServiceDll` 的可执行服务限空账户或 `LocalSystem` 且无依赖。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
+- **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 显式启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，不启动完整 LSASS。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
+- **仅配置**：其他服务 DLL 仍可查询或枚举。不支持通用 `svchost`、驱动启动、账户密码、启动参数或 Windows 服务状态变更通知。不能把受管 PE 的停止控制推广到任意原生端点。
 
 ## 宿主启动与退出
 

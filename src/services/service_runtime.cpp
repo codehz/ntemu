@@ -13,6 +13,14 @@ size_t service_index(const std::u16string& name) {
         if (!endpoints[i].service_name.empty() && key == endpoints[i].service_name) return i;
     return std::size(endpoints);
 }
+// The Win11 LSA service uses a private three-argument DLL entry. Only
+// substitute the managed host for the image's exact service contract.
+bool key_iso(const ServiceConfig& config) {
+    return config.type == 0x20 && upcase(config.name) == u"KEYISO" &&
+           upcase(config.account) == u"LOCALSYSTEM" && upcase(config.dependencies) == u"RPCSS" &&
+           upcase(config.image) == u"%SYSTEMROOT%\\SYSTEM32\\LSASS.EXE" &&
+           upcase(config.dll) == u"%SYSTEMROOT%\\SYSTEM32\\KEYISO.DLL";
+}
 } // namespace
 
 ServiceRuntime& service_runtime() {
@@ -173,19 +181,22 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
     auto key = upcase(config.name);
     if (index == std::size(endpoints)) {
         if (config.start == 4) return 1058;
-        if (config.type != 0x10 || !config.dll.empty() ||
+        if ((config.type != 0x10 && config.type != 0x20) ||
             (!config.account.empty() && upcase(config.account) != u"LOCALSYSTEM")) return 50;
         auto& instance = instances_.at(key);
         if (instance.exit_fd >= 0) return 1056;
-        if (!config.dependencies.empty()) return 1068;
+        const bool hosted = key_iso(config);
+        if (!hosted && !config.dll.empty()) return 50;
+        if (!hosted && !config.dependencies.empty()) return 1068;
         Instance process;
         process.handles = instance.handles;
         process.name = config.name;
-        auto s = client().launch_service(config.image, process.pid, process.exit_fd);
+        static const std::u16string host_image = u"C:\\Windows\\System32\\ntservice.exe";
+        auto s = client().launch_service(hosted ? host_image : config.image, process.pid, process.exit_fd);
         if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
-        process.status = {0x10, 2, 0, 0, 0, 0, 10000, process.pid};
+        process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
         process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        process.command = 0x51; // SERVICE_WIN32_OWN_PROCESS dispatch
+        process.command = config.type == 0x10 ? 0x51 : 0x50;
         instance = std::move(process);
         return 0;
     }

@@ -53,7 +53,7 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
             word(input, input.size() - 8) == process->pid && !word(input, input.size() - 4) &&
             upcase(name) == upcase(process->name) && process->status[1] == 2) {
             do { ++state.next_id; } while (!state.next_id || state.contexts.contains(state.next_id));
-            state.contexts.try_emplace(state.next_id, process->name, 0, 0x10, true);
+            state.contexts.try_emplace(state.next_id, process->name, 0, process->status[0], true);
             result = context(state, state.next_id);
             process->registered = true;
             error = 0;
@@ -65,7 +65,7 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
         if (handle && handle->status_only && process && handle->name == process->name) {
             auto& status = process->status;
             u32 previous = status[1], next = word(input, 24);
-            if (word(input, 20) != 0x10 || !next || next > 4 || previous == 1 ||
+            if (word(input, 20) != status[0] || !next || next > 4 || previous == 1 ||
                 (previous == 3 && next > 1 && next != 3) || (previous == 4 && next == 2)) error = 13;
             else {
                 std::memcpy(status.data(), input.data() + 20, 28);
@@ -119,7 +119,7 @@ NTSTATUS next_control(u64 caller, std::span<u8> output, u32& written) {
     out.w32(0); // service tag
     out.w32(10000);
     out.w32(0);
-    u32 arm = command == 0x51 ? 1 : 2;
+    u32 arm = command == 0x51 || command == 0x50 ? 1 : 2; // start arguments vs control data
     out.w32(arm);
     out.w32(arm); // non-encapsulated union discriminant
     out.w32(0); // no arguments or event data

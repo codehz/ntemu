@@ -31,6 +31,8 @@
 #ifndef MFD_NOEXEC_SEAL
 #define MFD_NOEXEC_SEAL 0x0008U
 #endif
+extern "C" const nt::u8 _binary_service_host_pe_start[], _binary_service_host_pe_end[];
+
 namespace nt {
 
 BootConfig g_config;
@@ -772,6 +774,11 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
     spec.console_decided = true;
     spec.managed_service = ap.managed_service;
+    if (spec.managed_service && spec.image == u"C:\\Windows\\System32\\ntservice.exe") {
+        spec.image_fd = ::memfd_create("ntemu-service", MFD_CLOEXEC);
+        auto size = _binary_service_host_pe_end - _binary_service_host_pe_start;
+        if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_service_host_pe_start, size) != size) _exit(70);
+    }
     boot_process(ids, spec, ap.auth, ap.parent_pid, ap.create_time, ap.inherited);
 }
 
