@@ -179,8 +179,11 @@ def verify_odd_pixels(path, ipc, rect):
         with screenshot(path) as (_, _, pixel):
             def at(i, j):
                 return pixel(2*x+i, 2*y+j)
-            if at(287, 191) != right:
+            if at(286, 190) != right:
                 return False
+            assert [at(i, 100) for i in (285, 286, 287)] == [right, right, green]
+            assert [at(200, j) for j in (189, 190, 191)] == [right, right, green]
+            assert at(287, 191) == green
             assert [at(i, 100) for i in (71, 72, 73)] == [red, green, red]
             assert [at(200, j) for j in (95, 96, 97)] == [right, green, right]
             return True

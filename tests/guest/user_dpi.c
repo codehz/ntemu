@@ -209,8 +209,12 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         fill(dc, 72, 73, 0x00ff00);
         if (odd) {
             Rect stripe = {0, 96, 288, 97};
+            // A one-pixel client-drawn outline must not grow when the
+            // compositor rounds both dimensions up to whole logical units.
+            Rect bottom = {0, 190, 287, 191}, edge = {286, 0, 287, 191};
             HANDLE brush = CreateSolidBrush(0x00ff00);
             CHECK(brush && FillRect(dc, &stripe, brush));
+            CHECK(FillRect(dc, &bottom, brush) && FillRect(dc, &edge, brush));
             CHECK(DeleteObject(brush));
         }
         if (!odd && paint.rect.left == 0 && paint.rect.top == 0 &&

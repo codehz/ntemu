@@ -28,7 +28,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 ## 调整缩放和外观
 
 - **X11/XWayland**：整个 X 屏幕共用 `Xft.dpi`，不按显示器分别缩放。后端监听 X 资源及 RandR 输出变化。`NTEMU_X11_DPI=192` 固定为 200%；若合成器已放大，可用 `96` 避免重复缩放。不要用显示器物理 DPI 推算桌面比例。
-- **原生 Wayland**：Per-Monitor 感知窗口跨输出时可收到 `WM_DPICHANGED`，应用决定是否采纳建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区。检查点击偏移时要区分窗口逻辑尺寸与缓冲区像素。
+- **原生 Wayland**：Per-Monitor 感知窗口跨输出时可收到 `WM_DPICHANGED`，应用决定是否采纳建议矩形。支持 viewporter 时按窗口 DPI 提交缓冲区。窗口尺寸换算为整数逻辑单位时，取整余量在右边框和下边框内侧消化，避免加粗描边。检查点击偏移时要区分窗口逻辑尺寸与缓冲区像素。
 - **应用兼容性**：通过清单或 API 声明 DPI 感知的应用可按目标 DPI 绘制；未声明的窗口按 96 DPI 绘制后放大。可用 `NTEMU_DPI_MODE=legacy` 强制按 96 DPI 绘制作对照。显式 `NTEMU_DISPLAY=headless` 时可设 `NTEMU_HEADLESS_DPI=192`，在 1920×1080 虚拟屏幕测试（可设 96–480）。
 - **文件对话框**：更新提取清单后，重新运行 `scripts/extract_rootfs.py` 并使用新实例。简体中文记事本的现代“打开”和“另存为”窗口支持切换目录、打开和另存文本、查看 BMP、JPEG、PNG 缩略图及详细信息，按 Esc 取消。文件右键菜单可重命名、查看属性、复制及确认删除，在目录空白处右键可粘贴。带钩子的 `GetOpenFileNameW` / `GetSaveFileNameW` 仍可使用经典界面，其高 DPI 工具栏图标可能很小。
 - **目录自动刷新**：现代“打开”对话框会跟踪当前本地目录的文件新增、重命名和删除，包括宿主对同一实例目录的操作。通知异步到达，无需按 F5；新文件仍须符合当前文件类型筛选条件。修改安装模板不会更新已创建的实例。

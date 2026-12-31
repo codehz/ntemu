@@ -16,15 +16,15 @@ inline int alpha_extent(const DisplayPacket& state, const DisplayPacket& pixels)
 }
 
 // Native Wayland buffers can gain or lose pixels in the round trip through
-// logical units. Keep a menu's trailing stroke intact, repeating or dropping
-// padding immediately before it. Ordinary windows extend their last pixel on
-// growth and keep that pixel on shrink. Damage edges use the same partition.
+// logical units. Keep the trailing frame intact, including at least the
+// outermost pixel for client-drawn outlines. Absorb rounding just inside
+// that edge. A one-pixel source has no interior sample to extend.
 struct BufferAxis {
     int src, dst, tail;
     bool native;
 
     BufferAxis(int from, int to, bool aligned, int border)
-        : src(from), dst(to), tail(border && std::min(from, to) > border ? border : int(from > to)),
+        : src(from), dst(to), tail(border > 0 && border < std::min(from, to) ? border : int(from > 1)),
           native(aligned) {}
 
     int direct() const { return src == dst ? src : std::min(src, dst) - tail; }

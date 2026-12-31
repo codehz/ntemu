@@ -160,14 +160,15 @@ struct DisplayBuffers {
         for (auto& slot : slots) slot.stale.add(d);
     }
 
-    int menu_border() const {
-        if (source_visual.role != WindowRole::Menu) return 0;
+    int buffer_border() const {
+        if (source_visual.role != WindowRole::Menu)
+            return frame_metrics(source_visual.style, source_visual.exstyle, source_dpi).border;
         // Classic menus have a single device-pixel outline. UxTheme scales it.
         return source_visual.color ? frame_px(1, source_dpi) : 1;
     }
 
     Damage aligned(Damage d, int w, int h) const {
-        int border = menu_border();
+        int border = buffer_border();
         BufferAxis x{width, w, true, border}, y{height, h, true, border};
         return {x.edge(d.left), y.edge(d.top), x.edge(d.right), y.edge(d.bottom)};
     }
@@ -180,7 +181,7 @@ struct DisplayBuffers {
                  slot.stale : Damage{0, 0, width, height};
         slot.visual = source_visual;
         slot.masked = false;
-        int border = menu_border();
+        int border = buffer_border();
         BufferAxis horizontal{width, w, native, border}, vertical{height, h, native, border};
         int left = horizontal.edge(d.left), right = horizontal.edge(d.right);
         int bottom = vertical.edge(d.bottom);
