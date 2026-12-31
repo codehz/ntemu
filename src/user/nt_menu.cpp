@@ -110,6 +110,9 @@ struct Bar {
     u32 flags;
     std::vector<Item> items;
     MenuMeasuredLayout layout;
+    // UxTheme can repaint on its own DC after forwarding WM_NCACTIVATE.
+    // Its PaintMenuBar call carries no activation flag.
+    mutable bool active;
 
     int width(size_t index) const {
         return layout ? layout->rows[index].width : items[index].width();
@@ -144,6 +147,7 @@ u64 with_bar(Call& c, const WindowInfo& w, std::function<u64(Call&, BarPtr)> don
     auto bar = std::make_shared<Bar>();
     bar->items = std::move(items);
     bar->menu = w.menu;
+    bar->active = user_view()->foreground == w.hwnd;
     bar->flags = user_view()->menus[u16(w.menu)].flags;
     if (!themed) return done(c, bar);
     bars[w.hwnd] = bar;
@@ -347,7 +351,7 @@ struct Popup {
         if (!layout) return classic(c, s, cues, std::move(done));
         // UAH draws in client coordinates inside the nonclient outline.
         WindowRect content{inset_x() - 1, inset_y() - 1, width - inset_x() - 1, height() - inset_y() - 1};
-        return paint_menu_theme(c, owner, s, menu, layout, content, selected, cues,
+        return paint_menu_theme(c, owner, s, menu, layout, content, {selected, cues},
             [this, s, cues, done = std::move(done)](Call& next, u64 painted) mutable {
                 if (!painted) return classic(next, s, cues, std::move(done));
                 finish_surface(*s, SurfaceUpdate::Menu, s->pixels[s->width / 2] | 0xff000000u);
@@ -1145,7 +1149,7 @@ static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, Wi
         cairo_fill(canvas.cr);
     }
     bounds.bottom = bottom;
-    return paint_menu_theme(c, w, s, w.menu, bar->layout, bounds, tab, cues,
+    return paint_menu_theme(c, w, s, w.menu, bar->layout, bounds, {tab, cues, bar->active},
         [w, s, done = std::move(done), clip, dc, bounds, cues](Call& next, u64 painted) mutable {
             if (!painted) {
                 bars.erase(w.hwnd);
@@ -1156,11 +1160,12 @@ static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, Wi
         }, clip, dc);
 }
 
-u64 draw_menu(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
+u64 draw_menu(Call& c, const WindowInfo& w, bool active, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
     auto f = frame_insets(w);
     WindowRect bounds{f.left, f.top - menu_bar_height(w.dpi), w.width - f.right, f.top};
     if (!theme_available()) return classic_bar(c, w, s, std::move(done), clip, bounds, false);
-    return with_bar(c, w, [w, s = std::move(s), done = std::move(done), clip, bounds](Call& next, BarPtr bar) mutable {
+    return with_bar(c, w, [w, active, s = std::move(s), done = std::move(done), clip, bounds](Call& next, BarPtr bar) mutable {
+        bar->active = active;
         return draw_bar(next, w, std::move(s), std::move(done), clip, 0, bounds, false, std::move(bar));
     });
 }

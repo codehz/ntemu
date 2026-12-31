@@ -23,9 +23,14 @@ struct MenuLayout {
 using MenuMeasuredLayout = std::shared_ptr<const MenuLayout>;
 using MenuLayoutCompletion = std::function<u64(Call&, MenuMeasuredLayout)>;
 u64 measure_menu_theme(Call&, const WindowInfo&, u64 hwnd, u64 menu, std::vector<MenuRow>, MenuLayoutCompletion);
+struct MenuPaintState {
+    int selected;
+    bool cues;
+    bool active = true;
+};
 // The owner receives UAH item messages. The popup owns its DC and nonclient
 // border; it has no application window procedure.
 u64 paint_menu_theme(Call&, const WindowInfo& owner, const std::shared_ptr<Surface>&, u64 menu,
-                     MenuMeasuredLayout, WindowRect bounds, int selected, bool cues, WindowCompletion,
+                     MenuMeasuredLayout, WindowRect bounds, MenuPaintState, WindowCompletion,
                      FrameClip clip = {}, u32 dc = 0);
 } // namespace nt

@@ -73,10 +73,10 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
     if (w.parent || (!m.border && !m.caption && !has_menu(w))) return done(c, 0);
     auto s = surface(w.hwnd);
     if (!s) return done(c, 0);
-    if (!m.border && !m.caption) return draw_menu(c, w, s, std::move(done), clip);
-    return paint_native_frame(c, w, active, [w, s, done = std::move(done), clip](Call& next, u64 result) mutable {
+    if (!m.border && !m.caption) return draw_menu(c, w, active, s, std::move(done), clip);
+    return paint_native_frame(c, w, active, [w, active, s, done = std::move(done), clip](Call& next, u64 result) mutable {
         if (!clip) s->frame_alpha = static_cast<FrameAlpha>(result);
-        if (has_menu(w)) return draw_menu(next, w, s, std::move(done), clip);
+        if (has_menu(w)) return draw_menu(next, w, active, s, std::move(done), clip);
         if (clip && frame_visual(w) == FrameMode::Composited) {
             for (auto r : *clip) present(*s, r.left, r.top, r.right-r.left, r.bottom-r.top);
         } else finish_surface(*s, SurfaceUpdate::Frame);

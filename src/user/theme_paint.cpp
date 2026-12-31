@@ -60,8 +60,7 @@ struct Paint {
     MenuMeasuredLayout layout;
     std::shared_ptr<MenuLayout> measuring;
     WindowRect bounds;
-    int selected;
-    bool cues;
+    MenuPaintState state;
     WindowCompletion done;
     u32 saved;
 };
@@ -107,7 +106,10 @@ u64 draw(Call& c, const Job& job, u32 index) {
     WindowRect rect = bounds;
     if (job->popup.hwnd) bounds.top = rect.bottom = rect.top + row.height;
     else bounds.left = rect.right = std::min(rect.left + row.width, bounds.right);
-    u32 state = row.state | (job->selected == int(index) ? 1 : 0) | (job->cues ? 0 : 0x100);
+    // ODS_INACTIVE affects the bar's ink for this paint only, not the cached
+    // item state or the command's availability (ODS_DISABLED).
+    u32 state = row.state | (job->state.selected == int(index) ? 1 : 0) |
+                (job->state.active ? 0 : 0x80) | (job->state.cues ? 0 : 0x100);
     Draw packet{1, 0, row.id, 1, state, 0, job->menu.handle, job->menu.dc, rect, row.data, job->menu, {}};
     packet.item.index = index;
     std::copy_n(row.size, 4, packet.item.size);
@@ -224,13 +226,12 @@ u64 measure_menu_theme(Call& c, const WindowInfo& owner, u64 hwnd, u64 menu, std
 }
 
 u64 paint_menu_theme(Call& c, const WindowInfo& owner, const std::shared_ptr<Surface>& s, u64 menu,
-                     MenuMeasuredLayout layout, WindowRect bounds, int selected, bool cues,
+                     MenuMeasuredLayout layout, WindowRect bounds, MenuPaintState state,
                      WindowCompletion done, FrameClip clip, u32 dc) {
     auto job = std::make_shared<Paint>();
     job->layout = std::move(layout);
     job->bounds = bounds;
-    job->selected = selected;
-    job->cues = cues;
+    job->state = state;
     return begin(c, job, owner, s->hwnd, menu, std::move(done), clip, dc);
 }
 } // namespace nt

@@ -86,6 +86,17 @@ static void popup_rect(HANDLE menu, DWORD index, long* r) {
 
 enum { CrossIntoChild = 0x8001, ClickExit, MeasurePopup, DismissBar };
 
+static int bar_ink(HANDLE dc, const long* tab) {
+    int ink = 255;
+    for (int y = tab[1]; y < tab[3] - 1; ++y) {
+        for (int x = tab[0]; x < tab[2]; ++x) {
+            int v = GetPixel(dc, x, y) & 255;
+            if (v < ink) ink = v;
+        }
+    }
+    return ink;
+}
+
 static void check_bar_pixels(HANDLE host, HANDLE bar) {
     long tab[4], client[2] = {0};
     // The hidden host has no UxTheme nonclient state before activation.
@@ -118,6 +129,12 @@ static void check_bar_pixels(HANDLE host, HANDLE bar) {
             rows += actual;
         }
         CHECK(rows > 10 && SelectObject(dc, old) == font && DeleteObject(font));
+        // WM_NCACTIVATE must recolor the same cached, still-enabled File tab.
+        CHECK(bar_ink(dc, tab) == 0);
+        CHECK(DefWindowProcW(host, 0x86, 0, 0));
+        CHECK(bar_ink(dc, tab) == 0x6d);
+        CHECK(DefWindowProcW(host, 0x86, 1, 0));
+        CHECK(bar_ink(dc, tab) == 0);
     }
     CHECK(ReleaseDC(host, dc));
 }

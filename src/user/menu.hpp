@@ -5,7 +5,7 @@
 #include "surface.hpp"
 namespace nt {
 u64 load_menu_resource(Call&, u64 module, u64 name, WindowCompletion);
-u64 draw_menu(Call&, const WindowInfo&, std::shared_ptr<Surface>, WindowCompletion, FrameClip clip = {});
+u64 draw_menu(Call&, const WindowInfo&, bool active, std::shared_ptr<Surface>, WindowCompletion, FrameClip clip = {});
 // Mouse: key == 0 and screen x. Keyboard: bare activation or a mnemonic.
 constexpr u32 menu_bar_key = 0xffff;
 u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key = 0);
