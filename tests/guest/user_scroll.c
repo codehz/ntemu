@@ -60,6 +60,8 @@ static ScrollInfo info(HANDLE bar) {
     return si;
 }
 
+static void drag_outside(HANDLE pane, int step);
+
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == 0xa1) ++nc_down;
     if (msg == 0x112 && ((wp & 0xfff0) == 0xf080 || (wp & 0xfff0) == 0xf070)) {
@@ -77,6 +79,10 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         }
     }
     if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
+    if (msg == 0x8003) {
+        drag_outside(hwnd, (int)wp);
+        return 0;
+    }
     if (msg == 0x8002) {
         HANDLE dc = GetWindowDC(hwnd);
         CHECK(GetPixel(dc, 191, 121) == track_color);
@@ -458,6 +464,28 @@ static void check_thumb(HANDLE dc, int vert, int start, int end) {
     }
 }
 
+// Run inside COMCTL32's modal loop. Move the real pointer as well as posting
+// the captured client move so TrackMouseEvent sees each boundary crossing.
+static void drag_outside(HANDLE pane, int step) {
+    static const int x[] = {182, -300, 191, -300}; // just outside, snap back, return, release outside
+    CHECK(GetCapture() == pane);
+    if (step) {
+        HANDLE dc = GetWindowDC(pane);
+        CHECK(dc && GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
+        CHECK(GetPixel(dc, 191, 233) != GetPixel(dc, 184, 233));
+        CHECK(ReleaseDC(pane, dc));
+        CHECK((GetScrollPos(pane, 1) > 0) == (step & 1));
+    }
+    if (step == 4) {
+        mouse(pane, 0x202, x[3], 121);
+        return;
+    }
+    int pt[] = {x[step], 121};
+    CHECK(ClientToScreen(pane, pt) && SetCursorPos(pt[0], pt[1]));
+    mouse(pane, 0x200, x[step], 121);
+    CHECK(PostMessageW(pane, 0x8003, step + 1, 0));
+}
+
 static void themed_bars(HANDLE pane) {
     HANDLE dc = GetWindowDC(pane);
     CHECK(dc);
@@ -488,6 +516,15 @@ static void themed_bars(HANDLE pane) {
     CHECK(tracks >= prior_tracks + 3); // Intermediate SB_THUMBTRACKs are not coalesced away.
     CHECK(style_changes == vertical_styles);
     motion(pane, 0, 20, 20);
+    motion(pane, 7, 191, 25);
+    CHECK(PostMessageW(pane, 0x8003, 0, 0));
+    press(pane, 7, 191, 25);
+    MSG leave;
+    CHECK(PeekMessageW(&leave, pane, 0x2a2, 0x2a2, 1));
+    DispatchMessageW(&leave);
+    CHECK(!PeekMessageW(&leave, pane, 0x2a2, 0x2a2, 1));
+    CHECK(GetPixel(dc, 191, 8) == GetPixel(dc, 184, 8));
+    CHECK(GetPixel(dc, 191, 233) == GetPixel(dc, 184, 233));
     ScrollInfo si = {sizeof(si), 7, 0, 99, 20, 40};
     CHECK(SetScrollInfo(pane, 0, &si, 1) == 40);
     CHECK(GetPixel(dc, 91, 233) != GetPixel(dc, 45, 233));

@@ -172,6 +172,7 @@ void Presentation::change_capture(Server& srv, NtSession& session, u64 next) {
         capture_surface = surface;
     }
     if (old) post(session, old, 0x215, 0, next);
+    if (old) check_leave(session);
 }
 
 void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
@@ -182,22 +183,29 @@ void Presentation::cancel_menu(Server& srv, NtSession& session, u64 owner) {
         change_capture(srv, session, 0);
 }
 
+void Presentation::check_leave(NtSession& session) {
+    if (!leave_target.hwnd || leave_target == pointer) return;
+    // During a nonclient drag the owner receives client moves, not new
+    // WM_NCMOUSEMOVEs that could restore hover. Keep its leave armed until
+    // capture ends, but retain the real hit for release and drag snap-back.
+    if (leave_target.nonclient && leave_target.hwnd == capture) return;
+    post(session, leave_target.hwnd, leave_target.nonclient ? 0x2a2 : 0x2a3);
+    leave_target = {};
+}
+
 void Presentation::point_at(NtSession& session, u64 hwnd, int hit) {
-    if (!hit) hwnd = 0;
-    bool nonclient = hit > 1;
-    if (pointer.hwnd == hwnd && pointer.nonclient == nonclient) return;
-    if (pointer.track_leave) post(session, pointer.hwnd, pointer.nonclient ? 0x2a2 : 0x2a3);
-    pointer = {hwnd, nonclient};
+    pointer = {hit ? hwnd : 0, hit > 1};
+    check_leave(session);
 }
 
 WindowReply Presentation::track_mouse(NtSession& session, Conn& conn, const WindowRequest& req) {
     constexpr u32 leave = 2, nonclient = 0x10, query = 0x40000000, cancel = 0x80000000;
     WindowReply reply;
     if (req.value & query) {
-        auto* w = session.windows.get(pointer.hwnd);
-        if (pointer.track_leave && w && w->tid == conn.tid) {
-            reply.window.hwnd = pointer.hwnd;
-            reply.value = leave | (pointer.nonclient ? nonclient : 0);
+        auto* w = session.windows.get(leave_target.hwnd);
+        if (w && w->tid == conn.tid) {
+            reply.window.hwnd = leave_target.hwnd;
+            reply.value = leave | (leave_target.nonclient ? nonclient : 0);
         }
         return reply;
     }
@@ -206,10 +214,15 @@ WindowReply Presentation::track_mouse(NtSession& session, Conn& conn, const Wind
     if (!w || !session.windows.on_desktop(hwnd, conn.thread->desktop)) reply.error = 1400;
     else if (w->tid != conn.tid) reply.error = 5;
     else if (req.value & leave) {
-        bool nc = req.value & nonclient;
-        if (pointer.hwnd == hwnd && pointer.nonclient == nc) pointer.track_leave = !(req.value & cancel);
-        // A queued move can reach the control after the pointer has already left.
-        else if (!(req.value & cancel)) post(session, hwnd, nc ? 0x2a2 : 0x2a3);
+        PointerTarget target{hwnd, bool(req.value & nonclient)};
+        if (req.value & cancel) {
+            if (leave_target == target) leave_target = {};
+        } else if (target == pointer || target == leave_target) {
+            leave_target = target;
+        } else {
+            // A queued move can reach the control after the pointer has already left.
+            post(session, hwnd, target.nonclient ? 0x2a2 : 0x2a3);
+        }
     } else reply.error = 50; // Timed TME_HOVER is not supported.
     return reply;
 }

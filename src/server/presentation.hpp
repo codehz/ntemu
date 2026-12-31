@@ -70,8 +70,10 @@ private:
     bool cursor_outside = false; // Wayland leave has no global coordinates.
     struct PointerTarget {
         u64 hwnd = 0;
-        bool nonclient = false, track_leave = false;
-    } pointer;
+        bool nonclient = false;
+        bool operator==(const PointerTarget&) const = default;
+    } pointer, leave_target;
+    void check_leave(NtSession&);
     void point_at(NtSession&, u64 hwnd, int hit);
     WindowReply track_mouse(NtSession&, Conn&, const WindowRequest&);
     struct Click {
