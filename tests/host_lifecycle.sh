@@ -194,10 +194,14 @@ def startup():
     anchor = launch('P', executable=str(private))
     until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
     server = one('server')
+    # The anchor has already started the session's CSR, but not SCM.
+    before = hosts()
+    check(len(before) == 1 and next(iter(before))[0] == 'csr', f'unexpected anchor hosts: {before}')
     private.chmod(0o600)
     try:
         error = finish(launch('C'))
-        check(not hosts(), 'failed host still running')
+        after = hosts()
+        check(after == before, f'host set changed after failed exec: {before} -> {after}')
     finally:
         private.chmod(0o700)
     new = observe()
