@@ -145,6 +145,20 @@ void mainCRTStartup(void) {
         test_fail("registry: enumerate-only value access\n", 61);
     CloseHandle(h);
 
+    static WCHAR profile[] = L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList";
+    USTR list = wstr(profile), user = wstr(kUserSid), image = wstr(L"ProfileImagePath");
+    OA poa = {sizeof(OA), 0, 0, &list, 0x40, 0, 0, 0};
+    HANDLE parent_profile;
+    if (NtOpenKey(&parent_profile, 0x20019, &poa)) test_fail("registry: profile list\n", 63);
+    poa.RootDirectory = parent_profile;
+    poa.ObjectName = &user;
+    if (NtOpenKey(&h, 1, &poa) || NtQueryValueKey(h, &image, 2, buf, sizeof(buf), &ret) ||
+        ret != 12 + sizeof(L"C:\\Users\\user") || buf[4] != 2 ||
+        !bytes_eq(buf + 12, (const unsigned char*)L"C:\\Users\\user", ret - 12))
+        test_fail("registry: profile path\n", 64);
+    CloseHandle(h);
+    CloseHandle(parent_profile);
+
     static WCHAR syspath[] = L"\\Registry\\Machine\\System";
     USTR su = wstr(syspath);
     OA soa = {sizeof(OA), 0, 0, &su, 0x40, 0, 0, 0};

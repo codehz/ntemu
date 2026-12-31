@@ -20,6 +20,7 @@ constexpr u64 kUserSoftware = kNamespace | 6;
 constexpr u64 kClasses = kNamespace | 7;
 constexpr u64 kClassesLink = kNamespace | 8;
 constexpr u64 kClassesWow = kNamespace | 9;
+constexpr u64 kProfile = kNamespace | 10;
 
 NTSTATUS load_security(HiveView& view, u32 cell, Delta& d) {
     std::span<const u8> sd;
@@ -221,6 +222,23 @@ NTSTATUS Tree::init(const std::string& root) {
     if (!ok(status)) return status;
     status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, kCurrentUserSid);
     if (!ok(status)) return status;
+
+    // Offline images have a default hive but no ProfileList entry for the
+    // interactive SID. ProfAPI expands per-user folders through this key.
+    u64 profiles, existing_profile;
+    if (ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, profiles)) &&
+        child(profiles, kCurrentUserSid, existing_profile) == st::OBJECT_NAME_NOT_FOUND) {
+        auto& profile = add_synthetic(kProfile, profiles, kCurrentUserSid);
+        auto& parent = baseline_.at(profiles);
+        profile.security = parent.security;
+        parent.children[fold(kCurrentUserSid)] = kProfile;
+        constexpr char16_t path[] = u"C:\\Users\\user";
+        auto& image = profile.values.emplace_back();
+        image.name = u"ProfileImagePath";
+        image.type = 2; // REG_EXPAND_SZ
+        image.data.resize(sizeof(path));
+        std::memcpy(image.data.data(), path, sizeof(path));
+    }
 
     const auto& children = baseline_.at(kMachine).children;
     auto system_it = children.find(fold(u"SYSTEM"));
