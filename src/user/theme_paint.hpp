@@ -12,16 +12,26 @@ u64 theme_module();
 struct MenuRow {
     u32 id, state;
     u64 data;
+    size_t first; // First item of this popup column or menu bar line.
     struct Size { int width, height; } size[4]{};
     int width = 0, height = 0;
+    int columns[4]{}; // UAH maxima on the first item of each popup column.
+    WindowRect rect{}; // Relative to the content origin, without frame padding.
 };
 struct MenuLayout {
     std::vector<MenuRow> rows;
-    int columns[4]{};
+    bool themed = false;
     int width = 0, height = 0;
+    int hit(int x, int y) const {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            auto r = rows[i].rect;
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return int(i);
+        }
+        return -1;
+    }
 };
 using MenuMeasuredLayout = std::shared_ptr<const MenuLayout>;
-using MenuLayoutCompletion = std::function<u64(Call&, MenuMeasuredLayout)>;
+using MenuLayoutCompletion = std::function<u64(Call&, std::shared_ptr<MenuLayout>)>;
 u64 measure_menu_theme(Call&, const WindowInfo&, u64 hwnd, u64 menu, std::vector<MenuRow>, MenuLayoutCompletion);
 struct MenuPaintState {
     int selected;

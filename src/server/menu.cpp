@@ -6,7 +6,7 @@ namespace nt::server {
 // Each nonempty menu owns one block. Only offsets, never server pointers,
 // enter the shared desktop. The parent link keeps command searches acyclic.
 u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
-                           const UserMenuItem& v, const std::u16string& text) {
+                           const UserMenuItem& v, const std::u16string& text, u64& reflow) {
     auto valid = [&](u64 h) {
         return h && view_->entries[u16(h)].owner == pid && offset(h, UserShared::menu_type);
     };
@@ -98,20 +98,38 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
         return old;
     }
     // Canonical classic extents only. UAH dimensions belong to the owner and its DPI.
+    auto old_rows = menu_row_count(items, m->count);
     auto layout = [&] {
         bool popup = m->flags & 1;
-        MenuColumns columns;
-        if (popup) for (u32 i = 0; i < m->count; ++i)
-            columns.include(items[i].caption_width, items[i].shortcut_width);
-        int x = popup ? menu_inset : 0, y = x;
-        for (u32 i = 0; i < m->count; ++i) {
-            auto& entry = items[i];
-            entry.x = x;
-            entry.y = y;
-            entry.width = popup ? columns.width() : menu_tab_width(entry.caption_width);
-            entry.height = popup ? menu_row_height(entry.type & 0x800) : menu_item_height(96);
-            if (popup) y += entry.height;
-            else x += entry.width;
+        if (menu_row_count(items, m->count) != old_rows) reflow = m->handle;
+        int x = popup ? menu_inset : 0, y = popup ? menu_inset : 0;
+        for (u32 first = 0; first < m->count;) {
+            // A break flag on the first item of a column or line is its start.
+            u32 end = first + 1;
+            while (end < m->count && !(items[end].type & menu_break_mask)) ++end;
+            auto column_width = [&] {
+                MenuColumns columns;
+                for (u32 i = first; i < end; ++i) columns.include(items[i].caption_width, items[i].shortcut_width);
+                return columns.width();
+            };
+            int width = popup ? column_width() : 0;
+            for (u32 i = first; i < end; ++i) {
+                auto& entry = items[i];
+                entry.x = x;
+                entry.y = y;
+                entry.width = popup ? width : menu_tab_width(entry.caption_width);
+                entry.height = popup ? menu_row_height(entry.type & 0x800) : menu_item_height(96);
+                if (popup) y += entry.height;
+                else x += entry.width;
+            }
+            if (popup) {
+                x += width + menu_column_gap;
+                y = menu_inset;
+            } else {
+                x = 0;
+                y += menu_item_height(96);
+            }
+            first = end;
         }
     };
     if (action == 4 || action == 5) {
@@ -164,5 +182,13 @@ u32 UserTable::change_menu(u64 pid, u64 handle, u32 action, u32 pos, u32 flags,
     if (insert) ++m->count;
     if (insert || (flags & 0x150)) layout();
     return 1;
+}
+
+u32 UserTable::menu_rows(u64 handle) const {
+    if (!handle || !offset(handle, UserShared::menu_type)) return 1;
+    auto& m = view_->menus[static_cast<u16>(handle)];
+    if (!m.items) return 1;
+    auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(view_) + m.items);
+    return menu_row_count(items, m.count);
 }
 }  // namespace nt::server

@@ -55,6 +55,11 @@ nt_case(user_layout "user_layout ok")
 nt_case(user_timer "user_timer ok")
 nt_case(user_callback "user_callback ok")
 nt_case(user_menu "user_menu ok")
+nt_scenario(guest.user_menu.breaks LABELS guest INPUTS guest_user_menu TIMEOUT 30
+    COMMAND ${assert_case} user_menu "--expect=user_menu breaks ok" -- --breaks)
+nt_scenario(guest.user_menu.breaks-aero LABELS guest INPUTS guest_user_menu TIMEOUT 30
+    ENVIRONMENT NTEMU_THEME=1
+    COMMAND ${assert_case} user_menu "--expect=user_menu breaks ok" -- --breaks --aero)
 nt_case(user_shortcut "user_shortcut ok")
 nt_case(user_class "user_class ok")
 nt_case(user_atoms "user_atoms ok")

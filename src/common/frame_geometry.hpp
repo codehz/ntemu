@@ -91,11 +91,14 @@ constexpr FrameInsets frame_insets(u32 style, u32 exstyle, u32 dpi = 96) {
 constexpr bool has_menu(const WindowInfo& w) {
     return w.menu && (w.style & 0xc0000000u) != 0x40000000u;
 }
+constexpr int menu_bar_extent(const WindowInfo& w) {
+    return int(w.menu_rows) * menu_item_height(w.dpi) + 1;
+}
 constexpr int scroll_thickness = 17;
 constexpr u32 horizontal_scroll = 0x100000, vertical_scroll = 0x200000;
 constexpr FrameInsets frame_insets(const WindowInfo& w) {
     auto frame = frame_insets(w.style, w.exstyle, w.dpi);
-    if (has_menu(w)) frame.top += menu_bar_height(w.dpi);
+    if (has_menu(w)) frame.top += menu_bar_extent(w);
     if (w.style & vertical_scroll) frame.right += frame_px(scroll_thickness, w.dpi);
     if (w.style & horizontal_scroll) frame.bottom += frame_px(scroll_thickness, w.dpi);
     return frame;
@@ -165,7 +168,7 @@ inline int frame_hit_test(const WindowInfo& w, int screen_x, int screen_y, Frame
     int offset = m.maximized ? m.caption : 0;
     if (int edge = frame_edge(m, w.width, w.height - offset, x, y - offset)) return edge;
     if (y >= b + m.caption) {
-        if (has_menu(w) && y < b + m.caption + menu_bar_height(w.dpi)) return 5;
+        if (has_menu(w) && y < b + m.caption + menu_bar_extent(w)) return 5;
         int thickness = frame_px(scroll_thickness, w.dpi);
         bool v = (w.style & vertical_scroll) && right <= b + thickness;
         bool h = (w.style & horizontal_scroll) && bottom <= b + thickness;

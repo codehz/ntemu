@@ -7,6 +7,7 @@
 #include "window_call.hpp"
 #include "window_class.hpp"
 #include "menu.hpp"
+#include "menu_layout.hpp"
 #include "position.hpp"
 #include "csr.hpp"
 #include "abi/user_shared.hpp"
@@ -193,7 +194,14 @@ u64 create_window(Call& c, u64 loaded_menu = 0) {
             return handle ? create_window(next, handle) : 0;
         });
     }
-    if (has_menu(w) && !valid_menu(w.menu)) return fail(1401);
+    if (has_menu(w)) {
+        if (!valid_menu(w.menu)) return fail(1401);
+        // resolve_initial_bounds runs before the server creates the window.
+        auto shared = user_view();
+        auto& menu = shared->menus[u16(w.menu)];
+        auto items = reinterpret_cast<const UserMenuItem*>(reinterpret_cast<const u8*>(shared) + menu.items);
+        w.menu_rows = menu_row_count(items, menu.count);
+    }
     w.dpi_context = current_dpi_context();
     w.dpi = current_dpi();
     if (auto error = resolve_initial_bounds(w)) return fail(error);

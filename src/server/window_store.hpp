@@ -34,6 +34,7 @@ public:
     bool paints_before(u64 hwnd, u64 other) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
     bool dirty_tree(const UserTable&, u64 hwnd) const;
+    void refresh_menu_rows(UserTable&, u64 menu);
     WindowPlacement placement(const WindowInfo& w) const;
 
 private:
@@ -62,6 +63,7 @@ private:
     u64 next_drop_ = 0;
     Order roots_, messages_;
     Order& siblings(u64 parent);
+    void update_descendants(UserTable&, const Node&);
     void destroy(UserTable&, u64 hwnd, WindowChanges* changes = nullptr);
 };
 

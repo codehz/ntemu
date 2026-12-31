@@ -328,6 +328,7 @@ NTSYS(NtUserSetWindowPlacement) {
     normal.style = current.window.style & ~(minimized | maximized);
     normal.exstyle = current.window.exstyle;
     normal.menu = current.window.menu;
+    normal.menu_rows = current.window.menu_rows;
     normal.x = r.left;
     normal.y = r.top;
     normal.width = i32(width);

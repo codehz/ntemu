@@ -7,6 +7,7 @@ inline void write_window(BufOut& out, const WindowInfo& w, bool binding = true) 
     for (u64 v : {w.hwnd, w.parent, w.owner, w.pid, w.tid, w.instance, w.proc, w.menu, w.userdata}) out.w64(v);
     for (u32 v : {w.atom, w.style, w.exstyle, w.fnid, w.class_style}) out.w32(v);
     out.w32(w.dpi);
+    out.w32(w.menu_rows);
     out.w32(w.dpi_context);
     out.w64(w.class_instance);
     if (binding) {
@@ -33,7 +34,9 @@ inline WindowInfo read_window(BufIn& in, bool binding = true) {
         *p = in.r64();
     for (auto p : {&w.atom, &w.style, &w.exstyle, &w.fnid, &w.class_style}) *p = in.r32();
     w.dpi = in.r32();
+    w.menu_rows = in.r32();
     w.dpi_context = in.r32();
+    if (!w.menu_rows || w.menu_rows > 128) in.ok = false;
     if (!w.dpi || w.dpi > 65535) in.ok = false;
     w.class_instance = in.r64();
     if (binding) {

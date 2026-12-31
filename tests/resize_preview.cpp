@@ -68,6 +68,13 @@ static void check_mask(int dpi) {
             assert(hit(w-1, 0) == 20 && hit(e, f.top-1) == 5);
             assert(hit(e, f.top) == 1 && hit(w-1-e, f.top) == 7 && hit(e, h-1-e) == 6);
             if (edge) assert(hit(0, f.top) == 18 && hit(w/2, caption_height(dpi)) == 18);
+            auto multi = wmax;
+            multi.menu_rows = 3;
+            multi.height += 2 * menu_item_height(dpi);
+            auto rows = frame_insets(multi);
+            assert(rows.top == f.top + 2 * menu_item_height(dpi));
+            assert(frame_hit_test(multi, e, rows.top - 1, mode) == 5);
+            assert(frame_hit_test(multi, e, rows.top, mode) == 1);
         }
     }
 }

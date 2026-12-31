@@ -59,6 +59,9 @@ __declspec(dllimport) int GetDIBits(HANDLE, HANDLE, unsigned, unsigned, void*, v
 __declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 __declspec(dllimport) long GetWindowLongW(HANDLE, int);
 __declspec(dllimport) long SetWindowLongW(HANDLE, int, long);
+__declspec(dllimport) BOOL DrawMenuBar(HANDLE);
+typedef struct { long x, y; } MenuPoint;
+__declspec(dllimport) int MenuItemFromPoint(HANDLE, HANDLE, MenuPoint);
 static int bar_draws;
 static int pixel_test, dark;
 static DWORD tab_widths[2], row_heights[4], columns[4], popup_width_px;
@@ -72,6 +75,8 @@ static int timed_out;
 static int close_requests;
 static HANDLE measuring;
 static long measured_width;
+static int breaks, break_line, break_count, break_draws, break_init, break_themed;
+static HANDLE break_popup;
 
 static LONG_PTR point(long x, long y) {
     return (WORD)x | ((LONG_PTR)(WORD)y << 16);
@@ -360,6 +365,51 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         timed_out = 1;
         CHECK(EndMenu());
     }
+    if (breaks && msg == 0x93 && ((const HANDLE*)lp)[0] == break_popup) {
+        // Original UxTheme may decline a menu with explicit column breaks.
+        LONG_PTR accepted = DefWindowProcW(hwnd, msg, wp, lp);
+        ++break_init;
+        break_themed = accepted != 0;
+        return accepted;
+    }
+    if (breaks && msg == 0x92 && (((const DWORD*)lp)[0x50 / 4] & 1)) ++break_draws;
+    if (msg == 0x113 && wp == 51) {
+        CHECK(KillTimer(hwnd, wp));
+        HANDLE popup = GetCapture();
+        CHECK(popup);
+        long rows[5][4], origin[2] = {0}, bounds[4];
+        CHECK(GetClientRect(popup, bounds) && ClientToScreen(popup, origin));
+        for (int i = 0; i < break_count; ++i) popup_rect(break_popup, i, rows[i]);
+        // Columns share a top; rows stack within their own column.
+        CHECK(rows[1][1] == rows[0][3] && rows[1][0] == rows[0][0]);
+        CHECK(rows[2][1] == rows[0][1] && rows[2][0] > rows[1][2]);
+        CHECK(rows[2][2] - rows[2][0] != rows[0][2] - rows[0][0]);
+        if (break_count > 3) CHECK(rows[3][1] == rows[2][3] && rows[3][0] == rows[2][0]);
+        if (break_count > 4) CHECK(rows[4][1] == rows[3][3] && rows[4][3] > rows[1][3]);
+        int outline = inset_x == 3 ? 0 : 1;
+        CHECK(rows[0][0] == origin[0] + inset_x - outline);
+        CHECK(rows[2][2] + inset_x - outline == origin[0] + bounds[2]);
+        int last = break_count == 5 ? 4 : 1;
+        CHECK(rows[last][3] + inset_y - outline == origin[1] + bounds[3]);
+        MenuPoint pt = {middle(rows[0][0], rows[0][2]), middle(rows[0][1], rows[0][3])};
+        CHECK(MenuItemFromPoint(0, break_popup, pt) == 0);
+        pt.x = middle(rows[2][0], rows[2][2]);
+        CHECK(MenuItemFromPoint(0, break_popup, pt) == 2);
+        if (break_count == 3)
+            CHECK(MenuItemFromPoint(0, break_popup, (MenuPoint){pt.x, rows[1][1]}) == -1);
+        pt.x = rows[1][2] + 1;
+        CHECK(MenuItemFromPoint(0, break_popup, pt) == -1);
+        // MENUBARBREAK draws a divider in the gap; MENUBREAK leaves it bare.
+        HANDLE dc = GetDC(popup);
+        CHECK(dc);
+        int line = 0;
+        for (long x = rows[1][2] - origin[0]; x < rows[2][0] - origin[0]; ++x)
+            line += GetPixel(dc, x, middle(rows[0][1], rows[0][3]) - origin[1]) == GetSysColor(16);
+        CHECK(ReleaseDC(popup, dc));
+        if (break_line) CHECK(line > 0);
+        else CHECK(line == 0);
+        CHECK(PostMessageW(popup, 0x202, 0, point(rows[2][0] - origin[0], pt.y - origin[1])));
+    }
     if (msg == 0x111) {
         CHECK(lp == 0);
         command = wp;
@@ -383,6 +433,81 @@ static long popup_width(HANDLE hwnd, HANDLE menu, const WORD* text) {
     CHECK(measured_width > 0 && RemoveMenu(menu, 301, 0));
     measuring = 0;
     return measured_width;
+}
+
+static void check_breaks(Create create, Create popup, Query destroy) {
+    if (inset_x != 3) CHECK(LoadLibraryW(L"uxtheme.dll"));
+    HANDLE bar = create();
+    HANDLE sub[3] = {popup(), popup(), popup()};
+    CHECK(bar && sub[0] && sub[1] && sub[2]);
+    for (int i = 0; i < 3; ++i) CHECK(AppendMenuW(sub[i], 0, 601 + i, L"&Command"));
+    CHECK(AppendMenuW(bar, 0x10, (ULONG_PTR)sub[0], L"&X"));
+    CHECK(AppendMenuW(bar, 0x10 | 0x40, (ULONG_PTR)sub[1], L"&Longer tools"));
+    CHECK(AppendMenuW(bar, 0x10 | 0x20, (ULONG_PTR)sub[2], L"&Edit"));
+    HANDLE hwnd = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 40, 70, 400, 300, 0, 0, instance, 0);
+    CHECK(hwnd);
+    long client[4], tabs[3][4];
+    CHECK(GetClientRect(hwnd, client));
+    long bare = client[3] - client[1];
+    CHECK(SetMenu(hwnd, bar) && DrawMenuBar(hwnd));
+    CHECK(DefWindowProcW(hwnd, 0x86, 1, 0));
+    for (int i = 0; i < 3; ++i) CHECK(GetMenuItemRect(hwnd, bar, i, tabs[i]));
+    CHECK(tabs[0][0] == tabs[1][0] && tabs[1][1] == tabs[0][3]);
+    CHECK(tabs[2][0] == tabs[0][0] && tabs[2][1] == tabs[1][3]);
+    long w0 = tabs[0][2] - tabs[0][0], w1 = tabs[1][2] - tabs[1][0], w2 = tabs[2][2] - tabs[2][0];
+    CHECK(w1 > w2 && w2 > w0);
+    long row = tabs[0][3] - tabs[0][1];
+    CHECK(GetClientRect(hwnd, client) && bare - client[3] == 3 * row + 1);
+    for (int i = 0; i < 3; ++i) {
+        MenuPoint pt = {tabs[i][0], tabs[i][1]};
+        CHECK(MenuItemFromPoint(hwnd, bar, pt) == i);
+        CHECK(DefWindowProcW(hwnd, 0x84, 0, point(pt.x, pt.y)) == 5);
+    }
+    CHECK(MenuItemFromPoint(hwnd, bar, (MenuPoint){tabs[0][2], tabs[0][1]}) == -1);
+    CHECK(PostMessageW(hwnd, 0x100, 'C', 0));
+    DefWindowProcW(hwnd, 0xa1, 5, point(tabs[2][0], tabs[2][1]));
+    ULONG_PTR msg[6];
+    CHECK(PeekMessageW(msg, hwnd, 0x111, 0x111, 1) && msg[2] == 603);
+    CHECK(RemoveMenu(bar, 1, 0x400) && destroy(sub[1]) && DrawMenuBar(hwnd));
+    CHECK(GetClientRect(hwnd, client) && bare - client[3] == 2 * row + 1);
+    CHECK(GetMenuItemRect(hwnd, bar, 1, tabs[2]) && tabs[2][1] == tabs[0][3]);
+    struct { int count, flag, line, first; } cases[3] =
+        {{4, 0x20, 1, 0}, {5, 0x40, 0, 0}, {3, 0x20, 0, 1}};
+    for (int c = 0; c < 3; ++c) {
+        HANDLE menu = popup();
+        CHECK(menu);
+        CHECK(AppendMenuW(menu, cases[c].first ? cases[c].flag : 0, 401, L"&Alpha"));
+        CHECK(AppendMenuW(menu, 0, 402, L"&Beta"));
+        CHECK(AppendMenuW(menu, cases[c].first ? 0x40 : cases[c].flag, 403, L"&Second long"));
+        if (cases[c].count > 3) CHECK(AppendMenuW(menu, 0, 404, L"&Gamma"));
+        if (cases[c].count > 4) CHECK(AppendMenuW(menu, 0, 405, L"&Delta"));
+        break_popup = menu; break_count = cases[c].count;
+        break_line = cases[c].line;
+        break_draws = break_init = break_themed = 0;
+        CHECK(SetTimer(hwnd, 51, 20, 0));
+        CHECK(TrackPopupMenuEx(menu, 0x100, 30, 50, hwnd, 0) == 403);
+        if (inset_x != 3) {
+            CHECK(break_init);
+            CHECK(break_themed ? break_draws >= break_count : !break_draws);
+        }
+        CHECK(destroy(menu));
+    }
+    HANDLE keys = popup();
+    CHECK(keys);
+    CHECK(AppendMenuW(keys, 0, 401, L"&Alpha"));
+    CHECK(AppendMenuW(keys, 0, 402, L"&Beta"));
+    CHECK(AppendMenuW(keys, 0x20, 403, L"&Second long"));
+    CHECK(AppendMenuW(keys, 0, 404, L"&Gamma"));
+    // VK_DOWN selects the first column, VK_RIGHT the first item of the next,
+    // and Enter confirms it; one more VK_DOWN reaches the second row there.
+    CHECK(PostMessageW(hwnd, 0x100, 40, 0) && PostMessageW(hwnd, 0x100, 39, 0) &&
+          PostMessageW(hwnd, 0x100, 13, 0));
+    CHECK(TrackPopupMenuEx(keys, 0x100, 30, 50, hwnd, 0) == 403);
+    CHECK(PostMessageW(hwnd, 0x100, 40, 0) && PostMessageW(hwnd, 0x100, 39, 0) &&
+          PostMessageW(hwnd, 0x100, 40, 0) && PostMessageW(hwnd, 0x100, 13, 0));
+    CHECK(TrackPopupMenuEx(keys, 0x100, 30, 50, hwnd, 0) == 404);
+    CHECK(destroy(keys));
+    CHECK(DestroyWindow(hwnd));
 }
 
 void mainCRTStartup(void) {
@@ -452,6 +577,12 @@ void mainCRTStartup(void) {
             inset_x = 5;
             inset_y = 2;
         }
+        if (*p == ' ' && (same_text(p + 1, L"--breaks") || same_text(p + 1, L"--breaks --aero"))) breaks = 1;
+    }
+    if (breaks) {
+        check_breaks(create, popup, destroy);
+        test_out("user_menu breaks ok\n");
+        ExitProcess(0);
     }
     if (pixel_test) {
         CHECK(SetProcessDPIAware() && LoadLibraryW(L"uxtheme.dll"));

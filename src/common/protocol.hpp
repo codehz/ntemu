@@ -75,7 +75,7 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 12; // Removed the shared theme image selection table.
+constexpr u32 kProtocolVersion = 13; // WindowInfo carries server-derived menu_rows.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 

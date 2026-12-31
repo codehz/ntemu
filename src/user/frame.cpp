@@ -115,7 +115,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             }, clip);
         }
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
-            if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
+            if (wp == 5 && has_menu(w)) return open_menu(c, w, 0, i16(lp), i16(lp >> 16));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
             if (wp >= 10 && wp <= 17) return notify(c, w, 0x112, 0xf001 + wp - 10, lp);
             if (wp == 3 && (w.style & 0x80000)) {
@@ -139,7 +139,7 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
                 return open_system_menu(c, w, w.x + f.left, w.y + f.top, true);
             }
             if ((wp & 0xfff0) == 0xf100 && has_menu(w)) // SC_KEYMENU
-                return open_menu(c, w, w.x + frame_insets(w).left, lp ? u16(lp) : menu_bar_key);
+                return open_menu(c, w, lp ? u16(lp) : menu_bar_key);
             return system_command(c, w, wp);
     }
     return 0;

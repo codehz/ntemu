@@ -60,7 +60,7 @@ u64 keyboard_menu(Call& c, const WindowInfo& window, u32 key) {
     if (!owner) return 0;
     if (!has_menu(*owner) || (owner->style & 0x08000000)) return 0;
     if (owner->tid != t_self->tid) return send_remote(c, owner->hwnd, 0x112, 0xf100, key, false);
-    return open_menu(c, *owner, owner->x + frame_insets(*owner).left, key);
+    return open_menu(c, *owner, key);
 }
 
 u64 context_menu(Call& c, const WindowInfo& window, u64 point) {

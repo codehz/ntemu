@@ -68,9 +68,11 @@ flowchart TB
 
 | 入口 | 与原版的差异 | 验收重点 |
 | --- | --- | --- |
-| [菜单布局](../src/user/nt_menu.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 菜单栏仍限单行，弹出菜单仍限单列；可选合成边框近似 uDWM | 核对菜单项实际绘制、命中矩形和不同 DPI 下的装饰 |
+| [窗口装饰](../src/user/native_frame.cpp) | 可选合成边框近似 uDWM | 核对不同 DPI 下的窗口装饰 |
 
 [主题宿主](../src/user/theme_host.c)加载 Aero 时与应用枚举相同的[显示器](../src/user/nt_monitor.cpp)。原版 UxTheme 按加载时的拓扑决定保留哪些资源，离屏请求更高 DPI 不保证有对应图像。[绘制流](../src/gdi/nt_gdi_drawstream.cpp)按调用方指定的位图、源和目标矩形、九宫格边距及裁剪绘制，不按控件或图集重选资源、重新着色。合成标题栏单独使用 DWMWindow 图集。
+
+[菜单布局](../src/user/nt_menu.cpp)按 `MFT_MENUBREAK` 和 `MFT_MENUBARBREAK` 让菜单栏换行、弹出菜单分列。菜单栏行数决定客户区上沿；弹出菜单各列独立测宽，高度取最高列。只有 `MFT_MENUBARBREAK` 在列间绘制竖线。
 
 普通深色偏好不替换传统 `GetSysColor` 颜色和画刷；高对比度另行处理。窗口创建和消息出队不代应用设置主题或控件颜色。[菜单主题](../src/user/theme_paint.cpp)通过窗口过程发送 UAH 初始化、测量和绘制消息。菜单栏项宽、弹出菜单各行高度和列宽来自原版 UxTheme 的目标 DPI 测量，未接管时走经典布局和绘制。USER 合并列宽，按同一份布局定位窗口、绘制、查询矩形和跟踪输入。标题栏按窗口响应 `DWMWA_USE_IMMERSIVE_DARK_MODE`，与菜单配色独立。
 

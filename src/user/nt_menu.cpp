@@ -98,11 +98,67 @@ std::vector<Item> entries(u64 handle, u32 dpi) {
 std::vector<MenuRow> measure_rows(const std::vector<Item>& items) {
     std::vector<MenuRow> rows;
     rows.reserve(items.size());
+    size_t first = 0;
     for (auto& item : items) {
         u32 state = (item.enabled ? 0 : 0x84) | (item.checked ? 8 : 0);
-        rows.push_back({item.id, state, item.data});
+        if (item.type & menu_break_mask) first = rows.size();
+        rows.push_back({item.id, state, item.data, first});
     }
     return rows;
+}
+
+// Each bar line starts at the left edge, each popup column at the top.
+// Keep rectangles content-relative so DC, screen and capture coordinates all
+// use the same layout, including the unoccupied space under a short column.
+MenuMeasuredLayout arrange(const std::vector<Item>& items, u32 dpi, bool popup,
+                           std::shared_ptr<MenuLayout> layout = {}) {
+    if (!layout) {
+        layout = std::make_shared<MenuLayout>();
+        layout->rows = measure_rows(items);
+    }
+    auto& rows = layout->rows;
+    if (!popup) {
+        int x = 0, y = 0, height = menu_item_height(dpi);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            if (i && row.first == i) {
+                x = 0;
+                y += height;
+            }
+            int right = x + (layout->themed ? row.width : items[i].width());
+            row.rect = {x, y, right, y + height};
+            x = right;
+        }
+        layout->height = y + height;
+        return layout;
+    }
+    for (size_t first = 0; first < rows.size();) {
+        size_t end = first;
+        MenuColumns columns;
+        int width = 0;
+        while (end < rows.size() && rows[end].first == first) {
+            if (layout->themed) width = std::max(width, rows[end].width);
+            else columns.include(items[end].caption, items[end].shortcut);
+            ++end;
+        }
+        if (!layout->themed) width = frame_px(columns.width(), dpi);
+        int left = layout->width + (first ? frame_px(menu_column_gap, dpi) : 0);
+        int y = 0;
+        for (size_t i = first; i < end; ++i) {
+            auto& row = rows[i];
+            int h = layout->themed ? row.height : frame_px(menu_row_height(items[i].separator), dpi);
+            row.rect = {left, y, left + width, y + h};
+            y += h;
+        }
+        layout->width = left + width;
+        layout->height = std::max(layout->height, y);
+        first = end;
+    }
+    return layout;
+}
+
+WindowRect translated(WindowRect r, int x, int y) {
+    return {r.left + x, r.top + y, r.right + x, r.bottom + y};
 }
 
 struct Bar {
@@ -114,18 +170,14 @@ struct Bar {
     // Its PaintMenuBar call carries no activation flag.
     mutable bool active;
 
-    int width(size_t index) const {
-        return layout ? layout->rows[index].width : items[index].width();
+    WindowRect rect(const WindowInfo& w, size_t index) const {
+        auto f = frame_insets(w);
+        return translated(layout->rows[index].rect, w.x + f.left, w.y + f.top - menu_bar_extent(w));
     }
-    int height(u32 dpi) const {
-        // The single-row frame reserves SM_CYMENU including the seam.
-        int available = menu_item_height(dpi);
-        return layout ? std::min(layout->height, available) : available;
-    }
-    int offset(size_t index) const {
-        int x = 0;
-        for (size_t i = 0; i < index; ++i) x += width(i);
-        return x;
+    int hit(const WindowInfo& w, int x, int y) const {
+        auto f = frame_insets(w);
+        if (x >= w.x + w.width - f.right) return -1;
+        return layout->hit(x - w.x - f.left, y - w.y - f.top + menu_bar_extent(w));
     }
     bool matches(const WindowInfo& w, const std::vector<Item>& current) const {
         return menu == w.menu && flags == user_view()->menus[u16(menu)].flags && items == current;
@@ -149,18 +201,20 @@ u64 with_bar(Call& c, const WindowInfo& w, std::function<u64(Call&, BarPtr)> don
     bar->menu = w.menu;
     bar->active = user_view()->foreground == w.hwnd;
     bar->flags = user_view()->menus[u16(w.menu)].flags;
+    bar->layout = arrange(bar->items, w.dpi, false);
     if (!themed) return done(c, bar);
     bars[w.hwnd] = bar;
     return measure_menu_theme(c, w, w.hwnd, w.menu, measure_rows(bar->items),
-        [bar, w, done = std::move(done)](Call& next, MenuMeasuredLayout layout) {
+        [bar, w, done = std::move(done)](Call& next, std::shared_ptr<MenuLayout> layout) {
             auto it = bars.find(w.hwnd);
-            if (it == bars.end() || it->second != bar) return done(next, std::make_shared<Bar>());
-            if (!bar->matches(w, entries(w.menu, w.dpi))) {
-                bars.erase(it);
-                return done(next, std::make_shared<Bar>());
+            if (it == bars.end() || it->second != bar || !bar->matches(w, entries(w.menu, w.dpi))) {
+                if (it != bars.end() && it->second == bar) bars.erase(it);
+                auto empty = std::make_shared<Bar>();
+                empty->layout = arrange({}, w.dpi, false);
+                return done(next, empty);
             }
             // UxTheme may decline until the first nonclient activation.
-            if (layout) bar->layout = std::move(layout);
+            if (layout) bar->layout = arrange(bar->items, w.dpi, false, std::move(layout));
             else bars.erase(it);
             return done(next, bar);
         });
@@ -273,8 +327,7 @@ NTSYS(NtUserSetMenu) {
     auto reply = client().window(req);
     if (reply.error) return fail(reply.error);
     bars.erase(target.window.hwnd);
-    target.window.menu = req.value;
-    return paint_frame(c, target.window, user_view()->foreground == target.window.hwnd, [](Call&, u64) { return 1; });
+    return paint_frame(c, reply.window, user_view()->foreground == reply.window.hwnd, [](Call&, u64) { return 1; });
 }
 NTSYS(NtUserDrawMenuBar) {
     auto target = window(c.arg(0));
@@ -314,46 +367,39 @@ struct Popup {
     // padding. The separator's actual stroke also stays one device pixel.
     int inset_x() const { return themed ? 1 + px(4) : px(menu_inset); }
     int inset_y() const { return themed ? 1 + px(1) : px(menu_inset); }
-    int row_height(size_t index) const {
-        return layout ? layout->rows[index].height : px(menu_row_height(items[index].separator));
+    WindowRect rect(size_t index) const {
+        return translated(layout->rows[index].rect, x + inset_x(), y + inset_y());
     }
-
-    int measured_width() const {
-        if (layout) return layout->width + 2 * inset_x();
-        MenuColumns columns;
-        for (auto& item : items) columns.include(item.caption, item.shortcut);
-        return px(columns.width()) + 2 * inset_x();
-    }
-    // Row offsets are content-relative, so cascading aligns first-row baselines.
-    int row_offset(int index) const {
-        int y = 0;
-        for (int i = 0; i < index; ++i) y += row_height(i);
-        return y;
-    }
-    int height() const { return (layout ? layout->height : row_offset(items.size())) + 2 * inset_y(); }
     void place(u32 flags, int parent_width, int h) {
         x = anchor_x;
         y = anchor_y;
         place_menu(x, y, width, h, flags, parent_width, dpi);
     }
     int hit(int sx, int sy) const {
-        if (sx < x + inset_x() || sx >= x + width - inset_x() || sy < y + inset_y()) return -1;
-        int dy = sy - y - inset_y();
-        for (int i = 0; i < int(items.size()); ++i)
-            if ((dy -= row_height(i)) < 0) return i;
-        return -1;
+        return layout->hit(sx - x - inset_x(), sy - y - inset_y());
+    }
+
+    void dividers(cairo_t* cr) const {
+        for (size_t i = 1; i < items.size(); ++i) {
+            if (!(items[i].type & 0x20)) continue; // MFT_MENUBARBREAK only
+            int x = inset_x() + layout->rows[i].rect.left - px(menu_column_gap) / 2;
+            color(cr, 16); // COLOR_3DSHADOW
+            cairo_rectangle(cr, x, inset_y(), 1, layout->height);
+            cairo_fill(cr);
+        }
     }
 
     u64 draw(Call& c, const WindowInfo& owner, bool cues, WindowCompletion done) {
         dirty = false;
         auto s = surface(popup);
         if (!s) return done(c, 0);
-        if (!layout) return classic(c, s, cues, std::move(done));
+        if (!layout->themed) return classic(c, s, cues, std::move(done));
         // UAH draws in client coordinates inside the nonclient outline.
-        WindowRect content{inset_x() - 1, inset_y() - 1, width - inset_x() - 1, height() - inset_y() - 1};
+        WindowRect content{inset_x() - 1, inset_y() - 1, width - inset_x() - 1, s->height - inset_y() - 1};
         return paint_menu_theme(c, owner, s, menu, layout, content, {selected, cues},
             [this, s, cues, done = std::move(done)](Call& next, u64 painted) mutable {
                 if (!painted) return classic(next, s, cues, std::move(done));
+                if (layout->rows.back().first) dividers(Canvas(*s).cr);
                 finish_surface(*s, SurfaceUpdate::Menu, s->pixels[s->width / 2] | 0xff000000u);
                 return done(next, 0);
             });
@@ -366,11 +412,11 @@ struct Popup {
         cairo_paint(cr);
         std::vector<MenuRun> runs;
         const auto& system_colors = session_colors();
-        int left = inset_x(), right = width - left, y = inset_y();
         cairo_set_line_width(cr, px(2));
         for (int i = 0; i < int(items.size()); ++i) {
             auto& item = items[i];
-            int h = row_height(i), mid = y + h / 2;
+            auto [left, y, right, bottom] = translated(layout->rows[i].rect, inset_x(), inset_y());
+            int h = bottom - y, mid = y + h / 2;
             if (item.separator) {
                 color(cr, 16);
                 cairo_rectangle(cr, left, mid, right - left, 1);
@@ -378,7 +424,6 @@ struct Popup {
                 color(cr, 20);
                 cairo_rectangle(cr, left, mid + 1, right - left, 1);
                 cairo_fill(cr);
-                y += h;
                 continue;
             }
             if (selected == i) {
@@ -408,8 +453,8 @@ struct Popup {
                 cairo_line_to(cr, right - px(11), mid + px(4));
                 cairo_fill(cr);
             }
-            y += h;
         }
+        dividers(cr);
         color(cr, 16);
         cairo_set_line_width(cr, 1);
         cairo_rectangle(cr, .5, .5, width - 1, s->height - 1);
@@ -429,7 +474,7 @@ struct Tracking {
     u32 command_point = 0;
     std::optional<PostedMessage> outside_double;
     u32 command = 0;
-    int tab = -1, x, y;
+    int tab = -1;
     BarPtr bar;
     // The first popup alone owns capture. Children never replace its surface.
     std::vector<Popup> levels;
@@ -511,10 +556,7 @@ static_assert(sizeof(BarInfo) == 48);
 u64 bar_rect(Call& c, const WindowInfo& w, u32 index, std::function<u64(WindowRect)> done) {
     return with_bar(c, w, [w, index, done = std::move(done)](Call&, BarPtr bar) {
         if (index >= bar->items.size()) return fail(1456);
-        auto f = frame_insets(w);
-        int x = w.x + f.left + bar->offset(index);
-        int y = w.y + f.top - menu_bar_height(w.dpi);
-        return done({x, y, x + bar->width(index), y + bar->height(w.dpi)});
+        return done(bar->rect(w, index));
     });
 }
 
@@ -532,7 +574,7 @@ NTSYS(NtUserGetMenuBarInfo) {
     BarInfo info{};
     info.size = sizeof(info);
     info.menu = w.menu;
-    info.rect = {w.x + f.left, w.y + f.top - menu_bar_height(w.dpi), w.x + w.width - f.left, w.y + f.top - 1};
+    info.rect = {w.x + f.left, w.y + f.top - menu_bar_extent(w), w.x + w.width - f.right, w.y + f.top - 1};
     if (tracking && tracking->owner.hwnd == w.hwnd && tracking->root == w.menu) {
         bool selected = !index || index == u32(tracking->tab + 1);
         info.focus = 1 | (selected ? 2 : 0);
@@ -545,6 +587,21 @@ NTSYS(NtUserGetMenuBarInfo) {
         return 1;
     };
     return index ? bar_rect(c, w, index - 1, store) : store(info.rect);
+}
+
+NTSYS(NtUserMenuItemFromPoint) {
+    u64 menu = c.arg(1);
+    if (!valid_menu(menu)) return UINT32_MAX;
+    int x = i32(c.arg32(2)), y = i32(c.arg(2) >> 32);
+    if (tracking) {
+        for (auto& p : tracking->levels)
+            if (p.menu == menu && p.layout) return u32(p.hit(x, y));
+    }
+    auto target = window(c.arg(0));
+    if (target.error || !has_menu(target.window) || target.window.menu != menu) return UINT32_MAX;
+    return with_bar(c, target.window, [w = target.window, x, y](Call&, BarPtr bar) -> u64 {
+        return u32(bar->hit(w, x, y));
+    });
 }
 
 NTSYS(NtUserGetMenuItemRect) {
@@ -564,13 +621,8 @@ NTSYS(NtUserGetMenuItemRect) {
     if (tracking) {
         for (auto& p : tracking->levels) {
             if (p.menu != handle || !p.popup) continue;
-            WindowRect rect{};
-            rect.left = p.x + p.inset_x();
             if (index >= p.items.size()) return fail(1456);
-            rect.top = p.y + p.inset_y() + p.row_offset(index);
-            rect.right = p.x + p.width - p.inset_x();
-            rect.bottom = rect.top + p.row_height(index);
-            return store(rect);
+            return store(p.rect(index));
         }
     }
     auto target = window(c.arg(0));
@@ -612,8 +664,8 @@ bool position_popup(Tracking& t, size_t depth, bool initial) {
     auto& p = t.levels[depth];
     auto current = window(p.popup);
     if (current.error) return false;
-    p.width = p.measured_width();
-    int height = p.height();
+    p.width = p.layout->width + 2 * p.inset_x();
+    int height = p.layout->height + 2 * p.inset_y();
     p.place(t.flags, depth ? t.levels[depth - 1].width : 0, height);
     WindowRequest resize{WindowOp::Position};
     resize.window = current.window;
@@ -659,17 +711,31 @@ void keyboard(Tracking& t, u32 key) {
     }
     t.hover = {};
     if (key == 18 || key == 121) return t.close();
+    if ((key == 37 || key == 39) && !t.levels.empty()) {
+        auto& p = t.levels.back();
+        if (p.selected >= 0) {
+            if (key == 39 && p.items[p.selected].submenu) {
+                t.action = Tracking::Accept;
+                return;
+            }
+            const auto& rows = p.layout->rows;
+            size_t first = rows[p.selected].first;
+            if (key == 37 && first) first = rows[first - 1].first;
+            else if (key == 39) {
+                size_t next = first + 1;
+                while (next < rows.size() && rows[next].first == first) ++next;
+                first = next;
+            }
+            if (first != rows[p.selected].first) {
+                for (size_t i = first; i < rows.size() && rows[i].first == first; ++i)
+                    if (p.items[i].enabled) return select(t, int(i), false);
+            }
+        }
+    }
     if (key == 27 || (key == 37 && t.levels.size() > 1)) {
         if (t.levels.empty() || (t.context && t.levels.size() == 1)) return t.close();
         t.pop_to(t.levels.size() - 1);
         return;
-    }
-    if (key == 39 && !t.levels.empty()) {
-        auto& p = t.levels.back();
-        if (p.selected >= 0 && p.items[p.selected].submenu) {
-            t.action = Tracking::Accept;
-            return;
-        }
     }
     if (!t.context && (key == 37 || key == 39)) {
         int i = step_item(t.bar->items, t.tab, key == 37 ? -1 : 1);
@@ -719,24 +785,14 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
         sy += target.window.y + f.top;
     }
     bool down = m.message == 0x201 || m.message == 0x204;
-    int bar_top = t.y - menu_bar_height(t.owner.dpi);
-    if (!t.context && sy >= bar_top && sy < bar_top + t.bar->height(t.owner.dpi)) {
-        int left = t.x;
-        for (int j = 0; j < int(t.bar->items.size()); ++j) {
-            int width = t.bar->width(j);
-            if (sx >= left && sx < left + width && t.bar->items[j].enabled) {
-                if (down && j == t.tab && !t.levels.empty()) return t.close();
-                if (down || j != t.tab) t.choose_tab(j, down || !t.levels.empty(), true);
-                return;
-            }
-            left += width;
-        }
-    }
     for (size_t depth = t.levels.size(); depth; --depth) {
         auto& p = t.levels[depth - 1];
         int i = p.hit(sx, sy);
-        if (i < 0) continue;
-        if (p.items[i].separator) {
+        // Crossing the outer padding must not collapse an open cascade.
+        // A gap inside the content, on the other hand, belongs to this popup.
+        if (i < 0 && (sx < p.x + p.inset_x() || sx >= p.x + p.width - p.inset_x() ||
+                      sy < p.y + p.inset_y() || sy >= p.y + p.inset_y() + p.layout->height)) continue;
+        if (i < 0 || p.items[i].separator) {
             t.pop_to(depth);
             return select(t, -1, true);
         }
@@ -751,6 +807,14 @@ void pointer(Tracking& t, const PostedMessage& m, Popup* source) {
         }
         return;
     }
+    if (!t.context) {
+        int j = t.bar->hit(t.owner, sx, sy);
+        if (j >= 0 && t.bar->items[j].enabled) {
+            if (down && j == t.tab && !t.levels.empty()) return t.close();
+            if (down || j != t.tab) t.choose_tab(j, down || !t.levels.empty(), true);
+            return;
+        }
+    }
     if (down) t.close();
     else if (!t.levels.empty()) select(t, -1, true);
 }
@@ -761,7 +825,7 @@ u64 layout_popup(Call& c, Track t, size_t depth, std::vector<Item> items, bool i
     auto& p = t->levels[depth];
     auto flags = user_view()->menus[u16(p.menu)].flags;
     auto rows = p.themed ? measure_rows(items) : std::vector<MenuRow>{};
-    auto apply = [t, depth, initial, flags, items = std::move(items)](Call& next, MenuMeasuredLayout layout) mutable {
+    auto apply = [t, depth, initial, flags, items = std::move(items)](Call& next, std::shared_ptr<MenuLayout> layout) mutable {
         auto& level = t->levels[depth];
         // A measure callback can destroy the owner, end tracking or edit
         // the menu. Never publish rectangles for a different set of rows.
@@ -770,8 +834,8 @@ u64 layout_popup(Call& c, Track t, size_t depth, std::vector<Item> items, bool i
             t->cancelled = true;
         } else {
             level.items = std::move(items);
+            level.layout = arrange(level.items, level.dpi, true, std::move(layout));
             level.menu_flags = flags;
-            level.layout = std::move(layout);
             if (level.selected >= int(level.items.size())) level.selected = -1;
             if (!position_popup(*t, depth, initial)) t->cancelled = true;
             else if (initial && t->system && t->cues) select(*t, step_item(level.items, -1, 1), false);
@@ -870,8 +934,8 @@ u64 pump(Call& c, Track t) {
             if (!item.enabled) continue;
             if (!item.submenu) t->close(item.id);
             else {
-                int left = t->x + t->bar->offset(t->tab);
-                t->open(item.submenu, t->tab, left, t->y);
+                auto tab = t->bar->rect(t->owner, t->tab);
+                t->open(item.submenu, t->tab, tab.left, tab.bottom + 1);
             }
             continue;
         }
@@ -881,7 +945,7 @@ u64 pump(Call& c, Track t) {
             if (i < 0 || !p.items[i].enabled) continue;
             auto& item = p.items[i];
             if (!item.submenu) t->close(item.id);
-            else t->open(item.submenu, i, p.x + p.width, p.y + p.row_offset(i));
+            else t->open(item.submenu, i, p.x + p.width, p.rect(i).top - p.inset_y());
             continue;
         }
         int fd = -1;
@@ -944,8 +1008,6 @@ u64 start(Call& c, const WindowInfo& owner, u64 root, int x, int y, u32 flags, i
     t->system = system;
     t->cues = cues;
     t->flags = flags;
-    t->x = x;
-    t->y = y;
     t->notify(0x211, t->context && !system, 0);
     t->notify(0x116, root, 0);
     if (t->context) t->open(root, 0, x, y);
@@ -1100,47 +1162,45 @@ bool valid_menu(u64 handle) {
 }
 
 static u64 classic_bar(Call& c, const WindowInfo& w, const std::shared_ptr<Surface>& s, WindowCompletion done,
-                       FrameClip clip, WindowRect bounds, bool cues) {
-    int height = menu_bar_height(w.dpi);
-    int x = bounds.left, y = bounds.top;
+                       FrameClip clip, WindowRect bounds, bool cues, const Bar& bar) {
     Canvas canvas(*s);
     auto cr = canvas.cr;
-    cairo_rectangle(cr, x, y, bounds.right - x, height);
+    cairo_rectangle(cr, bounds.left, bounds.top, bounds.right - bounds.left, menu_bar_extent(w));
     cairo_clip(cr);
     clip_menu(cr, clip);
     color(cr, 30);
     cairo_paint(cr);
-    int index = 0;
     bool active = tracking && tracking->owner.hwnd == w.hwnd;
     std::vector<MenuRun> runs;
     const auto& system_colors = session_colors();
     int item_height = menu_item_height(w.dpi);
-    for (auto& item : entries(w.menu, w.dpi)) {
-        bool selected = active && tracking->tab == index;
-        ++index;
+    for (size_t i = 0; i < bar.items.size(); ++i) {
+        const auto& item = bar.items[i];
+        auto r = bar.layout->rows[i].rect;
+        int x = bounds.left + r.left, y = bounds.top + r.top;
+        bool selected = active && tracking->tab == int(i);
         if (selected) {
             color(cr, 29);
-            cairo_rectangle(cr, x, y, item.width(), item_height);
+            cairo_rectangle(cr, x, y, r.right - r.left, item_height);
             cairo_fill(cr);
         }
-        runs.push_back({std::move(item.label.caption), x + frame_px(8, w.dpi), item.text_top(y, item_height),
+        runs.push_back({item.label.caption, x + frame_px(8, w.dpi), item.text_top(y, item_height),
                         system_colors[!item.enabled ? 17 : selected ? 14 : 7], item.enabled, selected,
                         cues || (active && tracking->cues) ? item.label.mnemonic : -1});
-        x += item.width();
     }
     return paint_menu_text(c, s, true, w.dpi, std::move(runs), 0, std::move(done), clip);
 }
 
 static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, WindowCompletion done,
                     FrameClip clip, u32 dc, WindowRect bounds, bool cues, BarPtr bar) {
-    if (!bar->layout) return classic_bar(c, w, s, std::move(done), clip, bounds, cues);
+    if (!bar->layout->themed) return classic_bar(c, w, s, std::move(done), clip, bounds, cues, *bar);
     int tab = -1;
     if (tracking && tracking->owner.hwnd == w.hwnd) {
         tab = tracking->tab;
         cues |= tracking->cues;
     }
     // UxTheme fills the trailing SM_CYMENU strip itself on a borrowed DC.
-    int bottom = bounds.top + bar->height(w.dpi);
+    int bottom = bounds.top + bar->layout->height;
     if (!dc) {
         Canvas canvas(*s);
         clip_menu(canvas.cr, clip);
@@ -1150,10 +1210,10 @@ static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, Wi
     }
     bounds.bottom = bottom;
     return paint_menu_theme(c, w, s, w.menu, bar->layout, bounds, {tab, cues, bar->active},
-        [w, s, done = std::move(done), clip, dc, bounds, cues](Call& next, u64 painted) mutable {
+        [w, s, done = std::move(done), clip, dc, bounds, cues, bar](Call& next, u64 painted) mutable {
             if (!painted) {
                 bars.erase(w.hwnd);
-                return classic_bar(next, w, s, std::move(done), clip, bounds, cues);
+                return classic_bar(next, w, s, std::move(done), clip, bounds, cues, *bar);
             }
             if (!dc) finish_surface(*s, SurfaceUpdate::Frame);
             return done(next, 0);
@@ -1162,8 +1222,7 @@ static u64 draw_bar(Call& c, const WindowInfo& w, std::shared_ptr<Surface> s, Wi
 
 u64 draw_menu(Call& c, const WindowInfo& w, bool active, std::shared_ptr<Surface> s, WindowCompletion done, FrameClip clip) {
     auto f = frame_insets(w);
-    WindowRect bounds{f.left, f.top - menu_bar_height(w.dpi), w.width - f.right, f.top};
-    if (!theme_available()) return classic_bar(c, w, s, std::move(done), clip, bounds, false);
+    WindowRect bounds{f.left, f.top - menu_bar_extent(w), w.width - f.right, f.top};
     return with_bar(c, w, [w, active, s = std::move(s), done = std::move(done), clip, bounds](Call& next, BarPtr bar) mutable {
         bar->active = active;
         return draw_bar(next, w, std::move(s), std::move(done), clip, 0, bounds, false, std::move(bar));
@@ -1175,8 +1234,8 @@ NTSYS(NtUserCalcMenuBar) {
     if (target.error || !has_menu(target.window)) return 0;
     if (i32(c.arg32(1)) < 0 || i32(c.arg32(2)) < 0 || i32(c.arg32(3)) < 0) return fail(87);
     if (c.arg(4) && !AddressSpace::get().readable(c.arg(4), sizeof(WindowRect))) return fail(998);
-    return with_bar(c, target.window, [dpi = target.window.dpi](Call&, BarPtr bar) -> u64 {
-        return bar->height(dpi);
+    return with_bar(c, target.window, [](Call&, BarPtr bar) -> u64 {
+        return bar->layout->height;
     });
 }
 
@@ -1191,23 +1250,20 @@ NTSYS(NtUserPaintMenuBar) {
     auto& w = target.window;
     if (x >= w.width - inset || y >= w.height) return 0;
     return with_bar(c, w, [w, s, x, y, inset, dc = c.arg32(1), cues = !c.flag(5)](Call& next, BarPtr bar) {
-        int height = bar->height(w.dpi);
+        int height = bar->layout->height;
         return draw_bar(next, w, s, [height](Call&, u64) { return height; }, {}, dc,
                         {x, y, w.width - inset, y + height}, cues, std::move(bar));
     });
 }
 
-u64 open_menu(Call& c, const WindowInfo& w, int x, u32 key) {
-    return with_bar(c, w, [w, x, key](Call& next, BarPtr bar) -> u64 {
-        auto f = frame_insets(w);
-        int left = w.x + f.left;
+u64 open_menu(Call& c, const WindowInfo& w, u32 key, int x, int y) {
+    return with_bar(c, w, [w, x, y, key](Call& next, BarPtr bar) -> u64 {
+        int hit = key ? -1 : bar->hit(w, x, y);
         for (size_t i = 0; i < bar->items.size(); ++i) {
             auto& item = bar->items[i];
-            int right = left + bar->width(i);
             bool activate = key == menu_bar_key;
-            if (item.enabled && (activate || (key ? item.matches(key) : x >= left && x < right)))
-                return start(next, w, w.menu, w.x + f.left, w.y + f.top, 0, i, !activate, key != 0, false, bar);
-            left = right;
+            if (item.enabled && (activate || (key ? item.matches(key) : int(i) == hit)))
+                return start(next, w, w.menu, 0, 0, 0, i, !activate, key != 0, false, bar);
         }
         return 0;
     });

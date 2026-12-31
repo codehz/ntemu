@@ -18,4 +18,13 @@ struct MenuColumns {
 };
 constexpr u32 menu_info_action = 6;
 constexpr u32 menu_style_mask = 0xfc000000;
+constexpr u32 menu_break_mask = 0x60; // 0x20 MFT_MENUBARBREAK, 0x40 MFT_MENUBREAK
+constexpr int menu_column_gap = 4; // 96-DPI gap between popup columns; clients scale by DPI
+
+inline u32 menu_row_count(const auto* items, u32 count) {
+    u32 rows = 1;
+    for (u32 i = 1; i < count; ++i)
+        if (items[i].type & menu_break_mask) ++rows;
+    return rows;
+}
 }  // namespace nt

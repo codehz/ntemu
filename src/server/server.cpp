@@ -204,8 +204,12 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 v.text_height = in.r32();
                 auto text = in.rstr();
                 if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+                // Command lookup may have selected a submenu rather than the requested root.
+                u64 reflow = 0;
+                auto result = table.change_menu(conn.pid, handle, action, item, flags, v, text, reflow);
+                if (reflow) session.windows.refresh_menu_rows(table, reflow);
                 out.w32(st::SUCCESS);
-                out.w32(table.change_menu(conn.pid, handle, action, item, flags, v, text));
+                out.w32(result);
                 return reply(conn, out);
             }
             if (op == Op::CreateMenu || op == Op::CreateCursor) {

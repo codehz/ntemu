@@ -40,6 +40,7 @@ struct WindowInfo {
     u32 atom = 0, style = 0, exstyle = 0;
     u32 fnid = 0, class_style = 0;
     u32 dpi = 96, dpi_context = 0;
+    u32 menu_rows = 1; // Menu bar lines for w.menu; server-derived, at least one.
     u64 class_instance = 0;
     u64 activation_context = 0;
     bool common_control = false;

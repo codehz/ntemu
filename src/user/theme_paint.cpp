@@ -24,7 +24,7 @@ u64 module(std::u16string_view suffix) {
 
 // Win11 x64 UAH messages carry the public DRAWITEMSTRUCT/MEASUREITEMSTRUCT
 // followed by UAHMENU and UAHMENUITEM. The four columns are check, bitmap,
-// text and shortcut. Their maxima are shared by all items of one popup.
+// text and shortcut. Their maxima are shared within one popup column.
 struct Menu {
     u64 handle, dc;
     u32 flags, pad;
@@ -100,12 +100,15 @@ u64 complete(Call& c, const Job& job, bool success) {
 }
 
 u64 draw(Call& c, const Job& job, u32 index) {
-    auto& bounds = job->bounds;
-    if (index == job->layout->rows.size() || bounds.left >= bounds.right) return complete(c, job, true);
-    auto& row = job->layout->rows[index];
-    WindowRect rect = bounds;
-    if (job->popup.hwnd) bounds.top = rect.bottom = rect.top + row.height;
-    else bounds.left = rect.right = std::min(rect.left + row.width, bounds.right);
+    const auto& bounds = job->bounds;
+    const auto& rows = job->layout->rows;
+    // An overflowing bar item does not hide later lines.
+    while (index < rows.size() && rows[index].rect.left >= bounds.right - bounds.left) ++index;
+    if (index == rows.size()) return complete(c, job, true);
+    const auto& row = rows[index];
+    auto r = row.rect;
+    WindowRect rect{bounds.left + r.left, bounds.top + r.top,
+                    std::min(bounds.left + r.right, bounds.right), bounds.top + r.bottom};
     // ODS_INACTIVE affects the bar's ink for this paint only, not the cached
     // item state or the command's availability (ODS_DISABLED).
     u32 state = row.state | (job->state.selected == int(index) ? 1 : 0) |
@@ -113,7 +116,7 @@ u64 draw(Call& c, const Job& job, u32 index) {
     Draw packet{1, 0, row.id, 1, state, 0, job->menu.handle, job->menu.dc, rect, row.data, job->menu, {}};
     packet.item.index = index;
     std::copy_n(row.size, 4, packet.item.size);
-    std::copy_n(job->layout->columns, 4, packet.item.columns);
+    std::copy_n(rows[row.first].columns, 4, packet.item.columns);
     return send(c, job, job->owner, DrawItem, packet, [job, index](Call& call, u64, const Draw&) {
         return draw(call, job, index + 1);
     });
@@ -134,7 +137,7 @@ u64 measure(Call& c, const Job& job, u32 index) {
     if (index == layout.rows.size()) return complete(c, job, true);
     auto& row = layout.rows[index];
     Measure packet{1, 0, row.id, 0, 0, 0, row.data, job->menu, {}};
-    std::copy_n(layout.columns, 4, packet.item.columns);
+    std::copy_n(layout.rows[row.first].columns, 4, packet.item.columns);
     packet.item.index = index;
     return send(c, job, job->owner, MeasureItem, packet, [job, index](Call& call, u64, const Measure& reply) {
         LOG_TRACE("[menu] UAH measure index=%u size=%ux%u columns=%d,%d,%d,%d", index, reply.width, reply.height,
@@ -150,18 +153,15 @@ u64 measure(Call& c, const Job& job, u32 index) {
                 return complete(call, job, false);
             row.size[i] = reply.item.size[i];
             if (job->popup.hwnd) {
-                layout.columns[i] = std::max(layout.columns[i], row.size[i].width);
-                row.width += layout.columns[i];
+                auto& maximum = layout.rows[row.first].columns[i];
+                maximum = std::max(maximum, row.size[i].width);
+                row.width += maximum;
             }
         }
         if (job->popup.hwnd) {
             // win32k adds the running column maxima to itemWidth and
             // reserves two average menu characters outside those columns.
-            layout.width = std::max(layout.width, row.width + 2 * message_char_width(job->owner.dpi));
-            layout.height += row.height;
-        } else {
-            layout.width += row.width;
-            layout.height = std::max(layout.height, row.height);
+            row.width += 2 * message_char_width(job->owner.dpi);
         }
         return measure(call, job, index + 1);
     });
@@ -220,6 +220,7 @@ u64 measure_menu_theme(Call& c, const WindowInfo& owner, u64 hwnd, u64 menu, std
     auto job = std::make_shared<Paint>();
     auto layout = job->measuring = std::make_shared<MenuLayout>();
     layout->rows = std::move(rows);
+    layout->themed = true;
     return begin(c, job, owner, hwnd, menu, [layout, done = std::move(done)](Call& next, u64 ok) {
         return done(next, ok ? layout : nullptr);
     }, {}, 0);

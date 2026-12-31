@@ -69,6 +69,27 @@ WindowPlacement WindowStore::placement(const WindowInfo& w) const {
     return nodes_.at(w.hwnd).placement.snapshot(w);
 }
 
+void WindowStore::update_descendants(UserTable& table, const Node& node) {
+    // Shared WND rectangles are screen-relative. Update ancestors first.
+    std::vector<u64> pending(node.children.begin(), node.children.end());
+    while (!pending.empty()) {
+        auto& descendant = nodes_.at(pending.back());
+        pending.pop_back();
+        table.update_window(descendant.info);
+        pending.insert(pending.end(), descendant.children.begin(), descendant.children.end());
+    }
+}
+
+void WindowStore::refresh_menu_rows(UserTable& table, u64 menu) {
+    auto rows = table.menu_rows(menu);
+    for (auto& [hwnd, node] : nodes_) {
+        if (node.info.menu != menu || !has_menu(node.info)) continue;
+        node.info.menu_rows = rows;
+        table.update_window(node.info);
+        update_descendants(table, node);
+    }
+}
+
 WindowStore::Order& WindowStore::siblings(u64 parent) {
     if (!parent) return roots_;
     if (parent == message) return messages_;
@@ -245,6 +266,7 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             w.dpi = parent.dpi;
             w.dpi_context = parent.dpi_context;
         }
+        w.menu_rows = has_menu(w) ? table.menu_rows(w.menu) : 1;
         w.hwnd = table.create_window(w, req.flags, req.value);
         if (!w.hwnd) return failure(1158); // ERROR_NO_MORE_USER_HANDLES
         auto& node = nodes_[w.hwnd];
@@ -524,21 +546,17 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
         if (req.flags == 4) reply.value = u32(reply.value);
         if (!set) return reply;
         if (req.index == -16 || req.index == -20) w.exstyle = window_edge_style(w.style, w.exstyle);
+        // GWLP_ID (-12) also replaces the menu bar, so its line count moves
+        // with the new handle. A style switch can reveal or hide it.
+        if (req.index == -12 || req.index == -16 || req.index == -20)
+            w.menu_rows = table.menu_rows(has_menu(w) ? w.menu : 0);
     } else if (req.op != Lookup) {
         return failure(invalid_parameter);
     }
     if (req.op != Lookup) table.update_window(w);
-    // Child coordinates in WindowInfo are parent-client relative; shared WNDs
-    // keep screen rectangles. Refresh ancestors before their descendants.
     if (position || req.op == SetParent ||
         (req.op == SetLong && (req.index == -16 || req.index == -20 || req.index == -12))) {
-        std::vector<u64> pending(node->children.begin(), node->children.end());
-        while (!pending.empty()) {
-            auto& descendant = nodes_.at(pending.back());
-            pending.pop_back();
-            table.update_window(descendant.info);
-            pending.insert(pending.end(), descendant.children.begin(), descendant.children.end());
-        }
+        update_descendants(table, *node);
     }
     if (changes) {
         auto& c = *changes;
