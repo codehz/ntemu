@@ -127,13 +127,36 @@ void Association::dispatch(Ipc& io) {
                 word(v);
                 word(v >> 32);
             };
-            if (req->opnum == 5 || req->opnum == 6) {
+            if (req->opnum == 5 || req->opnum == 6 || req->opnum == 7) {
                 if (req->input.size() < 32) return fault(message, 1783);
                 u32 header[8];
                 std::memcpy(header, req->input.data(), sizeof(header));
                 if (!resolver_context || header[0] || header[1] != u32(resolver_context) ||
                     header[2] != resolver_context >> 32 || header[3] != caller || header[4] != u32(getpid()))
                     return fault(message, 6);
+                if (req->opnum == 7) { // ServerAllocateOIDs: same exporter, another batch
+                    const auto input = req->input;
+                    if (input.size() < 44) return fault(message, 1783);
+                    u32 released, extent, count;
+                    std::memcpy(&released, input.data() + 32, 4);
+                    std::memcpy(&extent, input.data() + 36, 4);
+                    if (released != extent || released > 4096 || input.size() != 44 + released * 8)
+                        return fault(message, 1783);
+                    std::memcpy(&count, input.data() + 40 + released * 8, 4);
+                    if (count > 4096) return fault(message, 1783);
+                    auto it = exporters.find(header[6] | (u64(header[7]) << 32));
+                    if (!exporter_scope || it == exporters.end() || it->second.scope.lock() != exporter_scope)
+                        return fault(message, 1910);
+                    // IDs are monotonic for the host lifetime; returned IDs are never reused.
+                    auto first = next.fetch_add(count);
+                    word(count);
+                    for (u32 i = 0; i < count; ++i) hyper(first + i);
+                    word(count);
+                    word(0);
+                    written = pos - 64;
+                    s = st::SUCCESS;
+                    break;
+                }
                 if (req->opnum == 5) { // ClientResolveOXID
                     if (req->input.size() != 36 || header[5]) return fault(message, 1783);
                     auto it = exporters.find(header[6] | (u64(header[7]) << 32));
