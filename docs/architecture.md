@@ -92,8 +92,8 @@ flowchart TB
 
 - [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetConsoleWindowInfo` 调整缓冲区的可见区域，不改变宿主终端尺寸；[伪终端回归](../tests/console_tty.py)检查窗口读回、越界失败、绘制裁剪和光标跟随。当前只有一个屏幕缓冲区，`SetActiveScreenBuffer` 和未知请求仍可能未改变状态却返回成功。
 - [CSR](services.md#csr启动期的另一条路径)由每个 Session 按需启动的[原生宿主](../src/host/csr_host.cpp)提供，使用真实 NT PID 和 LPC/ALPC 端口，不运行镜像内的 `csrss.exe`。启动期在应用进程构建激活上下文，显式 `CreateActCtxW` 由 CSR 构建；两条路径共用 [SxS 绑定与编码](../src/memory/sxs.cpp)，不替代 NTDLL 加载器。
-- [网络](network.md)通过[注册表](../src/registry/cm_manager.cpp)接入自制 `netns` 和 `ntdigest` 提供程序，代理脚本由[宿主执行](../components/pac/pac.cpp)。SSPICLI 经[进程内安全包宿主](../components/dll/lsasrv.c)调用原版 Schannel，不是完整的 LSASS 安全包托管。
-- [用户态服务](services.md)中的 SCM、自动代理、LSA、DNS 和端点映射由原生宿主提供。[LSA](../src/services/lsa_rpc.cpp)合成账户映射和 SSPI 目录；[DNS](../src/services/dns_rpc.cpp)按全局配置回答各接口；[本地 COM 解析器](../src/rpc/association.cpp)自行维护对象登记和策略。这些不是 ALPC 传输本身的功能。
+- [网络](network.md)通过[注册表](../src/registry/cm_manager.cpp)接入自制 `netns` 和 `ntdigest` 提供程序，代理脚本由[宿主执行](../components/pac/pac.cpp)。SSPICLI 通过本地 RPC 向 Session 0 的原版 `lsass.exe` 查询安全包。
+- [用户态服务](services.md)中的 SCM、自动代理、DNS 和端点映射由原生宿主提供。[DNS](../src/services/dns_rpc.cpp)按全局配置回答各接口；[本地 COM 解析器](../src/rpc/association.cpp)自行维护对象登记和策略。这些不是 ALPC 传输本身的功能。
 - [USER 共享表](../src/server/user_table.cpp)的默认消息框按钮固定为中文；[硬错误](../src/executive/nt_hard_error.cpp)按选项预选回答，不代表加载了当前语言资源或发生过用户交互。
 
 ## 修改入口

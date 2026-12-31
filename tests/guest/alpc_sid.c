@@ -28,6 +28,7 @@ _Static_assert(sizeof(Header) == 40 && sizeof(PortAttrs) == 72, "ALPC x64 ABI");
 
 #define API(name, ...) static DWORD (__stdcall *name)(__VA_ARGS__)
 API(NtAlpcCreatePort, HANDLE*, Object*, PortAttrs*);
+API(NtTraceControl, DWORD, void*, DWORD, void*, DWORD, DWORD*);
 API(NtAlpcConnectPort, HANDLE*, String*, Object*, PortAttrs*, DWORD, void*, Message*, DWORD*, Attrs*, Attrs*, long long*);
 API(NtAlpcAcceptConnectPort, HANDLE*, HANDLE, DWORD, Object*, PortAttrs*, void*, Message*, Attrs*, BYTE);
 API(NtAlpcSendWaitReceivePort, HANDLE, DWORD, Message*, Attrs*, Message*, ULONG_PTR*, Attrs*, long long*);
@@ -52,6 +53,7 @@ void mainCRTStartup(void) {
     void* dll = GetModuleHandleA("ntdll.dll");
 #define LOAD(fn) CHECK((fn = GetProcAddress(dll, #fn)) != 0)
     LOAD(NtAlpcCreatePort);
+    LOAD(NtTraceControl);
     LOAD(NtAlpcConnectPort);
     LOAD(NtAlpcAcceptConnectPort);
     LOAD(NtAlpcSendWaitReceivePort);
@@ -59,6 +61,16 @@ void mainCRTStartup(void) {
     if (GetEnvironmentVariableW(L"NTEMU_ALPC_SID_CHILD", flag, 2)) child();
     Object object = {sizeof(Object), 0, &name, 0x40, 0, 0};
     HANDLE listener, port;
+    // Only the managed authority may publish the reverse channel or
+    // connect to the kernel security reference monitor.
+    WORD rm[] = L"\\SeRmCommandPort", lsa[] = L"\\SeLsaCommandPort";
+    String monitor = {sizeof(rm) - 2, sizeof(rm), rm};
+    String commands = {sizeof(lsa) - 2, sizeof(lsa), lsa};
+    Object reserved = {sizeof(Object), 0, &commands, 0x40, 0, 0};
+    CHECK(NtAlpcCreatePort(&listener, &reserved, &limits) == 0xc0000022);
+    CHECK(NtAlpcConnectPort(&port, &monitor, 0, &limits, SYNC_REQUEST, 0, 0, 0, 0, 0, &timeout) == 0xc0000022);
+    DWORD returned = 0;
+    CHECK(NtTraceControl(0x18, 0, 0, 0, 0, &returned) == 0xc0000022);
     CHECK(!NtAlpcCreatePort(&listener, &object, &limits));
     struct STARTUPINFOA si;
     struct PROCESS_INFORMATION pi;

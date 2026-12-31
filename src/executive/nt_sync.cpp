@@ -19,6 +19,7 @@
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "key_security.hpp"
 #include "ntsync.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -32,10 +33,14 @@ static std::shared_ptr<T> obj_as(u64 h, ObjType t, NTSTATUS& s) {
     return ref_as<T>(h, t, s);
 }
 
-static std::shared_ptr<Object> wait_object(u64 h) {
+static std::shared_ptr<Object> wait_object(u64 h, NTSTATUS& s, u32 event_right = 0x100000) {
     if (h == kCurrentProcess) return process_ref();
     if (h == kCurrentThread) return thread_ref();
-    return handles().get(h);
+    HandleEntry e;
+    if (!handles().entry(h, e)) s = st::INVALID_HANDLE;
+    else if (e.obj->type == ObjType::Event && !(e.access & event_right)) s = st::ACCESS_DENIED;
+    else return e.obj;
+    return {};
 }
 
 static NTSTATUS err_status(int r) {
@@ -90,8 +95,9 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
     objs.reserve(count);
     fds.reserve(count + (queue_fd >= 0));
     for (u32 i = 0; i < count; ++i) {
-        auto o = wait_object(hs[i]);
-        if (!o) return st::INVALID_HANDLE;
+        NTSTATUS s = st::INVALID_HANDLE;
+        auto o = wait_object(hs[i], s);
+        if (!o) return s;
         // A file's local completion event backs OVERLAPPED.hEvent == NULL.
         // Unlike server wait objects it cannot be used for a wait packet.
         if ((!is_waitable_type(o->type) && o->type != ObjType::File) || o->sync_fd < 0)
@@ -151,7 +157,7 @@ static NTSTATUS wait_single(Call& c, u64 handle, bool alertable, const u64* time
 }
 
 template <class T, class Request>
-static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Request request) {
+static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Request request, bool create = false) {
     if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
     std::u16string path;
     auto s = namespace_path(attrs, path);
@@ -162,6 +168,22 @@ static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Reques
     if (ni.kind != static_cast<u32>(type)) {
         client().release_object(ni.objid);
         return st::OBJECT_TYPE_MISMATCH;
+    }
+    u32 granted = access;
+    if (type == ObjType::Event && create && ni.status == st::SUCCESS) {
+        // Creation grants the initial handle before applying its DACL to opens.
+        granted = cm::map_access(access, cm::event_mapping);
+        if (granted & ~0x021f0003u) {
+            client().release_object(ni.objid);
+            return (granted & 0x01000000) ? st::PRIVILEGE_NOT_HELD : st::ACCESS_DENIED;
+        }
+        if (granted & 0x02000000) granted = cm::event_mapping.all;
+    } else if (type == ObjType::Event) {
+        s = client().check_event_access(ni.objid, access, granted);
+        if (!ok(s)) {
+            client().release_object(ni.objid);
+            return s;
+        }
     }
     int fd;
     s = client().get_sync_fd(ni.objid, fd);
@@ -175,7 +197,7 @@ static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Reques
     obj->sync_fd = fd;
     obj->server_obj = ni.objid;
     obj->name = std::move(ni.canonical);
-    *gp<u64>(c.arg(0)) = handles().insert(obj, access, flags);
+    *gp<u64>(c.arg(0)) = handles().insert(obj, granted, flags);
     return ni.status;
 }
 
@@ -186,18 +208,50 @@ static NameInfo open_sync(const std::u16string& path, u32 flags) {
 // ---- events --------------------------------------------------------------------------------
 
 NTSYS(NtCreateEvent) {
+    std::vector<u8> supplied;
+    if (c.arg(2)) {
+        if (!AddressSpace::get().readable(c.arg(2), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
+        const auto* oa = gp<const ObjectAttributes>(c.arg(2));
+        if (oa->Length != sizeof(ObjectAttributes)) return st::INVALID_PARAMETER;
+        if (oa->SecurityDescriptor) {
+            auto s = cm::capture_security(oa->SecurityDescriptor, supplied);
+            if (!ok(s)) return s;
+        }
+    }
     return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, [&](const auto& path, u32 flags) {
-        return client().create_event(path, c.arg32(3) == 0, c.flag(4), flags);
-    });
+        return client().create_event(path, c.arg32(3) == 0, c.flag(4), flags, std::move(supplied));
+    }, true);
 }
 
 NTSYS(NtOpenEvent) {
-    return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, open_sync);
+    return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, [](const auto& path, u32 flags) {
+        // SSPICLI queries the notification before attempting any RPC. LSASS
+        // itself must open the same event during bootstrap to install its DACL.
+        if (!path.empty() && upcase(path) == u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED") {
+            auto s = client().ensure_endpoint(u"\\RPC CONTROL\\LSASSPIRPC");
+            if (s != st::SUCCESS && s != st::OBJECT_NAME_NOT_FOUND) {
+                NameInfo error{};
+                error.status = s == st::TIMEOUT ? st::UNSUCCESSFUL : s;
+                return error;
+            }
+        }
+        return open_sync(path, flags);
+    });
+}
+
+static std::shared_ptr<Event> event_handle(u64 h, NTSTATUS& s, u32 right) {
+    auto obj = wait_object(h, s, right);
+    if (!obj) return {};
+    if (obj->type != ObjType::Event) {
+        s = st::OBJECT_TYPE_MISMATCH;
+        return {};
+    }
+    return std::static_pointer_cast<Event>(obj);
 }
 
 NTSYS(NtSetEvent) {
     NTSTATUS s;
-    auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
+    auto ev = event_handle(c.arg(0), s, 2);
     if (!ev) return s;
     if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
@@ -208,7 +262,7 @@ NTSYS(NtSetEvent) {
 
 NTSYS(NtResetEvent) {
     NTSTATUS s;
-    auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
+    auto ev = event_handle(c.arg(0), s, 2);
     if (!ev) return s;
     if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
@@ -220,7 +274,7 @@ NTSYS(NtResetEvent) {
 // Windows 11 ntdll's real syscall; takes only the event handle.
 NTSYS(NtClearEvent) {
     NTSTATUS s;
-    auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
+    auto ev = event_handle(c.arg(0), s, 2);
     if (!ev) return s;
     if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     return err_status(ntsync::event_reset(ev->sync_fd, nullptr));
@@ -228,7 +282,7 @@ NTSYS(NtClearEvent) {
 
 NTSYS(NtPulseEvent) {
     NTSTATUS s;
-    auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
+    auto ev = event_handle(c.arg(0), s, 2);
     if (!ev) return s;
     if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     bool prev = false;
@@ -239,7 +293,7 @@ NTSYS(NtPulseEvent) {
 
 NTSYS(NtQueryEvent) {
     NTSTATUS s;
-    auto ev = obj_as<Event>(c.arg(0), ObjType::Event, s);
+    auto ev = event_handle(c.arg(0), s, 1);
     if (!ev) return s;
     if (ev->sync_fd < 0) return st::UNSUCCESSFUL;
     if (c.arg32(1) != 0) return st::INVALID_INFO_CLASS;
@@ -419,8 +473,8 @@ NTSYS(NtAssociateWaitCompletionPacket) {
     if (!wait) return s;
     auto port = ref_as<Object>(c.arg(1), ObjType::IoCompletion, s);
     if (!port) return s;
-    auto target = wait_object(c.arg(2));
-    if (!target) return st::INVALID_HANDLE;
+    auto target = wait_object(c.arg(2), s);
+    if (!target) return s;
     if (c.arg(7) && !AddressSpace::get().writable(c.arg(7), 1)) return st::ACCESS_VIOLATION;
     CompletionPacket packet{c.arg(3), c.arg(4), {c.arg32(5), c.arg(6)}};
     return client().associate_wait_packet(wait->server_obj, port->server_obj, target->server_obj, packet,
@@ -626,8 +680,9 @@ NTSYS(NtWaitForMultipleObjects) {
 
 // NtSignalAndWaitForSingleObject(SignalHandle, WaitHandle, Alertable, Timeout)
 NTSYS(NtSignalAndWaitForSingleObject) {
-    auto sig = wait_object(c.arg(0));
-    if (!sig) return st::INVALID_HANDLE;
+    NTSTATUS s = st::INVALID_HANDLE;
+    auto sig = wait_object(c.arg(0), s, 2);
+    if (!sig) return s;
     if (!is_waitable_type(sig->type) || sig->sync_fd < 0) return st::UNSUCCESSFUL;
     NTSTATUS ss = st::UNSUCCESSFUL;
     switch (sig->type) {

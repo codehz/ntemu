@@ -104,15 +104,13 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             ProcState& ps = *pit->second;
             auto it = ps.remote_allocs.find(base);
-            if (it != ps.remote_allocs.end()) {
-                if (size == 0 || size >= it->second.size) {
-                    ps.remote_allocs.erase(it);
-                } else {
-                    RemoteRegion r = it->second;
-                    ps.remote_allocs.erase(it);
-                    ps.remote_allocs[base + size] = RemoteRegion{r.size - size, r.prot};
-                }
+            if (it == ps.remote_allocs.end()) {
+                reply_status(conn, st::MEMORY_NOT_ALLOCATED);
+                break;
             }
+            RemoteRegion r = it->second;
+            ps.remote_allocs.erase(it);
+            if (size && size < r.size) ps.remote_allocs[base + size] = RemoteRegion{r.size - size, r.prot};
             reply_status(conn, st::SUCCESS);
             break;
         }

@@ -1,6 +1,7 @@
 #include "server_internal.hpp"
 #include "csr.hpp"
 #include "ipc.hpp"
+#include <set>
 
 namespace nt::server {
 namespace {
@@ -75,7 +76,6 @@ struct Packet {
         }
         from = io.port;
         msg.data = std::move(io.data);
-        msg.allocation = std::move(io.allocation);
         msg.id = io.id;
         msg.client_view_base = io.client_view_base;
         auto p = msg.data.data();
@@ -108,7 +108,6 @@ struct Packet {
         io.sid = std::move(msg.sid);
         io.id = msg.id;
         io.data = std::move(msg.data);
-        io.allocation = std::move(msg.allocation);
         return st::SUCCESS;
     }
 };
@@ -122,6 +121,56 @@ struct Transaction {
     u64 server_view_limit = 0;
     std::unique_ptr<Packet> reply;
     void finish(NTSTATUS s) { status = s; signal.wake(); }
+    void ready(std::unique_ptr<Packet> packet) {
+        // An immediate response must keep the latch alive through SCM_RIGHTS.
+        reply = std::move(packet);
+        status = st::SUCCESS;
+        while (::eventfd_write(signal.fd, 1) < 0 && errno == EINTR) {}
+    }
+};
+
+// One command channel per LSA lifetime. No pointers or handles cross this ABI.
+struct ReferenceMonitor {
+    std::array<u8, 122> audit_policy{};
+    std::set<std::u16string> audit_targets;
+    bool provider_registered = false;
+    bool ksec_connected = false;
+    bool audit_command_line = false;
+    std::set<u64> sessions;
+
+    NTSTATUS apply(u32 command, std::span<const u8> data) {
+        switch (command) {
+            case 1: // LsapAdtApplySystemPolicyUpdates
+                if (data.size() != audit_policy.size()) return st::INVALID_PARAMETER;
+                std::copy(data.begin(), data.end(), audit_policy.begin());
+                return st::SUCCESS;
+            case 2: // create logon session
+            case 3: { // delete logon session
+                if (data.size() != sizeof(u64)) return st::INVALID_PARAMETER;
+                u64 luid;
+                std::memcpy(&luid, data.data(), sizeof(luid));
+                if (command == 2) return sessions.insert(luid).second ? st::SUCCESS : 0xc0000105;
+                return sessions.erase(luid) ? st::SUCCESS : 0xc000005f;
+            }
+            case 5: { // LsapAdtApplyGlobalSaclUpdate sends the counted object type, not an ACL.
+                u16 size;
+                if (data.size() < sizeof(size)) return st::INVALID_PARAMETER;
+                std::memcpy(&size, data.data(), sizeof(size));
+                data = data.subspan(sizeof(size));
+                if (data.size() != size || !size || size % 2) return st::INVALID_PARAMETER;
+                std::u16string target(size / 2, 0);
+                std::memcpy(target.data(), data.data(), size);
+                if (target != u"File" && target != u"Key") return st::OBJECT_NAME_NOT_FOUND;
+                audit_targets.insert(std::move(target));
+                return st::SUCCESS;
+            }
+            case 7: // LsapAdtLoadProcessCreationParameters
+                if (data.size() != 1 || data[0] > 1) return st::INVALID_PARAMETER;
+                audit_command_line = data[0] != 0;
+                return st::SUCCESS;
+            default: return st::NOT_SUPPORTED;
+        }
+    }
 };
 } // namespace
 
@@ -129,6 +178,7 @@ struct KernelState::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
     bool local_exporter = false;
+    std::unique_ptr<ReferenceMonitor> monitor;
     u32 security_level = ~0u;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
     u32 handshake = 0, sequence = 0;
@@ -177,6 +227,36 @@ bool Server::owns_listener(u64 port, u64 pid) const {
     return it != ss.ipc_ports.end() && it->second->listener && !it->second->closed && it->second->owner == pid;
 }
 
+namespace {
+// The reference monitor is a kernel peer. Neither connection message
+// carries user data or a transferable handle.
+std::unique_ptr<Packet> monitor_packet(KernelState& ss, u16 type, u32 id, u16 payload = 0) {
+    auto packet = std::make_unique<Packet>(ss);
+    PortMessage header{};
+    header.length = payload;
+    header.total = sizeof(header) + payload;
+    header.type = type;
+    header.id = id;
+    header.pid = 4; // System
+    packet->msg.id = id;
+    packet->msg.data.resize(header.total);
+    std::memcpy(packet->msg.data.data(), &header, sizeof(header));
+    return packet;
+}
+} // namespace
+
+NTSTATUS Server::register_security_provider(u64 pid, bool ksec) {
+    if (!is_authority(pid)) return st::ACCESS_DENIED;
+    for (auto& [id, ep] : ss.ipc_ports) {
+        if (!ep->monitor || ep->closed || !ep->peer || ep->owner != pid) continue;
+        auto& registered = ksec ? ep->monitor->ksec_connected : ep->monitor->provider_registered;
+        if (registered) return st::OBJECT_NAME_COLLISION;
+        registered = true;
+        return st::SUCCESS;
+    }
+    return st::ACCESS_DENIED;
+}
+
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
@@ -212,12 +292,54 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                        !owns_listener(obj->server_obj, it->second.pid)) return st::ACCESS_DENIED;
         }
         if (obj && obj->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
+        constexpr std::u16string_view commands = u"\\SeLsaCommandPort";
+        if (io.name.size() == commands.size() && upcase(io.name) == u"\\SELSACOMMANDPORT") {
+            if (io.action != A::Create || !is_authority(c.pid))
+                return st::ACCESS_DENIED;
+        }
+        if (io.action == A::Create && !is_authority(c.pid)) {
+            for (auto& ep : endpoints)
+                if (ep.identity == Identity::Authority && upcase(io.name) == ep.name) return st::ACCESS_DENIED;
+        }
         if (io.action == A::Create) {
             if (obj) return st::OBJECT_NAME_COLLISION;
             create(true).limit = io.size;
             return st::SUCCESS;
         }
         if (!obj) return st::OBJECT_NAME_NOT_FOUND;
+        if (obj->server_obj == rm_port) {
+            if (io.action != A::Connect || !is_authority(c.pid))
+                return st::ACCESS_DENIED;
+            if (!io.sid.empty() || io.handle || io.view || io.client_view || io.async_connect ||
+                io.data.size() != sizeof(PortMessage)) return st::NOT_SUPPORTED;
+            std::u16string name(commands);
+            std::shared_ptr<Object> listener;
+            s = k.ns().resolve(name, true, true, listener);
+            if (!ok(s)) return s;
+            if (!listener || !owns_listener(listener->server_obj, c.pid)) return st::OBJECT_NAME_NOT_FOUND;
+            auto& target = *ports.at(listener->server_obj);
+            if (target.handshake || target.peer) return st::OBJECT_NAME_COLLISION;
+            auto& endpoint = create(false);
+            endpoint.monitor = std::make_unique<ReferenceMonitor>();
+            endpoint.limit = io.size = target.limit;
+            io.flags = 0;
+            io.id = id();
+            auto& connect = endpoint.requests[io.id];
+            s = connect.signal.pending(fd);
+            if (s != st::PENDING) {
+                ss.release(c.pid, io.port);
+                return s;
+            }
+            // LSASS connects synchronously, then accepts the reverse channel
+            // on its own listener. Do not block the broker for that accept.
+            target.peer = io.port;
+            target.handshake = id();
+            auto reverse = monitor_packet(ss, 10, target.handshake);
+            reverse->notify = true;
+            target.enqueue(std::move(reverse));
+            connect.ready(monitor_packet(ss, 2, io.id));
+            return st::PENDING;
+        }
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
@@ -296,8 +418,17 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     if (it == ports.end()) return disconnected;
     auto& ep = *it->second;
     if (io.action == A::IdentifySender) {
+        if (ep.closed || ep.owner != c.pid) return disconnected;
         auto peer = ports.find(ep.peer);
-        if (ep.closed || !ep.parent || ep.owner != c.pid || peer == ports.end() || peer->second->closed)
+        if (ep.listener) {
+            peer = std::find_if(ports.begin(), ports.end(), [&](const auto& item) {
+                const auto& client = *item.second;
+                auto child = ports.find(client.peer);
+                return client.requests.contains(io.id) && child != ports.end() &&
+                       child->second->parent == io.port && !child->second->closed;
+            });
+        }
+        if ((!ep.listener && !ep.parent) || peer == ports.end() || peer->second->closed)
             return disconnected;
         const auto& sender = *peer->second;
         auto request = sender.requests.find(io.id);
@@ -308,11 +439,20 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         const u32 level = request->second.security_level;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
-        // A managed PE service can act for the connecting user only when
-        // the client explicitly requested SecurityImpersonation. Never
-        // infer a level from the server's flags or a guest PORT_MESSAGE.
-        bool service = services.contains(c.pid) && sender.security_level == 2 && level == 2;
+        // Only an explicitly requested impersonation level on both the
+        // connection and this pending message permits a cross-session call.
+        bool service = (services.contains(c.pid) || is_authority(c.pid)) &&
+                       sender.security_level == 2 && level == 2;
         if (source.exited || (!local && !service)) return st::ACCESS_DENIED;
+        if (io.flags) {
+            // Do not let the message header choose a process or grant a
+            // general process handle from an unrelated RPC listener.
+            LOG_TRACE("[alpc] open sender access=%x", io.access);
+            if (io.flags != 1 || !service || !is_authority(c.pid) || (io.access & ~0x101478u))
+                return st::ACCESS_DENIED;
+            io.context = sender.owner;
+            return st::SUCCESS;
+        }
         io.sid = source.identity;
         io.security_level = level;
         io.id = source.proc->session_id;
@@ -383,6 +523,24 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         return ep.ready.pending(fd);
     }
     if (io.action == A::Accept) {
+        if (ep.listener && ep.handshake && ep.handshake == io.id && ep.owner == c.pid) {
+            auto peer = ports.find(ep.peer);
+            if (peer == ports.end() || peer->second->closed) return disconnected;
+            if (!(io.flags & 2) || io.handle || io.view || io.server_view) return st::NOT_SUPPORTED;
+            ep.handshake = 0;
+            if (!(io.flags & 1)) {
+                peer->second->stop(ss);
+                return st::SUCCESS;
+            }
+            u64 parent = io.port;
+            auto& incoming = create(false);
+            incoming.parent = parent;
+            incoming.context = io.context;
+            incoming.peer = ep.peer;
+            incoming.limit = ep.limit;
+            peer->second->peer = io.port;
+            return st::SUCCESS;
+        }
         for (auto& [n, client] : ports) {
             if (client->peer != io.port || client->handshake != io.id || !client->requests.count(io.id)) continue;
             auto& t = client->requests.at(io.id);
@@ -427,6 +585,30 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (t->second.async || io.flags) ep.requests.erase(t);
         if (ports.count(ep.peer)) std::erase_if(ports.at(ep.peer)->queue, [&](auto& m) { return m->msg.id == io.id; });
         return st::SUCCESS;
+    }
+    if (ep.monitor) {
+        if (ep.owner != c.pid) return st::ACCESS_DENIED;
+        if (!ep.peer || io.action != A::Request || io.flags || io.handle || io.view || io.client_view || io.server_view)
+            return st::NOT_SUPPORTED;
+        constexpr size_t prefix = sizeof(PortMessage) + 8;
+        if (io.data.size() < prefix || io.data.size() > 512) return st::INVALID_PARAMETER;
+        u32 command;
+        std::memcpy(&command, io.data.data() + sizeof(PortMessage), sizeof(command));
+        // LsapCallRm includes four trailing alignment bytes, not command data.
+        auto args = std::span(io.data).subspan(sizeof(PortMessage) + 4, io.data.size() - prefix);
+        io.id = id();
+        auto& request = ep.requests[io.id];
+        auto s = request.signal.pending(fd);
+        if (s != st::PENDING) {
+            ep.requests.erase(io.id);
+            return s;
+        }
+        auto response = monitor_packet(ss, 2, io.id, sizeof(NTSTATUS));
+        s = ep.monitor->apply(command, args);
+        LOG_TRACE("[se] RM command=%u size=%zu status=%08x", command, args.size(), s);
+        std::memcpy(response->msg.data.data() + sizeof(PortMessage), &s, sizeof(s));
+        request.ready(std::move(response));
+        return st::PENDING;
     }
     auto dest = ports.find(ep.peer);
     if (ep.listener && io.action == A::Reply)

@@ -3,12 +3,13 @@
 #include <string_view>
 
 namespace nt {
-enum class Identity { User, System, LocalService, NetworkService };
+enum class Identity { User, System, LocalService, NetworkService, Authority };
 inline const char* kind(Identity id) {
+    if (id == Identity::Authority) return "lsass";
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : id == Identity::NetworkService ? "NetworkService" : "User";
 }
-enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Lsa, LsaPolicy, Nsi };
+enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Image, Nsi };
 enum class Execution { Inline, ProxyWorker };
 struct EndpointConfig {
     const char16_t* name;
@@ -36,9 +37,9 @@ inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\DNSRESOLVER", {0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2},
      Identity::NetworkService, ServiceKind::DnsResolver, Execution::Inline, u"DNSCACHE", dns_sid},
     {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1},
-     Identity::System, ServiceKind::Lsa, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
+     Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
     {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},
-     Identity::System, ServiceKind::LsaPolicy, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
+     Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
     // Network store change notifications for the image's winnsi.dll.
     {u"\\RPC CONTROL\\NSI", {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1},
      Identity::NetworkService, ServiceKind::Nsi, Execution::Inline, u"NSI", anonymous_logon},

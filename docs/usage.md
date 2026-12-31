@@ -30,7 +30,7 @@ cmake --build build-headless
 ./build-headless/ntemu cmd.exe /c ver
 ```
 
-已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`lsasrv.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。
+已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。LSASS 和 Schannel 使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
 
 ## 准备 Windows 安装根
 
@@ -88,6 +88,8 @@ NTEMU_DISPLAY=headless python3 tests/with_session.py ./build/ntemu cmd.exe /c ve
 ```
 
 默认 server socket 位于 `$XDG_RUNTIME_DIR/ntemu-<uid>/session-<实例路径哈希>.sock`，未设置运行时目录时改用 `/tmp`。指定 `NTEMU_SERVER` 时父目录须已存在。不要把实例、socket 或统计文件放在安装模板内。已绑定的实例拒绝其他安装目录，同一运行中 socket 也拒绝其他实例。
+
+指定非空 `SSL_CERT_FILE` 时，`NTEMU_SERVER` 仍决定默认实例，但实际 socket 是同一目录下按原 socket 名和信任根集合区分的 `ca-<哈希>.sock`。切换信任根会隔离 LSASS 和其他运行时对象，不隔离同一实例的注册表和文件。需要完全隔离时另设 `NTEMU_INSTANCE`。
 
 **更新与重置**：首次创建优先用写时复制（reflink），不支持时需要完整副本的时间和空间。普通文件链接复制为独立文件，目录符号链接和特殊文件不支持。更新模板不会覆盖已有实例；要使用新文件集，换一个新实例目录。重置前退出使用该实例的所有程序并等 server 退出，再备份或移走整个实例目录，不要单独替换 hive 或注册表日志。
 

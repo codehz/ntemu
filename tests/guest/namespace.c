@@ -11,6 +11,8 @@ NT NtQueryDirectoryObject(HANDLE, void*, DWORD, BYTE, BYTE, DWORD*, DWORD*);
 NT NtCreateEvent(HANDLE*, DWORD, Attr*, DWORD, BYTE);
 NT NtOpenEvent(HANDLE*, DWORD, Attr*);
 NT NtQueryEvent(HANDLE, DWORD, void*, DWORD, DWORD*);
+NT NtQuerySecurityObject(HANDLE, DWORD, void*, DWORD, DWORD*);
+NT NtSetSecurityObject(HANDLE, DWORD, void*);
 #define CHECK(x) do { if (!(x)) test_fail("namespace failed\n", __LINE__); } while (0)
 #define BASE L"\\Sessions\\1\\BaseNamedObjects\\ntemu-ns"
 #define STR(s) {sizeof(s)-2, sizeof(s), s}
@@ -38,6 +40,33 @@ void mainCRTStartup(void) {
     CHECK(NtOpenEvent(&h, 2, &lower) == 0xc0000034);
     lower.flags = 64;
     CHECK(!NtOpenEvent(&h, 2, &lower) && CloseHandle(h));
+    {
+        // DACL updates affect new opens, not the creator's granted rights.
+        DWORD buf[128], size = 0;
+        CHECK(!NtQuerySecurityObject(ev, 4, buf, sizeof(buf), &size));
+        CHECK(size >= 28 && buf[4] == 20 && (buf[6] & 0xffff));
+        // Self-relative descriptor, one deny ACE for Everyone (S-1-1-0).
+        DWORD deny[] = {0x80040001, 0, 0, 0, 20, 0x001c0002, 1,
+                        0x00140001, 0x10000000, 0x101, 0x01000000, 0};
+        CHECK(!NtSetSecurityObject(ev, 4, deny));
+        CHECK(NtOpenEvent(&h, 0x100001, &lower) == 0xc0000022);
+        CHECK(NtOpenEvent(&h, 0x100000, &lower) == 0xc0000022);
+        deny[7] = 0x00140000; // ACCESS_ALLOWED_ACE
+        deny[8] = 0xa0000000; // GENERIC_READ | GENERIC_EXECUTE
+        CHECK(!NtSetSecurityObject(ev, 4, deny));
+        CHECK(NtOpenEvent(&h, 2, &lower) == 0xc0000022);
+        CHECK(!NtOpenEvent(&h, 0x100001, &lower) && CloseHandle(h));
+        CHECK(!NtOpenEvent(&h, 0x80000000, &lower));
+        CHECK(!SetEvent(h));
+        CHECK(!NtQueryEvent(h, 0, info, sizeof(info), 0) && CloseHandle(h));
+        // A handle opened with only synchronize lacks WRITE_DAC.
+        HANDLE sync_only;
+        CHECK(!NtOpenEvent(&sync_only, 0x100000, &lower));
+        CHECK(NtSetSecurityObject(sync_only, 4, deny) == 0xc0000022);
+        CHECK(NtQueryEvent(sync_only, 0, info, sizeof(info), 0) == 0xc0000022);
+        CHECK(!NtSetSecurityObject(ev, 4, buf));
+        CloseHandle(sync_only);
+    }
     CHECK(NtOpenDirectoryObject(&h, 1, &item) == 0xc0000024);
     Attr link = OA(root, L"alias");
     CHECK(!NtCreateSymbolicLinkObject(&alias, 1, &link, full.name));

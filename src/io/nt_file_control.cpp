@@ -1,4 +1,5 @@
 #include <sys/random.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 #include <poll.h>
 #include <algorithm>
@@ -84,6 +85,34 @@ NTSYS(NtDeviceIoControlFile) {
         return st::SUCCESS;
     }
     if (f->dev == File::Dev::Ksec) {
+        // The authority connects once and issues its overlapped dequeue on
+        // a second file. The queue is process-local, not shared with callers.
+        static std::atomic<bool> authority{false};
+        if (code == 0x398000 || code == 0x39006a) {
+            const bool connect = code == 0x398000;
+            if (inlen || outlen != (connect ? 4 : 8)) return st::INVALID_PARAMETER;
+            auto& vm = AddressSpace::get();
+            if (!vm.writable(iosb, sizeof(IoStatusBlock)) || !vm.writable(outbuf, outlen)) return st::ACCESS_VIOLATION;
+            if (connect) {
+                s = client().register_security_provider(true);
+                if (!ok(s)) return s;
+                authority = true;
+                *gp<u32>(outbuf) = 0; // no optional kernel packages
+                complete_io(f, event, c.arg(2), c.arg(3), iosb, s, sizeof(u32), !file_is_sync(*f));
+                return s;
+            }
+            if (!authority) return st::ACCESS_DENIED;
+            if (file_is_sync(*f)) return st::INVALID_PARAMETER;
+            {
+                std::lock_guard lock(f->mu);
+                if (f->fd < 0) {
+                    f->fd = ::eventfd(0, EFD_CLOEXEC);
+                    if (f->fd < 0) return st::INSUFFICIENT_RESOURCES;
+                    f->owns_fd = true;
+                }
+            }
+            return submit_pending(f, event, c.arg(2), c.arg(3), iosb, outbuf, outlen, false, 0, ~0ull);
+        }
         // SystemFunction040/041 accept legacy 8-byte blocks as well as
         // CryptProtectMemory's 16-byte blocks. Identical in-place ABI.
         if (code == 0x39000e || code == 0x390012 || code == 0x39001e || code == 0x390022) {

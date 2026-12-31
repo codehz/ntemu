@@ -378,6 +378,15 @@ NTSYS(NtQuerySystemInformationEx) {
 
 NTSYS(NtSetSystemInformation) { return st::SUCCESS; }
 
+NTSYS(NtTraceControl) {
+    if (c.arg32(0) != 0x18) return st::NOT_IMPLEMENTED; // EtwRegisterSecurityProvider
+    if (c.arg32(2) || c.arg32(4)) return st::INVALID_PARAMETER;
+    if (c.arg(5) && !AddressSpace::get().writable(c.arg(5), sizeof(u32))) return st::ACCESS_VIOLATION;
+    auto s = client().register_security_provider();
+    if (ok(s) && c.arg(5)) *gp<u32>(c.arg(5)) = 0;
+    return s;
+}
+
 // ---- time ----------------------------------------------------------------------------------
 
 NTSYS(NtQuerySystemTime) {
@@ -872,7 +881,8 @@ NTSTATUS cm::capture_security(u64 addr, std::vector<u8>& out) {
     return valid_security(out) ? st::SUCCESS : invalid_sd;
 }
 
-static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file, bool* directory = nullptr) {
+static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::shared_ptr<File>& file,
+                                  bool* directory = nullptr, bool* event = nullptr) {
     HandleEntry entry;
     if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
     if (entry.obj->type == ObjType::File) {
@@ -880,6 +890,8 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
         if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
     } else if (directory && entry.obj->type == ObjType::Directory) {
         *directory = true;
+    } else if (event && entry.obj->type == ObjType::Event) {
+        *event = true;
     } else if (entry.obj->type != ObjType::Key) return st::ACCESS_DENIED;
     if (!file && !entry.obj->server_obj) return st::INVALID_HANDLE;
     req.key = entry.obj->server_obj;
@@ -896,13 +908,17 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
 NTSYS(NtQuerySecurityObject) {
     cm::Request req;
     std::shared_ptr<File> file;
-    bool directory = false;
-    auto s = security_request(c, req, false, file, &directory);
+    bool directory = false, event = false;
+    auto s = security_request(c, req, false, file, &directory, &event);
     if (!ok(s)) return s;
     auto& vm = AddressSpace::get();
     if (!c.arg(4) || !vm.writable(c.arg(4), 4)) return st::ACCESS_VIOLATION;
     std::vector<u8> data;
-    if (directory) {
+    if (event) {
+        u32 granted = 0;
+        s = client().event_security(req.key, 1, req.options, data, granted);
+        if (!ok(s)) return s;
+    } else if (directory) {
         // Object directories have no explicit mandatory label.
         s = cm::query_security(cm::default_file_security(), req.options & ~0x10u, data);
         if (!ok(s)) return s;
@@ -928,10 +944,15 @@ NTSYS(NtQuerySecurityObject) {
 NTSYS(NtSetSecurityObject) {
     cm::Request req;
     std::shared_ptr<File> file;
-    auto s = security_request(c, req, true, file);
+    bool event = false;
+    auto s = security_request(c, req, true, file, nullptr, &event);
     if (!ok(s)) return s;
     s = cm::capture_security(c.arg(2), req.data);
     if (!ok(s)) return s;
+    if (event) {
+        u32 granted = 0;
+        return client().event_security(req.key, 2, req.options, req.data, granted);
+    }
     if (file) return disk::update(file->fd, req.options, req.data);
     cm::Reply reply;
     return cm::call(req, reply);

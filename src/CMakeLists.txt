@@ -137,7 +137,6 @@ add_executable(ntemu
     services/csr_sxs.cpp
     services/dns_rpc.cpp
     services/epm_rpc.cpp
-    services/lsa_rpc.cpp
     services/nsi_rpc.cpp
     services/scm_rpc.cpp
     services/service_config.cpp
@@ -181,7 +180,7 @@ add_executable(ntemu
 )
 target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring crypto idn2 expat cairo)
 target_link_options(ntemu PRIVATE -Wl,-z,noexecstack)
-add_dependencies(ntemu ntpac netns lsasrv ntdigest)
+add_dependencies(ntemu ntpac netns ntdigest)
 if(TARGET ntdisplay)
     add_dependencies(ntemu ntdisplay)
 endif()

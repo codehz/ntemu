@@ -41,6 +41,14 @@ struct Server {
         int exit_fd;
     };
     std::map<u64, ServiceChild> services;
+    u64 rm_port = 0;
+    std::shared_ptr<Event> authority_ready;
+    bool is_authority(u64 pid) const {
+        auto it = hosts.find(Identity::Authority);
+        return pid && it != hosts.end() && it->second.pid == pid && !it->second.draining;
+    }
+    void publish_authority(Reservation& host);
+    NTSTATUS register_security_provider(u64 pid, bool ksec);
     Clock::time_point service_deadline{};
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);

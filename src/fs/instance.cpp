@@ -1,4 +1,5 @@
 #include "instance.hpp"
+#include "registry_roots.hpp"
 
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -6,6 +7,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/un.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -129,6 +131,21 @@ bool prepare_instance(InstancePaths& paths, const std::string& installation,
             throw std::system_error(errno, std::generic_category(), parent);
     }
     outside(source, paths.socket);
+    // --server receives the resolved path. Select storage before splitting
+    // the volatile namespace by LSASS trust, so the registry stays shared.
+    if (auto bundle = env("SSL_CERT_FILE"); socket.empty() && !bundle.empty()) {
+        auto path = fs::canonical(bundle);
+        if (!fs::is_regular_file(path) || ::access(path.c_str(), R_OK))
+            throw std::runtime_error("SSL_CERT_FILE must be a readable file");
+        if (::setenv("SSL_CERT_FILE", path.c_str(), 1))
+            throw std::system_error(errno, std::generic_category(), "setting SSL_CERT_FILE");
+        fs::path endpoint = paths.socket;
+        const auto id = path_id(endpoint.filename().string() + roots::trust_profile());
+        paths.socket = endpoint.parent_path() / ("ca-" + id + ".sock");
+        outside(source, paths.socket);
+    }
+    if (paths.socket.size() >= sizeof(sockaddr_un::sun_path))
+        throw std::runtime_error("server socket path too long");
     if (auto stats = env("NTEMU_SERVER_STATS"); !stats.empty()) outside(source, stats);
     paths.root = dir / "rootfs";
     paths.registry = dir / "registry";

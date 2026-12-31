@@ -98,7 +98,7 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         batch.notify = req.key;
         if (req.op == Command::SetSecurity) {
             batch.mask = 8;
-            return set_security(updated.security, req.options, req.data);
+            return set_security(updated.security, req.options, req.data, subject_sid(req.subject));
         }
         if (req.data.size() != sizeof(updated.time)) return st::INFO_LENGTH_MISMATCH;
         std::memcpy(&updated.time, req.data.data(), sizeof(updated.time));

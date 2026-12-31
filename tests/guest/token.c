@@ -5,6 +5,7 @@ __declspec(dllimport) DWORD NtOpenThreadToken(HANDLE, DWORD, BOOL, HANDLE*);
 __declspec(dllimport) DWORD NtDuplicateToken(HANDLE, DWORD, void*, BOOL, DWORD, HANDLE*);
 __declspec(dllimport) DWORD NtSetInformationThread(HANDLE, DWORD, void*, DWORD);
 __declspec(dllimport) DWORD NtQueryInformationToken(HANDLE, DWORD, void*, DWORD, DWORD*);
+__declspec(dllimport) DWORD NtSetInformationToken(HANDLE, DWORD, void*, DWORD);
 __declspec(dllimport) DWORD NtAdjustGroupsToken(HANDLE, BYTE, void*, DWORD, void*, DWORD*);
 __declspec(dllimport) DWORD NtAccessCheck(void*, HANDLE, DWORD, DWORD*, void*, DWORD*, DWORD*, DWORD*);
 typedef DWORD (*QueryAttributes)(HANDLE, void*, DWORD, void*, DWORD, DWORD*);
@@ -62,6 +63,11 @@ void mainCRTStartup(void) {
     ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};
     if (NtOpenProcessTokenEx((HANDLE)-1, 0x4e, 0, &primary) || query(primary, 8) != 1)
         test_fail("primary\n", 3);
+    DWORD release = 0;
+    if (NtDuplicateToken(primary, 0x100, attrs, 0, 2, &copy) ||
+        NtSetInformationToken(copy, 14, &release, sizeof(release)) != 0xc0000061)
+        test_fail("session reference privilege\n", 20);
+    CloseHandle(copy);
     ULONG_PTR claims[2] = {~0ull, ~0ull};
     DWORD need;
     QueryAttributes attributes = (QueryAttributes)GetProcAddress(GetModuleHandleA("ntdll.dll"),

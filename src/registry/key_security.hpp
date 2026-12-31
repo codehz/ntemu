@@ -18,8 +18,12 @@ inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users
 Subject effective_subject();
 struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};
+inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
+u32 map_access(u32 mask, Mapping mapping);
+NTSTATUS create_event_security(std::span<const u8> owner, std::vector<u8>& sd, bool notification = false);
 const std::vector<u8>& default_file_security();
-NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, Subject subject, Mapping mapping);
+NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, Subject subject, Mapping mapping,
+                      std::span<const u8> user = kUserSid);
 NTSTATUS create_file_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
                               std::vector<u8>& out, Subject subject, bool directory);
 inline constexpr NTSTATUS invalid_sd = 0xc0000079;
@@ -30,5 +34,7 @@ NTSTATUS key_access(const std::vector<u8>& sd, u32 desired, u32& granted, Subjec
 NTSTATUS create_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
                          std::vector<u8>& out, Subject subject = {});
 NTSTATUS query_security(const std::vector<u8>& sd, u32 info, std::vector<u8>& out);
-NTSTATUS set_security(std::vector<u8>& sd, u32 info, const std::vector<u8>& supplied);
+NTSTATUS set_security(std::vector<u8>& sd, u32 info, const std::vector<u8>& supplied,
+                      std::span<const u8> user = kUserSid);
+std::span<const u8> subject_sid(Subject subject);
 }  // namespace nt::cm

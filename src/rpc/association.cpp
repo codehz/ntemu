@@ -4,7 +4,6 @@
 #include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
-#include "lsa_rpc.hpp"
 #include "nsi_rpc.hpp"
 #include "ole_window.hpp"
 #include <map>
@@ -103,6 +102,7 @@ void Association::dispatch(Ipc& io) {
     u32 written = 0;
     NTSTATUS s = st::NOT_SUPPORTED;
     switch (service) {
+    case ServiceKind::Image: return fault(message, 1745); // only dispatched by PE RPC servers
     case ServiceKind::Scm:
         if (id == dispatcher) {
             if (waiting) return fault(message, 1723);
@@ -294,13 +294,6 @@ void Association::dispatch(Ipc& io) {
         else s = epm_rpc(listeners, req->opnum, req->input, payload, written);
         break;
     }
-    case ServiceKind::LsaPolicy:
-        s = lsa_policy_rpc(scm, req->opnum, req->input, payload, written);
-        break;
-    case ServiceKind::Lsa:
-        s = lsa_rpc(req->opnum, req->input, payload, written, io.sid, io.allocation);
-        for (auto& slot : io.allocation.slots) slot += 64; // stub-relative to PORT_MESSAGE-relative
-        break;
     case ServiceKind::DnsResolver:
         s = dns_rpc(req->opnum, req->input, payload, written);
         break;

@@ -329,7 +329,7 @@ struct Manager::State {
         Reply out;
         std::error_code error;
         auto dir = std::filesystem::read_symlink("/proc/self/exe", error).parent_path();
-        if (!error) for (auto name : {"lsasrv.dll", "ntdigest.dll"}) {
+        if (!error) for (auto name : {"ntdigest.dll"}) {
             auto dll = dir / name;
             if (!std::filesystem::is_regular_file(dll, error)) continue;
             if (!user_providers.empty()) user_providers += u',';

@@ -116,6 +116,24 @@ NTSTATUS merge(RootKey& key, View path, u64 object) {
 }
 }  // namespace
 
+// Bind each custom trust profile to the actual, immutable ROOT projection.
+// A child that sees a replaced file must not join the old LSASS session.
+const std::string& trust_profile() {
+    static const std::string profile = [] {
+        const char* path = std::getenv("SSL_CERT_FILE");
+        if (!path || !*path) return std::string{};
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr)) std::abort();
+        for (auto& [name, value] : bundle()) {
+            if (!EVP_DigestUpdate(ctx.get(), value.data.data(), value.data.size())) std::abort();
+        }
+        unsigned char digest[32];
+        if (!EVP_DigestFinal_ex(ctx.get(), digest, nullptr)) std::abort();
+        return std::string(reinterpret_cast<const char*>(digest), sizeof(digest));
+    }();
+    return profile;
+}
+
 NTSTATUS open(const cm::Request& req, const Key* parent, cm::Reply& reply, std::shared_ptr<Key>& key) {
     const bool local = parent && !req.key;
     if (local && (req.transaction || req.op != Command::Open)) return st::ACCESS_DENIED;

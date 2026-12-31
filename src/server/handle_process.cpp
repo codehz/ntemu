@@ -54,10 +54,11 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (!csr && ep == std::end(endpoints)) return st::SUCCESS;
     if (csr) csr_hosts[session].session_id = session;
     const auto identity = csr ? Identity::System : ep->identity;
+    const bool authority = identity == Identity::Authority;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
     // A process can reconnect as soon as its old endpoint disconnects,
     // before the periodic supervisor tick observes the child's exit.
-    if (csr && host.child) monitor_host(host, Clock::now());
+    if ((csr || authority) && host.child) monitor_host(host, Clock::now());
     if (host.draining) {
         if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
@@ -84,22 +85,28 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     }
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
-    ps->system_kind = csr ? "csr" : kind(identity);
+    if (!authority) ps->system_kind = csr ? "csr" : kind(identity);
     // LocalSystem S-1-5-18, LocalService S-1-5-19 and NetworkService S-1-5-20 are distinct NT processes.
-    if (identity != Identity::User)
+    if (authority) ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+    else if (identity != Identity::User)
         ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(identity == Identity::System ? 18 : identity == Identity::LocalService ? 19 : 20), 0, 0, 0};
     ps->auth = make_token();
-    p->image_path = csr ? u"csrss.exe" : u"services.exe";
+    if (authority) {
+        ps->boot_cwd = u"C:\\Windows\\System32\\";
+        p->command_line = p->image_path = ps->boot_cwd + u"lsass.exe";
+    } else p->image_path = csr ? u"csrss.exe" : u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
     ps->threads[tid] = t;
     ss.acquire(pid, ps->proc_obj = ss.add_object(p));
     ss.acquire(pid, ps->thread_objs[tid] = ss.add_object(t));
     ss.procs[pid] = std::move(ps);
+    if (authority) create_gate(*ss.procs.at(pid), tid, false);
     host.pid = pid;
     ss.invalidate_endpoints();
     auto& reserved = *ss.procs.at(pid);
-    host.adopt(spawn_detached(reserved.system_kind.c_str(), pid, reserved.auth), Clock::now() + std::chrono::seconds(10));
-    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), reserved.system_kind.c_str(),
+    host.adopt(spawn_detached(authority ? nullptr : reserved.system_kind.c_str(), pid, reserved.auth),
+               Clock::now() + std::chrono::seconds(10));
+    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), authority ? kind(identity) : reserved.system_kind.c_str(),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
     host.pid = 0;
@@ -131,9 +138,33 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
     return st::SUCCESS;
 }
 
+void Server::publish_authority(Reservation& host) {
+    bool manual, signaled;
+    if (!authority_ready || ntsync::event_read(authority_ready->sync_fd, manual, signaled) || !signaled) return;
+    for (auto& ep : endpoints) {
+        if (ep.identity != Identity::Authority) continue;
+        std::u16string path = ep.name;
+        std::shared_ptr<Object> obj;
+        if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || !owns_listener(obj->server_obj, host.pid)) return;
+    }
+    host.published = endpoint_mask(Identity::Authority);
+    host.mark_ready();
+    wake_host(host);
+    ss.invalidate_endpoints();
+    LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
+}
+
 Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now) {
     if (!host.child) return Clock::time_point::max();
+    const auto authority = hosts.find(Identity::Authority);
+    bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
+        if (lsa) {
+            authority_ready.reset();
+            std::u16string path = u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED";
+            std::shared_ptr<Object> obj;
+            if (ok(k.ns().resolve(path, true, true, obj)) && obj) ntsync::event_reset(obj->sync_fd);
+        }
         auto it = ss.procs.find(host.pid);
         if (it != ss.procs.end()) {
             auto& ps = *it->second;
@@ -149,6 +180,7 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         ss.invalidate_endpoints();
         return Clock::time_point::max();
     }
+    if (lsa && !host.ready && !host.draining) publish_authority(host);
     if (!host.ready && now >= host.deadline) host.terminate();
     return now + std::chrono::milliseconds(50);
 }
@@ -763,7 +795,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto owner = std::find_if(hosts.begin(), hosts.end(), [&](auto& h) { return h.second.pid == conn.pid; });
-            if (!in.ok || owner == hosts.end() || mask != endpoint_mask(owner->first)) {
+            if (!in.ok || owner == hosts.end() || owner->first == Identity::Authority || mask != endpoint_mask(owner->first)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
@@ -814,6 +846,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto host = reservation(pid);
+            if (kind.empty() && host && (!is_authority(pid) || host_pid != static_cast<u64>(host->child) ||
+                !peer_is(conn, host->child) || Clock::now() >= host->deadline)) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             if (!kind.empty() && kind != "csr" && (!host || host->draining || host->child != static_cast<int>(host_pid) ||
                                   Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);

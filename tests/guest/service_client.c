@@ -71,7 +71,8 @@ static void check_sessions(DWORD service_pid) {
 }
 
 static void check_events(void) {
-    HANDLE global = OpenEventA(EVENT_ALL_ACCESS, 0, "Global\\NtemuServiceShared");
+    CHECK(!OpenEventA(EVENT_ALL_ACCESS, 0, "Global\\NtemuServiceShared") && GetLastError() == 5);
+    HANDLE global = OpenEventA(0x100000, 0, "Global\\NtemuServiceShared");
     CHECK(global);
     CHECK(WaitForSingleObject(global, 0) == WAIT_OBJECT_0);
     CHECK(CloseHandle(global));

@@ -707,10 +707,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     set_thread_suspend_gate(th->suspend_gate);
     th->create_time = system_time_100ns();
     proc.exit_status = st::PENDING;
-    u64 arena_size = 64ull << 20;
-    u64 arena_base = alloc_guest(arena_size);
+    proc.arena_size = 64ull << 20;
+    proc.arena_base = alloc_guest(proc.arena_size);
     if (!ok(client().register_proxy(proxy_config()))) _exit(70);
-    client().set_process_ready(ids.proc_obj, p, eb, pp, arena_base, arena_size);
+    client().set_process_ready(ids.proc_obj, p, eb, pp, proc.arena_base, proc.arena_size);
     if (th->suspend_gate && __atomic_load_n(&th->suspend_gate->suspended, __ATOMIC_ACQUIRE)) {
         LOG_INFO("[boot] initial thread suspended");
         wait_thread_gate(th->suspend_gate);

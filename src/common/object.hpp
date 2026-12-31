@@ -157,6 +157,7 @@ struct Thread : Object {
 };
 
 struct Process : Object {
+    u64 arena_base = 0, arena_size = 0; // broker-managed remote allocation range
     u32 session_id = 0;
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
@@ -214,6 +215,7 @@ struct File : Object {
 
 struct Event : Object {
     Event() : Object(ObjType::Event) {}
+    std::vector<u8> security; // Server-owned self-relative descriptor.
 };
 
 struct Mutant : Object {
@@ -254,6 +256,9 @@ struct Token : Object {
     u32 user_sid_len = 0;
     u8 user_sid[40] = {};  // own SID
     u32 session_id = 0;
+    // Dropping the reference does not change the token's AuthenticationId.
+    u64 authentication_id = 0;
+    std::shared_ptr<const u64> logon_reference;
     struct State {
         u32 groups = 15, available_groups = 15;
         u32 privileges = 1u << 23;  // SeChangeNotifyPrivilege

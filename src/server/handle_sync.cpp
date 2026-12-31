@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "key_security.hpp"
 
 namespace nt::server {
 
@@ -49,6 +50,17 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
+            auto it = ss.procs.find(conn.pid);
+            if (it == ss.procs.end() || it->second->identity.empty()) {
+                reply_status(conn, st::INVALID_CID);
+                break;
+            }
+            std::vector<u8> supplied(in.p + in.at, in.p + in.n);
+            s = cm::create_event_security(it->second->identity, supplied);
+            if (!ok(s)) {
+                reply_status(conn, s);
+                break;
+            }
             if (!needs_create(name, flags, ObjType::Event)) break;
             int dev = ntsync_device();
             if (dev < 0) {
@@ -62,7 +74,53 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto ev = std::make_shared<Event>();
             ev->sync_fd = fd;
+            ev->security = std::move(supplied);
+            if (is_authority(conn.pid) && upcase(name) == u"\\BASENAMEDOBJECTS\\LSA_SUBSYSTEM_INITIALIZED")
+                authority_ready = ev;
             publish(name, ev, st::SUCCESS);
+            break;
+        }
+        case Op::EventSecurity: {
+            u64 id = in.r64();
+            u32 mode = in.r32();
+            u32 value = in.r32();
+            u32 groups = in.r32();
+            u32 privileges = in.r32();
+            close_in_fd();
+            if (!in.ok || !conn.pid || mode > 2 || (mode != 2 && in.at != in.n)) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            auto ev = lookup_held(conn, id, ObjType::Event, s);
+            if (!ev) {
+                reply_status(conn, s);
+                break;
+            }
+            auto& event = static_cast<Event&>(*ev);
+            const auto& identity = ss.procs.at(conn.pid)->identity;
+            if (mode == 0) {
+                u32 granted = 0;
+                s = cm::access_check(event.security, value, granted,
+                                     {groups, privileges}, cm::event_mapping, identity);
+                BufOut o;
+                o.w32(s);
+                if (ok(s)) o.w32(granted);
+                reply(conn, o);
+            } else if (mode == 1) {
+                std::vector<u8> out;
+                s = cm::query_security(event.security, value, out);
+                if (!ok(s)) return reply_status(conn, s);
+                if (out.size() > proto::kMaxMessage - 12) return reply_status(conn, st::BUFFER_TOO_SMALL);
+                BufOut o;
+                o.w32(st::SUCCESS);
+                o.raw(out.data(), out.size());
+                reply(conn, o);
+            } else {
+                // The handle's granted rights were checked by NtSetSecurityObject.
+                // Re-evaluating a changed DACL would revoke existing handles.
+                std::vector<u8> supplied(in.p + in.at, in.p + in.n);
+                reply_status(conn, cm::set_security(event.security, value, supplied, identity));
+            }
             break;
         }
         case Op::CreateMutant: {

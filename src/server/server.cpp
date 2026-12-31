@@ -3,6 +3,7 @@
 #include "memory_protector.hpp"
 #include "key_security.hpp"
 #include "process_start.hpp"
+#include "registry_roots.hpp"
 #include "server_internal.hpp"
 #include "window_wire.hpp"
 
@@ -20,10 +21,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (in_fd >= 0) ::close(in_fd);
             u32 version = in.r32(), profile = in.r32();
             auto root = in.rbytes();
+            auto trust = in.rbytes();
             if (conn.negotiated || in_fd >= 0 || !in.ok || in.at != in.n ||
                 version != proto::kProtocolVersion || profile != proto::kAbiProfile)
                 return reply_status(conn, st::NOT_SUPPORTED);
-            if (root != system_root) return reply_status(conn, st::INVALID_PARAMETER);
+            if (root != system_root || trust != roots::trust_profile()) return reply_status(conn, st::INVALID_PARAMETER);
             conn.negotiated = true;
             BufOut out;
             out.w32(st::SUCCESS);
@@ -70,9 +72,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (in_fd >= 0) ::close(in_fd);
             Ipc io;
             if (!conn.pid || !io.decode(in)) return reply_status(conn, st::INVALID_PARAMETER);
-            if (!io.allocation.bytes.empty() &&
-                (io.action != IpcAction::Reply || !conn.host_socket || !reservation(conn.pid)))
-                return reply_status(conn, st::ACCESS_DENIED);
             int fd = -1;
             NTSTATUS status = ipc(conn, io, fd);
             BufOut out;
@@ -335,6 +334,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ListDirectory:
             return handle_object(conn, op, in, in_fd);
         case Op::CreateEvent:
+        case Op::EventSecurity:
         case Op::CreateMutant:
         case Op::CreateSemaphore:
         case Op::TakeTimerApc:
@@ -353,6 +353,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::FactoryPacket:
         case Op::RemoveCompletion:
             return handle_sync(conn, op, in, in_fd);
+        case Op::ConnectKsec:
+        case Op::RegisterSecurityProvider:
+            if (in_fd >= 0) ::close(in_fd);
+            if (in_fd >= 0 || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+            return reply_status(conn, register_security_provider(conn.pid, op == Op::ConnectKsec));
         case Op::KsecMemory: {
             if (in_fd >= 0) ::close(in_fd);
             auto it = ss.procs.find(conn.pid);

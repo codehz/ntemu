@@ -5,6 +5,7 @@
 
 #include "boot.hpp"
 #include "object.hpp"
+#include "key_security.hpp"
 #include "syscall.hpp"
 
 namespace nt {
@@ -13,12 +14,19 @@ using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
 
-NameInfo KernelClient::create_event(const std::u16string& name, bool manual, bool initial, u32 flags) {
+NameInfo KernelClient::create_event(const std::u16string& name, bool manual, bool initial, u32 flags,
+                                    std::vector<u8> security) {
     BufOut o;
     o.wstr(name);
     o.w8(manual ? 1 : 0);
     o.w8(initial ? 1 : 0);
     o.w32(flags);
+    if (o.b.size() + security.size() > proto::kMaxMessage - 8) {
+        NameInfo invalid{};
+        invalid.status = st::INVALID_PARAMETER;
+        return invalid;
+    }
+    if (!security.empty()) o.raw(security.data(), security.size());
     std::vector<u8> rsp;
     call(Op::CreateEvent, o.b, rsp);
     BufIn in(rsp);
@@ -29,6 +37,35 @@ NameInfo KernelClient::create_event(const std::u16string& name, bool manual, boo
     ni.canonical = in.rstr();
     ni.kind = static_cast<u32>(ObjType::Event);
     return ni;
+}
+
+NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted) {
+    BufOut o;
+    o.w64(id);
+    o.w32(mode);
+    o.w32(value);
+    auto subject = cm::effective_subject();
+    o.w32(subject.groups);
+    o.w32(subject.privileges);
+    if (mode == 2 && out.size() > proto::kMaxMessage - 32) return st::INVALID_PARAMETER;
+    if (mode == 2 && !out.empty()) o.raw(out.data(), out.size());
+    std::vector<u8> rsp;
+    call(Op::EventSecurity, o.b, rsp);
+    BufIn in(rsp);
+    NTSTATUS s = in.r32();
+    if (!ok(s)) return s;
+    if (mode == 0) {
+        granted = in.r32();
+        return in.ok ? s : st::UNSUCCESSFUL;
+    }
+    if (!in.ok) return st::UNSUCCESSFUL;
+    out.assign(in.p + in.at, in.p + in.n);
+    return in.ok ? s : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::check_event_access(u64 id, u32 desired, u32& granted) {
+    std::vector<u8> ignored;
+    return event_security(id, 0, desired, ignored, granted);
 }
 NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, u32 flags) {
     BufOut o;

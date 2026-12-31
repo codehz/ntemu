@@ -28,7 +28,12 @@ static std::shared_ptr<Token> current_primary_token() {
         if (auto owner = process_ref()) t->session_id = owner->session_id;
         t->user_sid_len = g_config.local_system ? sizeof(kLocalSystemSid) : sizeof(kUserSid);
         std::memcpy(t->user_sid, g_config.local_system ? kLocalSystemSid : kUserSid, t->user_sid_len);
-        if (!g_config.local_system) {
+        t->authentication_id = g_config.local_system ? 0x3e7 : 0x1000;
+        t->logon_reference = std::make_shared<const u64>(t->authentication_id);
+        if (g_config.local_system) {
+            t->state.privileges |= 1u << 7; // SeTcbPrivilege
+            t->state.available_privileges |= 1u << 7;
+        } else {
             t->state.groups |= cm::logon_group;
             t->state.available_groups |= cm::logon_group;
         }
@@ -38,7 +43,8 @@ static std::shared_ptr<Token> current_primary_token() {
 }
 static cm::Subject subject_of(Token& token) {
     auto state = token.snapshot();
-    return {state.groups, state.privileges};
+    return {state.groups, state.privileges, token.user_sid_len == sizeof(kLocalSystemSid) &&
+            !std::memcmp(token.user_sid, kLocalSystemSid, sizeof(kLocalSystemSid))};
 }
 
 cm::Subject cm::effective_subject() {
@@ -88,8 +94,8 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled) {
     for (; mask; mask &= mask - 1) {
         u32 index = std::countr_zero(mask);
         auto sid = cm::group_sids[index];
-        // Enabled by default; unlike mandatory groups, Administrators can be disabled.
-        u32 attrs = index == 3 ? 2u : 3u;
+        // Administrators is owner-eligible, enabled by default and not mandatory.
+        u32 attrs = index == 3 ? 0xau : 3u;
         if ((1u << index) == cm::logon_group) attrs |= 0xc0000000; // SE_GROUP_LOGON_ID
         if (enabled & (1u << index)) attrs |= 4;
         *out++ = {buf + offset, attrs, 0};
@@ -229,14 +235,14 @@ NTSYS(NtQueryInformationToken) {
             return put_privileges(buf, len, ret, state.available_privileges, state.privileges);
         }
         case 4:  // TokenOwner
-            return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
         case 5:  // TokenPrimaryGroup
-            return put_sid_info(buf, len, ret, kUserSid, sizeof(kUserSid), 0, false, 8);
+            return put_sid_info(buf, len, ret, tok->user_sid, tok->user_sid_len, 0, false, 8);
         case 6: { // TokenDefaultDacl: one GENERIC_ALL ACE for the token user.
-            u8 acl[16 + sizeof(kUserSid)] = {2, 0, sizeof(acl), 0, 1, 0, 0, 0,
-                                             0, 0, sizeof(acl) - 8, 0, 0, 0, 0, 0x10};
-            std::memcpy(acl + 16, kUserSid, sizeof(kUserSid));
-            return put_sid_info(buf, len, ret, acl, sizeof(acl), 0, false, 8);
+            u8 acl[16 + sizeof(tok->user_sid)] = {2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10};
+            acl[2] = 16 + tok->user_sid_len;
+            acl[10] = 8 + tok->user_sid_len;
+            std::memcpy(acl + 16, tok->user_sid, tok->user_sid_len);
+            return put_sid_info(buf, len, ret, acl, acl[2], 0, false, 8);
         }
         case 41: return put_fixed<u64>(buf, len, ret, 0); // TokenProcessTrustLevel: unprotected
         case 8: return put_fixed<u32>(buf, len, ret, tok->kind);
@@ -256,6 +262,7 @@ NTSYS(NtQueryInformationToken) {
             // an unused cache entry, not a valid token incarnation.
             std::lock_guard lock(tok->mu);
             st.TokenId = tok->token_id;
+            st.AuthenticationId = tok->authentication_id;
             st.ModifiedId = tok->modified_id;
             auto state = tok->state;
             st.GroupCount = std::popcount(state.available_groups);
@@ -297,8 +304,17 @@ NTSYS(NtQueryInformationToken) {
 
 NTSYS(NtSetInformationToken) {
     NTSTATUS s;
-    if (!token_of(c.arg(0), s, c.arg32(1) == 12 ? 0x100 : 0x80)) return s;
-    return st::NOT_SUPPORTED;
+    auto cls = c.arg32(1);
+    auto tok = token_of(c.arg(0), s, cls == 12 || cls == 14 ? 0x100 : 0x80);
+    if (!tok) return s;
+    if (cls != 14) return st::NOT_SUPPORTED; // TokenSessionReference
+    if (c.arg32(3) != sizeof(u32)) return st::INFO_LENGTH_MISMATCH;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(u32))) return st::ACCESS_VIOLATION;
+    if (!(cm::effective_subject().privileges & (1u << 7))) return st::PRIVILEGE_NOT_HELD;
+    if (*gp<u32>(c.arg(2))) return st::INVALID_PARAMETER;
+    std::lock_guard lock(tok->mu);
+    tok->logon_reference.reset();
+    return st::SUCCESS;
 }
 
 static constexpr NTSTATUS not_all_assigned = 0x106;
@@ -437,7 +453,7 @@ static NTSTATUS check_access(Call& c, bool typed) {
     if (!ok(s)) return s;
     if (sd.empty()) return cm::invalid_sd;
     u32 granted = 0;
-    s = cm::access_check(sd, desired, granted, subject, mapping);
+    s = cm::access_check(sd, desired, granted, subject, mapping, cm::subject_sid(subject));
     if (s == cm::invalid_sd) return s;
     *length = need;
     auto set = gp<u32>(c.arg(base+1));
@@ -475,7 +491,12 @@ NTSYS(NtDuplicateToken) {
     copy->user_sid_len = tok->user_sid_len;
     std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
     copy->session_id = tok->session_id;
-    copy->state = tok->snapshot();
+    copy->authentication_id = tok->authentication_id;
+    {
+        std::lock_guard lock(tok->mu);
+        copy->logon_reference = tok->logon_reference;
+        copy->state = tok->state;
+    }
     if (c.flag(3)) {  // EffectiveOnly
         copy->state.available_groups = copy->state.groups;
         copy->state.available_privileges = copy->state.privileges;

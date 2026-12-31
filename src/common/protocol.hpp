@@ -75,8 +75,8 @@ namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
-constexpr u32 kProtocolVersion = 15; // KsecMemory carries same-logon DPAPI scope.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
+constexpr u32 kProtocolVersion = 16; // Trust profile, event security, registry subject and inline IPC replies.
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
 struct CompletionSnapshot {
@@ -98,7 +98,7 @@ enum class Op : u32 {
     ReleaseObject = 9,
     CreateDirectory = 10,
     ListDirectory = 11,
-    CreateEvent = 12,
+    CreateEvent = 12, // name, manual, initial, flags, optional self-relative SD
     CreateMutant = 17,
     CreateSemaphore = 20,
     CreateSection = 24,
@@ -154,7 +154,7 @@ enum class Op : u32 {
     FileRange = 75,
     Registry = 83,
     CreateLink = 84,
-    IpcControl = 85, // Ipc envelope, optional receiver allocation and pointer offsets on replies
+    IpcControl = 85, // Ipc envelope
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
@@ -195,6 +195,9 @@ enum class Op : u32 {
     PublishCursor = 121, // u64 HCURSOR, u32 width, height, hotspot x, y + sealed ARGB fd
     PublishAnimation = 122, // HCURSOR, frame/step counts, HCURSORs, (index, jiffies) pairs
     KsecMemory = 123, // u32 flags (encrypt=1, impersonated console user=2), data -> status, data
+    EventSecurity = 124, // u64 id, u32 mode (0=check, 1=query, 2=set), u32 value, u32 groups, u32 privileges, [SD] -> status, [granted|SD]
+    RegisterSecurityProvider = 125, // no payload -> status
+    ConnectKsec = 126, // register the authority with KsecDD
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

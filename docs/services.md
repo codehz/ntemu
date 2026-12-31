@@ -6,24 +6,24 @@
 
 ## 按端点找服务
 
-Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表端点都位于 `\RPC CONTROL\` 下。每个 kernel server 实例按身份复用 Linux 原生宿主，身份是模拟的 NT 身份，不提供 Linux 安全隔离。端点、接口版本和执行方式以[宿主端点表](../src/host/host.hpp)为准。
+Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表端点都位于 `\RPC CONTROL\` 下。除独立的 Windows LSASS 进程外，kernel server 按身份复用 Linux 原生宿主。模拟的 NT 身份不提供 Linux 安全隔离。端点、接口版本和执行方式以[端点表](../src/host/host.hpp)为准。
 
 | 端点 | 宿主身份 | 可用范围 |
 | --- | --- | --- |
 | `NTSVCS` | LocalSystem | [SCM 管理接口](../src/services/scm_rpc.cpp)和受管 PE 服务的[调度器接口](../src/services/service_control.cpp) |
-| `LSASSPIRPC` | LocalSystem | [本地 SSPI 目录和有限的用户名查询](../src/services/lsa_rpc.cpp)。`LsaCall` 返回的两个字符串在接收进程内共用一块私有内存，释放 RPC 消息后仍有效，用 `LsaFreeReturnBuffer` 释放 |
-| `LSAPOLICYLOOKUP` | LocalSystem | 打开和关闭本地策略，查询 `PolicyAccountDomainInformation`（`NTEMU` 域名及机器 SID）。不提供完整 LSASS 或域认证 |
+| `LSASSPIRPC` | LocalSystem | 原版 `lsass.exe` 加载 `lsasrv.dll` 和 `sspisrv.dll`，接收 SSPICLI 的本地 RPC 调用 |
+| `LSAPOLICYLOOKUP` | LocalSystem | 同一个 `lsass.exe` 发布的策略查询接口。模拟器没有域控制器，不提供域登录 |
 | `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
 | `DNSRESOLVER` | NetworkService | [DNS 配置查询](../src/services/dns_rpc.cpp)（`Dnscache`）：网络信息和适配器列表，DNS 服务器来自宿主全局配置，不是完整 DNS 缓存服务 |
 | `NTEMU-WINHTTP` | LocalService | [自动代理决策](../src/services/winhttp_rpc.cpp)（`WinHttpAutoProxySvc`）。按调用进程取代理配置，慢速代理工作交给 worker，等待 PAC 下载不阻塞其他应用查询 SCM。配置与限制见[网络](network.md) |
 
-PE 服务也可以用 `RpcEpRegisterW` 和 `RpcEpUnregister` 发布和撤销本地端点。支持无对象 UUID 的 NDR32 `ncalrpc` 绑定，按接口和版本精确匹配，返回一个存活端点。登记者必须拥有监听端口，端口关闭或进程退出后原登记失效，同名新端口需要重新登记。不能覆盖表中的原生接口。
+PE 服务也可以用 `RpcEpRegisterW` 和 `RpcEpUnregister` 发布和撤销本地端点。支持无对象 UUID 的 NDR32 `ncalrpc` 绑定，按接口和版本精确匹配，返回一个存活端点。登记者必须拥有监听端口，端口关闭或进程退出后原登记失效，同名新端口需要重新登记。不能覆盖表中的保留接口。
 
 ### LRPC 请求如何分发
 
-普通 ALPC 承载跨进程请求，没有进程内 `LocalRpcPort` 回退。kernel server 管理端口、队列和进程，不解码服务方法。[宿主循环](../src/host/host.cpp)接受连接、收发消息并处理延迟回复；[LRPC 编解码](../src/rpc/lrpc.cpp)检查消息长度、类型、接口和语法；[关联分发](../src/rpc/association.cpp)根据绑定和方法号选择处理函数。服务按支持的 NDR32 布局解码，不意味着任意 RPC 接口或传输语法都能使用。
+普通 ALPC 承载跨进程请求，没有进程内 `LocalRpcPort` 回退。kernel server 管理端口、队列和进程，不解码服务方法。LSASS 的请求由 Windows RPC 运行时分派。对原生宿主，[宿主循环](../src/host/host.cpp)接受连接、收发消息并处理延迟回复；[LRPC 编解码](../src/rpc/lrpc.cpp)检查消息长度、类型、接口和语法；[关联分发](../src/rpc/association.cpp)根据绑定和方法号选择处理函数。服务按支持的 NDR32 布局解码，不意味着任意 RPC 接口或传输语法都能使用。
 
-SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 NT 对象句柄。显式关闭或断连会释放上下文；不能把它交给其他客户或带到重启后的宿主。定位失败时分开看 ALPC 传输状态、RPC 绑定或调用错误，以及回复中的业务错误码。传输成功不等于服务操作成功。
+SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象句柄。显式关闭或断连会释放上下文；不能把它交给其他客户或带到重启后的宿主。定位失败时分开看 ALPC 传输状态、RPC 绑定或调用错误，以及回复中的业务错误码。传输成功不等于服务操作成功。
 
 ## SCM 能管理什么
 
@@ -32,7 +32,9 @@ SCM 和 LSA 策略上下文属于各自的 RPC 关联（association），不是 
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。无 `ServiceDll` 的可执行服务限空账户或 `LocalSystem` 且无依赖。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
-- **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 显式启动；SSPI 适配层在首次获取 Schannel 凭据时也会请求启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，不启动完整 LSASS。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
+- **LSASS**：首次访问 LSA 初始化事件或上述两个端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。两个监听端口属于该进程且子系统初始化事件置位后，等待的调用方才会继续。安装镜像缺少组件时没有宿主安全包目录作为后备。该路径不代表已实现完整的 Windows 登录、审计或账户管理。
+  桌面令牌由模拟器创建，并未向 Windows 登录账户。因此原版 `GetUserNameExW` 不再返回合成的 `NTEMU\user`，而是报告 `ERROR_NO_SUCH_LOGON_SESSION`（1312）。这也会导致 WinINet 初始化失败，详见[网络](network.md#https-与认证)。
+- **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
   KeyIso 与客户端之间的同登录内存保护只在同一个 ntemu server 内有效。目前每个 server 只有一个桌面登录，不支持同一账户的多个独立登录会话。
 - **仅配置**：其他服务 DLL 仍可查询或枚举。不支持通用 `svchost`、驱动启动、账户密码、启动参数或 Windows 服务状态变更通知。不能把受管 PE 的停止控制推广到任意原生端点。
 

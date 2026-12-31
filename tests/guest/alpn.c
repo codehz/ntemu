@@ -37,7 +37,10 @@ void mainCRTStartup(void) {
     output = (Buffer){sizeof(token), 2, token};
     if (InitializeSecurityContextW(&cred, 0, L"localhost", 0x8000, 0, 0, &in, 0, &ctx, &out, &attrs, &expiry)
         != 0x90312) test_fail("client hello", 3);
-    if (!GetModuleHandleA("schannel.dll") || !GetModuleHandleA("ncryptsslp.dll") || GetModuleHandleA("nttls.dll") ||
+    // The caller loads the Schannel user half. LSASS, not the caller,
+    // owns the security package and its NCrypt SSL provider.
+    if (!GetModuleHandleA("schannel.dll") || GetModuleHandleA("lsasrv.dll") ||
+        GetModuleHandleA("ncryptsslp.dll") || GetModuleHandleA("nttls.dll") ||
         output.size < 9 || token[0] != 22 || token[5] != 1) test_fail("Schannel dispatch", 3);
     BYTE alert[] = {21, 3, 3, 0, 2, 2, 120}; // fatal no_application_protocol
     offer = (Buffer){sizeof(alert), 2, alert};

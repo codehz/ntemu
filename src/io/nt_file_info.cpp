@@ -232,7 +232,11 @@ NTSYS(NtSetInformationFile) {
             if (len < 4) return st::INFO_LENGTH_MISMATCH;
             if (!AddressSpace::get().readable(buf, 4)) return st::ACCESS_VIOLATION;
             u32 modes = *gp<u32>(buf);
-            if (modes & ~(File::skip_port_on_success | File::skip_handle_event)) return st::INVALID_PARAMETER;
+            // FILE_SKIP_SET_USER_EVENT_ON_FAST_IO affects only driver fast I/O,
+            // not ordinary requests that happen to complete inline.
+            constexpr u32 skip_user_event_on_fast_io = 4;
+            if (modes & ~(File::skip_port_on_success | File::skip_handle_event | skip_user_event_on_fast_io))
+                return st::INVALID_PARAMETER;
             if ((modes & File::skip_port_on_success) && file_is_sync(*f)) return st::INVALID_PARAMETER;
             f->notification_modes.fetch_or(modes);
             break;

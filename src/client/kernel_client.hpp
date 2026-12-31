@@ -212,8 +212,10 @@ public:
     NameInfo create_directory(const std::u16string& name, u32 flags);
     NameInfo create_link(const std::u16string& name, u32 flags, const std::u16string& target);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
+    NTSTATUS event_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted);
+    NTSTATUS check_event_access(u64 id, u32 desired, u32& granted);
 
-    NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags);
+    NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags, std::vector<u8> security = {});
     NameInfo create_mutant(const std::u16string& name, bool initial, u32 flags);
     NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, u32 flags);
     NameInfo create_completion(const std::u16string& name, u32 flags, u32 concurrency);
@@ -283,8 +285,10 @@ public:
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
                                      u32 console_flags, u32 console_group);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
+    NTSTATUS ensure_endpoint(const std::u16string& name);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
+    NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     bool read_proxy(u64 caller, ProxyConfig& cfg);
     u64 ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference = {}, bool revoke = false);

@@ -48,22 +48,27 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
                 assert names == ['localhost', None, 'localhost'], names
                 names.clear()
                 requests.clear()
-            for host, trusted in [('localhost', True), ('127.0.0.1', True), ('localhost', False)]:
+            for host, mode in [('localhost', 'trusted'), ('127.0.0.1', 'trusted'),
+                               ('localhost', 'default'), ('localhost', 'rotated')]:
                 env = os.environ.copy()
-                if not trusted:
+                if mode == 'default':
                     env.pop('SSL_CERT_FILE')
+                elif mode == 'rotated':
+                    # Same path, different trust anchors. The server keeps its original leaf.
+                    subprocess.run(['openssl', 'req', '-x509', '-key', key, '-days', '1',
+                                    '-subj', '/CN=other', '-out', cert], check=True)
                 result = subprocess.run([NTEMU, '--log', '0', r'C:\Windows\System32\curl.exe',
                                          '-q', '--noproxy', '*', '-fsS', '--max-time', '5',
                                          f'https://{host}:{server.server_port}/ntemu'],
                                         capture_output=True, timeout=9, env=env)
-                if host == 'localhost' and trusted:
+                if host == 'localhost' and mode == 'trusted':
                     if result.returncode or result.stdout != b'ntemu HTTPS\n':
                         raise SystemExit(f'curl TLS failure: {result.returncode} {result.stderr!r}')
                 else:
-                    reason = b'0x80090322' if trusted else b'0x80090325'
+                    reason = b'0x80090322' if mode == 'trusted' else b'0x80090325'
                     if result.returncode not in (35, 60) or result.stdout or reason not in result.stderr.lower():
                         raise SystemExit(f'curl certificate rejection: {result.returncode} {result.stderr!r}')
-            assert names == ['localhost', None, 'localhost'], names
+            assert names == ['localhost', None, 'localhost', 'localhost'], names
             assert requests == ['/ntemu'], requests
             print('PASS Windows curl HTTPS and certificate rejection')
         finally:

@@ -99,7 +99,11 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     // Publish both events before RUNNING and keep them alive through the client's probes.
-    HANDLE global = CreateEventA(0, 1, 1, "Global\\NtemuServiceShared");
+    // Explicitly share only SYNCHRONIZE with interactive clients.
+    DWORD sd[] = {0x80040001, 0, 0, 0, 20, 0x001c0002, 1,
+                  0x00140000, 0x100000, 0x101, 0x01000000, 0};
+    struct { DWORD length; void* sd; BOOL inherit; } sa = {sizeof(sa), sd, 0};
+    HANDLE global = CreateEventA(&sa, 1, 1, "Global\\NtemuServiceShared");
     HANDLE local = CreateEventA(0, 1, 1, "Local\\NtemuServicePrivate");
     if (!global || !local) test_fail("service_pe: create named events failed\n", 1);
     report(RUNNING, 0, "service_pe: RUNNING failed\n");

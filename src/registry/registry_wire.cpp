@@ -75,6 +75,7 @@ bool encode(Packet& packet, const Request& r, Subject subject) {
     out.w32(r.type);
     out.w32(subject.groups);
     out.w32(subject.privileges);
+    out.w8(subject.system);
     out.wstr(r.name);
     out.wstr(r.class_name);
     put_data(out, r.data);
@@ -95,6 +96,7 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
     r.type = in.r32();
     r.subject.groups = in.r32();
     r.subject.privileges = in.r32();
+    r.subject.system = in.r8() != 0;
     r.name = in.rstr();
     r.class_name = in.rstr();
     get_data(in, r.data);

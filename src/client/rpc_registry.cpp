@@ -7,7 +7,7 @@ NTSTATUS call(const Request& request, Reply& reply, int event_fd) {
     reply = {};
     wire::Packet packet;
     const bool capture = request.op == Command::Open || request.op == Command::Create ||
-                         request.op == Command::LoadHive;
+                         request.op == Command::LoadHive || request.op == Command::SetSecurity;
     const auto subject = capture ? effective_subject() : request.subject;
     if (!wire::encode(packet, request, subject) || (packet.storage >= 0 && event_fd >= 0))
         return st::INVALID_PARAMETER;

@@ -114,7 +114,9 @@ NTSYS(NtFreeVirtualMemory) {
     if (!p) return st::INVALID_HANDLE;
     u64 b = *base, s = *size;
     NTSTATUS r;
-    if (self) {
+    // A receiver can release a buffer allocated by another process. The
+    // broker tracks those blocks; the arena itself is one permanent VAD.
+    if (self && b - p->arena_base >= p->arena_size) {
         r = AddressSpace::get().free(b, s, c.arg32(3));
         if (nt::ok(r)) {
             *base = b;

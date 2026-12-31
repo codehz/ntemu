@@ -435,17 +435,8 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         io.sid.insert(io.sid.end(), p + 8, p + length);
         LOG_TRACE("[alpc] endpoint=%s required=%s", narrow(name).c_str(), io.sid_text().c_str());
     }
-    u64 generation = 0;
-    for (;;) {
-        int fd = -1;
-        auto s = client().bootstrap(name, generation, fd);
-        if (s != st::PENDING) {
-            if (!ok(s)) return s;
-            break;
-        }
-        s = wait_ready(fd, Clock::now() + std::chrono::seconds(11));
-        if (s != st::SUCCESS) return s;
-    }
+    auto status = client().ensure_endpoint(name);
+    if (status != st::SUCCESS) return status;
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
     io.async_connect = !(c.arg32(4) & kSyncRequest);
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
@@ -534,20 +525,6 @@ NTSTATUS exchange(Exchange args) {
     }
     s = ipc_deliver(port->server_obj, args.receive_attrs, io, io.msg_context);
     if (!ok(s)) return s;
-    // Queued and retried replies carry only bytes. Allocate after the final
-    // fallible delivery checks, never for a cancelled or short receive.
-    if (!io.allocation.bytes.empty()) {
-        u64 base = 0, size = io.allocation.bytes.size();
-        s = vm.allocate(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (!ok(s)) return s;
-        std::memcpy(gp<void>(base), io.allocation.bytes.data(), io.allocation.bytes.size());
-        for (auto slot : io.allocation.slots) {
-            u64 address;
-            std::memcpy(&address, io.data.data() + slot, sizeof(address));
-            address += base;
-            std::memcpy(io.data.data() + slot, &address, sizeof(address));
-        }
-    }
     if (!args.alpc && (receive == IpcAction::Listen || (io.data.size() >= sizeof(Message) && io.data[4] == 10))) {
         std::lock_guard guard(listeners_mu);
         std::erase_if(listeners, [](const auto& pair) { return pair.second.expired(); });
@@ -566,6 +543,17 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 }
 
 }  // namespace
+
+NTSTATUS KernelClient::ensure_endpoint(const std::u16string& name) {
+    u64 generation = 0;
+    for (;;) {
+        int fd = -1;
+        auto s = bootstrap(name, generation, fd);
+        if (s != st::PENDING) return s;
+        s = wait_ready(fd, Clock::now() + std::chrono::seconds(11));
+        if (s != st::SUCCESS) return s;
+    }
+}
 
 NTSYS(NtAlpcCreateSecurityContext) {
     NTSTATUS s;
@@ -620,6 +608,8 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     token->kind = 2;
     token->level = io.security_level;
     token->session_id = io.id;
+    token->authentication_id = 0x1000; // the shared interactive logon (S-1-5-5-0-4096)
+    token->logon_reference = std::make_shared<const u64>(token->authentication_id);
     token->state.groups |= cm::logon_group;
     token->state.available_groups |= cm::logon_group;
     token->user_sid_len = io.sid.size();
@@ -709,15 +699,8 @@ NTSYS(NtConnectPort) {
             auto n = *gp<u32>(c.arg(7));
             if (n < 0x30 || n > csr_layout::kMaxMessage - sizeof(Message)) return st::INFO_LENGTH_MISMATCH;
         }
-        u64 generation = 0;
-        for (;;) {
-            int fd = -1;
-            auto s = client().bootstrap(endpoint, generation, fd);
-            if (s == st::SUCCESS) break;
-            if (s != st::PENDING) return s;
-            s = wait_ready(fd, Clock::now() + std::chrono::seconds(11));
-            if (s != st::SUCCESS) return s;
-        }
+        auto s = client().ensure_endpoint(endpoint);
+        if (s != st::SUCCESS) return s;
     }
     return lpc_connect(c, false);
 }

@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "key_security.hpp"
+#include "process_start.hpp"
 #include "csr.hpp"
 
 namespace nt::server {
@@ -97,6 +98,9 @@ void Server::init_namespace() {
         directory(path);
     }
     publish(u"\\KnownDlls\\KnownDllPath", std::make_shared<SymbolicLink>(u"C:\\Windows\\System32"));
+    auto monitor = std::make_shared<Port>();
+    publish(u"\\SeRmCommandPort", monitor);
+    rm_port = monitor->server_obj;
 
     for (auto& [id, session] : ss.sessions.entries) {
         const auto prefix = session_prefix(id);
@@ -123,6 +127,7 @@ void Server::init_namespace() {
         int dev = ntsync_device();
         if (dev < 0) return;
         auto event = std::make_shared<Event>();
+        if (!ok(cm::create_event_security(kLocalSystemSid, event->security, true))) return;
         event->sync_fd = ntsync::create_event(dev, true, signaled);
         if (event->sync_fd >= 0) publish(path, event);
     };
@@ -131,7 +136,7 @@ void Server::init_namespace() {
 
     // Built-in services are ready at bootstrap. SCM clients should attempt
     // the service connection immediately (unavailable services still fail).
-    notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", true);
+    notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", false);
     notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
 }

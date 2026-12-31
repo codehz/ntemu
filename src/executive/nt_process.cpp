@@ -9,6 +9,7 @@
 #include "boot.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
+#include "ipc.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -53,6 +54,7 @@ NTSYS(NtQueryInformationProcess) {
                 return put_ustring_info(buf, len, ret, dos);
             }
             case 0x3C: return put_ustring_info(buf, len, ret, p->command_line);  // ProcessCommandLineInformation
+            case 0x3D: return put_fixed<u8>(buf, len, ret, 0); // ProcessProtectionInformation: unprotected
             default: return st::INVALID_INFO_CLASS;
         }
     }
@@ -222,12 +224,10 @@ NTSYS(NtSetInformationProcess) {
     return st::SUCCESS;
 }
 
-NTSYS(NtOpenProcess) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
-    u64 cid = c.arg(3);
-    u64 pid = cid ? *gp<u64>(cid) : process().pid;
+static NTSTATUS open_process_handle(u64 handle_out, u32 access, u64 attrs, u64 pid) {
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(handle_out, sizeof(u64)) || (attrs && !vm.readable(attrs, sizeof(ObjectAttributes))))
+        return st::ACCESS_VIOLATION;
     auto pi = client().open_process(pid);
     if (!nt::ok(pi.status)) return st::OBJECT_NAME_NOT_FOUND;
     if (pid == process().pid) {
@@ -256,6 +256,32 @@ NTSYS(NtOpenProcess) {
     }
     *gp<u64>(handle_out) = handles().insert(p, access, handle_attributes(attrs));
     return st::SUCCESS;
+}
+
+NTSYS(NtOpenProcess) {
+    u64 cid = c.arg(3);
+    if (cid && !AddressSpace::get().readable(cid, sizeof(u64))) return st::ACCESS_VIOLATION;
+    return open_process_handle(c.arg(0), c.arg32(1), c.arg(2), cid ? *gp<u64>(cid) : process().pid);
+}
+
+NTSYS(NtAlpcOpenSenderProcess) {
+    if (c.arg32(3)) return st::NOT_SUPPORTED;
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(1), ObjType::Port, s);
+    if (!port) return s;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(PortMessage))) return st::ACCESS_VIOLATION;
+    auto msg = *gp<PortMessage>(c.arg(2));
+    Ipc io;
+    io.action = IpcAction::IdentifySender;
+    io.port = port->server_obj;
+    io.id = msg.id;
+    io.context = msg.pid;
+    io.flags = 1; // open process, not impersonate
+    io.access = c.arg32(4);
+    int fd = -1;
+    s = client().ipc(io, fd);
+    if (!ok(s)) return s;
+    return open_process_handle(c.arg(0), io.access, c.arg(5), io.context);
 }
 
 // ---- termination ----------------------------------------------------------------------------

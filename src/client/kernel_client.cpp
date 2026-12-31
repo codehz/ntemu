@@ -1,5 +1,6 @@
 #include "kernel_client.hpp"
 #include "cursor.hpp"
+#include "registry_roots.hpp"
 #include "window_wire.hpp"
 #include "abi/user_shared.hpp"
 
@@ -86,6 +87,7 @@ int negotiate(int sock) {
     out.w32(proto::kProtocolVersion);
     out.w32(proto::kAbiProfile);
     out.wbytes(fs_root().empty() ? "/" : fs_root());
+    out.wbytes(roots::trust_profile());
     Op op{};
     int fd = -1;
     std::vector<u8> reply;
@@ -93,7 +95,7 @@ int negotiate(int sock) {
         op != Op(0) || fd >= 0) fatal_connection("invalid server handshake");
     BufIn in(reply);
     auto status = in.r32();
-    if (status == st::INVALID_PARAMETER) fatal_connection("instance does not match running server");
+    if (status == st::INVALID_PARAMETER) fatal_connection("instance or trust profile does not match running server");
     u64 id = in.r64();
     if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");
     // A new worker connection may not reinterpret existing object IDs after a restart.
@@ -411,7 +413,6 @@ UserReply KernelClient::user_object(UserOp op, u64 id, u32 access, std::u16strin
 NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     wait_fd = -1;
     if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;
-    if (!io.allocation.bytes.empty() && io.action != IpcAction::Reply) return st::INVALID_PARAMETER;
     proto::BufOut out;
     io.encode(out);
     if (out.b.size() > proto::kMaxMessage) return st::INVALID_PARAMETER;
@@ -521,6 +522,14 @@ NTSTATUS KernelClient::factory_packet(u64 port, u64 cookie, proto::FactoryPacket
     BufIn in(rsp);
     NTSTATUS status = in.r32();
     if (ok(status)) outstanding = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::register_security_provider(bool ksec) {
+    std::vector<u8> rsp;
+    call(ksec ? Op::ConnectKsec : Op::RegisterSecurityProvider, {}, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 

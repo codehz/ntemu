@@ -1,5 +1,7 @@
 #include "server_internal.hpp"
 #include "cm_manager.hpp"
+#include "process_start.hpp"
+#include <algorithm>
 
 #include <sys/file.h>
 #include <sys/eventfd.h>
@@ -182,6 +184,10 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (r.op == Command::Unwatch && !r.type) conn.peer_watches.erase(r.name);
     } else {
         if (!conn.pid) return fail(st::INVALID_HANDLE);
+        // Only a broker-assigned LocalSystem process can forward a system
+        // token. A service may instead be impersonating the console user.
+        if (r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
+            return fail(st::ACCESS_DENIED);
         if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
         if (r.transaction) {
             NTSTATUS status;

@@ -1,4 +1,5 @@
 #include "key_security.hpp"
+#include "process_start.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -44,8 +45,9 @@ bool acl_valid(View v, bool dacl) {
             if (n < 16) return false;
             auto size = sid_size(v.subspan(8, n - 8));
             if (!size) return false;
-            // ACCESS_ALLOWED_CALLBACK_ACE can include opaque data after its SID.
-            if (v[0] != 9 && (v[0] > 1 || size != n - 8)) return false;
+            // RtlCreateAndSetSD reserves a trailing DWORD in ordinary ACEs.
+            // The SID is self-sized; only callback grants carry opaque data.
+            if (v[0] != 9 && (v[0] > 1 || (size != n - 8 && size != n - 12))) return false;
         }
         v = v.subspan(n);
     }
@@ -86,34 +88,39 @@ Bytes pack(const SD& sd) {
     return out;
 }
 
+Bytes default_acl(View owner, u32 mask, u32 public_access = 0) {
+    Bytes acl(8);
+    acl[0] = 2;
+    auto allow = [&](View sid, u32 rights) {
+        auto pos = acl.size();
+        acl.resize(pos + 8);
+        put<u16>(acl, pos + 2, 8 + sid.size());
+        put<u32>(acl, pos + 4, rights);
+        acl.insert(acl.end(), sid.begin(), sid.end());
+        ++acl[4];
+    };
+    allow(owner, mask);
+    if (!std::ranges::equal(owner, kLocalSystemSid)) allow(kLocalSystemSid, mask);
+    if (public_access) allow(world, public_access);
+    put<u16>(acl, 2, acl.size());
+    return acl;
+}
+
 bool load(View v, SD& sd) {
     if (!v.empty()) return parse(v, sd);
-    // Unmaterialized keys use the primary token owner and default DACL.
-    static const Bytes acl = [] {
-        Bytes a{2,0,44,0,1,0,0,0, 0,0,36,0,0x3f,0,15,0};
-        a.insert(a.end(), std::begin(kUserSid), std::end(kUserSid));
-        return a;
-    }();
+    static const Bytes acl = default_acl(kUserSid, key_mapping.all);
     sd = {present, kUserSid, kUserSid, {}, acl};
     return true;
 }
 
 bool same(View a, View b) { return std::ranges::equal(a, b); }
-bool member(View sid, Subject subject) {
-    if (same(sid, kUserSid)) return true;
+bool member(View sid, Subject subject, View user) {
+    if (same(sid, user)) return true;
     for (unsigned i = 0; i < std::size(group_sids); ++i)
         if ((subject.groups & (1u << i)) && same(sid, group_sids[i])) return true;
     return false;
 }
 
-u32 map_access(u32 mask, Mapping mapping) {
-    u32 rights = mask & 0x0fffffff;
-    if (mask & 0x10000000) rights |= mapping.all;
-    if (mask & 0x20000000) rights |= mapping.execute;
-    if (mask & 0x40000000) rights |= mapping.write;
-    if (mask & 0x80000000) rights |= mapping.read;
-    return rights;
-}
 
 template<class F> void each_ace(View acl, F visit) {
     if (acl.empty()) return;
@@ -126,12 +133,24 @@ template<class F> void each_ace(View acl, F visit) {
     }
 }
 
-NTSTATUS principals(const SD& sd, u32 info) {
-    if ((info & 1) && !same(sd.owner, kUserSid)) return 0xc000005a; // INVALID_OWNER
+NTSTATUS principals(const SD& sd, u32 info, View user) {
+    if ((info & 1) && !same(sd.owner, user)) return 0xc000005a; // INVALID_OWNER
     if ((info & 2) && sd.group.empty()) return 0xc000005b; // INVALID_PRIMARY_GROUP
     return st::SUCCESS;
 }
 }  // namespace
+u32 map_access(u32 mask, Mapping mapping) {
+    u32 rights = mask & 0x0fffffff;
+    if (mask & 0x10000000) rights |= mapping.all;
+    if (mask & 0x20000000) rights |= mapping.execute;
+    if (mask & 0x40000000) rights |= mapping.write;
+    if (mask & 0x80000000) rights |= mapping.read;
+    return rights;
+}
+
+View subject_sid(Subject subject) {
+    return subject.system ? View(kLocalSystemSid) : View(kUserSid);
+}
 
 bool valid_security(const Bytes& v) {
     SD sd;
@@ -144,42 +163,56 @@ NTSTATUS single_allow_sid(const Bytes& v, u32 required, Bytes& sid) {
     if (!sd.sacl.empty() || sd.dacl.empty() || get<u16>(sd.dacl, 4) != 1) return st::NOT_SUPPORTED;
     auto ace = sd.dacl.subspan(8);
     if (ace[0] || ace[1] || get<u32>(ace, 4) != required) return st::NOT_SUPPORTED;
-    sid.assign(ace.begin() + 8, ace.begin() + get<u16>(ace, 2));
+    sid.assign(ace.begin() + 8, ace.begin() + 8 + sid_size(ace.subspan(8)));
     return st::SUCCESS;
 }
 
 const Bytes& default_file_security() {
     static const Bytes descriptor = [] {
-        SD sd;
-        load({}, sd);
-        Bytes acl(sd.dacl.begin(), sd.dacl.end());
-        put<u32>(acl, 12, file_mapping.all);
-        sd.dacl = acl;
-        return pack(sd);
+        auto acl = default_acl(kUserSid, file_mapping.all);
+        return pack({present, kUserSid, kUserSid, {}, acl});
     }();
     return descriptor;
 }
 
-NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, Subject subject) {
-    return access_check(v, desired & ~0x300u, granted, subject, key_mapping);
+NTSTATUS create_event_security(View owner, Bytes& v, bool notification) {
+    SD sd;
+    if (!v.empty() && !parse(v, sd)) return invalid_sd;
+    if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
+    if (sd.owner.empty()) sd.owner = owner;
+    if (sd.group.empty()) sd.group = owner;
+    auto s = principals(sd, 3, owner);
+    if (!ok(s)) return s;
+    Bytes acl;
+    if (!(sd.control & present)) {
+        acl = default_acl(owner, event_mapping.all, notification ? 0x120001 : 0);
+        sd.dacl = acl;
+        sd.control |= present;
+    }
+    v = pack(sd);
+    return st::SUCCESS;
 }
 
-NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject, Mapping mapping) {
+NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, Subject subject) {
+    return access_check(v, desired & ~0x300u, granted, subject, key_mapping, subject_sid(subject));
+}
+
+NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject, Mapping mapping, View user) {
     granted = 0;
     SD sd;
     if (!load(v, sd)) return invalid_sd;
     if (desired & 0x01000000) return st::PRIVILEGE_NOT_HELD;
     u32 allowed = sd.dacl.empty() ? mapping.all : 0;
-    bool owner = same(sd.owner, kUserSid), owner_rights = false;
+    bool owner = same(sd.owner, user), owner_rights = false;
     u32 denied = 0;
     each_ace(sd.dacl, [&](View ace) {
         // No callback evaluator: preserve these ACEs but never grant from them.
         // Unsupported conditional denies still fail validation above.
         if ((ace[1] & inherit_only) || ace[0] == 9) return;
         static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
-        View sid = ace.subspan(8);
+        View sid = ace.subspan(8, sid_size(ace.subspan(8)));
         if (owner && same(sid, owner_sid)) owner_rights = true;
-        else if (!member(sid, subject)) return;
+        else if (!member(sid, subject, user)) return;
         // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
         // COM supplies only GenericExecute and uses explicit local rights.
         u32 mask = map_access(get<u32>(ace, 4), mapping);
@@ -208,14 +241,14 @@ NTSTATUS query_security(const Bytes& v, u32 info, Bytes& out) {
     return st::SUCCESS;
 }
 
-NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied) {
+NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied, View user) {
     if (info & 0x50000008) return st::PRIVILEGE_NOT_HELD;
     u32 protection = info & 0xa0000000;
     if (!(info & 7) || info & ~0xa0000007u || (protection && !(info & 4)) || protection == 0xa0000000)
         return st::INVALID_PARAMETER;
     SD sd, input;
     if (!load(v, sd) || !parse(supplied, input)) return invalid_sd;
-    auto s = principals(input, info);
+    auto s = principals(input, info, user);
     if (!ok(s)) return s;
     if (info & 1) { sd.owner = input.owner; sd.control &= ~1; }
     if (info & 2) { sd.group = input.group; sd.control &= ~2; }
@@ -240,9 +273,10 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
     SD p, sd;
     if (!load(parent, p) || (!supplied.empty() && !parse(supplied, sd))) return invalid_sd;
     if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
-    if (sd.owner.empty()) sd.owner = kUserSid;
-    if (sd.group.empty()) sd.group = kUserSid;
-    status = principals(sd, 3);
+    View user = subject_sid(subject);
+    if (sd.owner.empty()) sd.owner = user;
+    if (sd.group.empty()) sd.group = user;
+    status = principals(sd, 3, user);
     if (!ok(status)) return status;
     bool explicit_acl = sd.control & present;
     Bytes acl;
@@ -271,6 +305,7 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
                 return;
             } else if (flags & no_propagate) flags &= ~7;
             View sid = ace.subspan(8);
+            if (ace[0] != 9) sid = sid.first(sid_size(sid));
             static constexpr u8 creator[] = {1,1,0,0,0,0,0,3,0,0,0,0};
             static constexpr u8 group[] = {1,1,0,0,0,0,0,3,1,0,0,0};
             if (same(sid, creator) || same(sid, group)) {
@@ -289,10 +324,8 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
         }
     }
     if (!(sd.control & present)) {
-        SD defaults;
-        if (child == Child::Key) load({}, defaults);
-        else parse(default_file_security(), defaults);
-        sd.dacl = defaults.dacl;
+        acl = default_acl(user, child == Child::Key ? key_mapping.all : file_mapping.all);
+        sd.dacl = acl;
         sd.control |= present;
     }
     out = pack(sd);

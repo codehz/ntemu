@@ -32,6 +32,13 @@ void mainCRTStartup(void) {
     CHECK(query(limited, 4, buf, sizeof(buf), &n) == 0xc0000022);
     CHECK(set(limited, 4, buf) == 0xc0000022);
     CloseHandle(limited);
+    // RtlCreateAndSetSD can include a DWORD of padding after an ACE SID.
+    DWORD padded[] = {0x80040001,0,0,0,20, 0x00380002,2,
+                      0x00180001,2,0x101,0x01000000,0,0,
+                      0x00180000,3,0x101,0x01000000,0,0};
+    CHECK(!set(h, 4, padded));
+    CHECK(!open(&limited, 1, &oa) && CloseHandle(limited));
+    CHECK(open(&limited, 2, &oa) == 0xc0000022);
     // Conditional grants must not invalidate unrelated ordinary grants.
     DWORD conditional[] = {0x80040001,0,0,0,20, 0x00340002,2,
                            0x00180009,2,0x101,0x01000000,0,0x78747261,
