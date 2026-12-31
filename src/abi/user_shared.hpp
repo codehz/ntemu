@@ -67,7 +67,7 @@ struct UserWindow {
     u64 activation_context; // Dialog data lives in client_extra + 8, not the callback activation context.
     u32 extended_flags; // bit 0x400 participates in DPI context selection
     u32 band;
-    u64 unknownf0;
+    u64 theme_data; // USER32 GetWindowLongPtrW(-2); opaque to the server.
     u32 extra_offset; // GetWindowLongPtr subtracts this before indexing client_extra.
     u32 unknownfc;
     u64 monitor; // NtUserEnableChildWindowDpiMessage validates this HMONITOR.
@@ -84,7 +84,7 @@ struct UserWindow {
 static_assert(offsetof(UserWindow, parent) == 0x30 && offsetof(UserWindow, proc) == 0x78 &&
               offsetof(UserWindow, extra_offset) == 0xf8 && offsetof(UserWindow, small_icon) == 0x108 &&
               offsetof(UserWindow, context_help_id) == 0x118 && sizeof(UserWindow) == 0x150 &&
-              offsetof(UserWindow, shape) == 0xa8 &&
+              offsetof(UserWindow, shape) == 0xa8 && offsetof(UserWindow, theme_data) == 0xf0 &&
               offsetof(UserWindow, activation_context) == 0xe0 && offsetof(UserWindow, client_extra) == 0x128 &&
               offsetof(UserWindow, menu) == 0x98 && offsetof(UserWindow, extra) == 0xc8 &&
               offsetof(UserWindow, userdata) == 0xd8 && offsetof(UserWindow, tid) == 0x148);

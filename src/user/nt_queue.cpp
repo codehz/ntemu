@@ -5,6 +5,8 @@
 #include "vm.hpp"
 #include "theme_paint.hpp"
 #include "frame.hpp"
+#include "csr.hpp"
+#include "abi/user_shared.hpp"
 
 namespace nt {
 void input_message(PostedMessage& msg);
@@ -114,8 +116,18 @@ u64 receive(Call& c, bool blocking) {
                 if (target.error) continue;
                 message_time = m.time;
                 message_pos = u16(m.x) | (u32(m.y) << 16);
-                return call_window_proc(c, target.window, m.message, m.wparam, m.lparam,
-                                        [blocking](Call& next, u64) { return receive(next, blocking); });
+                auto resume = [blocking](Call& next, u64) { return receive(next, blocking); };
+                // A display resize invalidates our decoration independently
+                // of the guest's WM_NCPAINT (consumed by the theme hook).
+                if (m.message == 0x85 && m.wparam == 1 && managed_caption(target.window)) {
+                    return paint_frame(c, target.window, user_view()->foreground == m.hwnd,
+                        [resume, hwnd = m.hwnd](Call& next, u64) {
+                            auto current = lookup(hwnd);
+                            if (current.error) return resume(next, 0);
+                            return call_window_proc(next, current.window, 0x85, 1, 0, resume);
+                        });
+                }
+                return call_window_proc(c, target.window, m.message, m.wparam, m.lparam, resume);
             }
             u32 text = 0;
             if ((m.message == 0x100 || m.message == 0x104) && (m.cookie & 1)) {
@@ -128,7 +140,7 @@ u64 receive(Call& c, bool blocking) {
             message_time = m.time;
             message_pos = u16(m.x) | (u32(m.y) << 16);
             if (removed && (m.message == 0xa0 || m.message == 0x200 || m.message == 0x2a2))
-                return frame_motion(c, m.hwnd, m.message == 0xa0 ? u16(m.wparam) : 0, m.lparam);
+                return frame_motion(c, m.hwnd, m.message == 0xa0 ? u16(m.wparam) : 0);
             if (removed && m.message == 0x15 && m.hwnd && m.cookie) {
                 auto target = lookup(m.hwnd);
                 if (!target.error && target.window.tid == t_self->tid)

@@ -463,6 +463,10 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
             if (set) field = value;
         };
         switch (req.index) {
+        case -2:
+            if (!set || req.flags != 8) return failure(invalid_index);
+            reply.value = table.exchange_theme_data(w.hwnd, value);
+            return reply;
         case -4: access(w.proc); break;
         case -6: access(w.instance); break;
         case -8:

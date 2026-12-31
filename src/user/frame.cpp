@@ -63,6 +63,10 @@ u64 system_command(Call& c, const WindowInfo& w, u64 wp) {
 }
 }  // namespace
 
+bool managed_caption(const WindowInfo& w) {
+    return !w.parent && (w.style & 0xc00000) == 0xc00000 && frame_visual(w) != FrameMode::Classic;
+}
+
 u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done, FrameClip clip) {
     auto m = frame_metrics(w.style, w.exstyle, w.dpi);
     if (w.parent && m.border) paint_child_border(w.hwnd, w.width, w.height, m.border, w.exstyle, clip);
@@ -81,13 +85,22 @@ u64 paint_frame(Call& c, const WindowInfo& w, bool active, WindowCompletion done
 }
 
 u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
+    // UxTheme handles SC_HSCROLL / SC_VSCROLL in DefWindowProc. Preserve
+    // the hit code and screen point, and let the application veto the command.
+    if ((message == 0xa1 || message == 0xa3) && (wp == 6 || wp == 7))
+        return notify(c, w, 0x112, (wp == 6 ? 0xf080 : 0xf070) | wp, lp);
     switch (message) {
         case 0x1f: return cancel_scrollbar(c, w.hwnd); // WM_CANCELMODE
         case 0x83: calc_client(w, lp); break;
         case 0x84: return frame_hit_test(w, i16(lp), i16(lp >> 16), frame_visual(w));
         case 0x85:
         case 0x86: {
-            if (message == 0x86 && lp == UINT64_MAX) return 1;
+            if (message == 0x86 && lp == UINT64_MAX) {
+                if (!managed_caption(w)) return 1;
+                // UxTheme forwards activation with lParam = -1 and paints
+                // the bars itself. Update only the managed frame and menu.
+                return paint_frame(c, w, wp != 0, [](Call&, u64) -> u64 { return 1; });
+            }
             FrameClip clip;
             if (message == 0x85 && wp > 1) {
                 auto& entry = user_view()->windows[u16(w.hwnd)];
@@ -98,11 +111,10 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             }
             bool active = message == 0x86 ? wp != 0 : user_view()->foreground == w.hwnd;
             return paint_frame(c, w, active, [w, message, clip](Call& next, u64) {
-                return paint_scrollbars(next, w, message == 0x86, {}, clip);
+                return paint_scrollbars(next, w, message == 0x86, clip);
             }, clip);
         }
         case 0xa1: // WM_NCLBUTTONDOWN: send through WndProc so apps can intercept commands.
-            if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if (wp == 5 && has_menu(w)) return open_menu(c, w, i16(lp));
             if (wp == 2) return notify(c, w, 0x112, 0xf012, lp);
             if (wp >= 10 && wp <= 17) return notify(c, w, 0x112, 0xf001 + wp - 10, lp);
@@ -113,7 +125,6 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if (wp == 20 || wp == 8 || wp == 9) return track_caption_button(c, w, wp, lp);
             break;
         case 0xa3: // WM_NCLBUTTONDBLCLK
-            if (wp == 6 || wp == 7) return track_scrollbar(c, w, wp, lp);
             if (wp == 3 && (w.style & 0x80000) && system_close_enabled(w))
                 return notify(c, w, 0x112, 0xf060, lp);
             if (wp == 20 || wp == 8 || wp == 9) return track_caption_button(c, w, wp, lp);
@@ -121,6 +132,8 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
                 return notify(c, w, 0x112, w.style & 0x1000000 ? 0xf120 : 0xf030, lp);
             break;
         case 0x112:
+            if (((wp & 0xfff0) == 0xf070 || (wp & 0xfff0) == 0xf080) && ((wp & 15) == 6 || (wp & 15) == 7))
+                return track_scrollbar(c, w, wp & 15, lp);
             if ((wp & 0xfff0) == 0xf100 && lp == ' ' && (w.style & 0x80000)) {
                 auto f = frame_insets(w.style, w.exstyle, w.dpi);
                 return open_system_menu(c, w, w.x + f.left, w.y + f.top, true);

@@ -9,7 +9,6 @@
 #include "image.hpp"
 #include "kernel_client.hpp"
 #include "menu.hpp"
-#include "scroll.hpp"
 #include "theme_paint.hpp"
 #include "abi/user_shared.hpp"
 #include "vm.hpp"
@@ -542,11 +541,10 @@ u64 paint_native_frame(Call& c, const WindowInfo& w, bool active, WindowCompleti
     });
 }
 
-u64 frame_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
-    auto next = [=](Call& call, u64) { return scroll_motion(call, hwnd, hit, point); };
+u64 frame_motion(Call& c, u64 hwnd, u32 hit) {
     int i = hit == 20 ? 0 : hit == 9 ? 1 : hit == 8 ? 2 : -1;
     if (user_view()->capture) i = -1;
-    if ((i < 0 && !hover.hwnd) || (hover.hwnd == hwnd && hover.button == i)) return next(c, 0);
+    if ((i < 0 && !hover.hwnd) || (hover.hwnd == hwnd && hover.button == i)) return 1;
     auto old = hover;
     hover = {};
     bool switching = old.hwnd && i >= 0 && old.hwnd != hwnd;
@@ -555,7 +553,7 @@ u64 frame_motion(Call& c, u64 hwnd, u32 hit, u64 point) {
     auto reply = client().window(req);
     auto& w = reply.window;
     auto resume = [=](Call& call) {
-        return switching ? frame_motion(call, hwnd, hit, point) : next(call, 0);
+        return switching ? frame_motion(call, hwnd, hit) : 1;
     };
     if (reply.error || w.parent || w.tid != t_self->tid) return resume(c);
     auto mode = frame_visual(w);

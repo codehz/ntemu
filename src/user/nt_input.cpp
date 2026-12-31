@@ -4,7 +4,6 @@
 #include "dpi.hpp"
 #include "kernel_client.hpp"
 #include "keyboard.hpp"
-#include "scroll.hpp"
 #include "syscall.hpp"
 #include "message_internal.hpp"
 #include "vm.hpp"
@@ -93,7 +92,6 @@ NTSYS(NtUserSetFocus) {
     return gained(c, 0);
 }
 NTSYS(NtUserSetCapture) {
-    restore_scroll_range(c.arg(0));
     return change(Capture, c.arg(0), false, &c);
 }
 NTSYS(NtUserReleaseCapture) { return change(Capture, 0, true); }

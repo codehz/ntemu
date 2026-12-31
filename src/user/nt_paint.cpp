@@ -6,7 +6,6 @@
 #include "kernel_client.hpp"
 #include "vm.hpp"
 #include "window_call.hpp"
-#include "scroll.hpp"
 
 namespace nt {
 namespace {
@@ -183,11 +182,7 @@ NTSYS(NtUserEndPaint) {
 }
 
 NTSYS(NtUserGetDC) { return acquire_dc(c.arg(0), false); }
-NTSYS(NtUserGetWindowDC) {
-    auto dc = acquire_dc(c.arg(0), true);
-    if (dc && tracking_theme_dc(c, c.arg(0))) clip_dc(dc, 0, 0, 0, 0);
-    return dc;
-}
+NTSYS(NtUserGetWindowDC) { return acquire_dc(c.arg(0), true); }
 NTSYS(NtUserGetDCEx) {
     if (c.arg32(2) & 0xc0) return acquire_region_dc(c.arg(0), c.arg32(1), c.arg32(2));
     return acquire_dc(c.arg(0), c.arg32(2) & 1);

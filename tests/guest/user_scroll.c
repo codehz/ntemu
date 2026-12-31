@@ -41,6 +41,9 @@ static BOOL themed;
 static BOOL arrow_size;
 static int held_lines, checks, nc_down;
 static int style_changes;
+static int scroll_command;
+static BOOL veto_scroll;
+static BOOL check_ranges;
 static DWORD raised, down;
 __declspec(dllimport) BOOL SetCursorPos(int, int);
 __declspec(dllimport) ULONG_PTR SetTimer(HANDLE, ULONG_PTR, unsigned, void*);
@@ -54,7 +57,20 @@ static ScrollInfo info(HANDLE bar) {
 
 static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
     if (msg == 0xa1) ++nc_down;
-    if (msg == 0x7d && (int)wp == -16) ++style_changes;
+    if (msg == 0x112 && ((wp & 0xfff0) == 0xf080 || (wp & 0xfff0) == 0xf070)) {
+        scroll_command = (int)wp;
+        CHECK(GetCapture() != hwnd);
+        if (veto_scroll) return 0;
+    }
+    if (msg == 0x7d && (int)wp == -16) {
+        ++style_changes;
+        if (check_ranges) {
+            ScrollInfo h = {sizeof(h), 7}, v = {sizeof(v), 7};
+            CHECK(GetScrollInfo(hwnd, 0, &h) && GetScrollInfo(hwnd, 1, &v));
+            CHECK(h.min == -5 && h.max == 99995 && h.page == 1);
+            CHECK(v.min == 0 && v.max == 100020 && v.page == 20 && !v.pos);
+        }
+    }
     if (msg == 0x113 && wp == 0xfffe) test_fail("scroll hold timed out\n", __LINE__);
     if (msg == 0x8002) {
         HANDLE dc = GetWindowDC(hwnd);
@@ -115,6 +131,17 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
                 case 4: ++commits; si.pos = si.track; break;
                 case 5:
                     CHECK(GetCapture() == hwnd && (WORD)si.track == (WORD)(wp >> 16));
+                    if (themed && !axis) {
+                        ScrollInfo other = {sizeof(other), 23};
+                        CHECK(GetScrollInfo(hwnd, 1, &other));
+                        CHECK(other.min == 0 && other.max == 100020 && other.page == 20);
+                        CHECK(!other.pos && !other.track);
+                    }
+                    if (themed) {
+                        HANDLE dc = GetWindowDC(hwnd);
+                        CHECK(dc && GetPixel(dc, 20, 20) != 0xffffffff);
+                        CHECK(ReleaseDC(hwnd, dc));
+                    }
                     ++tracks;
                     si.pos = si.track;
                     break;
@@ -248,10 +275,14 @@ static void press(HANDLE pane, int hit, int x, int y) {
     keys[1] = 128;
     CHECK(SetKeyboardState(keys));
     int before = nc_down;
+    scroll_command = 0;
     SendMessageW(pane, 0xa1, hit, (DWORD)pt[1] << 16 | (WORD)pt[0]);
     keys[1] = saved;
     CHECK(SetKeyboardState(keys));
     CHECK(nc_down == before + 1 && !GetCapture());
+    // Win11 UxTheme sends the opposite SC_* base from the classic path.
+    // COMCTL32 HandleScrollCmd selects the axis from the low hit code.
+    CHECK(scroll_command == (themed ? (hit == 6 ? 0xf076 : 0xf087) : (hit == 6 ? 0xf086 : 0xf077)));
 }
 
 static HANDLE long_list(HANDLE frame) {
@@ -269,9 +300,11 @@ __declspec(dllimport) DWORD SetPixel(HANDLE, int, int, DWORD);
 
 static void motion(HANDLE pane, int hit, int x, int y) {
     int point[2] = {x, y};
-    if (hit) CHECK(ClientToScreen(pane, point));
-    DWORD code = hit ? 0xa0 : 0x200; // WM_NCMOUSEMOVE or return to the client
-    CHECK(PostMessageW(pane, code, hit, (DWORD)point[1] << 16 | (WORD)point[0]));
+    // A posted move alone leaves the pointer outside the pane. UxTheme's
+    // TrackMouseEvent would queue an immediate leave in the modal loop.
+    CHECK(ClientToScreen(pane, point) && SetCursorPos(point[0], point[1]));
+    DWORD code = hit ? 0xa0 : 0x2a2;
+    if (hit) CHECK(PostMessageW(pane, code, hit, (DWORD)point[1] << 16 | (WORD)point[0]));
     MSG msg;
     CHECK(PeekMessageW(&msg, pane, code, code, 1));
     DispatchMessageW(&msg);
@@ -356,6 +389,10 @@ static void themed_bars(HANDLE pane) {
     // 208px track, 17px minimum. Grab near the end, outside the classic
     // 8px thumb. The original offset must be retained all the way to zero.
     check_thumb(dc, 1, 113, 130);
+    veto_scroll = 1;
+    press(pane, 7, 191, 128);
+    veto_scroll = 0;
+    CHECK(!tracks && !commits && !ends && GetScrollPos(pane, 1) == 50001);
     motion(pane, 7, 191, 128);
     check_thumb(dc, 1, 113, 130);
     CHECK(GetPixel(dc, 191, 8) != GetPixel(dc, 184, 8));
@@ -387,6 +424,8 @@ static void themed_bars(HANDLE pane) {
     // exactly half the themed travel (149 - 17), not the classic travel.
     ScrollInfo wide = {sizeof(wide), 7, -5, 99995, 1, -5};
     CHECK(SetScrollInfo(pane, 0, &wide, 1) == -5);
+    check_ranges = 1;
+    before = style_changes;
     motion(pane, 6, 32, 233);
     CHECK(GetPixel(dc, 32, 233) != track_color && GetPixel(dc, 34, 233) == track_color);
     mouse(pane, 0x200, 98, 233);
@@ -398,6 +437,8 @@ static void themed_bars(HANDLE pane) {
     mouse(pane, 0x202, 150, 233);
     press(pane, 6, 84, 233);
     CHECK(GetScrollPos(pane, 0) == 99995 && GetScrollPos(pane, 1) == 0);
+    check_ranges = 0;
+    CHECK(style_changes > before); // The range checks ran inside native style changes.
     CHECK(ReleaseDC(pane, dc));
 }
 

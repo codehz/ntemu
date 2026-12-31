@@ -12,6 +12,7 @@
 #include "window.hpp"
 #include "window_call.hpp"
 #include "frame_geometry.hpp"
+#include "frame.hpp"
 
 namespace nt {
 namespace {
@@ -29,6 +30,20 @@ WindowRequest request(WindowOp op, u64 hwnd = 0) {
 }
 
 WindowReply lookup(u64 hwnd) { return client().window(request(WindowOp::Lookup, hwnd)); }
+
+NTSYS(NtUserGetWindowCompositionAttribute) {
+    struct Attribute { u32 id, pad; u64 data; u32 size, reserved; };
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(1), sizeof(Attribute))) return fail(998);
+    auto attr = *gp<Attribute>(c.arg(1));
+    if (attr.id != 1) return fail(87); // WCA_NCRENDERING_ENABLED
+    if (attr.size < sizeof(u32)) return fail(122);
+    if (!vm.writable(attr.data, sizeof(u32))) return fail(998);
+    auto target = lookup(c.arg(0));
+    if (target.error) return fail(target.error);
+    *gp<u32>(attr.data) = managed_caption(target.window);
+    return 1;
+}
 
 NTSYS(NtUserGetWindowContextHelpId) {
     auto hwnd = c.arg(0);

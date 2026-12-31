@@ -126,8 +126,15 @@ static LONG_PTR point(int x, int y) {
     return (WORD)x | ((DWORD)(WORD)y << 16);
 }
 
+// Hosted caption buttons are hit-tested by win32k before dispatch, not by
+// UxTheme's WM_NCHITTEST hook. Check the same geometry as host input.
 static int hit_at(HANDLE hwnd, RECT r, int x, int y) {
-    return (int)DefWindowProcW(hwnd, 0x84, 0, point(r.left+x, r.top+y));
+    LONG_PTR pos = point(r.left+x, r.top+y);
+    if (!themed && !composited) return (int)DefWindowProcW(hwnd, 0x84, 0, pos);
+    static LONG_PTR (*message_call)(HANDLE, DWORD, ULONG_PTR, LONG_PTR, void*, DWORD, BOOL);
+    if (!message_call) message_call = GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserMessageCall");
+    CHECK(message_call);
+    return (int)message_call(hwnd, 0x84, 0, pos, 0, 0x29e, 0); // FNID_DEFWINDOWPROC
 }
 
 // The DPI-unaware guest sees logical insets, not the visible frame margin.
@@ -211,7 +218,7 @@ static void check_frame(void) {
         int offset = composited ? 8+23+i*46 : themed ? 29+i*42 : 20+i*21;
         LONG_PTR pos = point(r.right-offset, r.top+18);
         int hit = i == 0 ? 20 : 10-i;
-        CHECK(DefWindowProcW(frame, 0x84, 0, pos) == hit);
+        CHECK(hit_at(frame, r, r.right-r.left-offset, 18) == hit);
         CHECK(PostMessageW(frame, 0xa2, hit, pos));
         DefWindowProcW(frame, 0xa1, hit, pos);
         CHECK(frame_command == (i == 0 ? 0xf060 : i == 1 ? 0xf030 : 0xf020));

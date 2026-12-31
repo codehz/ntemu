@@ -68,9 +68,10 @@ flowchart TB
 
 | 入口 | 与原版的差异 | 验收重点 |
 | --- | --- | --- |
-| [滚动条](../src/user/nt_controls.cpp)、[窗口 DC](../src/user/nt_paint.cpp) | 主题路径自算状态，部分跟踪临时改写范围，针对 USER32 的跟踪绘制返回空裁剪区 | 对照原版绘制和跟踪回调，检查双轴重入、滑块边缘、端点和应用取得的 DC |
 | [主题加载](../src/user/theme_host.c)、[显示器](../src/user/nt_monitor.cpp)、[绘制流](../src/gdi/nt_gdi_drawstream.cpp) | 仅在加载主题期间枚举额外 DPI 档位，绘制时又按图集重选资源、调整位置和颜色 | 联合检查真实拓扑变化、资源选择与最终像素；区分主题策略和通用光栅化 |
 | [控件主题](../src/user/theme_paint.cpp)、[窗口装饰](../src/user/native_frame.cpp) | 主题模式下代应用选择控件样式和颜色，可选合成边框近似 uDWM；菜单另有视觉策略 | 区分应用显式选择、系统默认与宿主增强。窗口管理和菜单跟踪本身也有 win32k 职责 |
+
+窗口[滚动条](../src/user/nt_controls.cpp)的非客户区点击先发送 `WM_SYSCOMMAND`，应用可拦截。原版 UxTheme 通过窗口主题数据和 COMCTL32 处理绘制、悬停和跟踪，未接管的命令走 USER32 经典回调。Basic 和 Composited 的顶层标题栏仍由窗口装饰路径负责，不代表提供了完整 DWM。[滚动条回归](../tests/guest/user_scroll.c)检查双轴重入、滑块边缘、端点和跟踪期间的窗口 DC。
 
 经典打开、保存对话框的导航、刷新、图标排列和拖动由原版 Shell、公共控件和 OLE 处理。`FFlags` 只是普通注册表值；目录枚举不建立视图索引，`EndPaint` 不恢复图标位置。旧实例中的 `NtemuSnapToGrid`、`NtemuIconPositions` 和 `ShellIconLocations` 不再使用，也不主动删除。
 

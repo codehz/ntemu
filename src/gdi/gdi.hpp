@@ -8,7 +8,6 @@ u64 acquire_region_dc(u64 hwnd, u32 region, u32 flags);
 u64 acquire_dc(u64 hwnd, bool window);
 struct QueueReply;
 QueueReply begin_dc_paint(u64 dc);
-bool dc_painted(u64 dc);
 // Null means the whole window. A snapshot survives reentrant guest callbacks.
 using FrameClip = std::shared_ptr<const std::vector<WindowRect>>;
 FrameClip frame_clip(u64 region, const WindowRect& window);

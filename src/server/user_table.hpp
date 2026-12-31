@@ -55,6 +55,13 @@ public:
         return elapsed < view_->double_click_time &&
                2 * std::abs(dx) < view_->metrics[36] && 2 * std::abs(dy) < view_->metrics[37];
     }
+    u64 exchange_theme_data(u64 hwnd, u64 value) {
+        // Process-local UxTheme state, never copied to the foreign WND.
+        auto& slot = view_->windows[u16(hwnd)].theme_data;
+        u64 previous = slot;
+        slot = value;
+        return previous;
+    }
     void set_help_id(u64 hwnd, u32 id) {
         view_->windows[u16(hwnd)].context_help_id = view_->foreign[u16(hwnd)].context_help_id = id;
     }

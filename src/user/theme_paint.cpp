@@ -21,7 +21,6 @@ struct Batch {
     i32 (__attribute__((ms_abi)) *margins)(u64, u64, int, int, int, const int*, int*);
     i32 (__attribute__((ms_abi)) *size)(u64, u64, int, int, const int*, int, int*);
     char16_t name[32];
-    u64 hwnd;
     ThemeInk ink;
 };
 
@@ -29,16 +28,15 @@ struct Batch {
 // syscall handler. No libc, TLS, locks or host object references here.
 __attribute__((ms_abi, no_stack_protector))
 u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
-    auto theme = b->open(b->hwnd, b->name, dpi);
+    auto theme = b->open(0, b->name, dpi);
     if (!theme) return 0;
     auto parts = reinterpret_cast<const ThemePart*>(b + 1);
-    bool menu = !b->hwnd;
-    bool bar = menu && parts[0].part == 7;
+    bool bar = parts[0].part == 7;
     bool dark_bar = bar && b->name[0] == u'D';
     // Win11's extended MENU item has its own rounded, opaque state strip.
     // DarkMode::Menu inherits the light bar, not a dark bar image.
     constexpr int rounded_item = 27;
-    bool modern = menu && (!bar || dark_bar) && b->defined && b->defined(theme, rounded_item, 0);
+    bool modern = (!bar || dark_bar) && b->defined && b->defined(theme, rounded_item, 0);
     if (dark_bar && !modern) {
         b->close(theme);
         return 0;
@@ -46,7 +44,7 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
     int item = modern ? rounded_item : bar ? 8 : 14;
     int padding[4], separator[2];
     int left = 3, right = 3, height = 5;
-    if (menu && !bar) {
+    if (!bar) {
         // TMT_CONTENTMARGINS is in logical units. TS_TRUE returns the
         // actual separator strip height, including its transparent rows.
         if (b->margins && !b->margins(theme, 0, item, 1, 3602, nullptr, padding)) {
@@ -72,7 +70,7 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
                 p.part = item;
             }
         }
-        if (menu && p.part == 15) {
+        if (p.part == 15) {
             p.left += left;
             p.right -= right;
             p.top += (p.bottom - p.top - height) / 2;
@@ -82,13 +80,11 @@ u64 render(Batch* b, u32 count, u64 dc, u64 dpi) {
         if (b->draw(theme, dc, p.part, p.state, &p.left, nullptr) < 0) painted = false;
     }
     // TMT_TEXTCOLOR. Menu bar and popup states have different numbering.
-    if (menu) {
-        bar = item == 8;
-        b->color(theme, item, 1, 3803, &b->ink.normal);
-        b->color(theme, item, bar ? 3 : 2, 3803, &b->ink.hot);
-        b->color(theme, item, bar ? 4 : 3, 3803, &b->ink.disabled);
-        b->color(theme, item, bar ? 6 : 4, 3803, &b->ink.disabled_hot);
-    }
+    bar = item == 8;
+    b->color(theme, item, 1, 3803, &b->ink.normal);
+    b->color(theme, item, bar ? 3 : 2, 3803, &b->ink.hot);
+    b->color(theme, item, bar ? 4 : 3, 3803, &b->ink.disabled);
+    b->color(theme, item, bar ? 6 : 4, 3803, &b->ink.disabled_hot);
     b->close(theme);
     return painted;
 }
@@ -172,61 +168,6 @@ u64 theme_control(Call& c, const WindowInfo& w, WindowCompletion done) {
                     return call_window_proc(c, w, 0x111e, 0, session_colors()[8], std::move(done)); // TVM_SETTEXTCOLOR
                 });
         });
-}
-
-u64 paint_scroll_theme(Call& c, const WindowInfo& w, u64 dc, bool vertical, const WindowRect& bounds,
-                       ScrollLayout layout, int pressed, WindowCompletion done) {
-    auto& vm = AddressSpace::get();
-    // DrawScrollBar initializes a private copy by changing WS_*SCROLL one
-    // axis at a time. That can reenter the control with the other axis still
-    // at its default range. Draw all states from the same USER snapshot.
-    auto base = theme_module();
-    if (!base) return done(c, 0);
-    struct Packet { Batch batch; ThemePart parts[5]; } packet{};
-    auto& b = packet.batch;
-    b.hwnd = w.hwnd;
-    b.open = reinterpret_cast<decltype(b.open)>(pe_export(base, "OpenThemeDataForDpi"));
-    b.draw = reinterpret_cast<decltype(b.draw)>(pe_export(base, "DrawThemeBackground"));
-    b.close = reinterpret_cast<decltype(b.close)>(pe_export(base, "CloseThemeData"));
-    if (!b.open || !b.draw || !b.close) return done(c, 0);
-    std::u16string_view name = session_color_mode() == ColorMode::Dark ? u"DarkMode_DarkTheme::ScrollBar" : u"ScrollBar";
-    std::memcpy(b.name, name.data(), name.size() * sizeof(char16_t));
-    int x = bounds.left, y = bounds.top, width = bounds.right - x, height = bounds.bottom - y;
-    int extent = vertical ? height : width;
-    auto [button, start, length, enabled] = layout;
-    auto part = [&](int id, int state, int a, int z) -> ThemePart {
-        if (vertical) return {id, state, x, y+a, bounds.right, y+z};
-        return {id, state, x+a, y, x+z, bounds.bottom};
-    };
-    // COMCTL32 uses ABS_*HOVER (17..20) on both arrows while another
-    // part is active. The normal Aero states deliberately have no glyph.
-    auto state = [&](int command) {
-        if (!enabled || (w.style & 0x08000000)) return 4;
-        if (pressed == command) return 3;
-        if (pressed == command + 5) return 2;
-        return pressed >= 0 ? 5 : 1;
-    };
-    auto arrow = [&](int command) {
-        int direction = (vertical ? 0 : 2) + command;
-        int s = state(command);
-        return s == 5 ? 17 + direction : direction * 4 + s;
-    };
-    packet.parts[0] = part(vertical ? 7 : 5, state(2), button, length ? start : extent-button);
-    packet.parts[4] = part(vertical ? 6 : 4, state(3), length ? start+length : extent-button, extent-button);
-    packet.parts[1] = part(1, arrow(0), 0, button);
-    packet.parts[2] = part(1, arrow(1), extent-button, extent);
-    packet.parts[3] = part(vertical ? 3 : 2, state(4), start, start+length);
-    u64 rsp = c.rsp(), ptr = align_down(rsp - sizeof(packet), 16);
-    if (!vm.writable(ptr, sizeof(packet))) return done(c, 0);
-    *gp<Packet>(ptr) = packet;
-    auto entry = w;
-    entry.hwnd = ptr;
-    entry.proc = reinterpret_cast<u64>(render);
-    c.reg(REG_RSP) = ptr;
-    return call_window_proc(c, entry, 5, dc, w.dpi, [=](Call& next, u64 painted) {
-        next.reg(REG_RSP) = rsp;
-        return done(next, painted && dc_painted(dc));
-    });
 }
 
 u64 paint_menu_theme(Call& c, const std::shared_ptr<Surface>& s, u32 dpi,
