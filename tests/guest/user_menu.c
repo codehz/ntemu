@@ -66,6 +66,7 @@ __declspec(dllimport) BOOL SetMenuDefaultItem(HANDLE, DWORD, DWORD);
 __declspec(dllimport) DWORD GetMenuDefaultItem(HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL HiliteMenuItem(HANDLE, HANDLE, DWORD, DWORD);
 __declspec(dllimport) HANDLE CreateSolidBrush(DWORD);
+__declspec(dllimport) HANDLE CreateBitmap(int, int, unsigned, unsigned, const void*);
 __declspec(dllimport) int FillRect(HANDLE, const int*, HANDLE);
 typedef struct {
     DWORD size, mask, type, state, id, pad;
@@ -100,6 +101,8 @@ static const DWORD od_colors[4] = {0x112233, 0x445566, 0x778899, 0x99aabb};
 static int od_test, od_uah_accepted, od_mutate, od_mutated;
 static DWORD od_state[4];
 static HANDLE od_menu;
+static HANDLE image_menu;
+static int image_draws;
 static int od_measured[4], od_uah_measured[4], od_drawn[4], od_uah_drawn[4];
 static int od_slot_by_id(DWORD id) {
     for (int i = 0; i < 4; ++i) if (od_ids[i] == id) return i;
@@ -473,6 +476,26 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
         break_themed = accepted != 0;
         return accepted;
     }
+    if (image_menu && msg == 0x92 && ((HANDLE*)lp)[8] == image_menu) ++image_draws;
+    if (image_menu && msg == 0x8009) {
+        HANDLE popup = GetCapture(), dc = GetDC(popup);
+        long origin[2] = {0}, r[4];
+        CHECK(dc && ClientToScreen(popup, origin));
+        if (inset_x != 3) CHECK(image_draws >= 3);
+        for (int i = 0; i < 3; ++i) {
+            popup_rect(image_menu, i, r);
+            int y = middle(r[1], r[3]) - origin[1], ink = 0, back = 0;
+            for (int x = r[0] - origin[0]; x < r[2] - origin[0]; ++x) {
+                DWORD pixel = GetPixel(dc, x, y);
+                ink += pixel == (i == 2 ? 0x561234 : 0x341256);
+                back += pixel == 0x246813;
+            }
+            CHECK(ink >= 4);
+            CHECK(back >= 4);
+        }
+        CHECK(ReleaseDC(popup, dc) && EndMenu());
+        return 0;
+    }
     if (msg == 0x113 && wp == 53 && od_test) {
         CHECK(KillTimer(hwnd, wp));
         HANDLE popup = GetCapture(), dc = GetWindowDC(popup);
@@ -785,6 +808,31 @@ void mainCRTStartup(void) {
         check_breaks(create, popup, destroy);
         test_out("user_menu breaks ok\n");
         ExitProcess(0);
+    }
+    if (!interactive && inset_x != 3) {
+        CHECK(LoadLibraryW(L"uxtheme.dll"));
+        HANDLE host = CreateWindowExW(0, L"MenuTest", L"", 0xc80000, 0, 0, 400, 300, 0, 0, instance, 0);
+        CHECK(host && DefWindowProcW(host, 0x86, 1, 0));
+        image_menu = popup();
+        DWORD bits[64];
+        for (int i = 0; i < 64; ++i) bits[i] = 0xff561234;
+        HANDLE red = CreateBitmap(8, 8, 1, 32, bits);
+        for (int i = 0; i < 64; ++i) bits[i] = 0xff341256;
+        HANDLE blue = CreateBitmap(8, 8, 1, 32, bits);
+        MenuInfo bg = {sizeof(bg), 2, 0, 0, CreateSolidBrush(0x246813)};
+        CHECK(red && blue && bg.background && SetMenuInfo(image_menu, &bg));
+        for (int i = 0; i < 3; ++i) {
+            CHECK(AppendMenuW(image_menu, i == 1 ? 8 : 0, 701 + i, L"Bitmap"));
+            MenuItemInfo row = {sizeof(row), i ? 8 : 0x80};
+            row.bitmap = row.checked = red;
+            row.unchecked = blue;
+            CHECK(SetMenuItemInfoW(image_menu, i, 1, &row));
+        }
+        CHECK(PostMessageW(host, 0x8009, 0, 0));
+        CHECK(!TrackPopupMenuEx(image_menu, 0x100, 30, 50, host, 0));
+        CHECK(destroy(image_menu) && DestroyWindow(host));
+        image_menu = 0;
+        CHECK(DeleteObject(red) && DeleteObject(blue) && DeleteObject(bg.background));
     }
     if (!pixel_test && !interactive) check_owner_draw(create, popup, destroy, count);
     if (pixel_test) {
