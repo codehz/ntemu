@@ -7,6 +7,7 @@ __declspec(dllimport) DWORD __stdcall GetCurrentProcessId(void);
 #define SC_MANAGER_CONNECT 1
 #define SC_MANAGER_ENUMERATE_SERVICE 4
 #define SERVICE_QUERY_STATUS 4
+#define SERVICE_START 0x10
 #define SC_STATUS_PROCESS_INFO 0
 
 typedef struct {
@@ -15,6 +16,7 @@ typedef struct {
 
 static HANDLE (__stdcall *OpenSCManagerW)(const WORD*, const WORD*, DWORD);
 static HANDLE (__stdcall *OpenServiceW)(HANDLE, const WORD*, DWORD);
+static BOOL (__stdcall *StartServiceW)(HANDLE, DWORD, const WORD**);
 static BOOL (__stdcall *QueryServiceStatusEx)(HANDLE, DWORD, BYTE*, DWORD, DWORD*);
 static BOOL (__stdcall *CloseServiceHandle)(HANDLE);
 
@@ -107,27 +109,16 @@ failed:
     number(error);
 }
 
-// Occupy one required listener and bootstrap via a different name: connecting
-// directly to the occupied port would bypass bootstrap and wait for acceptance.
-#ifdef SCM_LIFECYCLE
-#define COLLISION_TARGET "NTEMU-WINHTTP"
-#else
-#define COLLISION_TARGET "EPMAPPER"
-#endif
-static void collision(void) {
-    HANDLE dll = LoadLibraryA("ntdll.dll"), port, client;
-    DWORD (__stdcall *create)(HANDLE*, void*, DWORD, DWORD, DWORD) = GetProcAddress(dll, "NtCreatePort");
+// Probe the unavailable SCM after its host executable loses execute permission.
+static void failed_exec(void) {
+    HANDLE dll = LoadLibraryA("ntdll.dll"), client;
     DWORD (__stdcall *connect)(HANDLE*, void*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*) =
         GetProcAddress(dll, "NtAlpcConnectPort");
-    WORD path[] = L"\\RPC CONTROL\\NTSVCS", other[] = L"\\RPC CONTROL\\" COLLISION_TARGET;
-    struct { WORD len, cap; WORD* buf; } name = {sizeof(path)-2, sizeof(path), path},
-        target = {sizeof(other)-2, sizeof(other), other};
-    struct { DWORD size; HANDLE root; void* name; DWORD flags; void *sd, *qos; } oa =
-        {sizeof(oa), 0, &name, 64, 0, 0};
-    if (!create || !connect || create(&port, &oa, 0, 256, 0)) test_fail("port creation failed\n", 1);
-    DWORD status = connect(&client, &target, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0);
-    CloseHandle(port);
-    text(COLLISION_TARGET " status=");
+    WORD path[] = L"\\RPC CONTROL\\NTSVCS";
+    struct { WORD len, cap; WORD* buf; } name = {sizeof(path)-2, sizeof(path), path};
+    if (!connect) test_fail("connect unavailable\n", 1);
+    DWORD status = connect(&client, &name, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0);
+    text("NTSVCS status=");
     number(status);
     text("\n");
     test_out(line);
@@ -141,7 +132,7 @@ static void observe(const char* role) {
     HANDLE dll = LoadLibraryA("advapi32.dll");
 #define LOAD(fn) ((fn = GetProcAddress(dll, #fn)) != 0)
     HANDLE scm = 0, service = 0;
-    if (!dll || !LOAD(OpenSCManagerW) || !LOAD(OpenServiceW) ||
+    if (!dll || !LOAD(OpenSCManagerW) || !LOAD(OpenServiceW) || !LOAD(StartServiceW) ||
         !LOAD(QueryServiceStatusEx) || !LOAD(CloseServiceHandle)) {
         text(" advapi32=");
         result(0);
@@ -153,8 +144,28 @@ static void observe(const char* role) {
     }
     text(" service=");
     if (scm) {
-        service = OpenServiceW(scm, L"WinHttpAutoProxySvc", SERVICE_QUERY_STATUS);
+        // OpenServiceW no longer starts the service. Start it explicitly,
+        // accepting an already-running instance, then poll until RUNNING so
+        // the reported service_pid is the live svchost child.
+        service = OpenServiceW(scm, L"WinHttpAutoProxySvc", SERVICE_QUERY_STATUS | SERVICE_START);
         result(service != 0);
+        if (service) {
+            text(" start=");
+            if (StartServiceW(service, 0, 0)) {
+                text("ok");
+            } else {
+                DWORD e = GetLastError();
+                result(0);
+                if (e != 1056) test_fail("StartServiceW WinHttpAutoProxySvc\n", e);
+            }
+            for (unsigned i = 0; i < 200; ++i) {
+                Status poll;
+                DWORD need = 0;
+                if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&poll,
+                                         sizeof(poll), &need) && poll.state == 4) break;
+                Sleep(25);
+            }
+        }
     } else text("-");
 
     Status status;
@@ -207,7 +218,7 @@ void mainCRTStartup(void) {
     char* arg = GetCommandLineA();
     while (*arg) ++arg;
     if (arg - GetCommandLineA() >= 3 && arg[-3] == ' ' && arg[-2] == '-') {
-        if (arg[-1] == 'C') collision();
+        if (arg[-1] == 'C') failed_exec();
         if (arg[-1] == 'P') {
             test_out("holding peer\n");
             Sleep(1500);

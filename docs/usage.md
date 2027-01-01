@@ -8,7 +8,7 @@
 | --- | --- |
 | 宿主 | 原生 Linux x86_64，支持 Syscall User Dispatch，可读写 `/dev/ntsync`，有 `linux/ntsync.h`。异步磁盘读写和挂起的管道请求还需要允许 io_uring |
 | 提取 Windows 文件 | Python 3、`wimlib-imagex`；从 ISO 提取 WIM 另需 `7z` |
-| 主程序和辅助进程 | CMake 3.24+、单配置 Ninja、C++20 编译器、pthread、liburing、OpenSSL 3+、libidn2、Expat、Cairo、libcurl 7.85+、Duktape 2.x 及相应开发文件 |
+| 主程序和辅助进程 | CMake 3.24+、单配置 Ninja、C++20 编译器、pthread、liburing、OpenSSL 3+、libidn2、Expat、Cairo 及相应开发文件 |
 | Windows 组件 | Clang、`lld-link`、`objcopy`、Wine 的 x64 PE 导入库和头文件（含 DirectWrite） |
 | 默认测试构建与运行 | Python 3.10+、`llvm-rc`、GNU `timeout`、`pgrep`；专项依赖见[测试指南](testing.md) |
 
@@ -30,7 +30,7 @@ cmake --build build-headless
 ./build-headless/ntemu cmd.exe /c ver
 ```
 
-已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`、`netns.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。LSASS 和 Schannel 使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
+已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`（桌面代理查询）、`netns.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。LSASS、Schannel 和 WinHTTP 自动代理使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
 
 ## 准备 Windows 安装根
 

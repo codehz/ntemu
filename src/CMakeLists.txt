@@ -144,7 +144,7 @@ add_executable(ntemu
     services/service_control.cpp
     services/service_management.cpp
     services/service_runtime.cpp
-    services/winhttp_rpc.cpp
+    net/proxy_adapter.cpp
     user/caption_atlas.cpp
     user/default_window.cpp
     user/dpi.cpp

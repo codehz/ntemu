@@ -174,7 +174,8 @@ std::vector<u8> connection_profile(const ProxySettings& settings, bool machine) 
 
 NTSTATUS query_view(const cm::Request& req, const Key& key, cm::Reply& reply) {
     auto kind = internet_key(key.name);
-    if (kind == InternetKey::None || req.op == Command::EnumKey) return roots::query(req, key, reply);
+    if (kind == InternetKey::None || req.op == Command::EnumKey || !process().session_id)
+        return roots::query(req, key, reply);
     std::u16string requested;
     if (req.op == Command::QueryValue) {
         requested = upcase(req.name);

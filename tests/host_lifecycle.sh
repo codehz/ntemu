@@ -9,7 +9,7 @@ for artifact in "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" \
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
 
-tmp=$(mktemp -d /tmp/ntemu-life.XXXXXXXX)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ntemu-life.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 python3 -u - "$tmp" "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" "$support" <<'PY'
 import os, re, signal, subprocess, sys, time
@@ -48,6 +48,8 @@ def processes():
             elif args[1:2] == [b'--system-process']:
                 identity = os.fsdecode(args[2]).removeprefix('services:')
                 kind = (identity, args[3].decode())
+            elif args[1:2] == [b'--child']:
+                kind = ('PE', args[2].decode())
             if args[0]:
                 result[int(p.name)] = (kind, os.fsdecode(sock))
         except (OSError, IndexError):
@@ -66,10 +68,10 @@ def hosts():
 
 def demanded(keys, service_pid, epm=None):
     system = [key for key in keys if key[0] == 'System']
-    check(len(system) == 1 and ('LocalService', service_pid) in keys and
+    check(len(system) == 1 and ('PE', service_pid) in keys and
           (not epm or any(k == 'NetworkService' for k, _ in keys)) and
           sum(k == 'csr' for k, _ in keys) == 2 and
-          len({k for k, _ in keys}) + 1 == len({pid for _, pid in keys}) == len(keys),
+          len({pid for _, pid in keys}) == len(keys),
           f'service_pid={service_pid} EPM={epm} hosts={keys}')
     return system[0]
 
@@ -116,6 +118,7 @@ def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=F
     env = dict(os.environ, NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
     if gate:
         env['LD_PRELOAD'] = support + '/gate.so'
+        env['NTEMU_LIFECYCLE_GATE'] = tmp + '/armed'
     if url:
         args = [autoproxy, url]
     else:
@@ -152,7 +155,7 @@ def finish(job):
 
 def observation(job=None):
     output = finish(job or launch())
-    match = re.search(r'scm=ok service=ok .*full=ok .*service_pid=([1-9]\d*)', output)
+    match = re.search(r'scm=ok service=ok .*full=ok needed=0 type=(?:16|32) state=4 service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
     epm = re.search(r' epm:(ncalrpc:\[NTSVCS\])', output)
     check(epm, output)
@@ -175,9 +178,9 @@ def concurrent():
     pids = [pid for pid, _ in results]
     current = set(hosts())
     seen.update(current)
-    check(len(set(pids)) == 1 and current == seen, f'hosts={seen} service_pid={pids}')
+    check(len(set(pids)) == 1 and current <= seen, f'hosts={seen} service_pid={pids}')
     for pid, epm in results:
-        demanded(seen, pid, epm)
+        demanded(current, pid, epm)
     return f'hosts={sorted(seen)} clients=3 service_pid={pids[0]}'
 
 
@@ -198,14 +201,14 @@ def startup():
     until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
     server = one('server')
     # Login need not contact EPM. Demand it explicitly before taking the
-    # host snapshot, then release NTSVCS for the collision probe.
+    # host snapshot, then release NTSVCS for the failed-exec probe.
     check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
     scm, = [key for key in hosts() if key[0] == 'System']
     kill(scm)
     until(lambda: scm not in hosts(), 'SCM shutdown')
     before = hosts()
     # Both the login client (Session 0) and the application (Session 1) use CSR.
-    check(sorted(k for k, _ in before) == ['NetworkService', 'csr', 'csr'], f'unexpected anchor hosts: {before}')
+    check(sorted(k for k, _ in before if k != 'PE') == ['NetworkService', 'csr', 'csr'], f'unexpected anchor hosts: {before}')
     private.chmod(0o600)
     try:
         error = finish(launch('C'))
@@ -220,12 +223,20 @@ def startup():
 
 
 def stalled():
-    first = launch('S', gate=True)
-    until(lambda: any(k == 'LocalService' for k, _ in hosts()), 'LocalService exec')
-    local, = [key for key in hosts() if key[0] == 'LocalService']
-    pid = one(local)
+    anchor = launch('P', gate=True)
+    until(lambda: 'holding peer' in anchor[1].read_text(), 'initial logon')
+    # The resolver probe also demands Dnscache. Start that dependency first
+    # so its independent SCM call cannot be gated on its own service.
+    check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
+    before = set(hosts())
+    Path(tmp, 'armed').touch()
+    first = launch('S')
+    def stopped():
+        return [pid for key, pid in hosts().items() if key[0] == 'PE' and key not in before and
+                '\nState:\tT' in Path(f'/proc/{pid}/status').read_text()]
+    until(stopped, 'PE service gate')
+    pid, = stopped()
     try:
-        until(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(), 'LocalService gate')
         second = launch('S')
         probe = launch(None, stderr=subprocess.DEVNULL)
         probe[0].wait(timeout=4)
@@ -233,10 +244,11 @@ def stalled():
         check(all(p.poll() is None for p, _ in (first, second)), 'premature activation reply')
     finally:
         os.kill(pid, signal.SIGCONT)
-    for job in (first, second):
-        output = finish(job)
-        check(f'service_pid={local[1]}' in output.split(), output)
-    return f'SCM responsive during cold start; shared service_pid={local[1]}'
+    finish(anchor)
+    outputs = [finish(job) for job in (first, second)]
+    pids = [re.search(r'service_pid=([1-9]\d*)', output)[1] for output in outputs]
+    check(pids[0] == pids[1], outputs)
+    return f'SCM responsive during cold start; shared service_pid={pids[0]}'
 
 
 def runtime():
@@ -250,10 +262,10 @@ def runtime():
     new, epm = observation()
     after = hosts()
     replacement = demanded(after, new, epm)
-    local = ('LocalService', first)
+    local = ('PE', first)
     old = re.search(r'old=err:([1-9]\d*).*service_pid=([1-9]\d*)', output)
-    check(old and old[2] == first == new and replacement != scm and
-          before[local] == after[local] and server == one('server'), f'{output}; hosts={before}->{after}')
+    check(old and old[2] == first != new and replacement != scm and
+          local not in after and server == one('server'), f'{output}; hosts={before}->{after}')
     return f'old=err:{old[1]} System={scm[1]}->{replacement[1]} service_pid={new}'
 
 
@@ -326,26 +338,20 @@ def wsplit():
             p, log = launch(url=f'http://127.0.0.1:{server.server_port}/proxy.pac')
             rc = p.wait(timeout=15)
             output = log.read_text().strip()
-            local = [key for key in hosts() if key[0] == 'LocalService']
-            if not local:
-                if rc == 1 and re.fullmatch(r'error [0-9a-f]{8}', output):
-                    raise Skip(output)
-                check(rc == 0 and output == 'DIRECT\nDIRECT', f'exit={rc} {output}')
-                raise Skip('autoproxy returned DIRECT twice; no LocalService host observed')
-            check(len(local) == 1, f'LocalService hosts={local}')
+            check(rc == 0 and output == 'DIRECT\nDIRECT', f'exit={rc} {output}')
             first, binding = observation()
             before = hosts()
             system = demanded(set(before), first, binding)
-            check(local[0][1] == first, f'PAC host={local} service_pid={first}')
+            local = ('PE', first)
             network, = [key for key in before if key[0] == 'NetworkService']
             held = holding()
-            kill(local[0])
+            kill(local)
             result = finish(held)
             check(' old=ok ' in result and f'service_pid={first}' in result.split() and
                   ' retry_state=1 retry_pid=0 retry_exit=1067 ' in result, result)
             after = hosts()
             check(all(after.get(key) == before[key] for key in (system, network)) and
-                  not any(k == 'LocalService' for k, _ in after), f'hosts={before}->{after}')
+                  local not in after, f'hosts={before}->{after}')
             new, binding = observation()
             restarted = hosts()
             check(demanded(restarted, new, binding) == system and new != first and

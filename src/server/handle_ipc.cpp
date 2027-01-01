@@ -204,6 +204,7 @@ struct KernelState::Endpoint {
     bool listener = false, closed = false;
     bool local_exporter = false;
     bool service_exporter = false;
+    bool host_proxy = false;
     const ServiceInterface* fixed_service = nullptr;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
@@ -629,6 +630,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto connection = static_cast<Port*>(ss.find_object(io.port).get());
         connection->csr = csr_reservation(listener.owner) != nullptr;
         io.flags = connection->csr ? 1u : 0u;
+        if (listener.service_exporter && worker_matches(listener.owner, winhttp_interface) &&
+            ss.procs.at(c.pid)->proc->session_id != SessionManager::services) {
+            ep.host_proxy = true;
+            io.flags |= 2;
+        }
         ep.peer = obj->server_obj;
         ep.security_level = io.security_level;
         ep.fixed_service = fixed;
@@ -891,6 +897,20 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     }
     if (io.data.size() > ep.limit) return 0xc000002f;
     auto msg = std::make_unique<Packet>(ss);
+    if (io.action == A::LocalProxyCompletion) {
+        // A caller-local result can only be queued on that same caller's
+        // connection. No credential, handle or sender context is transferred.
+        if (!ep.host_proxy || ep.owner != c.pid || io.handle || io.view || io.flags != 1)
+            return st::ACCESS_DENIED;
+        io.id = id();
+        auto s = msg->capture(c, io, 2);
+        if (!ok(s)) return s;
+        msg->msg.msg_context = io.msg_context;
+        msg->notify = true;
+        ++ep.sequence;
+        ep.enqueue(std::move(msg));
+        return st::SUCCESS;
+    }
     if (io.action == A::Reply) {
         auto t = peer.requests.find(io.id);
         if (t == peer.requests.end() || t->second.status != st::PENDING) return mismatch;

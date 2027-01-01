@@ -7,7 +7,7 @@
 namespace nt {
 namespace {
 using Text = std::string_view;
-constexpr u32 not_supported = 50, invalid_url = 12005, bad_script = 12166, detection_failed = 12180;
+constexpr u32 not_supported = 50, invalid_url = 12005;
 
 std::string lower(Text text) {
     std::string result(text);
@@ -177,20 +177,7 @@ ProxySettings windows_settings(const ProxyConfig& cfg) {
 }
 } // namespace
 
-static thread_local const ProxyConfig* override_config;
-static thread_local bool registry_override;
-ScopedProxyConfig::ScopedProxyConfig(const ProxyConfig* config, bool registry)
-    : previous(override_config), previous_registry(registry_override) {
-    registry_override = registry;
-    override_config = config;
-}
-ScopedProxyConfig::~ScopedProxyConfig() {
-    override_config = previous;
-    registry_override = previous_registry;
-}
-
 const ProxyConfig& proxy_config() {
-    if (override_config) return *override_config;
     static const ProxyConfig config{
         environment("http_proxy", std::getenv("REQUEST_METHOD") ? nullptr : "HTTP_PROXY"),
         environment("https_proxy", "HTTPS_PROXY"), environment("all_proxy", "ALL_PROXY"),
@@ -201,25 +188,6 @@ const ProxyConfig& proxy_config() {
 const ProxySettings& proxy_settings() {
     static const ProxySettings settings = windows_settings(proxy_config());
     return settings;
-}
-
-ProxyDecision pac_decision(std::u16string_view result) {
-    auto text = narrow(std::u16string(result));
-    Text list = text;
-    ProxyDecision decision;
-    while (!list.empty()) {
-        auto token = next(list, ';');
-        auto split = token.find_first_of(" \t");
-        auto keyword = lower(token.substr(0, split));
-        if (keyword == "direct" && split == Text::npos) decision.candidates.emplace_back();
-        else if (keyword == "proxy" && split != Text::npos) {
-            Authority proxy{{}, 80};
-            if (authority(trim(token.substr(split)), proxy))
-                decision.candidates.push_back({widen(std::string(proxy.host)), proxy.port});
-        }
-    }
-    if (decision.candidates.empty()) decision.error = bad_script;
-    return decision;
 }
 
 ProxyDecision host_decision(const std::u16string& target) {
@@ -233,7 +201,6 @@ ProxyDecision host_decision(const std::u16string& target) {
     auto address = lower(text.substr(0, text.find_first_of("/?#")));
     Authority destination{{}, protocol == "https" ? 443u : 80u};
     if (!authority(address, destination)) return {invalid_url, {}};
-    if (override_config ? registry_override : guest_proxy_configured()) return {detection_failed, {}};
     const auto& cfg = proxy_config();
     if (bypassed(destination, cfg.bypass)) return {0, {{}}};
     Text selected = protocol == "https" ? cfg.https : cfg.http;

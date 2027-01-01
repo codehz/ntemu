@@ -1,3 +1,4 @@
+#include "proxy_adapter.hpp"
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -141,11 +142,12 @@ NTSTATUS capture_message(u64 ptr, Ipc& io, Message& header, u64 capacity = kLimi
     return st::SUCCESS;
 }
 
-void publish(u64 out, const Ipc& io, u32 attrs, bool csr = false) {
+void publish(u64 out, const Ipc& io, u32 attrs, u32 capabilities = 0) {
     auto port = std::make_shared<Port>();
     port->server_obj = io.port;
     port->name = io.name;
-    port->csr = csr;
+    port->csr = capabilities & 1;
+    port->host_proxy = capabilities & 2;
     *gp<u64>(out) = handles().insert(port, 0x1f0001, attrs & (OBJ_INHERIT | OBJ_PROTECT_CLOSE));
 }
 
@@ -262,7 +264,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
         return s;
     }
     u64 port = io.port;
-    bool csr = io.flags & 1;
+    u32 capabilities = io.flags;
     u64 local_size = io.client_view_size;
     u32 max_message = io.size;
     u32 skip = args.alpc ? 0 : sizeof(Message);
@@ -312,7 +314,7 @@ NTSTATUS connect_port(const Connection& args, Ipc io = {}) {
     }
     io.port = port;
     io.name = std::move(endpoint);
-    publish(args.out, io, attrs, csr);
+    publish(args.out, io, attrs, capabilities);
     return st::SUCCESS;
 }
 
@@ -501,6 +503,9 @@ NTSTATUS exchange(Exchange args) {
         bool released = false;
         s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
         if (!ok(s) || released) return s;
+        if (port->host_proxy && io.action == IpcAction::Request && args.asynchronous &&
+            !io.handle && !io.view && project_host_proxy(io.data))
+            io.action = IpcAction::LocalProxyCompletion;
         u64 input_section = 0;
         if (port->csr) {
             s = csr_prepare(io);

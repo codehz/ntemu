@@ -16,7 +16,6 @@
 #include "paint_surface.hpp"
 
 #include "ipc.hpp"
-#include "proxy.hpp"
 
 namespace nt {
 
@@ -301,7 +300,6 @@ public:
     NTSTATUS publish_service_state(u64 name, u32 mask);
     NTSTATUS query_service_state(u64 name, u32& stamp, u32& mask, int event_fd = -1);
     NTSTATUS unwatch_service_state(u64 name);
-    NTSTATUS register_proxy(const ProxyConfig& cfg);
     u64 allocate_luid();
     NTSTATUS ensure_desktop();
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
@@ -310,7 +308,6 @@ public:
     NTSTATUS set_token_policy(u64 id, u32 cls, u64 value);
     NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
-    bool read_proxy(u64 caller, ProxyConfig& cfg);
     u64 ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference = {}, bool revoke = false);
     u32 live_endpoints();
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.

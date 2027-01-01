@@ -387,8 +387,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::LaunchService:
         case Op::TerminateService:
         case Op::Bootstrap:
-        case Op::RegisterProxy:
-        case Op::ReadProxy:
         case Op::LiveEndpoints:
         case Op::WatchEndpoints:
         case Op::PublishHost:

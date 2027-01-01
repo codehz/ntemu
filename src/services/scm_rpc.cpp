@@ -17,7 +17,6 @@ struct ScmContext {
 static_assert(sizeof(ScmContext) == 20);
 constexpr u32 invalid_handle = 6, access_denied = 5, insufficient = 122, more_data = 234;
 constexpr u32 generic_read = 0x80000000, generic_all = 0x10000000, maximum_allowed = 0x02000000;
-constexpr std::u16string_view proxy_name = u"WINHTTPAUTOPROXYSVC";
 
 struct Request {
     std::span<const u8> bytes;
@@ -267,7 +266,6 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         error = lookup(false, 1);
         if (!error) error = service_runtime().check_delete(name);
         if (!error) error = read_service(name, cfg);
-        if (!error && upcase(cfg.name) == proxy_name) error = service_runtime().start(cfg, true, deferred.activation);
         break;
     }
     case 0: // RCloseServiceHandle

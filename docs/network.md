@@ -22,7 +22,7 @@ http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
 - 小写环境变量优先于大写；有 `REQUEST_METHOD` 时忽略 `HTTP_PROXY`。按目标协议选择 `http_proxy` 或 `https_proxy`，没有时再看 `all_proxy`。代理 URL 中的用户名和密码不会传入 Windows 环境或 Internet Settings。
 - `https_proxy` 指 HTTPS **目标**，代理本身仍是 HTTP。支持直连和 HTTP 代理，不转换 SOCKS 或 TLS 代理。自动模式没有对应环境变量时可使用宿主 GIO 代理解析器，见[可选组件](usage.md#可选组件)。
 - WinHTTP 自动代理按 URL 匹配 `no_proxy` 的域名后缀、端口、IPv4/IPv6 和 CIDR；静态 Windows 绕过列表不能表达 CIDR。
-- 自动发现支持 DNS WPAD，不主动请求 DHCP 选项 252。显式 PAC 支持 HTTP/HTTPS 下载，下载本身不使用代理，不支持认证下载或脚本缓存；仅实现部分 PAC 辅助函数。服务如何取得调用进程配置见[用户态服务](services.md)。
+- 显式 PAC 由镜像的 `WinHttpAutoProxySvc` 下载，脚本由 `pacjsworker.exe` 和 `chakra.dll` 执行。宿主代理兼容模式仅在自动发现或允许静态配置、且没有显式 PAC 或 Windows 代理设置时按调用进程选择代理，见[用户态服务](services.md)。
 
 ## HTTPS 与认证
 

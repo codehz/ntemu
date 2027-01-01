@@ -17,7 +17,7 @@ nt_scenario(extra.windows-websocket LABELS network windows-websocket INPUTS ntem
     COMMAND "${Python3_EXECUTABLE}" tests/windows_websocket.py)
 nt_scenario(extra.proxy-isolation LABELS network proxy-isolation INPUTS ntemu guest_proxy_isolation
     COMMAND "${Python3_EXECUTABLE}" tests/proxy_isolation.py)
-nt_scenario(extra.pac-scm LABELS network pac-scm INPUTS ntemu guest_autoproxy guest_scm_observe ntpac
+nt_scenario(extra.pac-scm LABELS network pac-scm INPUTS ntemu guest_autoproxy guest_scm_observe
     COMMAND "${Python3_EXECUTABLE}" tests/pac_scm.py)
 nt_scenario(extra.schannel LABELS network schannel INPUTS ntemu guest_schannel TIMEOUT 40
     COMMAND sh tests/schannel.sh "$<TARGET_FILE:ntemu>" "${fixtures}/schannel.exe")

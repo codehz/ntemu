@@ -1,4 +1,4 @@
-"""Hold a loopback PAC download until a second guest queries the SCM."""
+"""Hold a real WinHTTP PAC download and check the owning service and its worker."""
 import http.server
 import os
 from pathlib import Path
@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from paths import NTEMU, fixture
 
 started = threading.Event()
@@ -29,37 +30,50 @@ class Pac(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def workers(url):
-    found = set()
-    for path in Path('/proc').glob('[0-9]*/cmdline'):
-        try:
-            args = path.read_bytes().split(b'\0')
-        except OSError:
-            continue
-        if args[:2] == [b'ntpac', url.encode()]:
-            found.add(path.parent)
-    return found
-
-
 with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pac) as server:
-    env = dict(os.environ, NTEMU_SERVER=tmp + '/socket')
+    socket = tmp + '/socket'
+    root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
+    env = dict(os.environ, NTEMU_SERVER=socket, NTEMU_ROOT=str(root),
+               NTEMU_LOG='3', NTEMU_DISPLAY='headless')
+    env.pop('NTEMU_INSTANCE', None)
     url = f'http://127.0.0.1:{server.server_port}/slow.pac'
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    command = [NTEMU, '--log', '0']
-    client = subprocess.Popen(command + [fixture('autoproxy'), url], env=env,
-                              stdout=subprocess.PIPE, text=True)
-    try:
-        assert started.wait(8), 'PAC worker did not reach local HTTP server'
-        active = workers(url)
-        assert active, 'missing ntpac child'
-        result = subprocess.check_output(command + [fixture('scm_observe')], env=env, timeout=6, text=True)
-        assert len(re.findall(r'full=ok needed=0 type=(?:16|32) state=4 service_pid=[1-9]\d*', result)) == 3, result
-        assert client.poll() is None and active == workers(url), 'PAC finished before SCM'
-        print('SCM status queries completed while PAC download held')
-    finally:
-        release.set()
-        output, _ = client.communicate(timeout=10)
-        server.shutdown()
-    assert client.returncode == 0 and output.splitlines() == ['DIRECT', 'DIRECT'], output
-    assert not workers(url) and not any(p.exists() for p in active), 'PAC worker not reaped'
-    print('PAC: DIRECT twice, worker reaped')
+    with open(tmp + '/server.log', 'wb') as log:
+        broker = subprocess.Popen([NTEMU, '--server', socket], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        client = None
+        try:
+            deadline = time.monotonic() + 10
+            while not Path(socket).is_socket():
+                assert broker.poll() is None and time.monotonic() < deadline, 'explicit server did not start'
+                time.sleep(0.02)
+            command = [NTEMU, '--log', '0']
+            client = subprocess.Popen(command + [fixture('autoproxy'), url], env=env,
+                                      stdout=subprocess.PIPE, text=True)
+            assert started.wait(8), 'PAC service did not reach local HTTP server'
+            result = subprocess.check_output(command + [fixture('scm_observe')], env=env, timeout=6, text=True)
+            pids = re.findall(r'full=ok needed=0 type=(?:16|32) state=4 service_pid=(\d+)', result)
+            assert len(pids) == 3 and len(set(pids)) == 1 and pids[0] != '0', result
+            assert client.poll() is None, 'PAC finished before SCM'
+            print('SCM status queries completed while PAC download held')
+            release.set()
+            output, _ = client.communicate(timeout=15)
+            assert client.returncode == 0 and output.splitlines() == ['DIRECT', 'DIRECT'], output
+            # Broker shutdown stops the service and reaps its workers.
+            assert broker.wait(timeout=15) == 0, 'broker did not exit after idle shutdown'
+            assert not Path(socket).exists(), 'broker left socket behind'
+            trace = Path(log.name).read_text(errors='replace')
+            workers = re.findall(rf'\[scm\] service={pids[0]} child=\d+ host=(\d+) image=.*?\\pacjsworker\.exe',
+                                 trace, re.I)
+            assert workers, 'no native PAC worker attached to the observed service'
+            assert not any(Path('/proc', pid).exists() for pid in workers), 'PAC worker not reaped'
+            print('PAC: DIRECT twice, native worker reaped')
+        finally:
+            release.set()
+            if client is not None and client.poll() is None:
+                client.kill()
+                client.wait(timeout=5)
+            if broker.poll() is None:
+                broker.kill()
+                broker.wait(timeout=5)
+            server.shutdown()

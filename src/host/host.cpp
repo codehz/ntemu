@@ -1,5 +1,4 @@
 #include "association.hpp"
-#include <future>
 #include <algorithm>
 #include <map>
 #include <utility>
@@ -29,7 +28,6 @@ struct Connection {
     std::vector<Lookup> lookups;
     struct StartReply { ScmState::Deferred request; Ipc reply; };
     std::vector<StartReply> starts;
-    std::future<Ipc> pending;
     ~Connection() {
         if (fd >= 0) ::close(fd);
         for (auto& lookup : lookups) ::close(lookup.fd);
@@ -37,7 +35,7 @@ struct Connection {
 };
 
 // Large LRPC responses carry the stub in an ALPC data view. Only this thread
-// is attached to the broker, including for replies prepared by proxy workers.
+// is attached to the broker.
 u64 large_reply(Ipc& io) {
     const u32 bytes = io.data.size() - 64;
     u64 size = align_up(bytes, kPage);
@@ -96,7 +94,6 @@ int run_host(Identity identity, u64 pid, u64 auth) {
     if (!ok(client().publish_host(endpoint_mask(identity)))) return 70;
     auto* runtime = identity == Identity::System ? &service_runtime() : nullptr;
     std::map<u64, Connection> peers;
-    size_t active = 0;
     while (!stopping) {
         std::vector<pollfd> pollset;
         for (size_t i = 0; i < count; ++i) {
@@ -148,16 +145,6 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 respond(lookup.request);
                 return true;
             });
-            if (peer.pending.valid()) {
-                if (peer.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                    auto reply = peer.pending.get();
-                    --active;
-                    respond(reply);
-                } else {
-                    ++it;
-                    continue;
-                }
-            }
             if (peer.fd < 0) {
                 Ipc io;
                 io.action = IpcAction::Receive;
@@ -166,31 +153,15 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 auto s = client().ipc(io, peer.fd);
                 if (s == st::SUCCESS) {
                     io.handle = io.view = 0;
-                    bool proxy = endpoints[peer.association.endpoint].execution == Execution::ProxyWorker;
-                    if (proxy && active < 4) {
-                        ProxyConfig cfg;
-                        bool registered = client().read_proxy(peer.association.caller, cfg);
-                        // Only the attached thread has a broker connection for registry reads.
-                        bool registry = guest_proxy_configured();
-                        peer.pending = std::async(std::launch::async, [&peer, io = std::move(io), registered, registry,
-                                                                      cfg = std::move(cfg)]() mutable {
-                            ScopedProxyConfig scope(registered ? &cfg : &proxy_config(), registry);
-                            peer.association.dispatch(io);
-                            return std::move(io);
-                        });
-                        ++active;
-                    } else {
-                        if (proxy || peer.starts.size() >= 64 || peer.lookups.size() >= 64) lrpc::fault(io.data, 1723);
-                        else peer.association.dispatch(io);
-                        auto& deferred = peer.association.scm.deferred;
-                        if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
-                        else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
-                        else if (peer.association.demand_fd >= 0) {
-                            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(11);
-                            peer.lookups.push_back({std::exchange(peer.association.demand_fd, -1), deadline, std::move(io)});
-                        }
-                        else respond(io);
-                    }
+                    if (peer.starts.size() >= 64 || peer.lookups.size() >= 64) lrpc::fault(io.data, 1723);
+                    else peer.association.dispatch(io);
+                    auto& deferred = peer.association.scm.deferred;
+                    if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
+                    else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
+                    else if (peer.association.demand_fd >= 0) {
+                        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(11);
+                        peer.lookups.push_back({std::exchange(peer.association.demand_fd, -1), deadline, std::move(io)});
+                    } else respond(io);
                     busy = true;
                 } else if (s != st::PENDING) {
                     client().release_object(it->first);
@@ -209,7 +180,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
             if (!demands.monitor(*runtime, pollset)) return 70;
             pollset.push_back({runtime->watch_fd(), POLLIN, 0});
         }
-        if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {
+        if (::poll(pollset.data(), pollset.size(), busy ? 0 : 100) < 0) {
             if (errno != EINTR) return 70;
             continue;
         }

@@ -316,7 +316,6 @@ struct ServerJob : Object {
 };
 
 struct ProcState {
-    std::vector<std::string> proxy_config;
     std::string system_kind;
     std::vector<u8> identity;
     u64 authentication_id = 0;

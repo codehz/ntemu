@@ -94,11 +94,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
     if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
-    // LocalSystem S-1-5-18, LocalService S-1-5-19 and NetworkService S-1-5-20 are distinct NT processes.
-    const bool local = identity == Identity::LocalService;
     const bool network = identity == Identity::NetworkService;
-    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(local ? 19 : network ? 20 : 18), 0, 0, 0};
-    ps->authentication_id = local ? 0x3e5 : network ? 0x3e4 : 0x3e7;
+    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(network ? 20 : 18), 0, 0, 0};
+    ps->authentication_id = network ? 0x3e4 : 0x3e7;
     ps->auth = make_token();
     if (authority || logon) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
@@ -921,36 +919,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else reply_status(conn, s);
             break;
         }
-        case Op::RegisterProxy: {
-            close_in_fd();
-            auto owner = ss.procs.find(conn.pid);
-            if (owner == ss.procs.end() || !owner->second->proxy_config.empty()) {
-                reply_status(conn, st::ACCESS_DENIED);
-                break;
-            }
-            std::vector<std::string> config(4);
-            for (auto& v : config) v = in.rbytes();
-            if (in.ok) owner->second->proxy_config = std::move(config);
-            reply_status(conn, in.ok ? st::SUCCESS : st::INVALID_PARAMETER);
-            break;
-        }
-        case Op::ReadProxy: {
-            close_in_fd();
-            auto owner = ss.procs.find(in.r64());
-            if (!conn.pid || hosts[Identity::LocalService].pid != conn.pid) {
-                reply_status(conn, st::ACCESS_DENIED);
-                break;
-            }
-            if (owner == ss.procs.end() || owner->second->proxy_config.empty()) {
-                reply_status(conn, st::NOT_FOUND);
-                break;
-            }
-            BufOut out;
-            out.w32(st::SUCCESS);
-            for (auto& v : owner->second->proxy_config) out.wbytes(v);
-            reply(conn, out);
-            break;
-        }
         case Op::LiveEndpoints:
         case Op::WatchEndpoints: {
             close_in_fd();
@@ -1088,6 +1056,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             conn.thread = tit->second;
             ps.host_pid = host_pid;
             ps.proc->host_pid = host_pid;
+            if (ps.service_owner)
+                LOG_TRACE("[scm] service=%llu child=%llu host=%llu image=%s", (unsigned long long)ps.service_owner,
+                          (unsigned long long)pid, (unsigned long long)host_pid, narrow(ps.proc->image_path).c_str());
             ps.conns.insert(&conn);
             tit->second->host_tid.store(host_tid);
             ensure_process_pidfd(ps);

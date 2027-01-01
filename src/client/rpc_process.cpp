@@ -284,25 +284,6 @@ NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, in
     return s;
 }
 
-NTSTATUS KernelClient::register_proxy(const ProxyConfig& cfg) {
-    BufOut out;
-    for (auto v : {&cfg.http, &cfg.https, &cfg.all, &cfg.bypass}) out.wbytes(*v);
-    std::vector<u8> rsp;
-    call(Op::RegisterProxy, out.b, rsp);
-    return BufIn(rsp).r32();
-}
-
-bool KernelClient::read_proxy(u64 caller, ProxyConfig& cfg) {
-    BufOut out;
-    out.w64(caller);
-    std::vector<u8> rsp;
-    call(Op::ReadProxy, out.b, rsp);
-    BufIn in(rsp);
-    if (in.r32() != st::SUCCESS) return false;
-    cfg = {in.rbytes(), in.rbytes(), in.rbytes(), in.rbytes()};
-    return in.ok;
-}
-
 u32 KernelClient::live_endpoints() {
     std::vector<u8> rsp;
     call(Op::LiveEndpoints, {}, rsp);

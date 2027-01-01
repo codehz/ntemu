@@ -377,7 +377,6 @@ void Server::cleanup_process(ProcState& ps) {
     service_state_unwatch_pid(pid);
     close_all_pidfds(ps);
     close_fd(ps.ready_fd);
-    ps.proxy_config.clear();
     ps.transfers.clear();
     ps.inherited.clear();
     ps.remote_allocs.clear();

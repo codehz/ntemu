@@ -140,7 +140,7 @@ bool Tree::proxy_configured() const {
         if (!ok(s) || !ok(node(id, key))) return true;
         for (auto name : names) {
             for (const auto& v : key->values)
-                if (!names_.compare(v.name, name)) return true;
+                if (!names_.compare(v.name, name) && v.id != kMigratedDefault) return true;
             RegValue v;
             s = value(id, name, v);
             if (s == st::OBJECT_NAME_NOT_FOUND) continue;

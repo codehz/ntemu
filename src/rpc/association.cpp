@@ -2,7 +2,6 @@
 #include "host.hpp"
 #include "kernel_client.hpp"
 #include "epm_rpc.hpp"
-#include "winhttp_rpc.hpp"
 #include "ole_window.hpp"
 #include <map>
 #include "key_security.hpp"
@@ -296,9 +295,6 @@ void Association::dispatch(Ipc& io, std::optional<u32> service_pid) {
         }
         break;
     }
-    case ServiceKind::WinHttp:
-        s = winhttp_rpc(req->opnum, req->input, payload, written);
-        break;
     }
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);
     response.resize(64 + written);

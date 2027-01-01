@@ -119,11 +119,15 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
             if (hive(req.key)) updated.hidden.push_back(fold(req.name));
         } else {
             if (!updated.hidden.empty()) std::erase(updated.hidden, fold(req.name));
+            // A later explicit write, even of identical bytes, is policy.
+            bool migrated = req.options == kInternetMigration &&
+                            (it == updated.values.end() || it->id == kMigratedDefault);
             if (it == updated.values.end()) {
                 auto& v = updated.values.emplace_back();
                 v.name = status == st::SUCCESS ? std::move(old.name) : req.name;
                 it = updated.values.end() - 1;
             }
+            it->id = migrated ? kMigratedDefault : 0;
             it->type = req.type;
             it->data = req.data;
         }

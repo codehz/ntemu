@@ -8,6 +8,11 @@ namespace nt::cm {
 // Internal Open/QueryKey probe: Reply::granted on QueryKey indicates a
 // guest override. No process-specific data travels to the registry owner.
 inline constexpr u32 kInternetView = 0x80000000;
+// Only the broker sets this on writes by the actual WinHTTP service.
+inline constexpr u32 kInternetMigration = 0x40000000;
+// Overlay values normally have no hive cell ID. Retain the origin of a
+// migrated default across journal reloads, never a caller's proxy settings.
+inline constexpr u64 kMigratedDefault = ~u64{};
 inline constexpr u32 kEnumWithoutStats = 1; // EnumKey: Basic/Node information
 // Match the active profile's HKCU mount.
 inline const std::u16string& user_internet() {

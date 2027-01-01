@@ -40,18 +40,19 @@ def endpoint(marker):
             thread.join()
 
 
-with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(dir='/tmp') as sockets, endpoint(b'D') as origin,
+with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory() as sockets, endpoint(b'D') as origin,
       endpoint(b'P') as first, endpoint(b'P') as second):
     root = Path(tmp)
     source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
     system = root / 'Windows/System32'
     (system / 'config').mkdir(parents=True)
     for path in (source / 'Windows/System32').iterdir():
-        if path.suffix.lower() in {'.dll', '.nls'} or path.name.lower() in {'lsass.exe', 'svchost.exe'}:
+        if path.suffix.lower() in {'.dll', '.nls'} or path.name.lower() in {'lsass.exe', 'svchost.exe', 'pacjsworker.exe'}:
             try:
                 os.link(path, system / path.name)
             except OSError:
-                shutil.copyfile(path, system / path.name)
+                shutil.copy2(path, system / path.name)
+    shutil.copystat(source / 'Windows/System32', system)
     for hive in ('SYSTEM', 'SOFTWARE', 'DEFAULT', 'SAM', 'SECURITY'):
         (system / 'config' / hive).symlink_to(source / 'Windows/System32/config' / hive)
     (root / 'Users/Default').mkdir(parents=True)
@@ -141,9 +142,8 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory
     else:
         if probe.returncode or f'127.0.0.1:{first[0]}'.encode() not in probe.stdout:
             raise AssertionError(probe)
-        # The WinHTTP service inherits GIO settings from its server. Keep the
-        # same C: and registry, but start that host with the GNOME resolver.
-        run(f'g{target}', NTEMU_SERVER=sockets + '/desktop.sock', **desktop)
+        # Desktop settings belong to the caller, even on the same broker.
+        run(f'g{target}', **desktop)
         if first[1] != expected[1:] or sorted(direct) != sorted([('/winhttp', authority)] + bypass + explicit):
             raise AssertionError((direct, first))
         print('PASS desktop GIO proxy and bypass through WinHTTP automatic and WinINet PRECONFIG')
