@@ -6,6 +6,7 @@ __declspec(dllimport) HANDLE LoadLibraryA(LPCSTR);
 __declspec(dllimport) BOOL FreeLibrary(HANDLE);
 __declspec(dllimport) DWORD NtQueryVolumeInformationFile(HANDLE, void*, void*, DWORD, DWORD);
 __declspec(dllimport) DWORD NtDeviceIoControlFile(HANDLE, HANDLE, void*, void*, void*, DWORD, void*, DWORD, void*, DWORD);
+__declspec(dllimport) DWORD NtPowerInformation(DWORD, void*, DWORD, void*, DWORD);
 
 static void check_load(LPCSTR name) {
     HANDLE dll = LoadLibraryA(name);
@@ -17,6 +18,15 @@ static void check_load(LPCSTR name) {
 void mainCRTStartup(void) {
     check_load("clbcatq.dll");
     check_load("cfgmgr32.dll");
+    BYTE caps[77];
+    for (int i = 0; i < 77; ++i) caps[i] = 0xff;
+    CHECK(NtPowerInformation(4, 0, 0, caps, 75) == 0xc0000023 && caps[0] == 0xff);
+    HANDLE power = LoadLibraryA("powrprof.dll");
+    CHECK(power);
+    BYTE (*capabilities)(BYTE*) = GetProcAddress(power, "GetPwrCapabilities");
+    CHECK(capabilities && capabilities(caps));
+    CHECK(!caps[3] && !caps[6] && !caps[20] && !caps[30] && caps[76] == 0xff);
+    CHECK(FreeLibrary(power));
 
     HANDLE h = CreateFileA("\\\\?\\GLOBALROOT\\Device\\DeviceApi\\CMApi", 0x80000000, 0, 0, 3, 0, 0);
     CHECK(h != INVALID_HANDLE_VALUE);

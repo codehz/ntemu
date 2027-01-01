@@ -317,6 +317,23 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
     return st::INVALID_INFO_CLASS;
 }
 
+NTSYS(NtPowerInformation) {
+    if (c.arg32(0) != 4) return st::NOT_SUPPORTED; // SystemPowerCapabilities
+    if (c.arg(1) || c.arg32(2)) return st::INVALID_PARAMETER;
+    // SYSTEM_POWER_CAPABILITIES describes the guest, not the Linux machine.
+    // No ACPI sleep states, wake sources, batteries or connected standby.
+    struct Capabilities {
+        u8 flags[32];
+        u32 battery_scale[3][2];
+        u32 wake_states[5]; // PowerSystemUnspecified
+    } caps{};
+    static_assert(sizeof(caps) == 76);
+    if (c.arg32(4) < sizeof(caps)) return st::BUFFER_TOO_SMALL;
+    if (!AddressSpace::get().writable(c.arg(3), sizeof(caps))) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(c.arg(3)), &caps, sizeof(caps));
+    return st::SUCCESS;
+}
+
 NTSYS(NtQuerySystemInformation) { return system_info(c.arg32(0), c.arg(1), c.arg32(2), out_ptr<u32>(c.arg(3))); }
 
 NTSYS(NtQuerySystemInformationEx) {
