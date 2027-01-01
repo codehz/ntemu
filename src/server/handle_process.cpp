@@ -839,6 +839,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                           narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
+                ps->service_child = owner.service_child || services.contains(conn.pid);
                 if (ps->logon && ps->logon->restrictions.package.active()) {
                     ps->package_objects = filter ? filter->package_objects : owner.package_objects;
                     for (auto id : ps->package_objects) ss.acquire(pid, id);

@@ -619,8 +619,13 @@ int run_server(const InstancePaths& paths) {
     auto started = Clock::now();
     // Registry clients retain the root owner, not its local service hosts.
     auto has_clients = [&](bool registry) {
-        for (auto& [fd, c] : srv->ss.conns)
-            if (!c->host_socket && c->registry_peer == registry) return true;
+        for (auto& [fd, c] : srv->ss.conns) {
+            if (c->host_socket || c->registry_peer != registry) continue;
+            // A service can keep a worker alive until SCM sends STOP. Do
+            // not count its authenticated children as interactive clients.
+            auto it = srv->ss.procs.find(c->pid);
+            if (it == srv->ss.procs.end() || !it->second->service_child) return true;
+        }
         return false;
     };
     constexpr auto grace = std::chrono::milliseconds(300);

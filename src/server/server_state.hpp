@@ -322,6 +322,7 @@ struct ProcState {
     u64 authentication_id = 0;
     std::shared_ptr<const LogonToken> logon;
     std::array<u64, 6> package_objects{};
+    bool service_child = false; // lifetime only; does not confer service authority
     DefaultDacl default_dacl{};
     u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
     int epoch_fd = -1;
