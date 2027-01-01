@@ -20,3 +20,15 @@ WS int closesocket(Socket);
 WS int listen(Socket, int);
 WS int send(Socket, const char*, int, int);
 WS int recv(Socket, char*, int, int);
+
+typedef struct Result {
+    int flags, family, type, protocol;
+    ULONG_PTR size;
+    void* name;
+    BYTE* address;
+    struct Result* next;
+} Result;
+WS int getaddrinfo(const char*, const char*, Result*, Result**);
+WS int GetAddrInfoW(const unsigned short*, const unsigned short*, Result*, Result**);
+WS void freeaddrinfo(Result*);
+WS void FreeAddrInfoW(Result*);

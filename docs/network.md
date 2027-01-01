@@ -5,7 +5,7 @@ Windows 程序使用宿主网络。**绑定通配地址会监听宿主接口**�
 ## 连接和名称解析
 
 - Winsock 支持 IPv4/IPv6 TCP 和 UDP、`select`、`WSAPoll`、重叠 I/O、IOCP、`AcceptEx`、`ConnectEx`、取消及半关闭。IPv6 默认只接收 IPv6；需要双栈时在绑定前关闭 `IPV6_V6ONLY`。
-- [Winsock 名称解析](../src/devices/nsi.cpp)先查 `C:\Windows\System32\drivers\etc\hosts`，未命中再用宿主解析器。`DnsQuery_W` 走另一条路径：原版 [Dnscache](services.md) 负责 DNS 查询与缓存。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用同一服务的配置。各接口的 DNS 服务器来自实例注册表启动时读取的宿主 `/etc/resolv.conf`，不是逐网卡的 Windows DHCP 租约。
+- Winsock 名称解析使用镜像自带的命名空间提供程序，与 `DnsQuery_W` 共享原版 [Dnscache](services.md) 的 DNS 缓存。使用实例中的 `C:\Windows\System32\drivers\etc\hosts`，不调用宿主 NSS。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用同一服务的配置。各接口的 DNS 服务器来自实例注册表启动时读取的宿主 `/etc/resolv.conf`，不是逐网卡的 Windows DHCP 租约。
 - IP Helper 可查询接口、单播地址和路由，按前缀及度量值选择路由。原版 `winnsi.dll` 通过动态 RPC 端点向 [NSI 服务](services.md)注册、等待和取消通知。[NSI 代理设备](../src/devices/nsi_changes.cpp)监视宿主接口及单播地址键的增删；一次快照间的短暂变化可能合并。不覆盖全部属性变化、路由通知、策略路由或多路径选择。
 
 ## 代理

@@ -38,22 +38,17 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(
     root = Path(tmp)
     source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
     system = root / 'Windows/System32'
-    (system / 'config').mkdir(parents=True)
-    for path in (source / 'Windows/System32').iterdir():
-        if path.suffix.lower() in {'.dll', '.nls'} or path.name.lower() in {'lsass.exe', 'svchost.exe'}:
-            try:
-                os.link(path, system / path.name)
-            except OSError:
-                shutil.copyfile(path, system / path.name)
-    for hive in ('SYSTEM', 'SOFTWARE', 'DEFAULT', 'SAM', 'SECURITY'):
-        (system / 'config' / hive).symlink_to(source / 'Windows/System32/config' / hive)
+    # Resolve the private aliases through the image's Winsock catalog and
+    # SCM-hosted Dnscache. Keep the template's service images and metadata.
+    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
     (root / 'Users/Default').mkdir(parents=True)
     (root / 'Users/Default/NTUSER.DAT').symlink_to(source / 'Users/Default/NTUSER.DAT')
-    for directory in ('Windows/SystemResources', 'Windows/System32/zh-CN'):
-        shutil.copytree(source / directory, root / directory)
+    for directory in ('Windows/SystemResources', 'Windows/Globalization'):
+        shutil.copytree(source / directory, root / directory, copy_function=os.symlink)
     hosts = system / 'drivers/etc/hosts'
-    hosts.parent.mkdir(parents=True)
-    hosts.write_text('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
+    hosts.unlink(missing_ok=True)
+    # Give WPAD its own entry so the returned URL names wpad, not proxy.test.
+    hosts.write_text('127.0.0.1 proxy.test SKIP.test # guest-only aliases\n127.0.0.1 wpad\n')
     port, proxied = proxy
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}

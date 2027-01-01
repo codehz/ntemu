@@ -1,4 +1,4 @@
-#include "win.h"
+#include "winsock.h"
 
 __declspec(dllimport) HANDLE LoadLibraryW(WORD*);
 
@@ -52,8 +52,7 @@ void mainCRTStartup(void) {
     free_rec = (DnsFreeFn)GetProcAddress(lib, "DnsFree");
     if (!query || !config || !flush || !free_rec) test_fail("dnsapi exports\n", 6);
 
-    // Cold start: no service is started explicitly; the first calls must
-    // demand-start the original Dnscache service through the SCM.
+    // The SCM starts Dnscache during early auto-start.
     DWORD servers[64], bytes = sizeof(servers);
     DWORD rc = config(6, 0, 0, 0, servers, &bytes);
     if (rc || bytes < 8 || servers[0] != 1 || servers[1] != 0x350200c0) test_fail("DNS config\n", rc | 7);
@@ -68,7 +67,17 @@ void mainCRTStartup(void) {
     if (rc != 9003u) test_fail("NXDOMAIN status\n", rc | 1);
     if (rec) test_fail("NXDOMAIN records\n", 8);
 
-    // Positive cache: the second query must be answered locally.
+    // One wire request across Winsock and DNSAPI, not one per resolver.
+    ULONG_PTR data[64];
+    if (WSAStartup(0x202, data)) test_fail("Winsock startup\n", 10);
+    Result hints = {0, 2, 1, 6}, *list = 0;
+    rc = GetAddrInfoW(L"cache.test.", 0, &hints, &list);
+    if (rc) test_fail("Winsock DNS query\n", rc);
+    if (!list || list->size != 16 || list->family != 2 || !list->address ||
+        list->address[4] != 192 || list->address[5] || list->address[6] != 2 || list->address[7] != 35)
+        test_fail("Winsock DNS address\n", 11);
+    FreeAddrInfoW(list);
+    WSACleanup();
     check_a(L"cache.test.", 192, 0, 2, 0x23);
     check_a(L"cache.test.", 192, 0, 2, 0x23);
 

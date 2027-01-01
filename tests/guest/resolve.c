@@ -1,17 +1,5 @@
 #include "winsock.h"
 
-typedef struct Result {
-    int flags, family, type, protocol;
-    ULONG_PTR size;
-    void* name;
-    BYTE* address;
-    struct Result* next;
-} Result;
-WS int getaddrinfo(const char*, const char*, Result*, Result**);
-WS int GetAddrInfoW(const unsigned short*, const unsigned short*, Result*, Result**);
-WS void freeaddrinfo(Result*);
-WS void FreeAddrInfoW(Result*);
-
 static void check(int family, int wide) {
     Result hints = {0, family, 1, 6}, *list = 0;
     int rc = wide ? GetAddrInfoW(L"localhost", L"8080", &hints, &list)

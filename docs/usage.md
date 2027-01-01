@@ -30,7 +30,7 @@ cmake --build build-headless
 ./build-headless/ntemu cmd.exe /c ver
 ```
 
-已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`（桌面代理查询）、`netns.dll`、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。LSASS、Schannel 和 WinHTTP 自动代理使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
+已有图形构建只想临时无显示运行，用 `NTEMU_DISPLAY=headless` 即可。移动构建产物时，把 `ntpac`（桌面代理查询）、`ntdigest.dll` 及启用显示时的 `ntdisplay` 和 `ntemu` 放在同一目录。LSASS、Schannel 和 WinHTTP 自动代理使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
 
 ## 准备 Windows 安装根
 

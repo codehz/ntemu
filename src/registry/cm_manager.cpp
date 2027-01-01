@@ -31,7 +31,6 @@ struct Manager::State {
     };
     std::map<u64, Transaction> transactions;
     u64 next_tx = 1, revision = 0;
-    u64 namespace_catalog = 0;
     u64 security_providers = 0;
     std::u16string user_providers;
     struct Watch {
@@ -197,15 +196,6 @@ struct Manager::State {
                     data.insert(data.end(), bytes, bytes + (user_providers.size() + 1) * 2);
                 }
             }
-            if (namespace_catalog && req.key == namespace_catalog && req.op == Command::QueryValue &&
-                ok(status) && req.name == u"Num_Catalog_Entries64" && out.values.size() == 1 &&
-                out.values[0].data.size() == 4) {
-                auto& data = out.values[0].data;
-                u32 count;
-                std::memcpy(&count, data.data(), 4);
-                ++count;
-                std::memcpy(data.data(), &count, 4);
-            }
             return status;
         }
         }
@@ -259,57 +249,7 @@ struct Manager::State {
         return execute(req, out);
     }
 
-    // Append a session-only Winsock NSP. Neither the installation catalog
-    // nor the durable registry should contain the host build directory.
-    void register_resolver() {
-        std::error_code error;
-        auto path = std::filesystem::read_symlink("/proc/self/exe", error).parent_path() / "netns.dll";
-        if (error || !std::filesystem::is_regular_file(path, error)) return;
-        Request req;
-        Reply out;
-        const std::u16string catalog = u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\WinSock2\\Parameters\\NameSpace_Catalog5";
-        req.name = catalog;
-        if (!ok(execute(req, out))) return;
-        auto key = out.key.id;
-        req.op = Command::QueryValue;
-        req.key = key;
-        req.name = u"Num_Catalog_Entries64";
-        if (!ok(execute(req, out)) || out.values.empty() || out.values[0].data.size() != 4) return;
-        u32 count;
-        std::memcpy(&count, out.values[0].data.data(), 4);
-        if (count > 1024) return;
-        char index[13];
-        std::snprintf(index, sizeof(index), "%012u", count + 1);
-        req = {};
-        req.op = Command::Create;
-        req.options = kCreateVolatile;
-        req.name = catalog + u"\\Catalog_Entries64\\";
-        req.name.append(index, index + 12);
-        if (!ok(execute(req, out)) || !out.created) return;
-        auto entry = out.key.id;
-        auto library = u"Z:" + path.u16string();
-        std::replace(library.begin(), library.end(), u'/', u'\\');
-        if (!ok(seed(entry, u"LibraryPath", library)) || !ok(seed(entry, u"DisplayString", u"ntemu host resolver"))) return;
-        req = {};
-        req.op = Command::SetValue;
-        req.key = entry;
-        req.type = 3;
-        req.name = u"ProviderId";
-        req.data = {0x31,0x32,0x54,0x4e,0x54,0x4e,0x4d,0x45,0x80,0,0,0,0,0,0,1};
-        if (!ok(execute(req, out))) return;
-        req.type = 4;
-        for (auto name : {u"Enabled", u"Version", u"SupportedNameSpace", u"StoresServiceClassInfo"}) {
-            req.name = name;
-            req.data = {1,0,0,0};
-            if (req.name == u"SupportedNameSpace") req.data[0] = 12;
-            if (req.name == u"StoresServiceClassInfo") req.data[0] = 0;
-            if (!ok(execute(req, out))) return;
-        }
-        namespace_catalog = key;
-    }
-
     NTSTATUS boot() {
-        register_resolver();
         // RtlGetPersistedStateLocation falls back to the supplied location
         // on NAME_NOT_FOUND but not PATH_NOT_FOUND. Provide empty parents,
         // never a redirection or process-specific connection settings.

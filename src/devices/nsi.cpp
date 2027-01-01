@@ -1,11 +1,5 @@
 #include "nsi.hpp"
 #include "vm.hpp"
-#include "fs.hpp"
-#include <arpa/inet.h>
-#include <fstream>
-#include <sstream>
-#include <span>
-#include <strings.h>
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -14,7 +8,6 @@
 #include <memory>
 #include <net/if.h>
 #include <netinet/in.h>
-#include <netdb.h>
 #include <netpacket/packet.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -217,72 +210,6 @@ struct Enumeration {
         put(3, u64{});
     }
 };
-
-// Guest hosts aliases take precedence over the host NSS configuration.
-u32 hosts_lookup(std::string name, std::span<sockaddr_in6> addresses) {
-    ResolvedPath path;
-    if (!ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\drivers\\etc\\hosts", path)) || !path.exists) return 0;
-    if (name.ends_with('.')) name.pop_back();
-    std::ifstream file(path.host);
-    std::string line, ip, alias;
-    u32 count = 0;
-    while (count < addresses.size() && std::getline(file, line)) {
-        if (line.find('\0') != line.npos) continue;
-        if (auto comment = line.find('#'); comment != line.npos) line.resize(comment);
-        std::istringstream fields(std::move(line));
-        if (!(fields >> ip)) continue;
-        while (fields >> alias) {
-            if (alias.ends_with('.')) alias.pop_back();
-            if (strcasecmp(alias.c_str(), name.c_str())) continue;
-            sockaddr_in v4{};
-            v4.sin_family = AF_INET;
-            auto& addr = addresses[count];
-            if (inet_pton(AF_INET, ip.c_str(), &v4.sin_addr) == 1)
-                std::memcpy(&addr, &v4, sizeof(v4));
-            else if (inet_pton(AF_INET6, ip.c_str(), &addr.sin6_addr) == 1)
-                addr.sin6_family = 23;
-            else break;
-            ++count;
-            break;
-        }
-    }
-    return count;
-}
-
-// Private METHOD_NEITHER request shared with components/dll/netns.c. Resolve on the
-// calling thread, never in the shared kernel server or io_uring consumer.
-NTSTATUS resolve_name(u64 input, u32 length) {
-    struct Lookup {
-        char16_t name[256];
-        u32 count;
-        sockaddr_in6 addresses[32];
-    };
-    if (length != sizeof(Lookup)) return st::INVALID_PARAMETER;
-    auto& vm = AddressSpace::get();
-    if (!vm.readable(input, length) || !vm.writable(input, length)) return st::ACCESS_VIOLATION;
-    Lookup lookup{};
-    std::memcpy(lookup.name, reinterpret_cast<void*>(input), sizeof(lookup.name));
-    if (lookup.name[255] || !lookup.name[0]) return st::INVALID_PARAMETER;
-    auto name = narrow(lookup.name);
-    lookup.count = hosts_lookup(name, lookup.addresses);
-    if (lookup.count) {
-        std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
-        return st::SUCCESS;
-    }
-    addrinfo hints{}, *list = nullptr;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(name.c_str(), nullptr, &hints, &list)) return st::NOT_FOUND;
-    for (auto* it = list; it && lookup.count < 32; it = it->ai_next) {
-        if (it->ai_family != AF_INET && it->ai_family != AF_INET6) continue;
-        if (it->ai_addrlen > sizeof(sockaddr_in6)) continue;
-        auto& addr = lookup.addresses[lookup.count++];
-        std::memcpy(&addr, it->ai_addr, it->ai_addrlen);
-        if (it->ai_family == AF_INET6) addr.sin6_family = 23;
-    }
-    freeaddrinfo(list);
-    std::memcpy(reinterpret_cast<void*>(input), &lookup, sizeof(lookup));
-    return st::SUCCESS;
-}
 
 u32 link_type(const ifaddrs* link) {
     return link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
@@ -567,7 +494,6 @@ NTSTATUS get_parameter(u64 input, u32 length) {
 } // namespace
 
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
-    if (code == 0x122003) return resolve_name(input, length);
     if (code == 0x120007) return get_parameter(input, length);
     // GetAllParameters omits the enumeration count and supplies the key as input.
     bool single = code == 0x12000f;
