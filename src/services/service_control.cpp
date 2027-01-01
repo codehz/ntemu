@@ -65,10 +65,14 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
         if (handle && handle->status_only && process && handle->name == process->name) {
             auto& status = process->status;
             u32 previous = status[1], next = word(input, 24);
-            if (word(input, 20) != status[0] || !next || next > 4 || previous == 1 ||
+            // A DLL may report SHARE_PROCESS even when SCM split the group
+            // into OWN_PROCESS workers. The configured type belongs to SCM.
+            const auto reported = word(input, 20);
+            if ((reported != status[0] && !(process->split_host && reported == 0x20)) ||
+                !next || next > 4 || previous == 1 ||
                 (previous == 3 && next > 1 && next != 3) || (previous == 4 && next == 2)) error = 13;
             else {
-                std::memcpy(status.data(), input.data() + 20, 28);
+                std::memcpy(status.data() + 1, input.data() + 24, 6 * sizeof(u32));
                 process->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
                 if (next == 1) {
                     status[7] = 0;

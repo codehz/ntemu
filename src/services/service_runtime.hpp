@@ -48,6 +48,7 @@ public:
         u64 dispatcher_nonce = 0;
         int exit_fd = -1;
         bool connected = false, registered = false, stop_requested = false;
+        bool split_host = false;
         bool request_stop();
         std::chrono::steady_clock::time_point deadline;
     };

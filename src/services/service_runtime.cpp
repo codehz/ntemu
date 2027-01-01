@@ -275,8 +275,8 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
                 if (dependency == u"RPCSS") {
                     if (client().ensure_endpoint(u"\\RPC CONTROL\\EPMAPPER") != st::SUCCESS) return 1068;
                 } else {
-                    // NSI proxy is provided by the kernel device, not an RPC listener.
-                    const bool device = dependency == u"NSIPROXY" && dep.type == 1;
+                    // Both drivers are implemented by kernel devices.
+                    const bool device = (dependency == u"NSIPROXY" || dependency == u"AFD") && dep.type == 1;
                     if (!device && (!refresh() || status(dep.name, dep.type)[1] != running)) return 1068;
                 }
                 if (name.size() == dependencies.size()) break;
@@ -286,6 +286,7 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
         Instance process;
         process.handles = instance.handles;
         process.name = config.name;
+        process.split_host = config.type == 0x10 && !args.empty();
         auto s = client().launch_service(config.name, image, args, account, process.pid, process.exit_fd);
         if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
         process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};

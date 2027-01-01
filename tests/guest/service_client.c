@@ -162,13 +162,14 @@ static void svchost_config(HANDLE scm) {
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1083);
     CHECK(ChangeServiceConfigW(service, same, same, same, image, 0, 0, L"MissingDependency\0", 0, 0, 0));
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1068);
-    CHECK(ChangeServiceConfigW(service, same, same, same, 0, 0, 0, L"RpcSs\0nsiproxy\0", 0, 0, 0));
+    // A split svchost service still reports SHARE_PROCESS from the DLL.
+    CHECK(ChangeServiceConfigW(service, 0x10, same, same, 0, 0, 0, L"RpcSs\0nsiproxy\0Afd\0", 0, 0, 0));
     CHECK(StartServiceW(service, 0, 0));
-    check_sessions(await_state(service, RUNNING, 0x20));
+    check_sessions(await_state(service, RUNNING, 0x10));
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1056);
     Status status;
     CHECK(ControlService(service, 1, &status));
-    await_state(service, STOPPED, 0x20);
+    await_state(service, STOPPED, 0x10);
     CHECK(CloseServiceHandle(service));
     CHECK(CloseServiceHandle(scm));
     test_out("svchost ok\n");
