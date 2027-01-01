@@ -22,7 +22,12 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `actkernel` | DcomLaunch | 按 `LocalServer32` 启动桌面用户的进程外 COM 服务端 |
 | `LSMApi` | LSM（Local Session Manager） | 本地会话管理；协议 47，需重新提取包含 `lsm.dll`、`sysntfy.dll` 和 `wmsgapi.dll` 的安装根并使用新实例 |
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
+| `EVENTLOG` | EventLog（LocalService） | 本机传统事件日志与 Windows Event Log 查询 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
+
+Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并新建实例，等 `sc.exe queryex EventLog` 报告 `RUNNING` 后，在同一实例执行 `wevtutil.exe el`、`wevtutil.exe gl Application` 或 `wevtutil.exe qe Application /rd:true /c:5 /f:xml`。日志保存在实例的 `C:\Windows\System32\winevt\Logs` 下。精简模板不包含所有提供程序的本地化消息资源。
+
+[事件日志测试](../tests/eventlog.py)（`extra.eventlog`）覆盖传统 `ReportEventW` 与 `ReadEventLogW`、WinHttp Operational 清单事件、XPath 查询、导出与冷启动读回。不涵盖完整 Security 审计、远程日志收集或事件查看器。
 
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
 

@@ -62,4 +62,6 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 [实时 ETW](../src/server/handle_trace.cpp) 支持 LocalSystem 创建会话，同进程消费，跨进程启用提供程序和接收清单事件。每个会话限一个实时消费者，不支持跟踪文件、扩展筛选器或完整的诊断跟踪。
 
+含原版 EventLog 的实例还会从恢复后的 `SYSTEM\CurrentControlSet\Control\WMI\Autologger` 加载已启用、带 `OwningChannel` 的实时会话及其提供程序。这些会话由实例持有，由 SCM 托管的 EventLog 服务控制。消费者连接前每会话最多暂存 128 条、合计 64 KiB；缓冲区满时实时事件可能丢失。
+
 `NtQueryLicenseValue` 只读当前实例 `SYSTEM\CurrentControlSet\Control\ProductOptions` 下 `ProductPolicy` 中的 `Kernel-BrandingInfo`（`REG_DWORD`）。这是用于选择本地化品牌资源的编号，不代表授权或激活状态。其他名称返回 `STATUS_OBJECT_NAME_NOT_FOUND`。原版 Winbrand 的显式与隐式版本接口都会通过 `NtQuerySystemInformation(0x86)` 走两阶段策略交换：请求第一段是用请求种子加密的 TLV 内层块（携带 rdtsc nonce、策略名与版本号），外层还带 0xa0 字节表和 8 字节种子。ntemu 按原版内核校验 `SYSTEM_POLICY_INFORMATION` 长度、三段 TLV 与输出长度回写语义（输出缓冲区为空时仍写回所需长度），解封请求取得 nonce 和 edition，再以 WarBird 密码回封响应并在第二段回显 nonce；镜像中的 `winbrand.dll` 保持原版。隐式接口得到与显式 `*ForEdition` 一致的本地化文本，见[品牌回归](../tests/guest/user_branding.c)。

@@ -61,3 +61,12 @@ with runtime(instance):
     output = client(fixture('event_write'))
     marker = re.search(rb'marker=(ntemu-eventwrite-test-[a-f0-9-]+\.invalid)', output)[1]
     modern(marker)
+    export = r'C:\Temp\application-export.evtx'
+    client('wevtutil.exe', 'epl', 'Application', export)
+
+# Cold start: neither process-local buffers nor the original broker survives.
+with runtime(instance):
+    ready()
+    classic()
+    modern(marker)
+    assert b'ntemu-classic-event' in events(export, 417, '/lf:true')
