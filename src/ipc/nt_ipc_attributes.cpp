@@ -365,6 +365,15 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     if (!ok(status)) return status;
     u64 port_id = port ? port->server_obj : 0;
     LOG_TRACE("[alpc] send mask=%08x", a.valid);
+    // RPCRT4 returns a consumed LPC_REPLY with empty attributes. Its
+    // transaction was retired on delivery; this is not another request.
+    if (released && a.header && !a.valid && io.data[offsetof(PortMessage, type)] == 2) {
+        u32 id;
+        std::memcpy(&id, io.data.data() + offsetof(PortMessage, id), sizeof(id));
+        if (!id) return st::INVALID_PARAMETER;
+        *released = true;
+        return st::SUCCESS;
+    }
     bool dynamic = !(a.valid & kSecurity);
     if (a.valid & kSecurity) {
         if (!port) return st::INVALID_HANDLE;

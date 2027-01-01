@@ -259,6 +259,11 @@ void mainCRTStartup(void) {
     CHECK(msg.header.id == second && msg.value == 52);
     receive(port, &msg, 0);
     CHECK(msg.header.id == first && msg.value == 42);
+    // RPCRT4 acknowledges a consumed reply with empty attributes. The
+    // peer must receive the next real request, not a copy of this reply.
+    Attrs consumed = {0};
+    CHECK(!NtAlpcSendWaitReceivePort(port, 0, &msg, &consumed, 0, 0, 0, 0));
+    CHECK(msg.header.id == first);
 
     HANDLE a = CreateEventA(0, 1, 0, 0), b = CreateEventA(0, 1, 0, 0);
     CHECK(a && b);
