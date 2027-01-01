@@ -74,6 +74,7 @@ public:
         std::shared_ptr<Activation> activation;
         std::shared_ptr<Dispatcher> host;
         u32 cookie = 0, command = 0;
+        u32 activation_peer = 0;
         bool registered = false, stop_requested = false;
         bool svchost = false;
         bool request_stop();

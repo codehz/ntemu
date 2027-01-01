@@ -17,6 +17,15 @@ static ULONG_PTR buffer[2048];
 static BOOL inside(WORD* s) {
     return (ULONG_PTR)s >= (ULONG_PTR)buffer && (ULONG_PTR)s < (ULONG_PTR)(buffer + 2048);
 }
+static DWORD running_pid(HANDLE scm, WORD* name) {
+    HANDLE service = OpenServiceW(scm, name, 4);
+    Status status;
+    DWORD need;
+    CHECK(service && QueryServiceStatusEx(service, 0, (BYTE*)&status, sizeof(status), &need));
+    CHECK(status.state == 4 && status.pid && !status.exit);
+    CHECK(CloseServiceHandle(service));
+    return status.pid;
+}
 void mainCRTStartup(void) {
     HANDLE scm = OpenSCManagerW(0, 0, 5);
     CHECK(scm);
@@ -77,23 +86,18 @@ void mainCRTStartup(void) {
     }
     CHECK(status.type == 0x10 && status.state == 4 && status.pid && !status.exit);
     DWORD pid = status.pid;
-    HANDLE nsi = OpenServiceW(scm, L"nsi", 4);
-    CHECK(nsi && QueryServiceStatusEx(nsi, 0, (BYTE*)&status, sizeof(status), &need));
-    CHECK(status.state == 4 && status.pid && status.pid != pid && !status.exit);
-    CHECK(CloseServiceHandle(nsi));
+    DWORD nsi = running_pid(scm, L"nsi");
+    CHECK(nsi != pid);
     CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1056);
     CHECK(QueryServiceStatusEx(dns, 0, (BYTE*)&status, sizeof(status), &need) && status.pid == pid);
     CHECK(CloseServiceHandle(observer) && CloseServiceHandle(dns));
-    HANDLE dcom = OpenServiceW(scm, L"DcomLaunch", 0x14);
-    CHECK(dcom && QueryServiceStatusEx(dcom, 0, (BYTE*)&status, sizeof(status), &need));
-    if (status.state == 1) CHECK(StartServiceW(dcom, 0, 0));
-    for (int i = 0; i < 400; ++i) {
-        CHECK(QueryServiceStatusEx(dcom, 0, (BYTE*)&status, sizeof(status), &need));
-        if (status.state != 2) break;
-        Sleep(25);
-    }
-    CHECK(status.state == 4 && status.pid && status.pid != pid && !status.exit);
-    CHECK(CloseServiceHandle(dcom));
+    // DNS dependency activation must start the real RPCSS group, not just
+    // a mapper substitute. Do not start any of these services in the probe.
+    DWORD rpcss = running_pid(scm, L"RpcSs");
+    CHECK(running_pid(scm, L"RpcEptMapper") == rpcss);
+    DWORD dcom = running_pid(scm, L"DcomLaunch");
+    CHECK(dcom != rpcss && dcom != nsi && dcom != pid);
+    CHECK(rpcss != nsi && rpcss != pid);
     CHECK(CloseServiceHandle(scm));
     test_out("scm query ok\n");
     ExitProcess(0);

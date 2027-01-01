@@ -99,7 +99,6 @@ add_executable(ntemu
     registry/tree_index.cpp
     rpc/association.cpp
     rpc/lrpc.cpp
-    rpc/ole_window.cpp
     runtime/callback.cpp
     runtime/syscall.cpp
     runtime/trap.cpp
@@ -137,7 +136,7 @@ add_executable(ntemu
     services/csr_blob.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
-    services/epm_rpc.cpp
+    services/epm_client.cpp
     services/service_demand.cpp
     services/scm_rpc.cpp
     services/service_config.cpp

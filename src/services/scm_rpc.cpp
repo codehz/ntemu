@@ -260,6 +260,17 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         if (!matches && !error) error = 1065;
         access |= 1; // SC_MANAGER_CONNECT is implicit.
         break;
+    case 53: { // I_ScRegisterDeviceNotification: resolve this service's control cookie
+        std::u16string name;
+        if (!req.take(key) || !req.name(name) || !req.bytes.empty()) return st::INVALID_PARAMETER;
+        if (output.size() < 12) return st::BUFFER_TOO_SMALL;
+        error = lookup(false, 1);
+        auto* owner = service_runtime().member(caller, name);
+        if (!error && (!owner || !owner->registered)) error = invalid_handle;
+        put(error ? u64{} : u64(owner->cookie));
+        put(error);
+        return st::SUCCESS;
+    }
     case 16: { // ROpenServiceW
         std::u16string name;
         if (!req.take(key) || !req.name(name) || !req.take(access) || !req.bytes.empty()) return st::INVALID_PARAMETER;

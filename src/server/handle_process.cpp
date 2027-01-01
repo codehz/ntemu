@@ -32,6 +32,21 @@ bool peer_is(const Conn& conn, pid_t pid) {
     return !::getsockopt(conn.fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) && peer.pid == pid;
 }
 
+// LocalSystem without a service SID uses the built-in primary token defaults.
+void system_service_token(LogonToken& token, u32 integrity) {
+    const Token::State state;
+    token.kind = 1;
+    token.authentication_id = 0x3e7;
+    std::memcpy(token.sid, kLocalSystemSid, sizeof(kLocalSystemSid));
+    token.groups = state.groups;
+    token.available_groups = state.available_groups;
+    constexpr u32 privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
+    token.privileges = state.privileges | privileges;
+    token.available_privileges = state.available_privileges | privileges;
+    token.mandatory_policy = state.mandatory_policy;
+    token.integrity = integrity;
+}
+
 }  // namespace
 
 // All snapshots taken between transitions share one poll-only latch.
@@ -94,9 +109,8 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
     if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
-    const bool network = identity == Identity::NetworkService;
-    ps->identity = {1, 1, 0, 0, 0, 0, 0, 5, u8(network ? 20 : 18), 0, 0, 0};
-    ps->authentication_id = network ? 0x3e4 : 0x3e7;
+    ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+    ps->authentication_id = 0x3e7;
     ps->auth = make_token();
     if (authority || logon) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
@@ -180,6 +194,15 @@ void Server::publish_authority(Reservation& host) {
 }
 
 void Server::ensure_desktop(Conn& conn) {
+    // Once service STOP controls have been sent a new guest must not
+    // observe a running SCM paired with a disappearing RPC dispatcher.
+    if (stopping_services()) {
+        if (service_drain_event < 0) service_drain_event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (service_drain_event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+        BufOut out;
+        out.w32(st::PENDING);
+        return reply(conn, out, service_drain_event);
+    }
     // A registry owner can outlive all of its local hosts. A launcher that
     // arrives during shutdown must wait for the old authority to leave;
     // its successor cannot resolve the previous generation's logon ID.
@@ -226,8 +249,12 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     const auto authority = hosts.find(Identity::Authority);
     bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
-        if (auto scm = hosts.find(Identity::System); scm != hosts.end() && &host == &scm->second)
+        if (auto scm = hosts.find(Identity::System); scm != hosts.end() && &host == &scm->second) {
             close_fd(service_control);
+            std::u16string path = u"\\BaseNamedObjects\\SC_AutoStartComplete";
+            std::shared_ptr<Object> obj;
+            if (ok(k.ns().resolve(path, true, true, obj)) && obj) ntsync::event_reset(obj->sync_fd);
+        }
         if (is_logon(host.pid)) finish_account();
         if (lsa) {
             service_logons = {};
@@ -303,6 +330,10 @@ void Server::monitor_services(Clock::time_point now) {
     if (services.empty() && stopping_services()) {
         service_deadline = {};
         ss.invalidate_endpoints();
+        if (service_drain_event >= 0) {
+            while (::eventfd_write(service_drain_event, 1) < 0 && errno == EINTR) {}
+            close_fd(service_drain_event);
+        }
     }
 }
 
@@ -446,6 +477,47 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.wstr(ps.proc->command_line);
             reply(conn, o);
             break;
+        }
+        case Op::QueryServiceToken: {
+            auto req = wire::request<wire::QueryServiceToken>(in, in_fd);
+            close_in_fd();
+            if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
+
+            // Account and session alone are inherited by descendants. Require
+            // both endpoints to be live, attached SCM children of one generation.
+            auto managed = [&](u64 pid) -> ServiceChild* {
+                auto worker = services.find(pid);
+                auto it = ss.procs.find(pid);
+                if (worker == services.end() || !worker->second.ready || it == ss.procs.end()) return nullptr;
+                const auto& ps = *it->second;
+                if (ps.exited || ps.draining || ps.proc->session_id != SessionManager::services ||
+                    ps.host_pid != static_cast<u64>(worker->second.child)) return nullptr;
+                return &worker->second;
+            };
+            auto caller = managed(conn.pid);
+            if (!caller || ss.procs.at(conn.pid)->account != 18 || !peer_is(conn, caller->child) || stopping_services())
+                return reply_status(conn, st::ACCESS_DENIED);
+            auto obj = lookup_held(conn, req.process.value, ObjType::Process, s);
+            if (!obj) return reply_status(conn, s);
+            const auto pid = static_cast<Process&>(*obj).pid;
+            auto target = managed(pid);
+            if (!target || target == caller || target->owner != caller->owner)
+                return reply_status(conn, st::ACCESS_DENIED);
+            const auto& ps = *ss.procs.at(pid);
+            if (ps.proc != obj) return reply_status(conn, st::INVALID_HANDLE);
+
+            wire::ServiceTokenReply snapshot;
+            if (ps.logon) snapshot.logon = *ps.logon;
+            else if (ps.account == 18) system_service_token(snapshot.logon, Token::State{}.integrity);
+            else return reply_status(conn, st::NO_TOKEN);
+            if (!target->snapshot_id) {
+                if (next_luid == UINT64_MAX) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                target->snapshot_id = next_luid++;
+            }
+            snapshot.logon.token_id = target->snapshot_id;
+            snapshot.logon.session = ps.proc->session_id;
+            auto out = wire::success(snapshot);
+            return reply(conn, out);
         }
         case Op::OpenThread: {
             u64 pid = in.r64();
@@ -697,19 +769,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     // SHA-1 of the uppercase UTF-16 service name, without NUL.
                     auto token = std::make_shared<LogonToken>();
                     if (service_token) *token = *service_token;
-                    else {
-                        const Token::State state;
-                        token->kind = 1;
-                        token->authentication_id = 0x3e7;
-                        std::memcpy(token->sid, kLocalSystemSid, sizeof(kLocalSystemSid));
-                        token->groups = state.groups;
-                        token->available_groups = state.available_groups;
-                        constexpr u32 privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
-                        token->privileges = state.privileges | privileges;
-                        token->available_privileges = state.available_privileges | privileges;
-                        token->mandatory_policy = state.mandatory_policy;
-                        token->integrity = 0x4000;
-                    }
+                    else system_service_token(*token, 0x4000);
                     NTSTATUS status = st::SUCCESS;
                     for (u32 i = 0; i <= extra_count; ++i) {
                         auto name = upcase(i ? std::move(extras[i - 1]) : service_name);
@@ -1019,6 +1079,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 }
                 if (ok(s)) {
                     host.published = mask;
+                    // No deferred auto-start queue: SCM has published its
+                    // listeners and is accepting service demands now.
+                    if (owner->first == Identity::System) {
+                        std::u16string path = u"\\BaseNamedObjects\\SC_AutoStartComplete";
+                        std::shared_ptr<Object> obj;
+                        if (ok(k.ns().resolve(path, true, true, obj)) && obj) ntsync::event_set(obj->sync_fd);
+                    }
                     host.mark_ready();
                     wake_host(host);
                     ss.invalidate_endpoints();

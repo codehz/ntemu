@@ -12,7 +12,7 @@ static_assert(sizeof(PortMessage) == 40);
 
 enum class IpcAction : u32 {
     Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate, Query,
-    RegisterExporter, IdentifySender, CheckListener, LocalProxyCompletion
+    MapDemand, IdentifySender, LocalProxyCompletion
 };
 
 struct Ipc {

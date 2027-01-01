@@ -165,9 +165,8 @@ int main(int argc, char** argv) {
         g_verbose = std::atoi(argv[6]);
         if (!std::strcmp(argv[2], "csr"))
             return run_csr_host(std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
-        for (auto id : {Identity::System, Identity::NetworkService})
-            if (!std::strcmp(argv[2], kind(id)))
-                return run_host(id, std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
+        if (!std::strcmp(argv[2], kind(Identity::System)))
+            return run_host(Identity::System, std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
         return 70;
     }
     if (argc >= 2 && std::string(argv[1]) == "--server") {

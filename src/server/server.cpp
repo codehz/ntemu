@@ -50,18 +50,14 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ServiceDemand: {
             if (in_fd >= 0) ::close(in_fd);
             auto slot = in.r32();
-            const bool trigger = slot == UINT32_MAX;
-            if (!in.ok || in.n - in.at != (trigger ? 16 : 0) ||
-                (!trigger && slot > std::size(service_interfaces)) || in_fd >= 0)
+            if (!in.ok || in.n != in.at || slot > std::size(service_interfaces) || in_fd >= 0)
                 return reply_status(conn, st::INVALID_PARAMETER);
             if (!conn.pid || stopping_services()) return reply_status(conn, st::ACCESS_DENIED);
             const auto& scm = hosts[Identity::System];
-            // Only named listeners can be demanded directly. Dynamic
-            // interface lookups arrive exclusively from the EPM host.
+            // Dynamic demands originate on an authenticated EPM connection.
             if (!slot) {
                 if (!conn.host_socket || !is_scm(conn) || scm.ready) return reply_status(conn, st::ACCESS_DENIED);
-            } else if (!scm.ready || scm.draining || ((trigger || !service_interfaces[slot - 1].port) &&
-                       (!conn.host_socket || hosts[Identity::NetworkService].pid != conn.pid))) {
+            } else if (!scm.ready || scm.draining || !service_interfaces[slot - 1].port) {
                 return reply_status(conn, st::ACCESS_DENIED);
             }
             int pair[2];
@@ -86,29 +82,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             ::close(pair[0]);
             return;
         }
-        case Op::OleWindowOwner: {
-            if (in_fd >= 0) ::close(in_fd);
-            if (!conn.host_socket || !conn.pid || hosts[Identity::NetworkService].pid != conn.pid)
-                return reply_status(conn, st::ACCESS_DENIED);
-            auto caller = ss.procs.find(in.r64());
-            auto hwnd = in.r32();
-            auto action = in.r32();
-            if (!in.ok || !hwnd || action > 2 || in.n - in.at != (action == 1 ? 40 : 0))
-                return reply_status(conn, st::INVALID_PARAMETER);
-            if (caller == ss.procs.end() || caller->second->exited) return reply_status(conn, st::INVALID_CID);
-            auto& process = *caller->second;
-            auto& windows = ss.sessions.entries.at(process.proc->session_id).windows;
-            if (!process.default_desktop || !windows.on_desktop(hwnd, process.default_desktop))
-                return reply_status(conn, st::NOT_FOUND);
-            if (action) {
-                if (windows.get(hwnd)->pid != caller->first) return reply_status(conn, st::ACCESS_DENIED);
-                windows.set_drop_target(hwnd, action == 1);
-            }
-            BufOut out;
-            out.w32(st::SUCCESS);
-            out.w64(windows.get(hwnd)->pid);
-            return reply(conn, out);
-        }
         case Op::Atom: {
             if (in_fd >= 0) ::close(in_fd);
             auto it = ss.procs.find(conn.pid);
@@ -129,6 +102,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (status == st::SUCCESS || status == st::PENDING || status == st::BUFFER_TOO_SMALL) {
                 io.name.clear();
                 io.encode(out);
+            }
+            if (io.action == IpcAction::MapDemand && status == st::PENDING) {
+                reply(conn, out, fd);
+                ::close(fd);
+                return;
             }
             return reply(conn, out, status == st::PENDING ? fd : -1);
         }
@@ -378,6 +356,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             [[fallthrough]];
         case Op::SetProcessImage:
         case Op::OpenProcess:
+        case Op::QueryServiceToken:
         case Op::OpenThread:
         case Op::TerminateThread:
         case Op::TerminateProcess:

@@ -42,6 +42,9 @@ bool ServiceDemands::monitor(ServiceRuntime& runtime, std::vector<pollfd>& waits
             for (auto& word : id) word = in.r32();
             if (in.ok) name = triggers_.lookup(id);
         } else if (slot && slot <= std::size(service_interfaces)) name = service_interfaces[slot - 1].name;
+        // A cold EPM binding must also make the co-hosted resolver available.
+        // RpcSs starts RpcEptMapper and DcomLaunch through DependOnService.
+        if (name == u"RPCEPTMAPPER") name = u"RPCSS";
         if (op != proto::Op::ServiceDemand || !in.ok || in.at != in.n || reply < 0) {
             if (reply >= 0) ::close(reply);
             return false;
@@ -78,12 +81,35 @@ bool ServiceDemands::monitor(ServiceRuntime& runtime, std::vector<pollfd>& waits
         }
     }
     waits.push_back(listen);
+    // The System host has already published NTSVCS before accepting demands.
+    // Keep the first lookup behind its registration, not the SCM event loop:
+    // the mapper may itself need SCM dispatch while servicing our request.
+    auto rpc = starts_.find(u"RPCSS");
+    if (rpc != starts_.end() || epm_.active()) {
+        auto mapper = runtime.status(u"RPCEPTMAPPER", 0);
+        auto resolver = runtime.status(u"RPCSS", 0);
+        bool running = mapper[1] == 4 && resolver[1] == 4 && resolver[7];
+        bool demand = rpc != starts_.end() && !rpc->second.replies.empty() &&
+                      (!rpc->second.pid || rpc->second.pid == resolver[7]) && Clock::now() < rpc->second.deadline;
+        epm_.monitor(running ? mapper[7] : 0, demand, waits);
+    }
+    // Dnscache registers its other interfaces itself, but its public fixed
+    // listener is SCM-managed. Retire that registration with the service.
+    auto dns = starts_.find(u"DNSCACHE");
+    if (dns != starts_.end() || dns_.active()) {
+        auto mapper = runtime.status(u"RPCEPTMAPPER", 0);
+        auto status = runtime.status(u"DNSCACHE", 0);
+        bool demand = dns != starts_.end() && !dns->second.replies.empty();
+        dns_.monitor(status[1] == 4 && mapper[1] == 4 ? mapper[7] : 0, demand, waits);
+    }
     std::erase_if(starts_, [&](auto& entry) {
         auto& [name, start] = entry;
         if (start.replies.empty()) return true;
         auto status = runtime.status(name, 0);
         if ((start.pid && status[7] != start.pid) || Clock::now() >= start.deadline) start.finish(0);
         else if (status[1] == 2) start.pid = status[7];
+        else if (name == u"RPCSS" && epm_.pending()) return false;
+        else if (name == u"DNSCACHE" && dns_.pending()) return false;
         else start.finish(status[1] == 4 ? status[7] : 0);
         return start.replies.empty();
     });

@@ -279,6 +279,16 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
                 waits.push_back(exit);
             continue;
         }
+        // actkernel authenticates one RpcSs generation and refuses a
+        // replacement, even after that process has exited. Retire only the
+        // paired, dedicated launcher, never a newer or shared dispatcher.
+        if (!drain_ && process.activation_peer && process.status[1] == running) {
+            auto* peer = member(process.activation_peer, u"DcomLaunch");
+            if (peer && peer->host.use_count() == 1 && !peer->host->closing) {
+                peer->host->closing = true;
+                client().terminate_service(process.activation_peer);
+            }
+        }
         process.host.reset();
         process.command = 0;
         if (process.status[1] != stopped)
@@ -331,6 +341,10 @@ void ServiceRuntime::advance_dependencies(Instance& instance) {
         if (current[1] != running) return;
     }
     if (!error) error = launch_pe(instance, act->target, act->launch);
+    if (!error && upcase(act->target.name) == u"RPCSS") {
+        for (const auto& dep : act->dependencies)
+            if (upcase(dep.name) == u"DCOMLAUNCH") instance.activation_peer = dep.pid;
+    }
     act->error = error;
     if (error) {
         instance.status = {act->target.type, stopped, 0, error};
@@ -421,11 +435,6 @@ u32 ServiceRuntime::start_dependencies(const ServiceConfig& config, std::vector<
         if (part.empty() || part.front() == u'+' || read_service(part, dep) || dep.start == 4) return 1068;
         auto key = upcase(dep.name);
         if (dep.type == 1 && (key == u"NSIPROXY" || key == u"AFD")) continue;
-        // Until RpcSs is image-hosted its local mapper is the available dependency.
-        if (key == u"RPCSS") {
-            dep = {};
-            if (read_service(u"RpcEptMapper", dep) || dep.start == 4) return 1068;
-        }
         if (check_delete(dep.name)) return 1068;
         std::shared_ptr<Activation> pending;
         if (auto e = start(dep, true, pending)) return e == 1059 ? e : 1068;
@@ -453,7 +462,7 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
         Launch launch;
         if (auto e = prepare_pe(config, launch)) return e;
         std::vector<Activation::Dependency> deps;
-        if (!key_iso(config) && !config.dependencies.empty()) {
+        if (!config.dependencies.empty()) {
             instance.planning = true;
             ++depth_;
             auto error = start_dependencies(config, deps);

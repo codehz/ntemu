@@ -98,7 +98,7 @@ static void endpoint(void) {
     if (!error) error = RpcEpResolveBinding(binding, &scm_client);
     if (!error) error = RpcBindingToStringBindingW(binding, &output);
     if (!error) {
-        for (WORD* p = output; *p && end < line + sizeof(line) - 2; ++p) *end++ = (char)*p;
+        for (unsigned i = 0; i < 64 && output[i]; ++i) *end++ = (char)output[i];
     }
     if (output) RpcStringFreeW(&output);
     if (binding) RpcBindingFree(&binding);
@@ -125,6 +125,32 @@ static void failed_exec(void) {
     ExitProcess(status != 0xc0000001);
 }
 
+#ifdef SCM_LIFECYCLE
+// Read through NTSVCS only: a status probe must not reactivate the mapper.
+static void member(HANDLE scm, const WORD* name, const char* label) {
+    HANDLE service = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+    Status status;
+    DWORD needed;
+    if (!service || !QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&status,
+                                          sizeof(status), &needed)) test_fail(label, GetLastError());
+    CloseServiceHandle(service);
+    text(label);
+    number(status.state);
+    text(":");
+    number(status.pid);
+    text(":");
+    number(status.win32_exit);
+}
+
+static void workers(HANDLE scm) {
+    member(scm, L"RpcSs", " rpcss=");
+    member(scm, L"RpcEptMapper", " mapper=");
+    member(scm, L"DcomLaunch", " dcom=");
+    member(scm, L"nsi", " nsi=");
+    member(scm, L"Dnscache", " dns=");
+}
+#endif
+
 static void observe(const char* role) {
     text(role);
     text(" pid=");
@@ -142,6 +168,17 @@ static void observe(const char* role) {
         scm = OpenSCManagerW(0, 0, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
         result(scm != 0);
     }
+#ifdef SCM_LIFECYCLE
+    if (role[0] == 'q') {
+        if (scm) {
+            workers(scm);
+            CloseServiceHandle(scm);
+        }
+        text("\n");
+        test_out(line);
+        return;
+    }
+#endif
     text(" service=");
     if (scm) {
         // OpenServiceW no longer starts the service. Start it explicitly,
@@ -193,7 +230,6 @@ static void observe(const char* role) {
         }
         CloseServiceHandle(service);
     } else text(" short=- needed=- full=- needed=-");
-    if (scm) CloseServiceHandle(scm);
     if (valid) {
         text(" type=");
         number(status.type);
@@ -203,11 +239,14 @@ static void observe(const char* role) {
         number(status.pid);
     } else text(" type=- state=- service_pid=-");
 #ifdef SCM_LIFECYCLE
-    // Split probes must not restart the mapper before epm_resolve does.
-    if (role[0] == 's') endpoint();
+    if (role[0] == 's') {
+        endpoint();
+        if (scm) workers(scm);
+    }
 #else
     endpoint();
 #endif
+    if (scm) CloseServiceHandle(scm);
     text("\n");
     test_out(line);
 }
@@ -225,6 +264,7 @@ void mainCRTStartup(void) {
         }
 #ifdef SCM_LIFECYCLE
         else if (arg[-1] == 'S') observe("probe");
+        else if (arg[-1] == 'Q') observe("query");
 #endif
         else observe(arg[-1] == 'H' ? "hold" : "single");
         ExitProcess(0);

@@ -24,13 +24,10 @@ struct Connection {
     explicit Connection(lrpc::Association a) : association(std::move(a)) {}
     int fd = -1;
     std::optional<Ipc> control;
-    struct Lookup { int fd; std::chrono::steady_clock::time_point deadline; Ipc request; };
-    std::vector<Lookup> lookups;
     struct StartReply { ScmState::Deferred request; Ipc reply; };
     std::vector<StartReply> starts;
     ~Connection() {
         if (fd >= 0) ::close(fd);
-        for (auto& lookup : lookups) ::close(lookup.fd);
     }
 };
 
@@ -72,11 +69,9 @@ int run_host(Identity identity, u64 pid, u64 auth) {
     if (!ok(ap.status)) return 70;
     if (!ok(client().set_process_ready(ap.proc_obj, 0, 0, 0, 0, 0))) return 70;
     constexpr size_t count = std::size(endpoints);
-    Registration registrations[count];
     u64 ports[count];
     pollfd waits[count];
     for (size_t i = 0; i < count; ++i) {
-        registrations[i] = lrpc::registration(i, endpoints[i].listener_name);
         waits[i] = {-1, POLLIN, 0};
         if (endpoints[i].identity != identity) continue;
         Ipc io;
@@ -115,7 +110,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                     io.handle = io.view = 0;
                     int fd;
                     if (ok(client().ipc(io, fd)) && io.flags)
-                        peers.try_emplace(io.port, lrpc::Association(i, header.pid, registrations));
+                        peers.try_emplace(io.port, lrpc::Association(i, header.pid));
                 } else if (s != st::PENDING) return 70;
             }
             pollset.push_back(w);
@@ -133,18 +128,6 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 respond(*peer.control);
                 peer.control.reset();
             }
-            std::erase_if(peer.lookups, [&](auto& lookup) {
-                u32 pid = 0;
-                auto n = ::recv(lookup.fd, &pid, sizeof(pid), MSG_DONTWAIT);
-                if (n < 0 && (errno == EAGAIN || errno == EINTR) &&
-                    std::chrono::steady_clock::now() < lookup.deadline) return false;
-                ::close(lookup.fd);
-                // A failed start must yield EPT_S_NOT_REGISTERED, not a new
-                // activation. An engaged zero denotes a failed lookup.
-                peer.association.dispatch(lookup.request, n == sizeof(pid) ? pid : 0);
-                respond(lookup.request);
-                return true;
-            });
             if (peer.fd < 0) {
                 Ipc io;
                 io.action = IpcAction::Receive;
@@ -153,15 +136,12 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 auto s = client().ipc(io, peer.fd);
                 if (s == st::SUCCESS) {
                     io.handle = io.view = 0;
-                    if (peer.starts.size() >= 64 || peer.lookups.size() >= 64) lrpc::fault(io.data, 1723);
+                    if (peer.starts.size() >= 64) lrpc::fault(io.data, 1723);
                     else peer.association.dispatch(io);
                     auto& deferred = peer.association.scm.deferred;
                     if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
                     else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
-                    else if (peer.association.demand_fd >= 0) {
-                        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(11);
-                        peer.lookups.push_back({std::exchange(peer.association.demand_fd, -1), deadline, std::move(io)});
-                    } else respond(io);
+                    else respond(io);
                     busy = true;
                 } else if (s != st::PENDING) {
                     client().release_object(it->first);
@@ -173,8 +153,6 @@ int run_host(Identity identity, u64 pid, u64 auth) {
             ++it;
         }
         for (size_t i = 0; i < count; ++i) busy |= endpoints[i].identity == identity && waits[i].fd < 0;
-        for (auto& [port, peer] : peers)
-            for (auto& lookup : peer.lookups) pollset.push_back({lookup.fd, POLLIN, 0});
         if (runtime) {
             if (!runtime->refresh() || !runtime->monitor(pollset, busy)) return 70;
             if (!demands.monitor(*runtime, pollset)) return 70;

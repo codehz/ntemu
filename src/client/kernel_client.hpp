@@ -197,6 +197,7 @@ public:
     ProcIds new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline);
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
+    NTSTATUS query_service_token(u64 proc_obj, LogonToken& data);
     NTSTATUS set_console(const std::string& sock);
     NTSTATUS get_console(u64 pid, std::string& sock);
     ThreadInfo open_thread(u64 pid, u64 tid);
@@ -294,7 +295,7 @@ public:
                                      u32 console_flags, u32 console_group, const ChildFilter* filter);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_endpoint(const std::u16string& name);
-    int service_channel(u32 slot, std::span<const u32> uuid = {});
+    int service_channel(u32 slot);
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS publish_service_state(u64 name, u32 mask);
@@ -308,7 +309,6 @@ public:
     NTSTATUS set_token_policy(u64 id, u32 cls, u64 value);
     NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
-    u64 ole_window_owner(u64 caller, u32 hwnd, std::span<const u8> reference = {}, bool revoke = false);
     u32 live_endpoints();
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
     NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);

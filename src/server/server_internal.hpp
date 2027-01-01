@@ -68,6 +68,7 @@ struct Server {
         ServiceChild(u64 owner, int fd) : owner(owner), exit_fd(fd) {}
         u64 owner;
         int exit_fd;
+        u64 snapshot_id = 0; // Per service process, not its account's shared logon token ID.
         std::u16string name;
     };
     std::map<u64, ServiceChild> services;
@@ -84,6 +85,7 @@ struct Server {
     void publish_authority(Reservation& host);
     NTSTATUS register_security_provider(u64 pid, bool ksec);
     Clock::time_point service_deadline{};
+    int service_drain_event = -1;
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
     void monitor_services(Clock::time_point now);

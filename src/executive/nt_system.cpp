@@ -317,7 +317,25 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
     return st::INVALID_INFO_CLASS;
 }
 
+namespace {
+NTSTATUS power_notification_name(u64 input, u32 size, u64 output, u32 capacity);
+}
+
 NTSYS(NtPowerInformation) {
+    if (c.arg32(0) == 58) // PowerSettingRegisterNotificationName
+        return power_notification_name(c.arg(1), c.arg32(2), c.arg(3), c.arg32(4));
+    if (c.arg32(0) == 59) { // PowerSettingValue
+        static constexpr u32 source[] = {0x5d3e9a59, 0x4b00e9d5, 0x34ffbda6, 0x486551ff};
+        if (c.arg32(2) != sizeof(source)) return st::INVALID_PARAMETER;
+        if (!AddressSpace::get().readable(c.arg(1), sizeof(source))) return st::ACCESS_VIOLATION;
+        if (std::memcmp(gp<void>(c.arg(1)), source, sizeof(source))) return st::NOT_SUPPORTED;
+        // GUID_ACDC_POWER_SOURCE: the guest has no battery and runs on AC.
+        struct Setting { u32 version, type, length, value; } setting{1, 4, 4, 0};
+        if (c.arg32(4) < sizeof(setting)) return st::BUFFER_TOO_SMALL;
+        if (!AddressSpace::get().writable(c.arg(3), sizeof(setting))) return st::ACCESS_VIOLATION;
+        std::memcpy(gp<void>(c.arg(3)), &setting, sizeof(setting));
+        return st::SUCCESS;
+    }
     if (c.arg32(0) != 4) return st::NOT_SUPPORTED; // SystemPowerCapabilities
     if (c.arg(1) || c.arg32(2)) return st::INVALID_PARAMETER;
     // SYSTEM_POWER_CAPABILITIES describes the guest, not the Linux machine.
@@ -826,6 +844,23 @@ std::unordered_map<u64, WnfState>& wnf_states() {
 std::atomic<u64>& wnf_next_name() {
     static std::atomic<u64> next{1};
     return next;
+}
+
+NTSTATUS power_notification_name(u64 input, u32 size, u64 output, u32 capacity) {
+    // powrprof subscribes to one WNF name per setting GUID and session.
+    // On a stationary guest the name exists even without a power transition.
+    if (size != 20 || capacity != 8) return st::INVALID_PARAMETER;
+    if (!AddressSpace::get().readable(input, size) || !AddressSpace::get().writable(output, capacity))
+        return st::ACCESS_VIOLATION;
+    static std::unordered_map<std::string, u64> names;
+    std::lock_guard lk(wnf_mutex());
+    auto& name = names[std::string(gp<char>(input), size)];
+    if (!name || !wnf_states().contains(name)) {
+        name = 0x574E460000000000ull | wnf_next_name().fetch_add(1);
+        wnf_states().try_emplace(name);
+    }
+    std::memcpy(gp<void>(output), &name, sizeof(name));
+    return st::SUCCESS;
 }
 
 bool is_scm_wnf(u64 name) { return (name >> 32) == proto::kServiceStateTag; }

@@ -106,10 +106,12 @@ void mainCRTStartup(void) {
     resolve(L"ncalrpc:", 1753, 0);
     RPC(RpcEpRegisterW(&iface, bindings, 0, L"ntemu test"));
     RPC(RpcEpUnregister(&iface, bindings, &objects));
-    resolve(named, 1753, 0);
+    // Native EPM falls back to a nil registration when the named one is gone.
+    resolve(named, 0, 0);
     child('C');
     if (mode == 'A') TerminateProcess(GetCurrentProcess(), 0); // no rundown
     RPC(RpcEpUnregister(&iface, bindings, 0));
+    resolve(named, 1753, 0);
     RPC(RpcBindingVectorFree(&bindings));
     child('M');
     child('A');

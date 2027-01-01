@@ -67,6 +67,20 @@ inline void decode(BufIn& i, LogonToken& r) {
     i.at += sizeof(r);
 }
 
+struct ServiceTokenReply {
+    LogonToken logon{};
+};
+inline void encode(BufOut& o, const ServiceTokenReply& r) { encode(o, r.logon); }
+inline void decode(BufIn& i, ServiceTokenReply& r) { decode(i, r.logon); }
+
+struct QueryServiceToken {
+    static constexpr Op op = Op::QueryServiceToken;
+    using Reply = ServiceTokenReply;
+    ObjectId process;
+};
+inline void encode(BufOut& o, const QueryServiceToken& r) { o.w64(r.process.value); }
+inline void decode(BufIn& i, QueryServiceToken& r) { r.process = ObjectId{i.r64()}; }
+
 template<bool B = false> struct NewReply {
     ProcessIds ids;
     Session session;

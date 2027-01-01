@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 32; // Shared host service SIDs in launch, logon and registry subjects.
+constexpr u32 kProtocolVersion = 34; // Native EPM, managed process token queries.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -187,7 +187,6 @@ enum class Op : u32 {
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
     RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + accent (bit 24: frame), 8 + slot + bitmap + rule
-    OleWindowOwner = 113, // EPM: caller, HWND, optional registration update -> status, owner
     PublishCaptionGlyphs = 114, // u32 bank, CaptionGlyphs -> status
     ConnectFont = 115, // no payload -> status, u64 factory generation, direct client socket
     Hello = 116, // protocol, ABI profile, canonical root -> status, instance generation
@@ -206,13 +205,14 @@ enum class Op : u32 {
     ReadLogon = 129,
     EnsureDesktop = 130,
     SetTokenPolicy = 131,
-    ServiceDemand = 132, // slot 0: SCM listen; UINT32_MAX + UUID: EPM trigger; otherwise reserved slot
+    ServiceDemand = 132, // slot 0: SCM listen; dynamic map triggers are broker-only
     NsiWatch = 133, // NSI device: module/table -> subscription lifetime fd
     PublishServiceState = 134, // SCM only: u64 WNF name, u32 SERVICE_NOTIFY mask -> status
     QueryServiceState = 135, // u64 WNF name (+ optional ntsync event fd via SCM_RIGHTS) -> status, u32 stamp, u32 mask
     UnwatchServiceState = 136, // u64 WNF name -> status
     OpenPipeDirectory = 137, // name, disposition, default DACL, optional SD -> status, id, information
     BindPackage = 138, // 40-byte package SID, six held object IDs -> status; acquire one reference each
+    QueryServiceToken = 139, // held process object -> status, primary token snapshot (no handle)
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

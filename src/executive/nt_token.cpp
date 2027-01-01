@@ -233,18 +233,34 @@ static u32 token_access(u32 mask) {
 }
 
 static NTSTATUS open_token(u64 out, u32 access, u32 attrs, std::shared_ptr<Token> t) {
-    if (!out) return st::ACCESS_VIOLATION;
+    if (!AddressSpace::get().writable(out, sizeof(u64))) return st::ACCESS_VIOLATION;
     *gp<u64>(out) = handles().insert(std::move(t), token_access(access), (attrs & 2) ? 2 : 0);
     return st::SUCCESS;
 }
 
+static NTSTATUS open_process_token(u64 h, u32 access, u32 attrs, u64 out) {
+    if (h == kCurrentProcess) return open_token(out, access, attrs, current_primary_token());
+    HandleEntry entry;
+    if (!handles().entry(h, entry)) return st::INVALID_HANDLE;
+    if (entry.obj->type != ObjType::Process) return st::OBJECT_TYPE_MISMATCH;
+    if (!(entry.access & 0x1400)) return st::ACCESS_DENIED; // QUERY_INFORMATION or QUERY_LIMITED_INFORMATION
+    if (entry.obj.get() == &process()) return open_token(out, access, attrs, current_primary_token());
+
+    // Accept only TOKEN_QUERY and optional READ_CONTROL, never MAXIMUM_ALLOWED
+    // or rights silently stripped by token_access. Don't act for an RPC client.
+    if ((access & ~0x20008u) || !(access & 8) || thread_ref()->impersonation.load()) return st::ACCESS_DENIED;
+    LogonToken data;
+    auto s = client().query_service_token(entry.obj->server_obj, data);
+    if (!ok(s)) return s;
+    // No server object: the snapshot cannot be exported as an issued token.
+    return open_token(out, access, attrs, make_logon_token(data, data.session));
+}
+
 NTSYS(NtOpenProcessToken) {
-    if (!is_self_process(c.arg(0))) return st::INVALID_HANDLE;
-    return open_token(c.arg(2), c.arg32(1), 0, current_primary_token());
+    return open_process_token(c.arg(0), c.arg32(1), 0, c.arg(2));
 }
 NTSYS(NtOpenProcessTokenEx) {
-    if (!is_self_process(c.arg(0))) return st::INVALID_HANDLE;
-    return open_token(c.arg(3), c.arg32(1), c.arg32(2), current_primary_token());
+    return open_process_token(c.arg(0), c.arg32(1), c.arg32(2), c.arg(3));
 }
 
 static NTSTATUS open_thread_token(u64 h, u32 access, u32 attrs, u64 out) {
@@ -385,6 +401,8 @@ NTSYS(NtQueryInformationToken) {
         }
         case 26: return put_fixed<u32>(buf, len, ret, 0);  // TokenUIAccess
         case 27: return put_fixed<u32>(buf, len, ret, tok->snapshot().mandatory_policy);
+        case 48: // TokenIsAppSilo: neither a logon nor a LowBox creates a silo.
+            return put_fixed<u32>(buf, len, ret, 0);
         case 29: // TokenIsAppContainer
         case 46: // TokenIsLessPrivilegedAppContainer: no implicit ALL APPLICATION PACKAGES grant.
             return put_fixed<u32>(buf, len, ret, tok->snapshot().restrictions.package.active());

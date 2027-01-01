@@ -5,6 +5,7 @@
 #include <poll.h>
 #include <vector>
 #include "service_config.hpp"
+#include "epm_client.hpp"
 
 namespace nt {
 class ServiceRuntime;
@@ -19,6 +20,8 @@ class ServiceDemands {
         void finish(u32 result);
     };
     RpcTriggers triggers_;
+    EpmClient epm_;
+    EpmClient dns_{true};
     std::map<std::u16string, Start> starts_;
     int channel_ = -1;
 public:

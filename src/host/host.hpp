@@ -3,13 +3,13 @@
 #include <string_view>
 
 namespace nt {
-enum class Identity { System, NetworkService, Authority, Logon };
+enum class Identity { System, Authority, Logon };
 inline const char* kind(Identity id) {
     if (id == Identity::Logon) return "logon";
     if (id == Identity::Authority) return "lsass";
-    return id == Identity::System ? "System" : "NetworkService";
+    return "System";
 }
-enum class ServiceKind { Scm, EndpointMapper, Image };
+enum class ServiceKind { Scm, Image };
 struct EndpointConfig {
     const char16_t* name;
     lrpc::Interface interface;
@@ -43,12 +43,13 @@ inline constexpr ServiceInterface service_interfaces[] = {
     winhttp_interface,
     {{0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, u"DNSCACHE", 20,
      u"\\RPC CONTROL\\DNSRESOLVER", dns_sid},
+    {{}, u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", anonymous_logon},
+    {{0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3}, u"RPCEPTMAPPER", 20,
+     u"\\RPC CONTROL\\EPMAPPER", anonymous_logon},
 };
 inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
      Identity::System, ServiceKind::Scm},
-    {u"\\RPC CONTROL\\EPMAPPER", {0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3},
-     Identity::NetworkService, ServiceKind::EndpointMapper, u"RPCEPTMAPPER"},
     {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1},
      Identity::Authority, ServiceKind::Image, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
     {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},

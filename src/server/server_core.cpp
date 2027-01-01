@@ -149,6 +149,7 @@ void Server::init_namespace() {
     notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", false);
     notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
+    notification_event(u"\\BaseNamedObjects\\SC_AutoStartComplete", false);
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {

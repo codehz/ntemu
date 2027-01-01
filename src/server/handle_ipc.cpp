@@ -2,6 +2,7 @@
 #include "csr.hpp"
 #include "ipc.hpp"
 #include <set>
+#include <sys/socket.h>
 
 namespace nt::server {
 namespace {
@@ -117,6 +118,8 @@ struct Transaction {
     bool async = false;
     u32 security_level = ~0u;
     u64 message_context = 0;
+    u64 exporter = 0;
+    bool service = false;
     bool server_view_wanted = false;
     u64 server_view_limit = 0;
     std::unique_ptr<Packet> reply;
@@ -206,6 +209,7 @@ struct KernelState::Endpoint {
     bool service_exporter = false;
     bool host_proxy = false;
     const ServiceInterface* fixed_service = nullptr;
+    std::optional<u16> map_context, registration_context;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
     struct KernelCalls {
@@ -252,7 +256,30 @@ void KernelState::disconnect_port(Port& port) {
     auto& ep = *node.mapped();
     ep.stop(*this);
     for (auto& [id, other] : ipc_ports) {
-        if (other->peer == port.server_obj) other->stop(*this);
+        if (other->peer == port.server_obj) {
+            // A server IOCP needs LPC_PORT_CLOSED with the accepted port's
+            // context for RPCRT4 to run down its association and context handles.
+            auto parent = ipc_ports.find(other->parent);
+            bool notify = !other->closed && !other->handshake && parent != ipc_ports.end() &&
+                          parent->second->completion && !parent->second->closed;
+            other->stop(*this);
+            if (notify) {
+                PortMessage message{};
+                message.type = 5;
+                message.pid = ep.owner;
+                message.length = sizeof(u64);
+                message.total = sizeof(message) + message.length;
+                message.id = next_ipc_transaction++;
+                auto notice = std::make_unique<Packet>(*this);
+                notice->msg.id = message.id;
+                notice->msg.data.resize(message.total);
+                std::memcpy(notice->msg.data.data(), &message, sizeof(message));
+                notice->notify = true;
+                parent->second->post(*notice);
+                other->enqueue(std::move(notice));
+                parent->second->ready.wake();
+            }
+        }
         if (ep.peer == id && other->listener)
             std::erase_if(other->queue, [&](auto& p) { return p->from == port.server_obj; });
     }
@@ -315,6 +342,55 @@ void pump_notifications(KernelState& ss, KernelState::Endpoint& client) {
     if (!server.completion) listener->second->post(*packet);
     listener->second->ready.wake();
     server.enqueue(std::move(packet));
+}
+// TowerConstruct packs floors without NDR alignment. The final RHS is the
+// NUL-terminated local port name, not the full object manager path.
+constexpr u8 tower_prefix[] = {
+    4, 0,
+    19, 0, 0x0d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
+    // NDR32 v2.0
+    19, 0, 0x0d, 0x04, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11,
+    0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 2, 0, 2, 0, 0, 0,
+    1, 0, 0x0c, 2, 0, 0, 0, // ncalrpc
+    1, 0, 0x10,             // local endpoint
+};
+
+u32 word(const u8* data) {
+    u32 value;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+bool local_interface(std::span<const u8> tower, lrpc::Interface& iface) {
+    if (tower.size() < sizeof(tower_prefix) + 2 || std::memcmp(tower.data(), tower_prefix, 5) ||
+        word(tower.data() + 21) >> 16 != 2 ||
+        std::memcmp(tower.data() + 27, tower_prefix + 27, sizeof(tower_prefix) - 27)) return false;
+    auto rhs = tower.subspan(sizeof(tower_prefix));
+    if (rhs.size() != 2u + rhs[0] + 256u * rhs[1]) return false;
+    std::memcpy(iface.data, tower.data() + 5, 16);
+    iface.version = (word(tower.data() + 21) & 0xffff) | (word(tower.data() + 25) << 16);
+    return true;
+}
+
+// Local-EPM v1.1 insert. Only single-entry, nil-object registrations
+// can attest a dynamic service listener. Other calls pass through unchanged.
+std::u16string registered_port(std::span<const u8> in, lrpc::Interface& iface) {
+    if (in.size() < 84 || word(in.data() + 20) != 1 || word(in.data() + 24) != 1 ||
+        std::memcmp(in.data() + 32, &iface, 16)) return {};
+    auto length = word(in.data() + 64);
+    if (!length || length > 64) return {};
+    size_t offset = 72 + ((length + 7) & ~size_t(7));
+    if (in.size() < offset + 12) return {};
+    u32 size = word(in.data() + offset);
+    if (size != word(in.data() + offset + 8) || size > in.size() - offset - 12) return {};
+    auto tower = in.subspan(offset + 12, size);
+    if (!local_interface(tower, iface) || size <= 65 || tower.back()) return {};
+    std::u16string path = u"\\RPC Control\\";
+    for (auto ch : tower.subspan(64, size - 65)) {
+        if (ch < 32 || ch > 126 || ch == '\\' || ch == '/') return {};
+        path += ch;
+    }
+    return path;
 }
 } // namespace
 
@@ -430,8 +506,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         return *ep;
     };
     auto id = [&] { if (!ss.next_ipc_transaction) ++ss.next_ipc_transaction; return ss.next_ipc_transaction++; };
-    if (io.action == A::Create || io.action == A::Connect || io.action == A::RegisterExporter ||
-        io.action == A::CheckListener) {
+    if (io.action == A::Create || io.action == A::Connect) {
         if (io.server_view || (io.client_view && io.action != A::Connect)) return st::INVALID_PARAMETER;
         std::shared_ptr<Object> obj;
         auto s = resolve_name(c.pid, io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
@@ -543,35 +618,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (auto csr = csr_reservation(listener.owner); csr &&
             (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
             return st::ACCESS_DENIED;
-        // Only the NetworkService resolver can attest a dynamic endpoint,
-        // and only for its authenticated allocating process. The attestation
-        // dies with the listener, even if another process reuses the name.
-        if (io.action == A::RegisterExporter || io.action == A::CheckListener) {
-            auto host = hosts.find(Identity::NetworkService);
-            if (!c.host_socket || host == hosts.end() || host->second.pid != c.pid || !host->second.ready ||
-                !listener.listener || listener.owner != io.context) return st::ACCESS_DENIED;
-            if (io.action == A::RegisterExporter) listener.local_exporter = true;
-            else {
-                auto owner = ss.procs.find(listener.owner);
-                if (owner == ss.procs.end() || owner->second->exited) return disconnected;
-                if (auto id = owner->second->package_objects[1]) {
-                    auto rpc = ss.find_object(id);
-                    if (!rpc || io.id || io.name.substr(0, io.name.rfind(u'\\')) != rpc->name)
-                        return st::ACCESS_DENIED;
-                } else if (io.name.starts_with(u"\\Sessions\\")) return st::ACCESS_DENIED;
-                if (io.id) {
-                    if (io.id > std::size(service_interfaces)) return st::INVALID_PARAMETER;
-                    const auto& service = service_interfaces[io.id - 1];
-                    if ((service.port && &service != fixed) || !worker_matches(listener.owner, service))
-                        return st::ACCESS_DENIED;
-                    if (!fixed && io.port == obj->server_obj) listener.service_exporter = true;
-                } else if (io.port == obj->server_obj) listener.local_exporter = true;
-                io.port = obj->server_obj;
-                if (io.sid.empty()) io.sid = owner->second->identity;
-                else if (!endpoint_sid(*owner->second, io.sid)) return st::ACCESS_DENIED;
-            }
-            return st::SUCCESS;
-        }
         if (!io.server_security.empty()) {
             // NtAlpcConnectPortEx applies the caller's descriptor to the
             // listener token. A package grant alone cannot satisfy both passes.
@@ -630,6 +676,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto connection = static_cast<Port*>(ss.find_object(io.port).get());
         connection->csr = csr_reservation(listener.owner) != nullptr;
         io.flags = connection->csr ? 1u : 0u;
+        if (fixed && std::u16string_view(fixed->name) == u"RPCEPTMAPPER") io.flags |= 4;
         if (listener.service_exporter && worker_matches(listener.owner, winhttp_interface) &&
             ss.procs.at(c.pid)->proc->session_id != SessionManager::services) {
             ep.host_proxy = true;
@@ -697,8 +744,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                      source.proc->session_id == target.proc->session_id;
         // Identification is limited to a live request on the verified
         // service listener. It never conveys a handle or impersonation rights.
-        if (!io.flags && level == 1 && sender.security_level == 1 && sender.fixed_service &&
-            services.contains(c.pid) && source.logon) local = true;
+        if (!io.flags && level == 1 && (sender.security_level == 1 || sender.security_level == 2) &&
+            sender.fixed_service && services.contains(c.pid) &&
+            (source.logon || is_authority(sender.owner) || hosts[Identity::System].pid == sender.owner ||
+             (services.contains(sender.owner) && services.at(sender.owner).ready &&
+              std::ranges::equal(source.identity, kLocalSystemSid)))) local = true;
         // Impersonation requires explicit consent on both stages.
         bool service = (services.contains(c.pid) || is_authority(c.pid)) &&
                        sender.security_level == 2 && level == 2;
@@ -887,6 +937,41 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         });
     if (dest == ports.end() || dest->second->closed) return disconnected;
     auto& peer = *dest->second;
+    if (io.action == A::MapDemand) {
+        auto req = lrpc::parse_request(io.data);
+        if (!req || (req->opnum != 3 && req->opnum != 8) || !ep.map_context || ep.owner != c.pid ||
+            !ep.fixed_service || std::u16string_view(ep.fixed_service->name) != u"RPCEPTMAPPER" ||
+            !services.contains(peer.owner) || stopping_services()) return st::ACCESS_DENIED;
+        u16 context;
+        std::memcpy(&context, io.data.data() + 56, sizeof(context));
+        if (context != *ep.map_context) return st::INVALID_PARAMETER;
+        // ept_map has unique object/tower pointers, ept_map_auth has
+        // inline arguments. Only a nil object can trigger a service.
+        auto in = req->input;
+        const bool auth = req->opnum == 8;
+        const bool wide = in.size() == (auth ? 128u : 136u);
+        if (!wide && in.size() != (auth ? 120u : 124u)) return st::INVALID_PARAMETER;
+        size_t offset = auth ? (wide ? 28 : 24) : (wide ? 44 : 32);
+        lrpc::Interface iface{};
+        if (std::memcmp(in.data() + (auth ? 0 : wide ? 8 : 4), &iface, 16) ||
+            word(in.data() + offset - 4) != 66 || !local_interface(in.subspan(offset, 66), iface))
+            return st::INVALID_PARAMETER;
+        BufOut demand;
+        u32 slot = UINT32_MAX;
+        for (u32 i = 0; i < std::size(service_interfaces); ++i)
+            if (service_interfaces[i].interface == iface && iface.version) slot = i + 1;
+        demand.w32(slot);
+        if (slot == UINT32_MAX) demand.raw(iface.data, sizeof(iface.data));
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
+            return st::INSUFFICIENT_RESOURCES;
+        bool sent = proto::send_message(service_control, proto::Op::ServiceDemand, demand.b, pair[1]);
+        ::close(pair[1]);
+        if (!sent) { ::close(pair[0]); return st::UNSUCCESSFUL; }
+        fd = pair[0];
+        io.data.clear();
+        return st::PENDING;
+    }
     if (io.client_view || io.server_view) return st::INVALID_PARAMETER;
     if (io.action == A::Complete) {
         if (!ep.handshake || !peer.requests.count(ep.handshake) ||
@@ -935,6 +1020,27 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             pump_notifications(ss, peer);
             return st::SUCCESS;
         }
+        if (peer.fixed_service && std::u16string_view(peer.fixed_service->name) == u"RPCEPTMAPPER" &&
+            ep.owner == c.pid && services.contains(c.pid)) {
+            if (auto bind = lrpc::parse_bind(io.data); bind && bind->syntax_mask) {
+                u16 context;
+                // Bind carries separate NDR32 and NDR64 presentation IDs.
+                auto offset = (bind->syntax_mask & 2) ? 78 : 76;
+                std::memcpy(&context, io.data.data() + offset, sizeof(context));
+                constexpr lrpc::Interface registration{0x0b0a6584, 0x11cf9e0f, 0x8000cfa3, 0x1bcb685f, 0x10001};
+                if (bind->interface == peer.fixed_service->interface) peer.map_context = context;
+                if (bind->interface == registration) peer.registration_context = context;
+            }
+            // Pin authorization to the live object, never the port name.
+            if (t->second.exporter && io.data.size() >= 88 && io.data[40] == 3 &&
+                !std::memcmp(io.data.data() + 84, "\0\0\0", 4)) {
+                auto found = ports.find(t->second.exporter);
+                if (found != ports.end() && found->second->owner == peer.owner) {
+                    found->second->local_exporter = true;
+                    if (t->second.service) found->second->service_exporter = true;
+                }
+            }
+        }
         auto s = msg->capture(c, io, 2);
         if (!ok(s)) return s;
         if (!t->second.async) {
@@ -953,6 +1059,30 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!ok(s)) return s;
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
+            if (ep.registration_context && ep.owner == c.pid && ep.fixed_service &&
+                std::u16string_view(ep.fixed_service->name) == u"RPCEPTMAPPER") {
+                auto req = lrpc::parse_request(msg->msg.data);
+                if (req && req->opnum == 2) {
+                    u16 context;
+                    std::memcpy(&context, msg->msg.data.data() + 56, sizeof(context));
+                    if (context == ep.registration_context) {
+                        lrpc::Interface iface{};
+                        auto path = registered_port(req->input, iface);
+                        std::shared_ptr<Object> obj;
+                        if (!path.empty() && ok(resolve_name(c.pid, path, true, true, obj)) && obj) {
+                            auto it = ports.find(obj->server_obj);
+                            if (it != ports.end() && it->second->listener && it->second->owner == c.pid) {
+                                t.exporter = obj->server_obj;
+                                auto worker = services.find(c.pid);
+                                for (auto& svc : service_interfaces)
+                                    if (!svc.port && svc.interface == iface && worker != services.end() &&
+                                        worker->second.ready && worker->second.name == svc.name &&
+                                        ss.procs.at(c.pid)->account == svc.account) t.service = true;
+                            }
+                        }
+                    }
+                }
+            }
             t.async = io.flags & 1;
             if (ep.owner == c.pid)
                 t.security_level = io.security_level == ~0u ? ep.security_level : io.security_level;

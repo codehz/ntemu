@@ -17,24 +17,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'scm ok' in result, result
     poll = select.poll()
     tracked = set()
+    pids = set()
     for path in Path('/proc').glob('[0-9]*/cmdline'):
         try:
             args = path.read_bytes().split(b'\0')
             if args[1:3] == [b'--server', os.fsencode(sock)]:
                 tracked.add('server')
-            elif args[1:2] == [b'--system-process'] and os.fsencode('NTEMU_SERVER=' + sock) in (
+            elif args[1:2] in ([b'--system-process'], [b'--child']) and os.fsencode('NTEMU_SERVER=' + sock) in (
                     path.parent / 'environ').read_bytes().split(b'\0'):
-                tracked.add(args[2].decode())
+                tracked.add(args[2].decode() if args[1] == b'--system-process' else 'PE:' + args[2].decode())
             else:
                 continue
             poll.register(os.pidfd_open(int(path.parent.name)), select.POLLIN)
+            pids.add(path.parent.name)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
-    assert {'System', 'NetworkService', 'server'} <= tracked, tracked
+    assert {'System', 'server'} <= tracked and 'NetworkService' not in tracked, tracked
+    assert sum(name.startswith('PE:') for name in tracked) >= 4, tracked
     os.unlink(sock)
     import time
     deadline = time.monotonic() + 3
-    left = len(tracked)
+    left = len(pids)
     while left:
         events = poll.poll(max(0, int((deadline - time.monotonic()) * 1000)))
         assert events, 'orphaned service or broker'

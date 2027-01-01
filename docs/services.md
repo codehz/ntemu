@@ -15,7 +15,7 @@ Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表�
 | `LSAPOLICYLOOKUP` | LocalSystem | 同一个 `lsass.exe` 发布的策略查询接口。模拟器没有域控制器，不提供域登录 |
 | `LSARPC_ENDPOINT` | LocalSystem | 同一个 `lsass.exe` 提供本机 LSA 策略，供独立工作站初始化使用 |
 | `SAMSS LPC` | LocalSystem | 镜像 `samsrv.dll` 提供本地 SAMR 账户查询和管理。仅在该进程确实发布端口时可用 |
-| `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
+| `EPMAPPER` | NetworkService | 原版 `RpcEpMap.dll` 和 `rpcss.dll` 在同一 `svchost.exe -k RPCSS -p` 中处理本地端点注册、解析、COM 对象解析和 OLE 窗口属性。服务不对外提供远程 RPC |
 | `DNSRESOLVER` | NetworkService | 直接连接或通过 EPM 解析时由 SCM 启动 `Dnscache`。原版 `dnsrslvr.dll` 发布固定端口，处理 DNS 配置、查询与缓存。端口归属与 DNSAPI 要求的服务 SID 分别核验 |
 | 动态 LRPC 端点 | LocalService | `WinHttpAutoProxySvc` 由镜像的 `svchost.exe` 运行。显式 PAC 使用 Windows 下载器和独立的低完整性脚本进程；[宿主代理适配](../src/net/proxy_adapter.cpp)只处理调用进程的代理选择，不运行脚本。见[网络](network.md) |
 | 动态 `LRPC-*`（NSI） | LocalService | 首次解析 NSI 接口时由 SCM 启动 `svchost.exe`，原版 `nsisvc.dll` 自行注册端点。仅返回运行中服务进程拥有的监听端口，没有固定端点或内置替代服务 |
@@ -37,7 +37,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`。设置 `SvcHostSplitDisable=1` 的共享服务按 `svchost` 组、启动选项和内建账户复用进程，各自注册、报告状态并接收控制；停止一个服务不会断开其他服务的调度器。支持 LocalSystem、LocalService 和 NetworkService。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
-- **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 在启动 `Dnscache` 前等待 NSI 报告运行；`Afd` 和 `nsiproxy` 由内核设备提供，RpcSs 依赖目前只确保本地端点映射可用。旧安装需重新提取包含 `svchost.exe`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
+- **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和可选的 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 按 `DependOnService` 启动依赖，`RpcSs` 需要 `RpcEptMapper` 和独立的 `DcomLaunch`；`Afd` 和 `nsiproxy` 由内核设备提供。旧安装需重新提取包含 `svchost.exe`、`RpcEpMap.dll`、`rpcss.dll`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
 - **DcomLaunch**：可经 SCM 显式启动，由 LocalSystem 服务宿主加载镜像中的 `rpcss.dll`，监听本地 `actkernel`。旧模板需重新提取。启动该服务不等于启用完整的 COM 激活。
 - **Dhcp**：原版 `dhcpcore.dll`、`dhcpcore6.dll` 和 `umpdc.dll` 需要新安装模板和实例。服务启动不代表支持动态配置网络接口。
 - **服务状态等待**：`WaitServiceState` 可以等待已打开服务的状态变化，服务启动和停止期间仍能从其他进程查询状态。

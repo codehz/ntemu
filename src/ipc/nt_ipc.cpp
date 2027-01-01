@@ -148,6 +148,7 @@ void publish(u64 out, const Ipc& io, u32 attrs, u32 capabilities = 0) {
     port->name = io.name;
     port->csr = capabilities & 1;
     port->host_proxy = capabilities & 2;
+    port->mapper = capabilities & 4;
     *gp<u64>(out) = handles().insert(port, 0x1f0001, attrs & (OBJ_INHERIT | OBJ_PROTECT_CLOSE));
 }
 
@@ -503,6 +504,20 @@ NTSTATUS exchange(Exchange args) {
         bool released = false;
         s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
         if (!ok(s) || released) return s;
+        if (port->mapper && io.action == IpcAction::Request && !io.handle && !io.view) {
+            auto request = lrpc::parse_request(io.data);
+            if (request && (request->opnum == 3 || request->opnum == 8)) {
+                // Allow trigger activation to finish before submitting the
+                // original map. Only the Windows EPM returns towers or errors.
+                Ipc demand;
+                demand.action = IpcAction::MapDemand;
+                demand.port = io.port;
+                demand.data = io.data;
+                int ready;
+                if (client().ipc(demand, ready) == st::PENDING)
+                    wait_ready(ready, Clock::now() + std::chrono::seconds(11), true);
+            }
+        }
         if (port->host_proxy && io.action == IpcAction::Request && args.asynchronous &&
             !io.handle && !io.view && project_host_proxy(io.data))
             io.action = IpcAction::LocalProxyCompletion;
@@ -626,8 +641,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     const bool self = header.pid == process().pid;
     // Kernel requests can be identified, not impersonated. The broker
     // checks the sender endpoint and its live transaction, not the PID alone.
-    const bool kernel = header.pid == 4 && io.security_level == 1 && io.id == 0;
-    const bool system = (g_config.local_system || kernel) && io.context == 0x3e7 &&
+    const bool system = io.id == 0 && io.context == 0x3e7 &&
                         std::ranges::equal(io.sid, kLocalSystemSid);
     // Match the broker's sender identity, not the account of the server.
     // A LocalService client can call a LocalSystem RPC service (e.g. LSA).

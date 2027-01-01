@@ -62,6 +62,12 @@ ProcessInfo KernelClient::open_process(u64 pid) {
     return pi;
 }
 
+NTSTATUS KernelClient::query_service_token(u64 proc_obj, LogonToken& data) {
+    auto r = typed_call(wire::QueryServiceToken{wire::ObjectId{proc_obj}});
+    if (ok(r.status)) data = r.body.logon;
+    return r.status;
+}
+
 ThreadInfo KernelClient::open_thread(u64 pid, u64 tid) {
     BufOut o;
     o.w64(pid);

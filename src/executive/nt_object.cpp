@@ -153,6 +153,9 @@ NTSYS(NtDuplicateObject) {
     if (close_source && (source.attributes & 1)) return 0xc0000235;
     if (options & 4) handle_attributes = source.attributes;
     u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
+    // A duplicate must not manufacture process query access for token opens.
+    if (source_real_handle && obj->type == ObjType::Process && (access & 0x1400) && !(source.access & 0x1400))
+        return st::ACCESS_DENIED;
     if (!(options & kSameAccess) && !duplicate_access(obj->type, source.access, access)) {
         if (obj->type != ObjType::Directory) return st::ACCESS_DENIED;
         status = client().check_object_access(obj->server_obj, desired_access, access);

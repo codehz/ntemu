@@ -187,6 +187,40 @@ NTSTATUS import_address(sockaddr_storage& addr, u64 src, u32 size, u16 family) {
     return st::SUCCESS;
 }
 
+// Match the process, not an impersonated RPC caller. Service SIDs are fixed at
+// process creation, including the extra SIDs of a shared service host.
+bool rpc_service_process() {
+    static const bool restricted = [] {
+        // S-1-5-80 plus SHA-1 of the uppercase UTF-16LE name (handle_process.cpp).
+        constexpr ServiceSid mapper{1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0,
+            0xc6, 0xc0, 0x12, 0x1f, 0x46, 0x13, 0x01, 0x36, 0x03, 0xce,
+            0x5a, 0xe6, 0x38, 0xea, 0xe7, 0x5a, 0x62, 0x80, 0xb5, 0xcd};
+        constexpr ServiceSid rpcss{1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0,
+            0x0a, 0xd8, 0x62, 0x3a, 0xd9, 0xc6, 0x0f, 0x18, 0x1b, 0x65,
+            0xb5, 0xeb, 0xd6, 0x6d, 0x2f, 0x8b, 0x78, 0x83, 0x39, 0x5c};
+        auto matches = [&](const ServiceSid& sid) { return sid == mapper || sid == rpcss; };
+        auto token = current_primary_token();
+        std::lock_guard lock(token->mu);
+        const auto& state = token->state;
+        return matches(state.service_sid) || std::any_of(state.extra_sids.begin(), state.extra_sids.end(), matches);
+    }();
+    return restricted;
+}
+
+bool rpc_local_address(const sockaddr_storage& address, bool allow_ephemeral) {
+    if (address.ss_family == AF_INET) {
+        const auto& v4 = reinterpret_cast<const sockaddr_in&>(address);
+        return (ntohl(v4.sin_addr.s_addr) >> 24) == 127 ||
+               (allow_ephemeral && !v4.sin_port && v4.sin_addr.s_addr == INADDR_ANY);
+    }
+    if (address.ss_family == AF_INET6) {
+        const auto& v6 = reinterpret_cast<const sockaddr_in6&>(address);
+        return IN6_IS_ADDR_LOOPBACK(&v6.sin6_addr) ||
+               (allow_ephemeral && !v6.sin6_port && IN6_IS_ADDR_UNSPECIFIED(&v6.sin6_addr));
+    }
+    return false;
+}
+
 // GetAcceptExSockaddrs returns the beginning of each aligned address slot
 // and reads its actual sockaddr length from the last two bytes.
 void write_address(u64 slot, u32 capacity, const sockaddr_storage& address, u16 length) {
@@ -645,6 +679,13 @@ NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity
         }
         case 0x1200b: { // START_LISTEN
             if (size < 8 || !ep.stream) return st::INVALID_PARAMETER;
+            if (rpc_service_process()) {
+                // listen can implicitly bind an unbound socket or promote a client bind.
+                sockaddr_storage local{};
+                socklen_t len = sizeof(local);
+                if (::getsockname(ep.fd, reinterpret_cast<sockaddr*>(&local), &len)) return socket_error();
+                if (!rpc_local_address(local, false)) return st::ACCESS_DENIED;
+            }
             auto backlog = std::min(*gp<u32>(in + 4), static_cast<u32>(SOMAXCONN));
             if (::listen(ep.fd, backlog)) return socket_error();
             ep.listening = true;
@@ -708,6 +749,9 @@ NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity
             sockaddr_storage addr{};
             auto s = import_address(addr, in + 4, size - 4, ep.family);
             if (!ok(s)) return s;
+            // TCP clients can reserve a wildcard ephemeral port before connect.
+            // UDP has no listen step: even a port-zero bind admits datagrams.
+            if (rpc_service_process() && !rpc_local_address(addr, ep.stream)) return st::ACCESS_DENIED;
             if (::bind(ep.fd, reinterpret_cast<sockaddr*>(&addr), ep.address_size())) return socket_error();
             [[fallthrough]];
         }

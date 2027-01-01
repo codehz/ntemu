@@ -61,18 +61,37 @@ def hosts():
     result = {}
     for pid, (key, sock) in processes().items():
         if sock == a and isinstance(key, tuple):
+            check(key[0] != 'NetworkService', f'unexpected system-process mapper: {key}')
             check(key not in result, f'duplicate host {key}')
             result[key] = pid
     return result
 
 
-def demanded(keys, service_pid, epm=None):
+def workers(output, *, crashed=False, dns=False):
+    states = {name: (state, pid, error) for name, state, pid, error in
+              re.findall(r' (rpcss|mapper|dcom|nsi|dns)=(\d+):(\d+):(\d+)', output)}
+    check(len(states) == 5 and states['rpcss'] == states['mapper'], output)
+    if crashed:
+        check(states['rpcss'] == ('1', '0', '1067'), output)
+        check(states['dcom'] == ('1', '0', '1067'), output)
+    result = {}
+    for name, (state, pid, error) in states.items():
+        if name == 'mapper' or (crashed and name in ('rpcss', 'dcom')):
+            continue
+        if not dns and name in ('nsi', 'dns') and state == '1' and pid == '0':
+            continue
+        check(state == '4' and pid != '0' and error == '0', output)
+        result[name] = ('PE', pid)
+    return result
+
+
+def demanded(keys, service_pid, group):
     system = [key for key in keys if key[0] == 'System']
-    check(len(system) == 1 and ('PE', service_pid) in keys and
-          (not epm or any(k == 'NetworkService' for k, _ in keys)) and
+    children = {('PE', service_pid), *group.values()}
+    check(len(system) == 1 and len(children) == 1 + len(group) and children <= set(keys) and
           sum(k == 'csr' for k, _ in keys) == 2 and
           len({pid for _, pid in keys}) == len(keys),
-          f'service_pid={service_pid} EPM={epm} hosts={keys}')
+          f'service_pid={service_pid} workers={group} hosts={keys}')
     return system[0]
 
 
@@ -157,9 +176,8 @@ def observation(job=None):
     output = finish(job or launch())
     match = re.search(r'scm=ok service=ok .*full=ok needed=0 type=(?:16|32) state=4 service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
-    epm = re.search(r' epm:(ncalrpc:\[NTSVCS\])', output)
-    check(epm, output)
-    return match[1], epm[1]
+    check('epm:ncalrpc:[NTSVCS]' in output.split(), output)
+    return match[1], workers(output)
 
 
 def observe():
@@ -178,7 +196,8 @@ def concurrent():
     pids = [pid for pid, _ in results]
     current = set(hosts())
     seen.update(current)
-    check(len(set(pids)) == 1 and current <= seen, f'hosts={seen} service_pid={pids}')
+    check(len(set(pids)) == 1 and all(group == results[0][1] for _, group in results),
+          f'hosts={seen} clients={results}')
     for pid, epm in results:
         demanded(current, pid, epm)
     return f'hosts={sorted(seen)} clients=3 service_pid={pids[0]}'
@@ -203,12 +222,16 @@ def startup():
     # Login need not contact EPM. Demand it explicitly before taking the
     # host snapshot, then release NTSVCS for the failed-exec probe.
     check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
-    scm, = [key for key in hosts() if key[0] == 'System']
+    group = workers(finish(launch('Q')), dns=True)
+    running = hosts()
+    scm, = [key for key in running if key[0] == 'System']
+    retired = {scm, *group.values()}
+    check(len(retired) == 5 and retired <= set(running), f'workers={group} hosts={running}')
     kill(scm)
-    until(lambda: scm not in hosts(), 'SCM shutdown')
+    until(lambda: retired.isdisjoint(hosts()), 'SCM generation shutdown')
     before = hosts()
     # Both the login client (Session 0) and the application (Session 1) use CSR.
-    check(sorted(k for k, _ in before if k != 'PE') == ['NetworkService', 'csr', 'csr'], f'unexpected anchor hosts: {before}')
+    check(sorted(k for k, _ in before if k != 'PE') == ['csr', 'csr'], f'unexpected anchor hosts: {before}')
     private.chmod(0o600)
     try:
         error = finish(launch('C'))
@@ -252,9 +275,9 @@ def stalled():
 
 
 def runtime():
-    first, epm = observation()
+    first, epm_before = observation()
     before = hosts()
-    scm = demanded(before, first, epm)
+    scm = demanded(before, first, epm_before)
     job = holding()
     server = one('server')
     kill(scm)
@@ -264,8 +287,9 @@ def runtime():
     replacement = demanded(after, new, epm)
     local = ('PE', first)
     old = re.search(r'old=err:([1-9]\d*).*service_pid=([1-9]\d*)', output)
+    retired = {local, *epm_before.values()}
     check(old and old[2] == first != new and replacement != scm and
-          local not in after and server == one('server'), f'{output}; hosts={before}->{after}')
+          retired.isdisjoint(after) and server == one('server'), f'{output}; hosts={before}->{after}')
     return f'old=err:{old[1]} System={scm[1]}->{replacement[1]} service_pid={new}'
 
 
@@ -281,25 +305,33 @@ def split():
 
     first = scm_query()
     initial = hosts()
-    system = demanded(initial, first)
+    system, = [key for key in initial if key[0] == 'System']
+
+    def snapshot(crashed=False):
+        output = finish(launch('Q'))
+        match = re.fullmatch(r'query pid=(\d+) scm=ok .*', output)
+        check(match, output)
+        guests.add(match[1])
+        group = workers(output, crashed=crashed, dns=True)
+        live = hosts()
+        check(demanded(live, first, group) == system and live[system] == initial[system],
+              f'SCM changed: {initial}->{live}')
+        return group, live
 
     def resolve():
         pidfile = Path(tmp) / 'resolver.pid'
         with pidfile.open('wb') as err:
             job = launch(None, stderr=err)
-        until(lambda: any(k == 'NetworkService' for k, _ in hosts()) or job[0].poll() is not None,
-              'NetworkService startup')
         output = finish(job)
-        live = hosts()
-        network = [key for key in live if key[0] == 'NetworkService']
-        check(output == 'ncalrpc:[NTSVCS] scm ok' and len(network) == 1 and
-              live.get(system) == initial[system], f'hosts={live} guest={output}')
+        check(output == 'ncalrpc:[NTSVCS] scm ok', output)
         data = pidfile.read_bytes()
         check(len(data) == 4, f'resolver stderr={data!r}')
         guests.add(str(int.from_bytes(data, 'little')))
-        return network[0]
+        return snapshot()
 
-    old = resolve()
+    group, before = resolve()
+    old = group.pop('rpcss')
+    old_launcher = group.pop('dcom')
     held = holding()
     kill(old)
     output = finish(held)
@@ -307,10 +339,16 @@ def split():
     check(' old=ok ' in output and f'service_pid={first}' in output.split() and
           f'retry_pid={first}' in output.split(), output)
     check(scm_query() == first and hosts().get(system) == initial[system], f'SCM changed: {hosts()}')
-    check(not any(k == 'NetworkService' for k, _ in hosts()), 'mapper restarted before lookup')
-    new = resolve()
-    pids = {system[1], first, old[1], new[1]}
-    check(len(pids) == 4 and pids.isdisjoint(guests), f'hosts={initial} EPM={old}->{new} guests={guests}')
+    survivors, stopped = snapshot(crashed=True)
+    check(survivors == group and {old, old_launcher}.isdisjoint(stopped), f'workers={before}->{stopped}')
+    restarted, after = resolve()
+    new = restarted.pop('rpcss')
+    new_launcher = restarted.pop('dcom')
+    check(restarted == group and old not in after and
+          all(before[key] == stopped[key] == after[key] for key in (*group.values(), ('PE', first))),
+          f'workers={before}->{stopped}->{after}')
+    pids = {system[1], first, old[1], new[1], old_launcher[1], new_launcher[1], *(pid for _, pid in group.values())}
+    check(len(pids) == 8 and pids.isdisjoint(guests), f'hosts={initial} EPM={old}->{new} guests={guests}')
     return f'System={system[1]} service_pid={first} old=ok NetworkService={old[1]}->{new[1]}'
 
 
@@ -343,19 +381,20 @@ def wsplit():
             before = hosts()
             system = demanded(set(before), first, binding)
             local = ('PE', first)
-            network, = [key for key in before if key[0] == 'NetworkService']
+            network = binding['rpcss']
+            survivors = (system, *binding.values())
             held = holding()
             kill(local)
             result = finish(held)
             check(' old=ok ' in result and f'service_pid={first}' in result.split() and
                   ' retry_state=1 retry_pid=0 retry_exit=1067 ' in result, result)
             after = hosts()
-            check(all(after.get(key) == before[key] for key in (system, network)) and
+            check(all(after.get(key) == before[key] for key in survivors) and
                   local not in after, f'hosts={before}->{after}')
             new, binding = observation()
             restarted = hosts()
             check(demanded(restarted, new, binding) == system and new != first and
-                  all(restarted.get(key) == before[key] for key in (system, network)),
+                  all(restarted.get(key) == before[key] for key in survivors),
                   f'hosts={before}->{restarted}')
             return f'LocalService={first}->{new} System={system[1]} old=ok NetworkService={network[1]}'
         finally:
