@@ -461,7 +461,7 @@ NTSYS(NtSetInformationToken) {
         auto& vm = AddressSpace::get();
         if (!vm.readable(c.arg(2), sizeof(u64))) return st::ACCESS_VIOLATION;
         const auto ptr = *gp<u64>(c.arg(2));
-        if (!ptr || tok->server_obj) return st::NOT_SUPPORTED;
+        if (!ptr) return st::NOT_SUPPORTED;
         if (!vm.readable(ptr, 8)) return st::ACCESS_VIOLATION;
         const auto size = *gp<u16>(ptr + 2);
         if (size < 8) return cm::invalid_acl;
@@ -469,6 +469,10 @@ NTSYS(NtSetInformationToken) {
         auto acl = std::make_shared<const std::vector<u8>>(gp<u8>(ptr), gp<u8>(ptr) + size);
         if (!cm::valid_dacl(*acl)) return cm::invalid_acl;
         std::lock_guard lock(tok->mu);
+        if (tok->server_obj) {
+            auto status = client().set_token_policy(tok->server_obj, cls, c.arg(0), acl);
+            if (!ok(status)) return status;
+        }
         tok->state.default_dacl = std::move(acl);
         tok->modified_id = client().allocate_luid();
         return st::SUCCESS;
@@ -973,7 +977,7 @@ NTSYS(NtCreateTokenEx) {
     if (!ok(s)) return s;
     const u32 prefix[] = {0x501, 0x05000000, 21};
     data.kind = kind;
-    if (!(user_len == 12 && data.service_account()) &&
+    if (!(user_len == 12 && (data.system_account() || data.service_account())) &&
         (user_len != sizeof(data.sid) || std::memcmp(data.sid, prefix, sizeof(prefix)))) return st::NOT_SUPPORTED;
     if (!c.arg(7) || !vm.readable(c.arg(7), 4)) return st::ACCESS_VIOLATION;
     u32 group_count = *gp<u32>(c.arg(7));

@@ -6,6 +6,22 @@
 using namespace nt;
 
 int main() {
+    LogonToken system{};
+    system.kind = 1;
+    system.authentication_id = 0x3e7;
+    constexpr u8 sid[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
+    std::memcpy(system.sid, sid, sizeof(sid));
+    assert(system.system_account() && !system.service_account());
+    system.authentication_id = 0x3e5;
+    assert(!system.system_account() && !system.service_account());
+    system.sid[8] = 19;
+    assert(!system.system_account() && system.service_account() == 19);
+    system.authentication_id = 0x3e7;
+    assert(!system.system_account() && !system.service_account());
+    system.sid[8] = 18;
+    system.kind = 2;
+    assert(!system.system_account());
+
     auto packet = wire::success(wire::LookupReply{{37}, 0x101, 2});
     auto valid = wire::response<wire::LookupHandle>(packet.b, -1);
     assert(ok(valid.status) && valid.body.object.value == 37 && valid.body.access == 0x101);

@@ -305,8 +305,8 @@ public:
     NTSTATUS ensure_desktop();
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS issue_logon(const LogonToken& data, u64& id);
-    NTSTATUS read_logon(u64 id, LogonToken& data);
-    NTSTATUS set_token_policy(u64 id, u32 cls, u64 value);
+    NTSTATUS read_logon(u64 id, LogonToken& data, DefaultDacl& dacl);
+    NTSTATUS set_token_policy(u64 id, u32 cls, u64 value, const DefaultDacl& dacl = {});
     NTSTATUS register_security_provider(bool ksec = false);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     u32 live_endpoints();

@@ -140,7 +140,9 @@ struct ReferenceMonitor {
     bool ksec_connected = false;
     bool audit_command_line = false;
     struct Session { std::u16string account, domain; };
-    std::map<u64, Session> sessions;
+    // The kernel's System logon predates LSASS. Only the authority may
+    // create and delete subsequent logon sessions on this channel.
+    std::map<u64, Session> sessions{{0x3e7, {}}};
 
     NTSTATUS apply(u32 command, std::span<const u8> data) {
         switch (command) {
@@ -154,6 +156,7 @@ struct ReferenceMonitor {
                 u64 luid;
                 std::memcpy(&luid, data.data(), sizeof(luid));
                 if (command == 2) return sessions.try_emplace(luid).second ? st::SUCCESS : 0xc0000105;
+                if (luid == 0x3e7) return st::ACCESS_DENIED;
                 return sessions.erase(luid) ? st::SUCCESS : 0xc000005f;
             }
             case 4: { // Publish names for an existing logon session.
@@ -455,6 +458,7 @@ void Server::nsi_change(u64 listener, const NsiTable& table, std::span<const u8>
 
 NTSTATUS Server::issue_logon(u64 pid, const LogonToken& data, u64& id) {
     if (!is_authority(pid)) return st::ACCESS_DENIED;
+    if (data.authentication_id == 0x3e7 && !data.system_account()) return st::ACCESS_DENIED;
     for (auto& [port, ep] : ss.ipc_ports) {
         if (!ep->monitor || ep->closed || !ep->peer || ep->owner != pid) continue;
         if (!ep->monitor->sessions.contains(data.authentication_id)) return 0xc000005f;

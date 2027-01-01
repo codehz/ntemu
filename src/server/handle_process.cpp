@@ -42,7 +42,7 @@ void system_service_token(LogonToken& token, u32 integrity) {
     token.available_groups = state.available_groups;
     constexpr u32 privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
     token.privileges = state.privileges | privileges;
-    token.available_privileges = state.available_privileges | privileges;
+    token.available_privileges = state.available_privileges | privileges | (1u << 8); // SeSecurity, disabled
     token.mandatory_policy = state.mandatory_policy;
     token.integrity = integrity;
 }
@@ -111,6 +111,13 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     ps->authentication_id = 0x3e7;
+    // LSASS authenticates the SCM through its ALPC sender token. Publish
+    // the same primary token to the host and the broker, not just its SID.
+    if (!csr && identity == Identity::System) {
+        auto token = std::make_shared<LogonToken>();
+        system_service_token(*token, 0x4000);
+        ps->logon = std::move(token);
+    }
     ps->auth = make_token();
     if (authority || logon) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";

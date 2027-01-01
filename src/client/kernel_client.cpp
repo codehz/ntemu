@@ -588,11 +588,15 @@ NTSTATUS KernelClient::issue_logon(const LogonToken& data, u64& id) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
-NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value) {
+NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value, const DefaultDacl& dacl) {
     BufOut out;
     out.w64(id);
     out.w32(cls);
     out.w64(value);
+    if (dacl) {
+        if (dacl->size() > proto::kMaxMessage - sizeof(LogonToken) - 64) return st::NOT_SUPPORTED;
+        out.raw(dacl->data(), dacl->size());
+    }
     std::vector<u8> rsp;
     call(Op::SetTokenPolicy, out.b, rsp);
     BufIn in(rsp);
@@ -600,7 +604,7 @@ NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
-NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data) {
+NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data, DefaultDacl& dacl) {
     BufOut out;
     out.w64(id);
     std::vector<u8> rsp;
@@ -608,8 +612,10 @@ NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data) {
     BufIn in(rsp);
     auto status = in.r32();
     if (!ok(status)) return status;
-    if (!in.ok || in.n - in.at != sizeof(data)) return st::UNSUCCESSFUL;
+    if (!in.ok || in.n - in.at < sizeof(data)) return st::UNSUCCESSFUL;
     std::memcpy(&data, in.p + in.at, sizeof(data));
+    in.at += sizeof(data);
+    if (in.at != in.n) dacl = std::make_shared<const std::vector<u8>>(in.p + in.at, in.p + in.n);
     return st::SUCCESS;
 }
 

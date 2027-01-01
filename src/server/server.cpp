@@ -324,6 +324,24 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             const auto id = in.r64();
             const auto cls = in.r32();
             const auto value = in.r64();
+            if (cls == 6 && in.ok && in_fd < 0) {
+                // The wire value for TokenDefaultDacl is the caller's handle.
+                // Validate the grant independently of the token object ID.
+                if (!conn.pid || !ss.procs.contains(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
+                const auto& handles = ss.procs.at(conn.pid)->transfers.all();
+                auto it = handles.find(value);
+                if (it == handles.end() || it->second.objid != id || !(it->second.access & 0x80))
+                    return reply_status(conn, st::ACCESS_DENIED);
+                NTSTATUS status;
+                auto obj = lookup_held(conn, id, ObjType::Token, status);
+                if (!obj) return reply_status(conn, status);
+                std::span<const u8> acl(in.p + in.at, in.n - in.at);
+                if (acl.size() > proto::kMaxMessage - sizeof(LogonToken) - 64 || !cm::valid_dacl(acl))
+                    return reply_status(conn, cm::invalid_acl);
+                static_cast<IssuedToken&>(*obj).default_dacl =
+                    std::make_shared<const std::vector<u8>>(acl.begin(), acl.end());
+                return reply_status(conn, st::SUCCESS);
+            }
             if (!in.ok || in.at != in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
             if (!is_authority(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
             NTSTATUS status;
@@ -345,7 +363,9 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!obj) return reply_status(conn, status);
             BufOut out;
             out.w32(st::SUCCESS);
-            out.raw(&static_cast<IssuedToken&>(*obj).data, sizeof(LogonToken));
+            const auto& token = static_cast<const IssuedToken&>(*obj);
+            out.raw(&token.data, sizeof(LogonToken));
+            if (token.default_dacl) out.raw(token.default_dacl->data(), token.default_dacl->size());
             return reply(conn, out);
         }
         case Op::NewProcess:

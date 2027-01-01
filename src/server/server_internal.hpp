@@ -23,6 +23,7 @@ struct ObjectDirectory : Object {
 struct IssuedToken : Object {
     explicit IssuedToken(const LogonToken& value) : Object(ObjType::Token), data(value) {}
     LogonToken data;
+    DefaultDacl default_dacl;
     std::vector<u8> security;
 };
 

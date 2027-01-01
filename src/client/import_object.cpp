@@ -15,8 +15,11 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info) {
     switch (static_cast<ObjType>(di.type)) {
         case ObjType::Token: {
             LogonToken data;
-            if (!ok(client().read_logon(info.objid, data))) return {};
-            obj = make_logon_token(data, data.session);
+            DefaultDacl dacl;
+            if (!ok(client().read_logon(info.objid, data, dacl))) return {};
+            auto token = make_logon_token(data, data.session);
+            token->state.default_dacl = std::move(dacl);
+            obj = std::move(token);
             break;
         }
         case ObjType::File: {
