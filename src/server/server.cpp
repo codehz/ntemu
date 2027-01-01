@@ -1,4 +1,5 @@
 #include "server.hpp"
+#include "control.hpp"
 #include <sys/file.h>
 #include <sys/resource.h>
 #include "memory_protector.hpp"
@@ -533,7 +534,16 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
 
 namespace nt {
 
-int run_server(const InstancePaths& paths) {
+namespace {
+volatile sig_atomic_t stop_event = -1;
+void request_stop(int) {
+    int saved = errno;
+    if (stop_event >= 0) ::eventfd_write(stop_event, 1);
+    errno = saved;
+}
+}  // namespace
+
+int run_server(const InstancePaths& paths, bool account_only) {
     const auto& [root, registry, directory, provisioning] = paths;
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
@@ -543,7 +553,12 @@ int run_server(const InstancePaths& paths) {
     struct Publication {
         int dir, lock = -1, listener = -1;
         bool bound = false;
+        int control_fd = -1;
         ~Publication() {
+            if (control_fd >= 0) {
+                ::close(control_fd);
+                ::unlinkat(dir, control::socket_name, 0);
+            }
             if (listener >= 0) ::close(listener);
             if (bound) ::unlinkat(dir, server_socket, 0);
             if (lock >= 0) ::close(lock);
@@ -553,7 +568,10 @@ int run_server(const InstancePaths& paths) {
     if (publication.dir < 0) return 1;
     publication.lock = ::openat(publication.dir, "registry/owner.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (publication.lock < 0) return 1;
-    if (::flock(publication.lock, LOCK_EX | LOCK_NB)) return errno == EWOULDBLOCK ? 0 : 1;
+    if (::flock(publication.lock, LOCK_EX | LOCK_NB)) {
+        std::fprintf(stderr, "cannot acquire instance %s: %s\n", directory.c_str(), strerror(errno));
+        return 1;
+    }
 
     struct stat st{};
     if (!::fstatat(publication.dir, server_socket, &st, AT_SYMLINK_NOFOLLOW)) {
@@ -597,7 +615,12 @@ int run_server(const InstancePaths& paths) {
     srv->watch_fd(srv->registry.ready);
     srv->watch_fd(lfd);
     srv->watch_fd(srv->timer_fd);
-    srv->start_theme();
+    int stop = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (stop < 0) { delete srv; return 1; }
+    stop_event = stop;
+    signal(SIGINT, request_stop);
+    signal(SIGTERM, request_stop);
+    srv->watch_fd(stop);
 
     auto arm_timer = [&](Clock::time_point wake) {
         itimerspec its{};
@@ -610,48 +633,72 @@ int run_server(const InstancePaths& paths) {
         ::timerfd_settime(srv->timer_fd, 0, &its, nullptr);
     };
 
-    auto started = Clock::now();
-    auto has_clients = [&] {
-        for (auto& [fd, c] : srv->ss.conns) {
-            if (c->host_socket) continue;
-            // A service can keep a worker alive until SCM sends STOP. Do
-            // not count its authenticated children as interactive clients.
-            auto it = srv->ss.procs.find(c->pid);
-            if (it == srv->ss.procs.end() || !it->second->service_owner) return true;
-        }
-        return false;
+    Conn boot{};
+    bool ready = false, stopping = false;
+    int result = 0;
+    auto shutdown = [&] {
+        if (stopping) return;
+        stopping = true;
+        srv->begin_service_shutdown(Clock::now());
     };
-    constexpr auto grace = std::chrono::milliseconds(300);
-    auto had_client = false;
-    Clock::time_point idle_since;
+    auto advance_boot = [&]() -> NTSTATUS {
+        auto start = [&](Identity role, u64& generation) {
+            auto status = srv->bootstrap(boot, role, generation);
+            if (status == st::PENDING) generation = srv->hosts.at(role).generation;
+            return status;
+        };
+        auto status = start(Identity::Authority, boot.authority_generation);
+        if (status != st::SUCCESS) return status;
+        if (srv->account_status == st::PENDING) {
+            auto login = srv->bootstrap(boot, Identity::Logon, 0);
+            if (!ok(login)) return login;
+        }
+        if (srv->account_status != st::SUCCESS || account_only) return srv->account_status;
+        return start(Identity::System, boot.scm_generation);
+    };
     for (;;) {
         auto now = Clock::now();
+        if (!ready && !stopping) {
+            auto status = advance_boot();
+            if (status == st::SUCCESS && account_only) shutdown();
+            else if (status == st::SUCCESS) {
+                if (!::fstatat(publication.dir, control::socket_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISSOCK(st.st_mode))
+                    ::unlinkat(publication.dir, control::socket_name, 0);
+                publication.control_fd = control::listen_instance(publication.dir);
+                if (publication.control_fd < 0) { result = 1; shutdown(); }
+                else {
+                    ready = true;
+                    srv->start_theme();
+                    std::fprintf(stderr, "Runtime ready: %s boot=%llu\n", directory.c_str(),
+                                 static_cast<unsigned long long>(srv->instance_id));
+                }
+            } else if (status != st::PENDING) {
+                std::fprintf(stderr, "Runtime boot failed: %08x\n", status);
+                result = 70;
+                shutdown();
+            }
+        }
         Clock::time_point next_wake = srv->ss.expire_timers(now);
         if (srv->theme_ready >= 0) {
             if (now >= srv->theme.deadline) srv->finish_theme_start(false);
             else next_wake = std::min(next_wake, srv->theme.deadline);
         }
-        bool running = false, draining = false;
+        bool running = false;
         for (auto& [id, host] : srv->hosts) {
             next_wake = std::min(next_wake, srv->monitor_host(host, now));
             running |= host.child != 0;
-            draining |= host.draining;
         }
         for (auto& [session, host] : srv->csr_hosts) {
             next_wake = std::min(next_wake, srv->monitor_host(host, now));
             running |= host.child != 0;
-            draining |= host.draining;
         }
         srv->monitor_services(now);
         if (!srv->services.empty()) {
             running = true;
             next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
         }
-        if (has_clients()) idle_since = {};
-        else if (!draining && !srv->stopping_services()) {
-            if (had_client && idle_since == Clock::time_point{}) idle_since = now;
-            next_wake = std::min(next_wake, had_client ? idle_since + grace : started + std::chrono::seconds(5));
-        }
+        if (stopping && !running && srv->ss.files.idle()) break;
+        if (stopping || !ready) next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
         for (auto& [id, display] : srv->displays)
             display.collect(*srv, srv->ss.sessions.entries.at(id), next_wake);
         for (auto& [id, session] : srv->ss.sessions.entries)
@@ -666,6 +713,12 @@ int run_server(const InstancePaths& paths) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            if (fd == stop) {
+                eventfd_t value;
+                ::eventfd_read(stop, &value);
+                shutdown();
+                continue;
+            }
             if (srv->nsi_changes.dispatch(*srv, fd)) continue;
             if (fd == srv->theme_ready) {
                 char byte;
@@ -751,7 +804,6 @@ int run_server(const InstancePaths& paths) {
                     srv->close_conn(fd);
                     continue;
                 }
-                if (!conn.host_socket) had_client = true;
                 BufIn in(body);
                 srv->handle(conn, op, in, in_fd);
                 if (conn.dead) {
@@ -771,26 +823,14 @@ int run_server(const InstancePaths& paths) {
                 srv->cleanup_process(*it->second);
             }
         }
-        auto now2 = Clock::now();
-        if (!has_clients() && srv->ss.files.idle()) {
-            if (had_client) {
-                if (idle_since == Clock::time_point{}) idle_since = now2;
-                if (now2 - idle_since >= grace) {
-                    if (!running) break;
-                    if (!srv->stopping_services()) srv->begin_service_shutdown(now2);
-                }
-            } else if (now2 - started >= std::chrono::seconds(5)) {
-                break;
-            }
-        } else {
-            idle_since = Clock::time_point{};
-        }
     }
 
+    stop_event = -1;
+    ::close(stop);
     srv->stop_theme();
     srv->stop_font();
     delete srv;
-    return 0;
+    return result;
 }
 
 }  // namespace nt

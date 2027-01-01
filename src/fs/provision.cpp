@@ -1,9 +1,7 @@
-#include "fs.hpp"
+#include "companion.hpp"
 #include "instance.hpp"
-#include "kernel_client.hpp"
 
 #include <fcntl.h>
-#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -15,36 +13,22 @@
 
 using namespace nt;
 static void start_account_server(const std::string& source, const std::string& stage) {
-    // The kernel normally double-forks. Reap this private server and its
-    // helpers before moving the registry and drive to their permanent path.
-    int prior;
-    if (::prctl(PR_GET_CHILD_SUBREAPER, &prior) || ::prctl(PR_SET_CHILD_SUBREAPER, 1))
-        throw std::runtime_error("cannot supervise setup");
+    auto runtime = companion("ntemu-runtime");
     auto child = ::fork();
     if (child < 0) throw std::runtime_error("cannot start setup");
     if (!child) {
         ::unsetenv("NTEMU_SERVER_STATS");
         ::unsetenv("NTEMU_THEME"); // Staging has no desktop or theme clients.
         ::unsetenv("SSL_CERT_FILE");
-        InstancePaths paths;
-        if (!prepare_instance(paths, source, stage)) _exit(70);
-        fs_init(paths.root);
-        client().start();
-        _exit(ok(client().ensure_desktop(true)) ? 0 : 70);
+        ::execl(runtime.c_str(), "ntemu-runtime", "--verify-account", "--instance", stage.c_str(),
+                "--root", source.c_str(), static_cast<char*>(nullptr));
+        _exit(70);
     }
-    int result = -1;
-    for (;;) {
-        int status;
-        auto pid = ::waitpid(-1, &status, 0);
-        if (pid < 0) {
-            if (errno == EINTR) continue;
-            if (errno == ECHILD) break;
-            throw std::runtime_error("cannot wait for setup");
-        }
-        if (pid == child && WIFEXITED(status)) result = WEXITSTATUS(status);
+    int status;
+    while (::waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) throw std::runtime_error("cannot wait for setup");
     }
-    if (::prctl(PR_SET_CHILD_SUBREAPER, prior)) throw std::runtime_error("cannot restore child supervision");
-    if (result) throw std::runtime_error("Administrator initialization failed (stage " + std::to_string(result) + ")");
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) throw std::runtime_error("Administrator initialization failed");
 }
 
 void nt::provision_administrator(const std::string& source, const std::string& stage) {

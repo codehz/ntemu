@@ -7,10 +7,12 @@
 
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);
+    bool setup = false;
     std::string instance, root;
     for (int i = 1; i < argc; ++i) {
         std::string option = argv[i];
         if (option == "--instance" && i + 1 < argc) instance = argv[++i];
+        else if (option == "--verify-account") setup = true;
         else if (option == "--root" && i + 1 < argc) root = argv[++i];
         else {
             std::fprintf(stderr, "usage: ntemu-runtime --instance DIR [--root DIR]\n");
@@ -19,5 +21,5 @@ int main(int argc, char** argv) {
     }
     nt::InstancePaths paths;
     if (instance.empty() || !nt::prepare_instance(paths, root, instance)) return 70;
-    return nt::run_server(paths);
+    return nt::run_server(paths, setup);
 }
