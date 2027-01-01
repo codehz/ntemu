@@ -20,6 +20,7 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `LSASSPIRPC`、`LSAPOLICYLOOKUP`、`LSARPC_ENDPOINT`、`SAMSS LPC` | `lsass.exe` | 本地登录、SSPI、策略和 SAM；不提供域控制器 |
 | `EPMAPPER` | RpcSs 与 RpcEptMapper 的共享宿主 | 本地 RPC 登记、解析和 COM 对象解析 |
 | `actkernel` | DcomLaunch | 按 `LocalServer32` 启动桌面用户的进程外 COM 服务端 |
+| `LSMApi` | LSM（Local Session Manager） | 本地会话管理；协议 46，需重新提取包含 `lsm.dll`、`sysntfy.dll` 和 `wmsgapi.dll` 的安装根并使用新实例 |
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
 

@@ -20,6 +20,7 @@
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "ntsync.hpp"
+#include "cm_notify.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -99,10 +100,11 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         } else if (d == u"NSI") {
             f = std::make_shared<File>();
             f->dev = File::Dev::Nsi;
-        } else if (d == u"DEVICEAPI\\CMAPI") {
+        } else if (d == u"DEVICEAPI\\CMAPI" || d == u"DEVICEAPI\\CMNOTIFY") {
             if (options & FILE_DIRECTORY_FILE) return st::NOT_A_DIRECTORY;
             if (disposition != FILE_OPEN && disposition != FILE_OPEN_IF) return st::INVALID_DEVICE_REQUEST;
-            f = std::make_shared<File>();
+            if (d == u"DEVICEAPI\\CMNOTIFY") f = std::make_shared<CmNotify>();
+            else f = std::make_shared<File>();
             f->dev = File::Dev::CmApi;
             f->access = access;
         } else if (d == u"MOUNTPOINTMANAGER") {

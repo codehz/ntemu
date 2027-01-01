@@ -497,6 +497,8 @@ struct QueueCursor {
 struct NtSession {
     u32 id;
     std::u16string name;
+    u32 sequence = 0, state = 0;
+    u64 notifier = 0;
     std::shared_ptr<Object> input_desktop{};
     std::map<std::u16string, std::weak_ptr<Object>> stations{};
     std::shared_ptr<UserTable> user_table = std::make_shared<UserTable>();

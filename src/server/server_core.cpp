@@ -112,6 +112,7 @@ void Server::init_namespace() {
     auto monitor = std::make_shared<Port>();
     publish(u"\\SeRmCommandPort", monitor);
     rm_port = monitor->server_obj;
+    publish(u"\\SmApiPort", std::make_shared<Port>());
 
     for (auto& [id, session] : ss.sessions.entries) {
         const auto prefix = session_prefix(id);
@@ -152,6 +153,8 @@ void Server::init_namespace() {
     notification_event(u"\\KernelObjects\\MaximumCommitCondition", false);
 
     notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", false);
+    // Created before services start. LSM opens and signals it after publishing RPC.
+    notification_event(u"\\BaseNamedObjects\\TermSrvReadyEvent", false);
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {

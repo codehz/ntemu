@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "afd.hpp"
+#include "cm_notify.hpp"
+#include "ntsync.hpp"
 #include "file_completion.hpp"
 #include "file_handle.hpp"
 #include "file_pending.hpp"
@@ -60,9 +62,44 @@ NTSYS(NtDeviceIoControlFile) {
         else put_iosb(iosb, s, 0);
         return s;
     }
-    // CMApi opens independently of device enumeration. No PnP driver services
-    // these requests yet; reject before queuing or signaling a completion.
-    if (f->dev == File::Dev::CmApi) return st::INVALID_DEVICE_REQUEST;
+    if (f->dev == File::Dev::CmApi) {
+        auto notify = dynamic_cast<CmNotify*>(f.get());
+        if (!notify) return st::INVALID_DEVICE_REQUEST;
+        if (code == 0x47080c) {
+            if (inlen || outlen) return st::INVALID_PARAMETER;
+            if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
+            {
+                std::lock_guard lock(f->mu);
+                if (!notify->changed) return st::INVALID_PARAMETER;
+                notify->changed.reset();
+            }
+            complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, 0, !file_is_sync(*f));
+            return st::SUCCESS;
+        }
+        if (code != 0x470800) return st::INVALID_DEVICE_REQUEST;
+        // cfgmgr32 sends the module path followed by CM_NOTIFY_FILTER.
+        constexpr u32 offset = 260 * sizeof(char16_t);
+        if (inlen != offset + sizeof(CmNotify::Filter) || outlen != sizeof(u64)) return st::INVALID_PARAMETER;
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(inbuf, inlen) || !vm.writable(outbuf, outlen) || !vm.writable(iosb, sizeof(IoStatusBlock)))
+            return st::ACCESS_VIOLATION;
+        CmNotify::Filter filter;
+        std::memcpy(&filter, gp<void>(inbuf + offset), sizeof(filter));
+        if (filter.size != sizeof(filter) || filter.reserved || filter.type || (filter.flags & ~1u))
+            return st::INVALID_PARAMETER;
+        {
+            std::lock_guard lock(f->mu);
+            if (notify->changed) return st::INVALID_PARAMETER;
+            auto changed = std::make_shared<Event>();
+            changed->sync_fd = ntsync::create_event(ntsync_device_fd(), false, false);
+            if (changed->sync_fd < 0) return st::INSUFFICIENT_RESOURCES;
+            *gp<u64>(outbuf) = handles().insert(changed, 0x100000, 0);
+            notify->filter = filter;
+            notify->changed = std::move(changed);
+        }
+        complete_io(f, event, c.arg(2), c.arg(3), iosb, st::SUCCESS, outlen, !file_is_sync(*f));
+        return st::SUCCESS;
+    }
     if (f->dev == File::Dev::MountMgr) {
         // IOCTL_MOUNTMGR_QUERY_DOS_VOLUME_PATH / PATHS: counted target name
         // in, MOUNTMGR_VOLUME_PATHS containing a UTF-16 MULTI_SZ out.

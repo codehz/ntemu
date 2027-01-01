@@ -260,6 +260,89 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
     client().ipc(io, fd);
 }
 
+struct Station {
+    Ipc link;
+    int wait = -1;
+    bool connected = false, terminal = false;
+    u32 pending = 0;
+
+    struct Command {
+        PortMessage header;
+        u32 sequence, api, reply, status;
+        u8 data[0x4070 - 56];
+    };
+    static_assert(sizeof(Command) == 0x4070);
+
+    void dispatch(u32 session) {
+        if (wait >= 0) return;
+        if (!link.port) {
+            link = {};
+            link.action = IpcAction::Connect;
+            link.name = u"\\SmSsWinStationApiPort";
+            link.flags = OBJ_CASE_INSENSITIVE;
+            struct Request { PortMessage header; u32 version, flags, status, reserved; } request{};
+            request.header.length = 16;
+            request.header.total = sizeof(request);
+            request.version = 1;
+            link.data.resize(sizeof(request));
+            std::memcpy(link.data.data(), &request, sizeof(request));
+        } else link.action = connected ? IpcAction::Receive : IpcAction::Collect;
+        link.capacity = sizeof(Command);
+        auto status = client().ipc(link, wait);
+        if (status == st::PENDING) return;
+        if (ok(status) && !connected && link.data.size() == sizeof(PortMessage) + 16) {
+            std::memcpy(&status, link.data.data() + sizeof(PortMessage) + 8, sizeof(status));
+            connected = ok(status);
+            LOG_TRACE("[csr] session=%u station status=%x", session, status);
+            link.data.clear();
+        }
+        while (connected && status == st::SUCCESS) {
+            if (pending) {
+                Ipc release;
+                release.port = link.port;
+                release.action = IpcAction::Cancel;
+                release.id = pending;
+                client().ipc(release, wait);
+                pending = 0;
+            }
+            Command command{};
+            if (link.data.size() >= offsetof(Command, data) && link.data.size() <= sizeof(command)) {
+                std::memcpy(&command, link.data.data(), link.data.size());
+                LOG_TRACE("[csr] station session=%u api=%u sequence=%u size=%zu", session, command.api,
+                          command.sequence, link.data.size());
+                command.status = st::NOT_SUPPORTED;
+                if (command.api == 4 && !terminal && link.data.size() >= offsetof(Command, data) + 0x468) {
+                    // WinStationDoConnect: attach this CSR to the local terminal.
+                    terminal = true;
+                    command.status = st::SUCCESS;
+                }
+                command.reply = 1;
+            }
+            command.header = {};
+            command.header.length = sizeof(command) - sizeof(PortMessage);
+            command.header.total = sizeof(command);
+            command.api = 0; // GetSMCommand includes the previous result.
+            link.action = IpcAction::Request;
+            link.flags = 1; // Asynchronous request; commands arrive as separate messages.
+            link.data.resize(sizeof(command));
+            std::memcpy(link.data.data(), &command, sizeof(command));
+            status = client().ipc(link, wait);
+            if (status == st::SUCCESS) {
+                pending = link.id;
+                link.action = IpcAction::Receive;
+                link.capacity = sizeof(Command);
+                link.data.clear();
+                status = client().ipc(link, wait);
+            } else break;
+            if (status == st::PENDING) return;
+        }
+        if (link.port) client().release_object(link.port);
+        link.port = 0;
+        pending = 0;
+        connected = terminal = false;
+    }
+};
+
 } // namespace
 
 int run_csr_host(u64 pid, u64 auth) {
@@ -277,6 +360,7 @@ int run_csr_host(u64 pid, u64 auth) {
     auto prune = std::chrono::steady_clock::now();
     int listener_wait = -1;
     std::vector<pollfd> waits;
+    Station station;
     while (!stopping) {
         std::erase_if(runtime.jobs, [&](Activation& job) {
             if (job.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
@@ -304,6 +388,8 @@ int run_csr_host(u64 pid, u64 auth) {
             prune = now + std::chrono::seconds(1);
         }
         waits.clear();
+        station.dispatch(ap.session_id);
+        waits.push_back({station.wait, POLLIN, 0});
         if (listener_wait < 0) {
             Ipc io;
             io.action = IpcAction::Listen;
@@ -346,9 +432,12 @@ int run_csr_host(u64 pid, u64 auth) {
                 wait = -1;
             }
         };
+        wake(station.wait);
         wake(listener_wait);
         for (auto& [port, peer] : runtime.peers) wake(peer.wait);
     }
+    if (station.wait >= 0) ::close(station.wait);
+    if (station.link.port) client().release_object(station.link.port);
     if (listener_wait >= 0) ::close(listener_wait);
     return 0;
 }

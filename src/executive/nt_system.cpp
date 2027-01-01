@@ -723,6 +723,45 @@ NTSYS(NtGetMUIRegistryInfo) {
     return st::SUCCESS;
 }
 
+namespace {
+struct SessionHandle : Object {
+    explicit SessionHandle(u32 session) : Object(ObjType::Session), id(session) {}
+    u32 id;
+};
+}
+
+NTSYS(NtOpenSession) {
+    if (!AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    std::u16string path;
+    auto s = namespace_path(c.arg(2), path);
+    if (!ok(s)) return s;
+    constexpr std::u16string_view prefix = u"\\KERNELOBJECTS\\SESSION";
+    if (!upcase(path).starts_with(prefix) || path.size() <= prefix.size()) return st::OBJECT_NAME_NOT_FOUND;
+    u64 id = 0;
+    for (auto ch : std::u16string_view(path).substr(prefix.size())) {
+        if (ch < '0' || ch > '9') return st::OBJECT_NAME_NOT_FOUND;
+        id = id * 10 + (ch - '0');
+        if (id > UINT32_MAX) return st::OBJECT_NAME_NOT_FOUND;
+    }
+    s = client().session_change(id, 0, 0, 0, 0);
+    if (!ok(s)) return s;
+    auto obj = std::make_shared<SessionHandle>(id);
+    obj->name = std::move(path);
+    *gp<u64>(c.arg(0)) = handles().insert(obj, c.arg32(1), handle_attributes(c.arg(2)));
+    return st::SUCCESS;
+}
+
+NTSYS(NtNotifyChangeSession) {
+    NTSTATUS s;
+    auto session = ref_as<SessionHandle>(c.arg(0), ObjType::Session, s);
+    if (!session) return s;
+    auto& vm = AddressSpace::get();
+    if ((c.arg(2) && !vm.readable(c.arg(2), sizeof(i64))) ||
+        (c.arg32(7) && !vm.readable(c.arg(6), c.arg32(7)))) return st::ACCESS_VIOLATION;
+    if (!c.arg32(1)) return st::INVALID_PARAMETER;
+    return client().session_change(session->id, c.arg32(1), c.arg32(3), c.arg32(4), c.arg32(5));
+}
+
 // ---- object directory ----------------------------------------------------------------------
 static NTSTATUS directory_or_link(Call& c, ObjType type, bool create, u64 shadow = 0) {
     if (!c.arg(0)) return st::ACCESS_VIOLATION;

@@ -57,7 +57,8 @@ void Server::wake_host(Reservation& host) {
 
 NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr) {
     const bool logon = identity == Identity::Logon;
-    const auto session = csr ? ss.procs.at(c.pid)->proc->session_id : SessionManager::services;
+    const auto session = csr ? ss.procs.at(c.pid)->proc->session_id :
+        logon && !provisioning ? ss.sessions.active_console_id : SessionManager::services;
     if (csr) csr_hosts[session].session_id = session;
     const bool scm = !csr && identity == Identity::System;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
@@ -82,7 +83,7 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
     }
     auto ps = std::make_unique<ProcState>();
     auto p = ps->proc = std::make_shared<Process>();
-    p->session_id = csr ? session : SessionManager::services;
+    p->session_id = session;
     auto t = std::make_shared<Thread>();
     auto binding = bind_user(*ps, nullptr, nullptr, *t);
     if (!ok(binding)) return binding;
@@ -99,9 +100,10 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     ps->authentication_id = 0x3e7;
     // The ALPC access checks and the PE host must see the same primary.
-    if (!csr) {
+    {
         auto token = std::make_shared<LogonToken>();
         system_service_token(*token);
+        token->session = p->session_id;
         if (scm) {
             // LSASS derives LocalSystem service logons from the SCM token.
             // CreatePermanent is required by SystemEventsBroker in the shared
@@ -237,7 +239,13 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     const auto authority = hosts.find(Identity::Authority);
     bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
-        if (is_logon(host.pid)) finish_account();
+        if (is_logon(host.pid)) {
+            if (account_result >= 0) finish_account();
+            else {
+                desktop_logon.reset();
+                account_status = host.draining ? st::PENDING : st::ACCESS_DENIED;
+            }
+        }
         if (lsa) {
             candidate.reset();
             if (desktop_logon) {
@@ -261,6 +269,15 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         host.pid = 0;
         host.draining = false;
         return Clock::time_point::max();
+    }
+    if (is_logon(host.pid) && !provisioning && !host.ready && !host.draining && account_result >= 0) {
+        struct stat info{};
+        if (!::fstat(account_result, &info) && info.st_size) {
+            finish_account();
+            if (ok(account_status)) host.mark_ready();
+            else host.terminate();
+            wake_host(host);
+        }
     }
     if (lsa && !host.ready && !host.draining) publish_authority(host);
     if (host.event >= 0 && !host.draining && reservation(host.pid) == &host &&

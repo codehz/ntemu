@@ -632,6 +632,20 @@ NTSTATUS KernelClient::register_security_provider(bool ksec) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+NTSTATUS KernelClient::session_change(u32 session, u32 sequence, u32 event, u32 state, u32 previous) {
+    BufOut out;
+    out.w32(session);
+    out.w32(sequence);
+    out.w32(event);
+    out.w32(state);
+    out.w32(previous);
+    std::vector<u8> rsp;
+    call(Op::SessionChange, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::ksec_memory(bool encrypt, bool console_user, std::span<u8> data) {
     if (data.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
     BufOut out;

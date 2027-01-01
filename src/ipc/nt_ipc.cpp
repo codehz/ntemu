@@ -472,7 +472,7 @@ NTSTATUS exchange(Exchange args) {
     if (!ok(s)) return s;
     if (args.context && !vm.writable(args.context, sizeof(u64))) return st::ACCESS_VIOLATION;
     u32 capacity = kLimit;
-    if (args.alpc && args.receive) {
+    if (args.alpc && args.receive && args.length) {
         if (!vm.writable(args.length, sizeof(u64))) return st::ACCESS_VIOLATION;
         capacity = std::min<u64>(*gp<u64>(args.length), kLimit);
         if (capacity && !vm.writable(args.receive, capacity)) return st::ACCESS_VIOLATION;
@@ -490,7 +490,7 @@ NTSTATUS exchange(Exchange args) {
         if (port->csr) {
             if (header.total < csr_layout::msg::Data || header.total > csr_layout::kMaxMessage ||
                 header.length != header.total - sizeof(Message)) return st::INVALID_PARAMETER;
-            if (args.receive && capacity < header.total) {
+            if (args.receive && args.length && capacity < header.total) {
                 *gp<u64>(args.length) = header.total;
                 return st::BUFFER_TOO_SMALL;
             }
@@ -621,7 +621,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     const bool self = header.pid == process().pid;
     // Kernel requests can be identified, not impersonated. The broker
     // checks the sender endpoint and its live transaction, not the PID alone.
-    const bool system = io.id == 0 && io.context == 0x3e7 &&
+    const bool system = (io.id == 0 || io.data.size() == sizeof(LogonToken)) && io.context == 0x3e7 &&
                         std::ranges::equal(io.sid, kLocalSystemSid);
     // Match the broker's sender identity, not the account of the server.
     // A LocalService client can call a LocalSystem RPC service (e.g. LSA).

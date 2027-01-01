@@ -11,7 +11,7 @@ constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 // Directory ACLs cannot reserve an individual name before its first create.
 // These names also convey protocol-specific rights; ordinary service ports
 // require no declaration here. Never use a reservation to start a service.
-enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper };
+enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper, Session, Station };
 PortRole port_role(std::u16string_view name) {
     if (name == u"\\RPC CONTROL\\NTSVCS") return PortRole::Manager;
     if (name == u"\\RPC CONTROL\\LSASSPIRPC" || name == u"\\RPC CONTROL\\LSAPOLICYLOOKUP" ||
@@ -20,6 +20,8 @@ PortRole port_role(std::u16string_view name) {
     if (name == u"\\RPC CONTROL\\DNSRESOLVER") return PortRole::Resolver;
     if (name == u"\\RPC CONTROL\\ACTKERNEL") return PortRole::Activation;
     if (name == u"\\RPC CONTROL\\EPMAPPER") return PortRole::Mapper;
+    if (name == u"\\RPC CONTROL\\LSMAPI") return PortRole::Session;
+    if (name == u"\\SMSSWINSTATIONAPIPORT") return PortRole::Station;
     return PortRole::Ordinary;
 }
 
@@ -245,6 +247,7 @@ struct KernelState::Endpoint {
         u16 presentation = 0;
     };
     std::unique_ptr<KernelCalls> calls;
+    bool session_manager = false;
     std::unique_ptr<ReferenceMonitor> monitor;
     u32 security_level = ~0u;
     u64 peer = 0, parent = 0, context = 0, limit = 0;
@@ -687,6 +690,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 case PortRole::Resolver: return hosts_service(pid, u"DNSCACHE", 20);
                 case PortRole::Activation: return hosts_service(pid, u"DCOMLAUNCH", 18);
                 case PortRole::Mapper: return hosts_service(pid, u"RPCEPTMAPPER", 20);
+                case PortRole::Station:
+                case PortRole::Session: return hosts_service(pid, u"LSM", 18);
             }
             return false;
         };
@@ -730,9 +735,30 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             listener.security = std::move(security);
             listener.role = role;
             listener.limit = io.size;
+            if (role != PortRole::Ordinary)
+                LOG_TRACE("[alpc] listener=%s owner=%llu role=%u", narrow(name).c_str(),
+                          (unsigned long long)c.pid, unsigned(role));
             return st::SUCCESS;
         }
         if (!obj) return st::OBJECT_NAME_NOT_FOUND;
+        if (name == u"\\SMAPIPORT") {
+            if (!hosts_service(c.pid, u"LSM", 18)) return st::ACCESS_DENIED;
+            if (io.handle || io.view || io.client_view || io.async_connect || !io.sid.empty() ||
+                io.data.size() != 0x11c) return st::NOT_SUPPORTED;
+            // SMSS owns the initial sessions. Its management port is separate
+            // from the WinStation listener opened by the session service.
+            auto& ep = create(false);
+            ep.session_manager = true;
+            ep.limit = io.size = 0x150;
+            ep.peer = obj->server_obj;
+            io.flags = 0;
+            io.id = id();
+            auto& connect = ep.requests[io.id];
+            s = connect.signal.pending(fd);
+            if (s != st::PENDING) ss.release(c.pid, io.port);
+            else connect.ready(kernel_packet(ss, 2, io.id));
+            return s;
+        }
         if (obj->server_obj == rm_port) {
             if (io.action != A::Connect || !is_authority(c.pid))
                 return st::ACCESS_DENIED;
@@ -769,6 +795,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        if (role == PortRole::Station) {
+            auto csr = csr_reservation(c.pid);
+            if (!csr || !csr->ready || csr->draining || !c.host_socket) return st::ACCESS_DENIED;
+        }
         if (!listener.security.empty()) {
             const auto& caller = *ss.procs.at(c.pid);
             if (!caller.logon) return st::ACCESS_DENIED;
@@ -1134,6 +1164,46 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (t->second.async || io.flags) ep.requests.erase(t);
         if (ports.count(ep.peer)) std::erase_if(ports.at(ep.peer)->queue, [&](auto& m) { return m->msg.id == io.id; });
         return st::SUCCESS;
+    }
+    if (ep.session_manager) {
+        if (ep.owner != c.pid || !hosts_service(c.pid, u"LSM", 18)) return st::ACCESS_DENIED;
+        if (io.action != A::Request || io.flags || io.handle || io.view || io.client_view || io.server_view)
+            return st::NOT_SUPPORTED;
+        struct StartCsr {
+            u32 api, status, session, command_size;
+            char16_t command[128];
+            u64 subsystem, initial, reserved;
+        } start;
+        static_assert(sizeof(start) == 0x128);
+        if (io.data.size() != sizeof(PortMessage) + sizeof(start)) return st::INVALID_PARAMETER;
+        std::memcpy(&start, io.data.data() + sizeof(PortMessage), sizeof(start));
+        LOG_TRACE("[sm] api=%u session=%u command=%u", start.api, start.session, start.command_size);
+        if (start.api != 5) return st::NOT_SUPPORTED;
+        if (start.command_size % 2 || start.command_size > sizeof(start.command)) return st::INVALID_PARAMETER;
+        // The initial sessions already have a subsystem and a supervised
+        // initial process. Never execute a command supplied over the port.
+        auto csr = csr_hosts.find(start.session);
+        auto role = start.session == SessionManager::services ? Identity::System : Identity::Logon;
+        auto initial = hosts.find(role);
+        if (csr == csr_hosts.end() || !csr->second.ready || csr->second.draining ||
+            initial == hosts.end() || !initial->second.ready || initial->second.draining ||
+            !ss.procs.contains(initial->second.pid) || ss.procs.at(initial->second.pid)->proc->session_id != start.session)
+            return st::NOT_SUPPORTED;
+        io.id = id();
+        auto& request = ep.requests[io.id];
+        auto status = request.signal.pending(fd);
+        if (status != st::PENDING) {
+            ep.requests.erase(io.id);
+            return status;
+        }
+        auto response = kernel_packet(ss, 2, io.id, sizeof(start));
+        start.status = st::SUCCESS;
+        // SmStartCsr returns process IDs; LSM opens its own wait handles.
+        start.subsystem = csr->second.pid;
+        start.initial = initial->second.pid;
+        std::memcpy(response->msg.data.data() + sizeof(PortMessage), &start, sizeof(start));
+        request.ready(std::move(response));
+        return st::PENDING;
     }
     if (ep.monitor) {
         if (ep.owner != c.pid) return st::ACCESS_DENIED;

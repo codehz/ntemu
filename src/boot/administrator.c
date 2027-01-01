@@ -1,4 +1,4 @@
-// Embedded Session 0 client. Only setup may initialize policy or set the
+// Embedded login client. Only setup may initialize policy or set the
 // password. Every subsequent run must authenticate against the existing SAM.
 typedef unsigned int DWORD;
 typedef unsigned short WCHAR;
@@ -33,6 +33,10 @@ API DWORD ReadFile(HANDLE, void*, DWORD, DWORD*, void*);
 API DWORD WriteFile(HANDLE, const void*, DWORD, DWORD*, void*);
 API DWORD GetLastError(void);
 API WCHAR* GetCommandLineW(void);
+API DWORD WaitForSingleObject(HANDLE, DWORD);
+API HANDLE OpenEventW(DWORD, DWORD, const WCHAR*);
+API HANDLE LoadLibraryW(const WCHAR*);
+API DWORD CloseHandle(HANDLE);
 API __declspec(noreturn) void ExitProcess(DWORD);
 
 enum { ACCOUNT_DISABLED = 2 };
@@ -44,6 +48,18 @@ static __declspec(noreturn) void finish(DWORD error) {
     result.error = error;
     if (!WriteFile(GetStdHandle(-11), &result, sizeof(result), &written, 0) || written != sizeof(result))
         ExitProcess(1);
+    // Keep the authenticated interactive login and its token alive for
+    // the console session. Setup remains a one-shot Session 0 operation.
+    if (!error && result.authentication_id) {
+        HANDLE ready = OpenEventW(0x100000, 0, L"Global\\TermSrvReadyEvent");
+        if (!ready || WaitForSingleObject(ready, 0xffffffff)) ExitProcess(1);
+        CloseHandle(ready);
+        HANDLE winsta = LoadLibraryW(L"winsta.dll");
+        typedef DWORD (*Connect)(void);
+        Connect connect = (Connect)GetProcAddress(winsta, "_WinStationWaitForConnect");
+        if (!connect || !connect()) ExitProcess(1);
+        WaitForSingleObject((HANDLE)-1, 0xffffffff);
+    }
     ExitProcess(error != 0);
 }
 

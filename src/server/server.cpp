@@ -453,6 +453,22 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             next_luid += proto::kLuidBatch;
             return reply(conn, out);
         }
+        case Op::SessionChange: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto id = in.r32(), sequence = in.r32(), event = in.r32(), state = in.r32(), previous = in.r32();
+            if (in_fd >= 0 || !in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+            if (!hosts_service(conn.pid, u"LSM", 18)) return reply_status(conn, st::ACCESS_DENIED);
+            auto it = ss.sessions.entries.find(id);
+            if (it == ss.sessions.entries.end()) return reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+            auto& session = it->second;
+            if (sequence) {
+                LOG_TRACE("[session] id=%u sequence=%u event=%u state=%u previous=%u", id, sequence, event, state, previous);
+                session.notifier = conn.pid;
+                session.sequence = sequence;
+                session.state = state;
+            }
+            return reply_status(conn, st::SUCCESS);
+        }
         case Op::ConnectKsec:
         case Op::RegisterSecurityProvider:
             if (in_fd >= 0) ::close(in_fd);
