@@ -113,7 +113,9 @@ void mainCRTStartup(void) {
     event = CreateEventA(0, 1, 0, 0);
     if (dir == INVALID_HANDLE_VALUE || !event) test_fail("open\n", 4);
     start(sizeof(buf));
+    if (WaitForSingleObject(dir, 0) != WAIT_TIMEOUT) test_fail("directory pending\n", 25);
     create(a);
+    if (WaitForSingleObject(dir, 3000)) test_fail("directory completion\n", 26);
     wait_status(0);
     WORD* name = (WORD*)(buf + 3);
     if (buf[1] != 1 || buf[2] != 10 || name[3] != '\\' || name[4] != 'a') test_fail("relative\n", 5);

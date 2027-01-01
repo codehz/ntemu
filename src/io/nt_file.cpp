@@ -33,7 +33,8 @@ constexpr u32 FILE_DIRECTORY_FILE = 0x1, FILE_NON_DIRECTORY_FILE = 0x40, FILE_DE
               FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
 
 static void init_file_wait(File& f) {
-    if (!file_is_sync(f) && !f.directory && f.sync_fd < 0)
+    // FindFirstChangeNotification waits on the directory itself, not an explicit event.
+    if (!file_is_sync(f) && f.sync_fd < 0)
         f.sync_fd = ntsync::create_event(ntsync_device_fd(), true, true);
 }
 
