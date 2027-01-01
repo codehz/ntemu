@@ -316,6 +316,24 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
         if (subject.restrictions.write_only) allowed = (allowed & ~write_mask) | (allowed & r_allowed & write_mask);
         else allowed &= r_allowed;
     }
+    // Unlabelled objects default to medium integrity and NO_WRITE_UP.
+    // Mandatory denials also constrain owner rights and MAXIMUM_ALLOWED.
+    bool labelled = false, invalid_label = false;
+    each_ace(sd.sacl, [&](View ace) {
+        if (ace[0] != 0x11 || (ace[1] & inherit_only)) return;
+        if (ace.size() != 20 || get<u32>(ace, 8) != 0x101 || get<u32>(ace, 12) != 0x10000000) {
+            invalid_label = true;
+            return;
+        }
+        labelled = true;
+        if (subject.integrity >= get<u32>(ace, 16)) return;
+        const u32 policy = get<u32>(ace, 4);
+        if (policy & 1) allowed &= ~write_mask;
+        if (policy & 2) allowed &= ~mapping.read;
+        if (policy & 4) allowed &= ~mapping.execute;
+    });
+    if (invalid_label) return invalid_sd;
+    if (!labelled && subject.integrity < 0x2000) allowed &= ~write_mask;
     u32 requested = map_access(desired, mapping) & ~maximum;
     if ((requested & ~allowed) || ((desired & maximum) && !allowed)) return st::ACCESS_DENIED;
     granted = desired & maximum ? allowed : requested;

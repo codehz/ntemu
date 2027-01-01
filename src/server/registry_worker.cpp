@@ -205,6 +205,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (carries_subject(r.op)) {
             auto it = srv.ss.procs.find(conn.pid);
             if (it == srv.ss.procs.end() || it->second->exited ||
+                (it->second->logon && r.subject.integrity > it->second->logon->integrity) ||
                 !restrictions_wire::sender_matches(it->second->logon ? &it->second->logon->restrictions : nullptr,
                                                      r.subject.restrictions))
                 return fail(st::ACCESS_DENIED);

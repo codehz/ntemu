@@ -90,7 +90,8 @@ static cm::Subject subject_of(Token& token) {
                          !std::memcmp(token.user_sid, kLocalSystemSid, 8);
     const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20) ? token.user_sid[8] : 0;
     return {state.groups, state.privileges, builtin && !std::memcmp(token.user_sid, kLocalSystemSid, 12),
-            (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions, state.default_dacl};
+            (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions, state.default_dacl,
+            state.integrity};
 }
 
 cm::Subject cm::effective_subject() {
@@ -399,6 +400,24 @@ NTSYS(NtSetInformationToken) {
     auto cls = c.arg32(1);
     auto tok = token_of(c.arg(0), s, cls == 12 || cls == 14 ? 0x100 : 0x80);
     if (!tok) return s;
+    if (cls == 25) { // TokenIntegrityLevel: lower a detached restricted token only.
+        if (c.arg32(3) < sizeof(TokenGroup)) return st::INFO_LENGTH_MISMATCH;
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(c.arg(2), sizeof(TokenGroup))) return st::ACCESS_VIOLATION;
+        auto label = *gp<TokenGroup>(c.arg(2));
+        if (!vm.readable(label.sid, 12)) return st::ACCESS_VIOLATION;
+        if (!(label.attributes & 0x20) || std::memcmp(gp<void>(label.sid), kIntegritySid, 8))
+            return st::INVALID_PARAMETER;
+        const auto rid = *gp<u32>(label.sid + 8);
+        if (tok->server_obj || tok == current_primary_token()) return st::NOT_SUPPORTED;
+        std::lock_guard lock(tok->mu);
+        if (!tok->state.restrictions.filtered) return st::NOT_SUPPORTED;
+        if (rid > tok->state.integrity) return st::ACCESS_DENIED;
+        LOG_TRACE("[token] integrity %x -> %x", tok->state.integrity, rid);
+        tok->state.integrity = rid;
+        tok->modified_id = client().allocate_luid();
+        return st::SUCCESS;
+    }
     if (cls == 6) { // TOKEN_DEFAULT_DACL contains a pointer, not an inline ACL.
         if (c.arg32(3) < sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
         auto& vm = AddressSpace::get();

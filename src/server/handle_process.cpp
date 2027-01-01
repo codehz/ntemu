@@ -718,6 +718,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     (f.groups & ~child_logon->groups) || (f.restrictions.deny_only & ~f.available_groups) ||
                     (f.groups & f.restrictions.deny_only) ||
                     ((child_logon->groups & ~f.groups) & ~f.restrictions.deny_only) ||
+                    f.integrity > child_logon->integrity ||
                     (f.available_privileges & ~child_logon->available_privileges) ||
                     (f.privileges & ~(child_logon->privileges & f.available_privileges))) {
                     reply_status(conn, st::ACCESS_DENIED);
@@ -727,6 +728,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reduced->groups = f.groups;
                 reduced->privileges = f.privileges;
                 reduced->available_privileges = f.available_privileges;
+                reduced->integrity = f.integrity;
                 reduced->restrictions = f.restrictions;
                 child_logon = std::move(reduced);
             }

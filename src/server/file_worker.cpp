@@ -360,6 +360,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         j.share = in.r32();
         in.r32(); // file attributes
         j.subject = {in.r32(), in.r32()};
+        j.subject.integrity = in.r32();
         if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         j.subject.default_dacl = restrictions_wire::get_dacl(in);
         if (j.host.empty()) s = st::INVALID_PARAMETER;
@@ -371,6 +372,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
             j.nt_path = in.rstr();
             j.replaces = in.r8();
             j.subject = {in.r32(), in.r32()};
+            j.subject.integrity = in.r32();
             if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         } else if (op == Op::SetFileDelete)
             j.pending = in.r8();
@@ -386,6 +388,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
     if (ok(s) && (op == Op::OpenFile || op == Op::RenameFile)) {
         auto pit = srv.ss.procs.find(conn.pid);
         if (pit == srv.ss.procs.end() || pit->second->exited ||
+            (pit->second->logon && j.subject.integrity > pit->second->logon->integrity) ||
             !restrictions_wire::sender_matches(pit->second->logon ? &pit->second->logon->restrictions : nullptr,
                                                  j.subject.restrictions))
             s = st::ACCESS_DENIED;

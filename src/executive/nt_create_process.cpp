@@ -187,10 +187,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
             primary->session_id != token->session_id || primary->user_sid_len != token->user_sid_len ||
             std::memcmp(primary->user_sid, token->user_sid, token->user_sid_len) ||
             std::memcmp(primary->logon_sid, token->logon_sid, sizeof(token->logon_sid)) ||
-            original.service_sid != state.service_sid || original.integrity != state.integrity ||
+            original.service_sid != state.service_sid || original.integrity < state.integrity ||
             original.mandatory_policy != state.mandatory_policy) return st::ACCESS_DENIED;
         filter = ChildFilter{state.groups, state.available_groups, state.privileges,
-                             state.available_privileges, state.restrictions, state.default_dacl};
+                             state.available_privileges, state.restrictions, state.default_dacl, state.integrity};
     }
     return st::SUCCESS;
 }

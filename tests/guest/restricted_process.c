@@ -18,6 +18,21 @@ static HANDLE open_file(DWORD access, DWORD disposition) {
     return CreateFileA(path, access, 7, 0, disposition, 0, 0);
 }
 
+static void launch(HANDLE token, WORD* mode) {
+    CHECK(SetEnvironmentVariableW(L"NTEMU_RESTRICTED_CHILD", mode));
+    WORD image[600];
+    DWORD size = GetModuleFileNameW(0, image, 600);
+    CHECK(size && size < 600);
+    struct STARTUPINFOA si = {sizeof(si)};
+    struct PROCESS_INFORMATION pi;
+    CHECK(CreateProcessAsUserW(token, image, 0, 0, 0, 0, 0, 0, 0, &si, &pi));
+    CHECK(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0);
+    DWORD code;
+    CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 42);
+    CHECK(CloseHandle(pi.hThread) && CloseHandle(pi.hProcess));
+    CHECK(CloseHandle(token));
+}
+
 void mainCRTStartup(void) {
     WORD marker[2];
     HANDLE primary, key;
@@ -28,7 +43,12 @@ void mainCRTStartup(void) {
     if (GetEnvironmentVariableW(L"NTEMU_RESTRICTED_CHILD", marker, 2)) {
         CHECK(filtered == 1);
         ULONG_PTR list[8];
-        CHECK(GetTokenInformation(primary, 11, list, sizeof(list), &len) && *(DWORD*)list == 1);
+        BOOL low = marker[0] == '2';
+        CHECK(GetTokenInformation(primary, 11, list, sizeof(list), &len) && *(DWORD*)list == (DWORD)!low);
+        if (low) {
+            CHECK(GetTokenInformation(primary, 25, list, sizeof(list), &len));
+            CHECK(((DWORD*)list[0])[2] == 0x1000);
+        }
         CHECK(GetTokenInformation(primary, 6, list, sizeof(list), &len));
         DWORD* dacl = (DWORD*)list[0];
         CHECK(dacl && dacl[0] == 0x001c0002 && dacl[1] == 1 && dacl[3] == 1);
@@ -62,18 +82,18 @@ void mainCRTStartup(void) {
     CHECK(SetTokenInformation(token, 6, &dacl, sizeof(dacl)));
     acl[1] = 2; // malformed and the original buffer must no longer be live
     CHECK(!SetTokenInformation(token, 6, &dacl, sizeof(dacl)) && GetLastError() == 1336);
-    CHECK(SetEnvironmentVariableW(L"NTEMU_RESTRICTED_CHILD", L"1"));
-    WORD image[600];
-    DWORD size = GetModuleFileNameW(0, image, 600);
-    CHECK(size && size < 600);
-    struct STARTUPINFOA si = {sizeof(si)};
-    struct PROCESS_INFORMATION pi;
-    CHECK(CreateProcessAsUserW(token, image, 0, 0, 0, 0, 0, 0, 0, &si, &pi));
-    CHECK(CloseHandle(token) && CloseHandle(primary));
-    CHECK(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0);
-    DWORD code;
-    CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 42);
-    CHECK(CloseHandle(pi.hThread) && CloseHandle(pi.hProcess));
+    launch(token, L"1");
+    // No restricting SIDs: only the integrity label can deny writes.
+    CHECK(CreateRestrictedToken(primary, 1, 0, 0, 0, 0, 0, 0, &token));
+    DWORD low_sid[] = {0x101, 0x10000000, 0x1000};
+    struct { DWORD* sid; DWORD attributes; } label = {low_sid, 0x20};
+    CHECK(SetTokenInformation(token, 25, &label, sizeof(label)));
+    low_sid[2] = 0x2000;
+    CHECK(!SetTokenInformation(token, 25, &label, sizeof(label)) && GetLastError() == 5);
+    acl[1] = 1;
+    CHECK(SetTokenInformation(token, 6, &dacl, sizeof(dacl)));
+    launch(token, L"2");
+    CHECK(CloseHandle(primary));
     CHECK(DeleteFileA(path));
     test_out("restricted_process ok\n");
     ExitProcess(0);

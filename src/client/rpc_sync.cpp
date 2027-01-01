@@ -49,8 +49,9 @@ NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u
     auto subject = cm::effective_subject();
     o.w32(subject.groups);
     o.w32(subject.privileges);
+    o.w32(subject.integrity);
     restrictions_wire::put(o, subject.restrictions);
-    if (mode == 2 && out.size() > proto::kMaxMessage - 32) return st::INVALID_PARAMETER;
+    if (mode == 2 && o.b.size() + out.size() > proto::kMaxMessage - 8) return st::INVALID_PARAMETER;
     if (mode == 2 && !out.empty()) o.raw(out.data(), out.size());
     std::vector<u8> rsp;
     call(Op::EventSecurity, o.b, rsp);

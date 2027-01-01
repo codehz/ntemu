@@ -155,6 +155,7 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
         o.w32(f.available_groups);
         o.w32(f.privileges);
         o.w32(f.available_privileges);
+        o.w32(f.integrity);
         restrictions_wire::put(o, f.restrictions);
     }
 }
@@ -174,6 +175,7 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     f.available_groups = i.r32();
     f.privileges = i.r32();
     f.available_privileges = i.r32();
+    f.integrity = i.r32();
     if (filtered != 1 || !restrictions_wire::get(i, f.restrictions) || !f.restrictions.filtered) i.ok = false;
 }
 

@@ -88,6 +88,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 value = in.r32();
             u32 groups = in.r32();
             u32 privileges = in.r32();
+            u32 integrity = in.r32();
             TokenRestrictions restrictions;
             if (!restrictions_wire::get(in, restrictions)) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -111,14 +112,16 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& security = token ? static_cast<IssuedToken&>(*obj).security : static_cast<Event&>(*obj).security;
             const auto& identity = ss.procs.at(conn.pid)->identity;
             const auto& sender = ss.procs.at(conn.pid);
-            if (!restrictions_wire::sender_matches(sender->logon ? &sender->logon->restrictions : nullptr, restrictions)) {
+            if ((sender->logon && integrity > sender->logon->integrity) ||
+                !restrictions_wire::sender_matches(sender->logon ? &sender->logon->restrictions : nullptr, restrictions)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
             if (mode == 0) {
                 u32 granted = 0;
                 s = cm::access_check(security, value, granted,
-                                     {groups, privileges, false, 0, 0, {}, restrictions}, cm::event_mapping, identity);
+                                     {groups, privileges, false, 0, 0, {}, restrictions, {}, integrity},
+                                     cm::event_mapping, identity);
                 BufOut o;
                 o.w32(s);
                 if (ok(s)) o.w32(granted);

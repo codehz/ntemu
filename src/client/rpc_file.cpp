@@ -26,6 +26,7 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     auto subject = cm::effective_subject();
     o.w32(subject.groups);
     o.w32(subject.privileges);
+    o.w32(subject.integrity);
     restrictions_wire::put(o, subject.restrictions);
     restrictions_wire::put_dacl(o, subject.default_dacl);
     if (!security.empty()) o.raw(security.data(), security.size());
@@ -169,6 +170,7 @@ NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, 
     auto subject = cm::effective_subject();
     o.w32(subject.groups);
     o.w32(subject.privileges);
+    o.w32(subject.integrity);
     restrictions_wire::put(o, subject.restrictions);
     std::vector<u8> rsp;
     call(Op::RenameFile, o.b, rsp);
