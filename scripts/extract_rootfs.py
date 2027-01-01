@@ -54,6 +54,8 @@ FILES = [
     "services.exe", "devobj.dll", "EventAggregation.dll", "scesrv.dll", "WUDFPlatform.dll",
     "SystemEventsBrokerServer.dll", "BrokerLib.dll", "dab.dll", "dabapi.dll",
     "sc.exe", "zh-CN/sc.exe.mui",
+    "wevtsvc.dll", "wevtapi.dll", "wevtutil.exe", "eventcreate.exe", "mpr.dll", "winevt/Logs",
+    "zh-CN/wevtsvc.dll.mui", "zh-CN/wevtapi.dll.mui", "zh-CN/wevtutil.exe.mui", "zh-CN/EventCreate.exe.mui",
     "lsass.exe", "lsasrv.dll", "lsaadt.dll", "sspisrv.dll", "samsrv.dll",
     "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "wdigest.dll", "dpapisrv.dll", "dsrole.dll",
     "vbsapi.dll", "wldp.dll", "bcd.dll", "zh-CN/lsasrv.dll.mui",
@@ -180,6 +182,8 @@ def install_image_security(wim, index, dest, wanted):
     if not images:
         return
     images.add('Windows/System32')  # ntdll opens the directory for traversal before loading DLLs.
+    if 'Windows/System32/winevt/Logs' in wanted:
+        images.update(('Windows/System32/winevt', 'Windows/System32/winevt/Logs'))
     cmd = ['wimlib-imagex', 'dir', wim, str(index), '--path=/Windows/System32', '--detailed']
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL='C.UTF-8')) as proc:
         current = None
