@@ -108,7 +108,9 @@ NTSTATUS notify(Call& c, bool multiple) {
     bool async = c.flag(offset + 9);
     cm::Request req;
     req.op = cm::Command::Watch;
-    req.options = c.arg32(offset + 5);
+    // REG_NOTIFY_THREAD_AGNOSTIC controls lifetime, not the change mask.
+    // The watch already belongs to the key and survives issuer exit.
+    req.options = c.arg32(offset + 5) & ~0x10000000u;
     req.index = c.flag(offset + 6);
     if (!req.options || (req.options & ~0xfu)) return st::INVALID_PARAMETER;
     auto n = std::make_shared<Notification>();

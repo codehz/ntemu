@@ -27,7 +27,9 @@ void mainCRTStartup(void) {
         DWORD data = 0x12345678;
         ExitProcess(set(key, &value, 0, 4, &data, sizeof(data)) != 0);
     }
-    DWORD status = notify(key, event, 0, 0, &io, 4, 0, 0, 0, 1);
+    if (notify(key, event, 0, 0, &io, 0x10000000, 0, 0, 0, 1) != 0xc000000d)
+        test_fail("registry_notify: missing filter accepted\n", 7);
+    DWORD status = notify(key, event, 0, 0, &io, 0x10000004, 0, 0, 0, 1);
     if (status != 0x103 || io.Status != 0x103) test_fail("registry_notify: pending failed\n", 3);
     char app[600], cmd[600];
     test_sibling(app, sizeof(app), "registry_notify.exe");
