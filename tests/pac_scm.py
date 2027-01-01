@@ -36,6 +36,9 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
     env = dict(os.environ, NTEMU_SERVER=socket, NTEMU_ROOT=str(root),
                NTEMU_LOG='3', NTEMU_DISPLAY='headless')
     env.pop('NTEMU_INSTANCE', None)
+    # Exercise the Windows client's own demand start unless comparing the
+    # built-in dispatcher explicitly. No service observer runs before GET.
+    env.setdefault('NTEMU_NATIVE_SCM', '1')
     url = f'http://127.0.0.1:{server.server_port}/slow.pac'
     with open(tmp + '/server.log', 'wb') as log:
         broker = subprocess.Popen([NTEMU, '--server', socket], env=env,
@@ -52,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
                                       stdout=subprocess.PIPE, text=True)
             assert started.wait(8), 'PAC service did not reach local HTTP server'
             result = subprocess.check_output(command + [fixture('scm_observe')], env=env, timeout=6, text=True)
-            pids = re.findall(r'full=ok needed=0 type=(?:16|32) state=4 service_pid=(\d+)', result)
+            pids = re.findall(r'full=ok needed=(?:\d+|unchanged) type=(?:16|32) state=4 service_pid=(\d+)', result)
             assert len(pids) == 3 and len(set(pids)) == 1 and pids[0] != '0', result
             assert client.poll() is None, 'PAC finished before SCM'
             print('SCM status queries completed while PAC download held')

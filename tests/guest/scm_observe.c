@@ -78,7 +78,17 @@ static Client scm_client = {
     {0x8a885d04, 0x1ceb, 0x11c9, {0x9f,0xe8,8,0,0x2b,0x10,0x48,0x60}, 2, 0}
 };
 
+#ifdef SCM_LIFECYCLE
+static int fixed_port;
+#else
+static const int fixed_port = 1;
+#endif
 static void endpoint(void) {
+    static struct { char *protocol, *endpoint; } port = {"ncalrpc", "NTSVCS"};
+    if (fixed_port) {
+        scm_client.count = 1;
+        scm_client.endpoints = &port;
+    }
     text(" epm:");
     HANDLE rpc = LoadLibraryA("rpcrt4.dll");
     DWORD error;
@@ -257,6 +267,9 @@ void mainCRTStartup(void) {
     char* arg = GetCommandLineA();
     while (*arg) ++arg;
     if (arg - GetCommandLineA() >= 3 && arg[-3] == ' ' && arg[-2] == '-') {
+#ifdef SCM_LIFECYCLE
+        fixed_port = arg[-1] == 'N';
+#endif
         if (arg[-1] == 'C') failed_exec();
         if (arg[-1] == 'P') {
             test_out("holding peer\n");

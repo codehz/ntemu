@@ -7,34 +7,36 @@ dir=${2:-$b/tests}
 for artifact in "$ntemu" "$dir/service_pe.exe" "$dir/service_client.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
-system=$(realpath -e "${NTEMU_ROOT:-rootfs}/Windows/System32")
+source=$(realpath -e "${NTEMU_ROOT:-rootfs}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 template=$work/template
 instance=$work/instance
-dest="$template/Windows/System32"
-mkdir -p "$dest"
-cp -as "$system/." "$dest/"
-cp "$dir/service_pe.exe" "$template/service_pe.exe"
+cp -a --reflink=auto "$source" "$template"
+cp "$dir/service_pe.exe" "$dir/service_client.exe" "$template/"
+client='C:\service_client.exe'
 export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance" NTEMU_SERVER="$work/service.sock"
-rc=0
-timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" >"$work/output" 2>&1 || rc=$?
-out=$(cat "$work/output")
-if [ "$rc" -ne 0 ] || [ "$out" != 'service_pe ok' ]; then
-    printf 'FAIL service_pe (exit %s): %s\n' "$rc" "$out" >&2
-    exit 1
-fi
+run_client() {
+    expected=$1
+    shift
+    rc=0
+    timeout -k 2 30 "$ntemu" --log 0 "$client" "$@" >"$work/output" 2>&1 || rc=$?
+    failure=$instance/rootfs/service.failure
+    if [ "$rc" -ne 0 ] || [ "$(cat "$work/output")" != "$expected" ] || [ -f "$failure" ]; then
+        printf 'FAIL service_client %s (exit %s)\n' "${1:-own}" "$rc" >&2
+        cat "$work/output" >&2
+        if [ -f "$failure" ]; then cat "$failure" >&2; fi
+        exit 1
+    fi
+}
+run_client 'service_pe ok'
+run_client 'service_pe shared ok' S
 
-rc=0
-timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" S >"$work/shared-output" 2>&1 || rc=$?
-out=$(cat "$work/shared-output")
-if [ "$rc" -ne 0 ] || [ "$out" != 'service_pe shared ok' ]; then
-    printf 'FAIL service_pe shared (exit %s): %s\n' "$rc" "$out" >&2
-    exit 1
-fi
-
-python3 - "$ntemu" "$dir/service_client.exe" "$work" <<'PY'
+# Only the built-in SCM shares live config across independent server caches,
+# implements this idle-stop policy and leaves NSI unstarted for reconfiguration.
+export NTEMU_NATIVE_SCM=0
+python3 - "$ntemu" "$client" "$work" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -122,19 +124,20 @@ def lifecycle(stuck):
 
 try:
     shutdown()  # Basic case must also release its server.
+    if (root / 'service.failure').exists():
+        raise RuntimeError((root / 'service.failure').read_text())
     lifecycle(False)
     lifecycle(True)
+except Exception:
+    if (root / 'service.failure').exists():
+        print((root / 'service.failure').read_text(), file=sys.stderr)
+    raise
 finally:
     for proc in children:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
 PY
-rc=0
-NTEMU_SERVER="$work/nsi.sock" timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" N >"$work/nsi-output" 2>&1 || rc=$?
-out=$(cat "$work/nsi-output")
-if [ "$rc" -ne 0 ] || [ "$out" != 'svchost ok' ]; then
-    printf 'FAIL svchost (exit %s): %s\n' "$rc" "$out" >&2
-    exit 1
-fi
+export NTEMU_SERVER="$work/nsi.sock"
+run_client 'svchost ok' N
 printf 'OK service_pe\n'

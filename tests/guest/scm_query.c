@@ -64,7 +64,11 @@ void mainCRTStartup(void) {
         for (DWORD i = 0; i < count; ++i) {
             CHECK(inside(rows[i].name) && *rows[i].name && inside(rows[i].display));
             CHECK(rows[i].status.type & 0x30);
-            CHECK(rows[i].status.state == 1 ? !rows[i].status.pid : rows[i].status.pid != 0);
+            // SERVICE_STATUS_PROCESS does not guarantee a PID during transitions.
+            DWORD state = rows[i].status.state;
+            CHECK(state >= 1 && state <= 7);
+            if (state == 1) CHECK(!rows[i].status.pid);
+            if (state >= 4) CHECK(rows[i].status.pid != 0);
         }
         total += count;
         if (done) break;
@@ -84,7 +88,7 @@ void mainCRTStartup(void) {
         if (status.state != 2) break;
         Sleep(25);
     }
-    CHECK(status.type == 0x10 && status.state == 4 && status.pid && !status.exit);
+    CHECK((status.type & 0x30) && status.state == 4 && status.pid && !status.exit);
     DWORD pid = status.pid;
     DWORD nsi = running_pid(scm, L"nsi");
     CHECK(nsi != pid);

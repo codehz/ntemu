@@ -13,7 +13,7 @@ static DWORD record_stop(const WCHAR* name) {
     if (!lstrcmpiW(name, L"NtemuSharedA")) path = L"C:\\A.stop";
     else if (!lstrcmpiW(name, L"NtemuSharedB")) path = L"C:\\B.stop";
     else return ERROR_INVALID_NAME;
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
     DWORD pid = GetCurrentProcessId(), written;
     BOOL ok = WriteFile(file, &pid, sizeof(pid), &written, NULL);

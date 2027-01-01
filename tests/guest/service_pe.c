@@ -24,10 +24,25 @@ static HANDLE registration;
 static WORD *service_name = name;
 static DWORD service_type = SERVICE_WIN32_OWN_PROCESS;
 
+// Detached services have no console. Preserve the first failure, including a
+// child failure that otherwise reaches the client only as a dispatcher exit.
+static __declspec(noreturn) void fail(const char* message, DWORD code) {
+    HANDLE file = CreateFileA("C:\\service.failure", 0x40000000, 0, 0, 1, 0, 0);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written;
+        char hex[] = "code=0x00000000\n";
+        for (unsigned i = 0; i < 8; ++i) hex[14-i] = "0123456789abcdef"[(code >> (4*i)) & 15];
+        WriteFile(file, message, test_strlen(message), &written, 0);
+        WriteFile(file, hex, sizeof(hex) - 1, &written, 0);
+        CloseHandle(file);
+    }
+    ExitProcess(code ? code : 1);
+}
+
 static void report(DWORD state, DWORD error, const char* failure) {
     DWORD pending = state == START_PENDING || state == STOP_PENDING;
     Status status = {service_type, state, state == RUNNING, error, 0, pending, pending ? 5000 : 0};
-    if (!SetServiceStatus(registration, &status)) test_fail(failure, GetLastError());
+    if (!SetServiceStatus(registration, &status)) fail(failure, GetLastError());
 }
 
 static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) {
@@ -40,7 +55,7 @@ static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) 
     HANDLE marker = CreateFileA("C:\\stop.marker", 0x40000000, 0, 0, 2, 0, 0);
     DWORD written;
     if (marker == INVALID_HANDLE_VALUE || !WriteFile(marker, stuck ? "stuck" : "grace", 5, &written, 0) ||
-        written != 5 || !CloseHandle(marker)) test_fail("service_pe: STOP marker failed\n", 1);
+        written != 5 || !CloseHandle(marker)) fail("service_pe: STOP marker failed\n", GetLastError());
     if (stuck) return 0; // Leave service_main blocked in STOP_PENDING until forced teardown.
     if (!SetEvent(event)) return GetLastError();
     return 0;
@@ -48,46 +63,53 @@ static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) 
 
 static void check_session(void) {
     BYTE* peb = (BYTE*)__readgsqword(0x60);
-    if (*(DWORD*)(peb + 0x2c0) != 0) test_fail("service_pe: PEB session not zero\n", 1);
+    DWORD peb_session = *(DWORD*)(peb + 0x2c0);
+    if (peb_session) fail("service_pe: PEB session not zero\n", peb_session);
     typedef DWORD (*Query)(HANDLE, DWORD, void*, DWORD, DWORD*);
     Query query = (Query)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess");
     DWORD session = ~0u, size;
-    if (!query || query(GetCurrentProcess(), 24, &session, sizeof(session), 0) || session)
-        test_fail("service_pe: ProcessSessionInformation failed\n", 1);
+    if (!query) fail("service_pe: missing NtQueryInformationProcess\n", GetLastError());
+    DWORD status = query(GetCurrentProcess(), 24, &session, sizeof(session), 0);
+    if (status) fail("service_pe: ProcessSessionInformation failed\n", status);
+    if (session) fail("service_pe: ProcessSessionInformation not zero\n", session);
     session = ~0u;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session != 0)
-        test_fail("service_pe: current process session not zero\n", 1);
-    if (WTSGetActiveConsoleSessionId() != 1) test_fail("service_pe: active console not one\n", 1);
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) fail("service_pe: ProcessIdToSessionId\n", GetLastError());
+    if (session) fail("service_pe: current process session not zero\n", session);
+    DWORD active = WTSGetActiveConsoleSessionId();
+    if (active != 1) fail("service_pe: active console not one\n", active);
     static const WORD expected[] = L"C:\\Windows\\System32\\config\\systemprofile";
     WORD profile[128];
     if (GetEnvironmentVariableW(L"USERPROFILE", profile, 128) != sizeof(expected) / sizeof(WORD) - 1)
-        test_fail("service_pe: missing profile\n", 1);
+        fail("service_pe: missing profile\n", GetLastError());
     for (DWORD i = 0; i < sizeof(expected) / sizeof(WORD); ++i)
-        if (profile[i] != expected[i]) test_fail("service_pe: wrong profile\n", 1);
+        if (profile[i] != expected[i]) fail("service_pe: wrong profile at index\n", i);
     HANDLE token;
-    if (!OpenProcessToken(GetCurrentProcess(), 8, &token)) test_fail("service_pe: TOKEN_QUERY failed\n", 1);
+    if (!OpenProcessToken(GetCurrentProcess(), 8, &token)) fail("service_pe: TOKEN_QUERY failed\n", GetLastError());
     session = ~0u;
-    if (!GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size) ||
-        size != sizeof(session) || session != 0) test_fail("service_pe: token session not zero\n", 1);
+    if (!GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size))
+        fail("service_pe: TokenSessionId failed\n", GetLastError());
+    if (size != sizeof(session)) fail("service_pe: TokenSessionId size\n", size);
+    if (session) fail("service_pe: token session not zero\n", session);
     struct { BYTE* sid; DWORD attributes; BYTE storage[64]; } user;
     static const BYTE system[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
     if (!GetTokenInformation(token, 1 /* TokenUser */, &user, sizeof(user), &size))
-        test_fail("service_pe: TokenUser failed\n", 1);
+        fail("service_pe: TokenUser failed\n", GetLastError());
     for (DWORD i = 0; i < sizeof(system); ++i)
-        if (user.sid[i] != system[i]) test_fail("service_pe: not LocalSystem\n", 1);
+        if (user.sid[i] != system[i]) fail("service_pe: not LocalSystem at SID byte\n", i);
     struct { DWORD count; ULONG_PTR data[64]; } groups;
-    if (!GetTokenInformation(token, 28 /* TokenLogonSid */, &groups, sizeof(groups), &size) || groups.count)
-        test_fail("service_pe: unexpected interactive logon SID\n", 1);
-    if (!CloseHandle(token)) test_fail("service_pe: close token failed\n", 1);
+    if (!GetTokenInformation(token, 28 /* TokenLogonSid */, &groups, sizeof(groups), &size))
+        fail("service_pe: TokenLogonSid failed\n", GetLastError());
+    if (groups.count) fail("service_pe: unexpected interactive logon SID\n", groups.count);
+    if (!CloseHandle(token)) fail("service_pe: close token failed\n", GetLastError());
 }
 
 static void __stdcall service_main(DWORD argc, WORD** argv) {
     (void)argc;
     (void)argv;
     HANDLE event = CreateEventA(0, 1, 0, 0);
-    if (!event) test_fail("service_pe: CreateEvent failed\n", GetLastError());
+    if (!event) fail("service_pe: CreateEvent failed\n", GetLastError());
     registration = RegisterServiceCtrlHandlerExW(service_name, control, event);
-    if (!registration) test_fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
+    if (!registration) fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
     check_session();
     // A service child is not an SCM launch. It inherits both the primary
@@ -96,12 +118,15 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     struct PROCESS_INFORMATION pi;
     test_zero(&si, sizeof(si));
     si.cb = sizeof(si);
-    char path[512], cmd[] = "service_pe.exe child";
+    char path[512], cmd[] = "C:\\service_pe.exe child";
     DWORD code;
-    if (!GetModuleFileNameA(0, path, sizeof(path)) || !SetEnvironmentVariableW(L"NTEMU_PE_CHILD", L"1") ||
-        !CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi) ||
-        WaitForSingleObject(pi.hProcess, 3000) || !GetExitCodeProcess(pi.hProcess, &code) || code != 42)
-        test_fail("service_pe: child identity or environment\n", 1);
+    if (!GetModuleFileNameA(0, path, sizeof(path))) fail("service_pe: GetModuleFileNameA\n", GetLastError());
+    if (!SetEnvironmentVariableW(L"NTEMU_PE_CHILD", L"1")) fail("service_pe: set child marker\n", GetLastError());
+    if (!CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi)) fail("service_pe: CreateProcessA\n", GetLastError());
+    DWORD wait = WaitForSingleObject(pi.hProcess, 3000);
+    if (wait) fail("service_pe: child wait\n", wait == 0xffffffff ? GetLastError() : wait);
+    if (!GetExitCodeProcess(pi.hProcess, &code)) fail("service_pe: GetExitCodeProcess\n", GetLastError());
+    if (code != 42) fail("service_pe: child identity or environment\n", code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     // Publish both events before RUNNING and keep them alive through the client's probes.
@@ -110,8 +135,9 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
                   0x00140000, 0x100000, 0x101, 0x01000000, 0};
     struct { DWORD length; void* sd; BOOL inherit; } sa = {sizeof(sa), sd, 0};
     HANDLE global = CreateEventA(&sa, 1, 1, "Global\\NtemuServiceShared");
+    if (!global) fail("service_pe: create Global event\n", GetLastError());
     HANDLE local = CreateEventA(0, 1, 1, "Local\\NtemuServicePrivate");
-    if (!global || !local) test_fail("service_pe: create named events failed\n", 1);
+    if (!local) fail("service_pe: create Local event\n", GetLastError());
     report(RUNNING, 0, "service_pe: RUNNING failed\n");
     DWORD result = WaitForSingleObject(event, 60000);
     DWORD error = result == 0xffffffff ? GetLastError() : result;
@@ -134,6 +160,6 @@ void mainCRTStartup(void) {
     }
     static Entry table[] = {{name, service_main}, {shared_name, shared_main}, {0, 0}};
     if (!StartServiceCtrlDispatcherW(table))
-        test_fail("service_pe: StartServiceCtrlDispatcherW failed\n", GetLastError());
+        fail("service_pe: StartServiceCtrlDispatcherW failed\n", GetLastError());
     ExitProcess(0);
 }

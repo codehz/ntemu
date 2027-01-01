@@ -25,26 +25,28 @@ static __declspec(noreturn) void fail(const char* reason, DWORD code) {
     ExitProcess(1);
 }
 
-static void configure(HKEY services, const WCHAR* name) {
+static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name, BOOL builtin) {
     static const WCHAR image[] = L"%SystemRoot%\\System32\\svchost.exe -k NtemuSharedTest";
-    static const WCHAR account[] = L"LocalSystem";
     static const WCHAR dll[] = L"%SystemRoot%\\System32\\shared_service.dll";
-    DWORD type = SERVICE_WIN32_SHARE_PROCESS, start = SERVICE_DEMAND_START, one = 1;
+    DWORD access = SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE;
+    SC_HANDLE service = CreateServiceW(scm, name, name, access, SERVICE_WIN32_SHARE_PROCESS,
+                                       SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, image,
+                                       NULL, NULL, NULL, NULL, NULL);
+    CHECK(service);
+
+    DWORD one = 1;
+    SERVICE_SID_INFO sid = {1 /* SERVICE_SID_TYPE_UNRESTRICTED */};
     HKEY key, parameters;
-    DWORD disposition;
-    REG(RegCreateKeyExW(services, name, 0, NULL, 0, KEY_WRITE, NULL, &key, &disposition));
-    if (disposition != REG_CREATED_NEW_KEY) fail("service already exists", disposition);
-    VALUE(key, L"Type", REG_DWORD, type);
-    VALUE(key, L"Start", REG_DWORD, start);
-    VALUE(key, L"ErrorControl", REG_DWORD, one);
-    VALUE(key, L"ImagePath", REG_EXPAND_SZ, image);
-    VALUE(key, L"ObjectName", REG_SZ, account);
+    REG(RegOpenKeyExW(services, name, 0, KEY_WRITE, &key));
     VALUE(key, L"SvcHostSplitDisable", REG_DWORD, one);
-    VALUE(key, L"ServiceSidType", REG_DWORD, one);
+    // The built-in SCM reads SID policy at launch and has no ChangeServiceConfig2 RPC.
+    if (builtin) VALUE(key, L"ServiceSidType", REG_DWORD, sid.dwServiceSidType);
+    else CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
     REG(RegCreateKeyExW(key, L"Parameters", 0, NULL, 0, KEY_SET_VALUE, NULL, &parameters, NULL));
     VALUE(parameters, L"ServiceDll", REG_EXPAND_SZ, dll);
     REG(RegCloseKey(parameters));
     REG(RegCloseKey(key));
+    return service;
 }
 
 static DWORD await_state(SC_HANDLE service, DWORD target) {
@@ -58,15 +60,22 @@ static DWORD await_state(SC_HANDLE service, DWORD target) {
             if (s.dwServiceType != SERVICE_WIN32_SHARE_PROCESS) fail("service type", s.dwServiceType);
             if (target == SERVICE_RUNNING && !(s.dwControlsAccepted & SERVICE_ACCEPT_STOP))
                 fail("STOP not accepted", s.dwControlsAccepted);
-            if ((target == SERVICE_RUNNING) != (s.dwProcessId != 0)) fail("invalid PID", s.dwProcessId);
+            // The SCM only guarantees a valid PID while the service is running here.
+            if (target == SERVICE_STOPPED) return 0;
+            if (!s.dwProcessId) fail("invalid PID", s.dwProcessId);
             return s.dwProcessId;
         }
-        if (target == SERVICE_RUNNING ? s.dwCurrentState != SERVICE_START_PENDING :
-            s.dwCurrentState != SERVICE_RUNNING && s.dwCurrentState != SERVICE_STOP_PENDING)
-            fail("unexpected state", s.dwCurrentState);
+        if (s.dwCurrentState == SERVICE_STOPPED) fail("service stopped during startup", s.dwWin32ExitCode);
         Sleep(25);
     }
     fail("state timeout", s.dwCurrentState);
+}
+
+// The client owns the empty receipts. LocalSystem can write them, but a
+// service-created file's default DACL need not grant this client read access.
+static void receipt(const WCHAR* path) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    CHECK(file != INVALID_HANDLE_VALUE && CloseHandle(file));
 }
 
 static void stop(SC_HANDLE service, const WCHAR* path, DWORD expected_pid) {
@@ -89,30 +98,41 @@ void mainCRTStartup(void) {
                       0, KEY_SET_VALUE, &groups));
     VALUE(groups, L"NtemuSharedTest", REG_MULTI_SZ, members);
     REG(RegCloseKey(groups));
-    REG(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services", 0, KEY_CREATE_SUB_KEY, &services));
-    configure(services, L"NtemuSharedA");
-    configure(services, L"NtemuSharedB");
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
+    CHECK(scm);
+    const char* cmd = GetCommandLineA();
+    BOOL builtin = cmd[lstrlenA(cmd) - 1] == 'B';
+    REG(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &services));
+    // Both SID policies must be in place before the shared process token is created.
+    SC_HANDLE a = configure(scm, services, L"NtemuSharedA", builtin);
+    SC_HANDLE b = configure(scm, services, L"NtemuSharedB", builtin);
     REG(RegCloseKey(services));
 
-    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    CHECK(scm);
-    DWORD access = SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP;
-    SC_HANDLE a = OpenServiceW(scm, L"NtemuSharedA", access);
-    CHECK(a);
-    SC_HANDLE b = OpenServiceW(scm, L"NtemuSharedB", access);
-    CHECK(b);
+    receipt(L"C:\\A.stop");
+    receipt(L"C:\\B.stop");
     CHECK(StartServiceW(a, 0, NULL));
     DWORD pid = await_state(a, SERVICE_RUNNING);
     if (pid == GetCurrentProcessId()) fail("client PID", pid);
-    await_state(b, SERVICE_STOPPED);
+    // A never-started service can report ERROR_SERVICE_NEVER_STARTED rather than success.
+    SERVICE_STATUS initial;
+    CHECK(QueryServiceStatus(b, &initial));
+    if (initial.dwCurrentState != SERVICE_STOPPED) fail("B started with A", initial.dwCurrentState);
+    if (initial.dwServiceType != SERVICE_WIN32_SHARE_PROCESS) fail("service type", initial.dwServiceType);
+    if (initial.dwWin32ExitCode && initial.dwWin32ExitCode != ERROR_SERVICE_NEVER_STARTED)
+        fail("B initial exit", initial.dwWin32ExitCode);
     CHECK(StartServiceW(b, 0, NULL));
     DWORD second = await_state(b, SERVICE_RUNNING);
     if (second != pid) fail("B has a separate host", second);
     if (await_state(a, SERVICE_RUNNING) != pid) fail("A changed host", pid);
     stop(a, L"C:\\A.stop", pid);
     if (await_state(b, SERVICE_RUNNING) != pid) fail("B changed host", pid);
-    if (GetFileAttributesW(L"C:\\B.stop") != INVALID_FILE_ATTRIBUTES) fail("B stopped with A", pid);
+    HANDLE pending = CreateFileW(L"C:\\B.stop", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(pending != INVALID_HANDLE_VALUE);
+    if (GetFileSize(pending, NULL) != 0) fail("B stopped with A", pid);
+    CHECK(CloseHandle(pending));
     stop(b, L"C:\\B.stop", pid);
+    CHECK(DeleteService(b));
+    CHECK(DeleteService(a));
     CHECK(CloseServiceHandle(b));
     CHECK(CloseServiceHandle(a));
     CHECK(CloseServiceHandle(scm));

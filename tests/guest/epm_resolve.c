@@ -16,6 +16,13 @@ typedef struct {
     void *endpoints, *reserved, *interpreter;
     DWORD flags;
 } Client;
+// Fixed Windows interfaces ship protocol endpoint metadata in the client
+// stub. Only the built-in SCM additionally inserts both towers into EPM.
+typedef struct { char *protocol, *endpoint; } Endpoint;
+#ifndef BUILTIN_EPM
+static Endpoint scm_port = {"ncalrpc", "NTSVCS"};
+static Endpoint dns_port = {"ncalrpc", "DNSRESOLVER"};
+#endif
 static Client scm_client = {
     sizeof(Client),
     {0x367abb81, 0x9844, 0x35f1, {0xad,0x32,0x98,0xf0,0x38,0,0x10,3}, 2, 0},
@@ -44,7 +51,11 @@ API I_RpcSendReceive(Message*);
 API I_RpcFreeBuffer(Message*);
 __declspec(dllimport) HANDLE __stdcall OpenSCManagerW(WORD*, WORD*, DWORD);
 void mainCRTStartup(void) {
-    // Demand the System listener before querying its live registration.
+#ifndef BUILTIN_EPM
+    scm_client.count = dns_client.count = 1;
+    scm_client.endpoints = &scm_port;
+    dns_client.endpoints = &dns_port;
+#endif
     CHECK(OpenSCManagerW(0, 0, 1));
     HANDLE binding;
     WORD *input, *output;
@@ -69,9 +80,12 @@ void mainCRTStartup(void) {
     ((DWORD*)m.buffer)[0] = 0;
     ((DWORD*)m.buffer)[1] = 1;
     CHECK(!I_RpcSendReceive(&m));
-    CHECK(m.length == 24 && ((DWORD*)m.buffer)[1] && !((DWORD*)m.buffer)[5]);
+    // Win11's extended OpenSCManager reply includes additional output
+    // fields after the context. The hand-written stub returns only status.
+    CHECK((m.length == 24 || m.length == 64) && ((DWORD*)m.buffer)[1] &&
+          !((DWORD*)m.buffer)[m.length / 4 - 1]);
     I_RpcFreeBuffer(&m);
-    // Resolve the fixed service port through EPM before any direct connection.
+    // Resolve the DNS interface before any direct connection.
     CHECK(!RpcBindingFromStringBindingW(input, &binding));
     CHECK(!RpcEpResolveBinding(binding, &dns_client));
     CHECK(!RpcBindingToStringBindingW(binding, &output));

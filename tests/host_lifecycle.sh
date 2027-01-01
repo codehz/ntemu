@@ -17,7 +17,10 @@ import http.server, shutil, threading
 from pathlib import Path
 
 tmp, binary, guest, autoproxy, support = sys.argv[1:]
-root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
+root = Path(tmp) / 'template'
+subprocess.run(['cp', '-a', '--reflink=auto', Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve(), root], check=True)
+for image in (guest, autoproxy, support + '/epm_resolve.exe'):
+    shutil.copy(image, root)
 instance = Path(tmp) / 'instance'
 private = Path(tmp) / 'ntemu'
 a, b = (tmp + '/' + x + '.sock' for x in 'ab')
@@ -88,11 +91,13 @@ def workers(output, *, crashed=False, dns=False):
 def demanded(keys, service_pid, group):
     system = [key for key in keys if key[0] == 'System']
     children = {('PE', service_pid), *group.values()}
-    check(len(system) == 1 and len(children) == 1 + len(group) and children <= set(keys) and
+    # services.exe is itself a PE child. Only the built-in SCM has a System host.
+    check(len(system) == int(builtin) and len(children) == 1 + len(group) and children <= set(keys) and
           sum(k == 'csr' for k, _ in keys) == 2 and
           len({pid for _, pid in keys}) == len(keys),
           f'service_pid={service_pid} workers={group} hosts={keys}')
-    return system[0]
+    if builtin:
+        return system[0]
 
 
 def ids(kind, sock=a):
@@ -135,13 +140,16 @@ def settle():
 
 def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
     env = dict(os.environ, NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
+    env['NTEMU_NATIVE_SCM'] = '0' if builtin else '1'
     if gate:
         env['LD_PRELOAD'] = support + '/gate.so'
         env['NTEMU_LIFECYCLE_GATE'] = tmp + '/armed'
     if url:
-        args = [autoproxy, url]
+        args = [r'C:\autoproxy.exe', url]
     else:
-        args = [guest, '-' + role] if role else [support + '/epm_resolve.exe']
+        if not builtin and role == '1':
+            role = 'N'  # native client stub carries the fixed SCM endpoint
+        args = [r'C:\scm_lifecycle.exe', '-' + role] if role else [r'C:\epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
         p = subprocess.Popen([executable, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
@@ -174,7 +182,9 @@ def finish(job):
 
 def observation(job=None):
     output = finish(job or launch())
-    match = re.search(r'scm=ok service=ok .*full=ok needed=0 type=(?:16|32) state=4 service_pid=([1-9]\d*)', output)
+    # pcbBytesNeeded is defined for the short buffer, not a successful call.
+    match = re.search(r'scm=ok service=ok .*short=err:122 needed=36 full=ok needed=(?:\d+|unchanged) '
+                      r'type=(?:16|32) state=4 service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
     check('epm:ncalrpc:[NTSVCS]' in output.split(), output)
     return match[1], workers(output)
@@ -207,8 +217,12 @@ def trigger():
     first, epm = observation()
     before = hosts()
     demanded(set(before), first, epm)
-    second = observe()
-    check(first == second and before == hosts(), f'restarted {first}->{second}')
+    second, again = observation()
+    after = hosts()
+    # Unrelated auto-start services may appear while the probes run.
+    check(first == second and epm == again and
+          all(before[key] == after.get(key) for key in (('PE', first), *epm.values())),
+          f'restarted {first}->{second} workers={epm}->{again} hosts={before}->{after}')
     return 'service_pid=' + first
 
 
@@ -464,8 +478,14 @@ def peer():
 
 
 initial = counts()
-for case in (concurrent, trigger, startup, stalled, runtime, split, wsplit, idle, death, peer, settle):
+# Exec denial, the activation gate and generation/dependency recovery target
+# the built-in SCM's demand-start policy, not Windows service recovery.
+faults = (startup, stalled, runtime, split, wsplit)
+for case in (concurrent, trigger, idle, death, peer, *faults, settle):
+    builtin = case in faults
     name = 'no-leftovers' if case == settle else case.__name__
+    if builtin:
+        name = 'builtin-' + name
     try:
         check(initial == (0, 0), f'instance already active: {initial}')
         if case not in (concurrent, settle):

@@ -8,7 +8,9 @@ export NTEMU_ROOT="$work/template" NTEMU_INSTANCE="$work/instance" NTEMU_SERVER=
 cp -a --reflink=auto "$source" "$NTEMU_ROOT"
 cp "$2/shared_service.dll" "$NTEMU_ROOT/Windows/System32/"
 rc=0
-timeout -k 2 40 "$1" --log 0 "$2/shared_svchost.exe" >"$work/output" 2>&1 || rc=$?
+mode=B
+if [ "${NTEMU_NATIVE_SCM:-0}" = 1 ]; then mode=N; fi
+timeout -k 2 40 "$1" --log 0 "$2/shared_svchost.exe" "$mode" >"$work/output" 2>&1 || rc=$?
 if [ "$rc" -ne 0 ] || [ "$(cat "$work/output")" != 'shared svchost ok' ]; then
     echo "FAIL shared svchost (exit $rc)" >&2
     cat "$work/output" >&2

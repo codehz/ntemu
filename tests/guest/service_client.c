@@ -55,7 +55,9 @@ static void check_sessions(DWORD service_pid) {
     typedef DWORD (*Query)(HANDLE, DWORD, void*, DWORD, DWORD*);
     Query query = (Query)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryInformationProcess");
     session = ~0u;
-    CHECK(query && !query(GetCurrentProcess(), 24, &session, sizeof(session), 0));
+    CHECK(query);
+    DWORD status = query(GetCurrentProcess(), 24, &session, sizeof(session), 0);
+    if (status) fail("NtQueryInformationProcess(ProcessSessionInformation)", status);
     if (session != 1) fail("ProcessSessionInformation", session);
     session = WTSGetActiveConsoleSessionId();
     if (session != 1) fail("active console session", session);
@@ -103,6 +105,7 @@ static DWORD await_state(HANDLE service, DWORD target, DWORD expect_type) {
     for (unsigned i = 0; i < 200; ++i) {
         CHECK(QueryServiceStatusEx(service, 0, (BYTE*)&info, sizeof(info), &need));
         Status s = info.status;
+        if (s.state == STOPPED && s.exit == 1066) fail("service-specific exit code", s.specific);
         if (s.state == STOPPED && s.exit) fail("service exit code", s.exit);
         if (s.state == target) {
             if (s.type != expect_type) fail("unexpected service type", s.type);
@@ -239,8 +242,20 @@ void mainCRTStartup(void) {
 
     CHECK(StartServiceW(service, 0, 0));
     WaitServiceStateFn wait_state = load_wait_service_state();
-    if (!wait_state(service, 8 /* SERVICE_RUNNING mask */, 5000, 0))
-        fail("WaitServiceState RUNNING", GetLastError());
+    if (!wait_state(service, 8 /* SERVICE_RUNNING mask */, 5000, 0)) {
+        DWORD error = GetLastError(), need;
+        ProcessStatus info;
+        if (QueryServiceStatusEx(service, 0, (BYTE*)&info, sizeof(info), &need)) {
+            test_out("service_client: last state=");
+            print_number(info.status.state);
+            test_out(" exit=");
+            print_number(info.status.exit);
+            test_out(" specific=");
+            print_number(info.status.specific);
+            test_out("\n");
+        }
+        fail("WaitServiceState RUNNING", error);
+    }
     check_sessions(await_state(service, RUNNING, type));
     check_events();
     if (mode == 'L') {
