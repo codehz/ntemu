@@ -164,9 +164,9 @@ NTSTATUS Tree::init(const std::string& root) {
         d.name = name;
         return baseline_.emplace(id, std::move(d)).first->second;
     };
-    add_synthetic(kRegistry, 0, u"REGISTRY");
-    add_synthetic(kMachine, kRegistry, u"MACHINE");
-    add_synthetic(kUser, kRegistry, u"USER");
+    add_synthetic(kRegistry, 0, u"REGISTRY").security = namespace_key_security();
+    add_synthetic(kMachine, kRegistry, u"MACHINE").security = namespace_key_security();
+    add_synthetic(kUser, kRegistry, u"USER").security = namespace_key_security();
     baseline_.at(kRegistry).children.emplace(fold(u"Machine"), kMachine);
     baseline_.at(kRegistry).children.emplace(fold(u"User"), kUser);
 

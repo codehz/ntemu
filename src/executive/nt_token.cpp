@@ -47,6 +47,11 @@ std::shared_ptr<Token> make_logon_token(const LogonToken& data, u32 session) {
     t->state.available_groups = data.available_groups;
     t->state.privileges = data.privileges;
     t->state.available_privileges = data.available_privileges;
+    if (data.service_sid[0]) {
+        t->state.service_sid = data.service_sid;
+        t->state.groups |= cm::service_group;
+        t->state.available_groups |= cm::service_group;
+    }
     return t;
 }
 
@@ -80,9 +85,11 @@ static cm::Subject subject_of(Token& token) {
     auto state = token.snapshot();
     u32 parts[2]{};
     std::memcpy(parts, token.logon_sid + 12, sizeof(parts));
-    return {state.groups, state.privileges, token.user_sid_len == sizeof(kLocalSystemSid) &&
-            !std::memcmp(token.user_sid, kLocalSystemSid, sizeof(kLocalSystemSid)),
-            (u64(parts[0]) << 32) | parts[1]};
+    const bool builtin = token.user_sid_len == sizeof(kLocalSystemSid) &&
+                         !std::memcmp(token.user_sid, kLocalSystemSid, 8);
+    const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20) ? token.user_sid[8] : 0;
+    return {state.groups, state.privileges, builtin && !std::memcmp(token.user_sid, kLocalSystemSid, 12),
+            (u64(parts[0]) << 32) | parts[1], account, state.service_sid};
 }
 
 cm::Subject cm::effective_subject() {
@@ -121,9 +128,11 @@ static NTSTATUS put_privileges(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled
     return st::SUCCESS;
 }
 
-static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid = nullptr) {
+static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid = nullptr,
+                           std::span<const u8> service_sid = {}) {
     auto group_sid = [&](u32 index) -> std::span<const u8> {
         if ((1u << index) == cm::logon_group) return {logon_sid, 20};
+        if ((1u << index) == cm::service_group) return service_sid;
         return cm::group_sids[index];
     };
     u32 count = std::popcount(mask);
@@ -274,7 +283,7 @@ NTSYS(NtQueryInformationToken) {
             auto state = tok->snapshot();
             u32 mask = state.available_groups;
             if (cls == 28) mask &= cm::logon_group;
-            return put_groups(buf, len, ret, mask, state.groups, tok->logon_sid);
+            return put_groups(buf, len, ret, mask, state.groups, tok->logon_sid, state.service_sid);
         }
         case 11: // TokenRestrictedSids: no restricting SID list on these tokens.
             return put_groups(buf, len, ret, 0, 0);
@@ -462,6 +471,8 @@ NTSYS(NtAdjustGroupsToken) {
             }
             if (bit == cm::logon_group && (size != sizeof(tok->logon_sid) ||
                 std::memcmp(gp<void>(entry.sid), tok->logon_sid, size))) bit = 0;
+            if (!bit && size == tok->state.service_sid.size() &&
+                !std::memcmp(gp<void>(entry.sid), tok->state.service_sid.data(), size)) bit = cm::service_group;
             if (!(tok->state.available_groups & bit)) s = not_all_assigned;
             else if (entry.attributes & 4) next |= bit;
             else if (bit != 8) return 0xc000005d;  // STATUS_CANT_DISABLE_MANDATORY
@@ -471,7 +482,7 @@ NTSYS(NtAdjustGroupsToken) {
     if (previous) {
         if (!c.arg(5)) return st::ACCESS_VIOLATION;
         auto status = put_groups(previous, c.arg32(3), gp<u32>(c.arg(5)), next ^ tok->state.groups,
-                                 tok->state.groups, tok->logon_sid);
+                                 tok->state.groups, tok->logon_sid, tok->state.service_sid);
         if (!ok(status)) return status;
     }
     if (next != tok->state.groups) tok->modified_id = client().allocate_luid();
@@ -694,7 +705,9 @@ NTSYS(NtCreateTokenEx) {
     auto s = capture_sid(*gp<u64>(c.arg(6)), data.sid, sizeof(data.sid), user_len);
     if (!ok(s)) return s;
     const u32 prefix[] = {0x501, 0x05000000, 21};
-    if (user_len != sizeof(data.sid) || std::memcmp(data.sid, prefix, sizeof(prefix))) return st::NOT_SUPPORTED;
+    data.kind = kind;
+    if (!(user_len == 12 && data.service_account()) &&
+        (user_len != sizeof(data.sid) || std::memcmp(data.sid, prefix, sizeof(prefix)))) return st::NOT_SUPPORTED;
     if (!c.arg(7) || !vm.readable(c.arg(7), 4)) return st::ACCESS_VIOLATION;
     u32 group_count = *gp<u32>(c.arg(7));
     if (group_count > 1024 || !vm.readable(c.arg(7), 8 + group_count * sizeof(TokenGroup)))
@@ -753,7 +766,6 @@ NTSYS(NtCreateTokenEx) {
     if (c.arg(15) && !vm.readable(c.arg(15), 8)) return st::ACCESS_VIOLATION;
     if (!c.arg(16) || !vm.readable(c.arg(16), 16)) return st::ACCESS_VIOLATION;
     data.token_id = client().allocate_luid();
-    data.kind = kind;
     data.level = kind == 2 ? level : 0;
     u64 id = 0;
     s = client().issue_logon(data, id);

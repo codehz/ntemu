@@ -188,6 +188,11 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         // token. A service may instead be impersonating the console user.
         if (r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
             return fail(st::ACCESS_DENIED);
+        if (r.subject.service_account) {
+            const auto& sender = *srv.ss.procs.at(conn.pid);
+            if (r.subject.system || !sender.logon || sender.logon->service_account() != r.subject.service_account ||
+                sender.logon->service_sid != r.subject.service_sid) return fail(st::ACCESS_DENIED);
+        }
         if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
         if (r.transaction) {
             NTSTATUS status;

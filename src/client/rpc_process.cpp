@@ -325,7 +325,7 @@ NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, bool& dr
 }
 
 NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16string& image,
-                                      const std::u16string& args, u32 account, u32& pid, int& fd) {
+                                      const std::u16string& args, u32 account, u32 sid_type, u32& pid, int& fd) {
     pid = 0;
     fd = -1;
     if (name.empty() || name.size() > 256 || name.find(u'\0') != name.npos || image.size() > 32764 ||
@@ -337,6 +337,7 @@ NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16
     out.wstr(image);
     out.wstr(args);
     out.w32(account);
+    out.w32(sid_type);
     std::vector<u8> rsp;
     call(Op::LaunchService, out.b, rsp, -1, &fd);
     BufIn in(rsp);

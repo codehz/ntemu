@@ -295,7 +295,7 @@ u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, c
     process.handles = instance.handles;
     process.name = config.name;
     process.split_host = !args.empty(); // validated svchost -s, irrespective of configured Type
-    auto s = client().launch_service(config.name, image, args, account, process.pid, process.exit_fd);
+    auto s = client().launch_service(config.name, image, args, account, config.sid_type, process.pid, process.exit_fd);
     if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
     process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
     process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

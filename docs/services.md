@@ -39,7 +39,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。支持内建账户 LocalSystem、LocalService 和 NetworkService。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
 - **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 在启动 `Dnscache` 前等待 NSI 报告运行；`Afd` 和 `nsiproxy` 由内核设备提供，RpcSs 依赖目前只确保本地端点映射可用。旧安装需重新提取包含 `svchost.exe`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
 - **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。
-  每个实例都由 Session 0 登录客户端通过原版 `LogonUserW` 完成本地 Administrator 交互登录。应用及其子进程使用 LSASS 签发的身份；登录失败时不启动应用。服务仍在 Session 0 使用各自的服务账户。
+  每个实例由 Session 0 登录客户端通过原版 `LogonUserW` 完成 LocalService、NetworkService 的服务登录及本地 Administrator 的交互登录。服务启动时使用对应的 LSASS 签发令牌，应用及其子进程使用桌面身份。登录失败时不启动应用。
 - **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
   KeyIso 与客户端之间的同登录内存保护只在同一个 ntemu server 内有效。目前每个 server 只有一个桌面登录，不支持同一账户的多个独立登录会话。
 - **限制**：不支持同一进程合并多个服务、驱动启动、自定义账户密码、额外启动参数或 Windows 服务状态变更通知。能枚举服务不代表已安装其 DLL 和全部依赖，也不代表任意原生端点都接受停止控制。

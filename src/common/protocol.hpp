@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 20; // LaunchService carries name, arguments and account RID.
+constexpr u32 kProtocolVersion = 21; // Service identities in launch, token and CM requests.
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
@@ -165,7 +165,7 @@ enum class Op : u32 {
     ReadProxy = 91,
     // Empty SCM request: status, u32 drain flag, (u32 pid, u64 generation) per endpoint and one eventfd.
     WatchEndpoints = 92,
-    LaunchService = 93,     // SCM: service name, DOS image, arguments, account RID -> status, guest pid, exit notification fd
+    LaunchService = 93,     // SCM: name, image, arguments, account RID, SID type -> status, guest pid, exit fd
     TerminateService = 94,  // SCM: guest pid -> status
     SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
     GetConsole = 96,        // guest pid -> status, socket bytes on success

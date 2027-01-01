@@ -109,6 +109,10 @@ void mainCRTStartup(void) {
         n = 64;
         if (!GetComputerNameW(computer, &n)) finish(GetLastError());
         HANDLE token;
+        // LOGON32_LOGON_SERVICE establishes the two well-known logon sessions
+        // in this LSASS instance. Neither account has a user-supplied password.
+        if (!LogonUserW(L"LocalService", L"NT AUTHORITY", 0, 5, 0, &token)) finish(GetLastError());
+        if (!LogonUserW(L"NetworkService", L"NT AUTHORITY", 0, 5, 0, &token)) finish(GetLastError());
         if (!LogonUserW(account, computer, password, 2 /* Interactive */, 2 /* WINNT40 */, &token))
             finish(GetLastError());
         QWORD statistics[7];

@@ -4,6 +4,7 @@
 #include "csr.hpp"
 #include "key_security.hpp"
 #include <sys/mman.h>
+#include <openssl/evp.h>
 
 namespace nt::server {
 
@@ -211,12 +212,14 @@ void Server::finish_account() {
         auto fd = ::open((system_root + "/../account.sid").c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd >= 0 && ::write(fd, result.sid, sizeof(result.sid)) == sizeof(result.sid)) account_status = st::SUCCESS;
         close_fd(fd);
-    } else if (candidate && candidate->kind == 1 && candidate->authentication_id == result.authentication_id &&
+    } else if (service_logons[0] && service_logons[1] && candidate && candidate->kind == 1 &&
+               candidate->authentication_id == result.authentication_id &&
                !std::memcmp(candidate->sid, result.sid, sizeof(result.sid)) &&
                std::ranges::equal(candidate->sid, cm::profile_sid())) {
         desktop_logon = candidate;
         account_status = st::SUCCESS;
     }
+    if (account_status != st::SUCCESS) service_logons = {};
     candidate.reset();
 }
 
@@ -229,6 +232,8 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
             close_fd(service_control);
         if (is_logon(host.pid)) finish_account();
         if (lsa) {
+            service_logons = {};
+            candidate.reset();
             if (desktop_logon) {
                 desktop_logon.reset();
                 account_status = host.draining ? st::PENDING : st::ACCESS_DENIED;
@@ -622,18 +627,42 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             wire::CreateProcess<> req{};
             u32 account = 0;
+            std::shared_ptr<const LogonToken> service_token;
             std::u16string service_name;
             if (service) {
                 service_name = in.rstr();
                 req.image = in.rstr();
                 auto args = in.rstr();
                 account = in.r32();
+                auto sid_type = in.r32();
                 if (!in.ok || in.at != in.n || service_name.empty() || service_name.size() > 256 ||
                     service_name.find(u'\0') != service_name.npos || !service_image(req.image) ||
                     args.find(u'\0') != args.npos || req.image.size() + args.size() > 32763 ||
                     (account != 18 && account != 19 && account != 20)) {
                     reply_status(conn, st::INVALID_PARAMETER);
                     break;
+                }
+                if (account != 18 && !service_logons[account - 19]) {
+                    reply_status(conn, 0xc000005f); // STATUS_NO_SUCH_LOGON_SESSION
+                    break;
+                }
+                if (sid_type > 1 || (sid_type && account == 18)) {
+                    reply_status(conn, st::NOT_SUPPORTED);
+                    break;
+                }
+                if (account != 18) service_token = service_logons[account - 19];
+                if (sid_type == 1) {
+                    // SERVICE_SID_TYPE_UNRESTRICTED: S-1-5-80 followed by the
+                    // SHA-1 of the uppercase UTF-16 service name, without NUL.
+                    auto token = std::make_shared<LogonToken>(*service_token);
+                    auto name = upcase(service_name);
+                    token->service_sid = {1, 6, 0, 0, 0, 0, 0, 5, 80};
+                    if (!EVP_Digest(name.data(), name.size() * 2, token->service_sid.data() + 12,
+                                    nullptr, EVP_sha1(), nullptr)) {
+                        reply_status(conn, st::UNSUCCESSFUL);
+                        break;
+                    }
+                    service_token = std::move(token);
                 }
                 req.cmdline = u"\"" + req.image + u"\"";
                 if (!args.empty()) req.cmdline += u" " + args;
@@ -738,10 +767,15 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[1] = console.output.value;
             ps->boot_std[2] = console.error.value;
             if (service) {
-                ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
-                ps->identity[8] = static_cast<u8>(account);
                 ps->account = account;
-                ps->authentication_id = account == 19 ? 0x3e5 : account == 20 ? 0x3e4 : 0x3e7;
+                if (account == 18) {
+                    ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
+                    ps->authentication_id = 0x3e7;
+                } else {
+                    ps->logon = std::move(service_token);
+                    ps->identity.assign(ps->logon->sid, ps->logon->sid + 12);
+                    ps->authentication_id = ps->logon->authentication_id;
+                }
                 LOG_TRACE("[scm] service pid=%llu account=%u command=%s", (unsigned long long)pid, account,
                           narrow(cmdline).c_str());
             } else {

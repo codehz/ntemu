@@ -6,6 +6,8 @@
 
 #include "nt.hpp"
 
+#include <array>
+
 namespace nt::cm {
 
 // Request-time token snapshot; never persisted as part of a descriptor.
@@ -13,6 +15,8 @@ struct Subject {
     u32 groups = 15, privileges = 1u << 23;
     bool system = false;
     u64 logon_id = 0;
+    u8 service_account = 0;
+    std::array<u8, 32> service_sid{};
 };
 
 using NameView = std::u16string_view;

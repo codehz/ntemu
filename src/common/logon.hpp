@@ -1,6 +1,8 @@
 // Server snapshots are immutable. Local token handles retain separate adjustment state.
 #pragma once
 #include "nt.hpp"
+#include <cstring>
+#include <array>
 
 namespace nt {
 // Fixed-size token projection for a local account. No guest pointers or
@@ -14,6 +16,17 @@ struct LogonToken {
     u8 sid[28], logon_sid[20];
     u64 origin;
     u32 session, integrity;
+    std::array<u8, 32> service_sid{};
+
+    // A service logon has a shorter SID than a SAM account. Validate the
+    // entire well-known SID and LUID pair, not just the last subauthority.
+    u32 service_account() const {
+        constexpr u8 prefix[] = {1, 1, 0, 0, 0, 0, 0, 5};
+        if (kind != 1 || std::memcmp(sid, prefix, sizeof(prefix)) || sid[9] || sid[10] || sid[11]) return 0;
+        if ((sid[8] == 19 && authentication_id == 0x3e5) ||
+            (sid[8] == 20 && authentication_id == 0x3e4)) return sid[8];
+        return 0;
+    }
 };
-static_assert(sizeof(LogonToken) == 104);
+static_assert(sizeof(LogonToken) == 136);
 }

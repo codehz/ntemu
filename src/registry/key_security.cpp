@@ -124,6 +124,7 @@ bool load(View v, SD& sd) {
 
 bool member(View sid, Subject subject, View user) {
     if (same(sid, user)) return true;
+    if (subject.service_sid[0] && same(sid, subject.service_sid)) return true;
     if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), logon_prefix, sizeof(logon_prefix))) {
         return (subject.groups & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
                get<u32>(sid, 16) == u32(subject.logon_id);
@@ -198,6 +199,10 @@ std::u16string sid_text(std::span<const u8> sid) {
 }
 
 View subject_sid(Subject subject) {
+    static constexpr u8 local[] = {1,1,0,0,0,0,0,5,19,0,0,0};
+    static constexpr u8 network[] = {1,1,0,0,0,0,0,5,20,0,0,0};
+    if (subject.service_account == 19) return local;
+    if (subject.service_account == 20) return network;
     return subject.system ? View(kLocalSystemSid) : profile_sid();
 }
 
@@ -214,6 +219,13 @@ NTSTATUS single_allow_sid(const Bytes& v, u32 required, Bytes& sid) {
     if (ace[0] || ace[1] || get<u32>(ace, 4) != required) return st::NOT_SUPPORTED;
     sid.assign(ace.begin() + 8, ace.begin() + 8 + sid_size(ace.subspan(8)));
     return st::SUCCESS;
+}
+
+Bytes namespace_key_security() {
+    // Namespace containers are readable; individual hives retain their
+    // image ACLs. This ACE does not propagate to children.
+    const auto profile = profile_sid();
+    return pack({present, profile, profile, {}, default_acl(profile, key_mapping.all, key_mapping.read)});
 }
 
 const Bytes& default_file_security() {

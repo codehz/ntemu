@@ -45,6 +45,7 @@ struct Server {
     std::map<Identity, Reservation> hosts;
     std::shared_ptr<const LogonToken> desktop_logon;
     std::shared_ptr<const LogonToken> candidate;
+    std::array<std::shared_ptr<const LogonToken>, 2> service_logons; // LocalService, NetworkService
     bool provisioning = false;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
