@@ -204,7 +204,7 @@ enum class Op : u32 {
     ReadLogon = 129,
     EnsureDesktop = 130,
     SetTokenPolicy = 131,
-    ServiceDemand = 132, // SCM: listen (slot 0); EPM: request service slot -> one-shot PID socket
+    ServiceDemand = 132, // slot 0: SCM listen; UINT32_MAX + UUID: EPM trigger; otherwise reserved slot
     NsiWatch = 133, // NSI device: module/table -> subscription lifetime fd
 };
 

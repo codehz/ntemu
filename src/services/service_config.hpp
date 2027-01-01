@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,5 +27,21 @@ u32 remove_service(const std::u16string& name);
 u32 read_service(std::u16string_view name, ServiceConfig& out);
 bool svchost_member(const std::u16string& group, const std::u16string& service);
 u32 list_services(std::vector<ServiceConfig>& out);
+
+class RpcTriggers {
+public:
+    using Uuid = std::array<u32, 4>;
+    RpcTriggers() = default;
+    RpcTriggers(const RpcTriggers&) = delete;
+    RpcTriggers& operator=(const RpcTriggers&) = delete;
+    ~RpcTriggers();
+    std::u16string lookup(const Uuid& id);
+private:
+    void clear();
+    bool load();
+    std::map<Uuid, std::u16string> services_;
+    u64 root_ = 0;
+    int watch_ = -1;
+};
 
 }  // namespace nt

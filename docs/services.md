@@ -22,6 +22,8 @@ Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表�
 
 PE 服务也可以用 `RpcEpRegisterW` 和 `RpcEpUnregister` 发布和撤销本地端点。支持无对象 UUID 的 NDR32 `ncalrpc` 绑定，按接口和版本精确匹配，返回一个存活端点。登记者必须拥有监听端口，端口关闭或进程退出后原登记失效，同名新端口需要重新登记。不能覆盖表中的保留接口。
 
+本地 RPC 查找不到已登记端点时，SCM 从实例的 `Services\<服务名>\TriggerInfo` 读取按接口 UUID 启动的网络端点触发器。只匹配启动操作、RPC 接口子类型和完整 UUID；带对象 UUID 的复合条件不匹配无对象的请求。服务必须实际登记请求的接口版本，SCM 报告的运行进程必须持有该端点。KeyIso 的两个触发接口都能冷启动服务，第三个接口只在服务运行时可用。
+
 ### LRPC 请求如何分发
 
 普通 ALPC 承载跨进程请求，没有进程内 `LocalRpcPort` 回退。kernel server 管理端口、队列和进程，不解码服务方法。LSASS 的请求由 Windows RPC 运行时分派。对原生宿主，[宿主循环](../src/host/host.cpp)接受连接、收发消息并处理延迟回复；[LRPC 编解码](../src/rpc/lrpc.cpp)检查消息长度、类型、接口和语法；[关联分发](../src/rpc/association.cpp)根据绑定和方法号选择处理函数。服务按支持的 NDR32 布局解码，不意味着任意 RPC 接口或传输语法都能使用。

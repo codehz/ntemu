@@ -34,23 +34,21 @@ static void fail(const char* label, DWORD code) {
     test_fail(text, 1);
 }
 #define CHECK(x) do { if (!(x)) fail(#x ": ", GetLastError()); } while (0)
-static void resolve(DWORD expected) {
-    for (unsigned i = 0; i < 3; ++i) {
-        static struct {
-            DWORD size;
-            Syntax iface, transfer;
-            void* dispatch;
-            DWORD count;
-            void *endpoints, *reserved, *interpreter;
-            DWORD flags;
-        } client = {sizeof(client), {0}, {{0x8a885d04, 0x11c91ceb, 0x0008e89f, 0x6048102b}, 2}};
-        client.iface = interfaces[i];
-        HANDLE binding;
-        CHECK(!RpcBindingFromStringBindingW(L"ncalrpc:", &binding));
-        DWORD result = RpcEpResolveBinding(binding, &client);
-        if (result != expected) fail("RpcEpResolveBinding: ", result);
-        CHECK(!RpcBindingFree(&binding));
-    }
+static void resolve(unsigned i, DWORD expected) {
+    static struct {
+        DWORD size;
+        Syntax iface, transfer;
+        void* dispatch;
+        DWORD count;
+        void *endpoints, *reserved, *interpreter;
+        DWORD flags;
+    } client = {sizeof(client), {0}, {{0x8a885d04, 0x11c91ceb, 0x0008e89f, 0x6048102b}, 2}};
+    client.iface = interfaces[i];
+    HANDLE binding;
+    CHECK(!RpcBindingFromStringBindingW(L"ncalrpc:", &binding));
+    DWORD result = RpcEpResolveBinding(binding, &client);
+    if (result != expected) fail("RpcEpResolveBinding: ", result);
+    CHECK(!RpcBindingFree(&binding));
 }
 static void wait_state(HANDLE service, DWORD state) {
     Status status;
@@ -94,10 +92,14 @@ void mainCRTStartup(void) {
     CHECK(scm);
     HANDLE service = OpenServiceW(scm, L"KeyIso", 0x34);
     CHECK(service);
-    CHECK(StartServiceW(service, 0, 0));
+    wait_state(service, 1);
+    resolve(2, 1753); // Registered by KeyIso, but not a start trigger.
+    wait_state(service, 1);
+    resolve(0, 0);
     wait_state(service, 4);
     test_out("KeyIso running\n");
-    resolve(0);
+    resolve(1, 0);
+    resolve(2, 0);
     test_out("KeyIso endpoints ok\n");
     HANDLE ncrypt = LoadLibraryW(L"ncrypt.dll");
     CHECK(ncrypt);
@@ -112,7 +114,13 @@ void mainCRTStartup(void) {
     Status status;
     CHECK(ControlService(service, 1, &status));
     wait_state(service, 1);
-    resolve(1753);
+    resolve(2, 1753);
+    resolve(1, 0); // Second TriggerInfo entry must start a fresh generation.
+    wait_state(service, 4);
+    resolve(0, 0);
+    CHECK(ControlService(service, 1, &status));
+    wait_state(service, 1);
+    resolve(2, 1753);
     CHECK(CloseServiceHandle(service) && CloseServiceHandle(scm));
     test_out("KeyIso stopped\n");
     ExitProcess(0);

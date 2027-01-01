@@ -222,12 +222,18 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
         if (!fixed && endpoint.empty()) {
             std::erase_if(entries, [&](const auto& e) { return e.interface == iface && listener(e) != e.port; });
             for (const auto& e : entries) {
-                if (e.interface == iface && (!slot || service_pid == e.owner) &&
+                if (e.interface == iface && ((!slot && !service_pid) || service_pid == e.owner) &&
                     (server_sid.empty() || listener(e, server_sid) == e.port)) {
                     endpoint = e.endpoint;
                     break;
                 }
             }
+        }
+        // TriggerInfo describes RPC interface arrival, not a listener. Ask
+        // SCM only on a miss, then require this generation's registration.
+        if (!slot && endpoint.empty() && !service_pid) {
+            demand_fd = client().service_channel(UINT32_MAX, iface.data);
+            if (demand_fd >= 0) return st::PENDING;
         }
         match = !endpoint.empty();
     }

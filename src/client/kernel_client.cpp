@@ -182,10 +182,11 @@ NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
     return st::UNSUCCESSFUL;
 }
 
-int KernelClient::service_channel(u32 slot) {
+int KernelClient::service_channel(u32 slot, std::span<const u32> uuid) {
     if (slot && ensure_endpoint(u"\\RPC CONTROL\\NTSVCS") != st::SUCCESS) return -1;
     BufOut out;
     out.w32(slot);
+    for (u32 word : uuid) out.w32(word);
     std::vector<u8> response;
     int fd = -1;
     call(Op::ServiceDemand, out.b, response, -1, &fd);

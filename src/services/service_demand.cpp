@@ -3,6 +3,7 @@
 #include "service_runtime.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "host.hpp"
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -16,7 +17,7 @@ void ServiceDemands::Start::finish(u32 result) {
 }
 
 ServiceDemands::~ServiceDemands() {
-    for (auto& start : starts_) start.finish(0);
+    for (auto& [name, start] : starts_) start.finish(0);
     if (channel_ >= 0) ::close(channel_);
 }
 
@@ -33,46 +34,59 @@ bool ServiceDemands::monitor(ServiceRuntime& runtime, std::vector<pollfd>& waits
         std::vector<u8> body;
         int reply;
         if (!proto::recv_message(channel_, op, body, reply)) return false;
-        const u32 slot = proto::BufIn(body).r32();
-        if (op != proto::Op::ServiceDemand || !slot || slot > starts_.size() || reply < 0) {
+        proto::BufIn in(body);
+        const u32 slot = in.r32();
+        std::u16string name;
+        if (slot == UINT32_MAX) {
+            RpcTriggers::Uuid id;
+            for (auto& word : id) word = in.r32();
+            if (in.ok) name = triggers_.lookup(id);
+        } else if (slot && slot <= std::size(service_interfaces)) name = service_interfaces[slot - 1].name;
+        if (op != proto::Op::ServiceDemand || !in.ok || in.at != in.n || reply < 0) {
             if (reply >= 0) ::close(reply);
             return false;
         }
-        auto& start = starts_[slot - 1];
-        const auto name = service_interfaces[slot - 1].name;
-        if (start.replies.size() >= 256) ::close(reply);
-        else if (!start.replies.empty()) start.replies.push_back(reply);
-        else {
-            auto status = runtime.status(name, 0);
-            u32 error = runtime.check_delete(name);
-            std::shared_ptr<ServiceRuntime::Activation> pending;
-            if (!error && status[1] == 1) {
-                ServiceConfig config;
-                error = read_service(name, config);
-                if (!error) error = runtime.start(config, true, pending);
-                status = runtime.status(name, 0);
-            }
-            if (error) {
-                LOG_TRACE("[scm] demand %s failed: %u", narrow(name).c_str(), error);
+        if (name.empty()) {
+            ::close(reply);
+        } else {
+            auto& start = starts_[name];
+            if (start.replies.size() >= 256)
                 ::close(reply);
-            } else if (status[1] != 2 && status[1] != 4) {
-                ::close(reply);
-            } else {
-                start.pid = status[7];
-                start.deadline = Clock::now() + std::chrono::seconds(10);
+            else if (!start.replies.empty())
                 start.replies.push_back(reply);
+            else {
+                auto status = runtime.status(name, 0);
+                u32 error = runtime.check_delete(name);
+                std::shared_ptr<ServiceRuntime::Activation> pending;
+                if (!error && status[1] == 1) {
+                    ServiceConfig config;
+                    error = read_service(name, config);
+                    if (!error) error = runtime.start(config, true, pending);
+                    status = runtime.status(name, 0);
+                }
+                if (error) {
+                    LOG_TRACE("[scm] demand %s failed: %u", narrow(name).c_str(), error);
+                    ::close(reply);
+                } else if (status[1] != 2 && status[1] != 4) {
+                    ::close(reply);
+                } else {
+                    start.pid = status[7];
+                    start.deadline = Clock::now() + std::chrono::seconds(10);
+                    start.replies.push_back(reply);
+                }
             }
         }
     }
     waits.push_back(listen);
-    for (size_t i = 0; i < starts_.size(); ++i) {
-        auto& start = starts_[i];
-        if (start.replies.empty()) continue;
-        auto status = runtime.status(service_interfaces[i].name, 0);
+    std::erase_if(starts_, [&](auto& entry) {
+        auto& [name, start] = entry;
+        if (start.replies.empty()) return true;
+        auto status = runtime.status(name, 0);
         if ((start.pid && status[7] != start.pid) || Clock::now() >= start.deadline) start.finish(0);
         else if (status[1] == 2) start.pid = status[7];
         else start.finish(status[1] == 4 ? status[7] : 0);
-    }
+        return start.replies.empty();
+    });
     return true;
 }
 } // namespace nt

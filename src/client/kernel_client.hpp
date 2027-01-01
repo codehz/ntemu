@@ -292,7 +292,7 @@ public:
                                      u32 console_flags, u32 console_group);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_endpoint(const std::u16string& name);
-    int service_channel(u32 slot);
+    int service_channel(u32 slot, std::span<const u32> uuid = {});
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);

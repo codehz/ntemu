@@ -2,6 +2,9 @@
 
 #include <cstring>
 #include <utility>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "cm_rpc.hpp"
 #include "kernel_client.hpp"
@@ -209,7 +212,118 @@ u32 load(u64 root, cm::NameView name, ServiceConfig& config, bool summary) {
     if (config.dll.empty()) return key.text(u"ServiceDll", config.dll);
     return 0;
 }
+
+// SERVICE_TRIGGER_DATA_TYPE_STRING is stored as binary UTF-16, not REG_SZ.
+// Object-qualified interface strings cannot match a nil-object lookup.
+bool rpc_uuid(const RegValue& data, RpcTriggers::Uuid& id) {
+    char16_t text[37];
+    if (data.type != 3 || data.data.size() != sizeof(text)) return false;
+    std::memcpy(text, data.data.data(), sizeof(text));
+    if (text[36]) return false;
+    constexpr u8 order[] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    size_t at = 0;
+    auto bytes = reinterpret_cast<u8*>(id.data());
+    for (u8 index : order) {
+        if ((at == 8 || at == 13 || at == 18 || at == 23) && text[at++] != '-') return false;
+        u8 value = 0;
+        for (int i = 0; i < 2; ++i) {
+            auto c = text[at++];
+            value <<= 4;
+            if (c >= '0' && c <= '9') value |= c - '0';
+            else if (c >= 'a' && c <= 'f') value |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') value |= c - 'A' + 10;
+            else return false;
+        }
+        bytes[index] = value;
+    }
+    return true;
+}
+
+template<class Visitor>
+bool subkeys(u64 root, Visitor visit) {
+    cm::Request req;
+    req.op = cm::Command::EnumKey;
+    req.key = root;
+    for (; req.index < max_keys; ++req.index) {
+        cm::Reply reply;
+        auto s = cm::call(req, reply);
+        if (s == st::NO_MORE_ENTRIES) return true;
+        if (!ok(s) || !visit(reply.key.name)) return false;
+    }
+    return false;
+}
 }  // namespace
+
+void RpcTriggers::clear() {
+    if (root_) client().release_object(std::exchange(root_, 0));
+    if (watch_ >= 0) ::close(std::exchange(watch_, -1));
+    services_.clear();
+}
+
+RpcTriggers::~RpcTriggers() { clear(); }
+
+bool RpcTriggers::load() {
+    Key root;
+    if (root.open(0, services, enumerate_subkeys | 0x10)) return false;
+    // Arm before enumerating so changes during the scan invalidate the result.
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return false;
+    watch_ = pair[0];
+    cm::Request req;
+    req.op = cm::Command::Watch;
+    req.key = root.object;
+    req.type = 1;
+    req.index = 1; // subtree
+    req.options = 5; // key names and values
+    cm::Reply reply;
+    auto status = cm::call(req, reply, pair[1]);
+    ::close(pair[1]);
+    if (!ok(status)) return false;
+    root_ = std::exchange(root.object, 0);
+    return subkeys(root_, [&](const std::u16string& service) {
+        if (!valid_name(service)) return true;
+        Key info;
+        auto error = info.open(root_, service + u"\\TriggerInfo", enumerate_subkeys);
+        if (error) return error == missing || error == access_denied;
+        return subkeys(info.object, [&](const std::u16string& name) {
+            if (name.empty() || name.find_first_not_of(u"0123456789") != name.npos) return true;
+            Key trigger;
+            u32 type = 0, action = 0;
+            RegValue guid;
+            // RPC_INTERFACE_EVENT_GUID, SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT
+            constexpr Uuid rpc{0xbc90d167, 0x41399470, 0x0bbebaa9, 0x4db7f5bb};
+            if (trigger.open(info.object, name, query_value) || trigger.number(u"Type", type) || type != 6 ||
+                trigger.number(u"Action", action) || action != 1 || trigger.query(u"GUID", guid) ||
+                guid.type != 3 || guid.data.size() != sizeof(rpc) ||
+                std::memcmp(guid.data.data(), rpc.data(), sizeof(rpc))) return true;
+            for (u32 i = 0; i < 64; ++i) {
+                auto index = widen(std::to_string(i));
+                u32 kind = 0;
+                RegValue data;
+                if (trigger.number(u"DataType" + index, kind) || !kind) break;
+                Uuid id;
+                if (kind != 2 || trigger.query(u"Data" + index, data) || !rpc_uuid(data, id)) continue;
+                auto [it, inserted] = services_.try_emplace(id, upcase(service));
+                if (!inserted && it->second != upcase(service)) it->second.clear(); // ambiguous owner
+            }
+            return true;
+        });
+    });
+}
+
+std::u16string RpcTriggers::lookup(const Uuid& id) {
+    auto changed = [&] {
+        pollfd event{watch_, POLLIN, 0};
+        return ::poll(&event, 1, 0) != 0;
+    };
+    if (watch_ >= 0 && changed()) clear();
+    if (watch_ < 0 && (!load() || changed())) {
+        clear();
+        return {};
+    }
+    auto it = services_.find(id);
+    return it == services_.end() ? std::u16string{} : it->second;
+}
 
 bool svchost_member(const std::u16string& group, const std::u16string& service) {
     // The Svchost group is not the service load-order Group.
