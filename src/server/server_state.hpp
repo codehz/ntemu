@@ -393,6 +393,7 @@ struct Conn {
     std::multiset<u64> peer_transactions;
     int fd = -1;
     u64 pid = 0, tid = 0, host_pid = 0;
+    u32 mapper_request = 0; // Last impersonation on this RPC worker connection.
     u64 host_tid = 0;
     std::shared_ptr<Thread> thread;
     bool dead = false;

@@ -3,17 +3,19 @@
 #define INITGUID
 #include <windows.h>
 #include <objbase.h>
+#include <winsvc.h>
 
 static const CLSID clsid = {0xd730a683, 0xe8ed, 0x4dce, {0xb3, 0x30, 0x84, 0x74, 0x36, 0x25, 0x01, 0x35}};
 static HANDLE ready, stop;
 static LONG serial;
 static DWORD apartment_thread;
+static BOOL service_host, service_client;
 
 static void out(const char* text) {
     DWORD n;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text, lstrlenA(text), &n, NULL);
 }
-static void fail(const char* text, DWORD code) {
+static __declspec(noreturn) void fail(const char* text, DWORD code) {
     char hex[] = " 00000000\n";
     for (int i = 8; i; --i, code >>= 4) hex[i] = "0123456789abcdef"[code & 15];
     if (stop) SetEvent(stop);
@@ -34,12 +36,13 @@ static HRESULT WINAPI query(IClassFactory* self, REFIID iid, void** result) {
     retain(self);
     return S_OK;
 }
-static LUID desktop_logon(void) {
+static LUID process_logon(void) {
     HANDLE token;
     DWORD session, size;
     TOKEN_STATISTICS stats;
     CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
-    CHECK(GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size) && session == 1);
+    CHECK(GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size));
+    CHECK(session == (service_host ? 0 : 1));
     CHECK(GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &size));
     CloseHandle(token);
     return stats.AuthenticationId;
@@ -52,7 +55,7 @@ static HRESULT WINAPI create(IClassFactory* self, IUnknown* outer, REFIID iid, v
     IStream* stream;
     HRESULT hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
     if (FAILED(hr)) return hr;
-    LUID logon = desktop_logon();
+    LUID logon = process_logon();
     DWORD data[] = {GetCurrentProcessId(), InterlockedIncrement(&serial), logon.LowPart, logon.HighPart};
     LARGE_INTEGER zero = {0};
     hr = IStream_Write(stream, data, sizeof(data), NULL);
@@ -96,11 +99,16 @@ static void pump(void) {
     }
 }
 
-static void serve(void) {
+static DWORD register_class(void) {
     DWORD cookie;
     HR(CoRegisterClassObject(&clsid, (IUnknown*)&factory, CLSCTX_LOCAL_SERVER,
                              REGCLS_MULTIPLEUSE | REGCLS_SUSPENDED, &cookie));
     HR(CoResumeClassObjects());
+    return cookie;
+}
+
+static void serve(void) {
+    DWORD cookie = register_class();
     CHECK(SetEvent(ready));
     if (apartment_thread) pump();
     else CHECK(WaitForSingleObject(stop, 10000) == WAIT_OBJECT_0);
@@ -146,8 +154,9 @@ static DWORD activate(DWORD sequence) {
         read = sizeof(data);
     } else HR(IStream_Read(stream, data, sizeof(data), &read));
     CHECK(read == sizeof(data) && data[0] && data[0] != GetCurrentProcessId() && data[1] == sequence);
-    LUID logon = desktop_logon();
-    CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
+    LUID logon = process_logon();
+    if (service_client) CHECK(data[2] == 0x3e7 && !data[3] && logon.LowPart != data[2]);
+    else CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
     IStream_Release(stream);
     return data[0];
 }
@@ -236,9 +245,95 @@ static void revoked(void) {
     if (hr != REGDB_E_CLASSNOTREG) fail("revoked class", hr);
 }
 
+static WCHAR service_name[] = L"NtemuComService";
+
+static DWORD WINAPI control(DWORD code, DWORD type, void* data, void* context) {
+    if (code == SERVICE_CONTROL_INTERROGATE) return ERROR_SUCCESS;
+    if (code != SERVICE_CONTROL_STOP) return ERROR_CALL_NOT_IMPLEMENTED;
+    return SetEvent(context) ? ERROR_SUCCESS : GetLastError();
+}
+
+static void WINAPI service_main(DWORD argc, WCHAR** argv) {
+    stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(stop);
+    SERVICE_STATUS_HANDLE handle = RegisterServiceCtrlHandlerExW(service_name, control, stop);
+    CHECK(handle);
+    SERVICE_STATUS status = {SERVICE_WIN32_OWN_PROCESS, SERVICE_START_PENDING, 0, 0, 0, 1, 10000};
+    CHECK(SetServiceStatus(handle, &status));
+    HR(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    DWORD cookie = register_class();
+    status.dwCurrentState = SERVICE_RUNNING;
+    status.dwControlsAccepted = SERVICE_ACCEPT_STOP;
+    status.dwCheckPoint = status.dwWaitHint = 0;
+    CHECK(SetServiceStatus(handle, &status));
+    CHECK(WaitForSingleObject(stop, 15000) == WAIT_OBJECT_0);
+    HR(CoRevokeClassObject(cookie));
+    CoUninitialize();
+    status.dwCurrentState = SERVICE_STOPPED;
+    status.dwControlsAccepted = 0;
+    CHECK(SetServiceStatus(handle, &status));
+    CloseHandle(stop);
+}
+
+static DWORD service_state(SC_HANDLE service, DWORD expected) {
+    SERVICE_STATUS_PROCESS s;
+    DWORD size;
+    for (int i = 0; i < 200; ++i) {
+        CHECK(QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&s, sizeof(s), &size));
+        if (s.dwCurrentState == SERVICE_STOPPED && s.dwWin32ExitCode) fail("service exit", s.dwWin32ExitCode);
+        if (s.dwCurrentState == expected) return s.dwProcessId;
+        CHECK(s.dwCurrentState != SERVICE_STOPPED);
+        Sleep(25);
+    }
+    fail("service state", s.dwCurrentState);
+}
+
+static void local_service(void) {
+    WCHAR image[MAX_PATH + 16] = L"\"";
+    DWORD n = GetModuleFileNameW(NULL, image + 1, MAX_PATH);
+    CHECK(n && n < MAX_PATH);
+    lstrcpyW(image + n + 1, L"\" --host");
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);
+    CHECK(scm);
+    // No SERVICE_START on the client handle: COM must go through SCM itself.
+    SC_HANDLE service = CreateServiceW(scm, service_name, service_name,
+        SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE, SERVICE_WIN32_OWN_PROCESS,
+        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, image, NULL, NULL, NULL, NULL, NULL);
+    CHECK(service);
+    SERVICE_SID_INFO sid = {1 /* SERVICE_SID_TYPE_UNRESTRICTED */};
+    CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
+    HKEY cls, app;
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
+    set_string(cls, L"AppID", APP_ID);
+    RegCloseKey(cls);
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, app_key, &app));
+    set_string(app, L"LocalService", service_name);
+    RegCloseKey(app);
+    SERVICE_STATUS status;
+    CHECK(QueryServiceStatus(service, &status));
+    CHECK(status.dwCurrentState == SERVICE_STOPPED && status.dwWin32ExitCode == ERROR_SERVICE_NEVER_STARTED);
+    DWORD pid = activate(1);
+    CHECK(service_state(service, SERVICE_RUNNING) == pid);
+    CHECK(activate(2) == pid);
+    CHECK(ControlService(service, SERVICE_CONTROL_STOP, &status));
+    service_state(service, SERVICE_STOPPED);
+    CHECK(DeleteService(service));
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, app_key));
+    revoked();
+}
+
 void mainCRTStartup(void) {
     const WCHAR* args = GetCommandLineW();
     DWORD length = lstrlenW(args);
+    if (length >= 7 && !lstrcmpiW(args + length - 7, L" --host")) {
+        service_host = TRUE;
+        SERVICE_TABLE_ENTRYW table[] = {{service_name, service_main}, {NULL, NULL}};
+        CHECK(StartServiceCtrlDispatcherW(table));
+        ExitProcess(0);
+    }
     BOOL server = length >= 11 && !lstrcmpiW(args + length - 11, L" -Embedding");
     if ((length >= 6 && !lstrcmpiW(args + length - 6, L" --sta")) ||
         (length >= 17 && !lstrcmpiW(args + length - 17, L" --sta -Embedding")))
@@ -248,7 +343,11 @@ void mainCRTStartup(void) {
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
     if (server) serve();
-    else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
+    else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --service")) {
+        service_client = TRUE;
+        local_service();
+        out("com service ok\n");
+    } else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
         surrogate();
         out("com surrogate ok\n");
     } else {

@@ -235,6 +235,8 @@ struct KernelState::Endpoint {
     PortRole role = PortRole::Ordinary;
     std::vector<u8> security;
     std::optional<u16> registration_context;
+    u32 service_origin = 0;
+    std::vector<std::weak_ptr<Process>> activation_callers;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
     struct KernelCalls {
@@ -551,6 +553,19 @@ const ProcState* Server::resolver_client(u64 resolver, u32 message) const {
     return caller->second.get();
 }
 
+const ProcState* Server::registration_client(u64 receiver, u32 message) const {
+    if (!message) return nullptr;
+    const ProcState* source;
+    if (hosts_service(receiver, u"DCOMLAUNCH", 18)) {
+        auto sender = pending_sender(ss, receiver, message, PortRole::Activation);
+        if (!sender) return nullptr;
+        source = resolver_client(sender->owner, sender->requests.at(message).origin);
+    } else source = resolver_client(receiver, message);
+    if (!source || source != service_worker(source->proc->pid) || !source->logon->system_account() ||
+        !(source->logon->groups & ~source->logon->restrictions.deny_only & cm::service_groups)) return nullptr;
+    return source;
+}
+
 const ProcState* Server::activation_client(u64 launcher, u32 message) const {
     if (!hosts_service(launcher, u"DCOMLAUNCH", 18)) return nullptr;
     auto sender = pending_sender(ss, launcher, message, PortRole::Activation);
@@ -836,18 +851,38 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!io.flags && target.package_objects[0] && target.proc->parent_pid == sender.owner &&
             source.logon && target.logon && source.authentication_id == target.authentication_id &&
             sender.security_level == 2 && level == 2) level = 1;
+        if (!io.flags) c.mapper_request = 0;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
-        // RpcSs forwards the activation caller to DcomLaunch and identifies
-        // it to same-logon exporters. Never forward a process handle.
+        // Only the real RpcSs may identify a desktop caller to the service
+        // it selected. Bind the relationship to the listener, not its name.
+        auto listener = ports.find(ep.listener ? io.port : ep.parent);
+        const bool service_port = !io.flags && sender.role == PortRole::Ordinary && sender.security_level == 1 &&
+            listener != ports.end() && listener->second->listener && !listener->second->closed &&
+            listener->second->owner == c.pid && target.logon && target.logon->system_account() &&
+            (target.logon->groups & ~target.logon->restrictions.deny_only & cm::service_groups) && service_worker(c.pid);
+        // Subsequent calls on the exported interface can identify that same
+        // process, never impersonate it or acquire a process handle.
+        if (service_port && level == 1 && std::ranges::any_of(listener->second->activation_callers,
+            [&](const auto& caller) { return caller.lock() == source.proc; })) local = true;
         if (request->second.origin && !io.flags && level == 2 && !source.exited &&
             (sender.role == PortRole::Activation || (sender.security_level == 1 && target.logon &&
-             !target.package_objects[0] && target.proc->session_id != SessionManager::services))) {
+             !target.package_objects[0] && (service_port || target.proc->session_id != SessionManager::services)))) {
             bool launch = sender.role == PortRole::Activation;
             auto user = launch ? activation_client(c.pid, io.id) : resolver_client(sender.owner, request->second.origin);
-            if (!user || (!launch && (user->authentication_id != target.authentication_id ||
-                user->proc->session_id != target.proc->session_id || user->identity != target.identity)))
+            if (launch && !user) user = registration_client(c.pid, io.id);
+            if (!user) return st::ACCESS_DENIED;
+            if (service_port) {
+                if (user->proc->session_id != ss.sessions.active_console_id || user->package_objects[0] ||
+                    user->logon->restrictions.filtered) return st::ACCESS_DENIED;
+                auto& callers = listener->second->activation_callers;
+                std::erase_if(callers, [](const auto& caller) { return caller.expired(); });
+                if (std::ranges::none_of(callers, [&](const auto& caller) { return caller.lock() == user->proc; }))
+                    callers.push_back(user->proc);
+            } else if (!launch && (user->authentication_id != target.authentication_id ||
+                user->proc->session_id != target.proc->session_id || user->identity != target.identity))
                 return st::ACCESS_DENIED;
+            if (launch) c.mapper_request = io.id;
             io.sid = user->identity;
             io.security_level = launch ? 2 : 1;
             io.id = user->proc->session_id;
@@ -902,6 +937,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             io.context = sender.owner;
             return st::SUCCESS;
         }
+        c.mapper_request = sender.role == PortRole::Mapper && level == 2 ? io.id : 0;
+        if (c.mapper_request && !sender.service_origin && source.logon && source.logon->system_account() &&
+            service_worker(sender.owner)) peer->second->service_origin = io.id;
         io.sid = source.identity;
         io.security_level = level;
         io.id = source.proc->session_id;
@@ -1163,6 +1201,14 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto& t = ep.requests[io.id];
             t.sender_tid = c.tid;
             if (ep.owner == c.pid && io.context <= UINT32_MAX) t.origin = io.context;
+            // RpcSs caches the token from its first resolver call. For a
+            // nested service lookup, require a new pending call on that very
+            // same connection; the cached message alone conveys no rights.
+            if (ep.role == PortRole::Activation && t.origin && c.mapper_request && c.mapper_request != t.origin) {
+                auto caller = pending_sender(ss, c.pid, c.mapper_request, PortRole::Mapper);
+                if (caller && caller->service_origin == t.origin && registration_client(c.pid, c.mapper_request))
+                    t.origin = c.mapper_request;
+            }
             if (ep.registration_context && ep.owner == c.pid && ep.role == PortRole::Mapper) {
                 auto req = lrpc::parse_request(msg->msg.data);
                 if (req && req->opnum == 2) {
