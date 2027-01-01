@@ -28,7 +28,8 @@ std::u16string launch_image(const std::string& program) {
 }  // namespace
 
 bool parse_launch(const control::Packet& packet, LaunchSpec& out) {
-    if (packet.op != control::Op::Launch || packet.status > 1 || packet.fds.size() != 3) return false;
+    if (packet.op != control::Op::Launch || packet.status > 1 ||
+        (packet.fds.size() != 3 && packet.fds.size() != 4)) return false;
     std::string_view data = packet.data;
     if (!data.ends_with('\0')) return false;
     // log, cwd, overrides..., empty separator, program, arguments...

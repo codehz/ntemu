@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 int g_verbose = 1;
+int diagnostic_fd = STDERR_FILENO;
 
 void vlogf(const char* fmt, va_list ap) {
     static std::mutex mu;
@@ -18,9 +19,9 @@ void vlogf(const char* fmt, va_list ap) {
     if (static_cast<size_t>(n) >= sizeof(buf)) n = sizeof(buf) - 1;
     {
         std::lock_guard lk(mu);
-        ssize_t unused = write(2, buf, static_cast<size_t>(n));
+        ssize_t unused = write(diagnostic_fd, buf, static_cast<size_t>(n));
         (void)unused;
-        if (n == 0 || buf[n - 1] != '\n') unused = write(2, "\n", 1);
+        if (n == 0 || buf[n - 1] != '\n') unused = write(diagnostic_fd, "\n", 1);
     }
 }
 

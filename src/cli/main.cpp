@@ -1,5 +1,6 @@
 #include "control.hpp"
 #include "profile.hpp"
+#include "terminal.hpp"
 #include <exception>
 
 #include <fcntl.h>
@@ -25,6 +26,7 @@ struct LaunchOptions {
     std::string_view cwd = "C:\\";
     std::vector<std::string_view> env;
     int log = 0;
+    const char* trace = nullptr;
     bool detach = false;
     Args command;
 };
@@ -53,6 +55,8 @@ bool parse_options(Args args, std::string& instance, std::string& profile, Launc
             instance = value;
         } else if (option == "--profile" && profile.empty()) {
             profile = value;
+        } else if (launch && option == "--trace") {
+            launch->trace = value.data();
         } else if (launch && option == "--cwd") {
             launch->cwd = value;
         } else if (launch && option == "--env") {
@@ -124,15 +128,28 @@ int launch(int sock, const LaunchOptions& options) {
         }
         for (int& stream : fds) stream = fd;
     }
-    bool sent = control::send(sock, Op::Launch, options.detach ? 1 : 0, 0, 0, data, fds);
+    Terminal terminal;
+    if (!options.detach && !terminal.prepare(fds)) {
+        std::perror("ntemu: terminal");
+        return failure;
+    }
+    std::vector<int> streams(fds, fds + 3);
+    if (options.trace) {
+        int trace = ::open(options.trace, O_WRONLY | O_TRUNC | O_CREAT | O_CLOEXEC, 0600);
+        if (trace < 0) { std::perror("ntemu: trace"); return failure; }
+        streams.push_back(trace);
+    }
+    bool sent = control::send(sock, Op::Launch, options.detach ? 1 : 0, 0, 0, data, streams);
+    if (options.trace) ::close(streams.back());
+    terminal.release_slave();
     if (!sent) std::perror("ntemu: send launch request");
     if (options.detach) ::close(fds[0]);
     if (!sent) return failure;
 
     Packet reply;
-    if (!receive_reply(sock, Op::Ready, reply)) return failure;
+    if (!terminal.wait(sock) || !receive_reply(sock, Op::Ready, reply)) return failure;
     if (options.detach) return 0;
-    if (!receive_reply(sock, Op::Exit, reply)) return failure;
+    if (!terminal.wait(sock) || !receive_reply(sock, Op::Exit, reply)) return failure;
     return static_cast<int>(reply.status & 0xff);
 }
 

@@ -367,7 +367,7 @@ static void on_sigsys(int, siginfo_t* si, void* ucv) {
     if (prev != SYSCALL_DISPATCH_FILTER_BLOCK || !si || si->si_code != SYS_USER_DISPATCH ||
         si->si_arch != AUDIT_ARCH_X86_64) {
         static constexpr char msg[] = "fatal: unexpected SIGSYS\n";
-        ssize_t n = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+        ssize_t n = write(diagnostic_fd, msg, sizeof(msg) - 1);
         (void)n;
         _exit(128 + SIGSYS);
     }

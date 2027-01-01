@@ -28,7 +28,8 @@ nt_case(console "console ok")
 nt_case(console_ctrl "console ctrl ok")
 nt_scenario(guest.console_tty LABELS guest INPUTS guest_console_tty guest_console_gui
     TIMEOUT 180 ENVIRONMENT ${console_env} COMMAND "${Python3_EXECUTABLE}" tests/console_tty.py
-    "$<TARGET_FILE:ntemu>" "${fixtures}/console_tty.exe" "${fixtures}/console_gui.exe")
+    "$<TARGET_FILE:ntemu>" "$<TARGET_FILE:ntemu-runtime>"
+    "${fixtures}/console_tty.exe" "${fixtures}/console_gui.exe")
 nt_case(wnf "wnf ok")
 nt_case(registry "registry ok")
 nt_case(registry_abi "registry_abi ok")

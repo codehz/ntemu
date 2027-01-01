@@ -65,7 +65,7 @@ bool Server::launch(int fd, const control::Packet& request) {
     create_gate(*ss.procs[pid], tid, false);
     const auto& fds = request.fds;
     pid_t child = spawn_host(getpid(), instance_id, pid, auth, "application", system_root, spec.log,
-                             fds[0], fds[1], fds[2], env);
+                             fds[0], fds[1], fds[2], env, fds.size() == 4 ? fds[3] : STDERR_FILENO);
     ::close(env);
     if (child < 0) {
         cleanup_process(*ss.procs.at(pid));

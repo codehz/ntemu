@@ -78,6 +78,8 @@ int main(int argc, char** argv) {
         HostBootstrap info;
         if (!read_bootstrap(info)) return 70;
         host_boot_id = info.boot;
+        diagnostic_fd = 5;
+        ::fcntl(diagnostic_fd, F_SETFD, FD_CLOEXEC);
         g_verbose = info.log;
         if (!std::strcmp(info.role, "font")) return font_host(info.root);
         if (!std::strcmp(info.role, "theme")) return theme_host(info.root);

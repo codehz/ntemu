@@ -4,6 +4,7 @@
 
 // NTEMU_LOG: 0 quiet, 1 info (default), 2 syscalls, 3 verbose.
 extern int g_verbose;
+extern int diagnostic_fd;
 
 void logf(const char* fmt, ...);
 void vlogf(const char* fmt, va_list ap);

@@ -627,7 +627,7 @@ void host_init(bool tty) {
     st.grid.assign(static_cast<size_t>(st.w) * st.h, Cell{});
     st.out_cp = st.in_cp = 936;
     if (tty && st.in_tty) set_raw_terminal(st, true);
-    if (st.out_tty) {
+    if (st.out_tty && st.in_tty) {
         // Find the terminal's current cursor row so the virtual screen lines up with it.
         emit_raw("\x1b[6n");
         std::string resp;
