@@ -299,7 +299,7 @@ public:
     NTSTATUS read_logon(u64 id, LogonToken& data, DefaultDacl& dacl);
     NTSTATUS set_token_policy(u64 id, u32 cls, u64 value, const DefaultDacl& dacl = {});
     NTSTATUS register_security_provider(bool ksec = false);
-    NTSTATUS trace(const proto::BufOut& request, std::vector<u8>& response, int event_fd = -1);
+    NTSTATUS trace(const proto::BufOut& request, std::vector<u8>& response, int consumer_fd = -1);
     NTSTATUS wnf(const proto::BufOut& request, std::vector<u8>& response);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});

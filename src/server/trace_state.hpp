@@ -1,6 +1,7 @@
 #pragma once
 
 #include "etw.hpp"
+#include "object.hpp"
 #include <deque>
 #include <map>
 
@@ -9,9 +10,9 @@ namespace nt::server {
 struct TraceState {
     struct Provider { u64 owner; u32 registration; etw::Guid guid; };
     struct Inbox {
-        int event = -1;
+        // Keep the registered event alive independently of the guest handle slot.
+        std::shared_ptr<Event> event;
         std::deque<etw::Enable> pending;
-        ~Inbox();
     };
     struct Session {
         u64 owner;

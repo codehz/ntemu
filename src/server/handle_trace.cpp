@@ -5,8 +5,6 @@
 
 namespace nt::server {
 
-TraceState::Inbox::~Inbox() { if (event >= 0) ::close(event); }
-
 TraceState::~TraceState() {
     for (auto& [id, session] : sessions) if (session.consumer >= 0) ::close(session.consumer);
 }
@@ -46,7 +44,7 @@ void TraceState::update(const etw::Guid& guid) {
         auto notification = settings(provider);
         if (item == box.pending.end()) box.pending.push_back(notification);
         else *item = notification;
-        if (box.event >= 0) ntsync::event_set(box.event);
+        if (box.event) ntsync::event_set(box.event->sync_fd);
     }
 }
 
@@ -72,15 +70,17 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
         int fd;
         ~Incoming() { if (fd >= 0) ::close(fd); }
     } incoming{in_fd};
-    if ((in_fd >= 0) != (op == Notify || op == Open)) return reply_status(conn, st::INVALID_PARAMETER);
+    if ((in_fd >= 0) != (op == Open)) return reply_status(conn, st::INVALID_PARAMETER);
     auto proc = ss.procs.find(conn.pid);
     if (!conn.pid || proc == ss.procs.end() || proc->second->exited) return reply_status(conn, st::ACCESS_DENIED);
     auto complete = [&] { return in.ok && in.at == in.n; };
     if (op == Notify) {
-        if (!complete()) return reply_status(conn, st::INVALID_PARAMETER);
+        std::shared_ptr<Event> event;
+        auto status = notification_event(conn, in, event);
+        if (!ok(status)) return reply_status(conn, status);
         auto& box = trace.inboxes[conn.pid];
-        std::swap(box.event, incoming.fd);
-        if (!box.pending.empty()) ntsync::event_set(box.event);
+        box.event = std::move(event);
+        if (!box.pending.empty()) ntsync::event_set(box.event->sync_fd);
         return reply_status(conn, st::SUCCESS);
     }
     if (op == Register) {

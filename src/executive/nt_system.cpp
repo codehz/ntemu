@@ -417,10 +417,6 @@ NTSYS(NtSetSystemInformation) { return st::SUCCESS; }
 
 namespace {
 
-// Win11 x64 ntdll installs one threadpool notification event per process
-// before registering providers. Retain the object, not a reusable handle slot.
-std::atomic<std::shared_ptr<Object>> etw_notification_event;
-
 struct EtwRegisterPacket {
     u8 guid[16];
     u32 notification_type;
@@ -452,10 +448,11 @@ NTSTATUS etw_register(Call& c) {
         if (!(entry.access & 2)) return st::ACCESS_DENIED;  // EVENT_MODIFY_STATE
         proto::BufOut out;
         out.w32(static_cast<u32>(proto::TraceOp::Notify));
+        out.w64(handle);
+        out.w64(entry.obj->server_obj);
         std::vector<u8> response;
-        auto status = client().trace(out, response, entry.obj->sync_fd);
+        auto status = client().trace(out, response);
         if (!ok(status)) return status;
-        etw_notification_event.store(std::move(entry.obj));
         set_length(0);
         return st::SUCCESS;
     }

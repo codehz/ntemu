@@ -613,8 +613,8 @@ NTSTATUS KernelClient::wnf(const BufOut& request, std::vector<u8>& response) {
     return BufIn(response).r32();
 }
 
-NTSTATUS KernelClient::trace(const BufOut& request, std::vector<u8>& response, int event_fd) {
-    call(Op::Trace, request.b, response, event_fd);
+NTSTATUS KernelClient::trace(const BufOut& request, std::vector<u8>& response, int consumer_fd) {
+    call(Op::Trace, request.b, response, consumer_fd);
     if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
     return BufIn(response).r32();
 }
