@@ -40,7 +40,7 @@ SSL_CERT_FILE=./ca.pem ./build/ntemu curl.exe https://localhost:8443/
 
 Windows 证书链检查可读取 PEM 根证书，不写入注册表或替换已有 Windows 根证书。`SSL_CERT_FILE` 必须可读。LSASS 会缓存证书链，所以指定 PEM 的启动使用独立的 server socket，按证书文件内容区分；同一实例仍共享持久文件和注册表。使用 OpenSSL 的 Windows 程序也能通过 `SSL_CERT_FILE` 获得映射后的路径。这里不提供完整的 Windows 证书策略、入站 TLS 或客户端证书支持。
 
-HTTP 回归覆盖源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP/CONNECT 代理 Basic。Basic 不加密凭据；不要在明文连接上使用真实凭据。上述用例不能证明集成登录或持久缓存可用。
+HTTP Digest 需要镜像中的 `System32\wdigest.dll` 和 `System32\C_28591.NLS`，旧安装需重新提取模板并新建实例。HTTP 回归覆盖源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP/CONNECT 代理 Basic。Basic 不加密凭据；不要在明文连接上使用真实凭据。上述用例不能证明集成登录或持久缓存可用。
 
 ## 按症状选择回归
 

@@ -92,7 +92,7 @@ flowchart TB
 
 - [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetConsoleWindowInfo` 调整缓冲区的可见区域，不改变宿主终端尺寸；[伪终端回归](../tests/console_tty.py)检查窗口读回、越界失败、绘制裁剪和光标跟随。当前只有一个屏幕缓冲区，`SetActiveScreenBuffer` 和未知请求仍可能未改变状态却返回成功。
 - [CSR](services.md#csr启动期的另一条路径)由每个 Session 按需启动的[原生宿主](../src/host/csr_host.cpp)提供，使用真实 NT PID 和 LPC/ALPC 端口，不运行镜像内的 `csrss.exe`。启动期在应用进程构建激活上下文，显式 `CreateActCtxW` 由 CSR 构建；两条路径共用 [SxS 绑定与编码](../src/memory/sxs.cpp)，不替代 NTDLL 加载器。
-- [网络](network.md)使用原版 Winsock 命名空间提供程序和 Dnscache。显式 PAC 由镜像内的 `pacjsworker.exe` 执行。SSPICLI 通过本地 RPC 向 Session 0 的原版 `lsass.exe` 查询安全包，HTTP Digest 另由 `ntdigest` 提供。
+- [网络](network.md)使用原版 Winsock 命名空间提供程序和 Dnscache。显式 PAC 由镜像内的 `pacjsworker.exe` 执行。SSPICLI 通过本地 RPC 向 Session 0 的原版 `lsass.exe` 查询 Schannel、WDigest 等安全包。
 - [用户态服务](services.md)由 Session 0 的原版 `services.exe` 管理。端点映射、本地 COM 解析、自动代理、DNS 和 NSI 由原版 `svchost.exe` 加载服务 DLL；这些不是 ALPC 传输本身的功能。
 - [USER 共享表](../src/server/user_table.cpp)的默认消息框按钮固定为中文；[硬错误](../src/executive/nt_hard_error.cpp)按选项预选回答，不代表加载了当前语言资源或发生过用户交互。
 

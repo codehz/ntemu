@@ -175,7 +175,7 @@ add_executable(ntemu
 )
 target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring crypto idn2 expat cairo)
 target_link_options(ntemu PRIVATE -Wl,-z,noexecstack)
-add_dependencies(ntemu ntpac ntdigest)
+add_dependencies(ntemu ntpac)
 if(TARGET ntdisplay)
     add_dependencies(ntemu ntdisplay)
 endif()

@@ -24,6 +24,7 @@ FILES = [
     "ntdll.dll", "kernel32.dll", "KernelBase.dll", "apisetschema.dll",
     "ucrtbase.dll", "msvcrt.dll", "kernel.appcore.dll",
     "C_936.NLS", "C_1252.NLS", "l_intl.nls", "locale.nls",
+    "C_28591.NLS",  # WDigest converts HTTP credentials to ISO-8859-1.
     "cmd.exe", "cmdext.dll", "conhost.exe",
     "findstr.exe", "where.exe", "sort.exe",
     "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
@@ -52,7 +53,7 @@ FILES = [
     "SystemEventsBrokerServer.dll", "BrokerLib.dll", "dab.dll", "dabapi.dll",
     "sc.exe", "zh-CN/sc.exe.mui",
     "lsass.exe", "lsasrv.dll", "lsaadt.dll", "sspisrv.dll", "samsrv.dll",
-    "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "dpapisrv.dll", "dsrole.dll",
+    "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "wdigest.dll", "dpapisrv.dll", "dsrole.dll",
     "vbsapi.dll", "wldp.dll", "bcd.dll", "zh-CN/lsasrv.dll.mui",
     "msprivs.dll", "zh-CN/msprivs.dll.mui",
     "zh-CN/cmd.exe.mui", "zh-CN/findstr.exe.mui", "zh-CN/where.exe.mui", "zh-CN/sort.exe.mui",

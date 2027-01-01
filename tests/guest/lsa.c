@@ -25,15 +25,20 @@ void mainCRTStartup(void) {
     DWORD packages = 0;
     Package* list = 0;
     CHECK(!EnumerateSecurityPackagesW(&packages, &list));
-    int schannel = 0;
+    int schannel = 0, digest = 0;
     for (DWORD i = 0; i < packages; ++i) {
         CHECK(!named(list[i].name, L"ntemu"));
         if (named(list[i].name, L"Schannel")) {
             CHECK(list[i].rpc == 14 && list[i].max_token);
             ++schannel;
         }
+        if (named(list[i].name, L"WDigest")) {
+            CHECK(list[i].rpc == 21 && list[i].max_token);
+            ++digest;
+        }
     }
     CHECK(schannel == 1);
+    CHECK(digest == 1);
     CHECK(!FreeContextBuffer(list));
 
     CHECK(!GetModuleHandleA("lsasrv.dll") && !GetModuleHandleA("sspisrv.dll"));
