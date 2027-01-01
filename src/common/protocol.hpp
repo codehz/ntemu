@@ -202,6 +202,7 @@ enum class Op : u32 {
     QueryServiceToken = 139, // held process object -> status, primary token snapshot (no handle)
     Trace = 140, // trace command, operation-specific payload -> status, result
     Wnf = 141, // temporary system name: operation, name and payload
+    EnsureAccount = 142, // Cold SAM verification without a desktop or SCM.
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

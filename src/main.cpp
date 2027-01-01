@@ -74,7 +74,7 @@ static void start_account_server(const std::string& source, const std::string& s
         if (!prepare_instance(paths, source, stage, "")) _exit(70);
         fs_init(paths.root);
         client().start();
-        _exit(ok(client().ensure_desktop()) ? 0 : 70);
+        _exit(ok(client().ensure_desktop(true)) ? 0 : 70);
     }
     int result = -1;
     for (;;) {

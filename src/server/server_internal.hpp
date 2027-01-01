@@ -61,7 +61,7 @@ struct Server {
     bool provisioning = false;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
-    void ensure_desktop(Conn& conn);
+    void ensure_desktop(Conn& conn, bool account_only);
     void finish_account();
     bool is_logon(u64 pid) const {
         auto it = hosts.find(Identity::Logon);
@@ -110,7 +110,7 @@ struct Server {
         return nullptr;
     }
     void wake_host(Reservation&);
-    NTSTATUS bootstrap(Conn&, const std::u16string&, u64);
+    NTSTATUS bootstrap(Conn&, Identity, u64 generation, bool csr = false);
     Clock::time_point monitor_host(Reservation&, Clock::time_point now);
     std::string system_root;
     Kernel& k = kernel();

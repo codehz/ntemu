@@ -70,12 +70,6 @@ with tempfile.TemporaryDirectory() as tmp:
         until(sock.is_socket, 15)
         anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
-        assert status('RpcEptMapper') == rpc
-        scm = int(re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[1])
-        manager = child(scm)
-        launcher = status('DcomLaunch')
-        assert launcher != rpc
-        assert status('SystemEventsBroker') == launcher
         # Dnscache's service ACL denies STOP, so NSI must remain available.
         # Exercise a stoppable LocalService worker without changing the ACL.
         nsi = status('nsi')
@@ -87,6 +81,12 @@ with tempfile.TemporaryDirectory() as tmp:
         exited(worker)
         sc('start', 'Dhcp')
         second = status('Dhcp')
+        assert status('RpcEptMapper') == rpc
+        scm = int(re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[1])
+        manager = child(scm)
+        launcher = status('DcomLaunch')
+        assert launcher != rpc
+        assert status('SystemEventsBroker') == launcher
         assert status('nsi') == nsi and status('Dnscache') == dns
         assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
         font = status('FontCache')

@@ -225,16 +225,6 @@ NTSYS(NtCreateEvent) {
 
 NTSYS(NtOpenEvent) {
     return sync_handle<Event>(c, c.arg(2), c.arg32(1), ObjType::Event, [](const auto& path, u32 flags) {
-        // SSPICLI queries the notification before attempting any RPC. LSASS
-        // itself must open the same event during bootstrap to install its DACL.
-        if (!path.empty() && upcase(path) == u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED") {
-            auto s = client().ensure_endpoint(u"\\RPC CONTROL\\LSASSPIRPC");
-            if (s != st::SUCCESS && s != st::OBJECT_NAME_NOT_FOUND) {
-                NameInfo error{};
-                error.status = s == st::TIMEOUT ? st::UNSUCCESSFUL : s;
-                return error;
-            }
-        }
         return open_sync(path, flags);
     });
 }

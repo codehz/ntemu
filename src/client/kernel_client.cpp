@@ -540,11 +540,11 @@ u64 KernelClient::allocate_luid() {
     return next++;
 }
 
-NTSTATUS KernelClient::ensure_desktop() {
+NTSTATUS KernelClient::ensure_desktop(bool account_only) {
     for (;;) {
         int fd = -1;
         std::vector<u8> rsp;
-        call(Op::EnsureDesktop, {}, rsp, -1, &fd);
+        call(account_only ? Op::EnsureAccount : Op::EnsureDesktop, {}, rsp, -1, &fd);
         BufIn in(rsp);
         auto status = in.r32();
         if (fd < 0) return in.ok && status != st::PENDING ? status : st::UNSUCCESSFUL;

@@ -384,6 +384,7 @@ struct Conn {
     };
     std::unique_ptr<Reply> delayed;
     u64 serial = 0;
+    u64 authority_generation = 0, scm_generation = 0;
     bool negotiated = false;
     bool registry_peer = false;
     bool host_socket = false;

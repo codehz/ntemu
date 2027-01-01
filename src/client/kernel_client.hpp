@@ -289,11 +289,11 @@ public:
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
                                      u32 console_flags, u32 console_group, const ChildFilter* filter, ServicePrimary primary);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
-    NTSTATUS ensure_endpoint(const std::u16string& name);
+    NTSTATUS ensure_csr(const std::u16string& name);
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
     u64 allocate_luid();
-    NTSTATUS ensure_desktop();
+    NTSTATUS ensure_desktop(bool account_only = false);
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS issue_logon(const LogonToken& data, u64& id);
     NTSTATUS read_logon(u64 id, LogonToken& data, DefaultDacl& dacl);

@@ -251,10 +251,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
+        case Op::EnsureAccount:
         case Op::EnsureDesktop:
             if (in_fd >= 0) ::close(in_fd);
             if (in_fd >= 0 || in.n || conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
-            return ensure_desktop(conn);
+            return ensure_desktop(conn, op == Op::EnsureAccount);
         case Op::BindPackage: {
             PackageIdentity package{};
             for (auto& byte : package.package_sid) byte = in.r8();

@@ -55,16 +55,10 @@ void Server::wake_host(Reservation& host) {
     close_fd(host.event);
 }
 
-NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) {
-    auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) {
-        return upcase(name) == upcase(e.name);
-    });
-    const bool logon = !c.pid;
-    const auto session = logon ? SessionManager::services : ss.procs.at(c.pid)->proc->session_id;
-    const bool csr = upcase(name) == upcase(session_prefix(session) + u"\\Windows\\ApiPort");
-    if (!logon && !csr && ep == std::end(endpoints)) return st::SUCCESS;
+NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr) {
+    const bool logon = identity == Identity::Logon;
+    const auto session = csr ? ss.procs.at(c.pid)->proc->session_id : SessionManager::services;
     if (csr) csr_hosts[session].session_id = session;
-    const auto identity = logon ? Identity::Logon : csr ? Identity::System : ep->identity;
     const bool authority = identity == Identity::Authority;
     const bool scm = !csr && identity == Identity::System;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
@@ -76,16 +70,14 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
     }
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
-    // Image extensions call their own listeners before publishing readiness.
-    // The normal port lookup and owner/descriptor checks still apply.
-    if (!logon && host.pid == c.pid) return authority || scm ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
-    // Session 0 participates in autostart and must be able to reach SCM
-    // before it finishes. Desktop callers wait for the real boot barrier.
-    if (scm && session != SessionManager::services && host.ready && host.event >= 0) return st::PENDING;
+    if (csr && host.pid == c.pid) return st::OBJECT_NAME_NOT_FOUND;
+    // Only desktop launchers wait here. Session 0 processes attach directly
+    // and can call SCM while it is still starting its early services.
+    if (scm && host.ready && host.event >= 0) return st::PENDING;
     if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
-    if (!logon) {
+    if (csr) {
         std::shared_ptr<Object> existing;
-        auto path = name;
+        auto path = session_prefix(session) + u"\\Windows\\ApiPort";
         auto s = k.ns().resolve(path, true, true, existing);
         if (!ok(s) || existing) return s;
     }
@@ -149,9 +141,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
         if (child < 0) close_fd(account_result);
     } else child = spawn_detached(csr ? "csr" : nullptr, pid, reserved.auth);
     host.adopt(child, Clock::now() + std::chrono::seconds(10));
-    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(),
+    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu session=%u", ::getpid(),
               csr ? "csr" : logon ? "logon" : scm ? "services.exe" : "lsass.exe",
-              (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
+              (unsigned long long)host.generation, (unsigned long long)pid, session);
     if (host.child > 0) return st::PENDING;
     host.pid = 0;
     wake_host(host);
@@ -175,8 +167,6 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
         return st::INVALID_HANDLE;
     host->mark_ready();
     wake_host(*host);
-    if (host->session_id != SessionManager::services)
-        bootstrap(conn, u"\\RPC CONTROL\\NTSVCS", 0);
     return st::SUCCESS;
 }
 
@@ -202,7 +192,7 @@ void Server::publish_authority(Reservation& host) {
     LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
 }
 
-void Server::ensure_desktop(Conn& conn) {
+void Server::ensure_desktop(Conn& conn, bool account_only) {
     // Do not admit a new desktop while the previous SCM's workers are draining.
     if (stopping_services()) {
         if (service_drain_event < 0) service_drain_event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -211,23 +201,29 @@ void Server::ensure_desktop(Conn& conn) {
         out.w32(st::PENDING);
         return reply(conn, out, service_drain_event);
     }
-    // A registry owner can outlive all of its local hosts. A launcher that
-    // arrives during shutdown must wait for the old authority to leave;
-    // its successor cannot resolve the previous generation's logon ID.
-    if (auto it = hosts.find(Identity::Authority); it != hosts.end() && it->second.draining) {
-        auto& host = it->second;
-        if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (host.event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-        BufOut out;
-        out.w32(st::PENDING);
-        return reply(conn, out, host.event);
+    // Pin each wait to the generation it started. A failed host must not
+    // silently restart in an endless EnsureDesktop retry loop.
+    auto wait_host = [&](Identity role, u64& generation) {
+        auto status = bootstrap(conn, role, generation);
+        if (status == st::SUCCESS) return false;
+        if (status == st::PENDING) {
+            auto& host = hosts.at(role);
+            generation = host.draining ? 0 : host.generation;
+            BufOut out;
+            out.w32(status);
+            reply(conn, out, host.event);
+        } else reply_status(conn, status);
+        return true;
+    };
+    if (account_status != st::PENDING && account_status != st::SUCCESS) return reply_status(conn, account_status);
+    if (wait_host(Identity::Authority, conn.authority_generation)) return;
+    if (account_status == st::PENDING) {
+        u64 generation = 0; // finish_account records a terminal result on exit.
+        if (wait_host(Identity::Logon, generation)) return;
     }
-    if (account_status != st::PENDING) return reply_status(conn, account_status);
-    auto status = bootstrap(conn, {}, 0);
-    if (status != st::PENDING) return reply_status(conn, st::ACCESS_DENIED);
-    BufOut out;
-    out.w32(status);
-    reply(conn, out, hosts.at(Identity::Logon).event);
+    if (!account_only && !provisioning && account_status == st::SUCCESS &&
+        wait_host(Identity::System, conn.scm_generation)) return;
+    reply_status(conn, account_status);
 }
 
 void Server::finish_account() {
@@ -1010,20 +1006,17 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             close_in_fd();
             auto name = in.rstr();
             auto generation = in.r64();
-            s = in.ok && conn.pid ? bootstrap(conn, name, generation) : st::INVALID_PARAMETER;
+            if (!in.ok || !conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
+            auto session = ss.procs.at(conn.pid)->proc->session_id;
+            if (upcase(name) != upcase(session_prefix(session) + u"\\Windows\\ApiPort"))
+                return reply_status(conn, st::ACCESS_DENIED);
+            s = bootstrap(conn, Identity::System, generation, true);
             if (s == st::PENDING) {
                 BufOut out;
                 out.w32(s);
-                auto ep = std::find_if(std::begin(endpoints), std::end(endpoints), [&](auto& e) { return upcase(name) == upcase(e.name); });
-                if (ep != std::end(endpoints)) {
-                    auto& host = hosts.at(ep->identity);
-                    out.w64(host.draining ? 0 : host.generation);
-                    reply(conn, out, host.event);
-                } else {
-                    auto& host = csr_hosts.at(ss.procs.at(conn.pid)->proc->session_id);
-                    out.w64(host.draining ? 0 : host.generation);
-                    reply(conn, out, host.event);
-                }
+                auto& host = csr_hosts.at(session);
+                out.w64(host.draining ? 0 : host.generation);
+                reply(conn, out, host.event);
             } else reply_status(conn, s);
             break;
         }

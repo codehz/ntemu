@@ -12,7 +12,6 @@
 #include "csr.hpp"
 #include "log.hpp"
 #include "fs.hpp"
-#include "host.hpp"
 #include "ipc.hpp"
 #include "ipc_attributes.hpp"
 #include "kernel_client.hpp"
@@ -446,8 +445,10 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         io.sid.insert(io.sid.end(), p + 8, p + length);
         LOG_TRACE("[alpc] endpoint=%s required=%s", narrow(name).c_str(), io.sid_text().c_str());
     }
-    auto status = client().ensure_endpoint(name);
-    if (status != st::SUCCESS) return status;
+    if (csr_endpoint(name)) {
+        auto status = client().ensure_csr(name);
+        if (status != st::SUCCESS) return status;
+    }
     LOG_TRACE("[lrpc] connect %s", narrow(name).c_str());
     io.async_connect = !(c.arg32(4) & kSyncRequest);
     return connect_port({c.arg(0), c.arg(1), c.arg(2), c.arg(6), c.arg(7), c.arg(8),
@@ -558,13 +559,7 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 
 }  // namespace
 
-NTSTATUS KernelClient::ensure_endpoint(const std::u16string& name) {
-    // Fixed RPC services depend on SCM startup. Direct ALPC clients probe
-    // their listener first and can ask SCM to start it on a miss.
-    if (name.starts_with(u"\\RPC CONTROL\\")) {
-        for (const auto& service : service_interfaces)
-            if (service.port && name == service.port) return ensure_endpoint(u"\\RPC CONTROL\\NTSVCS");
-    }
+NTSTATUS KernelClient::ensure_csr(const std::u16string& name) {
     u64 generation = 0;
     for (;;) {
         int fd = -1;
@@ -754,7 +749,7 @@ NTSYS(NtConnectPort) {
             auto n = *gp<u32>(c.arg(7));
             if (n < 0x30 || n > csr_layout::kMaxMessage - sizeof(Message)) return st::INFO_LENGTH_MISMATCH;
         }
-        auto s = client().ensure_endpoint(endpoint);
+        auto s = client().ensure_csr(endpoint);
         if (s != st::SUCCESS) return s;
     }
     return lpc_connect(c, false);
