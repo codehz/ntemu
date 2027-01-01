@@ -395,7 +395,83 @@ NTSYS(NtQuerySystemInformationEx) {
 
 NTSYS(NtSetSystemInformation) { return st::SUCCESS; }
 
+namespace {
+
+// Win11 x64 ntdll installs one threadpool notification event per process
+// before registering providers. Retain the object, not a reusable handle slot.
+std::atomic<std::shared_ptr<Object>> etw_notification_event;
+
+struct EtwRegisterPacket {
+    u8 guid[16];
+    u32 notification_type;
+    u32 registration_id;
+    u64 handle;
+    u64 callback;
+    u8 enable_notification[0x78];
+};
+static_assert(offsetof(EtwRegisterPacket, handle) == 0x18);
+static_assert(offsetof(EtwRegisterPacket, enable_notification) == 0x28);
+static_assert(sizeof(EtwRegisterPacket) == 0xa0);
+
+// EtwEventUnregister calls NtClose. Local duplicates share the registration
+// until the last close; the callback is opaque and belongs to guest ntdll.
+struct EtwRegistration : Object {
+    u8 guid[16];
+    u32 notification_type;
+    u32 registration_id;
+    u64 callback;
+};
+
+NTSTATUS etw_register(Call& c) {
+    auto& vm = AddressSpace::get();
+    const u64 input = c.arg(1), output = c.arg(3), returned = c.arg(5);
+    if (returned && !vm.writable(returned, sizeof(u32))) return st::ACCESS_VIOLATION;
+    auto set_length = [&](u32 length) {
+        if (returned) std::memcpy(gp<void>(returned), &length, sizeof(length));
+    };
+
+    if (c.arg32(0) == 0x1b) {  // EtwRegisterNotificationEvent
+        if (c.arg32(2) != sizeof(u32) || c.arg32(4)) return st::INVALID_PARAMETER;
+        if (!vm.readable(input, sizeof(u32))) return st::ACCESS_VIOLATION;
+        u32 handle;
+        std::memcpy(&handle, gp<void>(input), sizeof(handle));
+        HandleEntry entry;
+        if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
+        if (entry.obj->type != ObjType::Event) return st::OBJECT_TYPE_MISMATCH;
+        if (!(entry.access & 2)) return st::ACCESS_DENIED;  // EVENT_MODIFY_STATE
+        etw_notification_event.store(std::move(entry.obj));
+        set_length(0);
+        return st::SUCCESS;
+    }
+
+    // EtwRegisterGuids: ntdll uses the same buffer for input and output.
+    if (c.arg32(2) != sizeof(EtwRegisterPacket)) return st::INVALID_PARAMETER;
+    if (!vm.readable(input, sizeof(EtwRegisterPacket))) return st::ACCESS_VIOLATION;
+    if (c.arg32(4) < sizeof(EtwRegisterPacket)) {
+        set_length(sizeof(EtwRegisterPacket));
+        return st::BUFFER_TOO_SMALL;
+    }
+    if (!vm.writable(output, sizeof(EtwRegisterPacket))) return st::ACCESS_VIOLATION;
+    EtwRegisterPacket packet{};
+    std::memcpy(&packet, gp<void>(input), offsetof(EtwRegisterPacket, enable_notification));
+    if (packet.notification_type != 2 && packet.notification_type != 3) return st::NOT_IMPLEMENTED;
+
+    auto provider = std::make_shared<EtwRegistration>();
+    std::memcpy(provider->guid, packet.guid, sizeof(packet.guid));
+    provider->notification_type = packet.notification_type;
+    provider->registration_id = packet.registration_id;
+    provider->callback = packet.callback;
+    packet.handle = handles().insert(std::move(provider), 0, 0);
+    // No active trace sessions: return an empty enable notification.
+    std::memcpy(gp<void>(output), &packet, sizeof(packet));
+    set_length(sizeof(packet));
+    return st::SUCCESS;
+}
+
+}  // namespace
+
 NTSYS(NtTraceControl) {
+    if (c.arg32(0) == 0x1b || c.arg32(0) == 0x0f) return etw_register(c);
     if (c.arg32(0) != 0x18) return st::NOT_IMPLEMENTED; // EtwRegisterSecurityProvider
     if (c.arg32(2) || c.arg32(4)) return st::INVALID_PARAMETER;
     if (c.arg(5) && !AddressSpace::get().writable(c.arg(5), sizeof(u32))) return st::ACCESS_VIOLATION;
