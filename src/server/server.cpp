@@ -665,6 +665,7 @@ int run_server(const InstancePaths& paths, bool account_only) {
                 if (!::fstatat(publication.dir, control::socket_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISSOCK(st.st_mode))
                     ::unlinkat(publication.dir, control::socket_name, 0);
                 publication.control_fd = control::listen_instance(publication.dir);
+                if (publication.control_fd >= 0) srv->watch_fd(publication.control_fd);
                 if (publication.control_fd < 0) { result = 1; shutdown(); }
                 else {
                     ready = true;
@@ -727,6 +728,11 @@ int run_server(const InstancePaths& paths, bool account_only) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            bool requested = stopping;
+            if (srv->dispatch_control(fd, publication.control_fd, requested)) {
+                if (requested) shutdown();
+                continue;
+            }
             if (fd == stop) {
                 eventfd_t value;
                 ::eventfd_read(stop, &value);
@@ -843,7 +849,12 @@ int run_server(const InstancePaths& paths, bool account_only) {
     ::close(stop);
     srv->stop_theme();
     srv->stop_font();
+    int reply = srv->shutdown_reply;
     delete srv;
+    if (reply >= 0) {
+        control::send(reply, control::Op::Ready);
+        ::close(reply);
+    }
     return result;
 }
 

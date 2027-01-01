@@ -32,26 +32,6 @@
 
 using namespace nt;
 
-static void usage() {
-    std::fprintf(stderr,
-                 "usage: ntemu [options] PROGRAM [ARGS...]\n"
-                 "  --root DIR     Windows installation template (default rootfs)\n"
-                 "  --instance DIR persistent private drive C: and registry\n"
-                 "  --cwd PATH     current directory (default C:\\)\n"
-                 "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
-                 "  -v, -vv        same as --log 2 / --log 3\n"
-                 "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
-                 "Environment: NTEMU_ROOT, NTEMU_INSTANCE, NTEMU_LOG,\n"
-                 "             NTEMU_THEME=1 (enable Aero on server startup),\n"
-                 "             NTEMU_FRAME=basic|composited (Aero only, default basic).\n");
-    std::exit(2);
-}
-
-static bool host_file(const std::string& p) {
-    struct stat sb;
-    return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
-}
-
 extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
 extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
 
@@ -111,77 +91,5 @@ int main(int argc, char** argv) {
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
         return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
     }
-#ifndef PR_SET_PTRACER
-#define PR_SET_PTRACER 0x59616d61
-#endif
-#ifndef PR_SET_PTRACER_ANY
-#define PR_SET_PTRACER_ANY ((unsigned long)-1)
-#endif
-    ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
-    if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
-    std::string root;
-    if (const char* e = std::getenv("NTEMU_ROOT")) root = e;
-    std::string instance;
-    std::string cwd;
-
-    int i = 1;
-    for (; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--help" || a == "-h") usage();
-        if (a == "--root" && i + 1 < argc) {
-            root = argv[++i];
-        } else if (a == "--instance" && i + 1 < argc) {
-            instance = argv[++i];
-        } else if (a == "--cwd" && i + 1 < argc) {
-            cwd = argv[++i];
-        } else if (a == "--log" && i + 1 < argc) {
-            g_verbose = std::atoi(argv[++i]);
-        } else if (a == "-v") {
-            g_verbose = 2;
-        } else if (a == "-vv") {
-            g_verbose = 3;
-        } else if (a == "--") {
-            ++i;
-            break;
-        } else if (!a.empty() && a[0] == '-') {
-            std::fprintf(stderr, "unknown option %s\n", a.c_str());
-            usage();
-        } else {
-            break;
-        }
-    }
-    if (i >= argc) usage();
-    InstancePaths paths;
-    if (!prepare_instance(paths, root, instance)) return 70;
-    fs_init(paths.root);
-    AddressSpace::get().init();
-    trap_init();
-
-    std::string a0 = argv[i];
-    std::u16string prog;
-    if (a0.size() > 2 && a0[1] == ':') {
-        prog = widen(a0);
-    } else if (host_file(a0)) {
-        char buf[PATH_MAX];
-        std::string abs = realpath(a0.c_str(), buf) ? buf : a0;
-        prog = host_to_dos(abs);
-    } else {
-        prog = u"\\??\\C:\\Windows\\System32\\" + widen(a0);
-        ResolvedPath rp;
-        if (!ok(resolve_nt_path(prog, rp)) || !rp.exists) {
-            std::u16string other = u"\\??\\C:\\Windows\\" + widen(a0);
-            if (ok(resolve_nt_path(other, rp)) && rp.exists) prog = other;
-        }
-        if (ok(resolve_nt_path(prog, rp)) && rp.exists) prog = host_to_dos(rp.host);
-    }
-    std::vector<std::u16string> args;
-    std::u16string image_dos = prog.rfind(u"\\??\\", 0) == 0 ? prog.substr(4) : prog;
-    args.push_back(image_dos);
-    for (int k = i + 1; k < argc; ++k) args.push_back(widen(argv[k]));
-
-    BootSpec spec;
-    spec.image = prog;
-    spec.cmdline = command_line(args);
-    spec.cwd = cwd.empty() ? u"C:\\" : widen(cwd);
-    boot(spec);
+    return 70;
 }

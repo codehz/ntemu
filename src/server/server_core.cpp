@@ -374,6 +374,7 @@ void Server::commit_process_exit(ProcState& ps, u32 status) {
     for (auto& [tid, t] : ps.threads) commit_thread_exit(ps, *t, status);
     ps.proc->exit_status = status;
     ss.mark_exited(ps);
+    launch_event(ps);
     signal_ready(ps);
 }
 

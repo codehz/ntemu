@@ -3,8 +3,8 @@
 #pragma once
 #include <memory>
 #include <string>
-#include <vector>
 
+#include "command_line.hpp"
 #include "image.hpp"
 #include "nt.hpp"
 #include "nt_clock.hpp"
@@ -45,7 +45,6 @@ extern NtdllEntry g_ntdll;
 
 [[noreturn]] void boot(const BootSpec& spec);
 [[noreturn]] void boot_child(u64 pid, u64 auth);
-std::u16string command_line(const std::vector<std::u16string>& argv);
 
 std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status);
 SectionImage& exe_image();

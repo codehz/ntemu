@@ -1,4 +1,5 @@
 #include "instance.hpp"
+#include "fs.hpp"
 #include "server.hpp"
 
 #include <csignal>
@@ -19,7 +20,9 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    using nt::fs_init;
     nt::InstancePaths paths;
     if (instance.empty() || !nt::prepare_instance(paths, root, instance)) return 70;
+    fs_init(paths.root);
     return nt::run_server(paths, setup);
 }

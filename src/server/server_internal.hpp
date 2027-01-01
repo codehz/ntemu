@@ -1,4 +1,5 @@
 #pragma once
+#include "control.hpp"
 
 #include "server_state.hpp"
 #include "registry_worker.hpp"
@@ -30,7 +31,14 @@ struct IssuedToken : Object {
     u64 session_owner = 0; // LSM generation that duplicated this primary
 };
 
+struct LaunchReply { int fd; bool detach; };
 struct Server {
+    std::map<u64, LaunchReply> launches;
+    std::set<int> controls;
+    int shutdown_reply = -1;
+    bool dispatch_control(int fd, int listener, bool& shutdown);
+    bool launch(int fd, const control::Packet& request);
+    void launch_event(ProcState& ps);
     bool validate_package(u64 pid, const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS resolve_name(u64 pid, std::u16string& path, bool insensitive, bool follow, std::shared_ptr<Object>& obj);
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.

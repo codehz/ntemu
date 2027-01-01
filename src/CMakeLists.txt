@@ -128,6 +128,8 @@ add_executable(ntemu-runtime server/main.cpp
     server/host_supervisor.cpp
     server/host_spawn.cpp
     server/kernel.cpp
+    server/launch.cpp
+    server/launch_spec.cpp
     server/menu.cpp
     server/namespace.cpp
     server/presentation.cpp
@@ -192,6 +194,7 @@ target_link_libraries(ntemu-runtime PRIVATE nt_core)
 add_library(nt_control STATIC common/control.cpp)
 target_link_libraries(nt_control PUBLIC nt_host nt_core_headers)
 target_link_libraries(ntemu-runtime PRIVATE nt_control)
+target_link_libraries(ntemu-host PRIVATE nt_control)
 add_executable(ntemu cli/main.cpp)
 target_link_libraries(ntemu PRIVATE nt_control)
 add_dependencies(ntemu ntemu-runtime ntemu-host ntpac)

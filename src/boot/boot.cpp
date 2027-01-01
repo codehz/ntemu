@@ -272,33 +272,6 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
 
 // ---- the process --------------------------------------------------------------------------
 
-static std::u16string quote_arg(const std::u16string& a) {
-    if (!a.empty() && a.find_first_of(u" \t\"") == std::u16string::npos) return a;
-    std::u16string o = u"\"";
-    size_t bs = 0;
-    for (char16_t c : a) {
-        if (c == u'\\') {
-            ++bs;
-            continue;
-        }
-        if (c == u'"') o.append(bs * 2 + 1, u'\\');
-        else o.append(bs, u'\\');
-        bs = 0;
-        o += c;
-    }
-    o.append(bs * 2, u'\\');
-    return o + u"\"";
-}
-
-std::u16string command_line(const std::vector<std::u16string>& argv) {
-    std::u16string line;
-    for (size_t i = 0; i < argv.size(); ++i) {
-        if (i) line += u' ';
-        line += quote_arg(argv[i]);
-    }
-    return line;
-}
-
 static std::vector<std::u16string> default_environment() {
     std::string cpus = std::to_string(g_config.cpus);
     const std::string user_name = "Administrator";
@@ -651,6 +624,21 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
         env = default_environment();
+        if (!spec.console_decided) {
+            auto bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
+            if (bytes < 0 || bytes > 128 * 1024) _exit(70);
+            std::string overrides(bytes, '\0');
+            if (::pread(kChildEnvironmentFd, overrides.data(), bytes, 0) != bytes) _exit(70);
+            ::close(kChildEnvironmentFd);
+            for (size_t i = 0; i < overrides.size();) {
+                auto entry = widen(overrides.c_str() + i);
+                auto key = upcase(entry.substr(0, entry.find(u'=') + 1));
+                std::erase_if(env, [&](const auto& e) { return upcase(e).starts_with(key); });
+                env.push_back(std::move(entry));
+                i = overrides.find('\0', i) + 1;
+            }
+            std::sort(env.begin(), env.end(), [](const auto& a, const auto& b) { return upcase(a) < upcase(b); });
+        }
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);
@@ -804,7 +792,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.console_flags = ap.console_flags;
     spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
-    spec.console_decided = true;
+    spec.console_decided = ap.parent_pid || ap.local_system || ap.managed_service;
     spec.managed_service = ap.managed_service;
     if (ap.local_system && !ap.parent_pid && spec.image == u"C:\\Windows\\System32\\ntlogon.exe") {
         spec.image_fd = ::memfd_create("ntemu-logon", MFD_CLOEXEC);

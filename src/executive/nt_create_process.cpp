@@ -1,3 +1,5 @@
+#include "control.hpp"
+#include <sys/socket.h>
 #include "abi/environment.hpp"
 #include <fcntl.h>
 #include <poll.h>
@@ -60,6 +62,8 @@ static NTSTATUS child_environment(u64 pp, u64& addr, size_t& bytes) {
     return st::INVALID_PARAMETER;
 }
 
+// The kernel RPC has one descriptor slot. Queue all inherited host streams
+// with the environment in a single, already populated descriptor bundle.
 static int child_environment_fd(u64 env, size_t bytes) {
     int fd = ::memfd_create("ntemu-env", MFD_CLOEXEC);
     if (fd < 0) return -1;
@@ -72,7 +76,18 @@ static int child_environment_fd(u64 env, size_t bytes) {
         }
         done += n;
     }
-    return fd;
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
+        ::close(fd);
+        return -1;
+    }
+    int files[] = {0, 1, 2, fd};
+    bool sent = control::send(pair[0], control::Op::Launch, 0, 0, 0, {}, files);
+    ::close(fd);
+    ::close(pair[0]);
+    if (sent) return pair[1];
+    ::close(pair[1]);
+    return -1;
 }
 
 static NTSTATUS wait_child_ready(u64 proc_obj, int ready_fd, ProcessStateInfo& out) {

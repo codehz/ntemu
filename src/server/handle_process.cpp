@@ -813,8 +813,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::CreateProcess: {
             auto req = wire::request<wire::CreateProcess<>>(in, in_fd);
-            struct Environment { int fd; ~Environment() { if (fd >= 0) ::close(fd); } } environment{in_fd};
-            in_fd = -1;
+            control::Packet files;
+            bool supplied = in_fd >= 0;
+            bool received = supplied && control::receive(in_fd, files, MSG_DONTWAIT);
+            close_in_fd();
             auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl, primary] = req;
             if (default_dacl && !cm::valid_dacl(*default_dacl)) {
                 reply_status(conn, cm::invalid_acl);
@@ -828,7 +830,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             const auto scm = hosts.find(Identity::System);
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
             struct stat block{};
-            if (service ? environment.fd >= 0 : (environment.fd < 0 || ::fstat(environment.fd, &block) ||
+            if (service ? supplied : (!received || files.op != control::Op::Launch || files.fds.size() != 4 ||
+                    ::fstat(files.fds[3], &block) ||
                     !S_ISREG(block.st_mode) || block.st_size < 4 || block.st_size % 2 ||
                     static_cast<size_t>(block.st_size) > kMaxEnvironmentBytes))
                 return reply_status(conn, st::INVALID_PARAMETER);
@@ -1050,7 +1053,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ss.acquire(pid, proc_obj);
             ss.acquire(pid, thread_obj);
             auto child = spawn_host(getpid(), instance_id, pid, auth, nullptr, system_root, g_verbose,
-                                    -1, -1, -1, environment.fd);
+                                    service ? -1 : files.fds[0], service ? -1 : files.fds[1],
+                                    service ? -1 : files.fds[2], service ? -1 : files.fds[3]);
             if (child < 0) {
                 ::close(notification);
                 cleanup_process(*ss.procs.at(pid));
@@ -1206,6 +1210,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             pit->second->arena_size = arena_size;
             pit->second->ready = true;
             if (auto it = guests.find(pit->first); it != guests.end()) it->second.mark_ready();
+            launch_event(*pit->second);
             if (auto it = services.find(pit->first); it != services.end()) it->second.mark_ready();
             signal_ready(*pit->second);
             // A separate process-bound channel is required even for a
