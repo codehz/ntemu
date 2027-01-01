@@ -236,8 +236,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         }
         if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
         if (r.op == Command::SetValue) {
-            r.options = srv.hosts_service(conn.pid, winhttp_interface.name, winhttp_interface.account)
-                ? cm::kInternetMigration : 0;
+            r.options = srv.proxy_worker(conn.pid) ? cm::kInternetMigration : 0;
         }
         if (r.transaction) {
             NTSTATUS status;

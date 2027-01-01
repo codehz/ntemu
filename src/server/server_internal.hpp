@@ -76,6 +76,7 @@ struct Server {
     std::map<u64, ServiceChild> services;
     const ProcState* service_worker(u64 pid) const;
     bool hosts_service(u64 pid, std::u16string_view name, u32 account) const;
+    bool proxy_worker(u64 pid) const { return hosts_service(pid, u"WINHTTPAUTOPROXYSVC", 19); }
     NsiChanges nsi_changes;
     void nsi_watch(Conn& conn, const NsiTable& table);
     void nsi_change(u64 listener, const NsiTable& table, std::span<const u8> key, u32 type);

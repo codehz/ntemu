@@ -15,23 +15,16 @@ inline constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 // Interfaces reserved for SCM-launched image services. Fixed listeners
 // must be created by the corresponding service, never a native host.
 struct ServiceInterface {
-    lrpc::Interface interface;
     const char16_t* name;
     u32 account;
     const char16_t* port = nullptr;
     bool anonymous = false;
 };
-inline constexpr ServiceInterface nsi_interface{
-    {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1}, u"NSI", 19};
-inline constexpr ServiceInterface winhttp_interface{
-    {0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005}, u"WINHTTPAUTOPROXYSVC", 19};
 inline constexpr ServiceInterface service_interfaces[] = {
-    nsi_interface,
-    winhttp_interface,
-    {{}, u"FONTCACHE", 19, u"\\BASENAMEDOBJECTS\\FONTCACHEPORT"},
-    {{}, u"DNSCACHE", 20, u"\\RPC CONTROL\\DNSRESOLVER"},
-    {{}, u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", true},
-    {{}, u"RPCEPTMAPPER", 20, u"\\RPC CONTROL\\EPMAPPER", true},
+    {u"FONTCACHE", 19, u"\\BASENAMEDOBJECTS\\FONTCACHEPORT"},
+    {u"DNSCACHE", 20, u"\\RPC CONTROL\\DNSRESOLVER"},
+    {u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", true},
+    {u"RPCEPTMAPPER", 20, u"\\RPC CONTROL\\EPMAPPER", true},
 };
 inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", Identity::System},

@@ -5,6 +5,9 @@
 
 namespace nt::server {
 namespace {
+// Only protocol consumers need to recognize a particular registered interface.
+constexpr lrpc::Interface nsi_interface{0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1};
+constexpr lrpc::Interface proxy_interface{0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005};
 constexpr NTSTATUS disconnected = 0xc0000037, mismatch = 0xc000021f;
 struct Signal {
     int fd = -1;
@@ -118,7 +121,7 @@ struct Transaction {
     u64 sender_tid = 0;
     u64 message_context = 0;
     u64 exporter = 0;
-    bool service = false;
+    lrpc::Interface registration{};
     bool server_view_wanted = false;
     u64 server_view_limit = 0;
     std::unique_ptr<Packet> reply;
@@ -208,7 +211,7 @@ struct KernelState::Endpoint {
     u64 owner = 0;
     bool listener = false, closed = false;
     bool local_exporter = false;
-    bool service_exporter = false;
+    bool nsi_exporter = false, proxy_exporter = false;
     bool host_proxy = false;
     const ServiceInterface* fixed_service = nullptr;
     std::optional<u16> registration_context;
@@ -329,7 +332,7 @@ void pump_notifications(KernelState& ss, KernelState::Endpoint& client) {
     auto word = [&](size_t offset, u32 value) { std::memcpy(data + offset, &value, 4); };
     if (bind) {
         word(40, 1);
-        std::memcpy(data + 52, &nsi_interface.interface, sizeof(lrpc::Interface));
+        std::memcpy(data + 52, &nsi_interface, sizeof(nsi_interface));
         word(72, 1); // NDR32
     } else {
         word(52, id);
@@ -397,9 +400,9 @@ std::u16string registered_port(std::span<const u8> in, lrpc::Interface& iface) {
 } // namespace
 
 void Server::nsi_watch(Conn& conn, const NsiTable& table) {
-    if (!hosts_service(conn.pid, nsi_interface.name, nsi_interface.account)) return reply_status(conn, st::ACCESS_DENIED);
+    if (!hosts_service(conn.pid, u"NSI", 19)) return reply_status(conn, st::ACCESS_DENIED);
     for (auto& [id, port] : ss.ipc_ports) {
-        if (port->owner != conn.pid || !port->listener || !port->service_exporter || port->closed) continue;
+        if (port->owner != conn.pid || !port->listener || !port->nsi_exporter || port->closed) continue;
         int fd = -1;
         auto status = nsi_changes.subscribe(*this, id, table, fd);
         BufOut out;
@@ -630,6 +633,14 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (auto csr = csr_reservation(listener.owner); csr &&
             (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
             return st::ACCESS_DENIED;
+        auto attested_exporter = [&] {
+            if (!listener.local_exporter) return false;
+            if (ss.procs.at(listener.owner)->identity == ss.procs.at(c.pid)->identity) return true;
+            auto worker = service_worker(listener.owner);
+            if (!worker || stopping_services()) return false;
+            const auto& t = *worker->logon;
+            return (t.groups & ~t.restrictions.deny_only & cm::service_groups) != 0;
+        };
         if (!io.server_security.empty()) {
             // NtAlpcConnectPortEx applies the caller's descriptor to the
             // listener token. A package grant alone cannot satisfy both passes.
@@ -646,8 +657,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             // service ACEs. Apply the same attestation as for a single ACE,
             // without bypassing denies or the restricted/package passes.
             std::span<const u8> exporter;
-            if ((listener.local_exporter && owner->second->identity == ss.procs.at(c.pid)->identity) ||
-                (listener.service_exporter && services.contains(listener.owner)))
+            if (attested_exporter())
                 exporter = {reinterpret_cast<const u8*>(anonymous_logon), sizeof(anonymous_logon)};
             s = cm::access_check(io.server_security, 0x20001, granted, subject, port_mapping,
                                  owner->second->identity, exporter);
@@ -661,9 +671,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 return st::NOT_SUPPORTED;
             // A service binding crosses accounts only on an EPM-attested
             // listener of that specific SCM worker. Ordinary exporters stay local.
-            bool local = io.server_descriptor &&
-                         ((listener.local_exporter && owner->second->identity == ss.procs.at(c.pid)->identity) ||
-                          (listener.service_exporter && services.contains(listener.owner))) &&
+            bool local = io.server_descriptor && attested_exporter() &&
                          io.sid.size() == sizeof(anonymous_logon) &&
                          !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
             if (fixed && io.server_descriptor) {
@@ -698,7 +706,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto connection = static_cast<Port*>(ss.find_object(io.port).get());
         connection->csr = csr_reservation(listener.owner) != nullptr;
         io.flags = connection->csr ? 1u : 0u;
-        if (listener.service_exporter && worker_matches(listener.owner, winhttp_interface) &&
+        if (listener.proxy_exporter && proxy_worker(listener.owner) &&
             ss.procs.at(c.pid)->proc->session_id != SessionManager::services) {
             ep.host_proxy = true;
             io.flags |= 2;
@@ -1016,7 +1024,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             peer.requests.erase(t);
             if (calls.state == KernelState::Endpoint::KernelCalls::binding) {
                 auto bind = lrpc::parse_bind(io.data);
-                if (!bind || !lrpc::accepts(*bind, nsi_interface.interface)) return st::INVALID_PARAMETER;
+                if (!bind || !lrpc::accepts(*bind, nsi_interface)) return st::INVALID_PARAMETER;
                 std::memcpy(&calls.presentation, io.data.data() + 76, 2);
                 calls.state = KernelState::Endpoint::KernelCalls::bound;
             } else {
@@ -1048,7 +1056,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 auto found = ports.find(t->second.exporter);
                 if (found != ports.end() && found->second->owner == peer.owner) {
                     found->second->local_exporter = true;
-                    if (t->second.service) found->second->service_exporter = true;
+                    found->second->nsi_exporter |= t->second.registration == nsi_interface;
+                    found->second->proxy_exporter |= t->second.registration == proxy_interface;
                 }
             }
         }
@@ -1083,9 +1092,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                             auto it = ports.find(obj->server_obj);
                             if (it != ports.end() && it->second->listener && it->second->owner == c.pid) {
                                 t.exporter = obj->server_obj;
-                                for (auto& svc : service_interfaces)
-                                    if (!svc.port && svc.interface == iface && hosts_service(c.pid, svc.name, svc.account))
-                                        t.service = true;
+                                t.registration = iface;
                             }
                         }
                     }
