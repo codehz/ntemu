@@ -26,7 +26,7 @@ namespace {
 constexpr u32 kLimit = 56 * 1024;
 constexpr u32 kLpcLimit = 0x3b8;
 constexpr NTSTATUS kMessageTooLong = 0xc000002f;
-constexpr u32 kReply = 1, kSyncRequest = 0x20000;
+constexpr u32 kReply = 1, kReleaseMessage = 0x10000, kSyncRequest = 0x20000;
 using Message = PortMessage;
 
 using Clock = std::chrono::steady_clock;
@@ -460,6 +460,7 @@ struct Exchange {
     IpcAction action;
     u64 timeout = 0, context = 0, length = 0, send_attrs = 0, receive_attrs = 0;
     bool alpc = false, asynchronous = false;
+    u32 flags = 0;
 };
 
 NTSTATUS exchange(Exchange args) {
@@ -497,12 +498,16 @@ NTSTATUS exchange(Exchange args) {
         }
         io.action = args.action;
         io.port = port->server_obj;
+        // RELEASE_MESSAGE on a fresh send is a one-way datagram (e.g.
+        // LRPC cancellation). A reply instead reuses the incoming ID.
+        if (args.action == IpcAction::Reply && !(args.flags & kReply) && (args.flags & kReleaseMessage) &&
+            !header.id && !(header.type & 0xff)) io.action = IpcAction::Send;
         if (args.asynchronous && (header.type & 0xff) == 3) io.action = IpcAction::Send;
         if (io.action == IpcAction::Reply) io.id = header.id;
         if (io.action == IpcAction::Request && args.asynchronous) io.flags = 1;
-        bool released = false;
-        s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &released : nullptr);
-        if (!ok(s) || released) return s;
+        AsyncSend async;
+        s = ipc_capture(port.get(), args.send_attrs, io, args.asynchronous && !args.receive ? &async : nullptr);
+        if (!ok(s) || async.released) return s;
         if (port->host_proxy && io.action == IpcAction::Request && args.asynchronous &&
             !io.handle && !io.view && project_host_proxy(io.data))
             io.action = IpcAction::LocalProxyCompletion;
@@ -522,6 +527,12 @@ NTSTATUS exchange(Exchange args) {
         }
         if (args.alpc && args.action == IpcAction::Request && vm.writable(args.send, sizeof(Message)))
             gp<Message>(args.send)->id = io.id;
+        // A cancelling thread waits for the sender's ALPC_CONTEXT_ATTR
+        // MessageId, not the PORT_MESSAGE (which can already be reused).
+        if (async.context_id) {
+            if (!vm.writable(async.context_id, sizeof(u32))) return st::ACCESS_VIOLATION;
+            std::memcpy(gp<void>(async.context_id), &io.id, sizeof(io.id));
+        }
         if (!args.receive || args.asynchronous) return s;
     }
     s = retrieve(io, receive, port->server_obj, capacity, until, id, fd);
@@ -730,9 +741,9 @@ NTSYS(NtAlpcSetInformation) {
 
 NTSTATUS ipc_deferred_send(u64 port, u64 message, u32 flags) {
     if (!message || (flags & kSyncRequest)) return st::INVALID_PARAMETER;
-    bool reply = flags & (kReply | 0x10000); // RELEASE_MESSAGE, as in NtAlpcSendWaitReceivePort
+    bool reply = flags & (kReply | kReleaseMessage);
     return exchange({port, message, 0, reply ? IpcAction::Reply : IpcAction::Request,
-                     0, 0, 0, 0, 0, true, !reply});
+                     0, 0, 0, 0, 0, true, !reply, flags});
 }
 
 NTSYS(NtConnectPort) {
@@ -762,14 +773,12 @@ NTSYS(NtAlpcSendWaitReceivePort) {
     auto port = ref_as<Port>(c.arg(0), ObjType::Port, s);
     if (!port) return s;
     auto flags = c.arg32(1);
-    // RPCRT4 sends a response on the listener with RELEASE_MESSAGE,
-    // reusing the received PORT_MESSAGE and its transaction ID.
-    bool reply = (flags & kReply) || ((flags & 0x10000) && c.arg(2) && !(flags & kSyncRequest));
+    bool reply = (flags & kReply) || ((flags & kReleaseMessage) && c.arg(2) && !(flags & kSyncRequest));
     bool sync = (flags & kSyncRequest) || (port->csr && c.arg(2) && c.arg(4));
     if (!c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;
     if (sync && !reply && c.arg(2) && !c.arg(4)) return st::INVALID_PARAMETER;
     return exchange({c.arg(0), c.arg(2), c.arg(4), reply ? IpcAction::Reply : IpcAction::Request,
-                     c.arg(7), 0, c.arg(5), c.arg(3), c.arg(6), true, !reply && !sync});
+                     c.arg(7), 0, c.arg(5), c.arg(3), c.arg(6), true, !reply && !sync, flags});
 }
 
 NTSYS(NtCreatePort) { return create(c, false); }

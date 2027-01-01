@@ -2,9 +2,12 @@
 
 #define CHECK(x) do { if (!(x)) test_fail("alpc: " #x "\n", __LINE__); } while (0)
 #define VIEW_ATTR 0x40000000u
+#define CONTEXT_ATTR (1u << 29)
 #define HANDLE_ATTR 0x10000000u
 #define SYNC_REQUEST 0x20000u
+#define RELEASE_MESSAGE 0x10000u
 #define REPLY 1u
+#define INVALID_MESSAGE 0xc0000702u
 #define PORT_DISCONNECTED 0xc0000037u
 
 typedef struct { WORD length, maximum; WORD* text; } String;
@@ -24,6 +27,7 @@ typedef struct { Header header; ULONG_PTR value; } Message;
 typedef struct { DWORD allocated, valid; ULONG_PTR storage[16]; } Attrs;
 typedef struct { DWORD flags; HANDLE section; volatile DWORD* base; ULONG_PTR size; } View;
 typedef struct { DWORD flags; HANDLE handle; DWORD type, access; } HandleAttr;
+typedef struct { ULONG_PTR port, message; DWORD sequence, id, callback, pad; } Context;
 _Static_assert(sizeof(Header) == 40 && sizeof(PortAttrs) == 72, "ALPC x64 ABI");
 
 #define API(name, ...) static DWORD (__stdcall *name)(__VA_ARGS__)
@@ -143,6 +147,9 @@ static void child(void) {
 
     Message second;
     receive(port, &msg, 0);
+    CHECK(msg.value == 19 && (msg.header.type & 0xff) == 3);
+    CHECK(NtAlpcSendWaitReceivePort(port, REPLY, &msg, 0, 0, 0, 0, 0) == 0xc000021f);
+    receive(port, &msg, 0);
     reply(port, &msg, 22);
     receive(port, &msg, 0);
     reply(port, &msg, 32);
@@ -179,8 +186,12 @@ static void child(void) {
 
 static DWORD submit(HANDLE port, ULONG_PTR value) {
     Message msg = {{8, sizeof(Message)}, value};
-    CHECK(!NtAlpcSendWaitReceivePort(port, 0, &msg, 0, 0, 0, 0, &timeout));
-    CHECK(msg.header.id);
+    Attrs attrs = {CONTEXT_ATTR, CONTEXT_ATTR};
+    Context* context = AlpcGetMessageAttribute(&attrs, CONTEXT_ATTR);
+    CHECK(context);
+    context->message = value;
+    CHECK(!NtAlpcSendWaitReceivePort(port, 0, &msg, &attrs, 0, 0, 0, &timeout));
+    CHECK(msg.header.id && context->id == msg.header.id && context->message == value);
     return msg.header.id;
 }
 
@@ -236,6 +247,9 @@ void mainCRTStartup(void) {
     msg.value = 12;
     CHECK(!NtAlpcAcceptConnectPort(&port, listener, 0, 0, &limits, 0, &msg, 0, 1));
 
+    // A fresh RELEASE_MESSAGE has no outstanding transaction to reply to.
+    Message notice = {{8, sizeof(Message), 0x4000}, 19};
+    CHECK(!NtAlpcSendWaitReceivePort(port, RELEASE_MESSAGE, &notice, 0, 0, 0, 0, 0));
     CHECK(!request(port, 21, 0, &msg, &timeout) && msg.value == 22);
     Message send = {{8, sizeof(Message)}, 31};
     ULONG_PTR size = sizeof(Header);
@@ -254,7 +268,7 @@ void mainCRTStartup(void) {
     CHECK(first != second);
     completion(queue, second);
     completion(queue, first);
-    CHECK(cancel(port, second) == 0xc000021f);
+    CHECK(cancel(port, second) == INVALID_MESSAGE);
     receive(port, &msg, 0);
     CHECK(msg.header.id == second && msg.value == 52);
     receive(port, &msg, 0);
@@ -285,7 +299,7 @@ void mainCRTStartup(void) {
     completion(queue, late);
     DWORD status = cancel(port, late);
     if (status) {
-        CHECK(status == 0xc000021f);
+        CHECK(status == INVALID_MESSAGE);
         CHECK(CloseHandle(receive_event(port, &msg, 102, late)));
     }
     // A synchronous round trip fences the peer's CloseHandle after sending.
@@ -294,7 +308,7 @@ void mainCRTStartup(void) {
     DWORD race = submit(port, 61);
     DWORD s = cancel(port, race);
     if (s) {
-        CHECK(s == 0xc000021f);
+        CHECK(s == INVALID_MESSAGE);
         completion(queue, race);
         receive(port, &msg, 0);
         CHECK(msg.header.id == race);

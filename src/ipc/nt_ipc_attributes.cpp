@@ -359,7 +359,7 @@ NTSYS(NtAlpcDeleteSectionView) {
     return mapped ? vm.unmap_view(base) : st::INVALID_PARAMETER;
 }
 
-NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
+NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, AsyncSend* async) {
     Attributes a;
     auto status = a.parse(attrs, true);
     if (!ok(status)) return status;
@@ -367,11 +367,11 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     LOG_TRACE("[alpc] send mask=%08x", a.valid);
     // RPCRT4 returns a consumed LPC_REPLY with empty attributes. Its
     // transaction was retired on delivery; this is not another request.
-    if (released && a.header && !a.valid && io.data[offsetof(PortMessage, type)] == 2) {
+    if (async && a.header && !a.valid && io.data[offsetof(PortMessage, type)] == 2) {
         u32 id;
         std::memcpy(&id, io.data.data() + offsetof(PortMessage, id), sizeof(id));
         if (!id) return st::INVALID_PARAMETER;
-        *released = true;
+        async->released = true;
         return st::SUCCESS;
     }
     bool dynamic = !(a.valid & kSecurity);
@@ -406,7 +406,15 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
             }
         }
     }
-    if (port && (a.valid & kContext)) io.msg_context = a.context->message;
+    if (port && (a.valid & kContext)) {
+        if (reinterpret_cast<u64>(a.context) % alignof(MessageContext)) return st::DATATYPE_MISALIGNMENT;
+        if (async && io.action == IpcAction::Request) {
+            // Capture the output slot once, before submitting to the broker.
+            async->context_id = reinterpret_cast<u64>(a.context) + offsetof(MessageContext, id);
+            if (!AddressSpace::get().writable(async->context_id, sizeof(u32))) return st::ACCESS_VIOLATION;
+        }
+        io.msg_context = a.context->message;
+    }
     if (a.valid & kHandle) {
         auto handle = *a.handle;
         if (handle.flags & ~0x30000u) return st::NOT_SUPPORTED;
@@ -424,7 +432,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
         auto& views = it->second.views;
         // RPCRT4 acknowledges a received view using the original message ID,
         // without queuing another request to the peer.
-        if (released && a.valid == kView && view.flags == 0x10000 && !view.section && !view.base && !view.size) {
+        if (async && a.valid == kView && view.flags == 0x10000 && !view.section && !view.base && !view.size) {
             u32 id;
             std::memcpy(&id, io.data.data() + offsetof(PortMessage, id), sizeof(id));
             if (!id) return st::INVALID_PARAMETER;
@@ -436,7 +444,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
             auto base = found->first;
             if (vm.section_at(base) != found->second.image) return st::INVALID_PARAMETER;
             views.erase(found);
-            *released = true;
+            async->released = true;
             return vm.unmap_view(base);
         }
         auto mapped = views.find(view.base);

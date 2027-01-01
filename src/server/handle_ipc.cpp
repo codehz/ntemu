@@ -1228,7 +1228,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     if (io.action == A::Cancel) {
         if (!io.id) return st::SUCCESS;
         auto t = ep.requests.find(io.id);
-        if (t == ep.requests.end() || t->second.status != st::PENDING) return mismatch;
+        // A completed call is no longer cancellable. Its queued reply still
+        // belongs to the receiver, even if the sender races its delivery.
+        if (t == ep.requests.end() || t->second.status != st::PENDING) return 0xc0000702; // STATUS_INVALID_MESSAGE
         t->second.finish(st::CANCELLED);
         if (t->second.async || io.flags) ep.requests.erase(t);
         if (ports.count(ep.peer)) std::erase_if(ports.at(ep.peer)->queue, [&](auto& m) { return m->msg.id == io.id; });

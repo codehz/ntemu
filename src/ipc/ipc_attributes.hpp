@@ -18,7 +18,11 @@ NTSTATUS ipc_take_server_view(u64 port_id, u64& handle, u64& size);
 void ipc_record_connection_view(u64 port_id, u64 client_base, std::shared_ptr<SectionImage> client_image, bool client_owned,
                                u64 server_base, std::shared_ptr<SectionImage> server_image, bool server_owned, u64 size, u64 remote = 0);
 bool ipc_connection_view(u64 port_id, u64& client_base, u64& server_base, u64& size);
-NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released = nullptr);
+struct AsyncSend {
+    bool released = false;
+    u64 context_id = 0;
+};
+NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, AsyncSend* async = nullptr);
 NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message = 0);
 void ipc_cleanup(u64 port_id);
 }  // namespace nt
