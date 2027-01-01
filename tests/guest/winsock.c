@@ -102,6 +102,7 @@ static void poll_local_close(void) {
 
 WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*);
 WS int setsockopt(Socket, int, int, const void*, int);
+WS int getsockopt(Socket, int, int, void*, int*);
 WS int getpeername(Socket, Addr*, int*);
 static void connect_ex(Socket server, Addr local, DWORD initial) {
     DWORD id[] = {0x25a207b9, 0x4660ddf3, 0xe576e98e, 0x3e06748c};
@@ -360,6 +361,11 @@ void mainCRTStartup(void) {
     if (rc) test_fail("startup\n", rc);
     Socket a = socket(2, 2, 17), b = socket(2, 2, 17);
     if (a == (Socket)-1 || b == (Socket)-1) fail("socket\n");
+    DWORD enable = 1, value = 0;
+    int length = sizeof(value);
+    if (setsockopt(a, SOL_SOCKET, 0x3005, &enable, sizeof(enable)) ||
+        getsockopt(a, SOL_SOCKET, 0x3005, &value, &length) || value != 1 || length != 4 ||
+        getsockopt(b, SOL_SOCKET, 0x3005, &value, &length) || value) fail("random port option\n");
     Addr local = {2, 0, 0x0100007f}, peer;
     int size = sizeof(local);
     if (bind(a, &local, size) || bind(b, &local, size)) fail("bind\n");

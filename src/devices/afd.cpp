@@ -32,6 +32,7 @@ struct Endpoint : File {
     std::vector<u8> context;
     std::shared_ptr<Selection> selection;
     bool nonblocking = false;
+    bool randomize_port = false;
     bool stream = false;
     bool listening = false;
     bool connected = false;
@@ -277,11 +278,32 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
 
 // The TLI provider uses a pointer for SET and the IOCTL output buffer for GET.
 // Never pass Windows level/option numbers straight through to Linux.
-NTSTATUS transport_option(int fd, u64 in, u32 size, u64 out, u32 capacity, u64& info) {
+NTSTATUS transport_option(Endpoint& ep, u64 in, u32 size, u64 out, u32 capacity, u64& info) {
+    int fd = ep.fd;
     if (size < 32) return st::INVALID_PARAMETER;
     auto* args = gp<const u32>(in);
     auto type = args[0], level = args[1], option = args[2];
     LOG_TRACE("[afd] transport type %u level %x option %x", type, level, option);
+    if (level == 0xffff && option == 0x3005) { // SO_RANDOMIZE_PORT
+        // Linux already randomizes ephemeral port selection. Preserve the
+        // caller's preference separately from the kernel's allocation policy.
+        if (type == 2) {
+            if (capacity < 4) return st::BUFFER_TOO_SMALL;
+            *gp<u32>(out) = ep.randomize_port;
+            info = 4;
+            return st::SUCCESS;
+        }
+        if (type != 1) return st::NOT_SUPPORTED;
+        auto ptr = *gp<u64>(in + 16);
+        if (*gp<u64>(in + 24) < 4) return st::INVALID_PARAMETER;
+        if (!AddressSpace::get().readable(ptr, 4)) return st::ACCESS_VIOLATION;
+        int reuse = 0;
+        socklen_t len = sizeof(reuse);
+        if (::getsockopt(fd, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, &reuse, &len)) return socket_error();
+        if (reuse && *gp<u32>(ptr)) return st::INVALID_PARAMETER;
+        ep.randomize_port = *gp<u32>(ptr) != 0;
+        return st::SUCCESS;
+    }
     if (type == 3 && !level && option == 0x98000011) { // SIO_TCP_INITIAL_RTO
         auto ptr = *gp<u64>(in + 16), len = *gp<u64>(in + 24);
         if (len < 3) return st::INVALID_PARAMETER;
@@ -348,6 +370,7 @@ NTSTATUS transport_option(int fd, u64 in, u32 size, u64 out, u32 capacity, u64& 
             if (len < need || !AddressSpace::get().readable(ptr, need)) return st::INVALID_PARAMETER;
             if (is_linger) delay = {*gp<u16>(ptr), *gp<u16>(ptr + 2)};
             else value = need == 1 ? *gp<u8>(ptr) : *gp<int>(ptr);
+            if (level == 0xffff && option == 0x3007 && value && ep.randomize_port) return st::INVALID_PARAMETER;
             return ::setsockopt(fd, opt.host_level, opt.host_name, data, length) ? socket_error() : st::SUCCESS;
         }
         if (type != 2) return st::NOT_SUPPORTED;
@@ -471,7 +494,7 @@ NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity
             info = 56;
             return st::SUCCESS;
         }
-        case 0x120bf: return transport_option(ep.fd, in, size, out, capacity, info);
+        case 0x120bf: return transport_option(ep, in, size, out, capacity, info);
         case 0x12047: // SET_CONTEXT
             if (!size || size > 65536) return st::INVALID_PARAMETER;
             ep.context.assign(gp<u8>(in), gp<u8>(in) + size);
