@@ -605,11 +605,21 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     s = client().ipc(io, fd);
     if (!ok(s)) return s;
     const bool self = header.pid == process().pid;
-    // Only a System receiver can represent a System caller. IdentifySender
-    // supplies the original sender's SID and logon, not ALPC payload data.
-    const bool system = g_config.local_system && io.context == 0x3e7 &&
+    // Kernel requests can be identified, not impersonated. The broker
+    // checks the sender endpoint and its live transaction, not the PID alone.
+    const bool kernel = header.pid == 4 && io.security_level == 1 && io.id == 0;
+    const bool system = (g_config.local_system || kernel) && io.context == 0x3e7 &&
                         std::ranges::equal(io.sid, kLocalSystemSid);
-    if (!self && !system && !std::ranges::equal(io.sid, cm::profile_sid())) return st::NOT_SUPPORTED;
+    bool service_account = false;
+    if (g_config.account) {
+        u8 sid[sizeof(kLocalSystemSid)];
+        std::memcpy(sid, kLocalSystemSid, sizeof(sid));
+        sid[8] = static_cast<u8>(g_config.account);
+        service_account = io.context == (g_config.account == 19 ? 0x3e5u : g_config.account == 20 ? 0x3e4u : 0x3e7u) &&
+                          std::ranges::equal(io.sid, std::span<const u8>(sid, sizeof(sid)));
+    }
+    if (!self && !system && !service_account && !std::ranges::equal(io.sid, cm::profile_sid()))
+        return st::NOT_SUPPORTED;
     std::shared_ptr<Token> token;
     if (!io.data.empty()) {
         if (io.data.size() != sizeof(LogonToken)) return st::INVALID_PARAMETER;
@@ -634,7 +644,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
         std::memcpy(token->logon_sid, primary->logon_sid, sizeof(token->logon_sid));
     } else if (io.data.empty()) {
         token->logon_reference = std::make_shared<const u64>(token->authentication_id);
-        if (!system) return st::ACCESS_DENIED;
+        if (!system && !service_account) return st::ACCESS_DENIED;
     }
     token->user_sid_len = io.sid.size();
     std::memcpy(token->user_sid, io.sid.data(), io.sid.size());

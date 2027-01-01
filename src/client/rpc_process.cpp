@@ -324,12 +324,19 @@ NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, bool& dr
     return st::SUCCESS;
 }
 
-NTSTATUS KernelClient::launch_service(const std::u16string& image, u32& pid, int& fd) {
+NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16string& image,
+                                      const std::u16string& args, u32 account, u32& pid, int& fd) {
     pid = 0;
     fd = -1;
-    if (image.size() > 32764) return st::INVALID_PARAMETER;
+    if (name.empty() || name.size() > 256 || name.find(u'\0') != name.npos || image.size() > 32764 ||
+        args.find(u'\0') != args.npos || image.size() + args.size() > 32763 ||
+        (account != 18 && account != 19 && account != 20))
+        return st::INVALID_PARAMETER;
     BufOut out;
+    out.wstr(name);
     out.wstr(image);
+    out.wstr(args);
+    out.w32(account);
     std::vector<u8> rsp;
     call(Op::LaunchService, out.b, rsp, -1, &fd);
     BufIn in(rsp);
@@ -390,6 +397,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.console_group = b.console.group;
     out.local_system = b.local_system;
     out.managed_service = b.managed_service;
+    out.account = b.account;
     if (b.has_logon) out.logon = std::make_shared<const LogonToken>(b.logon);
     return out;
 }

@@ -66,8 +66,8 @@ std::shared_ptr<Token> current_primary_token() {
         t->authentication_id = owner->authentication_id;
         t->user_sid_len = sizeof(kLocalSystemSid);
         std::memcpy(t->user_sid, kLocalSystemSid, sizeof(kLocalSystemSid));
-        t->logon_reference = std::make_shared<const u64>(t->authentication_id);
-        if (g_config.local_system) {
+        if (owner->account) t->user_sid[8] = static_cast<u8>(owner->account);
+        if (owner->account == 18 || (!owner->account && g_config.local_system)) {
             constexpr u32 service_privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
             t->state.privileges |= service_privileges;
             t->state.available_privileges |= service_privileges;

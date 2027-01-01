@@ -5,7 +5,6 @@
 #include <vector>
 #include <memory>
 #include "scm_rpc.hpp"
-#include "nsi_rpc.hpp"
 
 namespace nt::lrpc {
 Registration registration(size_t index, std::u16string_view name);
@@ -16,16 +15,15 @@ struct Association {
     size_t endpoint;
     u64 caller;
     ScmState scm;
-    NsiState nsi;
     std::optional<u16> primary, dispatcher;
     std::optional<u16> resolver, ole_window, local_mapper;
     u64 resolver_context = 0;
     std::shared_ptr<void> exporter_scope;
     Association(size_t index, u64 pid, std::span<const Registration> ports)
         : listeners(ports), endpoint(index), caller(pid) { scm.caller = pid; }
-    void dispatch(Ipc& io);
+    void dispatch(Ipc& io, std::optional<u32> service_pid = std::nullopt);
     bool complete_control(std::vector<u8>& message);
-    bool complete_nsi(std::vector<u8>& message);
+    int demand_fd = -1;
     bool waiting = false;
 };
 void fault(std::vector<u8>& message, u32 error);

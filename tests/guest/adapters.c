@@ -1,6 +1,7 @@
 #include "win.h"
 
 __declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char*);
+__declspec(dllimport) char* __stdcall GetCommandLineA(void);
 
 typedef struct {
     BYTE address[28];
@@ -31,8 +32,62 @@ typedef void (*Changed)(void*, void*, DWORD);
 typedef DWORD (*Subscribe)(WORD, Changed, void*, BYTE, HANDLE*);
 typedef DWORD (*Cancel)(HANDLE);
 
+__declspec(dllimport) HANDLE OpenSCManagerW(WORD*, WORD*, DWORD);
+__declspec(dllimport) HANDLE OpenServiceW(HANDLE, WORD*, DWORD);
+__declspec(dllimport) BOOL QueryServiceStatusEx(HANDLE, DWORD, BYTE*, DWORD, DWORD*);
+__declspec(dllimport) BOOL CloseServiceHandle(HANDLE);
+__declspec(dllimport) BOOL ProcessIdToSessionId(DWORD, DWORD*);
+__declspec(dllimport) HANDLE OpenProcess(DWORD, BOOL, DWORD);
+__declspec(dllimport) BOOL QueryFullProcessImageNameW(HANDLE, DWORD, WORD*, DWORD*);
+
+static void check_nsi(void) {
+    HANDLE scm = OpenSCManagerW(0, 0, 1);
+    HANDLE service = scm ? OpenServiceW(scm, L"nsi", 4) : 0;
+    DWORD status[9], needed, session;
+    if (!service || !QueryServiceStatusEx(service, 0, (BYTE*)status, sizeof(status), &needed) ||
+        status[1] != 4 || !status[7] || !ProcessIdToSessionId(status[7], &session) || session)
+        test_fail("NSI is not running in Session 0", 25);
+    HANDLE worker = OpenProcess(0x1000, 0, status[7]);
+    WORD path[512], suffix[] = L"\\svchost.exe";
+    DWORD length = 512, size = sizeof(suffix) / sizeof(WORD) - 1;
+    if (!worker || !QueryFullProcessImageNameW(worker, 0, path, &length) || length < size)
+        test_fail("NSI process image", 26);
+    for (DWORD i = 0; i < size; ++i) {
+        WORD ch = path[length - size + i];
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        if (ch != suffix[i]) test_fail("NSI not hosted by svchost", 27);
+    }
+    CloseHandle(worker);
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+}
+
 static void changed(void* context, void* row, DWORD type) {
     if (type == 3 && !row) ++*(DWORD*)context;
+}
+
+// The network-namespace scenario creates and removes 192.0.2.17 after
+// registration. No initial callback may satisfy either wait.
+static void address_changed(void* context, void* data, DWORD type) {
+    Row* row = data;
+    if (!row || (type != 1 && type != 2)) return;
+    BYTE* ip = row->address + 4;
+    if (ip[0] == 192 && ip[1] == 0 && ip[2] == 2 && ip[3] == 17)
+        SetEvent(((HANDLE*)context)[type - 1]);
+}
+
+static void watch_address(HANDLE dll, Cancel cancel) {
+    Subscribe subscribe = (Subscribe)GetProcAddress(dll, "NotifyUnicastIpAddressChange");
+    HANDLE signals[2] = {CreateEventA(0, 0, 0, 0), CreateEventA(0, 0, 0, 0)}, watch = 0;
+    if (!signals[0] || !signals[1] || !subscribe || subscribe(2, address_changed, signals, 0, &watch))
+        test_fail("subscribe address", 28);
+    test_out("watching\n");
+    if (WaitForSingleObject(signals[0], 5000)) test_fail("missing IP addition", 29);
+    test_out("added\n");
+    if (WaitForSingleObject(signals[1], 5000)) test_fail("missing IP deletion", 30);
+    if (cancel(watch)) test_fail("cancel address", 31);
+    CloseHandle(signals[0]);
+    CloseHandle(signals[1]);
 }
 
 void mainCRTStartup(void) {
@@ -168,7 +223,10 @@ void mainCRTStartup(void) {
     DWORD initial = 0;
     if (!subscribe || !cancel || subscribe(2, changed, &initial, 1, &watch) || !watch || initial != 1)
         test_fail("initial interface notification", 23);
+    check_nsi();
     if (cancel(watch)) test_fail("cancel interface notification", 24);
+    char* cmd = GetCommandLineA();
+    if (cmd[test_strlen(cmd) - 1] == 'W') watch_address(dll, cancel);
     test_out("adapters ok\n");
     ExitProcess(0);
 }

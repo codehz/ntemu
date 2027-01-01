@@ -4,7 +4,6 @@
 #include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
-#include "nsi_rpc.hpp"
 #include "ole_window.hpp"
 #include <map>
 #include "key_security.hpp"
@@ -62,7 +61,7 @@ bool Association::complete_control(std::vector<u8>& message) {
     }
     return true;
 }
-void Association::dispatch(Ipc& io) {
+void Association::dispatch(Ipc& io, std::optional<u32> service_pid) {
     auto& message = io.data;
     if (auto bind = parse_bind(message)) {
         constexpr Interface control{0xa2c45f7c, 0x46ad7d32, 0xafadf596, 0x74be86b4, 1};
@@ -292,7 +291,10 @@ void Association::dispatch(Ipc& io) {
         }
         if (id == local_mapper)
             s = epm_update(listeners, caller, req->opnum, req->input, payload, written);
-        else s = epm_rpc(listeners, req->opnum, req->input, payload, written);
+        else {
+            s = epm_rpc(listeners, req->opnum, req->input, payload, written, service_pid, demand_fd);
+            if (s == st::PENDING) return;
+        }
         break;
     }
     case ServiceKind::DnsResolver:
@@ -300,11 +302,6 @@ void Association::dispatch(Ipc& io) {
         break;
     case ServiceKind::WinHttp:
         s = winhttp_rpc(req->opnum, req->input, payload, written);
-        break;
-    case ServiceKind::Nsi:
-        if (nsi.parked) return fault(message, 1723);
-        s = nsi_rpc(nsi, req->opnum, req->input, payload, written, nsi.parked);
-        if (s == st::PENDING) return;
         break;
     }
     if (!ok(s) || written > payload.size()) return fault(message, s == st::NOT_SUPPORTED ? 1745 : 1783);

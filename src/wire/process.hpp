@@ -170,6 +170,7 @@ template<bool B = false> struct AttachReply {
     Console<B> console;
     bool local_system;
     bool managed_service;
+    u32 account = 0;
     bool has_logon = false;
     LogonToken logon{};
 };
@@ -189,6 +190,7 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.console);
     o.w8(r.local_system);
     o.w8(r.managed_service);
+    o.w32(r.account);
     o.w8(r.has_logon ? 1 : 0);
     encode(o, r.logon);
 }
@@ -208,6 +210,7 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.console);
     r.local_system = i.r8() != 0;
     r.managed_service = i.r8() != 0;
+    r.account = i.r32();
     r.has_logon = i.r8() != 0;
     decode(i, r.logon);
 }

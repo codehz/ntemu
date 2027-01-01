@@ -130,4 +130,11 @@ finally:
             proc.kill()
             proc.wait()
 PY
+rc=0
+NTEMU_SERVER="$work/nsi.sock" timeout -k 2 30 "$ntemu" --log 0 "$dir/service_client.exe" N >"$work/nsi-output" 2>&1 || rc=$?
+out=$(cat "$work/nsi-output")
+if [ "$rc" -ne 0 ] || [ "$out" != 'svchost ok' ]; then
+    printf 'FAIL svchost (exit %s): %s\n' "$rc" "$out" >&2
+    exit 1
+fi
 printf 'OK service_pe\n'

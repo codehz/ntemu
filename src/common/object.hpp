@@ -163,6 +163,7 @@ struct Process : Object {
     u32 session_id = 0;
     u64 authentication_id = 0;
     std::shared_ptr<const LogonToken> logon;
+    u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
     u64 parent_pid = 0;
@@ -214,6 +215,7 @@ struct File : Object {
     int local_close_fd = -1; // lazy eventfd shared by AFD polls observing last close
     bool locally_closed = false;
     std::shared_ptr<struct DirectoryWatch> directory_watch;
+    std::shared_ptr<struct NsiSubscriptions> nsi_subscriptions;
     void close_io();
 };
 

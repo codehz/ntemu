@@ -264,10 +264,6 @@ u32 link_type(const ifaddrs* link) {
     return link->ifa_flags & IFF_LOOPBACK ? 24 : 6;
 }
 
-u64 link_luid(u32 index, u32 type) {
-    return (u64(type) << 48) | (u64(index & 0xffffff) << 24);
-}
-
 // NSI IP table 16. Addresses stay in network order throughout.
 template<size_t N> struct ForwardKey {
     u32 compartment;
@@ -384,7 +380,7 @@ template<size_t N> void emit_route(Enumeration& rows, const ifaddrs* links, cons
         if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
         auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
         if (u32(packet->sll_ifindex) != row.info.index) continue;
-        key.luid = key.next_luid = link_luid(row.info.index, link_type(link));
+        key.luid = key.next_luid = nsi_link_luid(row.info.index, link_type(link));
         std::memcpy(row.state.address, key.prefix, N);
         if (selection) return selection->consider(row, links, link);
         rows.put(0, key);
@@ -486,7 +482,7 @@ NTSTATUS get_parameter(u64 input, u32 length) {
     for (auto link = list; link; link = link->ifa_next) {
         if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
         u32 index = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr)->sll_ifindex;
-        u64 luid = link_luid(index, link_type(link));
+        u64 luid = nsi_link_luid(index, link_type(link));
         if (key != (p.table ? index : luid)) continue;
         u64 value = p.table ? luid : index;
         std::memcpy(reinterpret_cast<void*>(p.data), &value, p.size);
@@ -495,27 +491,6 @@ NTSTATUS get_parameter(u64 input, u32 length) {
     return st::NOT_FOUND;
 }
 } // namespace
-
-NTSTATUS nsi_key_snapshot(u32 module_id, u32 table, std::vector<u8>& keys, u32& stride) {
-    // The NDIS interface tables expose LUID keys with an eight-byte stride.
-    if (module_id != ndis || table > 1) return st::NOT_FOUND;
-    stride = 8;
-    keys.clear();
-    ifaddrs* list;
-    if (getifaddrs(&list)) return st::UNSUCCESSFUL;
-    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
-    std::vector<u64> luids;
-    for (auto link = list; link; link = link->ifa_next) {
-        if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
-        auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
-        luids.push_back(link_luid(packet->sll_ifindex, link_type(link)));
-    }
-    std::sort(luids.begin(), luids.end());
-    luids.erase(std::unique(luids.begin(), luids.end()), luids.end());
-    keys.resize(luids.size() * stride);
-    if (!luids.empty()) std::memcpy(keys.data(), luids.data(), keys.size());
-    return st::SUCCESS;
-}
 
 NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     if (code == 0x122003) return resolve_name(input, length);
@@ -589,7 +564,7 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
             if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
             auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
             u32 type = link_type(link);
-            u64 luid = link_luid(packet->sll_ifindex, type);
+            u64 luid = nsi_link_luid(packet->sll_ifindex, type);
             if (interfaces) {
                 if (single && key != luid) continue;
                 if (rows.total < q.count) {

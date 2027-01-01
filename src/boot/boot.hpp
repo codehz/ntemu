@@ -19,6 +19,7 @@ struct BootConfig {
     u32 build = 26300;
     u32 cpus = 1;
     bool local_system = false;
+    u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
 };
 extern BootConfig g_config;
 

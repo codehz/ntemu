@@ -36,6 +36,44 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (in_fd >= 0) ::close(in_fd);
             if (!conn.pid || in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
             return connect_font(conn);
+        case Op::NsiWatch: {
+            if (in_fd >= 0) ::close(in_fd);
+            NsiTable table;
+            if (in_fd >= 0 || in.n != sizeof(table)) return reply_status(conn, st::INVALID_PARAMETER);
+            std::memcpy(&table, in.p, sizeof(table));
+            return nsi_watch(conn, table);
+        }
+        case Op::ServiceDemand: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto slot = in.r32();
+            if (!in.ok || in.at != in.n || slot > std::size(service_interfaces) || in_fd >= 0)
+                return reply_status(conn, st::INVALID_PARAMETER);
+            if (!conn.pid || !conn.host_socket || stopping_services()) return reply_status(conn, st::ACCESS_DENIED);
+            const auto& scm = hosts[Identity::System];
+            if (slot ? (hosts[Identity::NetworkService].pid != conn.pid || !scm.ready || scm.draining) :
+                       (!is_scm(conn) || scm.ready)) return reply_status(conn, st::ACCESS_DENIED);
+            int pair[2];
+            if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
+                return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+            if (!slot) {
+                close_fd(service_control);
+                service_control = pair[1];
+            } else {
+                BufOut request;
+                request.w32(slot);
+                bool queued = proto::send_message(service_control, op, request.b, pair[1]);
+                ::close(pair[1]);
+                if (!queued) {
+                    ::close(pair[0]);
+                    return reply_status(conn, st::UNSUCCESSFUL);
+                }
+            }
+            BufOut out;
+            out.w32(st::SUCCESS);
+            reply(conn, out, pair[0]);
+            ::close(pair[0]);
+            return;
+        }
         case Op::OleWindowOwner: {
             if (in_fd >= 0) ::close(in_fd);
             if (!conn.host_socket || !conn.pid || hosts[Identity::NetworkService].pid != conn.pid)
@@ -607,6 +645,7 @@ int run_server(const InstancePaths& paths) {
         }
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
+            if (srv->nsi_changes.dispatch(*srv, fd)) continue;
             if (fd == srv->theme_ready) {
                 char byte;
                 srv->finish_theme_start(::read(fd, &byte, 1) == 1 && byte == 'R');

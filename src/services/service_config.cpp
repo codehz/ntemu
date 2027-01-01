@@ -210,6 +210,24 @@ u32 load(u64 root, cm::NameView name, ServiceConfig& config, bool summary) {
 }
 }  // namespace
 
+bool svchost_member(const std::u16string& group, const std::u16string& service) {
+    // The Svchost group is not the service load-order Group.
+    Key key;
+    std::u16string members;
+    if (key.open(0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Svchost", query_value) ||
+        key.text(group, members, true)) return false;
+    auto name = upcase(service);
+    auto list = upcase(members);
+    std::u16string_view rest = list;
+    while (!rest.empty()) {
+        auto member = rest.substr(0, rest.find(u'\0'));
+        if (member == name) return true;
+        if (member.size() == rest.size()) break;
+        rest.remove_prefix(member.size() + 1);
+    }
+    return false;
+}
+
 u32 write_service(const std::u16string& name, const ServiceUpdate& update, bool create) {
     Mutation tx;
     if (auto e = tx.begin(name, set_value, create)) return e;

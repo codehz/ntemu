@@ -23,3 +23,6 @@ nt_scenario(extra.schannel LABELS network schannel INPUTS ntemu guest_schannel T
     COMMAND sh tests/schannel.sh "$<TARGET_FILE:ntemu>" "${fixtures}/schannel.exe")
 nt_scenario(extra.windows-https.curl LABELS network windows-https schannel INPUTS ntemu
     COMMAND "${Python3_EXECUTABLE}" tests/python_https.py --curl-only)
+nt_scenario(extra.nsi-changes LABELS network INPUTS ntemu guest_adapters TIMEOUT 30
+    COMMAND "${Python3_EXECUTABLE}" tests/nsi_changes.py)
+set_tests_properties(extra.nsi-changes PROPERTIES SKIP_RETURN_CODE 77)

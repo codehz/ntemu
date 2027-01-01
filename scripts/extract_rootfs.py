@@ -35,6 +35,7 @@ FILES = [
     "DataExchange.dll",  # OLE DoDragDrop
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "winnsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
+    "svchost.exe", "nsisvc.dll",
     "dhcpcsvc.dll", "dhcpcsvc6.dll",
     "wship6.dll", "winrnr.dll", "NapiNSP.dll", "dsparse.dll", "FWPUCLNT.DLL",
     "drivers/etc/hosts", "drivers/etc/services", "drivers/etc/protocol",

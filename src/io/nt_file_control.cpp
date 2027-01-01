@@ -54,7 +54,8 @@ NTSYS(NtDeviceIoControlFile) {
         return st::SUCCESS;
     }
     if (f->dev == File::Dev::Nsi) {
-        s = nsi_ioctl(code, inbuf, inlen);
+        s = code == 0x12001f || code == 0x120023 ? nsi_subscription(*f, code, inbuf, inlen)
+                                                : nsi_ioctl(code, inbuf, inlen);
         if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, 0, !file_is_sync(*f));
         else put_iosb(iosb, s, 0);
         return s;

@@ -1,6 +1,7 @@
 #include "service_runtime.hpp"
 #include "kernel_client.hpp"
 #include "service_config.hpp"
+#include <algorithm>
 #include <poll.h>
 #include <unistd.h>
 
@@ -20,6 +21,76 @@ bool key_iso(const ServiceConfig& config) {
            upcase(config.account) == u"LOCALSYSTEM" && upcase(config.dependencies) == u"RPCSS" &&
            upcase(config.image) == u"%SYSTEMROOT%\\SYSTEM32\\LSASS.EXE" &&
            upcase(config.dll) == u"%SYSTEMROOT%\\SYSTEM32\\KEYISO.DLL";
+}
+
+bool system32_file(const std::u16string& path, std::u16string_view suffix) {
+    auto upper = upcase(path);
+    std::u16string_view tail = upper;
+    constexpr std::u16string_view prefixes[] = {u"%SYSTEMROOT%\\SYSTEM32\\", u"C:\\WINDOWS\\SYSTEM32\\"};
+    for (auto prefix : prefixes) {
+        if (!tail.starts_with(prefix)) continue;
+        tail.remove_prefix(prefix.size());
+        return tail.ends_with(suffix) && tail.find_first_of(u"\\/\"") == tail.npos &&
+               (suffix != u".DLL" ? tail == suffix : tail.size() > 4);
+    }
+    return false;
+}
+
+// Split an ImagePath on whitespace, honouring double quotes.
+bool tokenize_image(const std::u16string& image, std::vector<std::u16string>& out) {
+    out.clear();
+    std::u16string current;
+    bool in_quotes = false, have = false;
+    for (char16_t c : image) {
+        if (c == u'"') { in_quotes = !in_quotes; have = true; }
+        else if (!in_quotes && (c == u' ' || c == u'\t')) {
+            if (have) { out.push_back(std::move(current)); current.clear(); have = false; }
+        } else if (c < 32) return false;
+        else { current.push_back(c); have = true; }
+    }
+    if (in_quotes) return false;
+    if (have) out.push_back(std::move(current));
+    return !out.empty();
+}
+
+bool single_argument(const std::u16string& value) {
+    return !value.empty() && value.front() != u'-' && value.find_first_of(u"\\/\" \t") == value.npos &&
+           std::none_of(value.begin(), value.end(), [](char16_t c) { return c < 32; });
+}
+
+bool builtin_account(const std::u16string& account, u32& rid) {
+    auto name = upcase(account);
+    constexpr std::u16string_view authority = u"NT AUTHORITY\\";
+    if (name.starts_with(authority)) name = name.substr(authority.size());
+    if (account.empty() || name == u"LOCALSYSTEM" || name == u"SYSTEM") rid = 18;
+    else if (name == u"LOCALSERVICE") rid = 19;
+    else if (name == u"NETWORKSERVICE") rid = 20;
+    else return false;
+    return true;
+}
+
+// Rebuild the command instead of forwarding registry arguments. Keep the
+// image's -p option and select exactly one service from its -k group.
+u32 svchost_args(const ServiceConfig& config, const std::vector<std::u16string>& tokens, std::u16string& args) {
+    if (!system32_file(tokens.front(), u"SVCHOST.EXE") || !system32_file(config.dll, u".DLL")) return 50;
+    if (!single_argument(config.name)) return 87;
+    bool policy = false, selected = false;
+    std::u16string group;
+    for (size_t i = 1; i < tokens.size(); ++i) {
+        auto flag = upcase(tokens[i]);
+        if (flag == u"-P" && !policy) policy = true;
+        else if (flag == u"-K" && group.empty() && i + 1 < tokens.size()) {
+            group = tokens[++i];
+            if (!single_argument(group)) return 87;
+        } else if (flag == u"-S" && !selected && i + 1 < tokens.size()) {
+            if (upcase(tokens[++i]) != upcase(config.name)) return 87;
+            selected = true;
+        } else return 87;
+    }
+    if (group.empty()) return 87;
+    if (!svchost_member(group, config.name)) return 1083;
+    args = u"-k " + group + (policy ? u" -p -s " : u" -s ") + config.name;
+    return 0;
 }
 } // namespace
 
@@ -181,18 +252,41 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
     auto key = upcase(config.name);
     if (index == std::size(endpoints)) {
         if (config.start == 4) return 1058;
-        if ((config.type != 0x10 && config.type != 0x20) ||
-            (!config.account.empty() && upcase(config.account) != u"LOCALSYSTEM")) return 50;
-        auto& instance = instances_.at(key);
-        if (instance.exit_fd >= 0) return 1056;
-        const bool hosted = key_iso(config);
-        if (!hosted && !config.dll.empty()) return 50;
-        if (!hosted && !config.dependencies.empty()) return 1068;
+        if (config.type != 0x10 && config.type != 0x20) return 50;
+        auto& instance = instances_[key];
+        if (instance.exit_fd >= 0) return demand ? 0 : 1056;
+        u32 account;
+        if (!builtin_account(config.account, account)) return 50;
+        std::u16string image = config.image, args;
+        if (key_iso(config)) image = u"C:\\Windows\\System32\\ntservice.exe";
+        else {
+            std::vector<std::u16string> tokens;
+            if (!tokenize_image(config.image, tokens)) return 87;
+            if (upcase(tokens.front()).ends_with(u"\\SVCHOST.EXE")) {
+                if (auto error = svchost_args(config, tokens, args)) return error;
+                image = u"C:\\Windows\\System32\\svchost.exe";
+            } else if (!config.dll.empty()) return 50;
+            std::u16string_view dependencies = config.dependencies;
+            while (!dependencies.empty()) {
+                auto name = dependencies.substr(0, dependencies.find(u'\0'));
+                ServiceConfig dep;
+                if (name.empty() || name.front() == u'+' || read_service(name, dep) || dep.start == 4) return 1068;
+                auto dependency = upcase(dep.name);
+                if (dependency == u"RPCSS") {
+                    if (client().ensure_endpoint(u"\\RPC CONTROL\\EPMAPPER") != st::SUCCESS) return 1068;
+                } else {
+                    // NSI proxy is provided by the kernel device, not an RPC listener.
+                    const bool device = dependency == u"NSIPROXY" && dep.type == 1;
+                    if (!device && (!refresh() || status(dep.name, dep.type)[1] != running)) return 1068;
+                }
+                if (name.size() == dependencies.size()) break;
+                dependencies.remove_prefix(name.size() + 1);
+            }
+        }
         Instance process;
         process.handles = instance.handles;
         process.name = config.name;
-        static const std::u16string host_image = u"C:\\Windows\\System32\\ntservice.exe";
-        auto s = client().launch_service(hosted ? host_image : config.image, process.pid, process.exit_fd);
+        auto s = client().launch_service(config.name, image, args, account, process.pid, process.exit_fd);
         if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
         process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
         process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

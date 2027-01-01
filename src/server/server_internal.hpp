@@ -9,6 +9,7 @@
 
 #include "ipc.hpp"
 #include "host.hpp"
+#include "nsi_changes.hpp"
 #include "presentation.hpp"
 
 namespace nt::server {
@@ -58,8 +59,13 @@ struct Server {
         ServiceChild(u64 owner, int fd) : owner(owner), exit_fd(fd) {}
         u64 owner;
         int exit_fd;
+        std::u16string name;
     };
     std::map<u64, ServiceChild> services;
+    int service_control = -1;
+    NsiChanges nsi_changes;
+    void nsi_watch(Conn& conn, const NsiTable& table);
+    void nsi_change(u64 listener, const NsiTable& table, std::span<const u8> key, u32 type);
     u64 rm_port = 0;
     std::shared_ptr<Event> authority_ready;
     bool is_authority(u64 pid) const {

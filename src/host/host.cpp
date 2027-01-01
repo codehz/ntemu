@@ -8,6 +8,8 @@
 #include "kernel_client.hpp"
 #include "log.hpp"
 #include "service_runtime.hpp"
+#include "service_demand.hpp"
+#include <sys/socket.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -23,11 +25,15 @@ struct Connection {
     explicit Connection(lrpc::Association a) : association(std::move(a)) {}
     int fd = -1;
     std::optional<Ipc> control;
-    std::optional<Ipc> nsi_control;
+    struct Lookup { int fd; std::chrono::steady_clock::time_point deadline; Ipc request; };
+    std::vector<Lookup> lookups;
     struct StartReply { ScmState::Deferred request; Ipc reply; };
     std::vector<StartReply> starts;
     std::future<Ipc> pending;
-    ~Connection() { if (fd >= 0) ::close(fd); }
+    ~Connection() {
+        if (fd >= 0) ::close(fd);
+        for (auto& lookup : lookups) ::close(lookup.fd);
+    }
 };
 
 // Large LRPC responses carry the stub in an ALPC data view. Only this thread
@@ -85,6 +91,8 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         ports[i] = io.port;
         waits[i].fd = -1;
     }
+    ServiceDemands demands;
+    if (identity == Identity::System && !demands.listen()) return 70;
     if (!ok(client().publish_host(endpoint_mask(identity)))) return 70;
     auto* runtime = identity == Identity::System ? &service_runtime() : nullptr;
     std::map<u64, Connection> peers;
@@ -128,26 +136,18 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                 respond(*peer.control);
                 peer.control.reset();
             }
-            if (peer.nsi_control) {
-                auto& message = peer.nsi_control->data;
-                auto response = std::vector<u8>(64 + 56 * 1024);
-                u32 written = 0;
-                if (nsi_complete(peer.association.nsi, std::span(response).subspan(64), written)) {
-                    auto req = lrpc::parse_request(message);
-                    response.resize(64 + written);
-                    // Reuse the standard reply framing: kind 3, same call id.
-                    PortMessage header{};
-                    header.total = response.size();
-                    header.length = header.total - sizeof(header);
-                    std::memcpy(response.data(), &header, sizeof(header));
-                    u32 kind = 3;
-                    std::memcpy(response.data() + lrpc::kind_offset, &kind, sizeof(kind));
-                    if (req) std::memcpy(response.data() + lrpc::call_id_offset, &req->call_id, sizeof(req->call_id));
-                    message.swap(response);
-                    respond(*peer.nsi_control);
-                    peer.nsi_control.reset();
-                }
-            }
+            std::erase_if(peer.lookups, [&](auto& lookup) {
+                u32 pid = 0;
+                auto n = ::recv(lookup.fd, &pid, sizeof(pid), MSG_DONTWAIT);
+                if (n < 0 && (errno == EAGAIN || errno == EINTR) &&
+                    std::chrono::steady_clock::now() < lookup.deadline) return false;
+                ::close(lookup.fd);
+                // A failed start must yield EPT_S_NOT_REGISTERED, not a new
+                // activation. An engaged zero denotes a failed lookup.
+                peer.association.dispatch(lookup.request, n == sizeof(pid) ? pid : 0);
+                respond(lookup.request);
+                return true;
+            });
             if (peer.pending.valid()) {
                 if (peer.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                     auto reply = peer.pending.get();
@@ -180,12 +180,15 @@ int run_host(Identity identity, u64 pid, u64 auth) {
                         });
                         ++active;
                     } else {
-                        if (proxy || peer.starts.size() >= 64) lrpc::fault(io.data, 1723);
+                        if (proxy || peer.starts.size() >= 64 || peer.lookups.size() >= 64) lrpc::fault(io.data, 1723);
                         else peer.association.dispatch(io);
                         auto& deferred = peer.association.scm.deferred;
                         if (deferred.activation) peer.starts.push_back({std::exchange(deferred, {}), std::move(io)});
                         else if (!peer.control && peer.association.waiting) peer.control = std::move(io);
-                        else if (!peer.nsi_control && peer.association.nsi.parked) peer.nsi_control = std::move(io);
+                        else if (peer.association.demand_fd >= 0) {
+                            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(11);
+                            peer.lookups.push_back({std::exchange(peer.association.demand_fd, -1), deadline, std::move(io)});
+                        }
                         else respond(io);
                     }
                     busy = true;
@@ -199,9 +202,12 @@ int run_host(Identity identity, u64 pid, u64 auth) {
             ++it;
         }
         for (size_t i = 0; i < count; ++i) busy |= endpoints[i].identity == identity && waits[i].fd < 0;
+        for (auto& [port, peer] : peers)
+            for (auto& lookup : peer.lookups) pollset.push_back({lookup.fd, POLLIN, 0});
         if (runtime) {
             if (!runtime->refresh()) return 70;
             busy |= runtime->monitor(pollset);
+            if (!demands.monitor(*runtime, pollset)) return 70;
             pollset.push_back({runtime->watch_fd(), POLLIN, 0});
         }
         if (::poll(pollset.data(), pollset.size(), busy ? 0 : active ? 5 : 100) < 0) {

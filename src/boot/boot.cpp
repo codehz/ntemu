@@ -411,7 +411,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         logf("fatal: /dev/ntsync is required on Linux 7.1+");
         _exit(70);
     }
-    if (!g_config.local_system && !ids.logon) {
+    if (!g_config.local_system && !g_config.account && !ids.logon) {
         logf("fatal: missing desktop logon");
         _exit(70);
     }
@@ -420,6 +420,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     proc_ptr->session_id = ids.session_id;
     proc_ptr->authentication_id = ids.authentication_id;
     proc_ptr->logon = ids.logon;
+    proc_ptr->account = g_config.account;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
     proc_ptr->create_time = create_time;
@@ -634,12 +635,14 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         off_t bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
         if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
         env_chars = bytes / 2;
+    } else if (g_config.account || g_config.local_system) {
+        const char* name = g_config.account == 19 ? "LocalService" : g_config.account == 20 ? "NetworkService" : "SYSTEM";
+        env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
+               u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
+               u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"windir=C:\\Windows"};
+        for (auto& e : env) env_chars += e.size() + 1;
     } else {
-        if (g_config.local_system) {
-            env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
-                   u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
-                   u"TMP=C:\\Windows\\Temp", u"USERNAME=SYSTEM", u"windir=C:\\Windows"};
-        } else env = default_environment();
+        env = default_environment();
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);
@@ -779,6 +782,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ids.auth = ap.auth;
     ids.logon = std::move(ap.logon);
     g_config.local_system = ap.local_system;
+    g_config.account = ap.account;
     BootSpec spec;
     spec.image = ap.image_path;
     spec.cmdline = ap.cmdline;

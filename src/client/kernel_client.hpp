@@ -69,6 +69,7 @@ struct AttachProcessInfo {
     bool suspended = false;
     bool local_system = false;
     bool managed_service = false;
+    u32 account = 0; // Builtin service account RID (18/19/20), or 0 for a logon-backed process.
     std::vector<InheritedHandle> inherited;
     std::string console_sock;
     u32 console_flags = 0;
@@ -291,6 +292,8 @@ public:
                                      u32 console_flags, u32 console_group);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_endpoint(const std::u16string& name);
+    int service_channel(u32 slot);
+    NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     u64 allocate_luid();
@@ -306,7 +309,8 @@ public:
     // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
     NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);
     // SCM only. Success means spawned, not attached. Poll fd for exit, then close it.
-    NTSTATUS launch_service(const std::u16string& image, u32& pid, int& fd);
+    NTSTATUS launch_service(const std::u16string& name, const std::u16string& image, const std::u16string& args,
+                            u32 account, u32& pid, int& fd);
     NTSTATUS terminate_service(u32 pid);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);

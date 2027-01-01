@@ -10,7 +10,7 @@ inline const char* kind(Identity id) {
     if (id == Identity::LocalService) return "LocalService";
     return id == Identity::System ? "System" : "NetworkService";
 }
-enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Image, Nsi };
+enum class ServiceKind { Scm, EndpointMapper, WinHttp, DnsResolver, Image };
 enum class Execution { Inline, ProxyWorker };
 struct EndpointConfig {
     const char16_t* name;
@@ -29,6 +29,16 @@ inline constexpr u32 dns_sid[] = {0x601, 0x05000000, 80, 0x333aa847, 0x34726f59,
                                   0x33761ecd, 0x44465ff6, 0x8e5f6dba};
 // SspiCli requests this single ACE on ConnectPortEx, not a process SID.
 inline constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
+// Dynamic EPM registrations reserved for SCM-launched image services. The
+// interface selects a service, never a port name or a command line.
+struct ServiceInterface {
+    lrpc::Interface interface;
+    const char16_t* name;
+    u32 account;
+};
+inline constexpr ServiceInterface nsi_interface{
+    {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1}, u"NSI", 19};
+inline constexpr ServiceInterface service_interfaces[] = {nsi_interface};
 inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
      Identity::System, ServiceKind::Scm, Execution::Inline},
@@ -46,9 +56,6 @@ inline constexpr EndpointConfig endpoints[] = {
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\LSARPC_ENDPOINT", true},
     {u"\\RPC CONTROL\\SAMSS LPC", {0x12345778, 0xabcd1234, 0x230100ef, 0xac896745, 1},
      Identity::Authority, ServiceKind::Image, Execution::Inline, {}, anonymous_logon, u"\\RPC Control\\samss lpc", true},
-    // Network store change notifications for the image's winnsi.dll.
-    {u"\\RPC CONTROL\\NSI", {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1},
-     Identity::NetworkService, ServiceKind::Nsi, Execution::Inline, u"NSI", anonymous_logon},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
 inline u32 endpoint_mask(Identity id) {

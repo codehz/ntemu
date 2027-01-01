@@ -26,6 +26,7 @@ add_executable(ntemu
     devices/afd.cpp
     devices/afd_poll.cpp
     devices/nsi.cpp
+    devices/nsi_changes.cpp
     executive/nt_atom.cpp
     executive/nt_create_process.cpp
     executive/nt_hard_error.cpp
@@ -137,7 +138,7 @@ add_executable(ntemu
     services/csr_sxs.cpp
     services/dns_rpc.cpp
     services/epm_rpc.cpp
-    services/nsi_rpc.cpp
+    services/service_demand.cpp
     services/scm_rpc.cpp
     services/service_config.cpp
     services/service_control.cpp

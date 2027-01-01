@@ -205,8 +205,16 @@ NTSYS(NtUserGetObjectInformation) {
         case 2: return copy(reply.name.c_str(), (reply.name.size() + 1) * 2); // UOI_NAME
         case 3: return winsta ? copy(u"WindowStation", sizeof(u"WindowStation"))
                               : copy(u"Desktop", sizeof(u"Desktop"));
-        case 4: return g_config.local_system ? copy(kLocalSystemSid, sizeof(kLocalSystemSid))
-                                             : copy(cm::profile_sid().data(), cm::profile_sid().size());
+        case 4: {
+            if (g_config.account) {
+                u8 sid[sizeof(kLocalSystemSid)];
+                std::memcpy(sid, kLocalSystemSid, sizeof(sid));
+                sid[8] = static_cast<u8>(g_config.account);
+                return copy(sid, sizeof(sid));
+            }
+            return g_config.local_system ? copy(kLocalSystemSid, sizeof(kLocalSystemSid))
+                                         : copy(cm::profile_sid().data(), cm::profile_sid().size());
+        }
         case 6: { // UOI_IO
             if (winsta) return fail(87);
             u32 input = reply.visible;

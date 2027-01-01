@@ -148,6 +148,33 @@ static void gate(const char* path) {
     fail(path, GetLastError());
 }
 
+// Run in a disposable instance. A malformed or disabled registry service
+// must fail before launching a worker, and a later good start must work.
+static void svchost_config(HANDLE scm) {
+    HANDLE service = OpenServiceW(scm, L"nsi", 0x36);
+    CHECK(service);
+    DWORD same = ~0u;
+    WORD image[] = L"%SystemRoot%\\System32\\svchost.exe -k LocalService -p -s nsi";
+    CHECK(ChangeServiceConfigW(service, same, 4, same, 0, 0, 0, 0, 0, 0, 0));
+    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1058);
+    CHECK(ChangeServiceConfigW(service, same, 2, same,
+          L"%SystemRoot%\\System32\\svchost.exe -k MissingGroup", 0, 0, 0, 0, 0, 0));
+    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1083);
+    CHECK(ChangeServiceConfigW(service, same, same, same, image, 0, 0, L"MissingDependency\0", 0, 0, 0));
+    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1068);
+    CHECK(ChangeServiceConfigW(service, same, same, same, 0, 0, 0, L"RpcSs\0nsiproxy\0", 0, 0, 0));
+    CHECK(StartServiceW(service, 0, 0));
+    check_sessions(await_state(service, RUNNING, 0x20));
+    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1056);
+    Status status;
+    CHECK(ControlService(service, 1, &status));
+    await_state(service, STOPPED, 0x20);
+    CHECK(CloseServiceHandle(service));
+    CHECK(CloseServiceHandle(scm));
+    test_out("svchost ok\n");
+    ExitProcess(0);
+}
+
 void mainCRTStartup(void) {
     char* cmd = GetCommandLineA();
     char mode = cmd[test_strlen(cmd) - 1]; // Single-letter argument; basic invocation ends in .exe or quote.
@@ -155,6 +182,7 @@ void mainCRTStartup(void) {
     DWORD type = mode == 'S' ? 0x20 : 0x10;
     HANDLE scm = OpenSCManagerW(0, 0, 3); // CONNECT | CREATE_SERVICE
     if (!scm) fail("OpenSCManagerW", GetLastError());
+    if (mode == 'N') svchost_config(scm);
     if (mode == 'A') {
         HANDLE held = OpenServiceW(scm, name, 5);
         CHECK(held);

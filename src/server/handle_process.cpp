@@ -225,6 +225,8 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     const auto authority = hosts.find(Identity::Authority);
     bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
+        if (auto scm = hosts.find(Identity::System); scm != hosts.end() && &host == &scm->second)
+            close_fd(service_control);
         if (is_logon(host.pid)) finish_account();
         if (lsa) {
             if (desktop_logon) {
@@ -619,13 +621,22 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             wire::CreateProcess<> req{};
+            u32 account = 0;
+            std::u16string service_name;
             if (service) {
+                service_name = in.rstr();
                 req.image = in.rstr();
-                if (!in.ok || in.at != in.n || !service_image(req.image)) {
+                auto args = in.rstr();
+                account = in.r32();
+                if (!in.ok || in.at != in.n || service_name.empty() || service_name.size() > 256 ||
+                    service_name.find(u'\0') != service_name.npos || !service_image(req.image) ||
+                    args.find(u'\0') != args.npos || req.image.size() + args.size() > 32763 ||
+                    (account != 18 && account != 19 && account != 20)) {
                     reply_status(conn, st::INVALID_PARAMETER);
                     break;
                 }
                 req.cmdline = u"\"" + req.image + u"\"";
+                if (!args.empty()) req.cmdline += u" " + args;
                 req.cwd = u"C:\\Windows\\System32\\";
             } else {
                 req = wire::request<wire::CreateProcess<>>(in, in_fd);
@@ -728,11 +739,16 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[2] = console.error.value;
             if (service) {
                 ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
-                ps->authentication_id = 0x3e7;
+                ps->identity[8] = static_cast<u8>(account);
+                ps->account = account;
+                ps->authentication_id = account == 19 ? 0x3e5 : account == 20 ? 0x3e4 : 0x3e7;
+                LOG_TRACE("[scm] service pid=%llu account=%u command=%s", (unsigned long long)pid, account,
+                          narrow(cmdline).c_str());
             } else {
                 ps->logon = parent->second->logon;
                 ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;
+                ps->account = parent->second->account;
                 ps->ready_fd = notification;
             }
             ps->inherited = inh;
@@ -759,6 +775,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     break;
                 }
                 auto& worker = services.try_emplace(pid, conn.pid, notification).first->second;
+                worker.name = upcase(service_name);
                 worker.adopt(child);
                 BufOut out;
                 out.w32(st::SUCCESS);
@@ -972,7 +989,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
                  ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
-                service != services.end(), ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{}});
+                service != services.end(), ps.account, ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{}});
             reply(conn, o);
             break;
         }

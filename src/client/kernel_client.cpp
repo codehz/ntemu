@@ -1,5 +1,6 @@
 #include "kernel_client.hpp"
 #include "cursor.hpp"
+#include "nsi_changes.hpp"
 #include "registry_roots.hpp"
 #include "window_wire.hpp"
 #include "abi/user_shared.hpp"
@@ -167,6 +168,30 @@ void KernelClient::start() {
 
 void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& response) {
     call(proto::Op::JobControl, request.b, response);
+}
+
+NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
+    BufOut out;
+    out.raw(&table, sizeof(table));
+    std::vector<u8> response;
+    fd = -1;
+    call(Op::NsiWatch, out.b, response, -1, &fd);
+    auto status = BufIn(response).r32();
+    if (response.size() == sizeof(u32) && (status == st::SUCCESS) == (fd >= 0)) return status;
+    if (fd >= 0) ::close(fd);
+    return st::UNSUCCESSFUL;
+}
+
+int KernelClient::service_channel(u32 slot) {
+    if (slot && ensure_endpoint(u"\\RPC CONTROL\\NTSVCS") != st::SUCCESS) return -1;
+    BufOut out;
+    out.w32(slot);
+    std::vector<u8> response;
+    int fd = -1;
+    call(Op::ServiceDemand, out.b, response, -1, &fd);
+    if (response.size() == sizeof(u32) && BufIn(response).r32() == st::SUCCESS) return fd;
+    if (fd >= 0) ::close(fd);
+    return -1;
 }
 
 NTSTATUS KernelClient::set_console(const std::string& sock) {

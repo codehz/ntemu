@@ -2,6 +2,7 @@
 #include <cstring>
 #include "log.hpp"
 #include "kernel_client.hpp"
+#include "host.hpp"
 #include "ipc.hpp"
 #include <algorithm>
 
@@ -37,6 +38,12 @@ bool local_tower(std::span<const u8> tower, lrpc::Interface& iface) {
     return true;
 }
 
+u32 service_slot(const lrpc::Interface& iface) {
+    for (size_t i = 0; i < std::size(service_interfaces); ++i)
+        if (iface == service_interfaces[i].interface) return i + 1;
+    return 0;
+}
+
 struct LocalEntry {
     lrpc::Interface interface;
     std::string endpoint;
@@ -54,6 +61,7 @@ u64 listener(const LocalEntry& entry, std::span<const u8> sid = {}, bool publish
     io.name = u"\\RPC Control\\";
     io.name.append(entry.endpoint.begin(), entry.endpoint.end());
     io.context = entry.owner;
+    io.id = service_slot(entry.interface);
     if (publish) io.port = entry.port;
     int fd;
     if (!ok(client().ipc(io, fd)) || (!sid.empty() && !std::ranges::equal(io.sid, sid))) return 0;
@@ -144,7 +152,7 @@ NTSTATUS epm_update(std::span<const Registration> registrations, u64 caller, u32
 }
 
 NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
-                 std::span<const u8> input, std::span<u8> output, u32& written) {
+                 std::span<const u8> input, std::span<u8> output, u32& written, std::optional<u32> service_pid, int& demand_fd) {
     written = 0;
     if (method != 3 && method != 7 && method != 8) return st::NOT_SUPPORTED;
     // Both SID-aware variants use reference pointers for object and
@@ -187,6 +195,13 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
     match = match && !std::memcmp(tail.data(), nil, sizeof(nil)) && local_tower(tower, iface);
     std::string_view endpoint;
     if (match) {
+        // The server itself must be able to register while callers wait for
+        // SERVICE_RUNNING. Keep the original map request on the EPM loop.
+        const auto slot = service_slot(iface);
+        if (slot && !service_pid) {
+            demand_fd = client().service_channel(slot);
+            if (demand_fd >= 0) return st::PENDING;
+        }
         auto mask = client().live_endpoints();
         for (size_t i = 0; i < registrations.size(); ++i) {
             if ((mask & (1u << i)) && registrations[i].interface == iface) {
@@ -197,7 +212,8 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
         if (endpoint.empty()) {
             std::erase_if(entries, [&](const auto& e) { return e.interface == iface && listener(e) != e.port; });
             for (const auto& e : entries) {
-                if (e.interface == iface && (server_sid.empty() || listener(e, server_sid) == e.port)) {
+                if (e.interface == iface && (!slot || service_pid == e.owner) &&
+                    (server_sid.empty() || listener(e, server_sid) == e.port)) {
                     endpoint = e.endpoint;
                     break;
                 }
