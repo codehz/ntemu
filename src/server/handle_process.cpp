@@ -180,7 +180,8 @@ void Server::publish_authority(Reservation& host) {
 }
 
 void Server::ensure_desktop(Conn& conn, bool account_only) {
-    // Do not admit a new desktop while the previous SCM's workers are draining.
+    // A new launcher can arrive even after SCM has accepted shutdown.
+    // Wait for the entire login generation, not just its service workers.
     if (stopping_services()) {
         if (service_drain_event < 0) service_drain_event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         if (service_drain_event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
@@ -346,6 +347,7 @@ bool Server::is_scm(const Conn& conn) {
 // Keep the SCM, RPC hosts and their ports usable while handlers run.
 void Server::begin_service_shutdown(Clock::time_point now) {
     service_deadline = now;
+    if (services.empty()) return;
     auto& scm = hosts.at(Identity::System);
     auto it = ss.procs.find(scm.pid);
     if (!scm.ready || it == ss.procs.end() || it->second->shutdown_fd < 0) return;
@@ -359,7 +361,7 @@ void Server::begin_service_shutdown(Clock::time_point now) {
 // Keep the fork result independent of ProcState: exec or boot may fail before
 // AttachProcess, and the last connection may close before the child exits.
 void Server::monitor_services(Clock::time_point now) {
-    if (stopping_services()) {
+    if (stopping_services() && !services.empty()) {
         auto& scm = hosts.at(Identity::System);
         auto it = ss.procs.find(scm.pid);
         if (scm.child && !scm.draining && it != ss.procs.end()) {
@@ -401,6 +403,31 @@ void Server::monitor_services(Clock::time_point now) {
         it = services.erase(it);
     }
     if (services.empty() && stopping_services()) {
+        // The login client and CSR connect to LSM once per lifetime. Once
+        // shutdown starts, finish retiring them even if a client reconnects.
+        bool running = false;
+        auto drain = [&](Reservation& host) {
+            if (!host.child) return;
+            running = true;
+            if (host.draining) return;
+            host.draining = true;
+            host.ready = false;
+            host.deadline = now + std::chrono::milliseconds(500);
+            host.terminate(SIGTERM);
+        };
+        for (auto& [id, host] : hosts) drain(host);
+        for (auto& [id, host] : csr_hosts) drain(host);
+        if (running) return;
+
+        // This event belongs to the kernel namespace, which can outlive
+        // the LSM that signaled it (including when retaining registry peers).
+        std::u16string path = u"\\BaseNamedObjects\\TermSrvReadyEvent";
+        std::shared_ptr<Object> obj;
+        if (ok(k.ns().resolve(path, true, true, obj)) && obj) ntsync::event_reset(obj->sync_fd);
+        for (auto& [id, session] : ss.sessions.entries) {
+            session.notifier = 0;
+            session.sequence = session.state = 0;
+        }
         service_deadline = {};
         if (service_drain_event >= 0) {
             while (::eventfd_write(service_drain_event, 1) < 0 && errno == EINTR) {}

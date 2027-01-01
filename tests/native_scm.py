@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     try:
         until(sock.is_socket, 15)
+        # Reconnect after SCM accepted shutdown, before the broker exits.
+        # The next desktop needs a fresh login registered with the new LSM.
+        old_lsm = status('LSM')
+        until(lambda: b'[host] SCM shutdown pid=' in log.read_bytes())
         anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
         # Dnscache's service ACL denies STOP, so NSI must remain available.
@@ -82,10 +86,11 @@ with tempfile.TemporaryDirectory() as tmp:
         sc('start', 'Dhcp')
         second = status('Dhcp')
         assert status('RpcEptMapper') == rpc
-        scm = int(re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[1])
+        scm = int(re.findall(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[-1])
         manager = child(scm)
         launcher = status('DcomLaunch')
         lsm = status('LSM')
+        assert lsm != old_lsm and server.poll() is None
         assert launcher != rpc
         assert status('SystemEventsBroker') == launcher
         assert status('nsi') == nsi and status('Dnscache') == dns

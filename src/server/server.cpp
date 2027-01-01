@@ -824,25 +824,8 @@ int run_server(const InstancePaths& paths) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= grace) {
-                    if (!srv->services.empty()) {
-                        if (!srv->stopping_services()) srv->begin_service_shutdown(now2);
-                        continue;
-                    }
                     if (!running && !has_clients(true)) break;
-                    for (auto& [id, host] : srv->hosts) {
-                        if (!host.child || host.draining) continue;
-                        host.draining = true;
-                        host.ready = false;
-                        host.deadline = now2 + std::chrono::milliseconds(500);
-                        host.terminate(SIGTERM);
-                    }
-                    for (auto& [session, host] : srv->csr_hosts) {
-                        if (!host.child || host.draining) continue;
-                        host.draining = true;
-                        host.ready = false;
-                        host.deadline = now2 + std::chrono::milliseconds(500);
-                        host.terminate(SIGTERM);
-                    }
+                    if (running && !srv->stopping_services()) srv->begin_service_shutdown(now2);
                 }
             } else if (!has_clients(true) && now2 - started >= std::chrono::seconds(5)) {
                 break;
