@@ -5,7 +5,7 @@ b=$(realpath -m -- "$b") || exit 1
 dir=$b/tests
 support=$dir/lifecycle
 for artifact in "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" \
-                "$support/gate.so" "$support/epm_resolve.exe"; do
+                "$support/gate.exe" "$support/epm_resolve.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
 
@@ -13,16 +13,17 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/ntemu-life.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 python3 -u - "$tmp" "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" "$support" <<'PY'
 import os, re, signal, subprocess, sys, time
-import http.server, shutil, threading
+import http.server, select, shutil, threading
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 tmp, binary, guest, autoproxy, support = sys.argv[1:]
 root = Path(tmp) / 'template'
 subprocess.run(['cp', '-a', '--reflink=auto', Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve(), root], check=True)
-for image in (guest, autoproxy, support + '/epm_resolve.exe'):
+for image in (guest, autoproxy, support + '/epm_resolve.exe', support + '/gate.exe'):
     shutil.copy(image, root)
 instance = Path(tmp) / 'instance'
-private = Path(tmp) / 'ntemu'
+drive = instance / 'rootfs'
 a, b = (tmp + '/' + x + '.sock' for x in 'ab')
 children = []
 failed = False
@@ -38,7 +39,7 @@ def processes():
     result = {}
     for p in Path('/proc').glob('[0-9]*'):
         try:
-            if not (p / 'exe').samefile(binary) and not (p / 'exe').samefile(private):
+            if not (p / 'exe').samefile(binary):
                 continue
             args = (p / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             env = dict(x.split(b'=', 1) for x in (p / 'environ').read_bytes().split(b'\0') if b'=' in x)
@@ -48,9 +49,6 @@ def processes():
             sock = env.get(b'NTEMU_SERVER', b'')
             if args[1:2] == [b'--server']:
                 kind, sock = 'server', args[2]
-            elif args[1:2] == [b'--system-process']:
-                identity = os.fsdecode(args[2]).removeprefix('services:')
-                kind = (identity, args[3].decode())
             elif args[1:2] == [b'--child']:
                 kind = ('PE', args[2].decode())
             if args[0]:
@@ -64,40 +62,28 @@ def hosts():
     result = {}
     for pid, (key, sock) in processes().items():
         if sock == a and isinstance(key, tuple):
-            check(key[0] != 'NetworkService', f'unexpected system-process mapper: {key}')
             check(key not in result, f'duplicate host {key}')
             result[key] = pid
     return result
 
 
-def workers(output, *, crashed=False, dns=False):
-    states = {name: (state, pid, error) for name, state, pid, error in
-              re.findall(r' (rpcss|mapper|dcom|nsi|dns)=(\d+):(\d+):(\d+)', output)}
-    check(len(states) == 5 and states['rpcss'] == states['mapper'], output)
-    if crashed:
-        check(states['rpcss'] == ('1', '0', '1067'), output)
-        check(states['dcom'] == ('1', '0', '1067'), output)
-    result = {}
-    for name, (state, pid, error) in states.items():
-        if name == 'mapper' or (crashed and name in ('rpcss', 'dcom')):
-            continue
-        if not dns and name in ('nsi', 'dns') and state == '1' and pid == '0':
-            continue
-        check(state == '4' and pid != '0' and error == '0', output)
-        result[name] = ('PE', pid)
+def states(output):
+    result = {name: (int(state), pid, int(error)) for name, state, pid, error in
+              re.findall(r' (rpcss|mapper|dcom|nsi|dns|winhttp)=(\d+):(\d+):(\d+)', output)}
+    check('scm=ok' in output and len(result) == 6, output)
     return result
 
 
+def running(snapshot):
+    check(snapshot['rpcss'] == snapshot['mapper'], snapshot)
+    for state, pid, error in snapshot.values():
+        check(state == 4 and pid != '0' and error == 0, snapshot)
+    return {name: ('PE', pid) for name, (_, pid, _) in snapshot.items() if name != 'mapper'}
+
+
 def demanded(keys, service_pid, group):
-    system = [key for key in keys if key[0] == 'System']
     children = {('PE', service_pid), *group.values()}
-    # services.exe is itself a PE child. Only the built-in SCM has a System host.
-    check(len(system) == int(builtin) and len(children) == 1 + len(group) and children <= set(keys) and
-          sum(k == 'csr' for k, _ in keys) == 2 and
-          len({pid for _, pid in keys}) == len(keys),
-          f'service_pid={service_pid} workers={group} hosts={keys}')
-    if builtin:
-        return system[0]
+    check(children <= set(keys), f'service_pid={service_pid} workers={group} hosts={keys}')
 
 
 def ids(kind, sock=a):
@@ -110,18 +96,40 @@ def one(kind, sock=a):
     return found[0]
 
 
+@contextmanager
+def pin(kind):
+    pid = one(kind)
+    fd = os.pidfd_open(pid)
+    try:
+        check(one(kind) == pid, 'target changed')
+        if isinstance(kind, tuple):
+            server = one('server')
+            direct = Path(f'/proc/{server}/task/{server}/children').read_text().split()
+            check(str(pid) in direct, f'{kind} host={pid} not owned by server={server}')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def exited(fd):
+    check(select.select([fd], [], [], 5)[0], 'pinned process failed to exit')
+
+
 def kill(kind):
     pid = one(kind)
-    with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as fd:
-        check(one(kind) == pid, 'target changed')
-        signal.pidfd_send_signal(fd.fileno(), signal.SIGKILL)
+    with pin(kind) as fd:
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        exited(fd)
     return pid
 
 
+def listeners():
+    return {f[7] for row in Path('/proc/net/unix').read_text().splitlines()
+            if len(f := row.split(None, 7)) == 8 and f[3] == '00010000'}
+
+
 def counts():
-    listeners = {f[7] for row in Path('/proc/net/unix').read_text().splitlines()
-                 if len(f := row.split(None, 7)) == 8 and f[3] == '00010000'}
-    return len(processes()), len({a, b} & listeners)
+    return len(processes()), len({a, b} & listeners())
 
 
 def settle():
@@ -138,24 +146,21 @@ def settle():
     raise RuntimeError(f'procs:start=0 procs:end={current[0]} listeners={current[1]} settle timeout')
 
 
-def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
-    env = dict(os.environ, NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
-    if builtin:
-        env['NTEMU_NATIVE_SCM'] = '0'
-    else:
-        env.pop('NTEMU_NATIVE_SCM', None)
-    if gate:
-        env['LD_PRELOAD'] = support + '/gate.so'
-        env['NTEMU_LIFECYCLE_GATE'] = tmp + '/armed'
+def environment(sock):
+    return dict(os.environ, NTEMU_ROOT=str(root), NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
+
+
+def launch(role='1', sock=a, stderr=None, *, url=None, gate=None):
+    env = environment(sock)
     if url:
         args = [r'C:\autoproxy.exe', url]
+    elif gate:
+        args = [r'C:\gate.exe', '-' + gate]
     else:
-        if not builtin and role == '1':
-            role = 'N'  # native client stub carries the fixed SCM endpoint
         args = [r'C:\scm_lifecycle.exe', '-' + role] if role else [r'C:\epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
-        p = subprocess.Popen([executable, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
+        p = subprocess.Popen([binary, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
                              env=env)
     children.append((p, log))
     return p, log
@@ -169,6 +174,8 @@ def until(predicate, detail):
 
 
 def holding(sock=a):
+    if sock == a:
+        (drive / 'retry.handle').unlink(missing_ok=True)
     p, log = launch('P' if sock == b else 'H', sock)
     until(lambda: p.poll() is not None or 'holding ' in log.read_text(), 'guest readiness')
     check(p.poll() is None, log.read_text() or 'early exit')
@@ -190,7 +197,9 @@ def observation(job=None):
                       r'type=(?:16|32) state=4 service_pid=([1-9]\d*)', output)
     check(match, output or 'empty observation')
     check('epm:ncalrpc:[NTSVCS]' in output.split(), output)
-    return match[1], workers(output)
+    group = running(states(output))
+    check(group.pop('winhttp') == ('PE', match[1]), output)
+    return match[1], group
 
 
 def observe():
@@ -229,144 +238,190 @@ def trigger():
     return 'service_pid=' + first
 
 
-def startup():
-    # The server execs /proc/self/exe for every host. Deny exec on just its
-    # disposable copy, never on the client binary or anything in the root.
-    shutil.copy(binary, private)
-    anchor = launch('P', executable=str(private))
-    until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
-    server = one('server')
-    # Login need not contact EPM. Demand it explicitly before taking the
-    # host snapshot, then release NTSVCS for the failed-exec probe.
-    check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
-    group = workers(finish(launch('Q')), dns=True)
-    running = hosts()
-    scm, = [key for key in running if key[0] == 'System']
-    retired = {scm, *group.values()}
-    check(len(retired) == 5 and retired <= set(running), f'workers={group} hosts={running}')
-    kill(scm)
-    until(lambda: retired.isdisjoint(hosts()), 'SCM generation shutdown')
-    before = hosts()
-    # Both the login client (Session 0) and the application (Session 1) use CSR.
-    check(sorted(k for k, _ in before if k != 'PE') == ['csr', 'csr'], f'unexpected anchor hosts: {before}')
-    private.chmod(0o600)
+@contextmanager
+def session():
+    # Keep a non-SCM client connected until every assertion on this generation
+    # has completed. An explicit private server gives us its own host trace.
+    trace = Path(tmp) / 'server.log'
+    release = drive / 'release.anchor'
+    release.unlink(missing_ok=True)
+    with trace.open('wb') as log:
+        server = subprocess.Popen([binary, '--server', a], stderr=log,
+                                  env=dict(environment(a), NTEMU_LOG='3'))
+    anchor = None
     try:
-        error = finish(launch('C'))
-        after = hosts()
-        check(after == before, f'host set changed after failed exec: {before} -> {after}')
+        until(lambda: server.poll() is not None or a in listeners(), 'server socket')
+        check(server.poll() is None, 'server failed to start')
+        anchor = launch('A')
+        until(lambda: anchor[0].poll() is not None or 'holding anchor' in anchor[1].read_text(), 'anchor')
+        check(anchor[0].poll() is None and one('server') == server.pid, 'lost private server')
+        resolve()
+        match = re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', trace.read_bytes())
+        check(match, 'no services.exe reservation')
+        manager = ('PE', match[1].decode())
+        with pin(manager) as fd:
+            yield manager, fd
+        check(server.poll() is None and anchor[0].poll() is None, 'generation ended early')
+        release.touch()
+        finish(anchor)
+        check(server.wait(timeout=10) == 0, 'server shutdown failed')
     finally:
-        private.chmod(0o700)
-    new = observe()
-    check(server == one('server'), 'server restarted')
-    finish(anchor)
-    return f'host exec denied; {error}; recovered service_pid={new}'
+        if anchor and anchor[0].poll() is None:
+            anchor[0].kill()
+            anchor[0].wait(timeout=2)
+        if server.poll() is None:
+            server.kill()
+            server.wait(timeout=5)
+    settle()
+
+
+def resolve():
+    pidfile = Path(tmp) / 'resolver.pid'
+    with pidfile.open('wb') as err:
+        job = launch(None, stderr=err)
+    output = finish(job)
+    check(output == 'ncalrpc:[NTSVCS] scm ok', output)
+    data = pidfile.read_bytes()
+    check(len(data) == 4, f'resolver stderr={data!r}')
+    return str(int.from_bytes(data, 'little'))
+
+
+def gate(mode):
+    return finish(launch(gate=mode))
+
+
+def gated_start(missing):
+    with session() as (manager, fd):
+        image = drive / 'gate-service.exe'
+        marker = drive / 'gate.pid'
+        release = drive / 'gate.release'
+        stop = drive / 'gate.stop'
+        for path in (marker, release, stop, image):
+            path.unlink(missing_ok=True)
+        if not missing:
+            shutil.copy(support + '/gate.exe', image)
+        created = gate('C')
+        check(created.startswith('state=1 pid=0 '), created)
+        if missing:
+            # The registered ImagePath is absent, not a disabled service or an
+            # artificial failure of the server's own launch machinery.
+            failure = gate('S')
+            check(failure.startswith('start=2 state=1 pid=0 '), failure)
+            check(not marker.exists(), 'missing service image executed')
+            shutil.copy(support + '/gate.exe', image)
+            release.touch()
+        first = launch(gate='S')
+        until(lambda: marker.exists() and marker.stat().st_size == 4, 'service dispatcher')
+        pid = str(int.from_bytes(marker.read_bytes(), 'little'))
+        with pin(('PE', pid)) as service:
+            try:
+                if not missing:
+                    # StartService may return as soon as the dispatcher connects.
+                    # START_PENDING, not a blocked caller, proves it is stalled.
+                    pending = gate('Q')
+                    check(re.fullmatch(rf'state=2 pid=(?:0|{pid}) exit=0', pending), pending)
+                    second = launch(gate='S')
+                    resolve()
+                    result = finish(second)
+                    check(result == 'start=1056 ' + pending, result)
+                    check(gate('Q') == pending, 'premature RUNNING transition')
+                release.touch()
+                result = finish(first)
+                check(result.startswith('start=0 '), result)
+                until(lambda: gate('Q') == f'state=4 pid={pid} exit=0', 'gate RUNNING')
+                check(not select.select([fd, service], [], [], 0)[0], 'manager or service replaced')
+            finally:
+                release.touch()
+                stop.touch()
+            exited(service)
+        until(lambda: gate('Q') == 'state=1 pid=0 exit=0', 'gate STOPPED')
+        gate('D')
+        return f'{manager} service_pid={pid} ' + ('missing image recovered' if missing else 'pending -> running')
+
+
+def startup():
+    return gated_start(True)
 
 
 def stalled():
-    anchor = launch('P', gate=True)
-    until(lambda: 'holding peer' in anchor[1].read_text(), 'initial logon')
-    # The resolver probe also demands Dnscache. Start that dependency first
-    # so its independent SCM call cannot be gated on its own service.
-    check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
-    before = set(hosts())
-    Path(tmp, 'armed').touch()
-    first = launch('S')
-    def stopped():
-        return [pid for key, pid in hosts().items() if key[0] == 'PE' and key not in before and
-                '\nState:\tT' in Path(f'/proc/{pid}/status').read_text()]
-    until(stopped, 'PE service gate')
-    pid, = stopped()
-    try:
-        second = launch('S')
-        probe = launch(None, stderr=subprocess.DEVNULL)
-        probe[0].wait(timeout=4)
-        check(finish(probe) == 'ncalrpc:[NTSVCS] scm ok', 'independent SCM request failed')
-        check(all(p.poll() is None for p, _ in (first, second)), 'premature activation reply')
-    finally:
-        os.kill(pid, signal.SIGCONT)
-    finish(anchor)
-    outputs = [finish(job) for job in (first, second)]
-    pids = [re.search(r'service_pid=([1-9]\d*)', output)[1] for output in outputs]
-    check(pids[0] == pids[1], outputs)
-    return f'SCM responsive during cold start; shared service_pid={pids[0]}'
+    return gated_start(False)
+
+
+def retry(job, first):
+    (drive / 'retry.handle').touch()
+    output = finish(job)
+    check(f'service_pid={first}' in output.split() and ' state=4 ' in output, output)
+    return output
+
+
+def fresh():
+    # Windows need not restart critical infrastructure in place. Only inspect
+    # recovery after the damaged generation and its listener are gone.
+    with session() as (manager, fd):
+        first, group = observation()
+        demanded(hosts(), first, group)
+        check(not select.select([fd], [], [], 0)[0], 'fresh SCM exited')
+        return f'fresh services.exe={manager[1]} RpcSs={group["rpcss"][1]} WinHTTP={first}'
 
 
 def runtime():
-    first, epm_before = observation()
-    before = hosts()
-    scm = demanded(before, first, epm_before)
-    job = holding()
-    server = one('server')
-    kill(scm)
-    output = finish(job)
-    new, epm = observation()
-    after = hosts()
-    replacement = demanded(after, new, epm)
-    local = ('PE', first)
-    old = re.search(r'old=err:([1-9]\d*).*service_pid=([1-9]\d*)', output)
-    retired = {local, *epm_before.values()}
-    check(old and old[2] == first != new and replacement != scm and
-          retired.isdisjoint(after) and server == one('server'), f'{output}; hosts={before}->{after}')
-    return f'old=err:{old[1]} System={scm[1]}->{replacement[1]} service_pid={new}'
+    with session() as (manager, fd), ExitStack() as stack:
+        first, group = observation()
+        job = holding()
+        workers = [stack.enter_context(pin(key)) for key in {('PE', first), *group.values()}]
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        exited(fd)
+        output = retry(job, first)
+        # A dead SCM context is an invalid handle or an RPC transport/context failure.
+        old = re.search(r' old=err:(6|1722|1726|1727|1775|1778|1917) ', output)
+        check(old, output)
+        for worker in workers:
+            exited(worker)
+    return f'services.exe={manager[1]} old=err:{old[1]} workers reclaimed; {fresh()}'
+
+
+def crashed(names, before, *, recover=False):
+    deadline = time.monotonic() + 6
+    while True:
+        output = finish(launch('Q'))
+        status = states(output)
+        for name in status.keys() - names:
+            check(status[name] == before[name], output)
+        if recover:
+            # FailureActions restarts WinHTTP immediately. A stopped
+            # transition need not be observable by a polling client.
+            if all(status[n][0] == 4 and status[n][1] not in ('0', before[n][1]) and
+                   status[n][2] == 0 for n in names):
+                return output
+        elif all(status[name] == (1, '0', 1067) for name in names):
+            return output
+        check(time.monotonic() < deadline, output)
+        time.sleep(.025)
 
 
 def split():
-    guests = set()
-
-    def scm_query():
-        output = finish(launch('S'))
-        match = re.search(r' pid=(\d+) scm=ok service=ok .*full=ok .*service_pid=(\d+)', output)
-        check(match and ' epm:' not in output, output)
-        guests.add(match[1])
-        return match[2]
-
-    first = scm_query()
-    initial = hosts()
-    system, = [key for key in initial if key[0] == 'System']
-
-    def snapshot(crashed=False):
-        output = finish(launch('Q'))
-        match = re.fullmatch(r'query pid=(\d+) scm=ok .*', output)
-        check(match, output)
-        guests.add(match[1])
-        group = workers(output, crashed=crashed, dns=True)
-        live = hosts()
-        check(demanded(live, first, group) == system and live[system] == initial[system],
-              f'SCM changed: {initial}->{live}')
-        return group, live
-
-    def resolve():
-        pidfile = Path(tmp) / 'resolver.pid'
-        with pidfile.open('wb') as err:
-            job = launch(None, stderr=err)
-        output = finish(job)
-        check(output == 'ncalrpc:[NTSVCS] scm ok', output)
-        data = pidfile.read_bytes()
-        check(len(data) == 4, f'resolver stderr={data!r}')
-        guests.add(str(int.from_bytes(data, 'little')))
-        return snapshot()
-
-    group, before = resolve()
-    old = group.pop('rpcss')
-    old_launcher = group.pop('dcom')
-    held = holding()
-    kill(old)
-    output = finish(held)
-    guests.add(re.search(r' pid=(\d+)', output)[1])
-    check(' old=ok ' in output and f'service_pid={first}' in output.split() and
-          f'retry_pid={first}' in output.split(), output)
-    check(scm_query() == first and hosts().get(system) == initial[system], f'SCM changed: {hosts()}')
-    survivors, stopped = snapshot(crashed=True)
-    check(survivors == group and {old, old_launcher}.isdisjoint(stopped), f'workers={before}->{stopped}')
-    restarted, after = resolve()
-    new = restarted.pop('rpcss')
-    new_launcher = restarted.pop('dcom')
-    check(restarted == group and old not in after and
-          all(before[key] == stopped[key] == after[key] for key in (*group.values(), ('PE', first))),
-          f'workers={before}->{stopped}->{after}')
-    pids = {system[1], first, old[1], new[1], old_launcher[1], new_launcher[1], *(pid for _, pid in group.values())}
-    check(len(pids) == 8 and pids.isdisjoint(guests), f'hosts={initial} EPM={old}->{new} guests={guests}')
-    return f'System={system[1]} service_pid={first} old=ok NetworkService={old[1]}->{new[1]}'
+    with session() as (manager, fd):
+        first, group = observation()
+        before = states(finish(launch('Q')))
+        check(running(before) == dict(group, winhttp=('PE', first)), before)
+        initial = hosts()
+        held = holding()
+        kill(group['rpcss'])
+        stopped = crashed({'rpcss', 'mapper'}, before)
+        output = retry(held, first)
+        check(' old=ok ' in output and f' retry_state=4 retry_pid={first} retry_exit=0 ' in output, output)
+        resolver = resolve()
+        clients = [resolver, re.search(r' pid=(\d+)', stopped)[1], re.search(r' pid=(\d+)', output)[1]]
+        check(len(set(clients)) == len(clients) and set(clients).isdisjoint(pid for _, pid in initial), clients)
+        # Verify through an independent SCM connection after the resolver
+        # client exits, not just the held context from before the crash.
+        final = states(finish(launch('Q')))
+        after = hosts()
+        for name in ('winhttp', 'dcom', 'nsi', 'dns'):
+            key = ('PE', before[name][1])
+            check(final[name] == before[name] and after.get(key) == initial[key], f'{name}: {before}->{final}')
+        check(not select.select([fd], [], [], 0)[0], 'SCM terminated after RpcSs crash')
+    return f'RpcSs/mapper stopped; services.exe={manager[1]} WinHTTP={first} old=ok; {fresh()}'
 
 
 class Skip(Exception):
@@ -375,6 +430,7 @@ class Skip(Exception):
 
 class Pac(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.downloads.add(self.path)
         script = b'function FindProxyForURL(url, host) { return "DIRECT"; }'
         self.send_response(200)
         self.send_header('Content-Type', 'application/x-ns-proxy-autoconfig')
@@ -387,33 +443,38 @@ class Pac(http.server.BaseHTTPRequestHandler):
 
 
 def wsplit():
-    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pac) as server:
+    with session() as (manager, fd), http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pac) as server:
+        server.downloads = set()
         threading.Thread(target=server.serve_forever, args=(.05,), daemon=True).start()
         try:
-            p, log = launch(url=f'http://127.0.0.1:{server.server_port}/proxy.pac')
-            rc = p.wait(timeout=15)
-            output = log.read_text().strip()
-            check(rc == 0 and output == 'DIRECT\nDIRECT', f'exit={rc} {output}')
-            first, binding = observation()
-            before = hosts()
-            system = demanded(set(before), first, binding)
+            def pac(path):
+                result = finish(launch(url=f'http://127.0.0.1:{server.server_port}/{path}.pac'))
+                check(result == 'DIRECT\nDIRECT' and f'/{path}.pac' in server.downloads,
+                      f'PAC result={result} requests={server.downloads}')
+
+            pac('before')
+            # The PAC client can release its demand-start service on exit.
+            # Hold a live service context across the fault, as in split().
+            first, group = observation()
             local = ('PE', first)
-            network = binding['rpcss']
-            survivors = (system, *binding.values())
+            before = states(finish(launch('Q')))
+            check(running(before) == dict(group, winhttp=local), before)
+            initial = hosts()
             held = holding()
             kill(local)
-            result = finish(held)
-            check(' old=ok ' in result and f'service_pid={first}' in result.split() and
-                  ' retry_state=1 retry_pid=0 retry_exit=1067 ' in result, result)
+            restarted = running(states(crashed({'winhttp'}, before, recover=True)))
+            new = restarted['winhttp'][1]
+            result = retry(held, first)
+            check(' old=ok ' in result and f' retry_state=4 retry_pid={new} retry_exit=0 ' in result, result)
             after = hosts()
-            check(all(after.get(key) == before[key] for key in survivors) and
-                  local not in after, f'hosts={before}->{after}')
-            new, binding = observation()
-            restarted = hosts()
-            check(demanded(restarted, new, binding) == system and new != first and
-                  all(restarted.get(key) == before[key] for key in survivors),
-                  f'hosts={before}->{restarted}')
-            return f'LocalService={first}->{new} System={system[1]} old=ok NetworkService={network[1]}'
+            check(restarted == dict(group, winhttp=('PE', new)) and local not in after and ('PE', new) in after and
+                  not select.select([fd], [], [], 0)[0] and
+                  # The manager is pinned above. Its leader may have exited,
+                  # making /proc/<pid>/exe unavailable while RPC threads live.
+                  all(after.get(key) == initial[key] for key in group.values()),
+                  f'hosts={initial}->{after}')
+            pac('after')
+            return f'WinHTTP={first}->{new} services.exe={manager[1]} old=ok PAC recovered'
         finally:
             server.shutdown()
 
@@ -481,14 +542,8 @@ def peer():
 
 
 initial = counts()
-# Exec denial, the activation gate and generation/dependency recovery target
-# the built-in SCM's demand-start policy, not Windows service recovery.
-faults = (startup, stalled, runtime, split, wsplit)
-for case in (concurrent, trigger, idle, death, peer, *faults, settle):
-    builtin = case in faults
+for case in (concurrent, trigger, idle, death, peer, startup, stalled, runtime, split, wsplit, settle):
     name = 'no-leftovers' if case == settle else case.__name__
-    if builtin:
-        name = 'builtin-' + name
     try:
         check(initial == (0, 0), f'instance already active: {initial}')
         if case not in (concurrent, settle):

@@ -77,20 +77,22 @@ static void check_sessions(DWORD service_pid) {
     if (session != 0) fail("remote service session", session);
 }
 
-static void check_events(void) {
-    CHECK(!OpenEventA(EVENT_ALL_ACCESS, 0, "Global\\NtemuServiceShared") && GetLastError() == 5);
-    HANDLE global = OpenEventA(0x100000, 0, "Global\\NtemuServiceShared");
+static void check_events(BOOL shared) {
+    const char* global_name = shared ? "Global\\NtemuSharedPE" : "Global\\NtemuServiceShared";
+    const char* local_name = shared ? "Local\\NtemuSharedPEPrivate" : "Local\\NtemuServicePrivate";
+    CHECK(!OpenEventA(EVENT_ALL_ACCESS, 0, global_name) && GetLastError() == 5);
+    HANDLE global = OpenEventA(0x100000, 0, global_name);
     CHECK(global);
     CHECK(WaitForSingleObject(global, 0) == WAIT_OBJECT_0);
     CHECK(CloseHandle(global));
 
     // A live, signaled service-local event must not prevent a fresh console-local creation.
-    if (OpenEventA(EVENT_ALL_ACCESS, 0, "Local\\NtemuServicePrivate") || GetLastError() != 2)
+    if (OpenEventA(EVENT_ALL_ACCESS, 0, local_name) || GetLastError() != 2)
         fail("service Local event visible or unexpected open error", GetLastError());
-    HANDLE local = CreateEventA(0, 1, 0, "Local\\NtemuServicePrivate");
+    HANDLE local = CreateEventA(0, 1, 0, local_name);
     CHECK(local);
     CHECK(WaitForSingleObject(local, 0) == WAIT_TIMEOUT);
-    HANDLE plain = OpenEventA(EVENT_ALL_ACCESS, 0, "NtemuServicePrivate");
+    HANDLE plain = OpenEventA(EVENT_ALL_ACCESS, 0, local_name + 6); // Skip Local\\ prefix.
     CHECK(plain);
     CHECK(WaitForSingleObject(plain, 0) == WAIT_TIMEOUT);
     CHECK(SetEvent(local));
@@ -109,7 +111,7 @@ static DWORD await_state(HANDLE service, DWORD target, DWORD expect_type) {
         if (s.state == STOPPED && s.exit) fail("service exit code", s.exit);
         if (s.state == target) {
             if (s.type != expect_type) fail("unexpected service type", s.type);
-            if (target == RUNNING && !(s.controls & 1)) fail("STOP not accepted, controls", s.controls);
+            if (target == RUNNING && (s.controls & 5) != 5) fail("STOP/SHUTDOWN not accepted", s.controls);
             if ((target == RUNNING) != (info.pid != 0)) fail("unexpected service PID", info.pid);
             return info.pid;
         }
@@ -160,36 +162,61 @@ static void gate(const char* path) {
     fail(path, GetLastError());
 }
 
-// Run in a disposable instance. A malformed or disabled registry service
-// must fail before launching a worker, and a later good start must work.
-static void svchost_config(HANDLE scm) {
-    HANDLE service = OpenServiceW(scm, L"nsi", 0x36);
-    CHECK(service);
+static void check_stopped(HANDLE service) {
+    ProcessStatus info;
+    DWORD need;
+    CHECK(QueryServiceStatusEx(service, 0, (BYTE*)&info, sizeof(info), &need));
+    if (info.status.state != STOPPED) fail("expected stopped service", info.status.state);
+    if (info.pid) fail("stopped service PID", info.pid);
+}
+
+static void expect_start_error(HANDLE service, DWORD expected, const char* what) {
+    if (StartServiceW(service, 0, 0)) fail(what, 0);
+    DWORD error = GetLastError();
+    if (error != expected) fail(what, error);
+    check_stopped(service);
+}
+
+// Use only our two demand-start fixtures. Never edit system services or their dependencies.
+static void dependencies(HANDLE scm) {
     DWORD same = ~0u;
-    WORD image[] = L"%SystemRoot%\\System32\\svchost.exe -k LocalService -p -s nsi";
-    CHECK(ChangeServiceConfigW(service, same, 4, same, 0, 0, 0, 0, 0, 0, 0));
-    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1058);
-    HANDLE dns = OpenServiceW(scm, L"Dnscache", 0x14);
-    CHECK(dns && !StartServiceW(dns, 0, 0) && GetLastError() == 1068);
-    CHECK(ChangeServiceConfigW(service, same, 2, same,
-          L"%SystemRoot%\\System32\\svchost.exe -k MissingGroup", 0, 0, 0, 0, 0, 0));
-    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1083);
-    CHECK(ChangeServiceConfigW(service, same, same, same, image, 0, 0, L"MissingDependency\0", 0, 0, 0));
-    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1068);
-    CHECK(ChangeServiceConfigW(service, same, same, same, 0, 0, 0, L"Dnscache\0", 0, 0, 0));
-    CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1059);
-    CHECK(CloseServiceHandle(dns));
-    // A split svchost service still reports SHARE_PROCESS from the DLL.
-    CHECK(ChangeServiceConfigW(service, 0x10, same, same, 0, 0, 0, L"RpcSs\0nsiproxy\0Afd\0", 0, 0, 0));
-    CHECK(StartServiceW(service, 0, 0));
-    check_sessions(await_state(service, RUNNING, 0x10));
-    CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1056);
+    WORD image[] = L"C:\\service_pe.exe";
+    HANDLE base = CreateServiceW(scm, own_name, 0, 0x10037, 0x10, 4, 1, image, 0, 0, 0, 0, 0);
+    CHECK(base);
+    HANDLE dependent = CreateServiceW(scm, shared_name, 0, 0x10037, 0x20, 3, 1, image,
+                                      0, 0, L"NtemuTestService\0", 0, 0);
+    CHECK(dependent);
+    expect_start_error(base, 1058, "disabled");
+    expect_start_error(dependent, 1068, "disabled dependency");
+    CHECK(ChangeServiceConfigW(dependent, same, same, same, 0, 0, 0, L"NtemuMissingDependency\0", 0, 0, 0));
+    expect_start_error(dependent, 1075, "missing dependency");
+    CHECK(ChangeServiceConfigW(dependent, same, same, same, image, 0, 0, L"NtemuTestService\0", 0, 0, 0));
+    CHECK(ChangeServiceConfigW(base, same, 3, same, 0, 0, 0, 0, 0, 0, 0));
+    if (ChangeServiceConfigW(base, same, same, same, 0, 0, 0, L"NtemuSharedService\0", 0, 0, 0) ||
+        GetLastError() != 1059) fail("circular dependency", GetLastError());
+
+    // Start through the repaired edge. Both dispatchers must be running in distinct processes.
+    CHECK(StartServiceW(dependent, 0, 0));
+    DWORD pid = await_state(dependent, RUNNING, 0x20);
+    DWORD parent = await_state(base, RUNNING, 0x10);
+    if (pid == parent) fail("dependency shares PID", pid);
+    check_sessions(pid);
+    check_sessions(parent);
     Status status;
-    CHECK(ControlService(service, 1, &status));
-    await_state(service, STOPPED, 0x10);
-    CHECK(CloseServiceHandle(service));
+    CHECK(ControlService(dependent, 1, &status));
+    await_state(dependent, STOPPED, 0x20);
+    CHECK(ControlService(base, 1, &status));
+    await_state(base, STOPPED, 0x10);
+    CHECK(ChangeServiceConfigW(dependent, same, same, same,
+          L"%SystemRoot%\\System32\\svchost.exe -k NtemuMissingGroup", 0, 0, L"\0", 0, 0, 0));
+    // svchost exits before registering a dispatcher for a missing group.
+    expect_start_error(dependent, 1053, "invalid svchost group");
+    CHECK(DeleteService(dependent));
+    CHECK(DeleteService(base));
+    CHECK(CloseServiceHandle(dependent));
+    CHECK(CloseServiceHandle(base));
     CHECK(CloseServiceHandle(scm));
-    test_out("svchost ok\n");
+    test_out("dependencies ok\n");
     ExitProcess(0);
 }
 
@@ -200,7 +227,33 @@ void mainCRTStartup(void) {
     DWORD type = mode == 'S' ? 0x20 : 0x10;
     HANDLE scm = OpenSCManagerW(0, 0, 3); // CONNECT | CREATE_SERVICE
     if (!scm) fail("OpenSCManagerW", GetLastError());
-    if (mode == 'N') svchost_config(scm);
+    // These scenarios assert the exact display name and change the service
+    // database. Windows can still return the key name during autostart.
+    // Leave early client access to the cold-start lifecycle tests.
+    if (mode != 'A' && mode != 'B') {
+        HANDLE complete = OpenEventA(0x100000, 0, "Global\\SC_AutoStartComplete");
+        CHECK(complete);
+        CHECK(WaitForSingleObject(complete, 10000) == WAIT_OBJECT_0);
+        CHECK(CloseHandle(complete));
+    }
+    if (mode == 'D') dependencies(scm);
+    if (mode == 'C') {
+        HANDLE cold = OpenServiceW(scm, name, 0x10005);
+        CHECK(cold);
+        check_display(cold, changed);
+        check_stopped(cold);
+        CHECK(DeleteService(cold));
+        CHECK(CloseServiceHandle(cold));
+        CHECK(CloseServiceHandle(scm));
+        test_out("cold ok\n");
+        ExitProcess(0);
+    }
+    if (mode == 'X') {
+        if (OpenServiceW(scm, name, 4) || GetLastError() != 1060) fail("cold deletion", GetLastError());
+        CHECK(CloseServiceHandle(scm));
+        test_out("deleted ok\n");
+        ExitProcess(0);
+    }
     if (mode == 'A') {
         HANDLE held = OpenServiceW(scm, name, 5);
         CHECK(held);
@@ -209,27 +262,19 @@ void mainCRTStartup(void) {
         test_out("\n");
         gate("C:\\renamed");
         check_display(held, changed);
-        gate("C:\\deleted");
         if (await_state(held, RUNNING, 0x10) != pid) fail("service PID changed", pid);
-        if (OpenServiceW(scm, name, 4) || GetLastError() != 1060) fail("new open after B deletion", GetLastError());
         CHECK(CloseServiceHandle(held));
         CHECK(CloseServiceHandle(scm));
         ExitProcess(0);
     }
     if (mode == 'B') {
-        HANDLE peer = OpenServiceW(scm, name, 0x10007);
+        HANDLE peer = OpenServiceW(scm, name, 7);
         CHECK(peer);
         check_display(peer, display);
-        ProcessStatus info;
-        DWORD need;
-        CHECK(QueryServiceStatusEx(peer, 0, (BYTE*)&info, sizeof(info), &need));
-        if (info.status.state != STOPPED) fail("B state", info.status.state);
-        if (info.pid) fail("B PID", info.pid);
+        print_number(await_state(peer, RUNNING, 0x10));
+        test_out("\n");
         rename_service(peer, changed);
-        gate("C:\\delete");
-        CHECK(DeleteService(peer));
         CHECK(CloseServiceHandle(peer));
-        gate("C:\\release");
         CHECK(CloseServiceHandle(scm));
         ExitProcess(0);
     }
@@ -257,7 +302,7 @@ void mainCRTStartup(void) {
         fail("WaitServiceState RUNNING", error);
     }
     check_sessions(await_state(service, RUNNING, type));
-    check_events();
+    check_events(mode == 'S');
     if (mode == 'L') {
         gate("C:\\observed");
         CHECK(CloseServiceHandle(service));

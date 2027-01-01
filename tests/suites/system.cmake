@@ -14,7 +14,7 @@ nt_scenario(extra.file-slow LABELS system file-slow INPUTS ntemu guest_file gues
     COMMAND "${Python3_EXECUTABLE}" tests/file_slow.py "${CMAKE_BINARY_DIR}/ntemu" "${CMAKE_BINARY_DIR}/tests")
 nt_scenario(extra.server-orphan LABELS system server-orphan INPUTS ntemu guest_epm_resolve
     COMMAND sh tests/server_orphan.sh)
-nt_scenario(extra.host-lifecycle LABELS system host-lifecycle
+nt_scenario(extra.host-lifecycle LABELS system host-lifecycle TIMEOUT 240
     INPUTS ntemu guest_autoproxy guest_scm_lifecycle lifecycle_epm lifecycle_gate
     COMMAND sh tests/host_lifecycle.sh)
 nt_scenario(extra.native-scm LABELS system native-scm INPUTS ntemu guest_sleep guest_schannel

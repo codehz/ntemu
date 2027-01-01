@@ -11,10 +11,11 @@ add_dependencies(observation-inputs ntemu guest_scm_observe guest_autoproxy)
 set(lifecycle "${fixtures}/lifecycle")
 nt_pe(lifecycle_epm OUTPUT "${lifecycle}/epm_resolve.exe" ENTRY entry
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/support/epm_entry.c" "${CMAKE_CURRENT_SOURCE_DIR}/guest/epm_resolve.c"
-    COMPILE_OPTIONS -fno-builtin -DBUILTIN_EPM "-I${CMAKE_CURRENT_SOURCE_DIR}/guest"
+    COMPILE_OPTIONS -fno-builtin "-I${CMAKE_CURRENT_SOURCE_DIR}/guest"
     LIBS librpcrt4.a libadvapi32.a)
-add_library(lifecycle_gate MODULE EXCLUDE_FROM_ALL support/gate.c)
-set_target_properties(lifecycle_gate PROPERTIES PREFIX "" OUTPUT_NAME gate LIBRARY_OUTPUT_DIRECTORY "${lifecycle}")
+nt_pe(lifecycle_gate OUTPUT "${lifecycle}/gate.exe"
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/support/gate.c"
+    COMPILE_OPTIONS -fno-builtin "-I${CMAKE_CURRENT_SOURCE_DIR}/guest" LIBS libadvapi32.a)
 
 set(test_environment "NTEMU_BUILD_DIR=${CMAKE_BINARY_DIR}" PYTHONOPTIMIZE=0)
 function(nt_scenario name)

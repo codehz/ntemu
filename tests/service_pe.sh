@@ -30,13 +30,13 @@ run_client() {
         exit 1
     fi
 }
-run_client 'service_pe ok'
-run_client 'service_pe shared ok' S
+for mode in O S; do
+    rm -f "$instance/rootfs/stop.marker"
+    if [ "$mode" = O ]; then run_client 'service_pe ok'; else run_client 'service_pe shared ok' S; fi
+    [ "$(cat "$instance/rootfs/stop.marker")" = grace ] || { echo 'missing STOP receipt' >&2; exit 1; }
+done
+run_client 'dependencies ok' D
 
-# Only the built-in SCM shares live config across independent server caches,
-# implements this idle-stop policy and leaves NSI unstarted for reconfiguration.
-instance=$work/builtin
-export NTEMU_NATIVE_SCM=0 NTEMU_INSTANCE="$instance"
 python3 - "$ntemu" "$client" "$work" <<'PY'
 import os
 from pathlib import Path
@@ -58,7 +58,7 @@ def until(condition, description):
         time.sleep(.025)
 
 def start(mode):
-    env = dict(os.environ, NTEMU_SERVER=str(work / ('B.sock' if mode == 'B' else 'A.sock')))
+    env = dict(os.environ, NTEMU_SERVER=str(work / 'live.sock'))
     with (work / mode).open('wb') as log:
         proc = sp.Popen([ntemu, '--log', '0', client, mode],
                         env=env, stdout=log, stderr=sp.STDOUT)
@@ -77,12 +77,23 @@ def finish(proc):
     if proc.wait(timeout=10):
         raise RuntimeError((work / proc.args[-1]).read_text())
 
+def cold(mode, expected):
+    env = dict(os.environ, NTEMU_SERVER=str(work / (mode + '.sock')))
+    result = sp.run([ntemu, '--log', '0', client, mode], env=env, timeout=15,
+                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+    if result.returncode or result.stdout != expected + '\n':
+        raise RuntimeError(f'cold {mode}: {result.returncode}: {result.stdout}')
+    shutdown()
+
 def shutdown():
     until(lambda: not list(work.glob('*.sock')), 'server socket cleanup')
+    failure = root / 'service.failure'
+    if failure.exists():
+        raise RuntimeError(failure.read_text())
 
 def lifecycle(stuck):
-    marker = root / 'stop.marker'
-    for file in ('stop.marker', 'observed', 'renamed', 'delete', 'deleted', 'release'):
+    marker = root / 'shutdown.marker'
+    for file in ('stop.marker', 'shutdown.marker', 'observed', 'renamed', 'stuck'):
         (root / file).unlink(missing_ok=True)
     if stuck:
         (root / 'stuck').touch()
@@ -93,41 +104,39 @@ def lifecycle(stuck):
     (root / 'observed').touch()
     finish(launcher)
     peer = start('B')
-    ready(peer)
-    (root / 'renamed').touch()
-    ready(observer, 2)
-    (root / 'delete').touch()
-    ready(peer, 2)
-    if marker.exists():
-        raise RuntimeError('STOP while observer still connected')
+    finish(peer)
+    service = int((work / 'A').read_text().splitlines()[0])
+    if (work / 'B').read_text() != f'{service}\n':
+        raise RuntimeError('live clients disagree on service PID')
+    if marker.exists() or (root / 'stop.marker').exists():
+        raise RuntimeError('service stopped while observer still connected')
 
     # Track the actual Linux child, not the server-local Windows PID.
     # Match the PID reported by SCM, not the other PE children (LSASS).
-    service = int((work / 'A').read_text().splitlines()[0])
     pattern = rf'^ntemu --child {service} [0-9]+ ' + re.escape(str(root.resolve())) + ' [0-9]+$'
     pid = sp.check_output(['pgrep', '-f', pattern], text=True, timeout=5)
     process = Path('/proc') / str(int(pid))
     released = time.monotonic()
-    (root / 'deleted').touch()
+    (root / 'renamed').touch()
     finish(observer)
-    until(marker.exists, 'STOP delivery')
+    until(marker.exists, 'SHUTDOWN delivery')
     if time.monotonic() - released < .25:
-        raise RuntimeError('STOP before idle grace elapsed')
-    until(lambda: not process.exists(), 'service child reaped while B remains connected')
+        raise RuntimeError('SHUTDOWN before idle grace elapsed')
+    until(lambda: not process.exists(), 'service child reaped')
     if stuck and time.monotonic() - released < 2:
         raise RuntimeError('stuck service exited before forced fallback')
     if marker.read_bytes() != (b'stuck' if stuck else b'grace'):
-        raise RuntimeError('wrong STOP marker')
-    ready(peer, 2)
-    (root / 'release').touch()
-    finish(peer)
+        raise RuntimeError('wrong SHUTDOWN marker')
+    if (root / 'stop.marker').exists():
+        raise RuntimeError('STOP sent during shutdown')
     shutdown()
+    # No live service database survives this boundary. Reopen the same instance
+    # through fresh servers to verify the rename, reset state and durable deletion.
+    cold('C', 'cold ok')
+    cold('X', 'deleted ok')
 
 try:
     shutdown()  # Basic case must also release its server.
-    failure = work / 'instance' / 'rootfs' / 'service.failure'
-    if failure.exists():
-        raise RuntimeError(failure.read_text())
     lifecycle(False)
     lifecycle(True)
 except Exception:
@@ -140,6 +149,4 @@ finally:
             proc.kill()
             proc.wait()
 PY
-export NTEMU_SERVER="$work/nsi.sock"
-run_client 'svchost ok' N
 printf 'OK service_pe\n'

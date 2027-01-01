@@ -78,17 +78,10 @@ static Client scm_client = {
     {0x8a885d04, 0x1ceb, 0x11c9, {0x9f,0xe8,8,0,0x2b,0x10,0x48,0x60}, 2, 0}
 };
 
-#ifdef SCM_LIFECYCLE
-static int fixed_port;
-#else
-static const int fixed_port = 1;
-#endif
 static void endpoint(void) {
     static struct { char *protocol, *endpoint; } port = {"ncalrpc", "NTSVCS"};
-    if (fixed_port) {
-        scm_client.count = 1;
-        scm_client.endpoints = &port;
-    }
+    scm_client.count = 1;
+    scm_client.endpoints = &port;
     text(" epm:");
     HANDLE rpc = LoadLibraryA("rpcrt4.dll");
     DWORD error;
@@ -119,22 +112,6 @@ failed:
     number(error);
 }
 
-// Probe the unavailable SCM after its host executable loses execute permission.
-static void failed_exec(void) {
-    HANDLE dll = LoadLibraryA("ntdll.dll"), client;
-    DWORD (__stdcall *connect)(HANDLE*, void*, void*, void*, DWORD, void*, void*, void*, void*, void*, void*) =
-        GetProcAddress(dll, "NtAlpcConnectPort");
-    WORD path[] = L"\\RPC CONTROL\\NTSVCS";
-    struct { WORD len, cap; WORD* buf; } name = {sizeof(path)-2, sizeof(path), path};
-    if (!connect) test_fail("connect unavailable\n", 1);
-    DWORD status = connect(&client, &name, 0, 0, 0x20000, 0, 0, 0, 0, 0, 0);
-    text("NTSVCS status=");
-    number(status);
-    text("\n");
-    test_out(line);
-    ExitProcess(status != 0xc0000001);
-}
-
 #ifdef SCM_LIFECYCLE
 // Read through NTSVCS only: a status probe must not reactivate the mapper.
 static void member(HANDLE scm, const WORD* name, const char* label) {
@@ -158,6 +135,7 @@ static void workers(HANDLE scm) {
     member(scm, L"DcomLaunch", " dcom=");
     member(scm, L"nsi", " nsi=");
     member(scm, L"Dnscache", " dns=");
+    member(scm, L"WinHttpAutoProxySvc", " winhttp=");
 }
 #endif
 
@@ -203,7 +181,11 @@ static void observe(const char* role) {
             } else {
                 DWORD e = GetLastError();
                 result(0);
-                if (e != 1056) test_fail("StartServiceW WinHttpAutoProxySvc\n", e);
+                if (e != 1056) {
+                    text("\n");
+                    test_out(line);
+                    test_fail("StartServiceW WinHttpAutoProxySvc\n", e);
+                }
             }
             for (unsigned i = 0; i < 200; ++i) {
                 Status poll;
@@ -226,7 +208,14 @@ static void observe(const char* role) {
         valid = query(service, &status, sizeof(status));
         if (valid && role[0] == 'h') {
             test_out("holding service\n");
+#ifdef SCM_LIFECYCLE
+            for (unsigned i = 0; GetFileAttributesA("C:\\retry.handle") == 0xffffffff; ++i) {
+                if (i == 1500) test_fail("held handle timeout\n", 1);
+                Sleep(10);
+            }
+#else
             Sleep(1000);
+#endif
             text(" old=");
             Status retry;
             if (query(service, &retry, sizeof(retry))) {
@@ -267,16 +256,18 @@ void mainCRTStartup(void) {
     char* arg = GetCommandLineA();
     while (*arg) ++arg;
     if (arg - GetCommandLineA() >= 3 && arg[-3] == ' ' && arg[-2] == '-') {
-#ifdef SCM_LIFECYCLE
-        fixed_port = arg[-1] == 'N';
-#endif
-        if (arg[-1] == 'C') failed_exec();
         if (arg[-1] == 'P') {
             test_out("holding peer\n");
             Sleep(1500);
         }
 #ifdef SCM_LIFECYCLE
-        else if (arg[-1] == 'S') observe("probe");
+        else if (arg[-1] == 'A') {
+            test_out("holding anchor\n");
+            for (unsigned i = 0; GetFileAttributesA("C:\\release.anchor") == 0xffffffff; ++i) {
+                if (i == 4500) test_fail("anchor timeout\n", 1);
+                Sleep(10);
+            }
+        }
         else if (arg[-1] == 'Q') observe("query");
 #endif
         else observe(arg[-1] == 'H' ? "hold" : "single");

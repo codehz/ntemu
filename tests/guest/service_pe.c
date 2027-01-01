@@ -17,6 +17,8 @@ API HANDLE RegisterServiceCtrlHandlerExW(WORD*, Handler, void*);
 API BOOL SetServiceStatus(HANDLE, Status*);
 
 enum { STOPPED = 1, START_PENDING, STOP_PENDING, RUNNING };
+enum { CONTROL_STOP = 1, CONTROL_INTERROGATE = 4, CONTROL_SHUTDOWN = 5 };
+enum { ACCEPT_STOP = 1, ACCEPT_SHUTDOWN = 4 };
 enum { SERVICE_WIN32_OWN_PROCESS = 0x10, SERVICE_WIN32_SHARE_PROCESS = 0x20 };
 static WORD name[] = L"NtemuTestService";
 static WORD shared_name[] = L"NtemuSharedService";
@@ -41,21 +43,23 @@ static __declspec(noreturn) void fail(const char* message, DWORD code) {
 
 static void report(DWORD state, DWORD error, const char* failure) {
     DWORD pending = state == START_PENDING || state == STOP_PENDING;
-    Status status = {service_type, state, state == RUNNING, error, 0, pending, pending ? 5000 : 0};
+    DWORD controls = state == RUNNING ? ACCEPT_STOP | ACCEPT_SHUTDOWN : 0;
+    Status status = {service_type, state, controls, error, 0, pending, pending ? 5000 : 0};
     if (!SetServiceStatus(registration, &status)) fail(failure, GetLastError());
 }
 
 static DWORD __stdcall control(DWORD code, DWORD type, void* data, void* event) {
     (void)type;
     (void)data;
-    if (code == 4) return 0; // INTERROGATE
-    if (code != 1) return 120; // ERROR_CALL_NOT_IMPLEMENTED
+    if (code == CONTROL_INTERROGATE) return 0;
+    if (code != CONTROL_STOP && code != CONTROL_SHUTDOWN) return 120; // ERROR_CALL_NOT_IMPLEMENTED
     report(STOP_PENDING, 0, "service_pe: STOP_PENDING failed\n");
     BOOL stuck = GetFileAttributesA("C:\\stuck") != 0xffffffff;
-    HANDLE marker = CreateFileA("C:\\stop.marker", 0x40000000, 0, 0, 2, 0, 0);
+    const char* path = code == CONTROL_SHUTDOWN ? "C:\\shutdown.marker" : "C:\\stop.marker";
+    HANDLE marker = CreateFileA(path, 0x40000000, 0, 0, 2, 0, 0);
     DWORD written;
     if (marker == INVALID_HANDLE_VALUE || !WriteFile(marker, stuck ? "stuck" : "grace", 5, &written, 0) ||
-        written != 5 || !CloseHandle(marker)) fail("service_pe: STOP marker failed\n", GetLastError());
+        written != 5 || !CloseHandle(marker)) fail("service_pe: control marker failed\n", GetLastError());
     if (stuck) return 0; // Leave service_main blocked in STOP_PENDING until forced teardown.
     if (!SetEvent(event)) return GetLastError();
     return 0;
@@ -134,9 +138,11 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     DWORD sd[] = {0x80040001, 0, 0, 0, 20, 0x001c0002, 1,
                   0x00140000, 0x100000, 0x101, 0x01000000, 0};
     struct { DWORD length; void* sd; BOOL inherit; } sa = {sizeof(sa), sd, 0};
-    HANDLE global = CreateEventA(&sa, 1, 1, "Global\\NtemuServiceShared");
+    // Dependency recovery runs both PEs concurrently. Each needs its own event DACL.
+    BOOL shared = service_type == SERVICE_WIN32_SHARE_PROCESS;
+    HANDLE global = CreateEventA(&sa, 1, 1, shared ? "Global\\NtemuSharedPE" : "Global\\NtemuServiceShared");
     if (!global) fail("service_pe: create Global event\n", GetLastError());
-    HANDLE local = CreateEventA(0, 1, 1, "Local\\NtemuServicePrivate");
+    HANDLE local = CreateEventA(0, 1, 1, shared ? "Local\\NtemuSharedPEPrivate" : "Local\\NtemuServicePrivate");
     if (!local) fail("service_pe: create Local event\n", GetLastError());
     report(RUNNING, 0, "service_pe: RUNNING failed\n");
     DWORD result = WaitForSingleObject(event, 60000);

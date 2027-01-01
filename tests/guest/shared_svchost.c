@@ -25,7 +25,7 @@ static __declspec(noreturn) void fail(const char* reason, DWORD code) {
     ExitProcess(1);
 }
 
-static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name, BOOL builtin) {
+static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name) {
     static const WCHAR image[] = L"%SystemRoot%\\System32\\svchost.exe -k NtemuSharedTest";
     static const WCHAR dll[] = L"%SystemRoot%\\System32\\shared_service.dll";
     DWORD access = SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE;
@@ -39,9 +39,7 @@ static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name, BOOL
     HKEY key, parameters;
     REG(RegOpenKeyExW(services, name, 0, KEY_WRITE, &key));
     VALUE(key, L"SvcHostSplitDisable", REG_DWORD, one);
-    // The built-in SCM reads SID policy at launch and has no ChangeServiceConfig2 RPC.
-    if (builtin) VALUE(key, L"ServiceSidType", REG_DWORD, sid.dwServiceSidType);
-    else CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
+    CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
     REG(RegCreateKeyExW(key, L"Parameters", 0, NULL, 0, KEY_SET_VALUE, NULL, &parameters, NULL));
     VALUE(parameters, L"ServiceDll", REG_EXPAND_SZ, dll);
     REG(RegCloseKey(parameters));
@@ -100,12 +98,16 @@ void mainCRTStartup(void) {
     REG(RegCloseKey(groups));
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
     CHECK(scm);
-    const char* cmd = GetCommandLineA();
-    BOOL builtin = cmd[lstrlenA(cmd) - 1] == 'B';
+    // Configure both group members after SCM has finished its boot-time
+    // database scan; this test measures host sharing, not early activation.
+    HANDLE complete = OpenEventW(SYNCHRONIZE, FALSE, L"Global\\SC_AutoStartComplete");
+    CHECK(complete);
+    CHECK(WaitForSingleObject(complete, 10000) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(complete));
     REG(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &services));
     // Both SID policies must be in place before the shared process token is created.
-    SC_HANDLE a = configure(scm, services, L"NtemuSharedA", builtin);
-    SC_HANDLE b = configure(scm, services, L"NtemuSharedB", builtin);
+    SC_HANDLE a = configure(scm, services, L"NtemuSharedA");
+    SC_HANDLE b = configure(scm, services, L"NtemuSharedB");
     REG(RegCloseKey(services));
 
     receipt(L"C:\\A.stop");
