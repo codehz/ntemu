@@ -624,7 +624,7 @@ int run_server(const InstancePaths& paths) {
             // A service can keep a worker alive until SCM sends STOP. Do
             // not count its authenticated children as interactive clients.
             auto it = srv->ss.procs.find(c->pid);
-            if (it == srv->ss.procs.end() || !it->second->service_child) return true;
+            if (it == srv->ss.procs.end() || !it->second->service_owner) return true;
         }
         return false;
     };

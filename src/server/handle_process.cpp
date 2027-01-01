@@ -283,6 +283,13 @@ void Server::monitor_services(Clock::time_point now) {
             ++it;
             continue;
         }
+        // The service had its chance to shut down its workers. A detached
+        // child can still be asleep in a local wait with no broker traffic.
+        // Signal only the pidfd captured on authenticated process attach.
+        for (auto& [id, child] : ss.procs) {
+            if (child->service_owner != pid || child->exited) continue;
+            if (child->proc_pidfd >= 0) ::pidfd_send_signal(child->proc_pidfd, SIGKILL, nullptr, 0);
+        }
         auto proc = ss.procs.find(pid);
         if (proc != ss.procs.end()) {
             auto& ps = *proc->second;
@@ -839,7 +846,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                           narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
-                ps->service_child = owner.service_child || services.contains(conn.pid);
+                ps->service_owner = services.contains(conn.pid) ? conn.pid : owner.service_owner;
                 if (ps->logon && ps->logon->restrictions.package.active()) {
                     ps->package_objects = filter ? filter->package_objects : owner.package_objects;
                     for (auto id : ps->package_objects) ss.acquire(pid, id);
@@ -1032,6 +1039,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ProcState& ps = *pit->second;
             if (ps.draining || ps.exited) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
+                break;
+            }
+            if (ps.service_owner && (!services.contains(ps.service_owner) || host_pid > INT32_MAX ||
+                                     !peer_is(conn, static_cast<pid_t>(host_pid)))) {
+                reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
             auto service = services.find(pid);
