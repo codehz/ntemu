@@ -164,6 +164,31 @@ def select_paths(all_paths, requested):
     return wanted, missing
 
 
+def install_image_security(wim, index, dest, wanted):
+    # wimlib's POSIX extraction does not retain the NT descriptor. Keep it
+    # verbatim for the guest access check, not as a Linux filesystem ACL.
+    images = {name for name in wanted if name.lower().startswith('windows/system32/')
+              and name.lower().endswith(('.exe', '.dll'))}
+    if not images:
+        return
+    cmd = ['wimlib-imagex', 'dir', wim, str(index), '--path=/Windows/System32', '--detailed']
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL='C.UTF-8')) as proc:
+        current = None
+        for line in proc.stdout:
+            if line.startswith('Full Path '):
+                current = line.partition('=')[2].strip().strip('"').lstrip('/')
+            elif current in images and line.startswith('Security Descriptor '):
+                data = bytes.fromhex(line.partition('=')[2].strip())
+                if len(data) < 20 or not data[3] & 0x80:
+                    raise ValueError(f'invalid image security descriptor: {current}')
+                os.setxattr(Path(dest) / current, 'user.ntemu.security', data, follow_symlinks=False)
+                images.remove(current)
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+    if images:
+        raise ValueError('missing image security descriptors: ' + ', '.join(sorted(images)))
+
+
 def install_control_resources(dest, wanted):
     # COMCTL32 v6 and its resource satellite can have different servicing
     # revisions. NTDLL looks next to the loaded assembly for the language DLL.
@@ -209,6 +234,7 @@ def main():
         run(["wimlib-imagex", "extract", wim, str(args.index), *wanted, f"--dest-dir={args.dest}",
              "--preserve-dir-structure", "--no-acls", "--no-attributes"])
         install_control_resources(args.dest, wanted)
+        install_image_security(wim, args.index, args.dest, wanted)
     for d in DIRS:
         os.makedirs(os.path.join(args.dest, d), exist_ok=True)
     print(f"root ready at {args.dest}")

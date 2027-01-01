@@ -1,5 +1,6 @@
 #include "instance.hpp"
 #include "key_security.hpp"
+#include "file_security.hpp"
 #include "registry_roots.hpp"
 
 #include <fcntl.h>
@@ -60,6 +61,18 @@ void copy_regular(const fs::path& from, const fs::path& to) {
     if (dst.fd < 0) throw std::system_error(errno, std::generic_category(), to);
     if (::ioctl(dst.fd, FICLONE, src.fd))
         fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+    // Neither a reflink nor copy_file carries our NT security descriptor.
+    // Do not copy unrelated host attributes or synthesize absent ACLs.
+    ssize_t n = ::fgetxattr(src.fd, disk::security_attr, nullptr, 0);
+    if (n >= 0) {
+        if (n < 20 || n > 65536) throw std::runtime_error("invalid security descriptor: " + from.string());
+        std::vector<u8> sd(n);
+        if (::fgetxattr(src.fd, disk::security_attr, sd.data(), sd.size()) != n || !cm::valid_security(sd))
+            throw std::runtime_error("invalid security descriptor: " + from.string());
+        if (!ok(disk::store(dst.fd, sd))) throw std::runtime_error("cannot copy NT security: " + to.string());
+    } else if (errno != ENODATA && errno != ENOTSUP) {
+        throw std::system_error(errno, std::generic_category(), from);
+    }
     fs::permissions(to, fs::perms::owner_read | fs::perms::owner_write);
     fs::last_write_time(to, fs::last_write_time(from));
 }

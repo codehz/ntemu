@@ -24,6 +24,13 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     seed = template / 'seed.txt'
     seed.write_bytes(b'original\r\n')
     os.link(seed, template / 'second.txt')
+    # A self-relative SD granting generic read to World. Keep this separate
+    # from seed.txt, which the mutation checks below deliberately rewrite.
+    protected = template / 'read-only.txt'
+    protected.write_bytes(b'protected')
+    sd = bytes.fromhex('01000480' + '00000000' * 3 + '14000000' +
+                       '02001c0001000000 0000140000000080 010100000000000100000000')
+    os.setxattr(protected, 'user.ntemu.security', sd)
     (template / 'registry.db').write_bytes(b'legacy')
     alias = work / 'alias'
     alias.symlink_to(template)
@@ -61,6 +68,10 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     assert not (private / 'second.txt').exists() and not (private / 'renamed.txt').exists()
     assert not (private / 'registry.db').exists() and not (private / '.ntemu').exists()
     assert not (private / 'seed.txt').samefile(seed)
+    assert os.getxattr(private / protected.name, 'user.ntemu.security') == sd
+    assert cmd(r'type C:\read-only.txt', '--instance', a) == b'protected'
+    cmd(r'echo changed>C:\read-only.txt & exit /b 0', '--instance', a)
+    assert (private / protected.name).read_bytes() == b'protected'
     assert cmd(r'type C:\seed.txt', '--instance', b) == b'original'
     assert not (b / 'rootfs/created.txt').exists()
     assert (b / 'rootfs/second.txt').read_bytes() == seed.read_bytes()
