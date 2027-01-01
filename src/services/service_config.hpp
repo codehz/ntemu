@@ -14,6 +14,7 @@ namespace nt {
 struct ServiceConfig {
     std::u16string name, display, image, group, dependencies, account, dll;
     u32 type = 0, start = 3, error_control = 1, tag = 0, sid_type = 0;
+    u32 split_disable = 0;
 };
 
 struct ServiceUpdate {
@@ -25,7 +26,7 @@ struct ServiceUpdate {
 u32 write_service(const std::u16string& name, const ServiceUpdate& update, bool create);
 u32 remove_service(const std::u16string& name);
 u32 read_service(std::u16string_view name, ServiceConfig& out);
-bool svchost_member(const std::u16string& group, const std::u16string& service);
+bool svchost_members(const std::u16string& group, std::vector<std::u16string>& names);
 u32 list_services(std::vector<ServiceConfig>& out);
 
 class RpcTriggers {

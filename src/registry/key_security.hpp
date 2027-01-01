@@ -12,6 +12,15 @@ inline constexpr u32 logon_group = 1u << 4;
 std::vector<u8> namespace_key_security();
 std::vector<u8> service_profile_security(std::span<const u8> owner);
 inline constexpr u32 service_group = 1u << 5;
+inline constexpr u32 service_groups = ~(service_group - 1);
+static_assert((service_group << kMaxExtraServiceSids) == (1u << 31));
+inline u32 service_sid_bit(const ServiceSid& primary, const ExtraServiceSids& extras, std::span<const u8> sid) {
+    if (!primary[0] || sid.size() != primary.size()) return 0;
+    if (!std::memcmp(primary.data(), sid.data(), sid.size())) return service_group;
+    for (u32 i = 0; i < extras.size() && extras[i][0]; ++i)
+        if (!std::memcmp(extras[i].data(), sid.data(), sid.size())) return service_group << (i + 1);
+    return 0;
+}
 inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins};
 // The desktop account is mounted after provisioning. During the private
 // setup boot only LocalSystem runs; the profile is not proof of logon.

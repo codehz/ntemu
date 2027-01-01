@@ -77,6 +77,10 @@ add_dependencies(guest_user_actctx guest_user_control guest_sxs_control)
 nt_guest(user_menu LIBS ${libs_user_menu} LINK_OPTIONS "${menu}" DEPENDS "${menu}")
 nt_guest(scm_lifecycle SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/scm_observe.c"
     COMPILE_OPTIONS -DSCM_LIFECYCLE LIBS ${libs_scm_observe})
+nt_pe(guest_shared_service DLL OUTPUT "${fixtures}/shared_service.dll"
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shared/service.c"
+    COMPILE_OPTIONS -fno-builtin ${nt_wine_headers} LIBS ${libs_shared_service})
+add_dependencies(guest_shared_svchost guest_shared_service)
 nt_pe(guest_console_gui OUTPUT "${fixtures}/console_gui.exe" SUBSYSTEM windows
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/console.c" COMPILE_OPTIONS -fno-builtin -DGUI_SUBSYSTEM)
 add_dependencies(guest_console guest_console_gui)

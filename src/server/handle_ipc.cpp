@@ -408,8 +408,8 @@ static bool endpoint_sid(const ProcState& ps, std::span<const u8> sid) {
     if (!ps.logon) return false;
     const auto& token = *ps.logon;
     if (token.restrictions.package.active() && std::ranges::equal(token.restrictions.package.sid(), sid)) return true;
-    return (token.groups & cm::service_group) && !(token.restrictions.deny_only & cm::service_group) &&
-           token.service_sid[0] && std::ranges::equal(token.service_sid, sid);
+    return (token.groups & ~token.restrictions.deny_only &
+            cm::service_sid_bit(token.service_sid, token.extra_sids, sid)) != 0;
 }
 
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
@@ -580,7 +580,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 return st::ACCESS_DENIED;
             const auto& t = *owner->second->logon;
             cm::Subject subject{t.groups, t.privileges, std::ranges::equal(owner->second->identity, kLocalSystemSid), t.authentication_id,
-                                static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, {}, t.integrity};
+                                static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, {}, t.integrity, t.extra_sids};
             // PORT_CONNECT is an execute right, not a write to the port.
             constexpr cm::Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};
             u32 granted;

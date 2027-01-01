@@ -12,6 +12,7 @@ struct ScmState {
         std::u16string name;
         u32 access, type;
         bool status_only = false;
+        u32 control_cookie = 0;
         Handle(std::u16string name, u32 access, u32 type, bool status_only = false);
         Handle(const Handle&) = delete;
         Handle& operator=(const Handle&) = delete;

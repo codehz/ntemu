@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 31; // LocalSystem service SID in registry subjects.
+constexpr u32 kProtocolVersion = 32; // Shared host service SIDs in launch, logon and registry subjects.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -167,7 +167,7 @@ enum class Op : u32 {
     LiveEndpoints = 89,
     // Empty SCM request: status, u32 drain flag, (u32 pid, u64 generation) per endpoint and one eventfd.
     WatchEndpoints = 92,
-    LaunchService = 93,     // SCM: name, image, arguments, account RID, SID type -> status, guest pid, exit fd
+    LaunchService = 93,     // SCM: name, image, arguments, account RID, SID type, count, extra names -> status, pid, exit fd
     TerminateService = 94,  // SCM: guest pid -> status
     SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
     GetConsole = 96,        // guest pid -> status, socket bytes on success

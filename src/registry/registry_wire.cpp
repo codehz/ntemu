@@ -79,7 +79,13 @@ bool encode(Packet& packet, const Request& r, Subject subject) {
     out.w8(subject.system);
     out.w64(subject.logon_id);
     out.w8(subject.service_account);
-    if (subject.service_account) out.raw(subject.service_sid.data(), subject.service_sid.size());
+    if (subject.service_account) {
+        out.raw(subject.service_sid.data(), subject.service_sid.size());
+        u8 count = 0;
+        while (count < subject.extra_sids.size() && subject.extra_sids[count][0]) ++count;
+        out.w8(count);
+        out.raw(subject.extra_sids.data(), count * sizeof(ServiceSid));
+    }
     if (!subject.restrictions.valid()) return false;
     out.w32(subject.integrity);
     restrictions_wire::put(out, subject.restrictions);
@@ -111,6 +117,12 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
         if (r.subject.service_account == 18 ? !r.subject.system :
             (r.subject.service_account != 19 && r.subject.service_account != 20) || r.subject.system) return false;
         for (auto& byte : r.subject.service_sid) byte = in.r8();
+        const u8 count = in.r8();
+        if (count > r.subject.extra_sids.size() || (count && !r.subject.service_sid[0])) return false;
+        for (u8 i = 0; i < count; ++i) {
+            for (auto& byte : r.subject.extra_sids[i]) byte = in.r8();
+            if (!r.subject.extra_sids[i][0]) return false;
+        }
     }
     r.subject.integrity = in.r32();
     if (!restrictions_wire::get(in, r.subject.restrictions)) return false;

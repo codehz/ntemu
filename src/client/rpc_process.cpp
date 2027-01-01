@@ -309,11 +309,13 @@ NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, bool& dr
 }
 
 NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16string& image,
-                                      const std::u16string& args, u32 account, u32 sid_type, u32& pid, int& fd) {
+                                      const std::u16string& args, u32 account, u32 sid_type, u32& pid, int& fd,
+                                      std::span<const std::u16string> extra_sids) {
     pid = 0;
     fd = -1;
     if (name.empty() || name.size() > 256 || name.find(u'\0') != name.npos || image.size() > 32764 ||
         args.find(u'\0') != args.npos || image.size() + args.size() > 32763 ||
+        extra_sids.size() > kMaxExtraServiceSids || (!extra_sids.empty() && sid_type != 1) ||
         (account != 18 && account != 19 && account != 20))
         return st::INVALID_PARAMETER;
     BufOut out;
@@ -322,6 +324,11 @@ NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16
     out.wstr(args);
     out.w32(account);
     out.w32(sid_type);
+    out.w32(extra_sids.size());
+    for (const auto& extra : extra_sids) {
+        if (extra.empty() || extra.size() > 256 || extra.find(u'\0') != extra.npos) return st::INVALID_PARAMETER;
+        out.wstr(extra);
+    }
     std::vector<u8> rsp;
     call(Op::LaunchService, out.b, rsp, -1, &fd);
     BufIn in(rsp);

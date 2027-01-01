@@ -6,7 +6,7 @@
 #include <vector>
 
 #include "nt.hpp"
-#include "restrictions.hpp"
+#include "logon.hpp"
 
 namespace nt::cm {
 
@@ -16,10 +16,11 @@ struct Subject {
     bool system = false;
     u64 logon_id = 0;
     u8 service_account = 0;
-    std::array<u8, 32> service_sid{};
+    ServiceSid service_sid{};
     TokenRestrictions restrictions{};
     DefaultDacl default_dacl{};
     u32 integrity = 0x2000;
+    ExtraServiceSids extra_sids{};
 };
 
 using NameView = std::u16string_view;

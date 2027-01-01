@@ -665,6 +665,17 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 auto args = in.rstr();
                 account = in.r32();
                 auto sid_type = in.r32();
+                const u32 extra_count = in.r32();
+                if (extra_count > kMaxExtraServiceSids || (extra_count && sid_type != 1)) {
+                    reply_status(conn, st::INVALID_PARAMETER);
+                    break;
+                }
+                std::array<std::u16string, kMaxExtraServiceSids> extras;
+                for (u32 i = 0; i < extra_count && in.ok; ++i) {
+                    auto& extra = extras[i];
+                    extra = in.rstr();
+                    if (extra.empty() || extra.size() > 256 || extra.find(u'\0') != extra.npos) in.ok = false;
+                }
                 if (!in.ok || in.at != in.n || service_name.empty() || service_name.size() > 256 ||
                     service_name.find(u'\0') != service_name.npos || !service_image(req.image) ||
                     args.find(u'\0') != args.npos || req.image.size() + args.size() > 32763 ||
@@ -699,13 +710,25 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                         token->mandatory_policy = state.mandatory_policy;
                         token->integrity = 0x4000;
                     }
-                    auto name = upcase(service_name);
-                    token->service_sid = {1, 6, 0, 0, 0, 0, 0, 5, 80};
-                    token->groups |= cm::service_group;
-                    token->available_groups |= cm::service_group;
-                    if (!EVP_Digest(name.data(), name.size() * 2, token->service_sid.data() + 12,
-                                    nullptr, EVP_sha1(), nullptr)) {
-                        reply_status(conn, st::UNSUCCESSFUL);
+                    NTSTATUS status = st::SUCCESS;
+                    for (u32 i = 0; i <= extra_count; ++i) {
+                        auto name = upcase(i ? std::move(extras[i - 1]) : service_name);
+                        ServiceSid sid{1, 6, 0, 0, 0, 0, 0, 5, 80};
+                        if (!EVP_Digest(name.data(), name.size() * 2, sid.data() + 12, nullptr, EVP_sha1(), nullptr)) {
+                            status = st::UNSUCCESSFUL;
+                            break;
+                        }
+                        // Duplicate SIDs would allow a second bit to bypass deny-only filtering.
+                        if (cm::service_sid_bit(token->service_sid, token->extra_sids, sid)) {
+                            status = st::INVALID_PARAMETER;
+                            break;
+                        }
+                        (i ? token->extra_sids[i - 1] : token->service_sid) = sid;
+                        token->groups |= cm::service_group << i;
+                        token->available_groups |= cm::service_group << i;
+                    }
+                    if (!ok(status)) {
+                        reply_status(conn, status);
                         break;
                     }
                     service_token = std::move(token);

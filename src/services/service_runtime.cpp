@@ -70,8 +70,9 @@ bool builtin_account(const std::u16string& account, u32& rid) {
 }
 
 // Rebuild the command instead of forwarding registry arguments. Keep the
-// image's -p option and select exactly one service from its -k group.
-u32 svchost_args(const ServiceConfig& config, const std::vector<std::u16string>& tokens, std::u16string& args) {
+// image's group policy, including an explicit -s override.
+u32 svchost_args(const ServiceConfig& config, const std::vector<std::u16string>& tokens,
+                 ServiceRuntime::Launch& launch) {
     if (!system32_file(tokens.front(), u"SVCHOST.EXE") || !system32_file(config.dll, u".DLL")) return 50;
     if (!single_argument(config.name)) return 87;
     bool policy = false, selected = false;
@@ -88,8 +89,13 @@ u32 svchost_args(const ServiceConfig& config, const std::vector<std::u16string>&
         } else return 87;
     }
     if (group.empty()) return 87;
-    if (!svchost_member(group, config.name)) return 1083;
-    args = u"-k " + group + (policy ? u" -p -s " : u" -s ") + config.name;
+    std::vector<std::u16string> members;
+    if (!svchost_members(group, members) || std::ranges::find(members, upcase(config.name)) == members.end())
+        return 1083;
+    launch.args = u"-k " + group;
+    if (policy) launch.args += u" -p";
+    if (config.type == 0x20 && config.split_disable && !selected) launch.group = upcase(group);
+    else launch.args += u" -s " + config.name;
     return 0;
 }
 } // namespace
@@ -101,6 +107,10 @@ ServiceRuntime& service_runtime() {
 
 ServiceRuntime::~ServiceRuntime() {
     if (watch_ >= 0) ::close(watch_);
+}
+
+ServiceRuntime::Dispatcher::~Dispatcher() {
+    if (exit_fd >= 0) ::close(exit_fd);
 }
 
 ServiceRuntime::Activation::~Activation() {
@@ -180,7 +190,7 @@ void ServiceRuntime::finish_delete(const std::u16string& key) {
     if (it == instances_.end()) return;
     auto& instance = it->second;
     if (!instance.deleting || instance.handles || instance.activation || instance.status[1] != stopped ||
-        instance.exit_fd >= 0) return;
+        instance.host) return;
     auto error = remove_service(key);
     if (!error || error == 1060) instances_.erase(it);
 }
@@ -203,10 +213,32 @@ u32 ServiceRuntime::mark_delete(const std::u16string& name) {
     return 0;
 }
 
-ServiceRuntime::Instance* ServiceRuntime::find_process(u64 pid) {
-    for (auto& [key, process] : instances_)
-        if (process.exit_fd >= 0 && process.pid == pid) return &process;
+ServiceRuntime::Dispatcher* ServiceRuntime::find_process(u64 pid) {
+    for (auto& [key, service] : instances_)
+        if (service.host && service.host->pid == pid) return service.host.get();
     return nullptr;
+}
+
+ServiceRuntime::Instance* ServiceRuntime::member(u64 pid, const std::u16string& name) {
+    auto it = instances_.find(upcase(name));
+    if (it == instances_.end() || !it->second.host || it->second.host->pid != pid) return nullptr;
+    return &it->second;
+}
+
+ServiceRuntime::Instance* ServiceRuntime::pending_command(u64 pid) {
+    for (auto& [key, service] : instances_)
+        if (service.command && service.host && service.host->pid == pid) return &service;
+    return nullptr;
+}
+
+void ServiceRuntime::stopped_member(Instance& service) {
+    service.registered = false;
+    service.command = 0;
+    // The last service owns the disconnect command and exit watch.
+    if (service.host.use_count() == 1) {
+        service.host->closing = true;
+        service.command = 0x20;
+    } else service.host.reset();
 }
 
 bool ServiceRuntime::Instance::request_stop() {
@@ -220,7 +252,7 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
     bool completed = false;
     for (auto it = instances_.begin(); it != instances_.end();) {
         auto& [key, process] = *it++;
-        if (process.exit_fd < 0) {
+        if (!process.host) {
             if (process.activation) {
                 if (process.activation->dependencies.empty()) advance(process, waits);
                 else advance_dependencies(process);
@@ -230,22 +262,27 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
             if (process.deleting) finish_delete(key);
             continue;
         }
-        pollfd exit{process.exit_fd, POLLIN, 0};
+        pollfd exit{process.host->exit_fd, POLLIN, 0};
         if (::poll(&exit, 1, 0) <= 0) {
             if (drain_ && process.request_stop()) completed = true;
             if (process.status[1] != running && std::chrono::steady_clock::now() >= process.deadline) {
-                client().terminate_service(process.pid);
+                if (process.host.use_count() == 1) client().terminate_service(process.host->pid);
+                else {
+                    process.status = {process.status[0], stopped, 0, 1053};
+                    stopped_member(process);
+                }
                 process.deadline = std::chrono::steady_clock::time_point::max();
                 if (process.status[1] != stopped) process.status[3] = 1053;
             }
             if (!process.publish()) return false;
-            waits.push_back(exit);
+            if (process.host && std::ranges::none_of(waits, [&](auto& w) { return w.fd == exit.fd; }))
+                waits.push_back(exit);
             continue;
         }
-        ::close(process.exit_fd);
-        process.exit_fd = -1;
+        process.host.reset();
+        process.command = 0;
         if (process.status[1] != stopped)
-            process.status = {0x10, stopped, 0, process.status[3] ? process.status[3] : terminated};
+            process.status = {process.status[0], stopped, 0, process.status[3] ? process.status[3] : terminated};
         if (!process.publish()) return false;
         if (process.deleting) finish_delete(key);
     }
@@ -293,7 +330,7 @@ void ServiceRuntime::advance_dependencies(Instance& instance) {
         dep.pid = current[7];
         if (current[1] != running) return;
     }
-    if (!error) error = launch_pe(instance, act->target, act->target_image, act->target_args, act->target_account);
+    if (!error) error = launch_pe(instance, act->target, act->launch);
     act->error = error;
     if (error) {
         instance.status = {act->target.type, stopped, 0, error};
@@ -301,15 +338,15 @@ void ServiceRuntime::advance_dependencies(Instance& instance) {
     }
 }
 
-u32 ServiceRuntime::prepare_pe(const ServiceConfig& config, std::u16string& image, std::u16string& args, u32& account) {
+u32 ServiceRuntime::prepare_pe(const ServiceConfig& config, Launch& launch) {
+    auto& [image, args, group, account] = launch;
     if (!builtin_account(config.account, account)) return 50;
     image = config.image;
-    args.clear();
     if (key_iso(config)) { image = u"C:\\Windows\\System32\\ntservice.exe"; return 0; }
     std::vector<std::u16string> tokens;
     if (!tokenize_image(config.image, tokens)) return 87;
     if (upcase(tokens.front()).ends_with(u"\\SVCHOST.EXE")) {
-        if (auto e = svchost_args(config, tokens, args)) return e;
+        if (auto e = svchost_args(config, tokens, launch)) return e;
         image = u"C:\\Windows\\System32\\svchost.exe";
     } else if (!config.dll.empty()) return 50;
     for (const auto& entry : service_interfaces) {
@@ -319,17 +356,56 @@ u32 ServiceRuntime::prepare_pe(const ServiceConfig& config, std::u16string& imag
     return 0;
 }
 
-u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, const std::u16string& image,
-                             const std::u16string& args, u32 account) {
+u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, const Launch& launch) {
+    const auto& [image, args, group, account] = launch;
     Instance process;
     process.handles = instance.handles;
     process.notification = instance.notification;
     process.published = instance.published;
     process.name = config.name;
-    process.split_host = !args.empty(); // validated svchost -s, irrespective of configured Type
-    auto s = client().launch_service(config.name, image, args, account, config.sid_type, process.pid, process.exit_fd);
-    if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
-    process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
+    process.svchost = !args.empty();
+    auto command_line = group.empty() ? std::u16string{} : upcase(args);
+    if (!group.empty()) {
+        for (const auto& [key, other] : instances_) {
+            const auto& host = other.host;
+            if (!host || host->closing || host->args != command_line || host->account != account) continue;
+            if (host->sid_type != config.sid_type ||
+                std::ranges::find(host->members, upcase(config.name)) == host->members.end()) return 1290;
+            process.host = host;
+            break;
+        }
+    }
+    if (!process.host) {
+        process.host = std::make_shared<Dispatcher>();
+        auto& host = *process.host;
+        host.args = std::move(command_line);
+        host.account = account;
+        host.sid_type = config.sid_type;
+        std::vector<std::u16string> extra_sids;
+        if (!group.empty()) {
+            // Snapshot membership when svchost reads its dispatcher table. A
+            // later registry change cannot add a SID to a running process.
+            std::vector<std::u16string> names;
+            if (!svchost_members(group, names)) return 1083;
+            auto first = upcase(config.name);
+            for (auto& name : names) {
+                if (name != first) {
+                    ServiceConfig peer;
+                    Launch candidate;
+                    if (read_service(name, peer) || peer.start == 4 || peer.sid_type != config.sid_type ||
+                        prepare_pe(peer, candidate) || candidate.account != account || candidate.group != group ||
+                        upcase(candidate.args) != host.args) continue;
+                    if (config.sid_type) extra_sids.push_back(name);
+                }
+                host.members.push_back(std::move(name));
+            }
+        }
+        auto s = client().launch_service(config.name, image, args, account, config.sid_type,
+                                         host.pid, host.exit_fd, extra_sids);
+        if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
+    }
+    do { process.cookie = ++next_cookie_; } while (!process.cookie);
+    process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.host->pid};
     process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     process.command = config.type == 0x10 ? 0x51 : 0x50;
     instance = std::move(process);
@@ -368,15 +444,14 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
         if (config.type != 0x10 && config.type != 0x20) return 50;
         auto& instance = instances_[key];
         if (instance.planning || depth_ >= 64) return 1059;
-        if (instance.exit_fd >= 0) return demand ? 0 : 1056;
+        if (instance.host) return demand && !instance.host->closing ? 0 : 1056;
         if (instance.activation) {
             if (!demand) return 1056;
             pending = instance.activation;
             return 0;
         }
-        std::u16string image, args;
-        u32 account = 0;
-        if (auto e = prepare_pe(config, image, args, account)) return e;
+        Launch launch;
+        if (auto e = prepare_pe(config, launch)) return e;
         std::vector<Activation::Dependency> deps;
         if (!key_iso(config) && !config.dependencies.empty()) {
             instance.planning = true;
@@ -386,12 +461,10 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
             instance.planning = false;
             if (error) return error;
         }
-        if (deps.empty()) return launch_pe(instance, config, image, args, account);
+        if (deps.empty()) return launch_pe(instance, config, launch);
         pending = std::make_shared<Activation>();
         pending->target = config;
-        pending->target_image = std::move(image);
-        pending->target_args = std::move(args);
-        pending->target_account = account;
+        pending->launch = std::move(launch);
         pending->dependencies = std::move(deps);
         pending->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         instance.activation = pending;

@@ -187,6 +187,7 @@ u32 load(u64 root, cm::NameView name, ServiceConfig& config, bool summary) {
     if (auto e = key.number(u"ErrorControl", config.error_control)) return e;
     if (auto e = key.number(u"Tag", config.tag)) return e;
     if (auto e = key.number(u"ServiceSidType", config.sid_type)) return e;
+    if (auto e = key.number(u"SvcHostSplitDisable", config.split_disable)) return e;
     if (auto e = key.text(u"ImagePath", config.image)) return e;
     if (auto e = key.text(u"ObjectName", config.account)) return e;
     if (auto e = key.text(u"DependOnService", config.dependencies, true)) return e;
@@ -325,22 +326,22 @@ std::u16string RpcTriggers::lookup(const Uuid& id) {
     return it == services_.end() ? std::u16string{} : it->second;
 }
 
-bool svchost_member(const std::u16string& group, const std::u16string& service) {
+bool svchost_members(const std::u16string& group, std::vector<std::u16string>& names) {
     // The Svchost group is not the service load-order Group.
     Key key;
     std::u16string members;
     if (key.open(0, u"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Svchost", query_value) ||
         key.text(group, members, true)) return false;
-    auto name = upcase(service);
     auto list = upcase(members);
     std::u16string_view rest = list;
     while (!rest.empty()) {
         auto member = rest.substr(0, rest.find(u'\0'));
-        if (member == name) return true;
+        if (member.empty()) break;
+        names.emplace_back(member);
         if (member.size() == rest.size()) break;
         rest.remove_prefix(member.size() + 1);
     }
-    return false;
+    return !names.empty();
 }
 
 u32 write_service(const std::u16string& name, const ServiceUpdate& update, bool create) {

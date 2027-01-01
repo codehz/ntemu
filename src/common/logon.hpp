@@ -6,6 +6,12 @@
 #include <array>
 
 namespace nt {
+// Group bits 0..4 are fixed groups and the logon SID, bit 5 is the
+// launched service. Shared host members occupy consecutive higher bits.
+inline constexpr u32 kMaxExtraServiceSids = 26;
+using ServiceSid = std::array<u8, 32>;
+using ExtraServiceSids = std::array<ServiceSid, kMaxExtraServiceSids>;
+
 // A child can request less authority from its own logon. No caller-supplied
 // identity, logon ID, session or token object is accepted on this path.
 struct ChildFilter {
@@ -27,7 +33,8 @@ struct LogonToken {
     u8 sid[28], logon_sid[20];
     u64 origin;
     u32 session, integrity;
-    std::array<u8, 32> service_sid{};
+    ServiceSid service_sid{};
+    ExtraServiceSids extra_sids{};
     TokenRestrictions restrictions{};
 
     // A service logon has a shorter SID than a SAM account. Validate the
@@ -40,5 +47,5 @@ struct LogonToken {
         return 0;
     }
 };
-static_assert(sizeof(LogonToken) == 704);
+static_assert(sizeof(LogonToken) == 1536);
 }

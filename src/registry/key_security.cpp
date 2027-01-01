@@ -140,7 +140,7 @@ bool member(View sid, const Subject& subject, View user, bool deny_ace, bool res
     if (same(sid, user)) return true;
     u32 mask = deny_ace ? subject.groups | subject.restrictions.deny_only
                         : subject.groups & ~subject.restrictions.deny_only;
-    if ((mask & service_group) && subject.service_sid[0] && same(sid, subject.service_sid)) return true;
+    if ((mask & service_groups) && (mask & service_sid_bit(subject.service_sid, subject.extra_sids, sid))) return true;
     if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), logon_prefix, sizeof(logon_prefix))) {
         return (mask & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
                get<u32>(sid, 16) == u32(subject.logon_id);

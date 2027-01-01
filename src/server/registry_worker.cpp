@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "cm_manager.hpp"
+#include "key_security.hpp"
 #include "restrictions_wire.hpp"
 #include "process_start.hpp"
 #include <algorithm>
@@ -215,7 +216,8 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (r.subject.service_account) {
             const auto& sender = *srv.ss.procs.at(conn.pid);
             if (!sender.logon || (r.subject.system ? sender.account : sender.logon->service_account()) != r.subject.service_account ||
-                sender.logon->service_sid != r.subject.service_sid) return fail(st::ACCESS_DENIED);
+                sender.logon->service_sid != r.subject.service_sid || sender.logon->extra_sids != r.subject.extra_sids ||
+                (r.subject.groups & cm::service_groups & ~sender.logon->groups)) return fail(st::ACCESS_DENIED);
         }
         if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
         if (r.op == Command::SetValue) {

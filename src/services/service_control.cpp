@@ -42,18 +42,19 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
     auto it = state.contexts.find(key.id);
     auto* handle = key == context(state, key.id) && it != state.contexts.end() ? &it->second : nullptr;
     auto& runtime = service_runtime();
-    auto* process = runtime.find_process(state.caller);
     u32 error = 6;
     written = 0;
     if (method == 54) {
         std::u16string name;
         if (!status_name(input, name)) return st::INVALID_PARAMETER;
         RpcContext result{};
-        if (handle && handle->name.empty() && process && process->connected && !process->registered &&
-            word(input, input.size() - 8) == process->pid && !word(input, input.size() - 4) &&
+        auto* process = runtime.member(state.caller, name);
+        if (handle && handle->name.empty() && process && process->host->connected && !process->registered &&
+            word(input, input.size() - 8) == process->cookie && !word(input, input.size() - 4) &&
             upcase(name) == upcase(process->name) && process->status[1] == 2) {
             do { ++state.next_id; } while (!state.next_id || state.contexts.contains(state.next_id));
             state.contexts.try_emplace(state.next_id, process->name, 0, process->status[0], true);
+            state.contexts.at(state.next_id).control_cookie = process->cookie;
             result = context(state, state.next_id);
             process->registered = true;
             error = 0;
@@ -62,14 +63,15 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
         written = sizeof(result);
     } else if (method == 7) { // RSetServiceStatus
         if (input.size() != 48) return st::INVALID_PARAMETER;
-        if (handle && handle->status_only && process && handle->name == process->name) {
+        auto* process = handle && handle->status_only ? runtime.member(state.caller, handle->name) : nullptr;
+        if (process && process->registered && handle->control_cookie == process->cookie) {
             auto& status = process->status;
             u32 previous = status[1], next = word(input, 24);
-            // A split svchost DLL can report the original shared group
-            // or the isolated worker. Keep SCM's configured type either way.
+            // Even in an unsplit group, rpcss.dll reports OWN_PROCESS and
+            // RpcEpMap.dll reports SHARE_PROCESS. Preserve SCM configuration.
             const auto reported = word(input, 20);
-            const bool split_type = process->split_host && (reported == 0x10 || reported == 0x20);
-            if ((reported != status[0] && !split_type) ||
+            const bool host_type = process->svchost && (reported == 0x10 || reported == 0x20);
+            if ((reported != status[0] && !host_type) ||
                 !next || next > 4 || previous == 1 ||
                 (previous == 3 && next > 1 && next != 3) || (previous == 4 && next == 2)) error = 13;
             else {
@@ -77,7 +79,7 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
                 process->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
                 if (next == 1) {
                     status[7] = 0;
-                    process->command = 0x20; // disconnect the dispatcher after the final report
+                    runtime.stopped_member(*process);
                 }
                 error = 0;
             }
@@ -87,7 +89,7 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
         ServiceStatus status{};
         if (handle && !handle->name.empty() && !handle->status_only) {
             status = runtime.status(handle->name, handle->type);
-            auto* target = runtime.find_process(status[7]);
+            auto* target = runtime.member(status[7], handle->name);
             if (word(input, 20) != 1) error = 1052;
             else if (!(handle->access & (0x20 | 0x32000000))) error = 5;
             else if (status[1] == 1) error = 1062;
@@ -105,9 +107,8 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
 // The dispatcher makes an asynchronous receive with its previous result. Keep
 // the call outstanding while idle; the host must still serve SetServiceStatus.
 NTSTATUS next_control(u64 caller, std::span<u8> output, u32& written) {
-    auto* process = service_runtime().find_process(caller);
-    if (!process) return st::INVALID_HANDLE;
-    if (!process->command) return st::PENDING;
+    auto* process = service_runtime().pending_command(caller);
+    if (!process) return service_runtime().find_process(caller) ? st::PENDING : st::INVALID_HANDLE;
     const auto command = process->command;
     const auto& name = command == 0x20 ? std::u16string{} : process->name;
     proto::BufOut out;
@@ -119,7 +120,7 @@ NTSTATUS next_control(u64 caller, std::span<u8> output, u32& written) {
     while (out.b.size() % 8) out.w8(0);
     out.w32(command);
     out.w32(0);
-    out.w64(process->pid); // opaque control cookie
+    out.w64(process->cookie); // identifies one service start within the dispatcher
     out.w32(0); // flags
     out.w32(0); // service tag
     out.w32(10000);

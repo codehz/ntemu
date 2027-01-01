@@ -36,7 +36,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
-- **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。支持内建账户 LocalSystem、LocalService 和 NetworkService。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
+- **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`。设置 `SvcHostSplitDisable=1` 的共享服务按 `svchost` 组、启动选项和内建账户复用进程，各自注册、报告状态并接收控制；停止一个服务不会断开其他服务的调度器。支持 LocalSystem、LocalService 和 NetworkService。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
 - **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 在启动 `Dnscache` 前等待 NSI 报告运行；`Afd` 和 `nsiproxy` 由内核设备提供，RpcSs 依赖目前只确保本地端点映射可用。旧安装需重新提取包含 `svchost.exe`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
 - **DcomLaunch**：可经 SCM 显式启动，由 LocalSystem 服务宿主加载镜像中的 `rpcss.dll`，监听本地 `actkernel`。旧模板需重新提取。启动该服务不等于启用完整的 COM 激活。
 - **Dhcp**：原版 `dhcpcore.dll`、`dhcpcore6.dll` 和 `umpdc.dll` 需要新安装模板和实例。服务启动不代表支持动态配置网络接口。

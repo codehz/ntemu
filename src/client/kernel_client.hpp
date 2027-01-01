@@ -314,7 +314,8 @@ public:
     NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);
     // SCM only. Success means spawned, not attached. Poll fd for exit, then close it.
     NTSTATUS launch_service(const std::u16string& name, const std::u16string& image, const std::u16string& args,
-                            u32 account, u32 sid_type, u32& pid, int& fd);
+                            u32 account, u32 sid_type, u32& pid, int& fd,
+                            std::span<const std::u16string> extra_sids = {});
     NTSTATUS terminate_service(u32 pid);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
     NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
