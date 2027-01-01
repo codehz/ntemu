@@ -2,14 +2,11 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -63,37 +60,19 @@ static NTSTATUS child_environment(u64 pp, u64& addr, size_t& bytes) {
     return st::INVALID_PARAMETER;
 }
 
-static bool spawn_child_host(u64 pid, u64 auth, u64 env, size_t bytes) {
-    // Keep large blocks out of both the server's RPC packet and Linux argv/envp.
+static int child_environment_fd(u64 env, size_t bytes) {
     int fd = ::memfd_create("ntemu-env", MFD_CLOEXEC);
-    if (fd < 0) return false;
-    if (::write(fd, gp<const void>(env), bytes) != static_cast<ssize_t>(bytes)) {
-        ::close(fd);
-        return false;
+    if (fd < 0) return -1;
+    for (size_t done = 0; done < bytes;) {
+        ssize_t n = ::pwrite(fd, gp<const void>(env + done), bytes - done, done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ::close(fd);
+            return -1;
+        }
+        done += n;
     }
-    pid_t p = ::fork();
-    if (p != 0) ::close(fd);
-    if (p < 0) return false;
-    if (p == 0) {
-        ::setsid();
-        pid_t p2 = ::fork();
-        if (p2 != 0) ::_exit(0);
-        char ps[32], as[32], ls[16];
-        std::snprintf(ps, sizeof(ps), "%llu", static_cast<unsigned long long>(pid));
-        std::snprintf(as, sizeof(as), "%llu", static_cast<unsigned long long>(auth));
-        std::snprintf(ls, sizeof(ls), "%d", g_verbose);
-        std::string root = fs_root();
-        if (fd == kChildEnvironmentFd) {
-            if (::fcntl(fd, F_SETFD, 0) < 0) ::_exit(127);
-        } else if (::dup2(fd, kChildEnvironmentFd) < 0) ::_exit(127);
-        ::syscall(SYS_close_range, kChildEnvironmentFd + 1, ~0u, 0);
-        ::execl("/proc/self/exe", "ntemu", "--child", ps, as, root.c_str(), ls, static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-    int st = 0;
-    while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {
-    }
-    return true;
+    return fd;
 }
 
 static NTSTATUS wait_child_ready(u64 proc_obj, int ready_fd, ProcessStateInfo& out) {
@@ -249,10 +228,16 @@ NTSYS(NtCreateUserProcess) {
     u64 ci_ptr = c.arg(9);
     if (!process_out || !thread_out) return st::ACCESS_VIOLATION;
     if (!pp || !AddressSpace::get().readable(pp, 0x88)) return st::ACCESS_VIOLATION;
-    u64 env;
-    size_t env_bytes;
-    NTSTATUS es = child_environment(pp, env, env_bytes);
-    if (!ok(es)) return es;
+    // Only the bootstrapped SCM launches managed services. Its workers' own
+    // children (including RunAs and activation) inherit a Windows environment.
+    const bool scm = g_config.local_system && !process().parent_pid &&
+                     process().image_path == u"\\??\\C:\\Windows\\System32\\services.exe";
+    u64 env = 0;
+    size_t env_bytes = 0;
+    if (!scm) {
+        auto status = child_environment(pp, env, env_bytes);
+        if (!ok(status)) return status;
+    }
     u32 pp_flags = *gp<u32>(pp + 0x8);
     bool normalized = (pp_flags & 1) != 0;
     std::u16string image = read_pp_ustr(pp, 0x60, normalized);
@@ -433,9 +418,15 @@ NTSYS(NtCreateUserProcess) {
               child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
               (unsigned long long)std_want[2]);
 
+    int env_fd = -1;
+    if (!scm) {
+        env_fd = child_environment_fd(env, env_bytes);
+        if (env_fd < 0) return st::INSUFFICIENT_RESOURCES;
+    }
     auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_sock,
                                       std_want[0], std_want[1], std_want[2], console_flags, console_group,
-                                      filter ? &*filter : nullptr, service);
+                                      filter ? &*filter : nullptr, service, env_fd);
+    if (env_fd >= 0) ::close(env_fd);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;
@@ -454,14 +445,6 @@ NTSYS(NtCreateUserProcess) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         abort_child();
         return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
-    }
-    // Only SCM workers are spawned by the broker (zero attach cookie).
-    if (ci.auth && !spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
-        if (ci.ready_fd >= 0) ::close(ci.ready_fd);
-        ::close(pfd);
-        ::close(tfd);
-        abort_child();
-        return st::INSUFFICIENT_RESOURCES;
     }
     ProcessStateInfo ps;
     NTSTATUS ws = wait_child_ready(ci.proc_obj, ci.ready_fd, ps);

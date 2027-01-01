@@ -76,6 +76,7 @@ struct Server {
         u64 snapshot_id = 0; // Per service process, not its account's shared logon token ID.
     };
     std::map<u64, ServiceChild> services;
+    std::map<u64, HostSupervisor> guests;
     const ProcState* service_worker(u64 pid) const;
     bool hosts_service(u64 pid, std::u16string_view name, u32 account) const;
     const ProcState* resolver_client(u64 resolver, u32 message) const;

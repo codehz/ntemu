@@ -126,6 +126,7 @@ add_executable(ntemu-runtime server/main.cpp
     server/handle_thread.cpp
     server/handle_user.cpp
     server/host_supervisor.cpp
+    server/host_spawn.cpp
     server/kernel.cpp
     server/menu.cpp
     server/namespace.cpp

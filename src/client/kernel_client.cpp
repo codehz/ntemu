@@ -1,5 +1,5 @@
 #include "kernel_client.hpp"
-#include "companion.hpp"
+#include "bootstrap.hpp"
 #include "cursor.hpp"
 #include "nsi_changes.hpp"
 #include "registry_roots.hpp"
@@ -103,6 +103,7 @@ int negotiate(int sock) {
     if (status == st::INVALID_PARAMETER) fatal_connection("instance or trust profile does not match running server");
     u64 id = in.r64();
     if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");
+    if (host_boot_id && host_boot_id != id) fatal_connection("runtime generation changed");
     // A new worker connection may not reinterpret existing object IDs after a restart.
     static std::atomic<u64> instance{0};
     u64 current = 0;
@@ -119,7 +120,7 @@ KernelClient& KernelClient::get() {
 
 KernelClient& client() { return KernelClient::get(); }
 
-void KernelClient::connect_server(bool allow_start) {
+void KernelClient::connect_server() {
     const char* directory = std::getenv("NTEMU_INSTANCE");
     const char* installation = std::getenv("NTEMU_ROOT");
     if (!directory || !installation) fatal_connection("missing instance environment");
@@ -129,47 +130,13 @@ void KernelClient::connect_server(bool allow_start) {
         sock_ = negotiate(fd);
         return;
     }
-    // A new thread in an existing guest (including an SCM shutdown handler)
-    // belongs to that server generation. Never recreate a retired session.
-    if (!allow_start) fatal_connection(err);
-
-    // Not running: spawn a detached server process. Double-fork so the client does
-    // not have to reap the long-lived server.
-    auto runtime = companion("ntemu-runtime");
-    pid_t p = ::fork();
-    if (p < 0) fatal_connection("fork failed");
-    if (p == 0) {
-        ::setsid();
-        pid_t p2 = ::fork();
-        if (p2 != 0) _exit(0);
-        int dn = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-        if (dn >= 0) {
-            ::dup2(dn, 0);
-            ::dup2(dn, 1);
-            ::dup2(dn, 2);
-            if (dn > 2) ::close(dn);
-        }
-        ::syscall(SYS_close_range, 3u, ~0u, 0);
-        execl(runtime.c_str(), "ntemu-runtime", "--instance", directory, "--root", installation, static_cast<char*>(nullptr));
-        _exit(127);
-    }
-    int st = 0;
-    ::waitpid(p, &st, 0);
-    for (int attempt = 0; attempt < 1000; ++attempt) {
-        fd = try_connect(directory, err);
-        if (fd >= 0) {
-            sock_ = negotiate(fd);
-            return;
-        }
-        ::usleep(2000);
-    }
-    fatal_connection(std::string("cannot start server for instance ") + directory + ": " + err);
+    fatal_connection(err);
 }
 
 void KernelClient::start() {
     std::lock_guard lk(mu_);
     if (sock_ >= 0) return;
-    connect_server(true);
+    connect_server();
 }
 
 void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& response) {
@@ -682,7 +649,7 @@ int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp,
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {
         std::lock_guard lk(mu_);
-        if (sock_ < 0) connect_server(false);
+        if (sock_ < 0) connect_server();
     }
     std::lock_guard lk(mu_);
     if (!proto::send_message(sock_, op, body, send_fd)) fatal_connection("send");

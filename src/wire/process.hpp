@@ -213,6 +213,15 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     if (f.restrictions.package.active()) for (auto& id : f.package_objects) id = i.r64();
 }
 
+// The server decides whether the caller is SCM. Leave the optional environment
+// fd with the handler for validation and launch, even on decode failure.
+template<> inline CreateProcess<> request<CreateProcess<>>(BufIn& i, int) {
+    CreateProcess<> r{};
+    decode(i, r);
+    i.ok = i.ok && i.at == i.n;
+    return r;
+}
+
 template<bool B = false> struct AttachReply {
     ProcessIds ids;
     Pid parent;

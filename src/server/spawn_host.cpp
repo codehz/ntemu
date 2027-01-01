@@ -1,30 +1,10 @@
 #include "server_internal.hpp"
-#include "companion.hpp"
-#include <sys/prctl.h>
+#include "host_spawn.hpp"
 
 namespace nt::server {
-static pid_t fork_detached(int output = -1, int input = -1) {
-    auto parent = ::getpid();
-    auto child = ::fork();
-    if (child != 0) return child;
-    if (::setsid() < 0 || ::prctl(PR_SET_PDEATHSIG, SIGKILL) || ::getppid() != parent) _exit(126);
-    int fd = ::open("/dev/null", O_RDWR);
-    if (fd < 0 || ::dup2(input >= 0 ? input : fd, 0) < 0 || ::dup2(output >= 0 ? output : fd, 1) < 0 ||
-        ::dup2(fd, 2) < 0 || ::syscall(SYS_close_range, 3u, ~0u, 0)) _exit(126);
-    return 0;
-}
 
 int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth, int output, int input) {
-    auto id = std::to_string(pid), token = std::to_string(auth), level = std::to_string(g_verbose);
-    auto exe = companion("ntemu-host");
-    if (auto child = fork_detached(output, input)) return child;
-    if (host_kind)
-        ::execl(exe.c_str(), "ntemu-host", "--system-process", host_kind, id.c_str(), token.c_str(),
-                system_root.c_str(), level.c_str(), static_cast<char*>(nullptr));
-    else
-        ::execl(exe.c_str(), "ntemu-host", "--child", id.c_str(), token.c_str(),
-                system_root.c_str(), level.c_str(), static_cast<char*>(nullptr));
-    _exit(127);
+    return spawn_host(getpid(), instance_id, pid, auth, host_kind, system_root, g_verbose, input, output);
 }
 
 // The dispatcher brokers only connections. Never wait for DWrite startup or
@@ -34,12 +14,7 @@ void Server::connect_font(Conn& conn) {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
             return reply_status(conn, st::NO_MEMORY);
-        auto exe = companion("ntemu-host");
-        auto pid = fork_detached(pair[1]);
-        if (!pid) {
-            ::execl(exe.c_str(), "ntemu-host", "--font-host", system_root.c_str(), static_cast<char*>(nullptr));
-            _exit(127);
-        }
+        auto pid = spawn_host(getpid(), instance_id, 0, 0, "font", system_root, g_verbose, -1, pair[1]);
         ::close(pair[1]);
         font_control = pair[0];
         font.adopt(pid);
@@ -83,12 +58,7 @@ void Server::start_theme() {
     if (!enabled || std::strcmp(enabled, "1")) return;
     int pipe[2];
     if (::pipe2(pipe, O_CLOEXEC | O_NONBLOCK)) return;
-    auto exe = companion("ntemu-host");
-    auto pid = fork_detached(pipe[1]);
-    if (!pid) {
-        ::execl(exe.c_str(), "ntemu-host", "--theme-host", system_root.c_str(), static_cast<char*>(nullptr));
-        _exit(127);
-    }
+    auto pid = spawn_host(getpid(), instance_id, 0, 0, "theme", system_root, g_verbose, -1, pipe[1]);
     ::close(pipe[1]);
     theme_ready = pipe[0];
     theme.adopt(pid, Clock::now() + std::chrono::seconds(15));

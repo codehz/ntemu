@@ -693,6 +693,20 @@ int run_server(const InstancePaths& paths, bool account_only) {
             running |= host.child != 0;
         }
         srv->monitor_services(now);
+        for (auto it = srv->guests.begin(); it != srv->guests.end();) {
+            auto& host = it->second;
+            if (now >= host.deadline || (stopping && srv->services.empty())) host.terminate();
+            if (host.reap()) {
+                auto p = srv->ss.procs.find(it->first);
+                if (p != srv->ss.procs.end() && !p->second->host_pid && !p->second->exited)
+                    srv->cleanup_process(*p->second);
+                it = srv->guests.erase(it);
+            } else {
+                running = true;
+                next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
+                ++it;
+            }
+        }
         if (!srv->services.empty()) {
             running = true;
             next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));

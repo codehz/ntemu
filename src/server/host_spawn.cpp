@@ -1,0 +1,115 @@
+#include "host_spawn.hpp"
+#include "bootstrap.hpp"
+#include "companion.hpp"
+
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+namespace nt::server {
+namespace {
+
+int launch(pid_t& child, const char* exe, posix_spawnattr_t& attr, posix_spawn_file_actions_t& actions,
+           const int (&sources)[5]) {
+    sigset_t mask, defaults;
+    sigemptyset(&mask);
+    sigemptyset(&defaults);
+    sigaddset(&defaults, SIGTERM);
+    sigaddset(&defaults, SIGINT);
+    int err = posix_spawnattr_setsigmask(&attr, &mask);
+    if (!err) err = posix_spawnattr_setsigdefault(&attr, &defaults);
+    if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK |
+                                                   POSIX_SPAWN_SETSIGDEF);
+    for (int dst = 0; !err && dst < 5; ++dst) {
+        if (sources[dst] >= 0)
+            err = posix_spawn_file_actions_adddup2(&actions, sources[dst], dst);
+        else if (dst == 3)
+            err = posix_spawn_file_actions_addclose(&actions, dst);
+        else
+            err = posix_spawn_file_actions_addopen(&actions, dst, "/dev/null", O_RDWR, 0);
+    }
+    if (!err) err = posix_spawn_file_actions_addclosefrom_np(&actions, 5);
+    if (err) return err;
+    char name[] = "ntemu-host";
+    char* argv[] = {name, nullptr};
+    return posix_spawn(&child, exe, &actions, &attr, argv, environ);
+}
+
+struct TemporaryFds {
+    int bootstrap = -1;
+    int saved[4] = {-1, -1, -1, -1};
+
+    ~TemporaryFds() {
+        for (int fd : saved) if (fd >= 0) ::close(fd);
+        if (bootstrap >= 0) ::close(bootstrap);
+    }
+};
+
+}  // namespace
+
+pid_t spawn_host(pid_t parent, uint64_t boot, uint64_t pid, uint64_t auth, const char* role,
+                 const std::string& root, int log, int input, int output, int error, int environment) {
+    HostBootstrap data{parent, boot, pid, auth, log, {}, {}};
+    if (!role) role = "";
+    size_t length = strnlen(role, sizeof(data.role));
+    if (length == sizeof(data.role) || root.size() >= sizeof(data.root)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (root.find('\0') != std::string::npos) {
+        errno = EINVAL;
+        return -1;
+    }
+    std::memcpy(data.role, role, length);
+    std::memcpy(data.root, root.data(), root.size());
+
+    int sources[] = {input, output, error, environment, -1};
+    // Reject stale descriptors before memfd_create can reuse their numbers.
+    for (int fd : sources) if (fd >= 0 && ::fcntl(fd, F_GETFD) < 0) return -1;
+    auto exe = companion("ntemu-host");
+    TemporaryFds fds;
+    fds.bootstrap = ::memfd_create("ntemu-bootstrap", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fds.bootstrap < 0) return -1;
+    ssize_t written = ::pwrite(fds.bootstrap, &data, sizeof(data), 0);
+    if (written != sizeof(data)) {
+        if (written >= 0) errno = EIO;
+        return -1;
+    }
+    if (::fcntl(fds.bootstrap, F_ADD_SEALS, kBootstrapSeals) < 0) return -1;
+    sources[4] = fds.bootstrap;
+
+    // Actions run in destination order. Save only sources overwritten by an
+    // earlier action, including the bootstrap if a low descriptor was free.
+    for (int dst = 0; dst < 5; ++dst) {
+        int src = sources[dst];
+        if (src < 0 || src >= dst) continue;
+        int& saved = fds.saved[src];
+        if (saved < 0) saved = ::fcntl(src, F_DUPFD_CLOEXEC, 5);
+        if (saved < 0) return -1;
+        sources[dst] = saved;
+    }
+
+    pid_t child = -1;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t actions;
+    int err = posix_spawnattr_init(&attr);
+    if (!err) {
+        err = posix_spawn_file_actions_init(&actions);
+        if (!err) {
+            err = launch(child, exe.c_str(), attr, actions, sources);
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        posix_spawnattr_destroy(&attr);
+    }
+    if (err) {
+        errno = err;
+        return -1;
+    }
+    return child;
+}
+
+}  // namespace nt::server

@@ -49,7 +49,7 @@ struct ProcessInfo {
 struct CreateProcessInfo {
     u32 session_id = 0;
     NTSTATUS status = 0;
-    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0, create_time = 0;
+    u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, create_time = 0;
     int ready_fd = -1;
 };
 
@@ -287,7 +287,8 @@ public:
                                      const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
-                                     u32 console_flags, u32 console_group, const ChildFilter* filter, ServicePrimary primary);
+                                     u32 console_flags, u32 console_group, const ChildFilter* filter,
+                                     ServicePrimary primary, int env_fd);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_csr(const std::u16string& name);
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
@@ -321,7 +322,7 @@ private:
     NameInfo name_request(proto::Op op, const proto::BufOut& request);
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
     template<class Request> auto typed_call(const Request& request);
-    void connect_server(bool allow_start);
+    void connect_server();
 
     NTSTATUS completion_activity(bool active);
     bool completion_active_ = false;

@@ -1,5 +1,4 @@
-// ntemu: runs an x86_64 Windows program natively on Linux/x86_64, with this process
-// standing in for the NT kernel.
+#include "bootstrap.hpp"
 #include <limits.h>
 #include <sys/prctl.h>
 #include <sys/mman.h>
@@ -95,12 +94,19 @@ static int theme_host(const char* root) {
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
-    if (argc >= 2 && std::string(argv[1]) == "--system-process") {
-        char root[PATH_MAX];
-        if (argc != 7 || std::strcmp(argv[2], "csr") || !realpath(argv[5], root)) return 70;
-        fs_init(root);
-        g_verbose = std::atoi(argv[6]);
-        return run_csr_host(std::strtoull(argv[3], nullptr, 10), std::strtoull(argv[4], nullptr, 10));
+    if (argc == 1) {
+        HostBootstrap info;
+        if (!read_bootstrap(info)) return 70;
+        host_boot_id = info.boot;
+        g_verbose = info.log;
+        if (!std::strcmp(info.role, "font")) return font_host(info.root);
+        if (!std::strcmp(info.role, "theme")) return theme_host(info.root);
+        fs_init(info.root);
+        if (!std::strcmp(info.role, "csr")) return run_csr_host(info.pid, info.auth);
+        ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+        AddressSpace::get().init();
+        trap_init();
+        boot_child(info.pid, info.auth);
     }
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
         return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
@@ -112,23 +118,6 @@ int main(int argc, char** argv) {
 #define PR_SET_PTRACER_ANY ((unsigned long)-1)
 #endif
     ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
-    if (argc == 3 && !std::strcmp(argv[1], "--font-host")) return font_host(argv[2]);
-    if (argc == 3 && !std::strcmp(argv[1], "--theme-host")) return theme_host(argv[2]);
-    if (argc >= 6 && std::string(argv[1]) == "--child") {
-        signal(SIGPIPE, SIG_IGN);
-        g_verbose = std::atoi(argv[5]);
-        char rbuf[PATH_MAX];
-        if (!realpath(argv[4], rbuf)) {
-            std::fprintf(stderr, "fatal: Windows root '%s' not found\n", argv[4]);
-            return 70;
-        }
-        fs_init(rbuf);
-        AddressSpace::get().init();
-        trap_init();
-        u64 pid = std::strtoull(argv[2], nullptr, 10);
-        u64 auth = std::strtoull(argv[3], nullptr, 10);
-        boot_child(pid, auth);
-    }
     if (const char* e = std::getenv("NTEMU_LOG")) g_verbose = std::atoi(e);
     std::string root;
     if (const char* e = std::getenv("NTEMU_ROOT")) root = e;

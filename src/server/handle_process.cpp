@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "host_spawn.hpp"
 #include "wire/process.hpp"
 #include "host.hpp"
 #include "csr.hpp"
@@ -812,7 +813,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::CreateProcess: {
             auto req = wire::request<wire::CreateProcess<>>(in, in_fd);
-            close_in_fd();
+            struct Environment { int fd; ~Environment() { if (fd >= 0) ::close(fd); } } environment{in_fd};
+            in_fd = -1;
             auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl, primary] = req;
             if (default_dacl && !cm::valid_dacl(*default_dacl)) {
                 reply_status(conn, cm::invalid_acl);
@@ -825,6 +827,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             // A draining SCM must not fall through to ordinary, unsupervised creation.
             const auto scm = hosts.find(Identity::System);
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
+            struct stat block{};
+            if (service ? environment.fd >= 0 : (environment.fd < 0 || ::fstat(environment.fd, &block) ||
+                    !S_ISREG(block.st_mode) || block.st_size < 4 || block.st_size % 2 ||
+                    static_cast<size_t>(block.st_size) > kMaxEnvironmentBytes))
+                return reply_status(conn, st::INVALID_PARAMETER);
             const bool run_as = primary.handle && !service;
             u32 account = 0;
             std::shared_ptr<const LogonToken> service_token;
@@ -1042,20 +1049,17 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 auth = ss.procs[pid]->auth;
             ss.acquire(pid, proc_obj);
             ss.acquire(pid, thread_obj);
-            if (service) {
-                auto child = spawn_detached(nullptr, pid, auth);
-                if (child < 0) {
-                    ::close(notification);
-                    cleanup_process(*ss.procs.at(pid));
-                    reply_status(conn, st::INSUFFICIENT_RESOURCES);
-                    break;
-                }
-                auto& worker = services.try_emplace(pid, conn.pid).first->second;
-                worker.adopt(child);
-                // Native CreateProcess waits for initial attach, not process exit.
-                ss.procs.at(pid)->ready_fd = notification;
-                auth = 0;
+            auto child = spawn_host(getpid(), instance_id, pid, auth, nullptr, system_root, g_verbose,
+                                    -1, -1, -1, environment.fd);
+            if (child < 0) {
+                ::close(notification);
+                cleanup_process(*ss.procs.at(pid));
+                return reply_status(conn, st::INSUFFICIENT_RESOURCES);
             }
+            if (service) services.try_emplace(pid, conn.pid).first->second.adopt(child);
+            else guests[pid].adopt(child, Clock::now() + std::chrono::seconds(10));
+            ss.procs.at(pid)->ready_fd = notification;
+            auth = 0;
             ss.acquire(conn.pid, proc_obj);
             ss.acquire(conn.pid, thread_obj);
             for (auto& h : inh)
@@ -1111,6 +1115,9 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }
+            if (auto guest = guests.find(pid); guest != guests.end() &&
+                (host_pid != static_cast<u64>(guest->second.child) || !peer_is(conn, guest->second.child)))
+                return reply_status(conn, st::ACCESS_DENIED);
             if (ps.service_owner && (!services.contains(ps.service_owner) || host_pid > INT32_MAX ||
                                      !peer_is(conn, static_cast<pid_t>(host_pid)))) {
                 reply_status(conn, st::ACCESS_DENIED);
@@ -1198,6 +1205,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             pit->second->arena_base = arena_base;
             pit->second->arena_size = arena_size;
             pit->second->ready = true;
+            if (auto it = guests.find(pit->first); it != guests.end()) it->second.mark_ready();
             if (auto it = services.find(pit->first); it != services.end()) it->second.mark_ready();
             signal_ready(*pit->second);
             // A separate process-bound channel is required even for a
