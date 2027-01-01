@@ -481,14 +481,20 @@ NTSTATUS Server::register_security_provider(u64 pid, bool ksec) {
     return st::ACCESS_DENIED;
 }
 
+static bool enabled_service_sid(const ProcState& ps, std::span<const u8> sid) {
+    if (!ps.logon) return false;
+    const auto& token = *ps.logon;
+    return (token.groups & ~token.restrictions.deny_only &
+            cm::service_sid_bit(token.service_sid, token.extra_sids, sid)) != 0;
+}
+
 // Compare against the broker's token, never a SID asserted by an exporter.
 static bool endpoint_sid(const ProcState& ps, std::span<const u8> sid) {
     if (std::ranges::equal(ps.identity, sid)) return true;
     if (!ps.logon) return false;
     const auto& token = *ps.logon;
     if (token.restrictions.package.active() && std::ranges::equal(token.restrictions.package.sid(), sid)) return true;
-    return (token.groups & ~token.restrictions.deny_only &
-            cm::service_sid_bit(token.service_sid, token.extra_sids, sid)) != 0;
+    return enabled_service_sid(ps, sid);
 }
 
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
@@ -666,8 +672,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                          io.sid.size() == sizeof(anonymous_logon) &&
                          !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
             if (fixed && io.server_descriptor) {
-                if (fixed->sid.size_bytes() != io.sid.size() ||
-                    std::memcmp(fixed->sid.data(), io.sid.data(), io.sid.size())) return st::ACCESS_DENIED;
+                if (fixed->anonymous) {
+                    if (io.sid.size() != sizeof(anonymous_logon) ||
+                        std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon))) return st::ACCESS_DENIED;
+                } else if (!enabled_service_sid(*owner->second, io.sid)) return st::ACCESS_DENIED;
                 local = true;
             }
             if (!local && !endpoint_sid(*owner->second, io.sid)) {

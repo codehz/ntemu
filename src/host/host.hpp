@@ -10,9 +10,6 @@ struct EndpointConfig {
     std::span<const u32> descriptor_sid{};
     bool optional = false;
 };
-// NT SERVICE\Dnscache, as required by DNSAPI's server security descriptor.
-inline constexpr u32 dns_sid[] = {0x601, 0x05000000, 80, 0x333aa847, 0x34726f59,
-                                  0x33761ecd, 0x44465ff6, 0x8e5f6dba};
 // SspiCli requests this single ACE on ConnectPortEx, not a process SID.
 inline constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 // Interfaces reserved for SCM-launched image services. Fixed listeners
@@ -22,7 +19,7 @@ struct ServiceInterface {
     const char16_t* name;
     u32 account;
     const char16_t* port = nullptr;
-    std::span<const u32> sid{};
+    bool anonymous = false;
 };
 inline constexpr ServiceInterface nsi_interface{
     {0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1}, u"NSI", 19};
@@ -32,11 +29,9 @@ inline constexpr ServiceInterface service_interfaces[] = {
     nsi_interface,
     winhttp_interface,
     {{}, u"FONTCACHE", 19, u"\\BASENAMEDOBJECTS\\FONTCACHEPORT"},
-    {{0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, u"DNSCACHE", 20,
-     u"\\RPC CONTROL\\DNSRESOLVER", dns_sid},
-    {{}, u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", anonymous_logon},
-    {{0xe1af8308, 0x11c95d1f, 0x0008a491, 0xfaa0142b, 3}, u"RPCEPTMAPPER", 20,
-     u"\\RPC CONTROL\\EPMAPPER", anonymous_logon},
+    {{}, u"DNSCACHE", 20, u"\\RPC CONTROL\\DNSRESOLVER"},
+    {{}, u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", true},
+    {{}, u"RPCEPTMAPPER", 20, u"\\RPC CONTROL\\EPMAPPER", true},
 };
 inline constexpr EndpointConfig endpoints[] = {
     {u"\\RPC CONTROL\\NTSVCS", Identity::System},
