@@ -400,11 +400,17 @@ NTSTATUS transport_option(Endpoint& ep, u64 in, u32 size, u64 out, u32 capacity,
     }
     if (type == 3 && !level && option == 0xc8000019) { // SIO_ADDRESS_LIST_SORT
         auto ptr = *gp<u64>(in + 16), len = *gp<u64>(in + 24);
-        if (!len || len % sizeof(sockaddr_in6)) return st::INVALID_PARAMETER;
-        if (len > capacity) return st::BUFFER_TOO_SMALL;
-        if (!AddressSpace::get().readable(ptr, len)) return st::ACCESS_VIOLATION;
-        // The provider passes a flat array, including IPv4-mapped addresses.
-        // Apply default prefix precedence, retaining order within each class.
+        // WSPIoctl passes a SOCKET_ADDRESS_LIST. Only the descriptors move;
+        // their sockaddr buffers can be inside the list allocation or external.
+        struct Entry { u64 ptr; u32 size, pad; };
+        static_assert(sizeof(Entry) == 16);
+        auto& vm = AddressSpace::get();
+        if (len < 8) return st::INVALID_PARAMETER;
+        if (!vm.readable(ptr, len)) return st::ACCESS_VIOLATION;
+        auto count = *gp<u32>(ptr);
+        if (!count || count > (len - 8) / sizeof(Entry)) return st::INVALID_PARAMETER;
+        auto bytes = 8 + count * sizeof(Entry);
+        if (bytes > capacity) return st::BUFFER_TOO_SMALL;
         auto precedence = [](const sockaddr_in6& addr) {
             auto& ip = addr.sin6_addr;
             if (IN6_IS_ADDR_LOOPBACK(&ip)) return 50;
@@ -413,12 +419,23 @@ NTSTATUS transport_option(Endpoint& ep, u64 in, u32 size, u64 out, u32 capacity,
             if (ip.s6_addr[0] == 0x20 && ip.s6_addr[1] == 2) return 30;
             return 40;
         };
-        auto* list = gp<sockaddr_in6>(out);
-        std::memmove(list, gp<void>(ptr), len);
-        std::stable_sort(list, list + len / sizeof(*list), [&](auto& a, auto& b) {
-            return precedence(a) > precedence(b);
-        });
-        info = len;
+        struct Ranked { Entry entry; int priority; };
+        std::vector<Ranked> list;
+        for (u32 i = 0; i < count; ++i) {
+            Entry entry;
+            std::memcpy(&entry, gp<void>(ptr + 8 + i * sizeof(entry)), sizeof(entry));
+            sockaddr_in6 addr;
+            if (entry.size != sizeof(addr)) return st::INVALID_PARAMETER;
+            if (!vm.readable(entry.ptr, sizeof(addr))) return st::ACCESS_VIOLATION;
+            std::memcpy(&addr, gp<void>(entry.ptr), sizeof(addr));
+            if (addr.sin6_family != kWinInet6) return st::INVALID_PARAMETER;
+            list.push_back({entry, precedence(addr)});
+        }
+        std::stable_sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.priority > b.priority; });
+        std::memmove(gp<void>(out), gp<void>(ptr), 8);
+        for (u32 i = 0; i < count; ++i)
+            std::memcpy(gp<void>(out + 8 + i * sizeof(Entry)), &list[i].entry, sizeof(Entry));
+        info = bytes;
         return st::SUCCESS;
     }
     struct Option { u32 level, name; int host_level, host_name; bool boolean; };

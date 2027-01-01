@@ -9,6 +9,7 @@ WS int WSARecvFrom(Socket, Buffer*, DWORD, DWORD*, DWORD*, Address*, int*, Overl
 WS int connect(Socket, Address*, int);
 WS Socket accept(Socket, Address*, int*);
 WS int setsockopt(Socket, int, int, const char*, int);
+WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*);
 static void fail(char* msg) { test_fail(msg, WSAGetLastError() | 1); }
 static int loopback(Address* a, int len) {
     for (int i = 0; i < 15; i++) if (a->ip[i]) return 0;
@@ -30,10 +31,31 @@ static void dual_stack(void) {
     closesocket(server);
 }
 
+static void sort_addresses(void) {
+    Socket s = socket(23, 1, 6);
+    Address mapped = {23}, local = {23}, second = {23};
+    mapped.ip[10] = mapped.ip[11] = second.ip[10] = second.ip[11] = 255;
+    mapped.ip[12] = second.ip[12] = 127;
+    local.ip[15] = mapped.ip[15] = 1;
+    second.ip[15] = 2;
+    struct { DWORD count; struct { Address* addr; int len; } entry[3]; } list = {
+        3, {{&mapped, 28}, {&local, 28}, {&second, 28}}
+    };
+    DWORD n;
+    if (WSAIoctl(s, 0xc8000019, &list, sizeof(list), &list, sizeof(list), &n, 0, 0) ||
+        list.count != 3 || list.entry[0].addr != &local || list.entry[1].addr != &mapped ||
+        list.entry[2].addr != &second) fail("address sort\n");
+    list.count = 4;
+    if (!WSAIoctl(s, 0xc8000019, &list, sizeof(list), &list, sizeof(list), &n, 0, 0) ||
+        WSAGetLastError() != 10022) fail("truncated address list\n");
+    closesocket(s);
+}
+
 void mainCRTStartup(void) {
     ULONG_PTR data[64];
     if (WSAStartup(0x202, data)) fail("startup\n");
     dual_stack();
+    sort_addresses();
     for (int tcp = 0; tcp <= 1; ++tcp) {
         Address local = {23}, remote;
         local.ip[15] = 1;
