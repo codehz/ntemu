@@ -168,7 +168,8 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
         o.w32(r.primary.privileges);
         o.w32(r.primary.available_privileges);
     }
-    o.w8(r.filter.has_value());
+    o.w8(r.primary.activation ? 2 : r.filter.has_value());
+    if (r.primary.activation) o.w32(r.primary.activation);
     if (r.filter) {
         const auto& f = *r.filter;
         o.w32(f.groups);
@@ -197,6 +198,11 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     auto filtered = i.r8();
     if (filtered && r.primary.handle) { i.ok = false; return; }
     if (!filtered) return;
+    if (filtered == 2) {
+        r.primary.activation = i.r32();
+        if (!r.primary.activation) i.ok = false;
+        return;
+    }
     auto& f = r.filter.emplace();
     f.groups = i.r32();
     f.available_groups = i.r32();

@@ -76,7 +76,12 @@ struct ConnectionView {
     bool client_owned = false, server_owned = false;
     std::shared_ptr<SectionImage> client_image, server_image;
 };
+struct ReceivedHandle {
+    u64 slot;
+    std::weak_ptr<Object> object;
+};
 struct Resources {
+    std::map<u32, ReceivedHandle> handles;
     std::map<u64, Section> sections;
     std::map<u64, View> views;
     std::map<u64, std::vector<u8>> reserves;
@@ -360,6 +365,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     if (!ok(status)) return status;
     u64 port_id = port ? port->server_obj : 0;
     LOG_TRACE("[alpc] send mask=%08x", a.valid);
+    bool dynamic = !(a.valid & kSecurity);
     if (a.valid & kSecurity) {
         if (!port) return st::INVALID_HANDLE;
         auto id = *gp<u64>(attrs + sizeof(Header) + 16);
@@ -371,10 +377,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
             auto level = *gp<u32>(qos + 4);
             if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
             io.security_level = level;
-            if (io.action == IpcAction::Request && level == 2) {
-                auto token = thread_ref()->impersonation.load();
-                if (token) io.context = token->alpc_request;
-            }
+            dynamic = level == 2;
         } else {
             std::lock_guard lock(port->security_lock);
             auto it = port->security_levels.find(id);
@@ -383,6 +386,9 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
         }
         LOG_TRACE("[alpc] association=%llu endpoint=%s level=%u", (unsigned long long)port_id,
                   narrow(port->name).c_str(), io.security_level);
+    }
+    if (dynamic && io.action == IpcAction::Request) {
+        if (auto token = thread_ref()->impersonation.load()) io.context = token->alpc_request;
     }
     if (port && (a.valid & kContext)) io.msg_context = a.context->message;
     if (a.valid & kHandle) {
@@ -428,6 +434,52 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     return st::SUCCESS;
 }
 
+// Win11 RPCRT4 enumerates the received handles with AlpcMessageHandleInformation.
+// Report the actual duplicated object, not a type or access mask supplied by the sender.
+NTSYS(NtAlpcQueryInformationMessage) {
+    if (c.arg32(2) != 3) return st::NOT_IMPLEMENTED;
+    struct HandleInfo { u32 index, flags, handle, type, access; };
+    auto& vm = AddressSpace::get();
+    if (c.arg(5)) {
+        if (!vm.writable(c.arg(5), sizeof(u32))) return st::ACCESS_VIOLATION;
+        *gp<u32>(c.arg(5)) = sizeof(HandleInfo);
+    }
+    if (c.arg32(4) < sizeof(HandleInfo)) return st::INFO_LENGTH_MISMATCH;
+    if (!vm.readable(c.arg(1), sizeof(PortMessage)) || !vm.writable(c.arg(3), sizeof(HandleInfo)))
+        return st::ACCESS_VIOLATION;
+    auto info = gp<HandleInfo>(c.arg(3));
+    if (info->index) return st::INVALID_PARAMETER;
+    u64 port;
+    auto status = port_id(c.arg(0), port);
+    if (!ok(status)) return status;
+    ReceivedHandle received;
+    {
+        std::lock_guard lock(resource_mu);
+        auto it = resources.find(port);
+        if (it == resources.end()) return st::NOT_FOUND;
+        auto found = it->second.handles.find(gp<PortMessage>(c.arg(1))->id);
+        if (found == it->second.handles.end()) return st::NOT_FOUND;
+        received = found->second;
+    }
+    HandleEntry entry;
+    if (!handles().entry(received.slot, entry) || entry.obj != received.object.lock()) return st::INVALID_HANDLE;
+    u32 type;
+    switch (entry.obj->type) {
+        case ObjType::File: case ObjType::Pipe: type = 1; break;
+        case ObjType::Semaphore: type = 0x08; break;
+        case ObjType::Event: type = 0x10; break;
+        case ObjType::Process: type = 0x20; break;
+        case ObjType::Mutant: type = 0x40; break;
+        case ObjType::Section: type = 0x80; break;
+        case ObjType::Key: type = 0x100; break;
+        case ObjType::Token: type = 0x200; break;
+        case ObjType::Job: type = 0x800; break;
+        default: return st::NOT_SUPPORTED;
+    }
+    *info = {0, 0, static_cast<u32>(received.slot), type, entry.access};
+    return st::SUCCESS;
+}
+
 NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message) {
     Attributes a;
     auto status = a.parse(attrs, false);
@@ -457,8 +509,19 @@ NTSTATUS ipc_deliver(u64 port_id, u64 attrs, Ipc& io, u64 message) {
     close_handle(io.view);
     io.view = 0;
     if (ok(status) && a.handle && io.handle) {
-        *a.handle = {0, 0, io.handle, 0, io.access};
-        a.valid |= kHandle;
+        auto object = handles().get(io.handle);
+        if (!object) {
+            close_handle(io.handle);
+            status = st::INVALID_HANDLE;
+        } else {
+            std::lock_guard lock(resource_mu);
+            auto& received = resources[port_id].handles;
+            std::erase_if(received, [](const auto& item) { return item.second.object.expired(); });
+            received[io.id] = {io.handle, object};
+            // The receive-side union at +0x10 is the handle count.
+            *a.handle = {0, 0, io.handle, 1, io.access};
+            a.valid |= kHandle;
+        }
     } else close_handle(io.handle);
     io.handle = 0;
     if (!ok(status)) return status;

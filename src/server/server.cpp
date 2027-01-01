@@ -23,9 +23,13 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 version = in.r32(), profile = in.r32();
             auto root = in.rbytes();
             auto trust = in.rbytes();
-            if (conn.negotiated || in_fd >= 0 || !in.ok || in.at != in.n ||
-                version != proto::kProtocolVersion || profile != proto::kAbiProfile)
+            if (conn.negotiated || in_fd >= 0 || !in.ok || in.at != in.n)
                 return reply_status(conn, st::NOT_SUPPORTED);
+            if (version != proto::kProtocolVersion || profile != proto::kAbiProfile) {
+                LOG_TRACE("[server] incompatible client protocol %u/%u, expected %u/%u", version, profile,
+                          proto::kProtocolVersion, proto::kAbiProfile);
+                return reply_status(conn, st::NOT_SUPPORTED);
+            }
             if (root != system_root || trust != roots::trust_profile()) return reply_status(conn, st::INVALID_PARAMETER);
             conn.negotiated = true;
             BufOut out;

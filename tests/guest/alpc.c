@@ -31,6 +31,7 @@ API(NtAlpcCreatePort, HANDLE*, Object*, PortAttrs*);
 API(NtAlpcConnectPort, HANDLE*, String*, Object*, PortAttrs*, DWORD, void*, Message*, DWORD*, Attrs*, Attrs*, long long*);
 API(NtAlpcAcceptConnectPort, HANDLE*, HANDLE, DWORD, Object*, PortAttrs*, void*, Message*, Attrs*, BYTE);
 API(NtAlpcSendWaitReceivePort, HANDLE, DWORD, Message*, Attrs*, Message*, ULONG_PTR*, Attrs*, long long*);
+API(NtAlpcQueryInformationMessage, HANDLE, Message*, DWORD, void*, DWORD, DWORD*);
 API(NtAlpcCreatePortSection, HANDLE, DWORD, HANDLE, ULONG_PTR, HANDLE*, ULONG_PTR*);
 API(NtAlpcCreateSectionView, HANDLE, DWORD, View*);
 API(NtAlpcDeleteSectionView, HANDLE, DWORD, volatile void*);
@@ -91,6 +92,11 @@ static void child(void) {
     HandleAttr* event = AlpcGetMessageAttribute(&attrs, HANDLE_ATTR);
     CHECK(view && view->base && view->size >= 4096 && view->base[1000] == 41);
     CHECK(event && event->handle && WaitForSingleObject(event->handle, 0) == WAIT_TIMEOUT);
+    DWORD info[5] = {0}, length;
+    CHECK(!NtAlpcQueryInformationMessage(port, &msg, 3, info, sizeof(info), &length));
+    CHECK(length == sizeof(info) && info[2] == (ULONG_PTR)event->handle && info[3] == 0x10 && info[4] == event->access);
+    info[0] = 1;
+    CHECK(NtAlpcQueryInformationMessage(port, &msg, 3, info, sizeof(info), 0) == 0xc000000d);
     view->base[1000] = 42;
     CHECK(!NtAlpcDeleteSectionView(port, 0, view->base));
     reply(port, &msg, 22);
@@ -115,6 +121,7 @@ void mainCRTStartup(void) {
     LOAD(NtAlpcConnectPort);
     LOAD(NtAlpcAcceptConnectPort);
     LOAD(NtAlpcSendWaitReceivePort);
+    LOAD(NtAlpcQueryInformationMessage);
     LOAD(NtAlpcCreatePortSection);
     LOAD(NtAlpcCreateSectionView);
     LOAD(NtAlpcDeleteSectionView);

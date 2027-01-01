@@ -174,7 +174,8 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
     for (u64 at = list + 8; at < list + total; at += 32) {
         auto attr = *gp<u64>(at);
         if ((attr & 0xffff) != 2) continue; // PsAttributeToken
-        if (filter || service.handle || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64)) return st::INVALID_PARAMETER;
+        if (filter || service.handle || service.activation || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64))
+            return st::INVALID_PARAMETER;
         HandleEntry entry;
         if (!handles().entry(*gp<u64>(at + 16), entry)) return st::INVALID_HANDLE;
         if (entry.obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
@@ -184,6 +185,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
         auto primary = current_primary_token();
         auto original = primary->snapshot();
         auto state = token->snapshot();
+        if (!process().session_id && token->session_id && token->alpc_request && !state.restrictions.filtered) {
+            service.activation = token->alpc_request;
+            continue;
+        }
         if (token->server_obj && !process().session_id && !state.restrictions.filtered) {
             service = {*gp<u64>(at + 16), state.privileges, state.available_privileges};
             continue;

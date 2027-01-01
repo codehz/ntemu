@@ -526,6 +526,41 @@ static cm::Subject port_subject(const ProcState& ps) {
             t.integrity, t.extra_sids};
 }
 
+// Follow only pending impersonation-capable transactions. A message ID
+// alone does not identify the recipient, and a completed call grants nothing.
+static const KernelState::Endpoint* pending_sender(const KernelState& state, u64 recipient,
+                                                   u32 message, PortRole role) {
+    for (const auto& [id, client] : state.ipc_ports) {
+        if (client->closed || client->role != role || client->security_level != 2) continue;
+        auto call = client->requests.find(message);
+        if (call == client->requests.end() || call->second.status != st::PENDING ||
+            call->second.security_level != 2) continue;
+        auto receiver = state.ipc_ports.find(client->peer);
+        if (receiver != state.ipc_ports.end() && !receiver->second->closed && receiver->second->owner == recipient)
+            return client.get();
+    }
+    return nullptr;
+}
+
+const ProcState* Server::resolver_client(u64 resolver, u32 message) const {
+    if (!hosts_service(resolver, u"RPCSS", 20)) return nullptr;
+    auto sender = pending_sender(ss, resolver, message, PortRole::Mapper);
+    if (!sender) return nullptr;
+    auto caller = ss.procs.find(sender->owner);
+    if (caller == ss.procs.end() || caller->second->exited || !caller->second->logon) return nullptr;
+    return caller->second.get();
+}
+
+const ProcState* Server::activation_client(u64 launcher, u32 message) const {
+    if (!hosts_service(launcher, u"DCOMLAUNCH", 18)) return nullptr;
+    auto sender = pending_sender(ss, launcher, message, PortRole::Activation);
+    if (!sender) return nullptr;
+    auto user = resolver_client(sender->owner, sender->requests.at(message).origin);
+    if (!user || user->proc->session_id != ss.sessions.active_console_id ||
+        user->logon->restrictions.filtered || user->package_objects[0]) return nullptr;
+    return user;
+}
+
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
@@ -803,33 +838,23 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             sender.security_level == 2 && level == 2) level = 1;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
-        // An inline security context on a nested resolver call identifies
-        // the original client, not the NetworkService host. Verify both
-        // pending calls and restrict the callback to the same desktop logon.
-        if (auto origin = request->second.origin; origin && !io.flags && level == 2 &&
-            sender.security_level == 1 && target.logon && !target.package_objects[0] &&
-            target.proc->session_id != SessionManager::services && hosts_service(sender.owner, u"RPCSS", 20)) {
-            for (const auto& [id, client] : ports) {
-                auto call = client->requests.find(origin);
-                if (call == client->requests.end() || call->second.status != st::PENDING ||
-                    call->second.security_level != 2 || client->security_level != 2 ||
-                    client->closed || client->role != PortRole::Mapper) continue;
-                auto receiver = ports.find(client->peer);
-                auto caller = ss.procs.find(client->owner);
-                if (receiver == ports.end() || receiver->second->closed || receiver->second->owner != sender.owner ||
-                    caller == ss.procs.end() || caller->second->exited) break;
-                const auto& user = *caller->second;
-                if (!user.logon || user.authentication_id != target.authentication_id ||
-                    user.proc->session_id != target.proc->session_id || user.identity != target.identity) break;
-                io.sid = user.identity;
-                io.security_level = 1;
-                io.id = user.proc->session_id;
-                io.context = user.authentication_id;
-                io.data.resize(sizeof(LogonToken));
-                std::memcpy(io.data.data(), user.logon.get(), sizeof(LogonToken));
-                return st::SUCCESS;
-            }
-            return st::ACCESS_DENIED;
+        // RpcSs forwards the activation caller to DcomLaunch and identifies
+        // it to same-logon exporters. Never forward a process handle.
+        if (request->second.origin && !io.flags && level == 2 && !source.exited &&
+            (sender.role == PortRole::Activation || (sender.security_level == 1 && target.logon &&
+             !target.package_objects[0] && target.proc->session_id != SessionManager::services))) {
+            bool launch = sender.role == PortRole::Activation;
+            auto user = launch ? activation_client(c.pid, io.id) : resolver_client(sender.owner, request->second.origin);
+            if (!user || (!launch && (user->authentication_id != target.authentication_id ||
+                user->proc->session_id != target.proc->session_id || user->identity != target.identity)))
+                return st::ACCESS_DENIED;
+            io.sid = user->identity;
+            io.security_level = launch ? 2 : 1;
+            io.id = user->proc->session_id;
+            io.context = user->authentication_id;
+            io.data.resize(sizeof(LogonToken));
+            std::memcpy(io.data.data(), user->logon.get(), sizeof(LogonToken));
+            return st::SUCCESS;
         }
         // Identification is limited to a live request on the verified
         // service listener. It never conveys a handle or impersonation rights.

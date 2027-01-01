@@ -764,11 +764,18 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
             u32 account = 0;
             std::shared_ptr<const LogonToken> service_token;
-            if (primary.handle || service) {
-                if (!service || !is_scm(conn) || filter || !inh.empty() || stopping_services() ||
-                    !image.starts_with(u"\\??\\") || !service_image(std::u16string_view(image).substr(4)))
-                    return reply_status(conn, st::ACCESS_DENIED);
-                image.erase(0, 4);
+            const ProcState* activation = nullptr;
+            if (primary.activation || primary.handle || service) {
+                if (filter || !inh.empty() || stopping_services() || !image.starts_with(u"\\??\\") ||
+                    !service_image(std::u16string_view(image).substr(4))) return reply_status(conn, st::ACCESS_DENIED);
+                if (primary.activation) {
+                    activation = activation_client(conn.pid, primary.activation);
+                    if (!activation || service) return reply_status(conn, st::ACCESS_DENIED);
+                    default_dacl = activation->default_dacl;
+                } else {
+                    if (!service || !is_scm(conn)) return reply_status(conn, st::ACCESS_DENIED);
+                    image.erase(0, 4);
+                }
             }
             if (service && !primary.handle) {
                 // Plain LocalSystem services use CreateProcess rather than
@@ -826,7 +833,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             const auto& owner = *parent->second;
-            auto child_logon = parent->second->logon;
+            const auto& principal = activation ? *activation : owner;
+            auto child_logon = principal.logon;
             if (filter) {
                 // Only reductions of the broker's own authenticated parent
                 // snapshot are supported. Do not take a primary identity from
@@ -868,7 +876,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto p = std::make_shared<Process>();
-            p->session_id = service ? SessionManager::services : parent->second->proc->session_id;
+            p->session_id = service ? SessionManager::services : principal.proc->session_id;
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
             p->image_path = image;
@@ -928,14 +936,14 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                           narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
-                ps->service_owner = services.contains(conn.pid) ? conn.pid : owner.service_owner;
+                if (!activation) ps->service_owner = services.contains(conn.pid) ? conn.pid : owner.service_owner;
                 if (ps->logon && ps->logon->restrictions.package.active()) {
                     ps->package_objects = filter ? filter->package_objects : owner.package_objects;
                     for (auto id : ps->package_objects) ss.acquire(pid, id);
                 }
-                ps->authentication_id = parent->second->authentication_id;
-                ps->identity = parent->second->identity;
-                ps->account = parent->second->account;
+                ps->authentication_id = principal.authentication_id;
+                ps->identity = principal.identity;
+                ps->account = principal.account;
                 ps->ready_fd = notification;
             }
             ps->inherited = inh;

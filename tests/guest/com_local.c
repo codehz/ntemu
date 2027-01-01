@@ -33,13 +33,25 @@ static HRESULT WINAPI query(IClassFactory* self, REFIID iid, void** result) {
     retain(self);
     return S_OK;
 }
+static LUID desktop_logon(void) {
+    HANDLE token;
+    DWORD session, size;
+    TOKEN_STATISTICS stats;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+    CHECK(GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size) && session == 1);
+    CHECK(GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &size));
+    CloseHandle(token);
+    return stats.AuthenticationId;
+}
+
 static HRESULT WINAPI create(IClassFactory* self, IUnknown* outer, REFIID iid, void** result) {
     *result = NULL;
     if (outer) return CLASS_E_NOAGGREGATION;
     IStream* stream;
     HRESULT hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
     if (FAILED(hr)) return hr;
-    DWORD data[] = {GetCurrentProcessId(), InterlockedIncrement(&serial)};
+    LUID logon = desktop_logon();
+    DWORD data[] = {GetCurrentProcessId(), InterlockedIncrement(&serial), logon.LowPart, logon.HighPart};
     LARGE_INTEGER zero = {0};
     hr = IStream_Write(stream, data, sizeof(data), NULL);
     if (SUCCEEDED(hr)) hr = IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
@@ -67,11 +79,41 @@ static void serve(void) {
 static DWORD activate(DWORD sequence) {
     IStream* stream;
     HR(CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream));
-    DWORD data[2], read;
+    DWORD data[4], read;
     HR(IStream_Read(stream, data, sizeof(data), &read));
     CHECK(read == sizeof(data) && data[0] && data[0] != GetCurrentProcessId() && data[1] == sequence);
+    LUID logon = desktop_logon();
+    CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
     IStream_Release(stream);
     return data[0];
+}
+
+static void cold(void) {
+    static const WCHAR key[] = L"Software\\Classes\\CLSID\\{D730A683-E8ED-4DCE-B330-847436250135}";
+    WCHAR command[MAX_PATH + 3] = L"\"";
+    DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+    CHECK(n && n < MAX_PATH);
+    command[n + 1] = '"';
+    command[n + 2] = 0;
+    HKEY cls, server;
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, key, &cls));
+    CHECK(!RegCreateKeyW(cls, L"LocalServer32", &server));
+    CHECK(!RegSetValueExW(server, NULL, 0, REG_SZ, (BYTE*)command, (n + 3) * sizeof(WCHAR)));
+    RegCloseKey(server);
+    RegCloseKey(cls);
+    DWORD pid = activate(1);
+    CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
+    CHECK(activate(2) == pid);
+    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    CHECK(process);
+    DWORD session;
+    CHECK(ProcessIdToSessionId(pid, &session) && session == 1);
+    CHECK(SetEvent(stop));
+    CHECK(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0);
+    DWORD code;
+    CHECK(GetExitCodeProcess(process, &code) && !code);
+    CloseHandle(process);
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, key));
 }
 
 static void client(void) {
@@ -91,6 +133,9 @@ static void client(void) {
     DWORD code;
     CHECK(GetExitCodeProcess(child.hProcess, &code) && !code);
     CloseHandle(child.hProcess);
+}
+
+static void revoked(void) {
     IClassFactory* stale;
     HRESULT hr = CoGetClassObject(&clsid, CLSCTX_LOCAL_SERVER, NULL, &IID_IClassFactory, (void**)&stale);
     if (hr != REGDB_E_CLASSNOTREG) fail("revoked class", hr);
@@ -101,9 +146,13 @@ void mainCRTStartup(void) {
     ready = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.ready");
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
-    if (!lstrcmpiW(GetCommandLineW(), L"com_local.exe -Embedding")) serve();
+    const WCHAR* args = GetCommandLineW();
+    DWORD length = lstrlenW(args);
+    if (length >= 11 && !lstrcmpiW(args + length - 11, L" -Embedding")) serve();
     else {
-        client();
+        if (length >= 7 && !lstrcmpiW(args + length - 7, L" --cold")) cold();
+        else client();
+        revoked();
         out("com local ok\n");
     }
     CloseHandle(ready);

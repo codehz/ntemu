@@ -207,14 +207,20 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
         status = proc.status;
         if (ok(status)) {
             status = st::ACCESS_DENIED;
-            if (proc.parent_pid == peer.pid && proc.session_id == session) {
+            // A Session 0 launcher notifies its own BaseSrv. Validate the
+            // broker's parent/thread relationship, but leave the desktop
+            // child's registration to the CSR host in its target session.
+            if (proc.parent_pid == peer.pid && (proc.session_id == session || !session)) {
                 auto t = client().open_thread(child, thread);
                 status = t.status;
                 if (ok(status)) {
                     client().release_object(t.objid);
-                    auto& record = processes[child];
-                    if (t.exited || (record.initial_tid && record.initial_tid != thread)) status = st::INVALID_PARAMETER;
-                    else record.initial_tid = thread;
+                    if (t.exited) status = st::INVALID_PARAMETER;
+                    else if (proc.session_id == session) {
+                        auto& record = processes[child];
+                        if (record.initial_tid && record.initial_tid != thread) status = st::INVALID_PARAMETER;
+                        else record.initial_tid = thread;
+                    }
                 }
             }
             client().release_object(proc.objid);

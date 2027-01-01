@@ -97,6 +97,8 @@ int negotiate(int sock) {
         op != Op(0) || fd >= 0) fatal_connection("invalid server handshake");
     BufIn in(reply);
     auto status = in.r32();
+    if (status == st::NOT_SUPPORTED)
+        fatal_connection("incompatible kernel server protocol; use a new NTEMU_SERVER socket");
     if (status == st::INVALID_PARAMETER) fatal_connection("instance or trust profile does not match running server");
     u64 id = in.r64();
     if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");

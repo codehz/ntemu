@@ -16,6 +16,7 @@ using ExtraServiceSids = std::array<ServiceSid, kMaxExtraServiceSids>;
 struct ServicePrimary {
     u64 handle = 0;
     u32 privileges = 0, available_privileges = 0;
+    u32 activation = 0;  // Pending ALPC request, mutually exclusive with an SCM handle.
 };
 
 // A child can request less authority from its own logon. No caller-supplied

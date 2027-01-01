@@ -29,7 +29,7 @@ inline bool is_registry_object(ObjType t) {
 }
 
 inline bool transferable_type(ObjType t) {
-    if (t == ObjType::Token) return true;
+    if (t == ObjType::Token || t == ObjType::Process) return true;
     if (t == ObjType::WindowStation || t == ObjType::Desktop) return true;
     if (t == ObjType::Directory || t == ObjType::SymbolicLink) return true;
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
@@ -39,6 +39,10 @@ inline bool transferable_type(ObjType t) {
 }
 
 inline bool duplicate_access(ObjType type, u32 source, u32& access) {
+    if (type == ObjType::Process) {
+        if (access & 0x02000000) access = (access & ~0x02000000u) | source;
+        return !(access & ~source);
+    }
     if (type == ObjType::Directory || type == ObjType::PipeDirectory) return !(access & ~source);
     if (type == ObjType::WindowStation || type == ObjType::Desktop) return !(access & ~source);
     if (type != ObjType::File && type != ObjType::Token && !is_registry_object(type)) return true;

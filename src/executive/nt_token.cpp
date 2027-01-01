@@ -730,7 +730,7 @@ NTSYS(NtDuplicateToken) {
     std::memcpy(copy->logon_sid, tok->logon_sid, sizeof(copy->logon_sid));
     copy->session_id = tok->session_id;
     copy->authentication_id = tok->authentication_id;
-    if (kind == 2 && level >= 2 && !c.flag(3)) copy->alpc_request = tok->alpc_request;
+    if (level >= 2 && !c.flag(3)) copy->alpc_request = tok->alpc_request;
     {
         std::lock_guard lock(tok->mu);
         copy->logon_reference = tok->logon_reference;

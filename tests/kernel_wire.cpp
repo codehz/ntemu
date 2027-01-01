@@ -66,12 +66,24 @@ int main() {
         proto::BufIn in(encoded.b);
         auto decoded = wire::request<wire::CreateProcess<>>(in, -1);
         return in.ok && decoded.primary.handle == request.primary.handle &&
+               decoded.primary.activation == request.primary.activation &&
                decoded.primary.privileges == request.primary.privileges &&
                decoded.primary.available_privileges == request.primary.available_privileges;
     };
     assert(!decode_primary()); // A filtered child cannot also replace its primary.
     request.filter.reset();
     assert(decode_primary());
+    request.primary.activation = 17;
+    assert(!decode_primary()); // Activation and SCM token replacement are mutually exclusive.
+    request.primary = {};
+    request.primary.activation = 17;
+    assert(decode_primary());
+    proto::BufOut activation;
+    wire::encode(activation, request);
+    activation.b.pop_back();
+    proto::BufIn partial(activation.b);
+    wire::request<wire::CreateProcess<>>(partial, -1);
+    assert(!partial.ok);
 
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair));
