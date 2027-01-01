@@ -49,6 +49,7 @@ FILES = [
     "cryptsp.dll", "rsaenh.dll", "ncrypt.dll", "ntasn1.dll",
     "keyiso.dll", "ncryptprov.dll", "ncryptsslp.dll", "schannel.dll", "dssenh.dll",
     "rpcss.dll", "RpcEpMap.dll",  # DcomLaunch, RpcSs and RpcEptMapper
+    "dllhost.exe",  # Default COM DLL surrogate
     "services.exe", "devobj.dll", "EventAggregation.dll", "scesrv.dll", "WUDFPlatform.dll",
     "SystemEventsBrokerServer.dll", "BrokerLib.dll", "dab.dll", "dabapi.dll",
     "sc.exe", "zh-CN/sc.exe.mui",

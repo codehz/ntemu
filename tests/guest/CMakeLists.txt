@@ -81,6 +81,11 @@ nt_pe(guest_shared_service DLL OUTPUT "${fixtures}/shared_service.dll"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shared/service.c"
     COMPILE_OPTIONS -fno-builtin ${nt_wine_headers} LIBS ${libs_shared_service})
 add_dependencies(guest_shared_svchost guest_shared_service)
+nt_pe(guest_com_surrogate DLL OUTPUT "${fixtures}/com_surrogate.dll"
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/com_local.c"
+    COMPILE_OPTIONS -fno-builtin -DCOM_SURROGATE ${nt_wine_headers} LIBS ${libs_com_local}
+    LINK_OPTIONS /export:DllGetClassObject /export:DllCanUnloadNow)
+add_dependencies(guest-fixtures guest_com_surrogate)
 nt_pe(guest_console_gui OUTPUT "${fixtures}/console_gui.exe" SUBSYSTEM windows
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/console.c" COMPILE_OPTIONS -fno-builtin -DGUI_SUBSYSTEM)
 add_dependencies(guest_console guest_console_gui)

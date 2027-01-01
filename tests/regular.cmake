@@ -129,6 +129,8 @@ nt_scenario(guest.com_local.cold LABELS guest INPUTS guest_com_local TIMEOUT 30
     COMMAND ${assert_case} com_local "--expect=com local ok" -- --cold)
 nt_scenario(guest.com_local.sta LABELS guest INPUTS guest_com_local TIMEOUT 30
     COMMAND ${assert_case} com_local "--expect=com sta ok" -- --sta)
+nt_scenario(guest.com_local.surrogate LABELS guest INPUTS guest_com_local guest_com_surrogate TIMEOUT 30
+    COMMAND ${assert_case} com_local "--expect=com surrogate ok" -- --surrogate)
 nt_case(epm_resolve "ncalrpc:[NTSVCS] scm ok")
 nt_case(epm_dynamic "epm_dynamic ok")
 nt_case(lsa "lsa packages and logon status ok")

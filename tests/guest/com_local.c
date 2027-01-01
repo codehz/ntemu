@@ -68,6 +68,20 @@ static HRESULT WINAPI lock(IClassFactory* self, BOOL acquire) {
 static IClassFactoryVtbl methods = {query, retain, release, create, lock};
 static IClassFactory factory = {&methods};
 
+#ifdef COM_SURROGATE
+HRESULT WINAPI DllGetClassObject(REFCLSID id, REFIID iid, void** result) {
+    *result = NULL;
+    if (!IsEqualCLSID(id, &clsid)) return CLASS_E_CLASSNOTAVAILABLE;
+    WCHAR path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (!n || n >= MAX_PATH || lstrcmpiW(path, L"C:\\Windows\\System32\\dllhost.exe")) return E_UNEXPECTED;
+    return IClassFactory_QueryInterface(&factory, iid, result);
+}
+
+HRESULT WINAPI DllCanUnloadNow(void) {
+    return InterlockedCompareExchange(&refs, 1, 1) == 1 ? S_OK : S_FALSE;
+}
+#else
 static void pump(void) {
     for (;;) {
         DWORD result = MsgWaitForMultipleObjectsEx(1, &stop, 10000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -138,17 +152,48 @@ static DWORD activate(DWORD sequence) {
     return data[0];
 }
 
+static const WCHAR class_key[] = L"Software\\Classes\\CLSID\\{D730A683-E8ED-4DCE-B330-847436250135}";
+#define APP_ID L"{6BA926B9-4DF1-4629-A0E1-FA9400CCFA9A}"
+static const WCHAR app_key[] = L"Software\\Classes\\AppID\\" APP_ID;
+
+static void set_string(HKEY key, const WCHAR* name, const WCHAR* value) {
+    CHECK(!RegSetValueExW(key, name, 0, REG_SZ, (const BYTE*)value, (lstrlenW(value) + 1) * sizeof(WCHAR)));
+}
+
+static void surrogate(void) {
+    WCHAR path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
+    CHECK(n && n < MAX_PATH);
+    while (n && path[n-1] != '\\') --n;
+    CHECK(n && n + ARRAYSIZE(L"com_surrogate.dll") <= MAX_PATH);
+    lstrcpyW(path + n, L"com_surrogate.dll");
+    HKEY cls, server, app;
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
+    set_string(cls, L"AppID", APP_ID);
+    CHECK(!RegCreateKeyW(cls, L"InprocServer32", &server));
+    set_string(server, NULL, path);
+    set_string(server, L"ThreadingModel", L"Both");
+    RegCloseKey(server);
+    RegCloseKey(cls);
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, app_key, &app));
+    set_string(app, L"DllSurrogate", L"");
+    RegCloseKey(app);
+    DWORD pid = activate(1);
+    CHECK(activate(2) == pid);
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, app_key));
+}
+
 static void cold(void) {
-    static const WCHAR key[] = L"Software\\Classes\\CLSID\\{D730A683-E8ED-4DCE-B330-847436250135}";
     WCHAR command[MAX_PATH + 3] = L"\"";
     DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
     CHECK(n && n < MAX_PATH);
     command[n + 1] = '"';
     command[n + 2] = 0;
     HKEY cls, server;
-    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, key, &cls));
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
     CHECK(!RegCreateKeyW(cls, L"LocalServer32", &server));
-    CHECK(!RegSetValueExW(server, NULL, 0, REG_SZ, (BYTE*)command, (n + 3) * sizeof(WCHAR)));
+    set_string(server, NULL, command);
     RegCloseKey(server);
     RegCloseKey(cls);
     DWORD pid = activate(1);
@@ -163,7 +208,7 @@ static void cold(void) {
     DWORD code;
     CHECK(GetExitCodeProcess(process, &code) && !code);
     CloseHandle(process);
-    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, key));
+    CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
 }
 
 static void client(void) {
@@ -203,7 +248,10 @@ void mainCRTStartup(void) {
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
     if (server) serve();
-    else {
+    else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
+        surrogate();
+        out("com surrogate ok\n");
+    } else {
         if (length >= 7 && !lstrcmpiW(args + length - 7, L" --cold")) cold();
         else client();
         revoked();
@@ -214,3 +262,4 @@ void mainCRTStartup(void) {
     CoUninitialize();
     ExitProcess(0);
 }
+#endif
