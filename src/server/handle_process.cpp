@@ -443,7 +443,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (pfd < 0 || tfd < 0) {
                 if (pfd >= 0) ::close(pfd);
                 if (tfd >= 0) ::close(tfd);
-                reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                reply_status(conn, sync_status(pfd < 0 ? pfd : tfd));
                 break;
             }
             p->sync_fd = pfd;
@@ -884,7 +884,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (pfd < 0 || tfd < 0) {
                 if (pfd >= 0) ::close(pfd);
                 if (tfd >= 0) ::close(tfd);
-                reply_status(conn, pfd == -ENODEV || tfd == -ENODEV ? st::NOT_SUPPORTED : st::NO_MEMORY);
+                reply_status(conn, sync_status(pfd < 0 ? pfd : tfd));
                 break;
             }
             p->sync_fd = pfd;
@@ -900,7 +900,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             int notification = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
             if (notification < 0) {
-                reply_status(conn, st::NO_MEMORY);
+                reply_status(conn, sync_status(-errno));
                 break;
             }
             u64 proc_obj = ss.add_object(p);

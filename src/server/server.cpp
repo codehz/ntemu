@@ -1,5 +1,6 @@
 #include "server.hpp"
 #include <sys/file.h>
+#include <sys/resource.h>
 #include "memory_protector.hpp"
 #include "key_security.hpp"
 #include "process_start.hpp"
@@ -541,6 +542,15 @@ int run_server(const InstancePaths& paths) {
     ::close(publication.fd);
     publication.fd = -1;
     g_verbose = std::getenv("NTEMU_LOG") ? std::atoi(std::getenv("NTEMU_LOG")) : 0;
+    // The broker holds wait objects and sockets for every Session 0 service
+    // before the first desktop process starts. A shell's 1024-fd soft limit
+    // can be exhausted by autostart alone. Leave the hard limit unchanged.
+    rlimit files{};
+    if (::getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < files.rlim_max) {
+        files.rlim_cur = files.rlim_max;
+        if (::setrlimit(RLIMIT_NOFILE, &files) < 0)
+            LOG_INFO("[server] cannot raise RLIMIT_NOFILE: %s", std::strerror(errno));
+    }
     ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;

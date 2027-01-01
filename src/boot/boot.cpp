@@ -767,7 +767,9 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     }
     auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
     if (!ok(ids.status)) {
-        logf("fatal: kernel server refused process creation (0x%x)", ids.status);
+        if (ids.status == st::TOO_MANY_OPENED_FILES)
+            logf("fatal: kernel server exhausted file descriptors; check RLIMIT_NOFILE (ulimit -n and -Hn)");
+        else logf("fatal: kernel server refused process creation (0x%x)", ids.status);
         _exit(70);
     }
     boot_process(ids, spec, ids.auth, 0, 0, {});

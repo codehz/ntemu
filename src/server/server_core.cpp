@@ -59,9 +59,9 @@ NTSTATUS Server::sync_status(int r) {
         case EOVERFLOW: return st::SEMAPHORE_LIMIT_EXCEEDED;
         case EPERM: return st::MUTANT_NOT_OWNED;
         case EOWNERDEAD: return st::ABANDONED;
-        case ENOMEM:
+        case ENOMEM: return st::NO_MEMORY;
         case EMFILE:
-        case ENFILE: return st::NO_MEMORY;
+        case ENFILE: return st::TOO_MANY_OPENED_FILES;
         case ENODEV: return st::NOT_SUPPORTED;
         default: return st::UNSUCCESSFUL;
     }

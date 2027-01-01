@@ -51,9 +51,9 @@ static NTSTATUS err_status(int r) {
         case EPERM: return st::MUTANT_NOT_OWNED;
         case EOWNERDEAD: return st::ABANDONED;
         case EBADF: return st::INVALID_HANDLE;
-        case ENOMEM:
+        case ENOMEM: return st::NO_MEMORY;
         case EMFILE:
-        case ENFILE: return st::NO_MEMORY;
+        case ENFILE: return st::TOO_MANY_OPENED_FILES;
         case ENODEV: return st::NOT_SUPPORTED;
         default: return st::UNSUCCESSFUL;
     }

@@ -2,6 +2,8 @@ set(assert_case "${Python3_EXECUTABLE}" tests/run_case.py)
 set(console_env DISPLAY= WAYLAND_DISPLAY= NTEMU_TERMINAL=)
 nt_scenario(smoke.hello LABELS smoke INPUTS guest_hello TIMEOUT 30
     COMMAND ${assert_case} hello --stdout-only "--expect=hello world")
+nt_scenario(smoke.low_nofile LABELS smoke INPUTS guest_hello TIMEOUT 30
+    COMMAND sh -c "ulimit -Sn 1024 && exec \"$@\"" sh ${assert_case} hello --stdout-only "--expect=hello world")
 nt_scenario(smoke.hello_exit LABELS smoke INPUTS guest_hello_exit TIMEOUT 30
     COMMAND ${assert_case} hello_exit --exit 42 --stdout-only)
 nt_scenario(smoke.cmd LABELS smoke INPUTS ntemu TIMEOUT 30
