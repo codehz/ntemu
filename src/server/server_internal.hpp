@@ -72,9 +72,10 @@ struct Server {
         explicit ServiceChild(u64 owner) : owner(owner) {}
         u64 owner;
         u64 snapshot_id = 0; // Per service process, not its account's shared logon token ID.
-        std::u16string name;
     };
     std::map<u64, ServiceChild> services;
+    const ProcState* service_worker(u64 pid) const;
+    bool hosts_service(u64 pid, std::u16string_view name, u32 account) const;
     NsiChanges nsi_changes;
     void nsi_watch(Conn& conn, const NsiTable& table);
     void nsi_change(u64 listener, const NsiTable& table, std::span<const u8> key, u32 type);

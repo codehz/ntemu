@@ -397,8 +397,7 @@ std::u16string registered_port(std::span<const u8> in, lrpc::Interface& iface) {
 } // namespace
 
 void Server::nsi_watch(Conn& conn, const NsiTable& table) {
-    auto worker = services.find(conn.pid);
-    if (worker == services.end() || worker->second.name != nsi_interface.name) return reply_status(conn, st::ACCESS_DENIED);
+    if (!hosts_service(conn.pid, nsi_interface.name, nsi_interface.account)) return reply_status(conn, st::ACCESS_DENIED);
     for (auto& [id, port] : ss.ipc_ports) {
         if (port->owner != conn.pid || !port->listener || !port->service_exporter || port->closed) continue;
         int fd = -1;
@@ -546,11 +545,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             }
         }
         auto worker_matches = [&](u64 pid, const ServiceInterface& service) {
-            auto worker = services.find(pid);
-            auto proc = ss.procs.find(pid);
-            return worker != services.end() && worker->second.ready &&
-                   worker->second.name == service.name && proc != ss.procs.end() && !proc->second->exited &&
-                   proc->second->account == service.account && proc->second->proc->session_id == SessionManager::services;
+            return hosts_service(pid, service.name, service.account);
         };
         const ServiceInterface* fixed = nullptr;
         auto name = upcase(io.name);
@@ -1088,11 +1083,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                             auto it = ports.find(obj->server_obj);
                             if (it != ports.end() && it->second->listener && it->second->owner == c.pid) {
                                 t.exporter = obj->server_obj;
-                                auto worker = services.find(c.pid);
                                 for (auto& svc : service_interfaces)
-                                    if (!svc.port && svc.interface == iface && worker != services.end() &&
-                                        worker->second.ready && worker->second.name == svc.name &&
-                                        ss.procs.at(c.pid)->account == svc.account) t.service = true;
+                                    if (!svc.port && svc.interface == iface && hosts_service(c.pid, svc.name, svc.account))
+                                        t.service = true;
                             }
                         }
                     }

@@ -312,6 +312,30 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     return now + std::chrono::milliseconds(50);
 }
 
+const ProcState* Server::service_worker(u64 pid) const {
+    auto worker = services.find(pid);
+    if (worker == services.end() || !worker->second.ready) return nullptr;
+    auto scm = hosts.find(Identity::System);
+    if (scm == hosts.end() || scm->second.pid != worker->second.owner || scm->second.draining) return nullptr;
+    auto proc = ss.procs.find(pid);
+    if (proc == ss.procs.end() || proc->second->exited || !proc->second->logon ||
+        proc->second->proc->session_id != SessionManager::services) return nullptr;
+    return proc->second.get();
+}
+
+// A shared host can have several enabled service groups. Never infer them
+// from its executable, command line, or the order of service registration.
+bool Server::hosts_service(u64 pid, std::u16string_view uppercase_name, u32 account) const {
+    auto proc = service_worker(pid);
+    if (!proc || proc->account != account) return false;
+    ServiceSid sid{1, 6, 0, 0, 0, 0, 0, 5, 80};
+    if (!EVP_Digest(uppercase_name.data(), uppercase_name.size() * sizeof(char16_t),
+                    sid.data() + 12, nullptr, EVP_sha1(), nullptr))
+        return false;
+    const auto& token = *proc->logon;
+    return token.groups & ~token.restrictions.deny_only & cm::service_sid_bit(token.service_sid, token.extra_sids, sid);
+}
+
 bool Server::is_scm(const Conn& conn) {
     auto scm = hosts.find(Identity::System);
     auto caller = ss.procs.find(conn.pid);
@@ -768,7 +792,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
             u32 account = 0;
             std::shared_ptr<const LogonToken> service_token;
-            std::u16string_view service_name;
             if (primary.handle || service) {
                 if (!service || !is_scm(conn) || filter || !inh.empty() || stopping_services() ||
                     !image.starts_with(u"\\??\\") || !service_image(std::u16string_view(image).substr(4)))
@@ -803,20 +826,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 token->privileges = primary.privileges;
                 service_token = std::move(token);
                 default_dacl = issued.default_dacl;
-                // Never derive fixed endpoint ownership from -k or a guest-supplied name.
-                if (upcase(image) == u"C:\\WINDOWS\\SYSTEM32\\SVCHOST.EXE") {
-                    for (auto& iface : service_interfaces) {
-                        if (iface.account != account) continue;
-                        ServiceSid sid{1, 6, 0, 0, 0, 0, 0, 5, 80};
-                        std::u16string_view name = iface.name;
-                        if (!EVP_Digest(name.data(), name.size() * 2, sid.data() + 12, nullptr, EVP_sha1(), nullptr))
-                            return reply_status(conn, st::UNSUCCESSFUL);
-                        if (data.groups & cm::service_sid_bit(data.service_sid, data.extra_sids, sid)) {
-                            service_name = name;
-                            break;
-                        }
-                    }
-                }
             }
             bool refs_ok = true;
             for (auto& h : inh) {
@@ -981,7 +990,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     break;
                 }
                 auto& worker = services.try_emplace(pid, conn.pid).first->second;
-                worker.name = service_name;
                 worker.adopt(child);
                 // Native CreateProcess waits for initial attach, not process exit.
                 ss.procs.at(pid)->ready_fd = notification;
