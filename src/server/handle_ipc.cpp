@@ -136,7 +136,8 @@ struct ReferenceMonitor {
     bool provider_registered = false;
     bool ksec_connected = false;
     bool audit_command_line = false;
-    std::set<u64> sessions;
+    struct Session { std::u16string account, domain; };
+    std::map<u64, Session> sessions;
 
     NTSTATUS apply(u32 command, std::span<const u8> data) {
         switch (command) {
@@ -149,8 +150,32 @@ struct ReferenceMonitor {
                 if (data.size() != sizeof(u64)) return st::INVALID_PARAMETER;
                 u64 luid;
                 std::memcpy(&luid, data.data(), sizeof(luid));
-                if (command == 2) return sessions.insert(luid).second ? st::SUCCESS : 0xc0000105;
+                if (command == 2) return sessions.try_emplace(luid).second ? st::SUCCESS : 0xc0000105;
                 return sessions.erase(luid) ? st::SUCCESS : 0xc000005f;
+            }
+            case 4: { // Publish names for an existing logon session.
+                struct Names { u64 luid; UnicodeString account, domain; } names;
+                static_assert(sizeof(names) == 40);
+                if (data.size() < sizeof(names)) return st::INVALID_PARAMETER;
+                std::memcpy(&names, data.data(), sizeof(names));
+                auto it = sessions.find(names.luid);
+                if (it == sessions.end()) return 0xc000005f;
+                data = data.subspan(sizeof(names));
+                // Both strings are inline, rounded up separately to eight bytes.
+                // The copied Buffer fields are addresses in LSASS, not offsets.
+                auto take = [&](const UnicodeString& field, std::u16string& out) {
+                    size_t size = (field.Length + 7u) & ~7u;
+                    if ((field.Length & 1) || field.Length > field.MaximumLength || size > data.size()) return false;
+                    out.resize(field.Length / 2);
+                    if (field.Length) std::memcpy(out.data(), data.data(), field.Length);
+                    data = data.subspan(size);
+                    return true;
+                };
+                Session next;
+                if (!take(names.account, next.account) || !take(names.domain, next.domain) || !data.empty())
+                    return st::INVALID_PARAMETER;
+                it->second = std::move(next);
+                return st::SUCCESS;
             }
             case 5: { // LsapAdtApplyGlobalSaclUpdate sends the counted object type, not an ACL.
                 u16 size;

@@ -47,6 +47,16 @@ void mainCRTStartup(void) {
     WORD domain[64];
     CHECK(GetEnvironmentVariableW(L"USERDOMAIN", domain, sizeof(domain) / sizeof(*domain)));
     CHECK(named(domain, L"NTEMU"));
+    // LSASS needs a populated logon session to authorize policy notifications.
+    void* secur32 = GetModuleHandleA("secur32.dll");
+    DWORD (*subscribe)(DWORD, HANDLE) = GetProcAddress(secur32, "LsaRegisterPolicyChangeNotification");
+    DWORD (*unsubscribe)(DWORD, HANDLE) = GetProcAddress(secur32, "LsaUnregisterPolicyChangeNotification");
+    CHECK(subscribe && unsubscribe);
+    HANDLE event = CreateEventA(0, 0, 0, 0);
+    CHECK(event);
+    CHECK(!subscribe(4, event)); // PolicyNotifyDnsDomainInformation
+    CHECK(!unsubscribe(4, event));
+    CHECK(CloseHandle(event));
     test_out("lsa packages and logon status ok\n");
     ExitProcess(0);
 }
