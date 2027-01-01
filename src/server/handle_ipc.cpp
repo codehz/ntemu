@@ -11,9 +11,10 @@ constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 // Directory ACLs cannot reserve an individual name before its first create.
 // These names also convey protocol-specific rights; ordinary service ports
 // require no declaration here. Never use a reservation to start a service.
-enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper, Session, Station };
+enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper, Session, Station, EventLog };
 PortRole port_role(std::u16string_view name) {
     if (name == u"\\RPC CONTROL\\NTSVCS") return PortRole::Manager;
+    if (name == u"\\RPC CONTROL\\EVENTLOG") return PortRole::EventLog;
     if (name == u"\\RPC CONTROL\\LSASSPIRPC" || name == u"\\RPC CONTROL\\LSAPOLICYLOOKUP" ||
         name == u"\\RPC CONTROL\\LSARPC_ENDPOINT" || name == u"\\RPC CONTROL\\SAMSS LPC") return PortRole::Authority;
     if (name == u"\\BASENAMEDOBJECTS\\FONTCACHEPORT") return PortRole::Cache;
@@ -731,6 +732,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     return scm != hosts.end() && scm->second.pid == pid && !scm->second.draining;
                 }
                 case PortRole::Cache: return hosts_service(pid, u"FONTCACHE", 19);
+                case PortRole::EventLog: return hosts_service(pid, u"EVENTLOG", 19);
                 case PortRole::Resolver: return hosts_service(pid, u"DNSCACHE", 20);
                 case PortRole::Activation: return hosts_service(pid, u"DCOMLAUNCH", 18);
                 case PortRole::Mapper: return hosts_service(pid, u"RPCEPTMAPPER", 20);

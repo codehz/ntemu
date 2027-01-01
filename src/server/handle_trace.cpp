@@ -74,6 +74,11 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
     auto proc = ss.procs.find(conn.pid);
     if (!conn.pid || proc == ss.procs.end() || proc->second->exited) return reply_status(conn, st::ACCESS_DENIED);
     auto complete = [&] { return in.ok && in.at == in.n; };
+    // Boot sessions belong to the instance, not the first consumer. Only
+    // SCM's LocalService worker with the EventLog SID may control them.
+    auto controls = [&](const TraceState::Session& session) {
+        return session.owner ? session.owner == conn.pid : hosts_service(conn.pid, u"EVENTLOG", 19);
+    };
     if (op == Notify) {
         std::shared_ptr<Event> event;
         auto status = notification_event(conn, in, event);
@@ -115,7 +120,7 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
         if (e.type != 3 || e.size != sizeof(e) || e.filters || e.control > 1) return reply_status(conn, st::NOT_SUPPORTED);
         auto it = trace.sessions.find(e.logger);
         if (it == trace.sessions.end()) return reply_status(conn, st::INVALID_HANDLE);
-        if (it->second.owner != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+        if (!controls(it->second)) return reply_status(conn, st::ACCESS_DENIED);
         auto& enabled = it->second.enabled;
         if (!e.control) enabled.erase(e.provider);
         else {
@@ -130,12 +135,17 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
         if (!complete()) return reply_status(conn, st::INVALID_PARAMETER);
         if (it == trace.sessions.end()) return reply_status(conn, st::INVALID_HANDLE);
         auto& session = it->second;
-        if (session.owner != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+        if (!controls(session)) return reply_status(conn, st::ACCESS_DENIED);
         if (session.consumer >= 0) {
             pollfd check{session.consumer, 0, 0};
             if (::poll(&check, 1, 0) != 1 || !(check.revents & POLLHUP)) return reply_status(conn, st::OBJECT_NAME_COLLISION);
         }
         std::swap(session.consumer, incoming.fd);
+        for (const auto& record : session.pending) {
+            if (::send(session.consumer, record.data(), record.size(), MSG_DONTWAIT | MSG_NOSIGNAL) < 0) break;
+        }
+        session.pending.clear();
+        session.pending_bytes = 0;
         return reply_status(conn, st::SUCCESS);
     }
     if (op == Unregister || op == Write) {
@@ -176,7 +186,7 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
         u64 keyword;
         std::memcpy(&keyword, header.descriptor + 8, 8);
         for (auto& [id, session] : trace.sessions) {
-            if (session.consumer < 0) continue;
+            if (session.consumer < 0 && session.owner) continue;
             auto filter = session.enabled.find(provider.guid);
             if (filter == session.enabled.end()) continue;
             const auto& e = filter->second;
@@ -184,6 +194,16 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
             if (keyword && ((e.any && !(keyword & e.any)) || (keyword & e.all) != e.all)) continue;
             if (!keyword && (e.property & 0x10)) continue; // IGNORE_KEYWORD_0
             header.time = session.clock == 2 ? system_time_100ns() : perf_counter_100ns();
+            if (session.consumer < 0) {
+                // Bound both payload and allocation count before Open. As
+                // with live delivery a slow reader cannot block a provider.
+                if (session.pending_bytes + sizeof(header) + size > 65536 || session.pending.size() >= 128) continue;
+                auto& record = session.pending.emplace_back(sizeof(header) + size);
+                std::memcpy(record.data(), &header, sizeof(header));
+                if (size) std::memcpy(record.data() + sizeof(header), in.p + in.at, size);
+                session.pending_bytes += record.size();
+                continue;
+            }
             iovec iov[]{{&header, sizeof(header)}, {const_cast<u8*>(in.p + in.at), size}};
             msghdr msg{};
             msg.msg_iov = iov;
@@ -197,6 +217,7 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
     auto id = in.r32();
     auto name = upcase(in.rstr());
     if (!in.ok || name.size() > 1024 || name.find(u'\0') != name.npos) return reply_status(conn, st::INVALID_PARAMETER);
+    LOG_TRACE("[etw] op=%u session=%s id=%u", static_cast<u32>(op), narrow(name).c_str(), id);
     auto& sessions = trace.sessions;
     auto it = id ? sessions.find(id) : std::ranges::find_if(sessions, [&](auto& e) { return e.second.name == name; });
     if (op == Start) {
@@ -222,7 +243,7 @@ void Server::handle_trace(Conn& conn, BufIn& in, int in_fd) {
     } else {
         if (!complete()) return reply_status(conn, st::INVALID_PARAMETER);
         if (it == sessions.end()) return reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
-        if (it->second.owner != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+        if (!controls(it->second)) return reply_status(conn, st::ACCESS_DENIED);
     }
     const auto& session = it->second;
     BufOut out;

@@ -21,6 +21,9 @@ struct TraceState {
         std::map<etw::Guid, etw::Enable> enabled;
         int consumer = -1;
         u32 clock, buffer_kb, minimum, maximum, mode, flush;
+        // Startup events arrive before SCM starts the real-time reader.
+        std::vector<std::vector<u8>> pending;
+        size_t pending_bytes = 0;
     };
     u64 next_provider = 1;
     std::map<u64, Provider> providers;

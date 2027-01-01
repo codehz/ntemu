@@ -74,6 +74,11 @@ void mainCRTStartup(void) {
     String resolver = {sizeof(dns) - 2, sizeof(dns), dns};
     Object fixed = {sizeof(Object), 0, &resolver, 0x40, 0, 0};
     CHECK(NtAlpcCreatePort(&listener, &fixed, &limits) == 0xc0000022);
+    WORD log[] = L"\\RPC Control\\eventlog";
+    String log_name = {sizeof(log) - 2, sizeof(log), log};
+    Object eventlog = {sizeof(Object), 0, &log_name, 0x40, 0, 0};
+    DWORD log_status = NtAlpcCreatePort(&listener, &eventlog, &limits);
+    CHECK(log_status == 0xc0000022 || log_status == 0xc0000035);
     WORD cache[] = L"\\BaseNamedObjects\\FontCachePort";
     String cache_name = {sizeof(cache) - 2, sizeof(cache), cache};
     Object font = {sizeof(Object), 0, &cache_name, 0x40, 0, 0};

@@ -277,20 +277,30 @@ Bytes known_dll_directory_security() {
 constexpr u8 low_label[] = {2,0,28,0,1,0,0,0, 17,0,20,0,1,0,0,0, 1,1,0,0,0,0,0,16,0,16,0,0};
 
 Bytes rpc_directory_security() {
-    auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f);
-    // Restricted Code can create an RPC endpoint. This ACE belongs only
-    // to the directory; it must not grant access to the resulting ports.
-    // System/service ACEs instead supply inherited port rights only.
-    for (u8 rid : {12, 18, 19, 20}) {
-        u8 sid[] = {1,1,0,0,0,0,0,5,rid,0,0,0};
+    // Win11 SMSS creates separate effective and inherit-only ACEs. RPCRT4
+    // also queries this directory to derive its default interface descriptor.
+    constexpr u8 restricted[] = {1,1,0,0,0,0,0,5,12,0,0,0};
+    constexpr u8 creator[] = {1,1,0,0,0,0,0,3,0,0,0,0};
+    Bytes acl(8);
+    acl[0] = 2;
+    auto allow = [&](View sid, u32 access, u8 flags) {
         auto pos = acl.size();
         acl.resize(pos + 8);
-        acl[pos+1] = rid == 12 ? 0 : 1 | inherit_only;
-        put<u16>(acl, pos+2, 8 + sizeof(sid));
-        put<u32>(acl, pos+4, rid == 12 ? 4 : 0x120001);
-        acl.insert(acl.end(), std::begin(sid), std::end(sid));
+        acl[pos+1] = flags;
+        put<u16>(acl, pos+2, 8 + sid.size());
+        put<u32>(acl, pos+4, access);
+        acl.insert(acl.end(), sid.begin(), sid.end());
         ++acl[4];
-    }
+    };
+    constexpr u32 rwx = 0xe0000000, full = 0x10000000;
+    constexpr u8 children = 1 | container | inherit_only;
+    allow(world, map_access(rwx, directory_mapping), 0);
+    allow(restricted, map_access(rwx, directory_mapping), 0);
+    allow(admins, directory_mapping.all, 0);
+    allow(world, rwx, children);
+    allow(restricted, rwx, children);
+    allow(admins, full, children);
+    allow(creator, full, children);
     put<u16>(acl, 2, acl.size());
     // Low-integrity callers can publish their own callbacks. The mandatory
     // label has no inheritance flags; endpoint DACLs still govern connects.

@@ -1,0 +1,37 @@
+"""Exercise the original Windows Event Log service on a private instance."""
+from pathlib import Path
+import os
+import re
+import subprocess
+import time
+
+from paths import NTEMU
+from runtime import runtime
+
+instance = Path(os.environ['NTEMU_INSTANCE'])
+
+
+def client(*args):
+    result = subprocess.run([NTEMU, 'exec', '--instance', instance, '--log', '0', *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12)
+    assert not result.returncode, (args, result.returncode, result.stdout[-1024:])
+    return result.stdout
+
+
+def ready():
+    deadline = time.monotonic() + 10
+    while True:
+        status = client('sc.exe', 'queryex', 'EventLog')
+        if re.search(rb'STATE\s*:\s*4\b', status):
+            return
+        assert time.monotonic() < deadline, status
+        time.sleep(.1)
+
+
+with runtime(instance):
+    ready()
+    channels = client('wevtutil.exe', 'el').splitlines()
+    for name in ('Application', 'System'):
+        assert name.encode() in channels, channels[:10]
+        config = client('wevtutil.exe', 'gl', name, '/f:xml')
+        assert name.encode() + b'.evtx' in config, config

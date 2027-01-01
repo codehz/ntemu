@@ -135,6 +135,7 @@ add_executable(ntemu-runtime server/main.cpp
     server/namespace.cpp
     server/presentation.cpp
     server/registry_worker.cpp
+    server/auto_logger.cpp
     server/server.cpp
     server/server_core.cpp
     server/session.cpp

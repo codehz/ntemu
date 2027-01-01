@@ -56,6 +56,7 @@ FILES = [
     "sc.exe", "zh-CN/sc.exe.mui",
     "wevtsvc.dll", "wevtapi.dll", "wevtutil.exe", "eventcreate.exe", "mpr.dll", "winevt/Logs",
     "zh-CN/wevtsvc.dll.mui", "zh-CN/wevtapi.dll.mui", "zh-CN/wevtutil.exe.mui", "zh-CN/EventCreate.exe.mui",
+    "kerberos.dll", "Kerb3961.dll", "KerbClientShared.dll",  # EventLog RPC authentication registration
     "lsass.exe", "lsasrv.dll", "lsaadt.dll", "sspisrv.dll", "samsrv.dll",
     "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "wdigest.dll", "dpapisrv.dll", "dsrole.dll",
     "vbsapi.dll", "wldp.dll", "bcd.dll", "zh-CN/lsasrv.dll.mui",

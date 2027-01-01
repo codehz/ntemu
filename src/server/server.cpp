@@ -610,7 +610,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         return 1;
     }
     srv->init_namespace();
-    if (!srv->registry.start(root, registry) || !srv->ss.files.start()) {
+    if (!srv->registry.start(root, registry, srv->trace) || !srv->ss.files.start()) {
         delete srv;
         return 1;
     }

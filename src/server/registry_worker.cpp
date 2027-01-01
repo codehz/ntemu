@@ -4,6 +4,8 @@
 #include "restrictions_wire.hpp"
 #include "process_start.hpp"
 #include <algorithm>
+#include <latch>
+#include <sys/stat.h>
 
 #include <sys/eventfd.h>
 #include <unistd.h>
@@ -60,10 +62,23 @@ bool carries_subject(Command op) {
 }
 }  // namespace
 
-bool RegistryWorker::start(const std::string& root, const std::string& dir) {
+bool RegistryWorker::start(const std::string& root, const std::string& dir, TraceState& trace) {
     ready = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (ready < 0) return false;
-    thread = std::thread(&RegistryWorker::run, this, root, dir);
+    // Publish the recovered boot sessions before the server accepts trace RPCs.
+    std::latch initialized(1);
+    thread = std::thread([this, root, dir, &trace, &initialized] {
+        cm::Manager manager;
+        const auto status = manager.init(root, dir);
+        // Older installations have AutoLogger keys but no EventLog consumer.
+        struct stat service{};
+        if (ok(status) && ::stat((root + "/Windows/System32/wevtsvc.dll").c_str(), &service) == 0 &&
+            S_ISREG(service.st_mode))
+            load_auto_loggers(manager, trace);
+        initialized.count_down();
+        run(manager, status);
+    });
+    initialized.wait();
     return true;
 }
 
@@ -215,9 +230,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
     submit(std::move(job));
 }
 
-void RegistryWorker::run(const std::string& root, const std::string& dir) {
-    cm::Manager manager;
-    const auto init_status = manager.init(root, dir);
+void RegistryWorker::run(cm::Manager& manager, NTSTATUS init_status) {
     for (;;) {
         Job job;
         {

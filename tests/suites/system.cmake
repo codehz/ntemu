@@ -19,4 +19,6 @@ nt_scenario(extra.host-lifecycle LABELS system host-lifecycle TIMEOUT 240
     COMMAND sh tests/host_lifecycle.sh)
 nt_scenario(extra.native-scm LABELS system native-scm INPUTS ntemu guest_sleep guest_schannel guest_dwrite
     COMMAND "${Python3_EXECUTABLE}" tests/native_scm.py)
+nt_scenario(extra.eventlog LABELS system eventlog INPUTS ntemu TIMEOUT 60
+    COMMAND "${Python3_EXECUTABLE}" tests/eventlog.py)
 set_tests_properties(extra.server-orphan extra.host-lifecycle extra.native-scm PROPERTIES RUN_SERIAL TRUE)

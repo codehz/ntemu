@@ -7,16 +7,19 @@
 
 #include "registry_wire.hpp"
 
+namespace nt::cm { class Manager; }
+
 namespace nt::server {
 struct Conn;
 struct Server;
+struct TraceState;
 
 struct ServerTransaction;
 
 struct RegistryWorker {
     int ready = -1;
     ~RegistryWorker();
-    bool start(const std::string& root, const std::string& dir);
+    bool start(const std::string& root, const std::string& dir, TraceState& trace);
     void dispatch(Server&, Conn&, proto::BufIn&, int);
     void complete(Server&);
     void cancel(const std::u16string& token);
@@ -37,7 +40,8 @@ private:
     bool stopping = false;
     std::thread thread;
 
-    void run(const std::string& root, const std::string& dir);
+    static void load_auto_loggers(cm::Manager&, TraceState&);
+    void run(cm::Manager&, NTSTATUS init_status);
     void submit(Job&&);
 };
 }  // namespace nt::server
