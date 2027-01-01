@@ -4,20 +4,10 @@
 
 namespace nt {
 enum class Identity { System, Authority, Logon };
-inline const char* kind(Identity id) {
-    if (id == Identity::Logon) return "logon";
-    if (id == Identity::Authority) return "lsass";
-    return "System";
-}
-enum class ServiceKind { Scm, Image };
 struct EndpointConfig {
     const char16_t* name;
-    lrpc::Interface interface;
     Identity identity;
-    ServiceKind service;
-    std::u16string_view service_name{};
     std::span<const u32> descriptor_sid{};
-    const char16_t* listener_name = name;
     bool optional = false;
 };
 // NT SERVICE\Dnscache, as required by DNSAPI's server security descriptor.
@@ -48,24 +38,12 @@ inline constexpr ServiceInterface service_interfaces[] = {
      u"\\RPC CONTROL\\EPMAPPER", anonymous_logon},
 };
 inline constexpr EndpointConfig endpoints[] = {
-    {u"\\RPC CONTROL\\NTSVCS", {0x367abb81, 0x35f19844, 0xf09832ad, 0x03100038, 2},
-     Identity::System, ServiceKind::Scm},
-    {u"\\RPC CONTROL\\LSASSPIRPC", {0x4f32adc8, 0x4a046052, 0x3c290187, 0xf09620cf, 1},
-     Identity::Authority, ServiceKind::Image, {}, anonymous_logon, u"\\RPC Control\\lsasspirpc"},
-    {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", {0xfb8a0729, 0x46582d04, 0xb42793be, 0xac3f55ad, 1},
-     Identity::Authority, ServiceKind::Image, {}, anonymous_logon, u"\\RPC Control\\lsapolicylookup"},
-    {u"\\RPC CONTROL\\LSARPC_ENDPOINT", {0x12345778, 0xabcd1234, 0x230100ef, 0xab896745, 0},
-     Identity::Authority, ServiceKind::Image, {}, anonymous_logon, u"\\RPC Control\\LSARPC_ENDPOINT", true},
-    {u"\\RPC CONTROL\\SAMSS LPC", {0x12345778, 0xabcd1234, 0x230100ef, 0xac896745, 1},
-     Identity::Authority, ServiceKind::Image, {}, anonymous_logon, u"\\RPC Control\\samss lpc", true},
+    {u"\\RPC CONTROL\\NTSVCS", Identity::System},
+    {u"\\RPC CONTROL\\LSASSPIRPC", Identity::Authority, anonymous_logon},
+    {u"\\RPC CONTROL\\LSAPOLICYLOOKUP", Identity::Authority, anonymous_logon},
+    {u"\\RPC CONTROL\\LSARPC_ENDPOINT", Identity::Authority, anonymous_logon, true},
+    {u"\\RPC CONTROL\\SAMSS LPC", Identity::Authority, anonymous_logon, true},
 };
 static_assert(std::size(endpoints) <= 32); // Published as a u32 listener mask.
-inline u32 endpoint_mask(Identity id) {
-    u32 mask = 0;
-    for (size_t i = 0; i < std::size(endpoints); ++i)
-        if (endpoints[i].identity == id) mask |= 1u << i;
-    return mask;
-}
-int run_host(Identity id, u64 pid, u64 auth);
 int run_csr_host(u64 pid, u64 auth);
 }

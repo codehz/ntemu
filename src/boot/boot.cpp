@@ -730,7 +730,9 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     proc.exit_status = st::PENDING;
     proc.arena_size = 64ull << 20;
     proc.arena_base = alloc_guest(proc.arena_size);
-    client().set_process_ready(ids.proc_obj, p, eb, pp, proc.arena_base, proc.arena_size);
+    int shutdown_fd = -1;
+    client().set_process_ready(ids.proc_obj, p, eb, pp, proc.arena_base, proc.arena_size, &shutdown_fd);
+    if (shutdown_fd >= 0) console_watch_shutdown(shutdown_fd);
     if (th->suspend_gate && __atomic_load_n(&th->suspend_gate->suspended, __ATOMIC_ACQUIRE)) {
         LOG_INFO("[boot] initial thread suspended");
         wait_thread_gate(th->suspend_gate);

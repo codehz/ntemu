@@ -253,7 +253,6 @@ struct Port : Object {
     Port() : Object(ObjType::Port) {}
     bool csr = false;
     bool host_proxy = false;
-    bool mapper = false;
     std::mutex security_lock;
     std::map<u64, u32> security_levels;
 };

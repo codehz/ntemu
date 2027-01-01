@@ -2,7 +2,6 @@
 #include "csr.hpp"
 #include "ipc.hpp"
 #include <set>
-#include <sys/socket.h>
 
 namespace nt::server {
 namespace {
@@ -106,7 +105,6 @@ struct Packet {
         io.server_view = stage(msg.server_view, 6);
         io.server_view_size = msg.server_view_size;
         io.msg_context = msg.msg_context;
-        io.sid = std::move(msg.sid);
         io.id = msg.id;
         io.data = std::move(msg.data);
         return st::SUCCESS;
@@ -213,7 +211,7 @@ struct KernelState::Endpoint {
     bool service_exporter = false;
     bool host_proxy = false;
     const ServiceInterface* fixed_service = nullptr;
-    std::optional<u16> map_context, registration_context;
+    std::optional<u16> registration_context;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
     struct KernelCalls {
@@ -618,8 +616,15 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
-        if (fixed != listener.fixed_service || (fixed && !worker_matches(listener.owner, *fixed)))
-            return st::ACCESS_DENIED;
+        if (fixed != listener.fixed_service) return st::ACCESS_DENIED;
+        if (fixed) {
+            // Check the current SCM generation against the resolved listener,
+            // not a name lookup made before this connection.
+            auto scm = hosts.find(Identity::System);
+            if (stopping_services() || scm == hosts.end() || !scm->second.ready || scm->second.draining ||
+                !listener.listener || !worker_matches(listener.owner, *fixed) ||
+                services.at(listener.owner).owner != scm->second.pid) return st::ACCESS_DENIED;
+        }
         // A namespace alias cannot grant access to another session's host.
         if (auto csr = csr_reservation(listener.owner); csr &&
             (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
@@ -690,7 +695,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto connection = static_cast<Port*>(ss.find_object(io.port).get());
         connection->csr = csr_reservation(listener.owner) != nullptr;
         io.flags = connection->csr ? 1u : 0u;
-        if (fixed && std::u16string_view(fixed->name) == u"RPCEPTMAPPER") io.flags |= 4;
         if (listener.service_exporter && worker_matches(listener.owner, winhttp_interface) &&
             ss.procs.at(c.pid)->proc->session_id != SessionManager::services) {
             ep.host_proxy = true;
@@ -765,7 +769,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
               std::ranges::equal(source.identity, kLocalSystemSid)))) local = true;
         // Impersonation requires explicit consent on both stages.
         bool scm = false;
-        if (native_scm && is_scm(c)) {
+        if (is_scm(c)) {
             std::u16string path = u"\\RPC Control\\ntsvcs";
             std::shared_ptr<Object> obj;
             scm = ok(k.ns().resolve(path, true, true, obj)) && obj &&
@@ -972,44 +976,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         });
     if (dest == ports.end() || dest->second->closed) return disconnected;
     auto& peer = *dest->second;
-    if (io.action == A::MapDemand) {
-        // Native EPM owns the original request, including trigger discovery
-        // and its asynchronous wait for the service to publish a tower.
-        if (native_scm) return st::NOT_SUPPORTED;
-        auto req = lrpc::parse_request(io.data);
-        if (!req || (req->opnum != 3 && req->opnum != 8) || !ep.map_context || ep.owner != c.pid ||
-            !ep.fixed_service || std::u16string_view(ep.fixed_service->name) != u"RPCEPTMAPPER" ||
-            !services.contains(peer.owner) || stopping_services()) return st::ACCESS_DENIED;
-        u16 context;
-        std::memcpy(&context, io.data.data() + 56, sizeof(context));
-        if (context != *ep.map_context) return st::INVALID_PARAMETER;
-        // ept_map has unique object/tower pointers, ept_map_auth has
-        // inline arguments. Only a nil object can trigger a service.
-        auto in = req->input;
-        const bool auth = req->opnum == 8;
-        const bool wide = in.size() == (auth ? 128u : 136u);
-        if (!wide && in.size() != (auth ? 120u : 124u)) return st::INVALID_PARAMETER;
-        size_t offset = auth ? (wide ? 28 : 24) : (wide ? 44 : 32);
-        lrpc::Interface iface{};
-        if (std::memcmp(in.data() + (auth ? 0 : wide ? 8 : 4), &iface, 16) ||
-            word(in.data() + offset - 4) != 66 || !local_interface(in.subspan(offset, 66), iface))
-            return st::INVALID_PARAMETER;
-        BufOut demand;
-        u32 slot = UINT32_MAX;
-        for (u32 i = 0; i < std::size(service_interfaces); ++i)
-            if (service_interfaces[i].interface == iface && iface.version) slot = i + 1;
-        demand.w32(slot);
-        if (slot == UINT32_MAX) demand.raw(iface.data, sizeof(iface.data));
-        int pair[2];
-        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
-            return st::INSUFFICIENT_RESOURCES;
-        bool sent = proto::send_message(service_control, proto::Op::ServiceDemand, demand.b, pair[1]);
-        ::close(pair[1]);
-        if (!sent) { ::close(pair[0]); return st::UNSUCCESSFUL; }
-        fd = pair[0];
-        io.data.clear();
-        return st::PENDING;
-    }
     if (io.client_view || io.server_view) return st::INVALID_PARAMETER;
     if (io.action == A::Complete) {
         if (!ep.handshake || !peer.requests.count(ep.handshake) ||
@@ -1066,7 +1032,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 auto offset = (bind->syntax_mask & 2) ? 78 : 76;
                 std::memcpy(&context, io.data.data() + offset, sizeof(context));
                 constexpr lrpc::Interface registration{0x0b0a6584, 0x11cf9e0f, 0x8000cfa3, 0x1bcb685f, 0x10001};
-                if (bind->interface == peer.fixed_service->interface) peer.map_context = context;
                 if (bind->interface == registration) peer.registration_context = context;
             }
             // Pin authorization to the live object, never the port name.
@@ -1091,8 +1056,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         peer.requests.erase(t);
     } else {
         io.id = id();
-        // The broker, not the request stub or receiver, supplies the sender SID.
-        if (io.action == A::Request && reservation(peer.owner)) msg->msg.sid = ss.procs.at(c.pid)->identity;
         auto s = msg->capture(c, io, io.action == A::Send ? 3 : 1);
         if (!ok(s)) return s;
         if (io.action == A::Request) {

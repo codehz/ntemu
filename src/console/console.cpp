@@ -26,6 +26,7 @@
 #include "image.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
+#include "ntsync.hpp"
 #include "protocol.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -146,15 +147,15 @@ std::string unique_socket_path() {
 
 // After the framed Attach reply, the keepalive carries one byte per event.
 // KernelBase owns the handler list, Ctrl+C ignore bit and default exit action.
-void receive_controls(int fd, u64 epoch, std::shared_ptr<Process> proc) {
+void receive_controls(int fd, u64 epoch, std::shared_ptr<Process> proc, bool shutdown) {
     set_process_ref(proc);
     bool attached = false;
     for (;;) {
         u8 event;
         auto n = ::read(fd, &event, 1);
         if (n < 0 && errno == EINTR) continue;
-        if (n != 1 || event > 1) break;
-        {
+        if (n != 1 || (shutdown ? event != 6 : event > 1)) break;
+        if (!shutdown) {
             std::lock_guard guard(console_mu);
             if (generation != epoch) break;
         }
@@ -163,13 +164,24 @@ void receive_controls(int fd, u64 epoch, std::shared_ptr<Process> proc) {
             attached = true;
         }
         std::shared_ptr<Thread> th;
-        auto s = create_guest_thread(ctrl_routine.load(), event, 0, 0, 0, th);
+        auto entry = ctrl_routine.load();
+        if (!entry) break;
+        auto s = create_guest_thread(entry, event, 0, 0, 0, th);
         if (!ok(s)) {
             LOG_INFO("[console] cannot start control routine: %x", s);
+            if (shutdown) break;
             continue;
         }
         client().release_object(th->server_obj);
         spawn_guest_thread(proc, th);
+        if (shutdown) {
+            // Close the one-shot channel only when the guest handler returns.
+            // The server remains free to service RPC and enforce its deadline.
+            u32 index;
+            int dev = ntsync_device_fd();
+            while (ntsync::wait_any(dev, &th->sync_fd, 1, 1, UINT64_MAX, &index) == -EINTR) {}
+            break;
+        }
     }
     if (attached) client().disconnect();
     ::close(fd);
@@ -179,6 +191,15 @@ void receive_controls(int fd, u64 epoch, std::shared_ptr<Process> proc) {
 
 void console_bind_kernelbase(u64 base) {
     if (!ctrl_routine.load()) ctrl_routine.store(pe_export(base, "CtrlRoutine"));
+}
+
+void console_watch_shutdown(int fd) {
+    try {
+        std::thread(receive_controls, fd, 0, process_ref(), true).detach();
+    } catch (const std::system_error&) {
+        ::close(fd);
+        LOG_WARN("[console] cannot start shutdown receiver");
+    }
 }
 
 std::string console_socket() {
@@ -459,7 +480,7 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
                 return st::INSUFFICIENT_RESOURCES;
             }
             try {
-                std::thread(receive_controls, fd, generation, process_ref()).detach();
+                std::thread(receive_controls, fd, generation, process_ref(), false).detach();
             } catch (const std::system_error&) {
                 ::close(fd);
                 console_detach();

@@ -12,7 +12,7 @@ static_assert(sizeof(PortMessage) == 40);
 
 enum class IpcAction : u32 {
     Create, Connect, Accept, Complete, Send, Request, Reply, Receive, Listen, Collect, Cancel, Disconnect, Associate, Query,
-    MapDemand, IdentifySender, LocalProxyCompletion
+    IdentifySender = 15, LocalProxyCompletion
 };
 
 struct Ipc {
@@ -91,7 +91,8 @@ struct Ipc {
         access = in.r32();
         name = in.rstr();
         auto bytes = in.r32();
-        if (!in.ok || action > IpcAction::LocalProxyCompletion || bytes > 56 * 1024 || in.n - in.at < bytes + 33) return false;
+        if (!in.ok || (action > IpcAction::Query && action < IpcAction::IdentifySender) ||
+            action > IpcAction::LocalProxyCompletion || bytes > 56 * 1024 || in.n - in.at < bytes + 33) return false;
         data.assign(in.p + in.at, in.p + in.at + bytes);
         in.at += bytes;
         completion = in.r64();

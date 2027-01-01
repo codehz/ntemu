@@ -63,7 +63,7 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
         std::vector<u8> security(in.p + in.at, in.p + in.n);
         // SCM projects the service's existing owner, group and DACL onto
         // status names. The publishing process still owns the name itself.
-        const bool projected = native_scm && !security.empty() && is_scm(conn);
+        const bool projected = !security.empty() && is_scm(conn);
         if (projected) {
             if (!cm::valid_security(security)) return reply_status(conn, cm::invalid_sd);
         } else {

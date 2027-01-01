@@ -182,18 +182,6 @@ NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
     return st::UNSUCCESSFUL;
 }
 
-int KernelClient::service_channel(u32 slot) {
-    if (slot && ensure_endpoint(u"\\RPC CONTROL\\NTSVCS") != st::SUCCESS) return -1;
-    BufOut out;
-    out.w32(slot);
-    std::vector<u8> response;
-    int fd = -1;
-    call(Op::ServiceDemand, out.b, response, -1, &fd);
-    if (response.size() == sizeof(u32) && BufIn(response).r32() == st::SUCCESS) return fd;
-    if (fd >= 0) ::close(fd);
-    return -1;
-}
-
 NTSTATUS KernelClient::set_console(const std::string& sock) {
     if (sock.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
     proto::BufOut out;

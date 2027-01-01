@@ -93,7 +93,7 @@ void Server::init_namespace() {
     auto directory = [&](const std::u16string& path, u32 access = 0x2000f) {
         auto dir = std::make_shared<ObjectDirectory>();
         if (path == u"\\KnownDlls") dir->security = cm::known_dll_directory_security();
-        else if (native_scm && path == u"\\RPC Control") dir->security = cm::rpc_directory_security();
+        else if (path == u"\\RPC Control") dir->security = cm::rpc_directory_security();
         else if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, access)))
             _exit(70);
         publish(path, dir);
@@ -152,11 +152,6 @@ void Server::init_namespace() {
     notification_event(u"\\KernelObjects\\MaximumCommitCondition", false);
 
     notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", false);
-    if (native_scm) return; // services.exe creates and signals its own startup events.
-    notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
-    notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
-    notification_event(u"\\BaseNamedObjects\\SC_AutoStartComplete", false);
-    notification_event(u"\\BaseNamedObjects\\SECURITY_SERVICES_STARTED", false);
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {
@@ -382,7 +377,6 @@ void Server::cleanup_process(ProcState& ps) {
         if (job->members.empty()) job->notify(4, 0);
     }
     ps.jobs.clear();
-    service_state_unwatch_pid(pid);
     trace.detach(pid);
     wnf.detach(pid);
     close_all_pidfds(ps);

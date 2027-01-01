@@ -18,7 +18,6 @@ with tempfile.TemporaryDirectory() as tmp:
     sock, log = work / 'server.sock', work / 'server.log'
     env = dict(os.environ, NTEMU_ROOT=str(template), NTEMU_INSTANCE=str(work / 'instance'),
                NTEMU_SERVER=str(sock), NTEMU_LOG='3')
-    env.pop('NTEMU_NATIVE_SCM', None)
     with log.open('wb') as output:
         server = subprocess.Popen([sys.argv[1], '--server', sock], env=env, stderr=output)
     poll = select.poll()
@@ -38,9 +37,8 @@ with tempfile.TemporaryDirectory() as tmp:
                                env=env, text=True, stdout=subprocess.PIPE, timeout=15)
         assert not probe.returncode and 'scm ok' in probe.stdout, (probe.returncode, probe.stdout)
 
-        # Match the server's System reservation to a live PE child, not the
-        # built-in System host or an unrelated service on another socket.
-        match = re.search(rb'kind=System generation=\d+ pid=(\d+)', log.read_bytes())
+        # Match the server's SCM reservation, not another service on the socket.
+        match = re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())
         assert match, 'no SCM reservation'
         scm = 'PE:' + match[1].decode()
         track(server.pid, 'server')

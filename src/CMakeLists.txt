@@ -60,7 +60,6 @@ add_executable(ntemu
     gdi/nt_gdi_region.cpp
     gdi/nt_gdi_text.cpp
     host/csr_host.cpp
-    host/host.cpp
     io/file_completion.cpp
     io/file_handle.cpp
     io/file_pending.cpp
@@ -100,7 +99,6 @@ add_executable(ntemu
     registry/store.cpp
     registry/tree.cpp
     registry/tree_index.cpp
-    rpc/association.cpp
     rpc/lrpc.cpp
     runtime/callback.cpp
     runtime/syscall.cpp
@@ -120,7 +118,6 @@ add_executable(ntemu
     server/handle_process.cpp
     server/handle_queue.cpp
     server/handle_sync.cpp
-    server/handle_service_state.cpp
     server/handle_trace.cpp
     server/handle_wnf.cpp
     server/handle_thread.cpp
@@ -141,13 +138,6 @@ add_executable(ntemu
     services/csr_blob.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
-    services/epm_client.cpp
-    services/service_demand.cpp
-    services/scm_rpc.cpp
-    services/service_config.cpp
-    services/service_control.cpp
-    services/service_management.cpp
-    services/service_runtime.cpp
     net/proxy_adapter.cpp
     user/caption_atlas.cpp
     user/default_window.cpp

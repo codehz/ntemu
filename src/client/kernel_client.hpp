@@ -19,11 +19,6 @@
 
 namespace nt {
 
-struct EndpointState {
-    u32 pid = 0;
-    u64 generation = 0;
-};
-
 struct UserReply {
     NTSTATUS status = st::UNSUCCESSFUL;
     u64 id = 0;
@@ -295,12 +290,8 @@ public:
                                      u32 console_flags, u32 console_group, const ChildFilter* filter, ServicePrimary primary);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_endpoint(const std::u16string& name);
-    int service_channel(u32 slot);
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
-    NTSTATUS publish_service_state(u64 name, u32 mask);
-    NTSTATUS query_service_state(u64 name, u32& stamp, u32& mask, int event_fd = -1);
-    NTSTATUS unwatch_service_state(u64 name);
     u64 allocate_luid();
     NTSTATUS ensure_desktop();
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
@@ -311,16 +302,9 @@ public:
     NTSTATUS trace(const proto::BufOut& request, std::vector<u8>& response, int event_fd = -1);
     NTSTATUS wnf(const proto::BufOut& request, std::vector<u8>& response, int event_fd = -1);
     NTSTATUS ksec_memory(bool encrypt, bool console_user, std::span<u8> data);
-    u32 live_endpoints();
-    // One state per endpoints[] entry. Poll the returned fd without reading; close and rearm.
-    NTSTATUS watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd);
-    // SCM only. Success means spawned, not attached. Poll fd for exit, then close it.
-    NTSTATUS launch_service(const std::u16string& name, const std::u16string& image, const std::u16string& args,
-                            u32 account, u32 sid_type, u32& pid, int& fd,
-                            std::span<const std::u16string> extra_sids = {});
-    NTSTATUS terminate_service(u32 pid);
     AttachProcessInfo attach_process(u64 pid, u64 auth, const std::string& kind = {});
-    NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size);
+    NTSTATUS set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base, u64 arena_size,
+                               int* shutdown_fd = nullptr);
     ProcessStateInfo process_state(u64 proc_obj);
     DescribeInfo describe_object(u64 objid);
     RemoteAllocInfo remote_alloc(u64 proc_obj, u64 base, u64 size, u32 type, u32 prot);

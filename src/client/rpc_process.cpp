@@ -4,7 +4,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "host.hpp"
 #include "object.hpp"
 
 namespace nt {
@@ -291,113 +290,12 @@ NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, in
     return s;
 }
 
-u32 KernelClient::live_endpoints() {
-    std::vector<u8> rsp;
-    call(Op::LiveEndpoints, {}, rsp);
-    BufIn in(rsp);
-    return in.r32() == st::SUCCESS ? in.r32() : 0;
-}
-
-NTSTATUS KernelClient::watch_endpoints(std::span<EndpointState> states, bool& drain, int& fd) {
-    fd = -1;
-    if (states.size() != std::size(endpoints)) return st::INVALID_PARAMETER;
-    std::vector<u8> rsp;
-    call(Op::WatchEndpoints, {}, rsp, -1, &fd);
-    BufIn in(rsp);
-    auto status = in.r32();
-    if (status != st::SUCCESS || fd < 0 || in.n != 2 * sizeof(u32) + states.size() * (sizeof(u32) + sizeof(u64))) {
-        if (fd >= 0) ::close(fd);
-        fd = -1;
-        return in.ok && status != st::SUCCESS ? status : st::UNSUCCESSFUL;
-    }
-    drain = in.r32() != 0;
-    for (auto& state : states) state = {in.r32(), in.r64()};
-    return st::SUCCESS;
-}
-
-NTSTATUS KernelClient::launch_service(const std::u16string& name, const std::u16string& image,
-                                      const std::u16string& args, u32 account, u32 sid_type, u32& pid, int& fd,
-                                      std::span<const std::u16string> extra_sids) {
-    pid = 0;
-    fd = -1;
-    if (name.empty() || name.size() > 256 || name.find(u'\0') != name.npos || image.size() > 32764 ||
-        args.find(u'\0') != args.npos || image.size() + args.size() > 32763 ||
-        extra_sids.size() > kMaxExtraServiceSids || (!extra_sids.empty() && sid_type != 1) ||
-        (account != 18 && account != 19 && account != 20))
-        return st::INVALID_PARAMETER;
-    BufOut out;
-    out.wstr(name);
-    out.wstr(image);
-    out.wstr(args);
-    out.w32(account);
-    out.w32(sid_type);
-    out.w32(extra_sids.size());
-    for (const auto& extra : extra_sids) {
-        if (extra.empty() || extra.size() > 256 || extra.find(u'\0') != extra.npos) return st::INVALID_PARAMETER;
-        out.wstr(extra);
-    }
-    std::vector<u8> rsp;
-    call(Op::LaunchService, out.b, rsp, -1, &fd);
-    BufIn in(rsp);
-    auto status = in.r32();
-    if (status == st::SUCCESS && fd >= 0 && in.n == 2 * sizeof(u32)) {
-        pid = in.r32();
-        if (pid) return st::SUCCESS;
-    }
-    if (fd >= 0) ::close(fd);
-    fd = -1;
-    return in.ok && status != st::SUCCESS ? status : st::UNSUCCESSFUL;
-}
-
-NTSTATUS KernelClient::terminate_service(u32 pid) {
-    BufOut out;
-    out.w32(pid);
-    std::vector<u8> rsp;
-    call(Op::TerminateService, out.b, rsp);
-    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
-}
-
 NTSTATUS KernelClient::publish_host(u32 mask) {
     BufOut out;
     out.w32(mask);
     std::vector<u8> rsp;
     call(Op::PublishHost, out.b, rsp);
     return BufIn(rsp).r32();
-}
-
-NTSTATUS KernelClient::publish_service_state(u64 name, u32 mask) {
-    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull) || !mask || (mask & ~0x3ffu))
-        return st::INVALID_PARAMETER;
-    BufOut out;
-    out.w64(name);
-    out.w32(mask);
-    std::vector<u8> rsp;
-    call(Op::PublishServiceState, out.b, rsp);
-    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
-}
-
-NTSTATUS KernelClient::query_service_state(u64 name, u32& stamp, u32& mask, int event_fd) {
-    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull)) return st::INVALID_PARAMETER;
-    BufOut out;
-    out.w64(name);
-    std::vector<u8> rsp;
-    call(Op::QueryServiceState, out.b, rsp, event_fd >= 0 ? event_fd : -1);
-    BufIn in(rsp);
-    auto status = in.r32();
-    if (!in.ok || !ok(status)) return in.ok && in.at == in.n ? status : st::UNSUCCESSFUL;
-    if (in.n - in.at != 2 * sizeof(u32)) return st::UNSUCCESSFUL;
-    stamp = in.r32();
-    mask = in.r32();
-    return in.ok ? status : st::UNSUCCESSFUL;
-}
-
-NTSTATUS KernelClient::unwatch_service_state(u64 name) {
-    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull)) return st::INVALID_PARAMETER;
-    BufOut out;
-    out.w64(name);
-    std::vector<u8> rsp;
-    call(Op::UnwatchServiceState, out.b, rsp);
-    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
 }
 
 AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::string& kind) {
@@ -438,7 +336,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
 }
 
 NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, u64 pp, u64 arena_base,
-                                         u64 arena_size) {
+                                         u64 arena_size, int* shutdown_fd) {
     BufOut o;
     o.w64(proc_obj);
     o.w64(peb);
@@ -447,7 +345,7 @@ NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, 
     o.w64(arena_base);
     o.w64(arena_size);
     std::vector<u8> rsp;
-    call(Op::SetProcessReady, o.b, rsp);
+    call(Op::SetProcessReady, o.b, rsp, -1, shutdown_fd);
     BufIn in(rsp);
     return in.r32();
 }

@@ -2,10 +2,6 @@
 #include <sys/prctl.h>
 
 namespace nt::server {
-int Server::spawn_host(Identity id_kind, u64 pid, u64 auth) {
-    return spawn_detached(kind(id_kind), pid, auth);
-}
-
 static pid_t fork_detached(int output = -1, int input = -1) {
     auto parent = ::getpid();
     auto child = ::fork();

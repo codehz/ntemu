@@ -444,9 +444,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             if (type == ObjType::Token && is_authority(src) && is_logon(dst)) {
                 auto token = std::static_pointer_cast<IssuedToken>(ss.find_object(entry.objid));
-                auto snapshot = std::make_shared<const LogonToken>(token->data);
-                if (auto rid = snapshot->service_account()) service_logons[rid - 19] = std::move(snapshot);
-                else candidate = std::move(snapshot);
+                if (!token->data.service_account()) candidate = std::make_shared<const LogonToken>(token->data);
             }
             if (options & 1) source->second->transfers.revoke(ss, src, handle, source->second->handle_epoch);
             auto o = wire::success(wire::DuplicateReply{wire::Handle{h}});

@@ -25,7 +25,6 @@ with tempfile.TemporaryDirectory() as tmp:
     sock, log = root / 'server.sock', root / 'server.log'
     env = dict(os.environ, NTEMU_INSTANCE=str(root / 'instance'),
                NTEMU_SERVER=str(sock), NTEMU_LOG='3')
-    env.pop('NTEMU_NATIVE_SCM', None)  # Exercise the server default.
     with log.open('wb') as output:
         server = subprocess.Popen([NTEMU, '--server', sock], env=env, stderr=output)
     anchor = None
@@ -72,7 +71,7 @@ with tempfile.TemporaryDirectory() as tmp:
         anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
         assert status('RpcEptMapper') == rpc
-        scm = int(re.search(rb'kind=System generation=\d+ pid=(\d+)', log.read_bytes())[1])
+        scm = int(re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[1])
         manager = child(scm)
         launcher = status('DcomLaunch')
         assert launcher != rpc

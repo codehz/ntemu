@@ -58,9 +58,7 @@ struct Server {
     std::map<Identity, Reservation> hosts;
     std::shared_ptr<const LogonToken> desktop_logon;
     std::shared_ptr<const LogonToken> candidate;
-    std::array<std::shared_ptr<const LogonToken>, 2> service_logons; // LocalService, NetworkService
     bool provisioning = false;
-    bool native_scm = true;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
     void ensure_desktop(Conn& conn);
@@ -71,14 +69,12 @@ struct Server {
     }
     NTSTATUS issue_logon(u64 pid, const LogonToken& data, u64& id);
     struct ServiceChild : HostSupervisor {
-        ServiceChild(u64 owner, int fd) : owner(owner), exit_fd(fd) {}
+        explicit ServiceChild(u64 owner) : owner(owner) {}
         u64 owner;
-        int exit_fd;
         u64 snapshot_id = 0; // Per service process, not its account's shared logon token ID.
         std::u16string name;
     };
     std::map<u64, ServiceChild> services;
-    int service_control = -1;
     NsiChanges nsi_changes;
     void nsi_watch(Conn& conn, const NsiTable& table);
     void nsi_change(u64 listener, const NsiTable& table, std::span<const u8> key, u32 type);
@@ -89,14 +85,13 @@ struct Server {
         return pid && it != hosts.end() && it->second.pid == pid && !it->second.draining;
     }
     void publish_authority(Reservation& host);
-    void update_security_services();
     NTSTATUS register_security_provider(u64 pid, bool ksec);
     Clock::time_point service_deadline{};
     int service_drain_event = -1;
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
     void monitor_services(Clock::time_point now);
-    void service_state_unwatch_pid(u64 pid);
+    void begin_service_shutdown(Clock::time_point now);
     struct CsrHost : Reservation {
         u32 session_id = 0;
     };
@@ -116,7 +111,6 @@ struct Server {
     NTSTATUS bootstrap(Conn&, const std::u16string&, u64);
     Clock::time_point monitor_host(Reservation&, Clock::time_point now);
     std::string system_root;
-    int spawn_host(Identity, u64 pid, u64 auth);
     Kernel& k = kernel();
     void handle_job(Conn& conn, BufIn& in);
     NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);
@@ -133,10 +127,6 @@ struct Server {
     void sample_retention(u64 pid, const KernelState::ExitIo& io);
 
     ~Server() {
-        for (auto& [name, subs] : ss.service_state_subs)
-            for (auto& [pid, fd] : subs) if (fd >= 0) ::close(fd);
-        ss.service_state_subs.clear();
-        ss.service_states.clear();
         if (stats) std::fclose(stats);
         if (epoll_fd >= 0) ::close(epoll_fd);
         if (timer_fd >= 0) ::close(timer_fd);
@@ -192,7 +182,6 @@ struct Server {
     NTSTATUS bind_user(ProcState& child, ProcState* parent, Thread* creator, Thread& initial);
     void handle_user(Conn& conn, BufIn& in);
     void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
-    void handle_service_state(Conn& conn, Op op, BufIn& in, int in_fd);
     void handle_trace(Conn& conn, BufIn& in, int in_fd);
     void handle_wnf(Conn& conn, BufIn& in, int in_fd);
 

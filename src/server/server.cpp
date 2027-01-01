@@ -47,61 +47,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             return handle_wnf(conn, in, in_fd);
         case Op::Trace:
             return handle_trace(conn, in, in_fd);
-        case Op::PublishServiceState:
-        case Op::QueryServiceState:
-        case Op::UnwatchServiceState:
-            return handle_service_state(conn, op, in, in_fd);
-        case Op::ServiceDemand: {
-            if (in_fd >= 0) ::close(in_fd);
-            auto slot = in.r32();
-            if (!in.ok || in.n != in.at || slot > std::size(service_interfaces) || in_fd >= 0)
-                return reply_status(conn, st::INVALID_PARAMETER);
-            if (!conn.pid || stopping_services()) return reply_status(conn, st::ACCESS_DENIED);
-            const auto& scm = hosts[Identity::System];
-            // Dynamic demands originate on an authenticated EPM connection.
-            if (!slot) {
-                if (!conn.host_socket || !is_scm(conn) || scm.ready) return reply_status(conn, st::ACCESS_DENIED);
-            } else if (!scm.ready || scm.draining || !service_interfaces[slot - 1].port) {
-                return reply_status(conn, st::ACCESS_DENIED);
-            }
-            int pair[2];
-            if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
-                return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-            if (!slot) {
-                close_fd(service_control);
-                service_control = pair[1];
-            } else if (native_scm) {
-                // Native SCM owns demand start. Only report an already published
-                // endpoint belonging to a live worker of this SCM generation.
-                auto& service = service_interfaces[slot - 1];
-                std::shared_ptr<Object> obj;
-                std::u16string path = service.port;
-                if (ok(k.ns().resolve(path, true, true, obj)) && obj) {
-                    for (auto& [pid, worker] : services) {
-                        if (worker.owner != scm.pid || !worker.ready || worker.name != service.name ||
-                            !owns_listener(obj->server_obj, pid)) continue;
-                        u32 owner = pid;
-                        ::send(pair[1], &owner, sizeof(owner), MSG_NOSIGNAL);
-                        break;
-                    }
-                }
-                ::close(pair[1]);
-            } else {
-                BufOut request;
-                request.raw(in.p, in.n);
-                bool queued = proto::send_message(service_control, op, request.b, pair[1]);
-                ::close(pair[1]);
-                if (!queued) {
-                    ::close(pair[0]);
-                    return reply_status(conn, st::UNSUCCESSFUL);
-                }
-            }
-            BufOut out;
-            out.w32(st::SUCCESS);
-            reply(conn, out, pair[0]);
-            ::close(pair[0]);
-            return;
-        }
         case Op::Atom: {
             if (in_fd >= 0) ::close(in_fd);
             auto it = ss.procs.find(conn.pid);
@@ -122,11 +67,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (status == st::SUCCESS || status == st::PENDING || status == st::BUFFER_TOO_SMALL) {
                 io.name.clear();
                 io.encode(out);
-            }
-            if (io.action == IpcAction::MapDemand && status == st::PENDING) {
-                reply(conn, out, fd);
-                ::close(fd);
-                return;
             }
             return reply(conn, out, status == st::PENDING ? fd : -1);
         }
@@ -417,11 +357,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ListProcesses:
         case Op::ProcessStatus:
         case Op::CreateProcess:
-        case Op::LaunchService:
-        case Op::TerminateService:
         case Op::Bootstrap:
-        case Op::LiveEndpoints:
-        case Op::WatchEndpoints:
         case Op::PublishHost:
         case Op::AttachProcess:
         case Op::SetProcessReady:
@@ -608,7 +544,6 @@ int run_server(const InstancePaths& paths) {
     auto* srv = new Server();
     srv->system_root = root;
     srv->provisioning = provisioning;
-    if (const char* mode = std::getenv("NTEMU_NATIVE_SCM")) srv->native_scm = std::strcmp(mode, "0") != 0;
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         ::close(lfd);
         ::unlink(socket_path.c_str());
@@ -832,23 +767,8 @@ int run_server(const InstancePaths& paths) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= grace) {
-                    // The built-in dispatcher consumes our stop notification.
-                    // Windows SCM has no such channel. Retire its reservation
-                    // first; monitor_services reaps only that generation.
-                    if (srv->native_scm && !srv->services.empty()) {
-                        auto& scm = srv->hosts[Identity::System];
-                        if (scm.child && !scm.draining) {
-                            scm.draining = true;
-                            scm.ready = false;
-                            scm.deadline = now2 + std::chrono::milliseconds(500);
-                            scm.terminate(SIGTERM);
-                        }
-                    }
                     if (!srv->services.empty()) {
-                        if (!srv->stopping_services()) {
-                            srv->service_deadline = now2 + std::chrono::seconds(2);
-                            srv->ss.invalidate_endpoints();
-                        }
+                        if (!srv->stopping_services()) srv->begin_service_shutdown(now2);
                         continue;
                     }
                     if (!running && !has_clients(true)) break;
@@ -856,7 +776,6 @@ int run_server(const InstancePaths& paths) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
                         host.ready = false;
-                        srv->ss.invalidate_endpoints();
                         host.deadline = now2 + std::chrono::milliseconds(500);
                         host.terminate(SIGTERM);
                     }
@@ -864,7 +783,6 @@ int run_server(const InstancePaths& paths) {
                         if (!host.child || host.draining) continue;
                         host.draining = true;
                         host.ready = false;
-                        srv->ss.invalidate_endpoints();
                         host.deadline = now2 + std::chrono::milliseconds(500);
                         host.terminate(SIGTERM);
                     }

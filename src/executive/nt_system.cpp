@@ -888,7 +888,7 @@ struct WnfState {
 struct WnfSubscription {
     u64 id;
     u32 mask, pending;
-    u32 stamp = 0; // Last delivered broker stamp for SCM (0x53434d00) names.
+    u32 stamp = 0; // Initial change stamp when attaching the process event to a system name.
 };
 std::unordered_map<u64, WnfSubscription> wnf_subscriptions;
 std::shared_ptr<Event> wnf_event;
@@ -939,7 +939,6 @@ NTSTATUS power_notification_name(u64 input, u32 size, u64 output, u32 capacity) 
     return st::SUCCESS;
 }
 
-bool is_scm_wnf(u64 name) { return (name >> 32) == proto::kServiceStateTag; }
 bool is_system_wnf(u64 name) { return (name >> 32) == proto::kTemporaryWnfTag; }
 
 }  // namespace
@@ -951,16 +950,9 @@ NTSYS(NtSetWnfProcessNotificationEvent) {
     std::lock_guard lk(wnf_mutex());
     if (wnf_event && wnf_event != event) return st::INVALID_PARAMETER;
     for (auto& [name, sub] : wnf_subscriptions) {
-        if (is_system_wnf(name)) {
-            status = wnf::subscribe(name, sub.mask, sub.stamp, sub.id, event->sync_fd);
-            if (!ok(status)) return status;
-            continue;
-        }
-        if (!is_scm_wnf(name)) continue;
-        u32 stamp, state;
-        status = client().query_service_state(name, stamp, state, event->sync_fd);
+        if (!is_system_wnf(name)) continue;
+        status = wnf::subscribe(name, sub.mask, sub.stamp, sub.id, event->sync_fd);
         if (!ok(status)) return status;
-        if (stamp != sub.stamp && (sub.mask & 1)) ntsync::event_set(event->sync_fd);
     }
     wnf_event = std::move(event);
     return st::SUCCESS;
@@ -981,26 +973,6 @@ NTSYS(NtSubscribeWnfStateChange) {
         *gp<u64>(c.arg(3)) = id;
         return st::SUCCESS;
     }
-    if (is_scm_wnf(name)) {
-        // The broker attaches (or replaces) this process's subscription and
-        // returns the current state in one step; a change after the attach
-        // signals the event fd, so no polling or second query is needed.
-        int event_fd = wnf_event ? wnf_event->sync_fd : -1;
-        u32 stamp = 0, state = 0;
-        NTSTATUS s = client().query_service_state(name, stamp, state, event_fd);
-        if (!ok(s)) return s;
-        auto& sub = wnf_subscriptions[name];
-        if (!sub.id) sub.id = wnf_next_name().fetch_add(1);
-        sub.mask = mask;
-        sub.pending = 0;
-        // Keep the caller's stamp as the delivery baseline: a broker stamp
-        // different from it is delivered by NtGetCompleteWnfStateSubscription.
-        sub.stamp = c.arg32(1);
-        *gp<u64>(c.arg(3)) = sub.id;
-        if (stamp != sub.stamp && (mask & 1) && wnf_event)
-            ntsync::event_set(wnf_event->sync_fd);
-        return st::SUCCESS;
-    }
     auto& sub = wnf_subscriptions[name];
     if (!sub.id) sub.id = wnf_next_name().fetch_add(1);
     sub.mask = mask;
@@ -1017,10 +989,6 @@ NTSYS(NtUnsubscribeWnfStateChange) {
     if (is_system_wnf(name)) {
         auto status = wnf::unsubscribe(name);
         if (!ok(status) && status != st::OBJECT_NAME_NOT_FOUND) return status;
-    }
-    if (is_scm_wnf(name) && wnf_event) {
-        NTSTATUS s = client().unwatch_service_state(name);
-        if (!ok(s)) return s;
     }
     return wnf_subscriptions.erase(name) ? st::SUCCESS : st::NOT_FOUND;
 }
@@ -1049,19 +1017,6 @@ NTSYS(NtGetCompleteWnfStateSubscription) {
         if (is_system_wnf(name)) {
             has_system = true;
             continue;
-        }
-        if (is_scm_wnf(name)) {
-            if (!(sub.mask & 1)) continue;
-            u32 stamp, state;
-            NTSTATUS s = client().query_service_state(name, stamp, state);
-            if (!ok(s)) return s;
-            if (stamp == sub.stamp) continue;
-            if (size < sizeof(Delivery) + 4) return st::BUFFER_TOO_SMALL;
-            Delivery d{sub.id, name, stamp, 4, 1, {}, sizeof(Delivery)};
-            std::memcpy(gp<void>(out), &d, sizeof(d));
-            std::memcpy(gp<void>(out + sizeof(d)), &state, 4);
-            sub.stamp = stamp;
-            return st::SUCCESS;
         }
         if (sub.pending) {
             Delivery d{sub.id, name, 0, 0, sub.pending, {}, sizeof(Delivery)};
@@ -1105,7 +1060,6 @@ NTSYS(NtDeleteWnfStateName) {
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
     if (is_system_wnf(name)) return wnf::remove(name, false);
-    if (is_scm_wnf(name)) return st::ACCESS_DENIED; // SCM-owned names are read-only here.
     std::lock_guard lk(wnf_mutex());
     if (!wnf_states().erase(name)) return st::OBJECT_NAME_NOT_FOUND;
     wnf_notify(name, 2);
@@ -1120,7 +1074,6 @@ NTSYS(NtDeleteWnfStateData) {
         if (c.arg(1)) return st::INVALID_PARAMETER;
         return wnf::remove(name, true);
     }
-    if (is_scm_wnf(name)) return st::ACCESS_DENIED;
     std::lock_guard lk(wnf_mutex());
     auto it = wnf_states().find(name);
     if (it == wnf_states().end()) return st::OBJECT_NAME_NOT_FOUND;
@@ -1135,7 +1088,6 @@ NTSYS(NtUpdateWnfStateData) {
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
     if (is_system_wnf(name)) return wnf::update(c, name);
-    if (is_scm_wnf(name)) return st::ACCESS_DENIED;
     u64 buf = c.arg(1);
     u32 len = c.arg32(2);
     if (len && (!buf || !AddressSpace::get().readable(buf, len))) return st::ACCESS_VIOLATION;
@@ -1158,19 +1110,6 @@ NTSYS(NtQueryWnfStateData) {
     u64 size_ptr = c.arg(5);
     if (!size_ptr || !AddressSpace::get().writable(size_ptr, 4)) return st::ACCESS_VIOLATION;
     if (stamp_ptr && !AddressSpace::get().writable(stamp_ptr, 4)) return st::ACCESS_VIOLATION;
-    if (is_scm_wnf(name)) {
-        // Read-only broker view: a DWORD service-state mask plus its stamp.
-        u32 stamp = 0, state = 0;
-        NTSTATUS s = client().query_service_state(name, stamp, state, -1);
-        if (!ok(s)) return s;
-        u32 capacity = *gp<u32>(size_ptr);
-        *gp<u32>(size_ptr) = 4;
-        if (stamp_ptr) *gp<u32>(stamp_ptr) = stamp;
-        if (capacity < 4) return st::BUFFER_TOO_SMALL;
-        if (!buf || !AddressSpace::get().writable(buf, 4)) return st::ACCESS_VIOLATION;
-        std::memcpy(gp<void>(buf), &state, 4);
-        return st::SUCCESS;
-    }
     std::lock_guard lk(wnf_mutex());
     auto it = wnf_states().find(name);
     if (it == wnf_states().end()) return st::OBJECT_NAME_NOT_FOUND;

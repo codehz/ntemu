@@ -43,7 +43,6 @@ struct LogonToken {
     ExtraServiceSids extra_sids{};
     TokenRestrictions restrictions{};
 
-    // System has a permanent session; it is not a slot in service_logons.
     bool system_account() const {
         constexpr u8 system[] = {1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0};
         return kind == 1 && authentication_id == 0x3e7 && !std::memcmp(sid, system, sizeof(system));

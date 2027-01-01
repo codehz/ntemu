@@ -332,6 +332,7 @@ struct ProcState {
         if (epoch_fd >= 0) ::close(epoch_fd);
         if (ready_fd >= 0) ::close(ready_fd);
         if (proc_pidfd >= 0) ::close(proc_pidfd);
+        if (shutdown_fd >= 0) ::close(shutdown_fd);
         for (auto& [tid, fd] : thread_pidfds)
             if (fd >= 0) ::close(fd);
         for (auto& [tid, gate] : thread_gates) {
@@ -357,6 +358,7 @@ struct ProcState {
     bool ready = false;
     int ready_fd = -1;
     int proc_pidfd = -1;
+    int shutdown_fd = -1; // One-shot console control channel bound to this process.
     u64 boot_pp = 0;
     std::vector<InheritedHandle> inherited;
     ProcessHandleIndex transfers;
@@ -575,8 +577,6 @@ public:
 // Machine-wide resources, shared by all NT sessions in this instance.
 struct KernelState : ObjectStore {
     SessionManager sessions;
-    int endpoint_event = -1;
-    void invalidate_endpoints();
     bool request_exit(ProcState& ps, u32 status, bool kill_host);
     void mark_exited(ProcState& ps) {
         ps.exited = true;
@@ -596,7 +596,6 @@ struct KernelState : ObjectStore {
         }
         session.user_table->release_process(ps.proc->pid);
         session.atoms().release_process(ps.proc->pid);
-        if (!ps.system_kind.empty()) invalidate_endpoints();
     }
     struct Endpoint;
     std::map<u64, std::shared_ptr<Endpoint>> ipc_ports;
@@ -614,11 +613,6 @@ struct KernelState : ObjectStore {
     Clock::time_point expire_timers(Clock::time_point now);
     struct FileCompletion { u64 port, key; };
     std::map<u64, FileCompletion> file_completions;
-    // SCM-published, read-only service-state WNF values (name -> mask/stamp).
-    // Subscriptions map name -> guest pid -> server-owned ntsync event fd.
-    struct ServiceStateEntry { u32 mask = 0, stamp = 0; };
-    std::map<u64, ServiceStateEntry> service_states;
-    std::map<u64, std::map<u64, int>> service_state_subs;
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
     FileWorker files;

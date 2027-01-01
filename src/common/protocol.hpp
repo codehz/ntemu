@@ -76,12 +76,8 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 40; // Effective account on file opens and renames.
+constexpr u32 kProtocolVersion = 41; // Native service manager; SetProcessReady can return a shutdown channel.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
-constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
-constexpr size_t kMaxServiceStates = 256;
-constexpr size_t kMaxServiceStateSubscriptions = 1024;
-constexpr size_t kMaxServiceStateSubscriptionsPerProcess = 64;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
@@ -164,12 +160,6 @@ enum class Op : u32 {
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
-    // Empty request: status, live listener mask.
-    LiveEndpoints = 89,
-    // Empty SCM request: status, u32 drain flag, (u32 pid, u64 generation) per endpoint and one eventfd.
-    WatchEndpoints = 92,
-    LaunchService = 93,     // SCM: name, image, arguments, account RID, SID type, count, extra names -> status, pid, exit fd
-    TerminateService = 94,  // SCM: guest pid -> status
     SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
     GetConsole = 96,        // guest pid -> status, socket bytes on success
     UserObject = 97,        // UserOp, server object, access, name, thread id
@@ -206,11 +196,7 @@ enum class Op : u32 {
     ReadLogon = 129,
     EnsureDesktop = 130,
     SetTokenPolicy = 131,
-    ServiceDemand = 132, // slot 0: SCM listen; dynamic map triggers are broker-only
     NsiWatch = 133, // NSI device: module/table -> subscription lifetime fd
-    PublishServiceState = 134, // SCM only: u64 WNF name, u32 SERVICE_NOTIFY mask -> status
-    QueryServiceState = 135, // u64 WNF name (+ optional ntsync event fd via SCM_RIGHTS) -> status, u32 stamp, u32 mask
-    UnwatchServiceState = 136, // u64 WNF name -> status
     OpenPipeDirectory = 137, // name, disposition, default DACL, optional SD -> status, id, information
     BindPackage = 138, // 40-byte package SID, six held object IDs -> status; acquire one reference each
     QueryServiceToken = 139, // held process object -> status, primary token snapshot (no handle)

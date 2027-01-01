@@ -223,7 +223,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
             if (!matches(sender)) {
                 // KernelBase probes the registry under the service token while
                 // completing CreateProcessAsUser. Match its own live child.
-                if (!srv.native_scm || !srv.is_scm(conn) || !std::ranges::any_of(srv.services, [&](const auto& worker) {
+                if (!srv.is_scm(conn) || !std::ranges::any_of(srv.services, [&](const auto& worker) {
                     if (worker.second.owner != conn.pid) return false;
                     auto it = srv.ss.procs.find(worker.first);
                     if (it == srv.ss.procs.end() || it->second->exited || it->second->draining || !matches(*it->second)) return false;
