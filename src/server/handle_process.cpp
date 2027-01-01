@@ -874,11 +874,25 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            const bool native = primary.handle != 0;
-            if (native || (native_scm && is_scm(conn))) {
-                if (!native_scm || !native || !is_scm(conn) || filter || !inh.empty() || stopping_services() ||
+            const bool native = native_scm && is_scm(conn);
+            if (primary.handle || native) {
+                if (!native || filter || !inh.empty() || stopping_services() ||
                     !image.starts_with(u"\\??\\") || !service_image(image.substr(4)))
                     return reply_status(conn, st::ACCESS_DENIED);
+                image.erase(0, 4);
+                service = true;
+            }
+            if (native && !primary.handle) {
+                // Plain LocalSystem services use CreateProcess rather than
+                // CreateProcessAsUser. Inherit the authenticated SCM primary;
+                // this grants no service SID or fixed RPC listener identity.
+                const auto& parent = *ss.procs.at(conn.pid);
+                if (!parent.logon || !parent.logon->system_account() || parent.logon->session)
+                    return reply_status(conn, st::ACCESS_DENIED);
+                account = 18;
+                service_token = parent.logon;
+                default_dacl = parent.default_dacl;
+            } else if (native) {
                 const auto& handles = ss.procs.at(conn.pid)->transfers.all();
                 auto it = handles.find(primary.handle);
                 if (it == handles.end() || !(it->second.access & 1)) return reply_status(conn, st::ACCESS_DENIED);
@@ -896,8 +910,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 token->privileges = primary.privileges;
                 service_token = std::move(token);
                 default_dacl = issued.default_dacl;
-                image.erase(0, 4);
-                service = true;
                 // Never derive fixed endpoint ownership from -k or a guest-supplied name.
                 if (upcase(image) == u"C:\\WINDOWS\\SYSTEM32\\SVCHOST.EXE") {
                     for (auto& iface : service_interfaces) {

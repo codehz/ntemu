@@ -8,6 +8,8 @@
 #include <cstring>
 #include <fstream>
 #include <sys/stat.h>
+#include <filesystem>
+#include <set>
 
 namespace nt::cm {
 namespace {
@@ -143,6 +145,81 @@ bool Tree::matches_identity(std::span<const u8> saved) const {
         start = offset + 24;
     }
     return saved.empty();
+}
+
+// The SOFTWARE hive describes a complete installation. EventAggregation
+// binds to advertised background brokers while SCM holds its configuration
+// lock. Only project an object out of the image catalog when its installed
+// RPC trigger identifies a System32 ServiceDll that is actually absent.
+// Do not touch service definitions, TriggerInfo, ACLs, or the journal.
+void Tree::project_brokers(const std::string& root) {
+    u64 catalog, services;
+    if (!ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\BackgroundModel\\Brokers", 0, catalog)) ||
+        !ok(resolve(kMachine, u"SYSTEM\\CurrentControlSet\\Services", 0, services))) return;
+    // Inspect raw NK/VK records, without materializing every service's SD
+    // and enumeration index on every registry cold start.
+    auto* view = hive(services);
+    HiveKey entries;
+    if (!view || !ok(view->key(static_cast<u32>(services), entries))) return;
+    constexpr NameView broker_rpc = u"D09BDEB5-6171-4A34-BFE2-06FA82652568:";
+    constexpr NameView system32 = u"%SYSTEMROOT%\\SYSTEM32\\";
+    auto text = [&](u32 key, NameView name) -> std::u16string {
+        HiveValue v;
+        if (!ok(view->find_value(key, name, v)) || v.data.empty() || v.data.size() % 2) return {};
+        // Trigger strings are REG_BINARY with a separate DataType field.
+        if (name == u"Data0" ? v.type != 3 : (v.type != 1 && v.type != 2)) return {};
+        std::u16string s(v.data.size() / 2, 0);
+        std::memcpy(s.data(), v.data.data(), v.data.size());
+        if (s.back() == 0) s.pop_back();
+        return fold(s);
+    };
+    auto dword = [&](u32 key, NameView name, u32 expected) {
+        HiveValue v;
+        return ok(view->find_value(key, name, v)) && v.type == 4 && v.data.size() == sizeof(expected) &&
+               !std::memcmp(v.data.data(), &expected, sizeof(expected));
+    };
+    std::map<std::u16string, std::vector<std::u16string>> owners;
+    for (u32 i = 0; i < entries.meta.subkeys; ++i) {
+        u32 service, triggers;
+        if (!ok(view->child(static_cast<u32>(services), i, service))) return;
+        auto status = view->find_child(service, u"TriggerInfo", triggers);
+        if (status == st::OBJECT_NAME_NOT_FOUND) continue;
+        HiveKey list;
+        if (!ok(status) || !ok(view->key(triggers, list))) return;
+        for (u32 j = 0; j < list.meta.subkeys; ++j) {
+            u32 trigger;
+            if (!ok(view->child(triggers, j, trigger))) return;
+            if (!dword(trigger, u"Type", 6) || !dword(trigger, u"Action", 1) || !dword(trigger, u"DataType0", 2)) continue;
+            auto spec = text(trigger, u"Data0");
+            if (!spec.starts_with(broker_rpc) || spec.size() != broker_rpc.size() + 36) continue;
+            auto name = u"{" + spec.substr(broker_rpc.size()) + u"}";
+            u64 registration;
+            if (!ok(child(catalog, name, registration))) continue;
+            u32 params;
+            auto dll = ok(view->find_child(service, u"Parameters", params)) ? text(params, u"ServiceDll") : std::u16string{};
+            if (!dll.starts_with(system32)) dll.clear();
+            else dll.erase(0, system32.size());
+            if (!dll.ends_with(u".DLL") || dll.find_first_not_of(u"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != dll.npos)
+                dll.clear();
+            owners[name].push_back(std::move(dll));
+        }
+    }
+    if (owners.empty()) return;
+    std::error_code ec;
+    std::set<std::u16string> files;
+    std::filesystem::directory_iterator it(root + "/Windows/System32", ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const auto filename = it->path().filename().string();
+        if (filename.size() < 4 || filename.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != filename.npos)
+            continue;
+        auto leaf = fold(std::u16string(filename.begin(), filename.end()));
+        if (leaf.ends_with(u".DLL")) files.insert(std::move(leaf));
+    }
+    if (ec) return;
+    for (const auto& [name, dlls] : owners) {
+        if (std::ranges::all_of(dlls, [&](const auto& dll) { return !dll.empty() && !files.contains(dll); }))
+            baseline_.at(catalog).children[name] = 0;
+    }
 }
 
 NTSTATUS Tree::init(const std::string& root) {
@@ -303,6 +380,8 @@ NTSTATUS Tree::init(const std::string& root) {
             }
         }
     }
+
+    project_brokers(root);
 
     // If the image has no user profile hive, expose a minimal empty Software key.
     if (!hives_.contains(static_cast<u32>(HiveId::User))) {

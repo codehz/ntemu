@@ -72,6 +72,7 @@ private:
     std::unordered_map<u64, Index> cache_;
     u64 next_ = 1ull << 62, session_ = 2ull << 62;
     u64 system_ = 0, alias_ = 0;
+    void project_brokers(const std::string& root);
     std::u16string fold(NameView name) const;
     HiveView* hive(u64 id) const;
     NTSTATUS node(u64 id, const Delta*& out) const;

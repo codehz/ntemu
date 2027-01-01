@@ -35,7 +35,8 @@ run_client 'service_pe shared ok' S
 
 # Only the built-in SCM shares live config across independent server caches,
 # implements this idle-stop policy and leaves NSI unstarted for reconfiguration.
-export NTEMU_NATIVE_SCM=0
+instance=$work/builtin
+export NTEMU_NATIVE_SCM=0 NTEMU_INSTANCE="$instance"
 python3 - "$ntemu" "$client" "$work" <<'PY'
 import os
 from pathlib import Path
@@ -124,8 +125,9 @@ def lifecycle(stuck):
 
 try:
     shutdown()  # Basic case must also release its server.
-    if (root / 'service.failure').exists():
-        raise RuntimeError((root / 'service.failure').read_text())
+    failure = work / 'instance' / 'rootfs' / 'service.failure'
+    if failure.exists():
+        raise RuntimeError(failure.read_text())
     lifecycle(False)
     lifecycle(True)
 except Exception:

@@ -277,17 +277,21 @@ void mainCRTStartup(void) {
         fail("WaitServiceState RUNNING after stop should time out", GetLastError());
     CHECK(DeleteService(service));
     CHECK(CloseServiceHandle(service));
-    if (OpenServiceW(scm, name, 4) || GetLastError() != 1072) fail("not marked for deletion", GetLastError());
+    // Win11 still permits query handles while deletion is pending. The
+    // service name must stay reserved until the last handle closes.
+    if (CreateServiceW(scm, name, display, 4, type, 3, 1, L"C:\\service_pe.exe", 0, 0, 0, L"LocalSystem", 0) ||
+        GetLastError() != 1072) fail("not marked for deletion", GetLastError());
     CHECK(CloseServiceHandle(observer));
     for (unsigned i = 0; ; ++i) {
         HANDLE found = OpenServiceW(scm, name, 4);
         if (found) {
             CHECK(CloseServiceHandle(found));
-            fail("deleted service still opens", 0);
+            if (i == 100) fail("deleted service still opens", 0);
+        } else {
+            DWORD error = GetLastError();
+            if (error == 1060) break; // ERROR_SERVICE_DOES_NOT_EXIST
+            if (error != 1072 || i == 100) fail("OpenServiceW after deletion", error);
         }
-        DWORD error = GetLastError();
-        if (error == 1060) break; // ERROR_SERVICE_DOES_NOT_EXIST
-        if (error != 1072 || i == 100) fail("OpenServiceW after deletion", error);
         Sleep(25); // Dispatcher may still be exiting while marked for deletion.
     }
     CHECK(CloseServiceHandle(scm));
