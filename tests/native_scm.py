@@ -71,6 +71,11 @@ with tempfile.TemporaryDirectory() as tmp:
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
+        # Exercise DHCP stop/restart without a running dependent. The
+        # on-demand WinHttpAutoProxySvc can now start during boot and
+        # rejects STOP. Omit its DLL only in this stopped disposable copy;
+        # the first boot and the proxy lifecycle tests use the full image.
+        (instance / 'rootfs/Windows/System32/winhttp.dll').rename(root / 'winhttp.dll')
         server = boots.enter_context(runtime(instance, env=env))
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
