@@ -1,4 +1,3 @@
-#include <unistd.h>
 #include <atomic>
 #include <map>
 #include "abi/callbacks.hpp"
@@ -258,9 +257,7 @@ u64 receive(Call& c, bool blocking) {
             return !blocking || m.message != 0x12;
         }
         if (!blocking) return 0;
-        auto result = wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd);
-        if (fd >= 0) ::close(fd);
-        if (result) return error;
+        if (wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd)) return error;
     }
 }
 
@@ -301,9 +298,7 @@ u64 message_wait(Call& c, u32 count, u64 handles, u32 timeout, u32 wake, u32 fla
     int fd;
     auto reply = client().user_queue({QueueOp::Arm, 0, wake, 0, flags}, &fd);
     if (!ok(reply.status)) return fail(8, UINT32_MAX);
-    auto result = wait_user_messages(c, count, handles, timeout, flags, fd);
-    if (fd >= 0) ::close(fd);
-    return result;
+    return wait_user_messages(c, count, handles, timeout, flags, fd);
 }
 
 NTSYS(NtUserMsgWaitForMultipleObjectsEx) {

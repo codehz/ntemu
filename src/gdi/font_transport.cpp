@@ -40,9 +40,9 @@ bool readable() {
 void* receive_view(size_t size, int prot) {
     int fd = -1;
     proto::Op op;
-    std::vector<u8> body;
+    std::span<const u8> body;
     void* view = MAP_FAILED;
-    if (readable() && proto::recv_message(channel, op, body, fd) && op == proto::Op::ConnectFont && fd >= 0)
+    if (readable() && proto::recv_message(channel, op, body, fd, {}) && op == proto::Op::ConnectFont && fd >= 0)
         view = mmap(nullptr, size, prot, MAP_SHARED, fd, 0);
     if (fd >= 0) close(fd);
     return view == MAP_FAILED ? nullptr : view;

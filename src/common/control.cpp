@@ -128,8 +128,18 @@ bool receive(int sock, Packet& out, int flags) {
     // Even a zero-length or truncated record can install SCM_RIGHTS. Adopt
     // every descriptor before validating the record or allocating its body.
     for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+        size_t offset = reinterpret_cast<const char*>(c) - control;
+        if (c->cmsg_len < CMSG_LEN(0) || c->cmsg_len > msg.msg_controllen - offset) {
+            errno = EPROTO;
+            return false;
+        }
         if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
         size_t bytes = c->cmsg_len - CMSG_LEN(0);
+        if (bytes % sizeof(int) != 0) {
+            errno = EPROTO;
+            return false;
+        }
+        if (!bytes) continue;
         size_t first = packet.fds.size();
         packet.fds.resize(first + bytes / sizeof(int));
         std::memcpy(packet.fds.data() + first, CMSG_DATA(c), bytes);

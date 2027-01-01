@@ -63,13 +63,10 @@ void publish_io(File& file, IoCompletion request, IoDisposition disposition, NTS
             if (targets.thread) enqueue_apc(*targets.thread, apc);
         } else if (auto thread = thread_ref()) enqueue_apc(*thread, apc);
     }
-    if (request.port) {
+    if (request.port && (!pending || attach_pending_io(targets.pid, targets.auth))) {
         auto& c = client();
-        if (!pending || ok(c.attach_factory(targets.pid, targets.auth))) {
-            c.post_completion(request.port, CompletionPacket{request.key, request.context, {status, info}});
-            c.release_object(request.port);
-        }
-        if (pending) c.disconnect();
+        CompletionPacket packet{request.key, request.context, {status, info}};
+        c.post_completion(request.port, packet, true);
     }
 }
 

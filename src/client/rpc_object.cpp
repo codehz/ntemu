@@ -14,15 +14,15 @@ using proto::BufOut;
 using proto::Op;
 
 NameInfo KernelClient::name_request(Op op, const BufOut& request) {
-    if (request.b.size() + 8 > proto::kMaxMessage) {
+    if (request.b.size() > proto::kMaxPayload) {
         NameInfo error;
         error.status = st::NAME_TOO_LONG;
         return error;
     }
-    std::vector<u8> rsp;
-    call(op, request.b, rsp);
-    BufIn in(rsp);
+    std::span<const u8> rsp;
     NameInfo ni;
+    call(op, request.b, rsp, -1, &ni.sync_fd);
+    BufIn in(rsp);
     ni.status = in.r32();
     if (!ok(ni.status)) return ni;
     ni.objid = in.r64();
@@ -33,11 +33,11 @@ NameInfo KernelClient::name_request(Op op, const BufOut& request) {
     return ni;
 }
 
-NameInfo KernelClient::lookup_name(const std::u16string& name, u32 flags, bool follow_final) {
+NameInfo KernelClient::lookup_name(const std::u16string& name, u32 flags, bool follow_final, bool sync) {
     BufOut o;
     o.wstr(name);
     o.w32(flags);
-    o.w8(follow_final);
+    o.w8(follow_final | (sync << 1));
     return name_request(Op::LookupName, o);
 }
 
@@ -45,7 +45,7 @@ void KernelClient::release_object(u64 objid) {
     if (!objid) return;
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ReleaseObject, o.b, rsp);
 }
 
@@ -57,7 +57,7 @@ NTSTATUS KernelClient::file_completion(u64 file, u32 cls, u64& port, u64& key) {
         out.w64(port);
         out.w64(key);
     }
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::FileCompletion, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -71,7 +71,7 @@ NTSTATUS KernelClient::file_completion(u64 file, u32 cls, u64& port, u64& key) {
 NTSTATUS KernelClient::object_counts(u64 id, u32& handles, u32& pointers) {
     BufOut o;
     o.w64(id);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ObjectCounts, o.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -88,7 +88,7 @@ std::vector<u64> KernelClient::list_transfers() {
     do {
         BufOut o;
         o.w64(cursor);
-        std::vector<u8> rsp;
+        std::span<const u8> rsp;
         call(Op::ListTransfers, o.b, rsp);
         BufIn in(rsp);
         cursor = in.r64();
@@ -123,7 +123,7 @@ NTSTATUS KernelClient::acquire_object(u64 objid) {
     if (!objid) return st::SUCCESS;
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::AcquireObject, o.b, rsp);
     BufIn in(rsp);
     return in.r32();
@@ -136,7 +136,7 @@ NameInfo KernelClient::create_directory(const std::u16string& name, u32 flags, c
     o.w32(flags);
     o.w64(shadow);
     restrictions_wire::put_dacl(o, cm::effective_subject().default_dacl);
-    if (o.b.size() + security.size() > proto::kMaxMessage - 8) {
+    if (o.b.size() + security.size() > proto::kMaxPayload) {
         NameInfo invalid{};
         invalid.status = st::INVALID_PARAMETER;
         return invalid;
@@ -160,7 +160,7 @@ std::vector<DirEntry> KernelClient::list_directory(u64 objid, NTSTATUS& status) 
         BufOut o;
         o.w64(objid);
         o.w32(static_cast<u32>(out.size()));
-        std::vector<u8> rsp;
+        std::span<const u8> rsp;
         call(Op::ListDirectory, o.b, rsp);
         BufIn in(rsp);
         status = in.r32();
@@ -183,7 +183,7 @@ std::vector<DirEntry> KernelClient::list_directory(u64 objid, NTSTATUS& status) 
 DescribeInfo KernelClient::describe_object(u64 objid) {
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int fd = -1;
     call(Op::DescribeObject, o.b, rsp, -1, &fd);
     BufIn in(rsp);

@@ -85,10 +85,8 @@ bool Server::dispatch_control(int fd, int listener, bool& shutdown) {
         ucred peer{};
         socklen_t len = sizeof(peer);
         if (::getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &len) || peer.uid != getuid()) ::close(client);
-        else {
-            controls.insert(client);
-            watch_fd(client);
-        }
+        else if (watch_fd(client)) controls.insert(client);
+        else ::close(client);
         return true;
     }
     if (!controls.erase(fd)) return false;

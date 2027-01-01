@@ -165,36 +165,29 @@ static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Reques
     u32 flags = handle_attributes(attrs);
     auto ni = request(path, flags);
     if (!ok(ni.status)) return ni.status;
-    if (ni.kind != static_cast<u32>(type)) {
+    auto fail = [&](NTSTATUS status) {
+        if (ni.sync_fd >= 0) ::close(ni.sync_fd);
         client().release_object(ni.objid);
-        return st::OBJECT_TYPE_MISMATCH;
-    }
+        return status;
+    };
+    if (ni.kind != static_cast<u32>(type)) return fail(st::OBJECT_TYPE_MISMATCH);
     u32 granted = access;
     if (type == ObjType::Event && create && ni.status == st::SUCCESS) {
         // Creation grants the initial handle before applying its DACL to opens.
         granted = cm::map_access(access, cm::event_mapping);
         if (granted & ~0x021f0003u) {
-            client().release_object(ni.objid);
-            return (granted & 0x01000000) ? st::PRIVILEGE_NOT_HELD : st::ACCESS_DENIED;
+            return fail((granted & 0x01000000) ? st::PRIVILEGE_NOT_HELD : st::ACCESS_DENIED);
         }
         if (granted & 0x02000000) granted = cm::event_mapping.all;
     } else if (type == ObjType::Event) {
-        s = client().check_object_access(ni.objid, access, granted);
-        if (!ok(s)) {
-            client().release_object(ni.objid);
-            return s;
-        }
+        s = client().check_object_access(ni.objid, access, granted, &ni.sync_fd);
+        if (!ok(s)) return fail(s);
     }
-    int fd;
-    s = client().get_sync_fd(ni.objid, fd);
-    if (!ok(s)) {
-        client().release_object(ni.objid);
-        return s;
-    }
+    if (ni.sync_fd < 0) return fail(st::NOT_SUPPORTED);
     std::shared_ptr<Object> obj;
     if constexpr (std::is_same_v<T, Object>) obj = std::make_shared<Object>(type);
     else obj = std::make_shared<T>();
-    obj->sync_fd = fd;
+    obj->sync_fd = ni.sync_fd;
     obj->server_obj = ni.objid;
     obj->name = std::move(ni.canonical);
     *gp<u64>(c.arg(0)) = handles().insert(obj, granted, flags);
@@ -202,7 +195,7 @@ static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Reques
 }
 
 static NameInfo open_sync(const std::u16string& path, u32 flags) {
-    return client().lookup_name(path, flags);
+    return client().lookup_name(path, flags, true, true);
 }
 
 // ---- events --------------------------------------------------------------------------------

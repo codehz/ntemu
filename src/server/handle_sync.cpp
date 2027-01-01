@@ -27,7 +27,8 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
         o.w32(status);
         o.w64(id);
         o.wstr(name);
-        reply(conn, o);
+        const bool check_access = obj->type == ObjType::Event && status != st::SUCCESS;
+        reply(conn, o, check_access ? -1 : obj->sync_fd);
     };
     // Only a missing final component or an unnamed request needs a new sync fd.
     auto needs_create = [&](std::u16string& name, u32 flags, ObjType type) {
@@ -85,6 +86,8 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::ObjectSecurity: {
             u64 id = in.r64();
             u32 mode = in.r32();
+            const bool open_event = mode == 3;
+            if (open_event) mode = 0;
             u32 value = in.r32();
             u32 groups = in.r32();
             u32 privileges = in.r32();
@@ -107,6 +110,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
+            if (open_event && obj->type != ObjType::Event) return reply_status(conn, st::OBJECT_TYPE_MISMATCH);
             if (token && (!mode || (mode == 2 && !is_authority(conn.pid)))) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
@@ -129,7 +133,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 BufOut o;
                 o.w32(s);
                 if (ok(s)) o.w32(granted);
-                reply(conn, o);
+                reply(conn, o, open_event && ok(s) ? obj->sync_fd : -1);
             } else if (mode == 1) {
                 std::vector<u8> out;
                 s = cm::query_security(security, value, out);
@@ -412,11 +416,14 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 o.w32(outstanding);
             } else if (op == Op::PostCompletion) {
                 CompletionPacket p{in.r64(), in.r64(), {in.r64(), in.r64()}};
-                if (!in.ok) {
+                u64 release = in.r64();
+                if (!in.ok || in.at != in.n || release > 1) {
                     reply_status(conn, st::INVALID_PARAMETER);
                     break;
                 }
                 port.post(p);
+                // Drop the submission pin after posting, outside the port lock.
+                if (release) ss.release(conn.pid, id);
             } else if (op == Op::ObserveCompletion) {
                 std::lock_guard lk(port.mu);
                 if (port.edge < 0) port.edge = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);

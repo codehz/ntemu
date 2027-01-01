@@ -6,7 +6,7 @@ namespace nt {
 template<class Request> auto KernelClient::typed_call(const Request& request) {
     proto::BufOut out;
     wire::encode(out, request);
-    std::vector<u8> bytes;
+    std::span<const u8> bytes;
     int fd = -1;
     call(Request::op, out.b, bytes, -1, &fd);
     return wire::response<Request>(bytes, fd);

@@ -389,16 +389,20 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                 table.erase(it);
                 return reply_status(conn, st::SUCCESS);
             }
-            // Metadata fetches never duplicate descriptors. A cache miss supplies the expected
-            // object ID as well, so a stale handle cannot open a replacement section.
-            if (in.at != in.n) {
-                u64 id = in.r64();
-                if (!in.ok || id != entry.info.section_id) return reply_status(conn, st::INVALID_HANDLE);
-                return send_section_reply(conn, st::SUCCESS, id, *entry.section, true);
-            }
             out.w32(st::SUCCESS);
             put_bitmap(out, entry.info);
-            return reply(conn, out);
+            if (in.at == in.n) return reply(conn, out); // Validate an imported bitmap.
+
+            // Cache hints can suppress an fd, never select one. Both the metadata
+            // and the borrowed fd come from the same validated session entry.
+            u64 expected = in.r64();
+            if (!in.ok || (in.n - in.at) % sizeof(u64)) return reply_status(conn, st::INVALID_PARAMETER);
+            if (expected && expected != entry.info.section_id) return reply_status(conn, st::INVALID_HANDLE);
+            out.w64(entry.section->size);
+            while (in.at < in.n) {
+                if (in.r64() == entry.info.section_id) return reply(conn, out);
+            }
+            return reply(conn, out, entry.section->fd);
         }
         case Op::OpenSection: {
             std::u16string name = in.rstr();

@@ -120,6 +120,9 @@ NTSYS(NtUnlockFile) {
 static NTSTATUS check_range(const File& f, RangeOp op, u64 at, u32 len, u64 key, u64 iosb) {
     if (!f.server_obj || !len) return st::SUCCESS;
     if (key && !AddressSpace::get().readable(key, 4)) return st::ACCESS_VIOLATION;
+    // The acquire load is the range check, just like a server check before local I/O.
+    // Never bypass key validation or the server's overflow rejection.
+    if (len <= UINT64_MAX - at && handles().range_unlocked(f.server_obj)) return st::SUCCESS;
     NTSTATUS s = client().file_range(f.server_obj, op, at, len, key ? *gp<u32>(key) : 0);
     if (!ok(s)) put_iosb(iosb, s, 0);
     return s;

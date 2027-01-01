@@ -11,7 +11,7 @@ NTSTATUS call(const Request& request, Reply& reply, int event_fd) {
     const auto subject = capture ? effective_subject() : request.subject;
     if (!wire::encode(packet, request, subject) || (packet.storage >= 0 && event_fd >= 0))
         return st::INVALID_PARAMETER;
-    std::vector<u8> bytes;
+    std::span<const u8> bytes;
     int fd = -1;
     client().registry(packet.body.b, bytes, event_fd >= 0 ? event_fd : packet.storage, fd);
     return wire::decode(bytes, fd, reply);

@@ -139,7 +139,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             o.wstr(u1);
             o.wstr(u2);
             o.wstr(obj->name);
-            if (o.b.size() + 8 > proto::kMaxMessage) reply_status(conn, st::NAME_TOO_LONG);
+            if (o.b.size() > proto::kMaxPayload) reply_status(conn, st::NAME_TOO_LONG);
             else reply(conn, o, sendfd);
             if (close_fd && sendfd >= 0) ::close(sendfd);
             break;
@@ -178,15 +178,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::NOT_SUPPORTED);
                 break;
             }
-            int sendfd = ::fcntl(obj->sync_fd, F_DUPFD_CLOEXEC, 0);
-            if (sendfd < 0) {
-                reply_status(conn, st::NO_MEMORY);
-                break;
-            }
             BufOut o;
             o.w32(st::SUCCESS);
-            reply(conn, o, sendfd);
-            ::close(sendfd);
+            reply(conn, o, obj->sync_fd);
             break;
         }
         case Op::LookupName:
@@ -196,7 +190,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto name = in.rstr();
             u32 flags = in.r32();
             bool lookup = op == Op::LookupName;
-            bool follow = lookup ? in.r8() != 0 : op != Op::CreateLink;
+            u8 options = lookup ? in.r8() : 0;
+            bool follow = lookup ? options & 1 : op != Op::CreateLink;
+            if (lookup && (options > 3 || in.at != in.n)) return reply_status(conn, st::INVALID_PARAMETER);
             std::u16string target;
             if (op == Op::CreateLink) target = in.rstr();
             if (!in.ok || !conn.pid || (op == Op::CreateLink && target.empty())) {
@@ -271,7 +267,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             else o.w32(0);
             o.w32(obj->type == ObjType::Port && static_cast<Port*>(obj.get())->csr ? 1u : 0u);
             o.wstr(name);
-            reply(conn, o);
+            const bool with_sync = (options & 2) && (obj->type == ObjType::Mutant || obj->type == ObjType::Semaphore ||
+                                   obj->type == ObjType::Timer || obj->type == ObjType::IoCompletion);
+            reply(conn, o, with_sync ? obj->sync_fd : -1);
             break;
         }
         case Op::ReleaseObject: {

@@ -131,6 +131,7 @@ struct Server {
     Clock::time_point monitor_host(Reservation&, Clock::time_point now);
     std::string system_root;
     Kernel& k = kernel();
+    proto::RecvBuffer recv_buffer;
     void handle_job(Conn& conn, BufIn& in);
     NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);
     std::shared_ptr<Object> lookup_held(Conn& conn, u64 id, ObjType kind, NTSTATUS& s);
@@ -160,7 +161,7 @@ struct Server {
 
     static void signal_exit(Object& obj);
 
-    void watch_fd(int fd);
+    bool watch_fd(int fd);
 
     void unwatch_fd(int fd);
 

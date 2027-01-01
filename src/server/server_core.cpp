@@ -71,12 +71,12 @@ void Server::signal_exit(Object& obj) {
     if (obj.sync_fd >= 0) ntsync::event_set(obj.sync_fd, nullptr);
 }
 
-void Server::watch_fd(int fd) {
-    if (epoll_fd < 0 || fd < 0) return;
+bool Server::watch_fd(int fd) {
+    if (epoll_fd < 0 || fd < 0) return false;
     epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.fd = fd;
-    ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+    return ::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev) == 0;
 }
 
 void Server::unwatch_fd(int fd) {
@@ -160,7 +160,7 @@ void Server::init_namespace() {
 void Server::reply(Conn& conn, BufOut& o, int fd) {
     // Synchronous protocol: at most one reply per connection. Own the fd
     // while stalled; the caller may close its original as soon as we return.
-    if (conn.delayed || o.b.size() + 8 > proto::kMaxMessage) {
+    if (conn.delayed || o.b.size() > proto::kMaxPayload) {
         conn.dead = true;
         return;
     }

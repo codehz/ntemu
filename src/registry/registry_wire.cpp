@@ -56,7 +56,7 @@ Packet::~Packet() {
 }
 
 bool Packet::pack() {
-    if (body.b.size() + 8 <= proto::kMaxMessage) return true;
+    if (body.b.size() <= proto::kMaxPayload) return true;
     if (body.b.size() > kMaxRecord) return false;
     storage = ::memfd_create("ntemu-registry", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (storage < 0 || ::write(storage, body.b.data(), body.b.size()) != static_cast<ssize_t>(body.b.size()) ||
@@ -168,7 +168,7 @@ bool encode(Packet& packet, NTSTATUS status, const Reply& r) {
     return packet.pack();
 }
 
-NTSTATUS decode(const std::vector<u8>& bytes, int fd, Reply& r) {
+NTSTATUS decode(std::span<const u8> bytes, int fd, Reply& r) {
     proto::BufIn in(bytes);
     Mapping mapping;
     if (!mapping.unpack(in, fd)) return st::UNSUCCESSFUL;
@@ -177,6 +177,7 @@ NTSTATUS decode(const std::vector<u8>& bytes, int fd, Reply& r) {
         return st::UNSUCCESSFUL;
     }
     NTSTATUS status = in.r32();
+    if (!in.ok) return st::UNSUCCESSFUL;
     if (!ok(status)) return status;
     r.object = in.r64();
     r.granted = in.r32();

@@ -65,7 +65,24 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 s = st::SUCCESS;
             } else {
                 auto& g = group->second;
+                // Only the reactor publishes hints, and only for a completely unlocked file.
+                // Invalidate *all* opens of this inode before the first grant. Queued
+                // grants run synchronously on unlock/close, with no intervening publisher.
+                if (g.locks.empty() && (op == RangeOp::Exclusive || op == RangeOp::Shared)) {
+                    for (const auto& [pid, process] : ss.procs) {
+                        if (!process->handle_epoch) continue;
+                        for (u64 alias : g.ids) {
+                            auto slot = process->handle_epoch + proto::unlocked_slot(alias);
+                            if (__atomic_load_n(slot, __ATOMIC_RELAXED) == alias)
+                                __atomic_store_n(slot, 0, __ATOMIC_RELEASE);
+                        }
+                    }
+                }
                 s = g.range(id, conn.pid, op, start, length, key);
+                if (s == st::SUCCESS && g.locks.empty() && (op == RangeOp::Read || op == RangeOp::Write)) {
+                    auto page = ss.procs.at(conn.pid)->handle_epoch;
+                    if (page) __atomic_store_n(page + proto::unlocked_slot(id), id, __ATOMIC_RELEASE);
+                }
                 if (op == RangeOp::Unlock && ok(s)) g.wake_ranges();
                 if (s == st::LOCK_NOT_GRANTED && ticket) {
                     int fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);

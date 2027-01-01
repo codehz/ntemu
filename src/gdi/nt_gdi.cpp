@@ -115,35 +115,41 @@ u32 create(u32 type, GdiObject o) {
 // Accessed under the GDI lock. Only live bitmaps retain the section view.
 std::unordered_map<u64, std::weak_ptr<SessionView>> session_views;
 
-std::shared_ptr<SessionView> session_view(const SessionBitmap& info, u32 handle,
-                                          const SectionImage* section) {
+SectionInfo acquire_bitmap(u32 handle, SessionBitmap& info) {
+    // The GDI lock keeps views alive from this snapshot through installation.
+    // Reuse scratch storage across all the bitmaps in an atlas.
+    constexpr size_t limit = (proto::kMaxPayload - sizeof(handle) - sizeof(u64)) / sizeof(u64);
+    static std::vector<u64> cached;
+    cached.clear();
+    for (auto& [id, view] : session_views) {
+        if (!view.expired()) cached.push_back(id);
+        if (cached.size() > limit) break;
+    }
+    if (cached.size() <= limit) return client().acquire_session_bitmap(handle, info, cached);
+
+    // Never truncate the hints: that could transfer an already mapped fd.
+    // For an oversized cache retain the two-step, identity-checked lookup.
+    SectionInfo section;
+    section.status = client().fetch_session_bitmap(handle, info);
+    if (!ok(section.status)) return section;
+    auto it = session_views.find(info.section_id);
+    if (it != session_views.end() && !it->second.expired()) return section;
+    return client().acquire_session_bitmap(handle, info, {}, info.section_id);
+}
+
+std::shared_ptr<SessionView> session_view(const SessionBitmap& info, int fd, u64 size, bool shared) {
     auto it = session_views.find(info.section_id);
     if (it != session_views.end()) {
         if (auto view = it->second.lock()) return view;
     }
     std::erase_if(session_views, [](const auto& item) { return item.second.expired(); });
-    int fd;
-    u64 size;
-    u32 prot;
-    if (section) {
-        fd = section->fd;
-        size = section->size;
-        prot = section->prot;
-    } else {
-        auto si = client().open_section(info.section_id, handle);
-        if (!ok(si.status) || si.fd < 0) return {};
-        fd = si.fd;
-        size = si.size;
-        prot = si.prot;
-    }
+    if (fd < 0) return {};
     struct stat sb{};
     void* data = MAP_FAILED;
     if (!fstat(fd, &sb) && sb.st_size > 0 && size <= u64(sb.st_size)) {
         // A consumer may select a public bitmap but cannot modify the publisher's atlas.
-        int flags = section && (prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) ? MAP_SHARED : MAP_PRIVATE;
-        data = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, fd, 0);
+        data = mmap(nullptr, size, PROT_READ | PROT_WRITE, shared ? MAP_SHARED : MAP_PRIVATE, fd, 0);
     }
-    if (!section) close(fd);
     if (data == MAP_FAILED) return {};
     auto view = std::make_shared<SessionView>();
     view->id = info.section_id;
@@ -153,13 +159,12 @@ std::shared_ptr<SessionView> session_view(const SessionBitmap& info, u32 handle,
     return view;
 }
 
-bool session_image(GraphicObject& image, const SessionBitmap& info, u32 handle,
-                   const SectionImage* section = nullptr) {
+bool session_image(GraphicObject& image, const SessionBitmap& info, int fd, u64 size, bool shared) {
     if (!info.section_id || info.bpp != 32 || info.offset > UINT32_MAX || (info.offset & 3) ||
         !valid_dib_size(info.width, info.height)) return false;
     i32 height = std::abs(info.height);
     u32 bytes = info.width * height * 4;
-    auto view = session_view(info, handle, section);
+    auto view = session_view(info, fd, size, shared);
     if (!view || info.offset + bytes > view->size) return false;
     image.width = info.width;
     image.height = height;
@@ -202,7 +207,8 @@ NTSYS(NtGdiCreateSessionMappedDIBSection) {
     if (c.arg(0) && !lookup_dc(c.arg(0))) return 0;
     SessionBitmap info{section->server_obj, c.arg32(2), h.width, h.height, h.depth};
     GraphicObject o;
-    if (!session_image(o, info, 0, section.get())) return 0;
+    bool shared = section->prot & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+    if (!session_image(o, info, section->fd, section->size, shared)) return 0;
     o.dib->backing = section;
     o.dib->desc.section = c.arg(1);
     return create_graphic(bitmap, std::move(o));
@@ -275,18 +281,20 @@ GraphicObject* lookup_bitmap(u64 h) {
     // validate the generation without transferring a descriptor on hits.
     if (o && o->graphic.dib->backing) return &o->graphic;
     SessionBitmap info;
-    if (!ok(client().fetch_session_bitmap(u32(h), info))) {
-        if (o) {
-            if (bitmap_selected(u32(h))) return &o->graphic;
-            auto& entry = gp<Entry>(table)[u16(h)];
-            if (entry.unique == u16(h >> 16)) entry = {};
-            retired.push_back(objects.extract(u32(h)));
-        }
+    if (o) {
+        if (ok(client().fetch_session_bitmap(u32(h), info))) return &o->graphic;
+        if (bitmap_selected(u32(h))) return &o->graphic;
+        auto& entry = gp<Entry>(table)[u16(h)];
+        if (entry.unique == u16(h >> 16)) entry = {};
+        retired.push_back(objects.extract(u32(h)));
         return nullptr;
     }
-    if (o) return &o->graphic;
+    auto section = acquire_bitmap(u32(h), info);
+    if (!ok(section.status)) return nullptr;
     GdiObject obj;
-    if (!session_image(obj.graphic, info, u32(h))) return nullptr;
+    bool mapped = session_image(obj.graphic, info, section.fd, section.size, false);
+    if (section.fd >= 0) close(section.fd);
+    if (!mapped) return nullptr;
     LOG_TRACE("[theme] import bitmap=%x size=%dx%d", u32(h), obj.graphic.width, obj.graphic.height);
     install_session(u32(h), std::move(obj));
     return &objects.at(u32(h)).graphic;

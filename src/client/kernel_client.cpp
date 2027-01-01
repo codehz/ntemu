@@ -38,7 +38,7 @@ using proto::BufOut;
 using proto::Op;
 
 const u64* KernelClient::map_handle_epoch() {
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int fd = -1;
     call(Op::HandleEpoch, {}, rsp, -1, &fd);
     if (fd < 0) return nullptr;
@@ -53,7 +53,7 @@ NTSTATUS KernelClient::publish_caption_glyphs(u32 bank, const CaptionGlyphs& gly
     out.b.reserve(sizeof(glyphs) + 4);
     out.w32(bank);
     out.raw(&glyphs, sizeof(glyphs));
-    std::vector<u8> reply;
+    std::span<const u8> reply;
     call(Op::PublishCaptionGlyphs, out.b, reply);
     return BufIn(reply).r32();
 }
@@ -93,8 +93,9 @@ int negotiate(int sock) {
     out.wbytes(roots::trust_profile());
     Op op{};
     int fd = -1;
-    std::vector<u8> reply;
-    if (!proto::send_message(sock, Op::Hello, out.b) || !proto::recv_message(sock, op, reply, fd) ||
+    std::array<u8, sizeof(u32) + sizeof(u64)> storage;
+    std::span<const u8> reply;
+    if (!proto::send_message(sock, Op::Hello, out.b) || !proto::recv_message(sock, op, reply, fd, storage) ||
         op != Op(0) || fd >= 0) fatal_connection("invalid server handshake");
     BufIn in(reply);
     auto status = in.r32();
@@ -128,6 +129,7 @@ void KernelClient::connect_server() {
     int fd = try_connect(directory, err);
     if (fd >= 0) {
         sock_ = negotiate(fd);
+        recv_buffer_ = std::make_unique_for_overwrite<proto::RecvBuffer>();
         return;
     }
     fatal_connection(err);
@@ -140,13 +142,15 @@ void KernelClient::start() {
 }
 
 void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& response) {
-    call(proto::Op::JobControl, request.b, response);
+    std::span<const u8> bytes;
+    call(proto::Op::JobControl, request.b, bytes);
+    response.assign(bytes.begin(), bytes.end());
 }
 
 NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
     BufOut out;
     out.raw(&table, sizeof(table));
-    std::vector<u8> response;
+    std::span<const u8> response;
     fd = -1;
     call(Op::NsiWatch, out.b, response, -1, &fd);
     auto status = BufIn(response).r32();
@@ -159,7 +163,7 @@ NTSTATUS KernelClient::set_console(const std::string& sock) {
     if (sock.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
     proto::BufOut out;
     out.wbytes(sock);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::SetConsole, out.b, response);
     proto::BufIn in(response);
     auto status = in.r32();
@@ -170,7 +174,7 @@ NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
     sock.clear();
     proto::BufOut out;
     out.w64(pid);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::GetConsole, out.b, response);
     proto::BufIn in(response);
     auto status = in.r32();
@@ -180,7 +184,7 @@ NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
 
 int KernelClient::user_shared_fd() {
     int fd;
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::UserShared, {}, response, -1, &fd);
     return fd;
 }
@@ -188,7 +192,7 @@ int KernelClient::user_shared_fd() {
 u32 KernelClient::create_menu(bool popup) {
     proto::BufOut out;
     out.w32(popup);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::CreateMenu, out.b, response);
     proto::BufIn in(response);
     return ok(in.r32()) ? in.r32() : 0;
@@ -204,7 +208,7 @@ u32 KernelClient::change_menu(u64 handle, u32 action, u32 pos, u32 flags, const 
     out.w32(v.shortcut_width);
     out.w32(v.text_height);
     out.wstr(text);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::ChangeMenu, out.b, response);
     BufIn in(response);
     return ok(in.r32()) ? in.r32() : UINT32_MAX;
@@ -213,7 +217,7 @@ u32 KernelClient::change_menu(u64 handle, u32 action, u32 pos, u32 flags, const 
 bool KernelClient::destroy_menu(u64 handle) {
     proto::BufOut out;
     out.w64(handle);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::DestroyMenu, out.b, response);
     proto::BufIn in(response);
     return ok(in.r32()) && in.ok;
@@ -223,14 +227,14 @@ u32 KernelClient::system_icon(u32 type, u32 id) {
     BufOut out;
     out.w32(type);
     out.w32(id);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::SystemIcon, out.b, response);
     BufIn in(response);
     return ok(in.r32()) ? in.r32() : 0;
 }
 
 u32 KernelClient::create_cursor() {
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::CreateCursor, {}, response);
     BufIn in(response);
     return ok(in.r32()) ? in.r32() : 0;
@@ -251,7 +255,7 @@ bool KernelClient::publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 
     out.w32(height);
     out.w32(x);
     out.w32(y);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::PublishCursor, out.b, response, fd);
     ::close(fd);
     BufIn in(response);
@@ -260,7 +264,7 @@ bool KernelClient::publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 
 
 bool KernelClient::publish_animation(u64 handle, const CursorSequence& sequence) {
     size_t bytes = 16 + 8 * (sequence.frames.size() + sequence.steps.size());
-    if (bytes + 2 * sizeof(u32) > proto::kMaxMessage) return false; // size + opcode
+    if (bytes > proto::kMaxPayload) return false;
     BufOut out;
     out.b.reserve(bytes);
     out.w64(handle);
@@ -271,7 +275,7 @@ bool KernelClient::publish_animation(u64 handle, const CursorSequence& sequence)
         out.w32(step.frame);
         out.w32(step.jiffies);
     }
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::PublishAnimation, out.b, response);
     BufIn in(response);
     return ok(in.r32()) && in.ok;
@@ -280,28 +284,35 @@ bool KernelClient::publish_animation(u64 handle, const CursorSequence& sequence)
 bool KernelClient::destroy_cursor(u64 handle) {
     BufOut out;
     out.w64(handle);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::DestroyCursor, out.b, response);
     BufIn in(response);
     return ok(in.r32()) && in.ok;
 }
 
 WindowReply KernelClient::window(const WindowRequest& request) {
-    BufOut out;
-    out.w32(static_cast<u32>(request.op));
-    proto::write_window(out, request.window, request.op == WindowOp::Create);
-    out.w64(request.value);
-    out.wi32(request.index);
-    out.w32(request.flags);
-    out.wstr(request.name);
-    if (request.op == WindowOp::SetPlacement) proto::write_placement(out, request.placement);
     WindowReply reply;
-    if (out.b.size() > proto::kMaxMessage) {
-        reply.error = 87;
-        return reply;
+    std::span<const u8> response;
+    if (request.op == WindowOp::Lookup || request.op == WindowOp::GetPlacement) {
+        const u32 query[] = {static_cast<u32>(request.op), request.flags,
+                             u32(request.window.hwnd), u32(request.window.hwnd >> 32)};
+        call(Op::Window, {reinterpret_cast<const u8*>(query), sizeof(query)}, response);
+    } else {
+        BufOut out;
+        out.b.reserve(256);
+        out.w32(static_cast<u32>(request.op));
+        proto::write_window(out, request.window, request.op == WindowOp::Create);
+        out.w64(request.value);
+        out.wi32(request.index);
+        out.w32(request.flags);
+        out.wstr(request.name);
+        if (request.op == WindowOp::SetPlacement) proto::write_placement(out, request.placement);
+        if (out.b.size() > proto::kMaxPayload) {
+            reply.error = 87;
+            return reply;
+        }
+        call(Op::Window, out.b, response);
     }
-    std::vector<u8> response;
-    call(Op::Window, out.b, response);
     BufIn in(response);
     reply.error = in.r32();
     if (in.ok && !reply.error) {
@@ -312,33 +323,38 @@ WindowReply KernelClient::window(const WindowRequest& request) {
         while (count-- && in.ok) reply.handles.push_back(in.r64());
         if (request.op == WindowOp::GetPlacement) reply.placement = proto::read_placement(in);
     }
-    if (!in.ok) reply.error = 31;
+    if (!in.ok || in.at != in.n) reply.error = 31;
     return reply;
 }
 
 QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
-    proto::BufOut out;
-    out.w32(static_cast<u32>(r.op));
-    out.w32(r.tid);
-    out.w32(r.first);
-    out.w32(r.last);
-    out.w32(r.flags);
-    out.w32(r.msg.message);
-    out.w64(r.msg.wparam);
-    out.w64(r.msg.lparam);
-    out.w64(r.msg.hwnd);
-    out.w64(r.msg.cookie);
-    std::vector<u8> response;
-    call(Op::UserQueue, out.b, response, -1, wait_fd);
+    if (wait_fd) *wait_fd = -1;
+    const u32 prefix[] = {static_cast<u32>(r.op), r.tid, r.first, r.last, r.flags, r.msg.message};
+    const u64 fields[] = {r.msg.wparam, r.msg.lparam, r.msg.hwnd, r.msg.cookie};
+    std::array<u8, sizeof(prefix) + sizeof(fields)> out;
+    std::memcpy(out.data(), prefix, sizeof(prefix));
+    std::memcpy(out.data() + sizeof(prefix), fields, sizeof(fields));
+    int received;
+    std::span<const u8> response;
+    call(Op::UserQueue, out, response, -1, &received);
     proto::BufIn in(response);
     QueueReply reply;
     reply.status = in.r32();
+    if (received >= 0 && (!ok(reply.status) || queue_event_ >= 0)) {
+        ::close(received);
+        fatal_connection("unexpected queue event");
+    }
     if (ok(reply.status)) {
         reply.result = in.r32();
+        auto waiting = in.r32();
+        if (!in.ok || waiting > 1 || (waiting && received < 0 && queue_event_ < 0) || (!waiting && received >= 0))
+            fatal_connection("invalid queue wait reply");
+        if (received >= 0) queue_event_ = received;
+        if (waiting && wait_fd) *wait_fd = queue_event_;
         if (reply.result == QueueReply::win_event &&
             (r.op == QueueOp::Get || r.op == QueueOp::Peek || r.op == QueueOp::PollSend)) {
             reply.event = {in.r64(), in.r64(), in.r32(), 0, in.r64(), in.ri32(), in.ri32(), in.r32(), in.r32()};
-            if (!in.ok) reply.status = st::UNSUCCESSFUL;
+            if (!in.ok || in.at != in.n) reply.status = st::UNSUCCESSFUL;
             return reply;
         }
         if (reply.result && (r.op == QueueOp::Get || r.op == QueueOp::Peek ||
@@ -351,7 +367,7 @@ QueueReply KernelClient::user_queue(const QueueRequest& r, int* wait_fd) {
             reply.msg.y = i32(in.r32());
         }
     }
-    if (!in.ok) reply.status = st::UNSUCCESSFUL;
+    if (!in.ok || in.at != in.n) reply.status = st::UNSUCCESSFUL;
     return reply;
 }
 
@@ -367,7 +383,7 @@ UserReply KernelClient::user_object(UserOp op, u64 id, u32 access, std::u16strin
     out.w32(access);
     out.wstr(std::u16string(name));
     out.w64(thread);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::UserObject, out.b, response);
     proto::BufIn in(response);
     result.status = in.r32();
@@ -388,8 +404,8 @@ NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
     if (io.data.size() > 56 * 1024 || io.name.size() > 32767) return st::INVALID_PARAMETER;
     proto::BufOut out;
     io.encode(out);
-    if (out.b.size() > proto::kMaxMessage) return st::INVALID_PARAMETER;
-    std::vector<u8> response;
+    if (out.b.size() > proto::kMaxPayload) return st::INVALID_PARAMETER;
+    std::span<const u8> response;
     call(Op::IpcControl, out.b, response, -1, &wait_fd);
     proto::BufIn in(response);
     auto status = in.r32();
@@ -410,7 +426,7 @@ NTSTATUS KernelClient::atom_request(proto::AtomOp op, std::u16string_view name, 
     out.w32(id);
     out.w32(name.size());
     if (!name.empty()) out.raw(name.data(), name.size() * 2);
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::Atom, out.b, response);
     proto::BufIn in(response);
     auto status = in.r32();
@@ -471,7 +487,7 @@ NTSTATUS KernelClient::list_atoms(std::vector<u16>& ids) {
 }
 
 int KernelClient::connect_font(u64& generation) {
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int channel;
     call(Op::ConnectFont, {}, rsp, -1, &channel);
     BufIn in(rsp);
@@ -490,7 +506,7 @@ NTSTATUS KernelClient::factory_packet(u64 port, u64 cookie, proto::FactoryPacket
     out.w64(port);
     out.w64(cookie);
     out.w32(static_cast<u32>(action));
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::FactoryPacket, out.b, rsp);
     BufIn in(rsp);
     NTSTATUS status = in.r32();
@@ -502,7 +518,7 @@ u64 KernelClient::allocate_luid() {
     // Each thread owns a disjoint range; gaps after thread exit are harmless.
     static thread_local u64 next = 0, end = 0;
     if (next == end) {
-        std::vector<u8> rsp;
+        std::span<const u8> rsp;
         call(Op::AllocateLuids, {}, rsp);
         BufIn in(rsp);
         auto status = in.r32();
@@ -517,7 +533,7 @@ NTSTATUS KernelClient::bind_package(const PackageIdentity& package, const std::a
     proto::BufOut out;
     out.raw(package.sid().data(), package.sid().size());
     for (auto id : objects) out.w64(id);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(proto::Op::BindPackage, out.b, rsp);
     return proto::BufIn(rsp).r32();
 }
@@ -525,7 +541,7 @@ NTSTATUS KernelClient::bind_package(const PackageIdentity& package, const std::a
 NTSTATUS KernelClient::issue_logon(const LogonToken& data, u64& id) {
     BufOut out;
     out.raw(&data, sizeof(data));
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::IssueLogon, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -537,7 +553,7 @@ NTSTATUS KernelClient::duplicate_session_token(u32 request, u64 handle, u64& id,
     BufOut out;
     out.w32(request);
     out.w64(handle);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::DuplicateSessionToken, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -557,7 +573,7 @@ NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value, const Defaul
         if (dacl->size() > proto::kMaxMessage - sizeof(LogonToken) - 64) return st::NOT_SUPPORTED;
         out.raw(dacl->data(), dacl->size());
     }
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetTokenPolicy, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -567,7 +583,7 @@ NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value, const Defaul
 NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data, DefaultDacl& dacl) {
     BufOut out;
     out.w64(id);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ReadLogon, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -580,19 +596,23 @@ NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data, DefaultDacl& dacl) {
 }
 
 NTSTATUS KernelClient::wnf(const BufOut& request, std::vector<u8>& response) {
-    call(Op::Wnf, request.b, response);
+    std::span<const u8> bytes;
+    call(Op::Wnf, request.b, bytes);
+    response.assign(bytes.begin(), bytes.end());
     if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
     return BufIn(response).r32();
 }
 
 NTSTATUS KernelClient::trace(const BufOut& request, std::vector<u8>& response, int consumer_fd) {
-    call(Op::Trace, request.b, response, consumer_fd);
+    std::span<const u8> bytes;
+    call(Op::Trace, request.b, bytes, consumer_fd);
+    response.assign(bytes.begin(), bytes.end());
     if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
     return BufIn(response).r32();
 }
 
 NTSTATUS KernelClient::register_security_provider(bool ksec) {
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(ksec ? Op::ConnectKsec : Op::RegisterSecurityProvider, {}, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -606,7 +626,7 @@ NTSTATUS KernelClient::session_change(u32 session, u32 sequence, u32 event, u32 
     out.w32(event);
     out.w32(state);
     out.w32(previous);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SessionChange, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
@@ -618,38 +638,46 @@ NTSTATUS KernelClient::ksec_memory(bool encrypt, bool console_user, std::span<u8
     BufOut out;
     out.w32((encrypt ? 1 : 0) | (console_user ? 2 : 0));
     out.raw(data.data(), data.size());
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::KsecMemory, out.b, rsp);
     BufIn in(rsp);
     auto status = in.r32();
     if (!in.ok || (ok(status) && in.at + data.size() != in.n)) status = st::UNSUCCESSFUL;
     if (ok(status)) std::memcpy(data.data(), in.p + in.at, data.size());
     explicit_bzero(out.b.data(), out.b.size());
-    explicit_bzero(rsp.data(), rsp.size());
+    explicit_bzero(recv_buffer_->data(), rsp.size());
     return status;
 }
 
-int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd, int* recv_fd) {
+void KernelClient::call(Op op, std::span<const u8> body, std::span<const u8>& rsp, int send_fd, int* recv_fd) {
     if (recv_fd) *recv_fd = -1;
-    if (sock_ < 0) {
-        std::lock_guard lk(mu_);
-        if (sock_ < 0) connect_server();
-    }
     std::lock_guard lk(mu_);
+    if (sock_ < 0) connect_server();
+    if (body.size() > proto::kMaxPayload) {
+        // A local encoding error must not tear down a healthy runtime connection.
+        constexpr NTSTATUS invalid = st::INVALID_PARAMETER;
+        std::memcpy(recv_buffer_->data(), &invalid, sizeof(invalid));
+        rsp = std::span(*recv_buffer_).first(sizeof(invalid));
+        return;
+    }
     if (!proto::send_message(sock_, op, body, send_fd)) fatal_connection("send");
     Op rop{};
     int fd = -1;
-    if (!proto::recv_message(sock_, rop, rsp, fd) || rop != Op(0)) fatal_connection("invalid reply");
+    if (!proto::recv_message(sock_, rop, rsp, fd, *recv_buffer_) || rop != Op(0)) fatal_connection("invalid reply");
     if (recv_fd) {
         *recv_fd = fd;
     } else if (fd >= 0) {
         ::close(fd);
     }
-    return 0;
 }
 
 void KernelClient::disconnect() {
     completion_active_ = false;
+    if (queue_event_ >= 0) {
+        ::close(queue_event_);
+        queue_event_ = -1;
+    }
+    recv_buffer_.reset();
     if (sock_ >= 0) {
         ::close(sock_);
         sock_ = -1;

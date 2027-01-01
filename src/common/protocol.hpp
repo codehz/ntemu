@@ -1,7 +1,9 @@
 // Wire protocol between ntemu clients and the kernel server process.
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -74,12 +76,18 @@ enum class JobAction : u32 { Create, Open, Assign, Contains, Limits, Query, Term
 namespace proto {
 
 constexpr size_t kMaxMessage = 60000;
+constexpr size_t kHeaderSize = 2 * sizeof(u32);
+constexpr size_t kMaxPayload = kMaxMessage - kHeaderSize;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 49; // Console helpers are Runtime children.
+constexpr u32 kProtocolVersion = 50; // Connection-owned queue events and fused resource operations.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
-constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
+constexpr u32 kCompletionBatch = (kMaxPayload - 2 * sizeof(u32)) / sizeof(CompletionPacket);
+
+// Word zero of the process's read-only epoch page is reserved for handle moves.
+// Remaining words hold exact, non-recycled server file IDs, not guest handles.
+constexpr size_t unlocked_slot(u64 id) { return 1 + id % (4096 / sizeof(u64) - 1); }
 
 struct CompletionSnapshot {
     u32 depth, active, concurrency;
@@ -237,7 +245,7 @@ struct BufIn {
     size_t at = 0;
     bool ok = true;
     BufIn() = default;
-    BufIn(const std::vector<u8>& v) : p(v.data()), n(v.size()) {}
+    BufIn(std::span<const u8> v) : p(v.data()), n(v.size()) {}
     u8 r8() { return static_cast<u8>(take(1, 0)); }
     u32 r32() { return static_cast<u32>(take(4, 0)); }
     i32 ri32() { return static_cast<i32>(take(4, 0)); }
@@ -260,10 +268,14 @@ inline SessionBitmap get_bitmap(BufIn& in) {
     return {in.r64(), in.r64(), in.ri32(), in.ri32(), in.r32()};
 }
 
+using RecvBuffer = std::array<u8, kMaxPayload>;
+
 // Message = fixed header {u32 body_size, u32 op} followed by the body, sent as one
 // SOCK_SEQPACKET datagram, with at most one file descriptor in ancillary data.
-bool send_message(int sock, Op op, const std::vector<u8>& body, int fd = -1);
-bool recv_message(int sock, Op& op, std::vector<u8>& body, int& fd);
+bool send_message(int sock, Op op, std::span<const u8> body, int fd = -1);
+// Body borrows storage until its next receive. On success the caller owns fd, if present.
+// Failure clears both outputs and sets errno (EPROTO, EMSGSIZE, ECONNRESET or syscall error).
+bool recv_message(int sock, Op& op, std::span<const u8>& body, int& fd, std::span<u8> storage);
 
 }  // namespace proto
 }  // namespace nt

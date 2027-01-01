@@ -75,7 +75,12 @@ std::shared_ptr<Object> HandleTable::get(u64 handle) {
 }
 
 HandleTable::~HandleTable() {
-    if (epoch_) ::munmap(const_cast<u64*>(epoch_), 4096);
+    if (auto page = epoch_.load()) ::munmap(const_cast<u64*>(page), 4096);
+}
+
+bool HandleTable::range_unlocked(u64 id) const {
+    auto page = epoch_.load(std::memory_order_acquire);
+    return page && __atomic_load_n(page + proto::unlocked_slot(id), __ATOMIC_ACQUIRE) == id;
 }
 
 HandleEntry* HandleTable::lookup_locked(u64 handle) {
@@ -90,8 +95,12 @@ HandleEntry* HandleTable::lookup_locked(u64 handle) {
     if (cached && !transferable(*cached->obj)) return cached;
     // Only a server-side move can revoke a slot outside mu_. Sample before
     // validation: a move racing the reply must invalidate the next hit too.
-    if (!epoch_) epoch_ = client().map_handle_epoch();
-    u64 epoch = epoch_ ? __atomic_load_n(epoch_, __ATOMIC_ACQUIRE) : 0;
+    auto page = epoch_.load(std::memory_order_relaxed);
+    if (!page) {
+        page = client().map_handle_epoch();
+        epoch_.store(page, std::memory_order_release);
+    }
+    u64 epoch = page ? __atomic_load_n(page, __ATOMIC_ACQUIRE) : 0;
     if (cached && epoch && cached->validated_epoch == epoch) return cached;
     InheritedHandle info;
     if (!ok(client().lookup_handle(handle, info)) || (cached && cached->obj->server_obj != info.objid)) {

@@ -1,4 +1,5 @@
 #include <cassert>
+#include <algorithm>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include "wire/process.hpp"
@@ -112,7 +113,57 @@ int main() {
     u32 extra[] = {0, 0, 123};
     assert(send(pair[0], extra, sizeof(extra), 0) == sizeof(extra));
     proto::Op op{};
-    assert(!proto::recv_message(pair[1], op, packet.b, fd));
+    proto::RecvBuffer storage;
+    std::span<const u8> body;
+    assert(!proto::recv_message(pair[1], op, body, fd, storage) && errno == EPROTO);
+
+    std::vector<u8> full(proto::kMaxPayload, 0x5a);
+    full.back() = 0x7b;
+    assert(proto::send_message(pair[0], proto::Op::Window, full));
+    assert(proto::recv_message(pair[1], op, body, fd, storage));
+    assert(op == proto::Op::Window && fd == -1 && std::ranges::equal(body, full));
+    full.push_back(0);
+    assert(!proto::send_message(pair[0], op, full) && errno == EMSGSIZE);
+    assert(proto::send_message(pair[0], op, {}));
+    assert(proto::recv_message(pair[1], op, body, fd, {}) && body.empty());
+
+    int pipefd[2];
+    assert(!pipe2(pipefd, O_CLOEXEC | O_NONBLOCK));
+    assert(proto::send_message(pair[0], op, packet.b, pipefd[1]));
+    assert(proto::recv_message(pair[1], op, body, fd, storage));
+    assert(fd >= 0 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    assert(write(fd, "x", 1) == 1);
+    close(fd);
+    char byte;
+    assert(read(pipefd[0], &byte, 1) == 1 && byte == 'x');
+
+    // Reject a truncated payload and excess rights without retaining a writer.
+    assert(proto::send_message(pair[0], op, packet.b, pipefd[1]));
+    assert(!proto::recv_message(pair[1], op, body, fd, {}) && errno == EMSGSIZE && fd == -1 && body.empty());
+    int writers[] = {pipefd[1], pipefd[1], pipefd[1]};
+    for (size_t count : {2, 3}) {
+        alignas(cmsghdr) char rights[CMSG_SPACE(sizeof(writers))]{};
+        iovec header{extra, proto::kHeaderSize};
+        msghdr msg{};
+        msg.msg_iov = &header;
+        msg.msg_iovlen = 1;
+        msg.msg_control = rights;
+        msg.msg_controllen = CMSG_SPACE(count * sizeof(int));
+        auto c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(count * sizeof(int));
+        std::memcpy(CMSG_DATA(c), writers, count * sizeof(int));
+        assert(sendmsg(pair[0], &msg, 0) == ssize_t(proto::kHeaderSize));
+        assert(!proto::recv_message(pair[1], op, body, fd, storage) && fd == -1);
+        assert(errno == (count == 2 ? EPROTO : EMSGSIZE));
+    }
+    close(pipefd[1]);
+    assert(read(pipefd[0], &byte, 1) == 0);
+    close(pipefd[0]);
+    assert(!fcntl(pair[1], F_SETFL, O_NONBLOCK));
+    assert(!proto::recv_message(pair[1], op, body, fd, storage) && errno == EAGAIN);
     close(pair[0]);
+    assert(!proto::recv_message(pair[1], op, body, fd, storage) && errno == ECONNRESET);
     close(pair[1]);
 }

@@ -10,7 +10,6 @@
 #include "menu_layout.hpp"
 #include "message_internal.hpp"
 #include <cairo/cairo.h>
-#include <unistd.h>
 #include "callback.hpp"
 #include "image.hpp"
 #include "menu.hpp"
@@ -1126,7 +1125,6 @@ u64 pump(Call& c, Track t) {
                 timeout = std::max<i64>(0, remaining.count());
             }
             auto status = wait_user_messages(c, 0, 0, timeout, 0, fd);
-            if (fd >= 0) close(fd);
             if (status && status != 258) t->close();
             continue;
         }

@@ -53,7 +53,7 @@ bool KernelClient::spawn_console(const std::string& sock, proto::ConsoleMode mod
         }
         transfer = pair[1];
     }
-    std::vector<u8> response;
+    std::span<const u8> response;
     call(Op::SpawnConsole, out.b, response, transfer);
     if (mode == proto::ConsoleMode::Tty) ::close(transfer);
     BufIn in(response);
@@ -89,14 +89,14 @@ void KernelClient::set_process_image(u64 pid, const std::u16string& image_path, 
     o.w64(pid);
     o.wstr(image_path);
     o.wstr(cmdline);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetProcessImage, o.b, rsp);
 }
 
 ProcessInfo KernelClient::open_process(u64 pid) {
     BufOut o;
     o.w64(pid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::OpenProcess, o.b, rsp);
     BufIn in(rsp);
     ProcessInfo pi;
@@ -123,7 +123,7 @@ ThreadInfo KernelClient::open_thread(u64 pid, u64 tid) {
     BufOut o;
     o.w64(pid);
     o.w64(tid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::OpenThread, o.b, rsp);
     BufIn in(rsp);
     ThreadInfo ti;
@@ -149,7 +149,7 @@ bool KernelClient::terminate_thread(u64 thread_objid, NTSTATUS status) {
     BufOut o;
     o.w64(thread_objid);
     o.w32(status);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::TerminateThread, o.b, rsp);
     BufIn in(rsp);
     if (!ok(in.r32())) return false;
@@ -160,13 +160,13 @@ void KernelClient::terminate_process(u64 proc_objid, NTSTATUS status) {
     BufOut o;
     o.w64(proc_objid);
     o.w32(status);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::TerminateProcess, o.b, rsp);
 }
 
 std::vector<ProcessInfo> KernelClient::list_processes() {
     BufOut o;
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ListProcesses, o.b, rsp);
     BufIn in(rsp);
     std::vector<ProcessInfo> out;
@@ -191,7 +191,7 @@ std::vector<ProcessInfo> KernelClient::list_processes() {
 NTSTATUS KernelClient::process_exit_status(u64 objid, u32& exit_status) {
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ProcessStatus, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
@@ -203,7 +203,7 @@ NTSTATUS KernelClient::attach_factory(u64 pid, u64 auth) {
     BufOut o;
     o.w64(pid);
     o.w64(auth);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::AttachFactory, o.b, rsp);
     return BufIn(rsp).r32();
 }
@@ -214,7 +214,7 @@ ThreadInfo KernelClient::create_thread(u64 proc_objid, u64 start, u64 param, u32
     o.w64(start);
     o.w64(param);
     o.w32(flags);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::CreateThread, o.b, rsp);
     BufIn in(rsp);
     ThreadInfo ti;
@@ -235,7 +235,7 @@ AttachInfo KernelClient::attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid,
     o.w64(teb);
     o.w64(stack_base);
     o.w64(stack_alloc);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::AttachThread, o.b, rsp);
     BufIn in(rsp);
     AttachInfo ai;
@@ -249,7 +249,7 @@ AttachInfo KernelClient::attach_thread(u64 pid, u64 auth, u64 tid, u64 host_tid,
 ThreadInfo KernelClient::query_thread(u64 objid) {
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::QueryThread, o.b, rsp);
     BufIn in(rsp);
     ThreadInfo ti;
@@ -275,7 +275,7 @@ NTSTATUS KernelClient::set_thread_suspended(u64 objid, bool suspended, bool* pre
     BufOut o;
     o.w64(objid);
     o.w8(suspended ? 1 : 0);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetThreadSuspended, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
@@ -290,7 +290,7 @@ NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 s
     o.w64(teb);
     o.w64(stack_base);
     o.w64(stack_alloc);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int rfd = -1;
     call(Op::SetThreadInfo, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
@@ -317,7 +317,7 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
     BufOut body;
     wire::encode(body, request);
-    std::vector<u8> bytes;
+    std::span<const u8> bytes;
     int ready_fd = -1;
     call(Op::CreateProcess, body.b, bytes, env_fd, &ready_fd);
     auto r = wire::response<decltype(request)>(bytes, ready_fd);
@@ -339,7 +339,7 @@ NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, in
     BufOut out;
     out.wstr(name);
     out.w64(generation);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::Bootstrap, out.b, rsp, -1, &fd);
     BufIn in(rsp);
     auto s = in.r32();
@@ -350,7 +350,7 @@ NTSTATUS KernelClient::bootstrap(const std::u16string& name, u64& generation, in
 NTSTATUS KernelClient::publish_host(u32 mask) {
     BufOut out;
     out.w32(mask);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::PublishHost, out.b, rsp);
     return BufIn(rsp).r32();
 }
@@ -401,7 +401,7 @@ NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, 
     o.w64(pp);
     o.w64(arena_base);
     o.w64(arena_size);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetProcessReady, o.b, rsp, -1, shutdown_fd);
     BufIn in(rsp);
     return in.r32();
@@ -410,7 +410,7 @@ NTSTATUS KernelClient::set_process_ready(u64 proc_obj, u64 peb, u64 image_base, 
 ProcessStateInfo KernelClient::process_state(u64 proc_obj) {
     BufOut o;
     o.w64(proc_obj);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ProcessState, o.b, rsp);
     BufIn in(rsp);
     ProcessStateInfo ps;

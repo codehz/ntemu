@@ -516,7 +516,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
     ensure_window_queue(session, conn.tid);
     auto& slot = session.queues.at(conn.tid);
     auto& queue = *slot;
-    int fd = -1;
+    bool waiting = false;
     u32 result = 0;
     PostedMessage msg;
     WinEvent event{};
@@ -711,7 +711,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             } else if (!(result = queue.take_sent(msg, event))) {
                 if (!queue.arm(ntsync_device(), sent, false)) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
                 queue.waiting = r.msg.cookie;
-                fd = queue.event;
+                waiting = true;
             }
             break;
         }
@@ -741,14 +741,14 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                 if (!queue.arm(ntsync_device(), post_bits | sent | input_bits | qs_paint | qs_timer, false,
                                r.first, r.last))
                     return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-                fd = queue.event;
+                waiting = true;
             }
             break;
         case QueueOp::Arm: {
             const u32 input = (r.flags & 4) ? queue.present() : queue.changed;
             if (!queue.arm(ntsync_device(), r.first, input & r.first))
                 return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-            fd = queue.event;
+            waiting = true;
             break;
         }
         case QueueOp::Status:
@@ -758,8 +758,10 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             break;
     }
     BufOut out;
+    out.b.reserve(result ? 60 : 12);
     out.w32(st::SUCCESS);
     out.w32(result);
+    out.w32(waiting);
     if (result == QueueReply::win_event && (r.op == QueueOp::Get || r.op == QueueOp::Peek || r.op == QueueOp::PollSend)) {
         out.w64(event.procedure);
         out.w64(event.hook);
@@ -786,6 +788,9 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             out.w32(msg.y);
         }
     }
-    reply(conn, out, fd);
+    // Reentrant waits must always rearm above; only the fd transfer is shared.
+    const bool send_event = waiting && !conn.queue_event_sent;
+    reply(conn, out, send_event ? queue.event : -1);
+    if (send_event) conn.queue_event_sent = true;
 }
 }  // namespace nt::server

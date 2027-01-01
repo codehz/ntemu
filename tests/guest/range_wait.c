@@ -28,6 +28,11 @@ void mainCRTStartup(void) {
         ExitProcess(0);
     }
     HANDLE h = CreateFileA(path, 0xc0000000, 7, 0, 2, 0x40000000, 0);
+    // Warm the no-lock path on an independent open before a remote exclusive grant.
+    HANDLE writer = CreateFileA(path, 0xc0000000, 7, 0, 3, 0, 0);
+    DWORD written;
+    if (writer == INVALID_HANDLE_VALUE || !WriteFile(writer, "a", 1, &written, 0) || written != 1 ||
+        !WriteFile(writer, "b", 1, &written, 0) || written != 1) test_fail("warm write\n", 8);
     HANDLE ready = CreateEventA(0, 1, 0, "ntemu-range-ready");
     HANDLE stop = CreateEventA(0, 1, 0, "ntemu-range-stop");
     struct STARTUPINFOA si;
@@ -37,6 +42,7 @@ void mainCRTStartup(void) {
     test_sibling(cmd, sizeof(cmd), "range_wait.exe");
     if (!SetEnvironmentVariableW(L"NTEMU_RANGE_CHILD", L"1") || !CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, &si, &pi) ||
         WaitForSingleObject(ready, 5000)) test_fail("child start\n", 3);
+    if (WriteFile(writer, "c", 1, &written, 0) || GetLastError() != 33) test_fail("remote conflict\n", 9);
     r.event = CreateEventA(0, 1, 0, 0);
     if (LockFileEx(h, 3, 0, 8, 0, &r) || GetLastError() != 33) test_fail("immediate\n", 4);
     queue(h, &r);
@@ -50,6 +56,8 @@ void mainCRTStartup(void) {
         r.status || r.bytes || WaitForSingleObject(second.event, 0) != WAIT_TIMEOUT) test_fail("exit grant\n", 6);
     if (!UnlockFileEx(h, 0, 8, 0, &r) || WaitForSingleObject(second.event, 5000) || second.status ||
         !UnlockFileEx(h, 0, 8, 0, &second)) test_fail("unlock grant\n", 7);
+    if (!WriteFile(writer, "d", 1, &written, 0) || written != 1) test_fail("released write\n", 10);
+    CloseHandle(writer);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(ready);

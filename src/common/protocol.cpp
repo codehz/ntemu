@@ -4,6 +4,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -21,7 +22,7 @@ void BufOut::wbytes(const std::string& s) {
 }
 
 u64 BufIn::take(size_t len, u64 def) {
-    if (!ok || at + len > n) {
+    if (!ok || at > n || len > n - at || len > sizeof(u64)) {
         ok = false;
         return def;
     }
@@ -60,9 +61,13 @@ struct Header {
     u32 size;
     u32 op;
 };
+static_assert(sizeof(Header) == kHeaderSize);
 
-bool send_message(int sock, Op op, const std::vector<u8>& body, int fd) {
-    if (body.size() + sizeof(Header) > kMaxMessage) return false;
+bool send_message(int sock, Op op, std::span<const u8> body, int fd) {
+    if (body.size() > kMaxPayload) {
+        errno = EMSGSIZE;
+        return false;
+    }
     Header h{static_cast<u32>(body.size()), static_cast<u32>(op)};
     iovec iov[2];
     iov[0].iov_base = &h;
@@ -86,16 +91,20 @@ bool send_message(int sock, Op op, const std::vector<u8>& body, int fd) {
     do {
         r = sendmsg(sock, &msg, MSG_NOSIGNAL);
     } while (r < 0 && errno == EINTR);
-    return r == static_cast<ssize_t>(sizeof(h) + body.size());
+    if (r < 0) return false;
+    if (static_cast<size_t>(r) == sizeof(h) + body.size()) return true;
+    errno = EIO;
+    return false;
 }
 
-bool recv_message(int sock, Op& op, std::vector<u8>& body, int& fd) {
+bool recv_message(int sock, Op& op, std::span<const u8>& body, int& fd, std::span<u8> storage) {
+    body = {};
     fd = -1;
-    std::vector<u8> buf(kMaxMessage);
-    iovec iov{buf.data(), buf.size()};
+    Header h{};
+    iovec iov[2]{{&h, sizeof(h)}, {storage.data(), std::min(storage.size(), kMaxPayload)}};
     msghdr msg{};
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
+    msg.msg_iov = iov;
+    msg.msg_iovlen = storage.empty() ? 1 : 2;
     alignas(cmsghdr) char cbuf[CMSG_SPACE(sizeof(int) * 2)] = {};
     msg.msg_control = cbuf;
     msg.msg_controllen = sizeof(cbuf);
@@ -104,12 +113,26 @@ bool recv_message(int sock, Op& op, std::vector<u8>& body, int& fd) {
         r = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
     } while (r < 0 && errno == EINTR);
     if (r < 0) return false;
-    // SCM_RIGHTS installs descriptors even for an invalid or truncated packet.
-    bool valid = !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC));
+
+    // Even a truncated record may already have installed SCM_RIGHTS.
+    const bool truncated = msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC);
+    bool valid = !truncated;
     for (cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
-        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
+            valid = false;
+            continue;
+        }
+        size_t offset = reinterpret_cast<const char*>(c) - cbuf;
+        if (c->cmsg_len < CMSG_LEN(0) || c->cmsg_len > msg.msg_controllen - offset) {
+            valid = false;
+            continue;
+        }
         size_t bytes = c->cmsg_len - CMSG_LEN(0);
-        for (size_t i = 0; i + sizeof(int) <= bytes; i += sizeof(int)) {
+        if (bytes % sizeof(int)) {
+            valid = false;
+            continue;
+        }
+        for (size_t i = 0; i < bytes; i += sizeof(int)) {
             int got;
             std::memcpy(&got, CMSG_DATA(c) + i, sizeof(got));
             if (fd < 0) fd = got;
@@ -119,17 +142,15 @@ bool recv_message(int sock, Op& op, std::vector<u8>& body, int& fd) {
             }
         }
     }
-    Header h{};
-    if (valid && static_cast<size_t>(r) >= sizeof(h)) {
-        std::memcpy(&h, buf.data(), sizeof(h));
-        if (h.size == static_cast<size_t>(r) - sizeof(h)) {
-            op = static_cast<Op>(h.op);
-            body.assign(buf.begin() + sizeof(h), buf.begin() + r);
-            return true;
-        }
+    if (valid && static_cast<size_t>(r) >= sizeof(h) &&
+        h.size == static_cast<size_t>(r) - sizeof(h)) {
+        op = static_cast<Op>(h.op);
+        body = storage.first(h.size);
+        return true;
     }
     if (fd >= 0) ::close(fd);
     fd = -1;
+    errno = truncated ? EMSGSIZE : r == 0 ? ECONNRESET : EPROTO;
     return false;
 }
 

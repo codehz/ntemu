@@ -389,6 +389,7 @@ struct Conn {
     u64 authority_generation = 0, scm_generation = 0;
     bool negotiated = false;
     bool host_socket = false;
+    bool queue_event_sent = false; // Bound thread keeps one queue event until exit.
     int fd = -1;
     u64 pid = 0, tid = 0, host_pid = 0;
     u32 mapper_request = 0; // Last impersonation on this RPC worker connection.

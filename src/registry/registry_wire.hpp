@@ -16,6 +16,6 @@ struct Packet {
 bool encode(Packet&, const Request&, Subject);
 bool encode(Packet&, NTSTATUS, const Reply&);
 bool decode(proto::BufIn&, int& fd, Request&);
-NTSTATUS decode(const std::vector<u8>&, int fd, Reply&);
+NTSTATUS decode(std::span<const u8>, int fd, Reply&);
 
 }  // namespace nt::cm::wire

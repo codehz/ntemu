@@ -140,7 +140,7 @@ template<class Reply> struct Result {
 };
 
 // Consumes fd. Only an exact successful CreateProcess reply transfers it.
-template<class Request> Result<typename Request::Reply> response(const std::vector<u8>& bytes, int fd) {
+template<class Request> Result<typename Request::Reply> response(std::span<const u8> bytes, int fd) {
     BufIn i(bytes);
     Result<typename Request::Reply> result;
     auto status = i.r32();

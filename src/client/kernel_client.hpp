@@ -1,6 +1,6 @@
-// Client side of the kernel server protocol. One connection per Windows process
-// (one socket per client thread in the final threading design).
+// Each client thread owns its synchronous kernel connection and reply storage.
 #pragma once
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -135,6 +135,7 @@ struct NameInfo {
     u32 aux = 0;  // backend-specific flags (Port: csr)
     std::u16string target;
     std::u16string canonical;
+    int sync_fd = -1;
 };
 
 struct SectionInfo {
@@ -175,6 +176,7 @@ public:
     bool publish_cursor(u64 handle, u32 width, u32 height, u32 x, u32 y, std::span<const u32> pixels);
     bool publish_animation(u64 handle, const struct CursorSequence& sequence);
     bool destroy_cursor(u64 handle);
+    // wait_fd borrows the thread queue event until disconnect.
     QueueReply user_queue(const QueueRequest& request, int* wait_fd = nullptr);
     WindowReply window(const WindowRequest& request);
     int window_surface(u64 hwnd, u64& generation, i32& width, i32& height, i32 x = 0, i32 y = 0,
@@ -184,7 +186,7 @@ public:
     void job_control(const proto::BufOut& request, std::vector<u8>& response);
     NTSTATUS ipc(Ipc& io, int& wait_fd);
 
-    void registry(const std::vector<u8>& body, std::vector<u8>& response, int send_fd, int& recv_fd) {
+    void registry(std::span<const u8> body, std::span<const u8>& response, int send_fd, int& recv_fd) {
         call(proto::Op::Registry, body, response, send_fd, &recv_fd);
     }
     void start();
@@ -202,7 +204,7 @@ public:
     void terminate_process(u64 proc_objid, NTSTATUS status);
     std::vector<ProcessInfo> list_processes();
 
-    NameInfo lookup_name(const std::u16string& name, u32 flags = 0x40, bool follow_final = true);
+    NameInfo lookup_name(const std::u16string& name, u32 flags = 0x40, bool follow_final = true, bool sync = false);
     void release_object(u64 objid);
     NTSTATUS acquire_object(u64 objid);
     NTSTATUS publish_handle(u64 handle, u64 id, u32 access, u32 attributes, bool update = false);
@@ -216,14 +218,14 @@ public:
     NameInfo create_directory(const std::u16string& name, u32 flags, const std::vector<u8>& security, u64 shadow);
     NameInfo create_link(const std::u16string& name, u32 flags, const std::u16string& target);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
-    NTSTATUS object_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted);
-    NTSTATUS check_object_access(u64 id, u32 desired, u32& granted);
+    NTSTATUS object_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted, int* event = nullptr);
+    NTSTATUS check_object_access(u64 id, u32 desired, u32& granted, int* event = nullptr);
 
     NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags, std::vector<u8> security = {});
     NameInfo create_mutant(const std::u16string& name, bool initial, u32 flags);
     NameInfo create_semaphore(const std::u16string& name, i32 initial, i32 maximum, u32 flags);
     NameInfo create_completion(const std::u16string& name, u32 flags, u32 concurrency);
-    NTSTATUS post_completion(u64 id, const CompletionPacket& packet);
+    NTSTATUS post_completion(u64 id, const CompletionPacket& packet, bool release = false);
     NTSTATUS remove_completion(u64 id, CompletionPacket* packets, u32 capacity, u32& count);
     NTSTATUS query_completion(u64 id, u32& depth);
     NTSTATUS observe_completion(u64 id, proto::CompletionSnapshot& snapshot, int& fd);
@@ -260,8 +262,7 @@ public:
     NTSTATUS clear_session_bitmap(u32 handle);
     NTSTATUS set_theme_hook(u8 command, u32 value = UINT32_MAX);
     NTSTATUS publish_caption_glyphs(u32 bank, const CaptionGlyphs& glyphs);
-    // Only on a bitmap mapping cache miss. Transfers an fd, not a server handle reference.
-    SectionInfo open_section(u64 section_id, u32 bitmap);
+    SectionInfo acquire_session_bitmap(u32 handle, SessionBitmap& info, std::span<const u64> cached, u64 expected = 0);
     NTSTATUS extend_section(u64 objid, u64 size);
     NTSTATUS process_exit_status(u64 objid, u32& exit_status);
     FileInfo open_file(const std::string& host_path, const std::u16string& nt_path, u32 access, u32 disposition,
@@ -320,13 +321,17 @@ private:
                           std::u16string* result = nullptr, u16* refs = nullptr,
                           bool* pinned = nullptr, std::vector<u16>* ids = nullptr);
     NameInfo name_request(proto::Op op, const proto::BufOut& request);
-    int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
+    NameInfo create_sync(proto::Op op, const proto::BufOut& request, u32 kind);
+    // Decode the reply before issuing another RPC on this thread.
+    void call(proto::Op op, std::span<const u8> body, std::span<const u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
     template<class Request> auto typed_call(const Request& request);
     void connect_server();
 
     NTSTATUS completion_activity(bool active);
     bool completion_active_ = false;
     int sock_ = -1;
+    int queue_event_ = -1;
+    std::unique_ptr<proto::RecvBuffer> recv_buffer_;
     std::mutex mu_;
 };
 

@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
-#include <unistd.h>
 #include "callback.hpp"
 #include "dpi.hpp"
 #include "user_wait.hpp"
@@ -93,9 +92,7 @@ u64 poll_send(Call& c, u64 cookie, bool status_only, WindowCompletion done) {
             return dispatch_sent_message(c, reply, [cookie, status_only, done = std::move(done)](Call& next, u64) mutable {
                 return poll_send(next, cookie, status_only, std::move(done));
             });
-        auto result = wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd);
-        if (fd >= 0) ::close(fd);
-        if (result) return 0;
+        if (wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd)) return 0;
     }
 }
 

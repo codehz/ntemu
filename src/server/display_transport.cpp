@@ -41,7 +41,7 @@ void Presentation::start(Server& srv) {
     }
     socket = pair[0];
     host.adopt(pid, Clock::now() + std::chrono::seconds(2));
-    srv.watch_fd(socket);
+    if (!srv.watch_fd(socket)) disconnect(srv);
 }
 
 // USER32 reads SERVERINFO directly, including before the first CreateWindow.
@@ -151,26 +151,33 @@ void Presentation::flush(Server& srv) {
             c->cmsg_len = CMSG_LEN(sizeof(int));
             memcpy(CMSG_DATA(c), &fd, sizeof(fd));
         }
-        if (sendmsg(socket, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+        auto count = sendmsg(socket, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (count < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) break;
             return disconnect(srv);
         }
+        if (count != sizeof(p)) return disconnect(srv);
         pending.pop_front();
     }
     epoll_event e{};
     e.events = EPOLLIN | (pending.empty() ? 0u : EPOLLOUT);
     e.data.fd = socket;
-    epoll_ctl(srv.epoll_fd, EPOLL_CTL_MOD, socket, &e);
+    if (epoll_ctl(srv.epoll_fd, EPOLL_CTL_MOD, socket, &e)) disconnect(srv);
 }
 
 void Presentation::dispatch(Server& srv, NtSession& s, u32 events) {
     if (events & EPOLLOUT) flush(srv);
     for (int n = 0; n < 64 && socket >= 0; ++n) {
         DisplayPacket p{};
-        auto count = recv(socket, &p, sizeof(p), MSG_DONTWAIT);
+        iovec data{&p, sizeof(p)};
+        // Display events carry no FDs. Leave msg_control empty so rights cause MSG_CTRUNC.
+        msghdr msg{};
+        msg.msg_iov = &data;
+        msg.msg_iovlen = 1;
+        auto count = recvmsg(socket, &msg, MSG_DONTWAIT);
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) break;
-        if (count != sizeof(p)) return disconnect(srv);
+        if (count != sizeof(p) || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) return disconnect(srv);
         if (p.kind == DisplayPacket::Clipboard) {
             host_clipboard(p);
             continue;

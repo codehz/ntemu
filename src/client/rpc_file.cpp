@@ -31,7 +31,7 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     restrictions_wire::put(o, subject.restrictions);
     restrictions_wire::put_dacl(o, subject.default_dacl);
     if (!security.empty()) o.raw(security.data(), security.size());
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int rfd = -1;
     call(Op::OpenFile, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
@@ -76,7 +76,7 @@ PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool
     o.w8(exclusive);
     o.w32(limit);
     o.w64(timeout);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int rfd = -1;
     call(Op::CreatePipe, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
@@ -86,7 +86,7 @@ PipeInfo KernelClient::create_pipe(const std::u16string& name, u32 options, bool
 NTSTATUS KernelClient::wait_pipe(const std::u16string& name, int& fd, i64& timeout) {
     BufOut o;
     o.wstr(name);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::WaitPipe, o.b, rsp, -1, &fd);
     BufIn in(rsp);
     NTSTATUS status = in.r32();
@@ -99,9 +99,9 @@ FileInfo KernelClient::open_pipe_directory(const std::u16string& path, u32 dispo
     o.wstr(path);
     o.w32(disposition);
     restrictions_wire::put_dacl(o, cm::effective_subject().default_dacl);
-    if (o.b.size() + security.size() > proto::kMaxMessage - 8) return {st::INVALID_PARAMETER};
+    if (o.b.size() + security.size() > proto::kMaxPayload) return {st::INVALID_PARAMETER};
     if (!security.empty()) o.raw(security.data(), security.size());
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::OpenPipeDirectory, o.b, rsp);
     BufIn in(rsp);
     FileInfo fi{in.r32()};
@@ -116,7 +116,7 @@ PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
     BufOut o;
     o.wstr(name);
     o.w32(options);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     int rfd = -1;
     call(Op::OpenPipe, o.b, rsp, -1, &rfd);
     BufIn in(rsp);
@@ -127,7 +127,7 @@ NTSTATUS KernelClient::set_pipe_mode(u64 id, bool read_message) {
     BufOut o;
     o.w64(id);
     o.w8(read_message);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetPipeMode, o.b, rsp);
     BufIn in(rsp);
     return in.r32();
@@ -136,7 +136,7 @@ NTSTATUS KernelClient::set_pipe_mode(u64 id, bool read_message) {
 NTSTATUS KernelClient::listen_pipe(u64 objid, int& fd) {
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::ListenPipe, o.b, rsp, -1, &fd);
     BufIn in(rsp);
     return in.r32();
@@ -150,7 +150,7 @@ NTSTATUS KernelClient::file_range(u64 id, RangeOp op, u64 start, u64 length, u32
     o.w64(length);
     o.w32(key);
     o.w64(ticket);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::FileRange, o.b, rsp, -1, wait_fd);
     BufIn in(rsp);
     return in.r32();
@@ -160,7 +160,7 @@ NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
     BufOut o;
     o.w64(objid);
     o.w8(pending ? 1 : 0);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::SetFileDelete, o.b, rsp);
     BufIn in(rsp);
     return in.r32();
@@ -169,7 +169,7 @@ NTSTATUS KernelClient::set_file_delete(u64 objid, bool pending) {
 NTSTATUS KernelClient::query_file(u64 objid, bool& delete_pending, std::u16string* name) {
     BufOut o;
     o.w64(objid);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::QueryFile, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
@@ -192,7 +192,7 @@ NTSTATUS KernelClient::rename_file(u64 objid, const std::string& new_host_path, 
     o.w32(subject.integrity);
     o.w8(subject.system ? 18 : subject.service_account);
     restrictions_wire::put(o, subject.restrictions);
-    std::vector<u8> rsp;
+    std::span<const u8> rsp;
     call(Op::RenameFile, o.b, rsp);
     BufIn in(rsp);
     return in.r32();

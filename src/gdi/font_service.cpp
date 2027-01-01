@@ -90,9 +90,11 @@ bool watch(int queue, int fd, Peer* peer) {
 bool admit(int queue) {
     int fd;
     proto::Op op;
-    std::vector<u8> body;
-    if (!proto::recv_message(STDOUT_FILENO, op, body, fd) || op != proto::Op::ConnectFont || fd < 0)
+    std::span<const u8> body;
+    if (!proto::recv_message(STDOUT_FILENO, op, body, fd, {}) || op != proto::Op::ConnectFont || fd < 0) {
+        if (fd >= 0) close(fd);
         return false;
+    }
     auto peer = new Peer{fd};
     int mem = memfd_create("ntemu-font-mailbox", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (mem < 0 || ftruncate(mem, sizeof(FontMessage)) || fcntl(mem, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) ||

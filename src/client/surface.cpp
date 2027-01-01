@@ -18,7 +18,7 @@ int KernelClient::window_surface(u64 hwnd, u64& generation, i32& width, i32& hei
         out.w32(static_cast<u32>(update));
         out.w64(cookie);
     }
-    std::vector<u8> response;
+    std::span<const u8> response;
     int fd = -1;
     call(proto::Op::Surface, out.b, response, -1, &fd);
     if (fd < 0) return -1;

@@ -74,6 +74,24 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     ~PendingOp() { if (range_fd >= 0) ::close(range_fd); }
 };
 
+// The detached consumer owns its TLS client. AttachFactory registers no guest
+// thread, so it cannot keep the last guest thread from calling _exit, which
+// closes the socket even though the consumer never runs TLS destructors.
+bool attach_pending_io(u64 pid, u64 auth) {
+    static thread_local u64 attached_pid = 0, attached_auth = 0;
+    if (attached_pid && attached_pid == pid && attached_auth == auth) return true;
+    auto& c = client();
+    if (attached_pid) c.disconnect();
+    if (!ok(c.attach_factory(pid, auth))) {
+        c.disconnect();
+        attached_pid = attached_auth = 0;
+        return false;
+    }
+    attached_pid = pid;
+    attached_auth = auth;
+    return true;
+}
+
 static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status, u64 info) {
     auto& f = op->file;
     // Once the final CQE wins, a reused OVERLAPPED must not match this
@@ -84,9 +102,7 @@ static void finish_pending(const std::shared_ptr<PendingOp>& op, NTSTATUS status
     }
     // Retire the pins before waking a waiter that can immediately query.
     if (f->server_obj || (op->event_obj && op->event_obj->server_obj)) {
-        auto& c = client();
-        if (ok(c.attach_factory(op->pid, op->auth))) op->unpin_io();
-        c.disconnect();
+        if (attach_pending_io(op->pid, op->auth)) op->unpin_io();
     }
     publish_io(*f, {op->event_raw, op->apc_routine, op->apc_context, op->iosb, op->iocp_port, op->iocp_key},
                IoDisposition::Pending, status, info, true,
@@ -180,12 +196,8 @@ class IoRing {
             if (result < 0) {
                 if (op->message) status = socket_error(-result);
                 else status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
-                if (op->range_fd >= 0) {
-                    auto& c = client();
-                    if (ok(c.attach_factory(op->pid, op->auth)))
-                        c.file_range(op->file->server_obj, RangeOp::Cancel, 0, 0, 0, op->offset);
-                    c.disconnect();
-                }
+                if (op->range_fd >= 0 && attach_pending_io(op->pid, op->auth))
+                    client().file_range(op->file->server_obj, RangeOp::Cancel, 0, 0, 0, op->offset);
             } else if (op->watch) {
                 status = op->watch->collect(op->buf, op->len, op->offset, op->transferred);
                 if (status == st::PENDING) {

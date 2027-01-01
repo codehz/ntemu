@@ -95,17 +95,23 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, 1444); // ERROR_INVALID_THREAD_ID
             auto& session = ss.sessions.entries.at(it->second->proc->session_id);
             WindowRequest request{static_cast<WindowOp>(in.r32())};
-            request.window = proto::read_window(in, request.op == WindowOp::Create);
-            request.value = in.r64();
-            request.index = in.ri32();
-            request.flags = in.r32();
-            request.name = in.rstr();
-            if (request.op == WindowOp::SetPlacement) request.placement = proto::read_placement(in);
+            if (request.op == WindowOp::Lookup || request.op == WindowOp::GetPlacement) {
+                request.flags = in.r32();
+                request.window.hwnd = in.r64();
+            } else {
+                request.window = proto::read_window(in, request.op == WindowOp::Create);
+                request.value = in.r64();
+                request.index = in.ri32();
+                request.flags = in.r32();
+                request.name = in.rstr();
+                if (request.op == WindowOp::SetPlacement) request.placement = proto::read_placement(in);
+            }
             if (!in.ok || in.at != in.n) return reply_status(conn, 87);
             auto& display = displays[session.id];
             auto result = SessionUser{*this, session, display}.request(conn, request);
             if (result.error) return reply_status(conn, result.error);
             BufOut out;
+            out.b.reserve(256);
             out.w32(0);
             // Activation handles are addresses in the creating process.
             if (result.window.pid != conn.pid) result.window.activation_context = 0;
@@ -115,7 +121,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             out.w32(result.handles.size());
             for (auto handle : result.handles) out.w64(handle);
             if (request.op == WindowOp::GetPlacement) proto::write_placement(out, result.placement);
-            if (out.b.size() > proto::kMaxMessage) return reply_status(conn, 122);
+            if (out.b.size() > proto::kMaxPayload) return reply_status(conn, 122);
             return reply(conn, out);
         }
         case Op::PublishCursor: {
@@ -580,7 +586,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             if (!S_ISSOCK(st.st_mode) || ::unlinkat(publication.dir, name, 0)) return 1;
         } else if (errno != ENOENT) return 1;
     }
-    int lfd = publication.listener = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    int lfd = publication.listener = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     auto addr = instance_address(publication.dir);
     if (lfd < 0 || ::bind(lfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return 1;
     publication.bound = true;
@@ -614,26 +620,32 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         delete srv;
         return 1;
     }
-    srv->watch_fd(srv->ss.files.ready);
-    srv->watch_fd(srv->registry.ready);
-    srv->watch_fd(lfd);
-    srv->watch_fd(srv->timer_fd);
+    if (!srv->watch_fd(srv->ss.files.ready) || !srv->watch_fd(srv->registry.ready) ||
+        !srv->watch_fd(lfd) || !srv->watch_fd(srv->timer_fd)) {
+        delete srv;
+        return 1;
+    }
     int stop = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (stop < 0) { delete srv; return 1; }
+    if (stop < 0 || !srv->watch_fd(stop)) {
+        if (stop >= 0) ::close(stop);
+        delete srv;
+        return 1;
+    }
     stop_event = stop;
     signal(SIGINT, request_stop);
     signal(SIGTERM, request_stop);
-    srv->watch_fd(stop);
 
+    auto armed = Clock::time_point::max();
     auto arm_timer = [&](Clock::time_point wake) {
+        // An earlier deadline still services this wake. In particular, don't push
+        // the periodic host check forward with every RPC in a busy instance.
+        if (armed <= wake) return;
         itimerspec its{};
-        if (wake != Clock::time_point::max()) {
-            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wake - Clock::now()).count();
-            if (ns < 1) ns = 1;
-            its.it_value.tv_sec = static_cast<time_t>(ns / 1000000000LL);
-            its.it_value.tv_nsec = static_cast<long>(ns % 1000000000LL);
-        }
-        ::timerfd_settime(srv->timer_fd, 0, &its, nullptr);
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wake - Clock::now()).count();
+        if (ns < 1) ns = 1;
+        its.it_value.tv_sec = static_cast<time_t>(ns / 1000000000LL);
+        its.it_value.tv_nsec = static_cast<long>(ns % 1000000000LL);
+        if (::timerfd_settime(srv->timer_fd, 0, &its, nullptr) == 0) armed = wake;
     };
 
     Conn boot{};
@@ -809,7 +821,10 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
                             if (service.child == peer.pid) c->host_socket = true;
                     }
                     c->serial = srv->next_connection++;
-                    srv->watch_fd(cfd);
+                    if (!srv->watch_fd(cfd)) {
+                        ::close(cfd);
+                        continue;
+                    }
                     srv->ss.conns[cfd] = std::move(c);
                 }
                 continue;
@@ -817,7 +832,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             if (fd == srv->timer_fd) {
                 u64 expirations = 0;
                 ssize_t r = ::read(fd, &expirations, sizeof(expirations));
-                (void)r;
+                if (r == sizeof(expirations)) armed = Clock::time_point::max();
                 continue;
             }
             auto it = srv->ss.conns.find(fd);
@@ -836,10 +851,10 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             }
             if (events[i].events & EPOLLIN) {
                 Op op{};
-                std::vector<u8> body;
+                std::span<const u8> body;
                 int in_fd = -1;
-                if (!proto::recv_message(fd, op, body, in_fd)) {
-                    if (in_fd >= 0) ::close(in_fd);
+                if (!proto::recv_message(fd, op, body, in_fd, srv->recv_buffer)) {
+                    if (errno == EAGAIN) continue;
                     srv->close_conn(fd);
                     continue;
                 }

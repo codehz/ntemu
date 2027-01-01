@@ -105,9 +105,10 @@ public:
     NTSTATUS close(u64 handle, u64& server_obj);
     std::vector<std::pair<u64, HandleEntry>> snapshot();
     size_t size();
+    bool range_unlocked(u64 id) const;
 
 private:
-    const u64* epoch_ = nullptr;
+    std::atomic<const u64*> epoch_{nullptr};
     HandleEntry* lookup_locked(u64 handle);
     std::map<u64, HandleEntry> remote_;
     std::mutex mu_;

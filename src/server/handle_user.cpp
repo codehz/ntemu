@@ -244,7 +244,7 @@ void Server::handle_user(Conn& conn, BufIn& in) {
         out.w32(enumerate->size());
         for (auto& [key, weak] : *enumerate) {
             out.wstr(weak.lock()->name);
-            if (out.b.size() > proto::kMaxMessage) return reply_status(conn, st::BUFFER_TOO_SMALL);
+            if (out.b.size() > proto::kMaxPayload) return reply_status(conn, st::BUFFER_TOO_SMALL);
         }
     } else out.w32(0);
     reply(conn, out);
