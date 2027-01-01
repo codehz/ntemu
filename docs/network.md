@@ -26,7 +26,7 @@ http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
 
 ## HTTPS 与认证
 
-出站 TLS 需要包含 `keyiso.dll`、`ncryptprov.dll`、`ncryptsslp.dll`、`schannel.dll` 和 `dssenh.dll` 的 Windows 11 安装模板。旧实例需更新模板后重新创建。`extra.schannel` 在独立实例显式启动原版 KeyIso，打开并释放软件密钥存储提供程序，通过公开 SSPI 生成 `localhost` 的 ClientHello，不连接服务器。
+出站 TLS 需要包含 `keyiso.dll`、`ncryptprov.dll`、`ncryptsslp.dll`、`schannel.dll` 和 `dssenh.dll` 的 Windows 11 安装模板。旧实例需更新模板后重新创建。`extra.schannel` 在独立实例通过两个 RPC 触发器先后启动 KeyIso，确认它们复用同一个 LSASS 进程。测试打开并释放软件密钥存储提供程序，通过公开 SSPI 生成 `localhost` 的 ClientHello，不连接服务器。
 
 `extra.windows-https.curl` 用镜像的 `curl.exe` 访问本地 HTTPS 服务器，校验响应正文、主机名不匹配和根证书不受信任三种情况，不要求安装 Windows Python。排查 WinHTTP 的 `ERROR_WINHTTP_SECURE_FAILURE` 时，查看安全失败回调里的 `CN_INVALID` 或 `INVALID_CA`；仅凭发送失败无法区分证书错误和连接中断。
 

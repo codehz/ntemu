@@ -83,6 +83,7 @@ struct Server {
         return pid && it != hosts.end() && it->second.pid == pid && !it->second.draining;
     }
     void publish_authority(Reservation& host);
+    void update_security_services();
     NTSTATUS register_security_provider(u64 pid, bool ksec);
     Clock::time_point service_deadline{};
     int service_drain_event = -1;

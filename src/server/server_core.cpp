@@ -150,6 +150,7 @@ void Server::init_namespace() {
     notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartComplete", false);
+    notification_event(u"\\BaseNamedObjects\\SECURITY_SERVICES_STARTED", false);
 }
 
 void Server::reply(Conn& conn, BufOut& o, int fd) {

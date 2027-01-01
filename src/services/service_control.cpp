@@ -139,6 +139,7 @@ NTSTATUS next_control(u64 caller, std::span<u8> output, u32& written) {
 
 NTSTATUS dispatcher_call(ScmState& state, u32 method, std::span<const u8> input,
                          std::span<u8> output, u32& written) {
+    if (!method && !service_runtime().refresh()) return st::UNSUCCESSFUL;
     auto* process = service_runtime().find_process(state.caller);
     if (output.size() < 24) return st::BUFFER_TOO_SMALL;
     auto expected = context(state, u32(state.caller), 0x445350);
@@ -146,7 +147,7 @@ NTSTATUS dispatcher_call(ScmState& state, u32 method, std::span<const u8> input,
     u32 error = 1063;
     if (!method) {
         if (input.size() != 1) return st::INVALID_PARAMETER;
-        if (process && !process->connected && !input[0]) {
+        if (process && !process->connected && input[0] == process->security) {
             process->connected = true;
             // RPCRT4 can move the asynchronous receive to another connection.
             process->dispatcher_nonce = state.nonce;

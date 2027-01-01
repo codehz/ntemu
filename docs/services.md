@@ -43,7 +43,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **服务状态等待**：`WaitServiceState` 可以等待已打开服务的状态变化，服务启动和停止期间仍能从其他进程查询状态。
 - **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。
   每个实例由 Session 0 登录客户端通过原版 `LogonUserW` 完成 LocalService、NetworkService 的服务登录及本地 Administrator 的交互登录。服务启动时使用对应的 LSASS 签发令牌，应用及其子进程使用桌面身份。登录失败时不启动应用。
-- **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
+- **KeyIso**：由 Session 0 已运行的原版 `lsass.exe` 加载 `keyiso.dll`。SCM 通过 LSASS 的安全服务调度器启动和停止 KeyIso，停止服务不会退出 LSASS。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。
   KeyIso 与客户端之间的同登录内存保护只在同一个 ntemu server 内有效。目前每个 server 只有一个桌面登录，不支持同一账户的多个独立登录会话。
 - **限制**：不支持同一进程合并多个服务、驱动启动、自定义账户密码、额外启动参数或 Windows 服务状态变更通知。能枚举服务不代表已安装其 DLL 和全部依赖，也不代表任意原生端点都接受停止控制。
 

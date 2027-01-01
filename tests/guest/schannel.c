@@ -8,6 +8,9 @@ API BOOL CloseServiceHandle(HANDLE);
 API BOOL StartServiceW(HANDLE, DWORD, WORD**);
 API BOOL QueryServiceStatusEx(HANDLE, DWORD, BYTE*, DWORD, DWORD*);
 API BOOL ControlService(HANDLE, DWORD, Status*);
+API HANDLE OpenProcess(DWORD, BOOL, DWORD);
+API BOOL QueryFullProcessImageNameW(HANDLE, DWORD, WORD*, DWORD*);
+API BOOL ProcessIdToSessionId(DWORD, DWORD*);
 API HANDLE LoadLibraryW(const WORD*);
 typedef struct { ULONG_PTR lower, upper; } SecHandle;
 typedef struct { DWORD len, type; BYTE* ptr; } Buffer;
@@ -50,16 +53,17 @@ static void resolve(unsigned i, DWORD expected) {
     if (result != expected) fail("RpcEpResolveBinding: ", result);
     CHECK(!RpcBindingFree(&binding));
 }
-static void wait_state(HANDLE service, DWORD state) {
+static DWORD wait_state(HANDLE service, DWORD state) {
     Status status;
     DWORD needed;
     for (int i = 0; i < 500; ++i) {
         CHECK(QueryServiceStatusEx(service, 0, (BYTE*)&status, sizeof(status), &needed));
-        if (status.state == state && status.type == 0x20 && !!status.pid == (state == 4)) return;
+        if (status.state == state && status.type == 0x20 && !!status.pid == (state == 4)) return status.pid;
         if (status.state == 1) fail("stopped: ", status.exit);
         Sleep(10);
     }
     fail("unexpected state: ", status.state);
+    return 0;
 }
 
 // Use the actual LSA package boundary, with no private package callback table.
@@ -96,7 +100,13 @@ void mainCRTStartup(void) {
     resolve(2, 1753); // Registered by KeyIso, but not a start trigger.
     wait_state(service, 1);
     resolve(0, 0);
-    wait_state(service, 4);
+    DWORD pid = wait_state(service, 4), session;
+    CHECK(ProcessIdToSessionId(pid, &session) && session == 0);
+    HANDLE authority = OpenProcess(0x101000, 0, pid);
+    WORD image[512], suffix[] = L"\\lsass.exe";
+    DWORD length = 512, count = sizeof(suffix) / sizeof(WORD) - 1;
+    CHECK(authority && QueryFullProcessImageNameW(authority, 0, image, &length) && length >= count);
+    for (DWORD i = 0; i < count; ++i) CHECK(image[length - count + i] == suffix[i]);
     test_out("KeyIso running\n");
     resolve(1, 0);
     resolve(2, 0);
@@ -114,13 +124,15 @@ void mainCRTStartup(void) {
     Status status;
     CHECK(ControlService(service, 1, &status));
     wait_state(service, 1);
+    CHECK(WaitForSingleObject(authority, 0) == WAIT_TIMEOUT);
     resolve(2, 1753);
     resolve(1, 0); // Second TriggerInfo entry must start a fresh generation.
-    wait_state(service, 4);
+    CHECK(wait_state(service, 4) == pid);
     resolve(0, 0);
     CHECK(ControlService(service, 1, &status));
     wait_state(service, 1);
     resolve(2, 1753);
+    CHECK(WaitForSingleObject(authority, 0) == WAIT_TIMEOUT && CloseHandle(authority));
     CHECK(CloseServiceHandle(service) && CloseServiceHandle(scm));
     test_out("KeyIso stopped\n");
     ExitProcess(0);

@@ -170,6 +170,20 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
     return st::SUCCESS;
 }
 
+// LSASRV waits on this barrier before enrolling its security dispatcher.
+// Neither publication order nor a previous generation is sufficient alone.
+void Server::update_security_services() {
+    auto ready = [&](Identity id) {
+        auto it = hosts.find(id);
+        return it != hosts.end() && it->second.pid && it->second.ready && !it->second.draining;
+    };
+    std::u16string path = u"\\BaseNamedObjects\\SECURITY_SERVICES_STARTED";
+    std::shared_ptr<Object> event;
+    if (!ok(k.ns().resolve(path, true, true, event)) || !event) return;
+    if (ready(Identity::System) && ready(Identity::Authority)) ntsync::event_set(event->sync_fd);
+    else ntsync::event_reset(event->sync_fd);
+}
+
 void Server::publish_authority(Reservation& host) {
     bool manual, signaled;
     if (!authority_ready || ntsync::event_read(authority_ready->sync_fd, manual, signaled) || !signaled) return;
@@ -190,6 +204,7 @@ void Server::publish_authority(Reservation& host) {
     host.mark_ready();
     wake_host(host);
     ss.invalidate_endpoints();
+    update_security_services();
     LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
 }
 
@@ -280,6 +295,7 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         host.pid = 0;
         host.draining = false;
         host.published = 0;
+        update_security_services();
         ss.invalidate_endpoints();
         return Clock::time_point::max();
     }
@@ -1089,6 +1105,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     host.mark_ready();
                     wake_host(host);
                     ss.invalidate_endpoints();
+                    if (owner->first == Identity::System) update_security_services();
                 }
             }
             reply_status(conn, s);

@@ -14,8 +14,7 @@ size_t service_index(const std::u16string& name) {
         if (!endpoints[i].service_name.empty() && key == endpoints[i].service_name) return i;
     return std::size(endpoints);
 }
-// The Win11 LSA service uses a private three-argument DLL entry. Only
-// substitute the managed host for the image's exact service contract.
+// Only the image's known security-service contract may use LSASS.
 bool key_iso(const ServiceConfig& config) {
     return config.type == 0x20 && upcase(config.name) == u"KEYISO" &&
            upcase(config.account) == u"LOCALSYSTEM" && upcase(config.dependencies) == u"RPCSS" &&
@@ -128,6 +127,22 @@ bool ServiceRuntime::refresh() {
     // before the previous generation's exit has been observed by this thread.
     std::array<EndpointState, std::size(endpoints)> snapshot;
     if (!ok(client().watch_endpoints(snapshot, drain_, watch_))) return false;
+    // The broker publishes all required authority ports atomically after
+    // checking their owner. Do not infer an LSASS PID from a caller flag.
+    u32 authority_pid = 0;
+    for (size_t i = 0; i < snapshot.size(); ++i) {
+        if (endpoints[i].identity == Identity::Authority && !endpoints[i].optional) {
+            authority_pid = snapshot[i].pid;
+            break;
+        }
+    }
+    if (authority_ && authority_->pid != authority_pid) authority_.reset();
+    if (authority_pid && !authority_) {
+        authority_ = std::make_shared<Dispatcher>();
+        authority_->pid = authority_pid;
+        authority_->account = 18;
+        authority_->security = true;
+    }
     for (size_t i = 0; i < snapshot.size(); ++i) {
         if (endpoints[i].service_name.empty()) continue;
         std::u16string key(endpoints[i].service_name);
@@ -214,6 +229,7 @@ u32 ServiceRuntime::mark_delete(const std::u16string& name) {
 }
 
 ServiceRuntime::Dispatcher* ServiceRuntime::find_process(u64 pid) {
+    if (authority_ && authority_->pid == pid) return authority_.get();
     for (auto& [key, service] : instances_)
         if (service.host && service.host->pid == pid) return service.host.get();
     return nullptr;
@@ -263,7 +279,8 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
             continue;
         }
         pollfd exit{process.host->exit_fd, POLLIN, 0};
-        if (::poll(&exit, 1, 0) <= 0) {
+        // LSASS is watched by the broker's endpoint snapshot, not a child fd.
+        if (process.host->security ? process.host == authority_ : ::poll(&exit, 1, 0) <= 0) {
             if (drain_ && process.request_stop()) completed = true;
             if (process.status[1] != running && std::chrono::steady_clock::now() >= process.deadline) {
                 if (process.host.use_count() == 1) client().terminate_service(process.host->pid);
@@ -275,7 +292,7 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
                 if (process.status[1] != stopped) process.status[3] = 1053;
             }
             if (!process.publish()) return false;
-            if (process.host && std::ranges::none_of(waits, [&](auto& w) { return w.fd == exit.fd; }))
+            if (exit.fd >= 0 && process.host && std::ranges::none_of(waits, [&](auto& w) { return w.fd == exit.fd; }))
                 waits.push_back(exit);
             continue;
         }
@@ -356,7 +373,7 @@ u32 ServiceRuntime::prepare_pe(const ServiceConfig& config, Launch& launch) {
     auto& [image, args, group, account] = launch;
     if (!builtin_account(config.account, account)) return 50;
     image = config.image;
-    if (key_iso(config)) { image = u"C:\\Windows\\System32\\ntservice.exe"; return 0; }
+    if (key_iso(config)) return 0;
     std::vector<std::u16string> tokens;
     if (!tokenize_image(config.image, tokens)) return 87;
     if (upcase(tokens.front()).ends_with(u"\\SVCHOST.EXE")) {
@@ -378,6 +395,10 @@ u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, c
     process.published = instance.published;
     process.name = config.name;
     process.svchost = !args.empty();
+    if (key_iso(config)) {
+        if (!authority_) return 1068;
+        process.host = authority_;
+    }
     auto command_line = group.empty() ? std::u16string{} : upcase(args);
     if (!group.empty()) {
         for (const auto& [key, other] : instances_) {

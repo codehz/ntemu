@@ -56,6 +56,7 @@ public:
         u32 pid = 0, account = 0, sid_type = 0;
         int exit_fd = -1;
         bool connected = false, closing = false;
+        bool security = false;
         u64 dispatcher_nonce = 0;
         std::u16string args;
         std::vector<std::u16string> members;
@@ -92,6 +93,8 @@ private:
     u32 start_dependencies(const ServiceConfig& config, std::vector<Activation::Dependency>& dependencies);
     u32 prepare_pe(const ServiceConfig& config, Launch& launch);
     u32 launch_pe(Instance& instance, const ServiceConfig& config, const Launch& launch);
+    // The LSASS dispatcher outlives every managed service in it.
+    std::shared_ptr<Dispatcher> authority_;
     u32 next_cookie_ = 0;
     void finish_delete(const std::u16string& key);
     std::map<std::u16string, Instance> instances_;
