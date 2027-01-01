@@ -102,7 +102,8 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto obj = ss.find_object(id);
             const bool token = obj && obj->type == ObjType::Token;
             const bool directory = obj && obj->type == ObjType::Directory;
-            if (!obj || !ss.holds_ref(conn.pid, id) || (!token && !directory && obj->type != ObjType::Event)) {
+            const bool pipe = obj && obj->type == ObjType::PipeDirectory;
+            if (!obj || !ss.holds_ref(conn.pid, id) || (!token && !directory && !pipe && obj->type != ObjType::Event)) {
                 reply_status(conn, st::INVALID_HANDLE);
                 break;
             }
@@ -111,6 +112,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto& security = token ? static_cast<IssuedToken&>(*obj).security :
+                             pipe ? static_cast<PipeDirectory&>(*obj).security :
                              directory ? static_cast<ObjectDirectory&>(*obj).security : static_cast<Event&>(*obj).security;
             const auto& identity = ss.procs.at(conn.pid)->identity;
             const auto& sender = ss.procs.at(conn.pid);
@@ -123,7 +125,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 u32 granted = 0;
                 s = cm::access_check(security, value, granted,
                                      {groups, privileges, false, 0, 0, {}, restrictions, {}, integrity},
-                                     directory ? cm::directory_mapping : cm::event_mapping, identity);
+                                     directory ? cm::directory_mapping : pipe ? cm::file_mapping : cm::event_mapping, identity);
                 BufOut o;
                 o.w32(s);
                 if (ok(s)) o.w32(granted);

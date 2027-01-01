@@ -143,6 +143,34 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
                 put_iosb(iosb, st::SUCCESS, FILE_OPENED);
                 return st::SUCCESS;
             }
+            if (!root && (options & FILE_DIRECTORY_FILE)) {
+                std::vector<u8> security;
+                if (auto sd = gp<ObjectAttributes>(attrs)->SecurityDescriptor) {
+                    s = cm::capture_security(sd, security);
+                    if (!ok(s)) return s;
+                }
+                auto dir = client().open_pipe_directory(path, disposition, security);
+                if (!ok(dir.status)) return dir.status;
+                if (dir.info == FILE_OPENED) {
+                    s = client().check_object_access(dir.objid, access, access);
+                    if (!ok(s)) {
+                        client().release_object(dir.objid);
+                        return s;
+                    }
+                }
+                f = std::make_shared<File>();
+                f->dev = File::Dev::Pipe;
+                f->directory = true;
+                f->access = access;
+                f->nt_path = path;
+                f->options = options;
+                f->server_obj = dir.objid;
+                init_file_wait(*f);
+                *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
+                if (!*gp<u64>(handle_out)) return st::INSUFFICIENT_RESOURCES;
+                put_iosb(iosb, st::SUCCESS, dir.info);
+                return st::SUCCESS;
+            }
             if (root) {
                 f = std::make_shared<File>();
                 f->directory = true;

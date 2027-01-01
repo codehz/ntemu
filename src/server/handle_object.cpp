@@ -90,6 +90,9 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     aux = std::static_pointer_cast<Port>(obj)->csr ? 1u : 0u;
                     break;
                 }
+                case ObjType::PipeDirectory:
+                    u1 = static_cast<PipeDirectory&>(*obj).key;
+                    break;
                 case ObjType::Pipe: {
                     auto p = std::static_pointer_cast<ServerPipe>(obj);
                     v[0] = static_cast<u64>(p->side);

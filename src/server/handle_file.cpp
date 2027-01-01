@@ -1,6 +1,34 @@
 #include "server_internal.hpp"
+#include "key_security.hpp"
+#include "restrictions_wire.hpp"
 
 namespace nt::server {
+
+namespace {
+constexpr std::u16string_view pipe_sessions = u"\\DEVICE\\NAMEDPIPE\\SESSIONS\\";
+
+// Package names are canonical S-1-15-2 SIDs with seven 32-bit subauthorities.
+bool package_name(std::u16string_view name) {
+    if (!name.starts_with(u"S-1-15-2-")) return false;
+    name.remove_prefix(9);
+    for (unsigned i = 0; i < 7; ++i) {
+        if (name.empty()) return false;
+        u64 value = 0;
+        size_t digits = 0;
+        for (auto c : name) {
+            if (c < '0' || c > '9') break;
+            value = value * 10 + c - '0';
+            if (value > UINT32_MAX || (++digits > 1 && name.front() == '0')) return false;
+        }
+        if (!digits) return false;
+        name.remove_prefix(digits);
+        if (i == 6) return name.empty();
+        if (name.empty() || name.front() != '-') return false;
+        name.remove_prefix(1);
+    }
+    return false;
+}
+}  // namespace
 
 void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
     NTSTATUS s;
@@ -93,6 +121,46 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             reply(conn, o, pair.listener);
             break;
         }
+        case Op::OpenPipeDirectory: {
+            close_in_fd();
+            auto key = upcase(in.rstr());
+            const u32 disposition = in.r32();
+            auto fallback = restrictions_wire::get_dacl(in);
+            auto sender = ss.procs.find(conn.pid);
+            if (!in.ok || sender == ss.procs.end() || disposition < 1 || disposition > 3) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
+            const auto& ps = *sender->second;
+            auto prefix = std::u16string(pipe_sessions) + widen(std::to_string(ps.proc->session_id)) +
+                          u"\\APPCONTAINERNAMEDOBJECTS\\";
+            if (!key.starts_with(prefix) || !package_name(std::u16string_view(key).substr(prefix.size()))) {
+                reply_status(conn, st::OBJECT_PATH_NOT_FOUND);
+                break;
+            }
+            auto it = ss.pipe_directories.find(key);
+            const bool create = it == ss.pipe_directories.end();
+            if (create && disposition == 1) return reply_status(conn, st::OBJECT_NAME_NOT_FOUND);
+            if (!create && disposition == 2) return reply_status(conn, st::OBJECT_NAME_COLLISION);
+            u64 id;
+            if (create) {
+                if (ps.identity.empty() || (ps.logon && ps.logon->restrictions.filtered))
+                    return reply_status(conn, st::ACCESS_DENIED);
+                auto dir = std::make_shared<PipeDirectory>(key);
+                dir->security.assign(in.p + in.at, in.p + in.n);
+                s = cm::create_object_security(ps.identity, dir->security, cm::file_mapping, fallback);
+                if (!ok(s)) return reply_status(conn, s);
+                id = ss.add_object(dir);
+                ss.pipe_directories.emplace(std::move(key), id);
+            } else id = it->second;
+            ss.acquire(conn.pid, id);
+            BufOut o;
+            o.w32(st::SUCCESS);
+            o.w64(id);
+            o.w32(create ? 2 : 1);
+            reply(conn, o);
+            break;
+        }
         case Op::CreatePipe: {
             std::u16string name = in.rstr();
             u32 options = in.r32();
@@ -111,6 +179,9 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
                 name += widen(std::to_string(conn.pid) + "-" + std::to_string(++seq));
             }
             auto key = upcase(name);
+            // The flat pipe table never owns package paths. Do not let a
+            // pipe endpoint shadow a directory or cross a package boundary.
+            if (key.starts_with(pipe_sessions)) return reply_status(conn, st::ACCESS_DENIED);
             if (auto it = ss.pipes.find(key); it != ss.pipes.end()) {
                 const auto& family = it->second;
                 if (exclusive || family.instances.front()->message != message) {

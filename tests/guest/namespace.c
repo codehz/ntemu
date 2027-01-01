@@ -13,6 +13,7 @@ NT NtOpenEvent(HANDLE*, DWORD, Attr*);
 NT NtQueryEvent(HANDLE, DWORD, void*, DWORD, DWORD*);
 NT NtQuerySecurityObject(HANDLE, DWORD, void*, DWORD, DWORD*);
 NT NtSetSecurityObject(HANDLE, DWORD, void*);
+NT NtCreateFile(HANDLE*, DWORD, Attr*, ULONG_PTR*, void*, DWORD, DWORD, DWORD, DWORD, void*, DWORD);
 #define CHECK(x) do { if (!(x)) test_fail("namespace failed\n", __LINE__); } while (0)
 #define BASE L"\\Sessions\\1\\BaseNamedObjects\\ntemu-ns"
 #define STR(s) {sizeof(s)-2, sizeof(s), s}
@@ -25,6 +26,23 @@ void mainCRTStartup(void) {
     if (GetEnvironmentVariableW(L"NTEMU_NS_CHILD", env, 4)) {
         CHECK(!NtOpenEvent(&h, 2, &full) && SetEvent(h));
         ExitProcess(0);
+    }
+    {
+        #define PIPE_PACKAGE L"\\AppContainerNamedObjects\\S-1-15-2-1-2-3-4-5-6-7"
+        Attr dir = OA(0, L"\\Device\\NamedPipe\\Sessions\\1" PIPE_PACKAGE);
+        Attr other = OA(0, L"\\Device\\NamedPipe\\Sessions\\0" PIPE_PACKAGE);
+        HANDLE first, second;
+        ULONG_PTR io[2];
+        CHECK(NtCreateFile(&h, 2, &other, io, 0, 0, 3, 3, 1, 0, 0) == 0xc000003a);
+        CHECK(!NtCreateFile(&first, 0x1f0006, &dir, io, 0, 0, 3, 3, 1, 0, 0) && first && io[1] == 2);
+        CHECK(NtCreateFile(&h, 2, &dir, io, 0, 0, 3, 2, 1, 0, 0) == 0xc0000035);
+        CHECK(!NtCreateFile(&second, 0x20002, &dir, io, 0, 0, 3, 1, 1, 0, 0) && io[1] == 1);
+        DWORD deny[] = {0x80040001,0,0,0,20, 0x001c0002,1,
+                        0x00140001,2,0x101,0x01000000,0};
+        CHECK(!NtSetSecurityObject(first, 4, deny) && CloseHandle(first));
+        CHECK(NtCreateFile(&h, 2, &dir, io, 0, 0, 3, 1, 1, 0, 0) == 0xc0000022);
+        CHECK(CloseHandle(second));
+        CHECK(NtCreateFile(&h, 2, &dir, io, 0, 0, 3, 1, 1, 0, 0) == 0xc0000034);
     }
     Attr packages = OA(0, L"\\Sessions\\0\\AppContainerNamedObjects");
     CHECK(!NtOpenDirectoryObject(&h, 1, &packages) && CloseHandle(h));

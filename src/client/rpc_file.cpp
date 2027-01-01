@@ -93,6 +93,24 @@ NTSTATUS KernelClient::wait_pipe(const std::u16string& name, int& fd, i64& timeo
     return status;
 }
 
+FileInfo KernelClient::open_pipe_directory(const std::u16string& path, u32 disposition, const std::vector<u8>& security) {
+    BufOut o;
+    o.wstr(path);
+    o.w32(disposition);
+    restrictions_wire::put_dacl(o, cm::effective_subject().default_dacl);
+    if (o.b.size() + security.size() > proto::kMaxMessage - 8) return {st::INVALID_PARAMETER};
+    if (!security.empty()) o.raw(security.data(), security.size());
+    std::vector<u8> rsp;
+    call(Op::OpenPipeDirectory, o.b, rsp);
+    BufIn in(rsp);
+    FileInfo fi{in.r32()};
+    if (ok(fi.status)) {
+        fi.objid = in.r64();
+        fi.info = in.r32();
+    }
+    return fi;
+}
+
 PipeInfo KernelClient::open_pipe(const std::u16string& name, u32 options) {
     BufOut o;
     o.wstr(name);

@@ -402,6 +402,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::CreatePipe:
         case Op::WaitPipe:
         case Op::OpenPipe:
+        case Op::OpenPipeDirectory:
             return handle_file(conn, op, in, in_fd);
         case Op::RemoteAlloc:
         case Op::RemoteFree:

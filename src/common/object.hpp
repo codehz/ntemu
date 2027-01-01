@@ -17,7 +17,7 @@ namespace nt {
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
     Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory,
-    RegistryTransaction, Job, WindowStation, Desktop
+    RegistryTransaction, Job, WindowStation, Desktop, PipeDirectory
 };
 
 const char* type_name(ObjType t);
@@ -34,11 +34,12 @@ inline bool transferable_type(ObjType t) {
     if (t == ObjType::Directory || t == ObjType::SymbolicLink) return true;
     return is_registry_object(t) || t == ObjType::Event || t == ObjType::Mutant ||
            t == ObjType::Semaphore || t == ObjType::Timer || t == ObjType::IoCompletion ||
+           t == ObjType::PipeDirectory ||
            t == ObjType::Pipe || t == ObjType::File || t == ObjType::Section || t == ObjType::Job;
 }
 
 inline bool duplicate_access(ObjType type, u32 source, u32& access) {
-    if (type == ObjType::Directory) return !(access & ~source);
+    if (type == ObjType::Directory || type == ObjType::PipeDirectory) return !(access & ~source);
     if (type == ObjType::WindowStation || type == ObjType::Desktop) return !(access & ~source);
     if (type != ObjType::File && type != ObjType::Token && !is_registry_object(type)) return true;
     const bool file = type == ObjType::File, token = type == ObjType::Token;

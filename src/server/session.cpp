@@ -161,6 +161,7 @@ void KernelState::drop_if_unused(u64 objid) {
 
 void KernelState::finalize_object(u64 objid, const std::shared_ptr<Object>& obj) {
     if (obj->type == ObjType::Port) disconnect_port(static_cast<Port&>(*obj));
+    if (obj->type == ObjType::PipeDirectory) pipe_directories.erase(static_cast<PipeDirectory&>(*obj).key);
     if (obj->type == ObjType::Job) {
         auto& job = static_cast<ServerJob&>(*obj);
         if (job.flags & 0x2000) terminate_job(job, st::SUCCESS);

@@ -456,6 +456,12 @@ struct PipeFamily {
     ~PipeFamily() { notify(); }
 };
 
+struct PipeDirectory : Object {
+    explicit PipeDirectory(std::u16string path) : Object(ObjType::PipeDirectory), key(std::move(path)) {}
+    std::u16string key;
+    std::vector<u8> security;
+};
+
 struct ServerPipe : Object {
     ServerPipe(std::shared_ptr<PipePair> p, int s) : Object(ObjType::Pipe), pair(std::move(p)), side(s) {}
     std::shared_ptr<PipePair> pair;
@@ -617,6 +623,7 @@ struct KernelState : ObjectStore {
     FileWorker files;
     std::map<FileId, FileGroup> file_groups;
     std::map<std::u16string, PipeFamily> pipes;
+    std::map<std::u16string, u64> pipe_directories;
 
 
 

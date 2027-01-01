@@ -988,7 +988,8 @@ static NTSTATUS security_request(Call& c, cm::Request& req, bool set, std::share
     if (!handles().entry(c.arg(0), entry)) return st::INVALID_HANDLE;
     if (entry.obj->type == ObjType::File) {
         file = std::static_pointer_cast<File>(entry.obj);
-        if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
+        if (file->dev == File::Dev::Pipe && file->directory && file->server_obj) shared_security = true;
+        else if (file->dev != File::Dev::Disk || file->fd < 0) return st::ACCESS_DENIED;
     } else if (entry.obj->type == ObjType::Directory || entry.obj->type == ObjType::Event ||
                entry.obj->type == ObjType::Token) {
         shared_security = true;

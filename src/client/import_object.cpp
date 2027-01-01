@@ -35,6 +35,15 @@ std::shared_ptr<Object> import_object(const InheritedHandle& info) {
             obj = f;
             break;
         }
+        case ObjType::PipeDirectory: {
+            auto f = std::make_shared<File>();
+            f->directory = true;
+            f->dev = File::Dev::Pipe;
+            f->access = info.access;
+            f->nt_path = std::move(di.u1);
+            obj = f;
+            break;
+        }
         case ObjType::Pipe: {
             auto f = std::make_shared<File>();
             if (di.fd < 0) return {};

@@ -275,6 +275,7 @@ public:
     NTSTATUS wait_pipe(const std::u16string& name, int& fd, i64& timeout);
     NTSTATUS set_pipe_mode(u64 id, bool read_message);
     PipeInfo open_pipe(const std::u16string& name, u32 options);
+    FileInfo open_pipe_directory(const std::u16string& path, u32 disposition, const std::vector<u8>& security);
     NTSTATUS listen_pipe(u64 objid, int& fd);
     NTSTATUS file_range(u64 id, RangeOp op, u64 start, u64 length, u32 key, u64 ticket = 0, int* wait_fd = nullptr);
     NTSTATUS set_file_delete(u64 objid, bool pending);
