@@ -2,21 +2,24 @@
 set -eu
 b=${NTEMU_BUILD_DIR:-build}
 b=$(realpath -m -- "$b") || exit 1
+if [ "${1:-}" = --mounted ]; then
+    shift
+else
+    fixtures=${2:-$b/tests}
+    exec python3 "$(dirname "$0")/with_template.py" --file "$fixtures/service_pe.exe" \
+        --file "$fixtures/service_client.exe" -- sh "$0" --mounted "$@"
+fi
 ntemu=${1:-$b/ntemu}
 dir=${2:-$b/tests}
 for artifact in "$ntemu" "$dir/service_pe.exe" "$dir/service_client.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
-source=$(realpath -e "${NTEMU_ROOT:-rootfs}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-template=$work/template
 instance=$work/instance
-cp -a --reflink=auto "$source" "$template"
-cp "$dir/service_pe.exe" "$dir/service_client.exe" "$template/"
 client='C:\service_client.exe'
-export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance"
+export NTEMU_INSTANCE="$instance"
 run_client() {
     expected=$1
     shift

@@ -5,19 +5,15 @@ b=$(realpath -m -- "$b") || exit 1
 for artifact in "$b/ntemu" "$b/tests/epm_resolve.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
-python3 - "$b/ntemu" "$b/tests/epm_resolve.exe" <<'PY'
-import os, re, select, shutil, subprocess, sys, tempfile, time
+python3 "$(dirname "$0")/with_template.py" --file "$b/tests/epm_resolve.exe" -- python3 - "$b/ntemu" <<'PY'
+import os, re, select, subprocess, sys, tempfile, time
 from pathlib import Path
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
-    template = work / 'template'
-    source = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
-    subprocess.run(['cp', '-a', '--reflink=auto', source, template], check=True)
-    shutil.copy(sys.argv[2], template)
     instance = work / 'instance'
     sock, log = instance / 'server.sock', work / 'server.log'
-    env = dict(os.environ, NTEMU_ROOT=str(template), NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
     with log.open('wb') as output:
         server = subprocess.Popen([sys.argv[1], '--server', instance], env=env, stderr=output)
     poll = select.poll()

@@ -20,6 +20,8 @@ ctest --test-dir build -R '^guest[.]process$' --no-tests=error --output-on-failu
 
 [场景注册](../tests/CMakeLists.txt)默认设置 `NTEMU_DISPLAY=headless`，用 [with_session.py](../tests/with_session.py) 将 `NTEMU_INSTANCE` 指向独立的临时实例。资源锁只在同一次 CTest 中生效，不要对同一构建目录并发运行多个 CTest。直接运行脚本时，`NTEMU_BUILD_DIR` 默认指向 `build`。参见[实例隔离](usage.md#实例隔离)。
 
+独立服务、共享服务、宿主生命周期及自定义 `hosts` 的代理场景需要 `unshare`、`mount` 和允许用户命名空间挂载的 OverlayFS。测试文件只叠加在场景私有的只读安装模板上，实例仍由 ntemu 正常创建，不必预先复制安装目录。
+
 原版简体中文记事本的经典视图菜单延迟可用 `python3 tests/worker_factory_popup.py --restarts 3 --repeats 10 --smoke` 测量。需 Xvfb、xcompmgr、xdotool、python-xlib 和 Pillow。每轮使用独立实例和 192 DPI 显示，只在临时实例中移除 `System32/shellstyle.dll` 以选择经典对话框，不修改安装模板。分别统计首次及重复点击到弹窗映射、菜单文字可见的耗时；`--smoke` 还检查目录切换和两张 BMP 的缩略图。结果不代表现代文件对话框或实体屏幕扫描延迟。
 
 ## 选择专项

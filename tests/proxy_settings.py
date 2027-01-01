@@ -1,13 +1,11 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
-from pathlib import Path
-import shutil
 import subprocess
-import tempfile
 import threading
 from paths import BUILD, NTEMU, fixture
 from with_session import private_instance
+from with_template import with_hosts
 
 
 @contextmanager
@@ -35,27 +33,14 @@ def endpoint(marker):
             thread.join()
 
 
-with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, endpoint(b'P') as proxy,
-      endpoint(b'D') as origin, private_instance() as instance):
-    root = Path(tmp)
-    source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
-    system = root / 'Windows/System32'
-    # Resolve the private aliases through the image's Winsock catalog and
-    # SCM-hosted Dnscache. Keep the template's service images and metadata.
-    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
-    (root / 'Users/Default').mkdir(parents=True)
-    (root / 'Users/Default/NTUSER.DAT').symlink_to(source / 'Users/Default/NTUSER.DAT')
-    for directory in ('Windows/SystemResources', 'Windows/Globalization'):
-        shutil.copytree(source / directory, root / directory, copy_function=os.symlink)
-    hosts = system / 'drivers/etc/hosts'
-    hosts.unlink(missing_ok=True)
-    # Give WPAD its own entry so the returned URL names wpad, not proxy.test.
-    hosts.write_text('127.0.0.1 proxy.test SKIP.test # guest-only aliases\n127.0.0.1 wpad\n')
+# Give WPAD its own entry so the returned URL names wpad, not proxy.test.
+with_hosts('127.0.0.1 proxy.test SKIP.test # guest-only aliases\n127.0.0.1 wpad\n')
+with endpoint(b'P') as proxy, endpoint(b'D') as origin, private_instance() as instance:
     port, proxied = proxy
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=instance)
-    command = [NTEMU, '--root', tmp, '--log', '3', fixture('proxy_settings')]
+    env['NTEMU_INSTANCE'] = instance
+    command = [NTEMU, '--log', '3', fixture('proxy_settings')]
     with open(BUILD / 'proxy-settings.log', 'wb') as log:
         subprocess.run([*command, f's{port}:{target}'], stderr=log, env=env, timeout=20, check=True)
         # A guest profile must win over the process-local Linux default.

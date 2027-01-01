@@ -94,11 +94,15 @@ def run():
         print('DNS responses and cache verified:', counts)
 
 
-if __name__ == '__main__':
+def run_private_network(module):
     if not all(shutil.which(tool) for tool in ('ip', 'unshare', 'mount')):
         sys.exit(77)
     if subprocess.run(['unshare', '-Urnm', 'true']).returncode:
         sys.exit(77)
-    script = 'import sys; sys.path.insert(0, sys.argv[1]); from dns_client import run; run()'
-    sys.exit(subprocess.call(['unshare', '-Urnm', sys.executable, '-c', script,
-                              str(Path(__file__).resolve().parent)]))
+    script = 'import sys; sys.path.insert(0, sys.argv[1]); from importlib import import_module; import_module(sys.argv[2]).run()'
+    os.execvp('unshare', ['unshare', '-Urnm', sys.executable, '-c', script,
+                          str(Path(__file__).resolve().parent), module])
+
+
+if __name__ == '__main__':
+    run_private_network('dns_client')

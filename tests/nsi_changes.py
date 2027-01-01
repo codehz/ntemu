@@ -2,11 +2,9 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
-import shutil
 import subprocess
-import sys
 import tempfile
-from dns_client import setup_network
+from dns_client import run_private_network, setup_network
 from with_session import private_instance
 
 
@@ -33,10 +31,4 @@ def run():
 
 
 if __name__ == '__main__':
-    if not all(shutil.which(tool) for tool in ('ip', 'unshare', 'mount')):
-        sys.exit(77)
-    # Never run ip in the invoking namespace, including on a failed unshare.
-    if subprocess.run(['unshare', '-Urnm', 'true']).returncode:
-        sys.exit(77)
-    script = 'import sys; sys.path.insert(0, sys.argv[1]); from nsi_changes import run; run()'
-    sys.exit(subprocess.call(['unshare', '-Urnm', sys.executable, '-c', script, str(Path(__file__).resolve().parent)]))
+    run_private_network('nsi_changes')

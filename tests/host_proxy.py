@@ -6,10 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import socket
-import tempfile
 import threading
 from paths import BUILD, NTEMU, fixture
 from with_session import private_instance
+from with_template import with_hosts
 
 
 @contextmanager
@@ -41,25 +41,14 @@ def endpoint(marker):
             thread.join()
 
 
-with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, endpoint(b'D') as origin,
-      endpoint(b'P') as first, endpoint(b'P') as second, private_instance() as instance):
-    root = Path(tmp)
-    source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
-    system = root / 'Windows/System32'
-    # Include SCM service images, Winsock metadata and locale data for Dnscache.
-    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
-    (root / 'Users/Default').mkdir(parents=True)
-    (root / 'Users/Default/NTUSER.DAT').symlink_to(source / 'Users/Default/NTUSER.DAT')
-    for directory in ('Windows/SystemResources', 'Windows/Globalization'):
-        shutil.copytree(source / directory, root / directory, copy_function=os.symlink)
-    hosts = system / 'drivers/etc/hosts'
-    hosts.unlink(missing_ok=True)
-    hosts.write_text('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
+with_hosts('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
+with (endpoint(b'D') as origin, endpoint(b'P') as first, endpoint(b'P') as second,
+      private_instance() as instance):
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=instance)
+    env['NTEMU_INSTANCE'] = instance
     env['GIO_USE_PROXY_RESOLVER'] = 'dummy'
-    command = [NTEMU, '--root', tmp, '--log', '0', fixture('host_proxy')]
+    command = [NTEMU, '--log', '0', fixture('host_proxy')]
 
     def run(mode, **settings):
         trace = BUILD / f'host-proxy-{mode}.log'

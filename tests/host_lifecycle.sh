@@ -11,17 +11,15 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ntemu-life.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-python3 -u - "$tmp" "$b/ntemu" "$dir/scm_lifecycle.exe" "$dir/autoproxy.exe" "$support" <<'PY'
+python3 "$(dirname "$0")/with_template.py" --file "$dir/scm_lifecycle.exe" --file "$dir/autoproxy.exe" \
+    --file "$support/epm_resolve.exe" --file "$support/gate.exe" -- python3 -u - "$tmp" "$b/ntemu" "$support" <<'PY'
 import os, re, signal, socket, subprocess, sys, time
 import http.server, select, shutil, threading
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
-tmp, binary, guest, autoproxy, support = sys.argv[1:]
-root = Path(tmp) / 'template'
-subprocess.run(['cp', '-a', '--reflink=auto', Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve(), root], check=True)
-for image in (guest, autoproxy, support + '/epm_resolve.exe', support + '/gate.exe'):
-    shutil.copy(image, root)
+tmp, binary, support = sys.argv[1:]
+root = Path(os.environ['NTEMU_ROOT'])
 base = Path(tmp).resolve()
 children = []
 failed = False
