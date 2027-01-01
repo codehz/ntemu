@@ -1,3 +1,4 @@
+#include "activation.hpp"
 #include "instance.hpp"
 #include "fs.hpp"
 #include "profile.hpp"
@@ -41,7 +42,8 @@ int main(int argc, char** argv) try {
     nt::InstancePaths paths;
     if (!nt::prepare_instance(paths, root, instance)) return 70;
     nt::fs_init(paths.root);
-    return nt::run_server(paths, setup);
+    int listener = setup ? -1 : nt::activation::take_listener();
+    return nt::run_server(paths, setup, listener);
 } catch (const std::exception& error) {
     std::fprintf(stderr, "ntemu-runtime: %s\n", error.what());
     return 70;

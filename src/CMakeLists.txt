@@ -105,6 +105,7 @@ add_library(nt_core STATIC
     runtime/trap.cpp
 )
 add_executable(ntemu-runtime server/main.cpp
+    server/activation.cpp
     devices/nsi_changes.cpp
     server/atom_table.cpp
     server/caret.cpp
@@ -200,6 +201,7 @@ target_link_libraries(ntemu PRIVATE nt_control)
 add_dependencies(ntemu ntemu-runtime ntemu-host ntpac)
 if(TARGET ntdisplay)
     add_dependencies(ntemu ntdisplay)
+    install(TARGETS ntdisplay)
 endif()
 
 set_property(SOURCE gdi/font_catalog.cpp gdi/nt_gdi_text.cpp gdi/font_transport.cpp
@@ -232,3 +234,17 @@ foreach(host font_host theme_host administrator)
     set_source_files_properties("${object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
     target_sources(ntemu-host PRIVATE "${object}")
 endforeach()
+
+include(GNUInstallDirs)
+install(TARGETS ntemu ntemu-host ntemu-runtime ntpac)
+set(NTEMU_SYSTEMD AUTO CACHE STRING "Enable systemd user socket activation")
+set_property(CACHE NTEMU_SYSTEMD PROPERTY STRINGS AUTO ON OFF)
+find_package(PkgConfig QUIET)
+nt_packages(SYSTEMD libsystemd)
+if(NTEMU_HAVE_SYSTEMD)
+    target_compile_definitions(ntemu-runtime PRIVATE NTEMU_SYSTEMD)
+    target_link_libraries(ntemu-runtime PRIVATE PkgConfig::SYSTEMD)
+    configure_file(server/ntemu@.service.in ntemu@.service @ONLY)
+    install(FILES server/ntemu@.socket "${CMAKE_CURRENT_BINARY_DIR}/ntemu@.service"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/user")
+endif()

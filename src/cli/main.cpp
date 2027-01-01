@@ -1,6 +1,9 @@
 #include "control.hpp"
 #include "profile.hpp"
 #include "terminal.hpp"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <cstring>
 #include <exception>
 
 #include <fcntl.h>
@@ -183,7 +186,10 @@ int cli(Args args) {
     LaunchOptions options;
     if (!parse_options(args.subspan(1), instance, profile, op == Op::Launch ? &options : nullptr) ||
         (!instance.empty() && !profile.empty())) return usage(stderr);
-    if (instance.empty()) instance = Profile::load(profile.empty() ? "default" : profile).directory;
+    if (instance.empty()) {
+        if (profile.empty()) profile = "default";
+        instance = Profile::load(profile).directory;
+    }
 
     // Check before connecting: a closed stream could otherwise become the control socket.
     if (op == Op::Launch && !options.detach) {
@@ -195,6 +201,19 @@ int cli(Args args) {
         }
     }
     int sock = control::connect_instance(instance);
+    // Management probes must never start an offline runtime.
+    if (sock < 0 && !profile.empty() && op == Op::Launch && std::getenv("XDG_RUNTIME_DIR")) {
+        auto path = Profile::endpoint(profile);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+        sock = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+        if (sock >= 0 && ::connect(sock, reinterpret_cast<sockaddr*>(&address), sizeof(address))) {
+            std::perror("ntemu: activate profile");
+            ::close(sock);
+            return failure;
+        }
+    }
     if (sock < 0) {
         std::perror("ntemu: connect to instance");
         return failure;

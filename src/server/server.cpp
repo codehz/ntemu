@@ -1,3 +1,4 @@
+#include "activation.hpp"
 #include "server.hpp"
 #include "control.hpp"
 #include <sys/file.h>
@@ -543,7 +544,7 @@ void request_stop(int) {
 }
 }  // namespace
 
-int run_server(const InstancePaths& paths, bool account_only) {
+int run_server(const InstancePaths& paths, bool account_only, int listener) {
     const auto& [root, registry, directory, provisioning] = paths;
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
@@ -637,6 +638,7 @@ int run_server(const InstancePaths& paths, bool account_only) {
     bool ready = false, stopping = false;
     int result = 0;
     auto shutdown = [&] {
+        if (!stopping && !account_only) activation::stopping();
         if (stopping) return;
         stopping = true;
         srv->begin_service_shutdown(Clock::now());
@@ -670,6 +672,8 @@ int run_server(const InstancePaths& paths, bool account_only) {
                 else {
                     ready = true;
                     srv->start_theme();
+                    if (listener >= 0) srv->watch_fd(listener);
+                    activation::ready();
                     std::fprintf(stderr, "Runtime ready: %s boot=%llu\n", directory.c_str(),
                                  static_cast<unsigned long long>(srv->instance_id));
                 }
@@ -729,7 +733,7 @@ int run_server(const InstancePaths& paths, bool account_only) {
         for (int i = 0; i < n; ++i) {
             int fd = events[i].data.fd;
             bool requested = stopping;
-            if (srv->dispatch_control(fd, publication.control_fd, requested)) {
+            if (srv->dispatch_control(fd, fd == listener ? listener : publication.control_fd, requested)) {
                 if (requested) shutdown();
                 continue;
             }

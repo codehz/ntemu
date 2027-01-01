@@ -1,0 +1,11 @@
+[Unit]
+Description=ntemu runtime for profile %i
+Requires=ntemu@%i.socket
+After=ntemu@%i.socket
+
+[Service]
+Type=notify
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/ntemu-runtime --profile %i
+KillMode=mixed
+TimeoutStopSec=30s
+Restart=no
