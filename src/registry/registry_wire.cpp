@@ -1,4 +1,5 @@
 #include "registry_wire.hpp"
+#include "restrictions_wire.hpp"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -79,6 +80,8 @@ bool encode(Packet& packet, const Request& r, Subject subject) {
     out.w64(subject.logon_id);
     out.w8(subject.service_account);
     if (subject.service_account) out.raw(subject.service_sid.data(), subject.service_sid.size());
+    if (!subject.restrictions.valid()) return false;
+    restrictions_wire::put(out, subject.restrictions);
     out.wstr(r.name);
     out.wstr(r.class_name);
     put_data(out, r.data);
@@ -106,6 +109,7 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
         if (r.subject.service_account != 19 && r.subject.service_account != 20) return false;
         for (auto& byte : r.subject.service_sid) byte = in.r8();
     }
+    if (!restrictions_wire::get(in, r.subject.restrictions)) return false;
     r.name = in.rstr();
     r.class_name = in.rstr();
     get_data(in, r.data);

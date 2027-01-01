@@ -657,6 +657,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     auto token = std::make_shared<LogonToken>(*service_token);
                     auto name = upcase(service_name);
                     token->service_sid = {1, 6, 0, 0, 0, 0, 0, 5, 80};
+                    token->groups |= cm::service_group;
+                    token->available_groups |= cm::service_group;
                     if (!EVP_Digest(name.data(), name.size() * 2, token->service_sid.data() + 12,
                                     nullptr, EVP_sha1(), nullptr)) {
                         reply_status(conn, st::UNSUCCESSFUL);
@@ -670,7 +672,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else {
                 req = wire::request<wire::CreateProcess<>>(in, in_fd);
             }
-            auto& [image, cmdline, cwd, desktop, flags, inh, console] = req;
+            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter] = req;
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -700,6 +702,29 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (parent == ss.procs.end() || parent->second->exited) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
+            }
+            auto child_logon = parent->second->logon;
+            if (filter) {
+                // Only reductions of the broker's own authenticated parent
+                // snapshot are supported. Do not take a primary identity from
+                // the child request or turn a deny-only group back into a grant.
+                const auto& f = *filter;
+                if (!child_logon || child_logon->restrictions.filtered ||
+                    f.available_groups != child_logon->available_groups ||
+                    (f.groups & ~child_logon->groups) || (f.restrictions.deny_only & ~f.available_groups) ||
+                    (f.groups & f.restrictions.deny_only) ||
+                    ((child_logon->groups & ~f.groups) & ~f.restrictions.deny_only) ||
+                    (f.available_privileges & ~child_logon->available_privileges) ||
+                    (f.privileges & ~(child_logon->privileges & f.available_privileges))) {
+                    reply_status(conn, st::ACCESS_DENIED);
+                    break;
+                }
+                auto reduced = std::make_shared<LogonToken>(*child_logon);
+                reduced->groups = f.groups;
+                reduced->privileges = f.privileges;
+                reduced->available_privileges = f.available_privileges;
+                reduced->restrictions = f.restrictions;
+                child_logon = std::move(reduced);
             }
             decltype(parent->second->jobs) jobs;
             if (!service) jobs = parent->second->jobs;
@@ -779,7 +804,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 LOG_TRACE("[scm] service pid=%llu account=%u command=%s", (unsigned long long)pid, account,
                           narrow(cmdline).c_str());
             } else {
-                ps->logon = parent->second->logon;
+                ps->logon = std::move(child_logon);
                 ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;
                 ps->account = parent->second->account;

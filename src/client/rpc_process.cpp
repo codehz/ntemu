@@ -251,9 +251,11 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
                                                const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
-                                               u32 console_flags, u32 console_group) {
-    auto r = typed_call(wire::CreateProcess<true>{image_path, cmdline, cwd, desktop, flags, inherited,
-        {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}});
+                                               u32 console_flags, u32 console_group, const ChildFilter* filter) {
+    wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, flags, inherited,
+        {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
+    if (filter) request.filter = *filter;
+    auto r = typed_call(request);
     CreateProcessInfo out;
     auto& b = r.body;
     out.status = r.status;

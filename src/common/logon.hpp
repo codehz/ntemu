@@ -1,10 +1,18 @@
 // Server snapshots are immutable. Local token handles retain separate adjustment state.
 #pragma once
 #include "nt.hpp"
+#include "restrictions.hpp"
 #include <cstring>
 #include <array>
 
 namespace nt {
+// A child can request less authority from its own logon. No caller-supplied
+// identity, logon ID, session or token object is accepted on this path.
+struct ChildFilter {
+    u32 groups, available_groups, privileges, available_privileges;
+    TokenRestrictions restrictions;
+};
+
 // Fixed-size token projection for a local account. No guest pointers or
 // authentication material cross this boundary.
 struct LogonToken {
@@ -17,6 +25,7 @@ struct LogonToken {
     u64 origin;
     u32 session, integrity;
     std::array<u8, 32> service_sid{};
+    TokenRestrictions restrictions{};
 
     // A service logon has a shorter SID than a SAM account. Validate the
     // entire well-known SID and LUID pair, not just the last subauthority.
@@ -28,5 +37,5 @@ struct LogonToken {
         return 0;
     }
 };
-static_assert(sizeof(LogonToken) == 136);
+static_assert(sizeof(LogonToken) == 400);
 }

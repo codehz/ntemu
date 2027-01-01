@@ -1,8 +1,10 @@
 #pragma once
 #include <cstring>
+#include <optional>
 #include <type_traits>
 #include "handle.hpp"
 #include "logon.hpp"
+#include "restrictions_wire.hpp"
 
 namespace nt::wire {
 // Outgoing messages borrow variable-length data; incoming messages own it.
@@ -134,6 +136,7 @@ template<bool B = false> struct CreateProcess {
     u32 flags;
     Field<B, std::vector<InheritedHandle>> inherited;
     Console<B> console;
+    std::optional<ChildFilter> filter;
 };
 template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.wstr(r.image);
@@ -143,6 +146,15 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.w32(r.flags);
     encode(o, r.inherited);
     encode(o, r.console);
+    o.w8(r.filter.has_value());
+    if (r.filter) {
+        const auto& f = *r.filter;
+        o.w32(f.groups);
+        o.w32(f.available_groups);
+        o.w32(f.privileges);
+        o.w32(f.available_privileges);
+        restrictions_wire::put(o, f.restrictions);
+    }
 }
 inline void decode(BufIn& i, CreateProcess<>& r) {
     r.image = i.rstr();
@@ -152,6 +164,14 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     r.flags = i.r32();
     decode(i, r.inherited);
     decode(i, r.console);
+    auto filtered = i.r8();
+    if (!filtered) return;
+    auto& f = r.filter.emplace();
+    f.groups = i.r32();
+    f.available_groups = i.r32();
+    f.privileges = i.r32();
+    f.available_privileges = i.r32();
+    if (filtered != 1 || !restrictions_wire::get(i, f.restrictions) || !f.restrictions.filtered) i.ok = false;
 }
 
 template<bool B = false> struct AttachReply {

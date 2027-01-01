@@ -122,15 +122,22 @@ bool load(View v, SD& sd) {
     return true;
 }
 
-bool member(View sid, Subject subject, View user) {
+// Membership for one DACL walk. `deny_ace` selects deny-only matching: a
+// deny-only group matches deny ACEs only, never allow ACEs. In the
+// restricted pass only packed restricting SIDs match (presence-based);
+// the token's own groups and the user SID are invisible there.
+bool member(View sid, const Subject& subject, View user, bool deny_ace, bool restricting) {
+    if (restricting) return subject.restrictions.contains(sid);
     if (same(sid, user)) return true;
-    if (subject.service_sid[0] && same(sid, subject.service_sid)) return true;
+    u32 mask = deny_ace ? subject.groups | subject.restrictions.deny_only
+                        : subject.groups & ~subject.restrictions.deny_only;
+    if ((mask & service_group) && subject.service_sid[0] && same(sid, subject.service_sid)) return true;
     if (subject.logon_id && sid.size() == 20 && !std::memcmp(sid.data(), logon_prefix, sizeof(logon_prefix))) {
-        return (subject.groups & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
+        return (mask & logon_group) && get<u32>(sid, 12) == u32(subject.logon_id >> 32) &&
                get<u32>(sid, 16) == u32(subject.logon_id);
     }
     for (unsigned i = 0; i < std::size(group_sids); ++i)
-        if ((subject.groups & (1u << i)) && same(sid, group_sids[i])) return true;
+        if ((mask & (1u << i)) && same(sid, group_sids[i])) return true;
     return false;
 }
 
@@ -198,7 +205,7 @@ std::u16string sid_text(std::span<const u8> sid) {
     return out;
 }
 
-View subject_sid(Subject subject) {
+View subject_sid(const Subject& subject) {
     static constexpr u8 local[] = {1,1,0,0,0,0,0,5,19,0,0,0};
     static constexpr u8 network[] = {1,1,0,0,0,0,0,5,20,0,0,0};
     if (subject.service_account == 19) return local;
@@ -252,35 +259,54 @@ NTSTATUS create_event_security(View owner, Bytes& v, bool notification) {
     return st::SUCCESS;
 }
 
-NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, Subject subject) {
+NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, const Subject& subject) {
     return access_check(v, desired & ~0x300u, granted, subject, key_mapping, subject_sid(subject));
 }
 
-NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, Subject subject, Mapping mapping, View user) {
+NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& subject, Mapping mapping, View user) {
     granted = 0;
     SD sd;
     if (!load(v, sd)) return invalid_sd;
     if (desired & 0x01000000) return st::PRIVILEGE_NOT_HELD;
-    u32 allowed = sd.dacl.empty() ? mapping.all : 0;
-    bool owner = same(sd.owner, user), owner_rights = false;
-    u32 denied = 0;
-    each_ace(sd.dacl, [&](View ace) {
-        // No callback evaluator: preserve these ACEs but never grant from them.
-        // Unsupported conditional denies still fail validation above.
-        if ((ace[1] & inherit_only) || ace[0] == 9) return;
-        static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
-        View sid = ace.subspan(8, sid_size(ace.subspan(8)));
-        if (owner && same(sid, owner_sid)) owner_rights = true;
-        else if (!member(sid, subject, user)) return;
-        // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
-        // COM supplies only GenericExecute and uses explicit local rights.
-        u32 mask = map_access(get<u32>(ace, 4), mapping);
-        if (mapping.all) mask &= mapping.all;
-        if (ace[0]) denied |= mask & ~allowed;
-        else allowed |= mask & ~denied;
-    });
-    if (owner && !owner_rights) allowed |= 0x60000 & mapping.all;
+    // Write-like rights are write-only gated: generic-write bits plus
+    // DELETE, WRITE_DAC and WRITE_OWNER. READ_CONTROL and SYNCHRONIZE
+    // ride along in the generic-write mapping but are shared standard
+    // rights, not write-like, so they stay out of the gate.
+    u32 write_mask = (mapping.write & ~0x120000u) | 0x10000u | 0x40000u | 0x80000u;
+    const bool restricted = subject.restrictions.filtered && subject.restrictions.used != 0;
+    bool owner = same(sd.owner, user);
+    // Both passes honor ACE order. An OWNER RIGHTS ACE suppresses implicit grants.
+    auto walk = [&](bool restricting) {
+        u32 allowed = sd.dacl.empty() ? mapping.all : 0;
+        bool owner_rights = false;
+        u32 denied = 0;
+        each_ace(sd.dacl, [&](View ace) {
+            if ((ace[1] & inherit_only) || ace[0] == 9) return;
+            static constexpr u8 owner_sid[] = {1,1,0,0,0,0,0,3,4,0,0,0};
+            View sid = ace.subspan(8, sid_size(ace.subspan(8)));
+            if (owner && same(sid, owner_sid)) {
+                owner_rights = true;
+                if (restricting && !subject.restrictions.contains(sd.owner)) return;
+            }
+            else if (!member(sid, subject, user, ace[0] != 0, restricting)) return;
+            // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
+            // COM supplies only GenericExecute and uses explicit local rights.
+            u32 mask = map_access(get<u32>(ace, 4), mapping);
+            if (mapping.all) mask &= mapping.all;
+            if (ace[0]) denied |= mask & ~allowed;
+            else allowed |= mask & ~denied;
+        });
+        if (owner && !owner_rights && (!restricting || subject.restrictions.contains(sd.owner)))
+            allowed |= 0x60000 & mapping.all;
+        return allowed;
+    };
+    u32 allowed = walk(false);
     if ((desired & 0x80000) && (subject.privileges & (1u << 9))) allowed |= 0x80000;
+    if (restricted) {
+        u32 r_allowed = walk(true);
+        if (subject.restrictions.write_only) allowed = (allowed & ~write_mask) | (allowed & r_allowed & write_mask);
+        else allowed &= r_allowed;
+    }
     u32 requested = map_access(desired, mapping) & ~maximum;
     if ((requested & ~allowed) || ((desired & maximum) && !allowed)) return st::ACCESS_DENIED;
     granted = desired & maximum ? allowed : requested;
@@ -340,7 +366,7 @@ NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied, View user) {
 
 enum class Child { Key, Directory, File };
 
-static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject, Child child) {
+static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject, Child child) {
     u32 grant;
     auto status = child == Child::Key ? key_access(parent, 4, grant, subject) :
         access_check(parent, child == Child::Directory ? 4 : 2, grant, subject, file_mapping);
@@ -407,11 +433,11 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
     return st::SUCCESS;
 }
 
-NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject) {
+NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject) {
     return inherit_security(parent, supplied, out, subject, Child::Key);
 }
 
-NTSTATUS create_file_security(const Bytes& parent, const Bytes& supplied, Bytes& out, Subject subject, bool directory) {
+NTSTATUS create_file_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject, bool directory) {
     return inherit_security(parent.empty() ? default_file_security() : parent, supplied, out, subject,
                             directory ? Child::Directory : Child::File);
 }

@@ -120,6 +120,185 @@ static void check_logon(HANDLE primary, HANDLE copy) {
         test_fail("audit requires SeAuditPrivilege\n", 19);
 }
 
+typedef DWORD (*FilterToken)(HANDLE, DWORD, void*, void*, void*, HANDLE*);
+
+// S-1-5-32-544 (Administrators), S-1-1-0 (World) and S-1-5-12.
+static DWORD admins_sid[] = {0x201, 0x05000000, 32, 544};
+static DWORD world_sid[] = {0x101, 0x01000000, 0};
+static DWORD restricting_sid[] = {0x101, 0x05000000, 12};
+
+typedef struct { DWORD count; Group groups[2]; DWORD storage[32]; } FilterGroups;
+
+static void filter_list(FilterGroups* list, DWORD* sid) {
+    test_zero(list, sizeof(*list));
+    list->count = 1;
+    list->groups[0].sid = sid;
+}
+
+// Single-ACE descriptor for the LocalSystem owner/group.
+static void build_sd_1ace(DWORD* sd, DWORD* sid, DWORD mask) {
+    sd[0] = 0x80040001; sd[1] = 48; sd[2] = 48; sd[3] = 0; sd[4] = 20;
+    sd[5] = 0x001c0002; sd[6] = 1;
+    sd[7] = 0x00140000; sd[8] = mask; sd[9] = sid[0]; sd[10] = sid[1]; sd[11] = sid[2];
+    sd[12] = 0x101; sd[13] = 0x05000000; sd[14] = 18;
+    if (sid[0] == 0x201) {
+        sd[1] = sd[2] = 52;
+        sd[5] = 0x00200002;
+        sd[7] = 0x00180000;
+        sd[12] = sid[3]; sd[13] = 0x101; sd[14] = 0x05000000; sd[15] = 18;
+    }
+}
+
+// Two-ACE descriptor: first SID grants mask1, second SID grants mask2.
+static void build_sd_2ace(DWORD* sd, DWORD* sid1, DWORD mask1, DWORD* sid2, DWORD mask2) {
+    sd[0] = 0x80040001; sd[1] = 68; sd[2] = 68; sd[3] = 0; sd[4] = 20;
+    sd[5] = 0x00300002; sd[6] = 2;
+    sd[7] = 0x00140000; sd[8] = mask1; sd[9] = sid1[0]; sd[10] = sid1[1]; sd[11] = sid1[2];
+    sd[12] = 0x00140000; sd[13] = mask2; sd[14] = sid2[0]; sd[15] = sid2[1]; sd[16] = sid2[2];
+    sd[17] = 0x101; sd[18] = 0x05000000; sd[19] = 18;
+}
+
+static void access(HANDLE token, DWORD* sd, DWORD desired, DWORD want_status, DWORD want_granted,
+                   const char* msg, DWORD code) {
+    DWORD mapping[] = {4, 2, 8, 15};
+    DWORD priv[8], len = sizeof(priv), granted = 0xffffffffu, status = 0xffffffffu;
+    if (NtAccessCheck(sd, token, desired, mapping, priv, &len, &granted, &status) ||
+        status != want_status || granted != want_granted)
+        test_fail(msg, code);
+}
+
+// Read (4) may pass, but the write bit (2) must never be granted.
+static void access_write_denied(HANDLE token, DWORD* sd, const char* msg, DWORD code) {
+    DWORD mapping[] = {4, 2, 8, 15};
+    DWORD priv[8], len = sizeof(priv), granted = 0xffffffffu, status = 0xffffffffu;
+    if (NtAccessCheck(sd, token, 6, mapping, priv, &len, &granted, &status) ||
+        status != 0xc0000022 || (granted & 2))
+        test_fail(msg, code);
+}
+
+static void query_groups(HANDLE token, DWORD cls, Groups* out) {
+    DWORD need, len;
+    if (NtQueryInformationToken(token, cls, 0, 0, &need) != 0xc0000023 || need > sizeof(*out) ||
+        NtQueryInformationToken(token, cls, out, need, &len) || len != need)
+        test_fail("filter: group query\n", 65);
+}
+
+// A disabled group may stay listed (available) but must not carry the
+// SE_GROUP_ENABLED bit; an enabled group must carry it.
+static void group_enabled(HANDLE token, DWORD* sid, DWORD words, BOOL want, const char* msg, DWORD code) {
+    Groups all;
+    query_groups(token, 2, &all);
+    BOOL found = 0, enabled = 0;
+    for (DWORD i = 0; i < all.count; ++i) {
+        if (!all.groups[i].sid) continue;
+        for (DWORD j = 0; j < words; ++j)
+            if (all.groups[i].sid[j] != sid[j]) goto next;
+        found = 1;
+        enabled = (all.groups[i].attributes & 4) != 0;
+        if (!want && !(all.groups[i].attributes & 0x10)) test_fail(msg, code);
+        break;
+    next: ;
+    }
+    if (want ? !(found && enabled) : !(found && !enabled)) test_fail(msg, code);
+}
+
+static void restricted_sids(HANDLE token, DWORD want, const char* msg, DWORD code) {
+    Groups list;
+    query_groups(token, 11, &list);
+    if (list.count != want) test_fail(msg, code);
+    if (want == 1) {
+        DWORD* sid = list.groups[0].sid;
+        if (!sid || sid[0] != restricting_sid[0] || sid[1] != restricting_sid[1] ||
+            sid[2] != restricting_sid[2])
+            test_fail(msg, code);
+    }
+}
+
+// NtAccessCheck only evaluates impersonation tokens, so duplicate a
+// filtered primary token into kind 2 for the access checks.
+static HANDLE impersonate(HANDLE src, DWORD code) {
+    DWORD qos[3] = {12, 2, 0};
+    ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};
+    HANDLE out = 0;
+    if (NtDuplicateToken(src, 0x4e, attrs, 0, 2, &out) || !out)
+        test_fail("filter: duplicate for access check\n", code);
+    return out;
+}
+
+static void check_filter_token(HANDLE primary) {
+    FilterToken filter = (FilterToken)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtFilterToken");
+    if (!filter) test_fail("NtFilterToken missing\n", 40);
+    // Disabling Administrators makes it deny-only: it never grants, the
+    // grant that worked on the original is denied, and the original token
+    // is untouched.
+    FilterGroups disable;
+    filter_list(&disable, admins_sid);
+    HANDLE denied = 0;
+    if (filter(primary, 0, &disable, 0, 0, &denied) || !denied)
+        test_fail("filter: disable Administrators\n", 41);
+    DWORD sd_admin[16];
+    build_sd_1ace(sd_admin, admins_sid, 6);
+    HANDLE primary_imp = impersonate(primary, 42);
+    access(primary_imp, sd_admin, 6, 0, 6, "filter: original Administrators grant\n", 42);
+    HANDLE denied_imp = impersonate(denied, 43);
+    access(denied_imp, sd_admin, 6, 0xc0000022, 0, "filter: disabled Administrators deny\n", 43);
+    access(denied_imp, sd_admin, 4, 0xc0000022, 0, "filter: disabled Administrators read deny\n", 44);
+    if (query(denied, 8) != 1 || query(denied, 21) == 0)
+        test_fail("filter: disabled token state\n", 45);
+    restricted_sids(denied, 0, "filter: disable-only restricting list\n", 46);
+    group_enabled(primary, admins_sid, 4, 1, "filter: original Administrators enabled\n", 47);
+    group_enabled(denied, admins_sid, 4, 0, "filter: Administrators disabled\n", 48);
+    disable.groups[0].attributes = 4;
+    if (NtAdjustGroupsToken(denied, 0, &disable, 0, 0, 0) != 0xc00002b3)
+        test_fail("filter: reenabled deny-only group\n", 66);
+    DWORD deny_world[] = {0x80040001, 72, 72, 0, 20, 0x00340002, 2,
+                          0x00180001, 6, 0x201, 0x05000000, 32, 544,
+                          0x00140000, 6, 0x101, 0x01000000, 0,
+                          0x101, 0x05000000, 18};
+    access(denied_imp, deny_world, 6, 0xc0000022, 0, "filter: deny ACE ignored\n", 67);
+    CloseHandle(denied_imp);
+    // A duplicate of the filtered token retains the deny-only filtering.
+    DWORD qos[3] = {12, 2, 0};
+    ULONG_PTR attrs[6] = {48, 0, 0, 0, 0, (ULONG_PTR)qos};
+    HANDLE dup = 0;
+    if (NtDuplicateToken(denied, 0x4e, attrs, 1, 2, &dup) || !dup)
+        test_fail("filter: duplicate disabled token\n", 49);
+    access(dup, sd_admin, 6, 0xc0000022, 0, "filter: duplicate denies\n", 50);
+    access(dup, deny_world, 6, 0xc0000022, 0, "filter: effective-only lost deny ACE\n", 68);
+    if (query(dup, 8) != 2 || query(dup, 21) == 0)
+        test_fail("filter: duplicate state\n", 51);
+    restricted_sids(dup, 0, "filter: duplicate restricting list\n", 52);
+    CloseHandle(dup);
+    CloseHandle(denied);
+    if (query(primary, 21) != 0) test_fail("filter: original mutated\n", 53);
+    restricted_sids(primary, 0, "filter: original restricting list\n", 54);
+    group_enabled(primary, admins_sid, 4, 1, "filter: original Administrators retained\n", 55);
+    // A restricting SID that is not an ordinary group: reads are exempt
+    // under WRITE_RESTRICTED, writes need a matching ACE for it.
+    FilterGroups restricted;
+    filter_list(&restricted, restricting_sid);
+    HANDLE filtered = 0;
+    if (filter(primary, 0x8, 0, 0, &restricted, &filtered) || !filtered)
+        test_fail("filter: restricting SID\n", 56);
+    if (query(filtered, 8) != 1 || query(filtered, 21) == 0)
+        test_fail("filter: restricting token state\n", 57);
+    restricted_sids(filtered, 1, "filter: restricting SID list\n", 58);
+    DWORD sd_world[15];
+    build_sd_1ace(sd_world, world_sid, 6);
+    access(primary_imp, sd_world, 6, 0, 6, "filter: original World grant\n", 59);
+    HANDLE filtered_imp = impersonate(filtered, 60);
+    access(filtered_imp, sd_world, 4, 0, 4, "filter: write-restricted read\n", 60);
+    access_write_denied(filtered_imp, sd_world, "filter: write-restricted write\n", 61);
+    DWORD sd_both[20];
+    build_sd_2ace(sd_both, world_sid, 6, restricting_sid, 6);
+    access(filtered_imp, sd_both, 6, 0, 6, "filter: second ACE grants write\n", 62);
+    access(filtered_imp, sd_both, 4, 0, 4, "filter: second ACE read\n", 63);
+    CloseHandle(filtered_imp);
+    CloseHandle(filtered);
+    CloseHandle(primary_imp);
+    if (query(primary, 21) != 0) test_fail("filter: original mutated (restricting)\n", 64);
+}
+
 static DWORD __stdcall isolated(void* arg) {
     HANDLE h;
     if (query((HANDLE)-6, 8) != 1 || NtOpenThreadToken((HANDLE)-2, 8, 0, &h) != 0xc000007c)
@@ -168,6 +347,7 @@ void mainCRTStartup(void) {
     if (NtDuplicateToken(primary, 0, attrs, 0, 2, &copy) || NtSetInformationThread(self, 5, &copy, 8))
         test_fail("assign\n", 5);
     check_logon(primary, copy);
+    check_filter_token(primary);
     CloseHandle(copy);
     if (query((HANDLE)-6, 8) != 2 || query((HANDLE)-5, 9) != 2 || query((HANDLE)-4, 8) != 1 ||
         NtOpenThreadToken(self, 8, 0, &opened)) test_fail("effective\n", 6);

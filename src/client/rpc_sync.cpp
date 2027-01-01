@@ -6,6 +6,7 @@
 #include "boot.hpp"
 #include "object.hpp"
 #include "key_security.hpp"
+#include "restrictions_wire.hpp"
 #include "syscall.hpp"
 
 namespace nt {
@@ -47,6 +48,7 @@ NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u
     auto subject = cm::effective_subject();
     o.w32(subject.groups);
     o.w32(subject.privileges);
+    restrictions_wire::put(o, subject.restrictions);
     if (mode == 2 && out.size() > proto::kMaxMessage - 32) return st::INVALID_PARAMETER;
     if (mode == 2 && !out.empty()) o.raw(out.data(), out.size());
     std::vector<u8> rsp;

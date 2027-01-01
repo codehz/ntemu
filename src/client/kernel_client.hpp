@@ -289,7 +289,7 @@ public:
                                      const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
-                                     u32 console_flags, u32 console_group);
+                                     u32 console_flags, u32 console_group, const ChildFilter* filter);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_endpoint(const std::u16string& name);
     int service_channel(u32 slot, std::span<const u32> uuid = {});

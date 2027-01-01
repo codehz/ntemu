@@ -273,6 +273,7 @@ struct Token : Object {
         u32 privileges = 1u << 23;  // SeChangeNotifyPrivilege
         u32 available_privileges = (1u << 23) | (1u << 9);  // also SeTakeOwnershipPrivilege
         std::array<u8, 32> service_sid{};
+        TokenRestrictions restrictions{};
     } state;
     std::mutex mu;
     State snapshot() {

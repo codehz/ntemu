@@ -22,7 +22,7 @@ list(APPEND libs_epm_dynamic librpcrt4.a)
 list(APPEND libs_schannel librpcrt4.a libadvapi32.a libsecur32.a)
 list(APPEND libs_lsa libsecur32.a)
 list(APPEND libs_scm_observe librpcrt4.a)
-foreach(name IN ITEMS scm_query service_client service_pe adapters)
+foreach(name IN ITEMS scm_query service_client service_pe adapters restricted_process)
     list(APPEND libs_${name} libadvapi32.a)
 endforeach()
 

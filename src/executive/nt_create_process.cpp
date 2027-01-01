@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -162,6 +163,38 @@ static void fill_create_info(u64 ci_ptr, const ProcessStateInfo& ps, u64 file_ha
     put(0x50, &z32, 4);            // ManifestSize
 }
 
+static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
+    if (!list) return st::SUCCESS;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(list, 8)) return st::ACCESS_VIOLATION;
+    u64 total = *gp<u64>(list);
+    if (total < 8 || (total - 8) % 32 || total > 65536) return st::INVALID_PARAMETER;
+    if (!vm.readable(list, total)) return st::ACCESS_VIOLATION;
+    for (u64 at = list + 8; at < list + total; at += 32) {
+        auto attr = *gp<u64>(at);
+        if ((attr & 0xffff) != 2) continue; // PsAttributeToken
+        if (filter || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64)) return st::INVALID_PARAMETER;
+        HandleEntry entry;
+        if (!handles().entry(*gp<u64>(at + 16), entry)) return st::INVALID_HANDLE;
+        if (entry.obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
+        if (!(entry.access & 1)) return st::ACCESS_DENIED; // TOKEN_ASSIGN_PRIMARY
+        auto token = std::static_pointer_cast<Token>(entry.obj);
+        if (token->kind != 1) return 0xc00000a8; // STATUS_BAD_TOKEN_TYPE
+        auto primary = current_primary_token();
+        auto original = primary->snapshot();
+        auto state = token->snapshot();
+        if (!state.restrictions.filtered || primary->authentication_id != token->authentication_id ||
+            primary->session_id != token->session_id || primary->user_sid_len != token->user_sid_len ||
+            std::memcmp(primary->user_sid, token->user_sid, token->user_sid_len) ||
+            std::memcmp(primary->logon_sid, token->logon_sid, sizeof(token->logon_sid)) ||
+            original.service_sid != state.service_sid || original.integrity != state.integrity ||
+            original.mandatory_policy != state.mandatory_policy) return st::ACCESS_DENIED;
+        filter = ChildFilter{state.groups, state.available_groups, state.privileges,
+                             state.available_privileges, state.restrictions};
+    }
+    return st::SUCCESS;
+}
+
 NTSYS(NtCreateUserProcess) {
     u64 process_out = c.arg(0);
     u64 thread_out = c.arg(1);
@@ -214,6 +247,9 @@ NTSYS(NtCreateUserProcess) {
     if (cmdline.empty()) cmdline = image;
     if (cwd.empty()) cwd = g_config.cwd;
     u32 create_flags = process_flags | ((thread_flags & 1u) ? 0x200u : 0u);
+    std::optional<ChildFilter> filter;
+    auto filter_status = child_filter(c.arg(10), filter);
+    if (!ok(filter_status)) return filter_status;
     std::vector<InheritedHandle> inherited;
     if (process_flags & (0x4u | 0x100u)) {
         // STARTUPINFOEX supplies PS_ATTRIBUTE_HANDLE_LIST when close_fds is
@@ -352,7 +388,8 @@ NTSYS(NtCreateUserProcess) {
               (unsigned long long)std_want[2]);
 
     auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_sock,
-                                      std_want[0], std_want[1], std_want[2], console_flags, console_group);
+                                      std_want[0], std_want[1], std_want[2], console_flags, console_group,
+                                      filter ? &*filter : nullptr);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;

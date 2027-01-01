@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "restrictions_wire.hpp"
 #include "key_security.hpp"
 
 namespace nt::server {
@@ -86,6 +87,11 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             u32 value = in.r32();
             u32 groups = in.r32();
             u32 privileges = in.r32();
+            TokenRestrictions restrictions;
+            if (!restrictions_wire::get(in, restrictions)) {
+                reply_status(conn, st::INVALID_PARAMETER);
+                break;
+            }
             close_in_fd();
             if (!in.ok || !conn.pid || mode > 2 || (mode != 2 && in.at != in.n)) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -103,10 +109,15 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto& security = token ? static_cast<IssuedToken&>(*obj).security : static_cast<Event&>(*obj).security;
             const auto& identity = ss.procs.at(conn.pid)->identity;
+            const auto& sender = ss.procs.at(conn.pid);
+            if (!restrictions_wire::sender_matches(sender->logon ? &sender->logon->restrictions : nullptr, restrictions)) {
+                reply_status(conn, st::ACCESS_DENIED);
+                break;
+            }
             if (mode == 0) {
                 u32 granted = 0;
                 s = cm::access_check(security, value, granted,
-                                     {groups, privileges}, cm::event_mapping, identity);
+                                     {groups, privileges, false, 0, 0, {}, restrictions}, cm::event_mapping, identity);
                 BufOut o;
                 o.w32(s);
                 if (ok(s)) o.w32(granted);

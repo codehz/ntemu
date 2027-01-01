@@ -1,5 +1,6 @@
 #include <bit>
 #include <cstring>
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -47,11 +48,8 @@ std::shared_ptr<Token> make_logon_token(const LogonToken& data, u32 session) {
     t->state.available_groups = data.available_groups;
     t->state.privileges = data.privileges;
     t->state.available_privileges = data.available_privileges;
-    if (data.service_sid[0]) {
-        t->state.service_sid = data.service_sid;
-        t->state.groups |= cm::service_group;
-        t->state.available_groups |= cm::service_group;
-    }
+    t->state.service_sid = data.service_sid;
+    t->state.restrictions = data.restrictions;
     return t;
 }
 
@@ -89,7 +87,7 @@ static cm::Subject subject_of(Token& token) {
                          !std::memcmp(token.user_sid, kLocalSystemSid, 8);
     const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20) ? token.user_sid[8] : 0;
     return {state.groups, state.privileges, builtin && !std::memcmp(token.user_sid, kLocalSystemSid, 12),
-            (u64(parts[0]) << 32) | parts[1], account, state.service_sid};
+            (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions};
 }
 
 cm::Subject cm::effective_subject() {
@@ -128,8 +126,8 @@ static NTSTATUS put_privileges(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled
     return st::SUCCESS;
 }
 
-static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid = nullptr,
-                           std::span<const u8> service_sid = {}) {
+static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, const u8* logon_sid,
+                           std::span<const u8> service_sid, u32 deny_only = 0) {
     auto group_sid = [&](u32 index) -> std::span<const u8> {
         if ((1u << index) == cm::logon_group) return {logon_sid, 20};
         if ((1u << index) == cm::service_group) return service_sid;
@@ -149,13 +147,36 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, co
     for (; mask; mask &= mask - 1) {
         u32 index = std::countr_zero(mask);
         auto sid = group_sid(index);
-        // Administrators is owner-eligible, enabled by default and not mandatory.
         u32 attrs = index == 3 ? 0xau : 3u;
-        if ((1u << index) == cm::logon_group) attrs |= 0xc0000000; // SE_GROUP_LOGON_ID
+        if ((1u << index) == cm::logon_group) attrs |= 0xc0000000;
         if (enabled & (1u << index)) attrs |= 4;
+        if (deny_only & (1u << index)) attrs = (attrs & 0xc0000000u) | 0x10;
         *out++ = {buf + offset, attrs, 0};
         std::memcpy(gp<void>(buf + offset), sid.data(), sid.size());
         offset += sid.size();
+    }
+    return st::SUCCESS;
+}
+
+static NTSTATUS put_restricted_sids(u64 buf, u32 len, u32* ret, const TokenRestrictions& restrictions) {
+    u32 count = restrictions.count();
+    u32 offset = 8 + count * sizeof(TokenGroup);
+    u32 need = offset + restrictions.used;
+    auto& vm = AddressSpace::get();
+    if (ret && !vm.writable(reinterpret_cast<u64>(ret), sizeof(*ret))) return st::ACCESS_VIOLATION;
+    if (ret) *ret = need;
+    if (len < need) return st::BUFFER_TOO_SMALL;
+    if (!vm.writable(buf, need)) return st::ACCESS_VIOLATION;
+    *gp<u64>(buf) = count;
+    auto out = gp<TokenGroup>(buf + 8);
+    auto rest = std::span(restrictions.data).first(restrictions.used);
+    while (!rest.empty()) {
+        auto size = TokenRestrictions::sid_size(rest);
+        if (!size) return st::INVALID_PARAMETER;
+        *out++ = {buf + offset, 7, 0}; // mandatory, enabled by default, enabled
+        std::memcpy(gp<void>(buf + offset), rest.data(), size);
+        offset += size;
+        rest = rest.subspan(size);
     }
     return st::SUCCESS;
 }
@@ -283,10 +304,13 @@ NTSYS(NtQueryInformationToken) {
             auto state = tok->snapshot();
             u32 mask = state.available_groups;
             if (cls == 28) mask &= cm::logon_group;
-            return put_groups(buf, len, ret, mask, state.groups, tok->logon_sid, state.service_sid);
+            return put_groups(buf, len, ret, mask, state.groups, tok->logon_sid, state.service_sid,
+                              state.restrictions.deny_only);
         }
-        case 11: // TokenRestrictedSids: no restricting SID list on these tokens.
-            return put_groups(buf, len, ret, 0, 0);
+        case 11: { // TokenRestrictedSids
+            auto state = tok->snapshot();
+            return put_restricted_sids(buf, len, ret, state.restrictions);
+        }
         case 3: {
             auto state = tok->snapshot();
             return put_privileges(buf, len, ret, state.available_privileges, state.privileges);
@@ -333,7 +357,7 @@ NTSYS(NtQueryInformationToken) {
             return st::SUCCESS;
         case 18: return put_fixed<u32>(buf, len, ret, 1);  // TokenElevationTypeDefault
         case 20: return put_fixed<u32>(buf, len, ret, 0);  // TokenElevation
-        case 21: return put_fixed<u32>(buf, len, ret, 0);  // TokenHasRestrictions
+        case 21: return put_fixed<u32>(buf, len, ret, tok->snapshot().restrictions.filtered ? 1u : 0u); // TokenHasRestrictions
         case 23: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationAllowed
         case 24: return put_fixed<u32>(buf, len, ret, 0);  // TokenVirtualizationEnabled
         case 25: { // TokenIntegrityLevel
@@ -451,7 +475,7 @@ NTSYS(NtAdjustGroupsToken) {
     std::lock_guard lock(tok->mu);
     u32 next = tok->state.groups;
     if (c.flag(1)) {
-        next = tok->state.available_groups;
+        next = tok->state.available_groups & ~tok->state.restrictions.deny_only;
     } else {
         auto& vm = AddressSpace::get();
         if (!vm.readable(c.arg(2), 4)) return st::ACCESS_VIOLATION;
@@ -474,6 +498,9 @@ NTSYS(NtAdjustGroupsToken) {
             if (!bit && size == tok->state.service_sid.size() &&
                 !std::memcmp(gp<void>(entry.sid), tok->state.service_sid.data(), size)) bit = cm::service_group;
             if (!(tok->state.available_groups & bit)) s = not_all_assigned;
+            else if (tok->state.restrictions.deny_only & bit) {
+                if (entry.attributes & 4) return 0xc00002b3; // STATUS_CANT_ENABLE_DENY_ONLY
+            }
             else if (entry.attributes & 4) next |= bit;
             else if (bit != 8) return 0xc000005d;  // STATUS_CANT_DISABLE_MANDATORY
             else next &= ~bit;
@@ -622,13 +649,93 @@ NTSYS(NtDuplicateToken) {
         copy->state = tok->state;
     }
     if (c.flag(3)) {  // EffectiveOnly
-        copy->state.available_groups = copy->state.groups;
+        copy->state.available_groups = copy->state.groups | copy->state.restrictions.deny_only;
         copy->state.available_privileges = copy->state.privileges;
     }
     copy->kind = kind;
     copy->level = kind == 2 ? level : 0;
     u32 access = c.arg32(1) ? token_access(c.arg32(1)) : original;
     *gp<u64>(c.arg(5)) = handles().insert(copy, access, handle_attributes(c.arg(2)));
+    return st::SUCCESS;
+}
+
+
+NTSYS(NtFilterToken) {
+    constexpr u32 disable_max = 1, write_restricted = 8;
+    const auto flags = c.arg32(1);
+    if (flags & ~(disable_max | write_restricted)) return st::NOT_SUPPORTED;
+    NTSTATUS s;
+    u32 source_access = 0;
+    auto tok = token_of(c.arg(0), s, 2, &source_access); // TOKEN_DUPLICATE
+    if (!tok) return s;
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(5), sizeof(u64))) return st::ACCESS_VIOLATION;
+    auto next = tok->snapshot();
+    auto& restrictions = next.restrictions;
+    // Never replace an existing restricting set or turn full restrictions
+    // into write-only restrictions on a subsequent filter.
+    if (restrictions.filtered) return st::NOT_SUPPORTED;
+    restrictions.filtered = true;
+    restrictions.write_only = flags & write_restricted;
+    for (auto index : {2, 4}) {
+        const auto ptr = c.arg(index);
+        if (!ptr) continue;
+        if (!vm.readable(ptr, 4)) return st::ACCESS_VIOLATION;
+        const u32 count = *gp<u32>(ptr);
+        if (count > 1024) return st::INVALID_PARAMETER;
+        if (!vm.readable(ptr, 8 + count * sizeof(TokenGroup))) return st::ACCESS_VIOLATION;
+        for (u32 i = 0; i < count; ++i) {
+            const auto entry = gp<TokenGroup>(ptr + 8)[i];
+            if (!vm.readable(entry.sid, 8)) return st::ACCESS_VIOLATION;
+            const auto* bytes = gp<const u8>(entry.sid);
+            if (bytes[0] != 1 || bytes[1] > 15) return st::INVALID_PARAMETER;
+            const size_t size = 8 + 4 * bytes[1];
+            if (!vm.readable(entry.sid, size)) return st::ACCESS_VIOLATION;
+            const std::span sid(bytes, size);
+            if (index == 4) {
+                if (entry.attributes || !restrictions.append(sid)) return st::INVALID_PARAMETER;
+                continue;
+            }
+            u32 bit = 0;
+            for (u32 j = 0; j < std::size(cm::group_sids); ++j)
+                if (std::ranges::equal(sid, cm::group_sids[j])) bit = 1u << j;
+            if (std::ranges::equal(sid, tok->logon_sid)) bit = cm::logon_group;
+            if (std::ranges::equal(sid, next.service_sid)) bit = cm::service_group;
+            if (!(bit & next.available_groups)) return st::INVALID_PARAMETER;
+            restrictions.deny_only |= bit;
+            next.groups &= ~bit;
+        }
+    }
+    if (c.arg(3)) {
+        auto ptr = c.arg(3);
+        if (!vm.readable(ptr, 4)) return st::ACCESS_VIOLATION;
+        const u32 count = *gp<u32>(ptr);
+        if (count > 1024) return st::INVALID_PARAMETER;
+        if (!vm.readable(ptr, 4 + count * sizeof(TokenPrivilege))) return st::ACCESS_VIOLATION;
+        for (u32 i = 0; i < count; ++i) {
+            auto entry = gp<TokenPrivilege>(ptr + 4)[i];
+            if (!entry.high && entry.low < 32) next.available_privileges &= ~(1u << entry.low);
+        }
+    }
+    if (flags & disable_max) next.available_privileges &= 1u << 23; // SeChangeNotifyPrivilege
+    next.privileges &= next.available_privileges;
+
+    auto copy = std::make_shared<Token>(client().allocate_luid());
+    copy->user_sid_len = tok->user_sid_len;
+    std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
+    std::memcpy(copy->logon_sid, tok->logon_sid, sizeof(copy->logon_sid));
+    copy->session_id = tok->session_id;
+    copy->authentication_id = tok->authentication_id;
+    {
+        std::lock_guard lock(tok->mu);
+        copy->logon_reference = tok->logon_reference;
+    }
+    copy->state = next;
+    copy->kind = tok->kind;
+    copy->level = tok->level;
+    // Preserve the source handle's granted access (token_of() returned the
+    // source handle's access mask via source_access), not a fixed mask.
+    *gp<u64>(c.arg(5)) = handles().insert(copy, source_access, 0);
     return st::SUCCESS;
 }
 

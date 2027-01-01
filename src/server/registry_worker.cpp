@@ -1,5 +1,6 @@
 #include "server_internal.hpp"
 #include "cm_manager.hpp"
+#include "restrictions_wire.hpp"
 #include "process_start.hpp"
 #include <algorithm>
 
@@ -51,6 +52,20 @@ bool opens_key(Command op) {
 
 bool opens_transaction(Command op) {
     return op == Command::Begin || op == Command::OpenTransaction;
+}
+bool carries_subject(Command op) {
+    // Only these ops capture the effective subject on the client (see
+    // rpc_registry.cpp) and run subject access checks in the manager.
+    // Other mutations gate on handle rights granted at Open/Create time.
+    switch (op) {
+    case Command::Open:
+    case Command::Create:
+    case Command::LoadHive:
+    case Command::SetSecurity:
+        return true;
+    default:
+        return false;
+    }
 }
 }  // namespace
 
@@ -184,8 +199,16 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (r.op == Command::Unwatch && !r.type) conn.peer_watches.erase(r.name);
     } else {
         if (!conn.pid) return fail(st::INVALID_HANDLE);
-        // Only a broker-assigned LocalSystem process can forward a system
-        // token. A service may instead be impersonating the console user.
+        // A filtered sender must present exactly its logon restrictions on
+        // subject-bearing ops; missing or weaker data fails closed instead
+        // of silently running unfiltered.
+        if (carries_subject(r.op)) {
+            auto it = srv.ss.procs.find(conn.pid);
+            if (it == srv.ss.procs.end() || it->second->exited ||
+                !restrictions_wire::sender_matches(it->second->logon ? &it->second->logon->restrictions : nullptr,
+                                                     r.subject.restrictions))
+                return fail(st::ACCESS_DENIED);
+        }
         if (r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
             return fail(st::ACCESS_DENIED);
         if (r.subject.service_account) {

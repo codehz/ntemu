@@ -19,6 +19,28 @@ int main() {
     auto created = wire::success(wire::CreateReply{});
     assert(!ok(wire::response<wire::CreateProcess<>>(created.b, -1).status));
 
+    // A truncated restriction list must not decode as ordinary inheritance.
+    wire::CreateProcess<> request{};
+    auto& filter = request.filter.emplace();
+    filter.privileges = 1u << 23;
+    filter.available_privileges = filter.privileges | (1u << 9);
+    filter.restrictions.filtered = filter.restrictions.write_only = true;
+    constexpr u8 restricted[] = {1, 1, 0, 0, 0, 0, 0, 5, 12, 0, 0, 0};
+    assert(filter.restrictions.append(restricted));
+    proto::BufOut frame;
+    wire::encode(frame, request);
+    auto accepts = [&] {
+        proto::BufIn in(frame.b);
+        auto decoded = wire::request<wire::CreateProcess<>>(in, -1);
+        return in.ok && decoded.filter && decoded.filter->restrictions == filter.restrictions &&
+               decoded.filter->available_privileges == filter.available_privileges;
+    };
+    assert(accepts());
+    frame.b.pop_back();
+    proto::BufIn cut(frame.b);
+    wire::request<wire::CreateProcess<>>(cut, -1);
+    assert(!cut.ok);
+
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair));
     // Trailing bytes outside the declared frame cannot be silently discarded.

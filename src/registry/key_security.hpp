@@ -24,19 +24,19 @@ inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
 u32 map_access(u32 mask, Mapping mapping);
 NTSTATUS create_event_security(std::span<const u8> owner, std::vector<u8>& sd, bool notification = false);
 const std::vector<u8>& default_file_security();
-NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, Subject subject, Mapping mapping,
+NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, const Subject& subject, Mapping mapping,
                       std::span<const u8> user = profile_sid());
 NTSTATUS create_file_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
-                              std::vector<u8>& out, Subject subject, bool directory);
+                              std::vector<u8>& out, const Subject& subject, bool directory);
 inline constexpr NTSTATUS invalid_sd = 0xc0000079;
 bool valid_security(const std::vector<u8>& sd);
 NTSTATUS capture_security(u64 address, std::vector<u8>& out);
 NTSTATUS single_allow_sid(const std::vector<u8>& sd, u32 required, std::vector<u8>& sid);
-NTSTATUS key_access(const std::vector<u8>& sd, u32 desired, u32& granted, Subject subject = {});
+NTSTATUS key_access(const std::vector<u8>& sd, u32 desired, u32& granted, const Subject& subject = {});
 NTSTATUS create_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
-                         std::vector<u8>& out, Subject subject = {});
+                         std::vector<u8>& out, const Subject& subject = {});
 NTSTATUS query_security(const std::vector<u8>& sd, u32 info, std::vector<u8>& out);
 NTSTATUS set_security(std::vector<u8>& sd, u32 info, const std::vector<u8>& supplied,
                       std::span<const u8> user = profile_sid());
-std::span<const u8> subject_sid(Subject subject);
+std::span<const u8> subject_sid(const Subject& subject);
 }  // namespace nt::cm

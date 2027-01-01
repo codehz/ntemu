@@ -1,6 +1,7 @@
 #include <sys/syscall.h>
 
 #include "server_internal.hpp"
+#include "restrictions_wire.hpp"
 #include "file_security.hpp"
 
 namespace nt::server {
@@ -359,6 +360,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         j.share = in.r32();
         in.r32(); // file attributes
         j.subject = {in.r32(), in.r32()};
+        if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         if (j.host.empty()) s = st::INVALID_PARAMETER;
         if (in.ok) j.supplied.assign(in.p + in.at, in.p + in.n);
     } else {
@@ -368,6 +370,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
             j.nt_path = in.rstr();
             j.replaces = in.r8();
             j.subject = {in.r32(), in.r32()};
+            if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         } else if (op == Op::SetFileDelete)
             j.pending = in.r8();
         auto obj = srv.lookup_held(conn, j.id, ObjType::File, s);
@@ -379,6 +382,13 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         }
     }
     if (!in.ok || !conn.pid) s = st::INVALID_PARAMETER;
+    if (ok(s) && (op == Op::OpenFile || op == Op::RenameFile)) {
+        auto pit = srv.ss.procs.find(conn.pid);
+        if (pit == srv.ss.procs.end() || pit->second->exited ||
+            !restrictions_wire::sender_matches(pit->second->logon ? &pit->second->logon->restrictions : nullptr,
+                                                 j.subject.restrictions))
+            s = st::ACCESS_DENIED;
+    }
     if (!ok(s)) {
         jobs.pop_back();
         return srv.reply_status(conn, s);

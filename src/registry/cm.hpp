@@ -1,12 +1,12 @@
 #pragma once
 
+#include <array>
 #include <span>
 #include <string_view>
 #include <vector>
 
 #include "nt.hpp"
-
-#include <array>
+#include "restrictions.hpp"
 
 namespace nt::cm {
 
@@ -17,6 +17,7 @@ struct Subject {
     u64 logon_id = 0;
     u8 service_account = 0;
     std::array<u8, 32> service_sid{};
+    TokenRestrictions restrictions{};
 };
 
 using NameView = std::u16string_view;
