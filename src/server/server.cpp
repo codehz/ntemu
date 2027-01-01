@@ -48,10 +48,16 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto slot = in.r32();
             if (!in.ok || in.at != in.n || slot > std::size(service_interfaces) || in_fd >= 0)
                 return reply_status(conn, st::INVALID_PARAMETER);
-            if (!conn.pid || !conn.host_socket || stopping_services()) return reply_status(conn, st::ACCESS_DENIED);
+            if (!conn.pid || stopping_services()) return reply_status(conn, st::ACCESS_DENIED);
             const auto& scm = hosts[Identity::System];
-            if (slot ? (hosts[Identity::NetworkService].pid != conn.pid || !scm.ready || scm.draining) :
-                       (!is_scm(conn) || scm.ready)) return reply_status(conn, st::ACCESS_DENIED);
+            // Only named listeners can be demanded directly. Dynamic
+            // interface lookups arrive exclusively from the EPM host.
+            if (!slot) {
+                if (!conn.host_socket || !is_scm(conn) || scm.ready) return reply_status(conn, st::ACCESS_DENIED);
+            } else if (!scm.ready || scm.draining || (!service_interfaces[slot - 1].port &&
+                       (!conn.host_socket || hosts[Identity::NetworkService].pid != conn.pid))) {
+                return reply_status(conn, st::ACCESS_DENIED);
+            }
             int pair[2];
             if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
                 return reply_status(conn, st::INSUFFICIENT_RESOURCES);

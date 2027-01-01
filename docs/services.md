@@ -16,7 +16,7 @@ Windows DLL 通过原版 `rpcrt4.dll` 发起本地 RPC（`ncalrpc`）。下表�
 | `LSARPC_ENDPOINT` | LocalSystem | 同一个 `lsass.exe` 提供本机 LSA 策略，供独立工作站初始化使用 |
 | `SAMSS LPC` | LocalSystem | 镜像 `samsrv.dll` 提供本地 SAMR 账户查询和管理。仅在该进程确实发布端口时可用 |
 | `EPMAPPER` | NetworkService | [端点映射](../src/services/epm_rpc.cpp)（`RpcEptMapper`）按存活注册匹配本地接口和版本，未匹配返回 `EPT_S_NOT_REGISTERED`。同端点另处理部分本地 COM 对象解析和 OLE 窗口属性请求，不是通用远程 RPC 服务 |
-| `DNSRESOLVER` | NetworkService | [DNS 配置查询](../src/services/dns_rpc.cpp)（`Dnscache`）：网络信息和适配器列表，DNS 服务器来自宿主全局配置，不是完整 DNS 缓存服务 |
+| `DNSRESOLVER` | NetworkService | 直接连接或通过 EPM 解析时由 SCM 启动 `Dnscache`。原版 `dnsrslvr.dll` 发布固定端口，处理 DNS 配置、查询与缓存。端口归属与 DNSAPI 要求的服务 SID 分别核验 |
 | `NTEMU-WINHTTP` | LocalService | [自动代理决策](../src/services/winhttp_rpc.cpp)（`WinHttpAutoProxySvc`）。按调用进程取代理配置，慢速代理工作交给 worker，等待 PAC 下载不阻塞其他应用查询 SCM。配置与限制见[网络](network.md) |
 | 动态 `LRPC-*`（NSI） | LocalService | 首次解析 NSI 接口时由 SCM 启动 `svchost.exe`，原版 `nsisvc.dll` 自行注册端点。仅返回运行中服务进程拥有的监听端口，没有固定端点或内置替代服务 |
 
@@ -35,7 +35,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **管理和查询**：可打开和关闭管理器及服务、查询配置、查询状态和进程信息、分页枚举，以及按权限[创建、修改、标记删除](../src/services/service_management.cpp)。不解析间接显示名资源。删除后新打开会失败；服务停止且最后一个服务句柄释放后才完成删除。删除标记不跨实例协调。
 - **原生服务**：支持无参数启动端点表中有服务名的后端。`OpenServiceW` 打开 `WinHttpAutoProxySvc` 是特殊的按需入口，多个客户可加入同一次激活；显式重复启动则返回已在运行。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。支持内建账户 LocalSystem、LocalService 和 NetworkService。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
-- **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。支持已有的 RpcSs 本地端点映射、NSI 代理设备及已运行的服务依赖，不递归启动任意依赖链。旧安装请重新提取包含 `svchost.exe`、`nsisvc.dll` 的模板并使用新实例。
+- **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 在启动 `Dnscache` 前等待 NSI 报告运行；`Afd` 和 `nsiproxy` 由内核设备提供，RpcSs 依赖目前只确保本地端点映射可用。旧安装需重新提取包含 `svchost.exe`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
 - **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。
   每个实例都由 Session 0 登录客户端通过原版 `LogonUserW` 完成本地 Administrator 交互登录。应用及其子进程使用 LSASS 签发的身份；登录失败时不启动应用。服务仍在 Session 0 使用各自的服务账户。
 - **KeyIso**：匹配镜像的 `LocalSystem` 共享服务配置时，可通过 SCM 启动。专用 PE 宿主在 Session 0 加载原版 `keyiso.dll`，与 LSASS 独立。需要安装模板包含 `keyiso.dll`、`ncryptprov.dll` 及其依赖，更新模板后请使用新实例。服务已运行不代表支持所有密钥操作。

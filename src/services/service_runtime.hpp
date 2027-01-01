@@ -1,5 +1,6 @@
 #pragma once
 #include "host.hpp"
+#include "service_config.hpp"
 #include <array>
 #include <chrono>
 #include <memory>
@@ -10,7 +11,6 @@
 #include <string>
 
 namespace nt {
-struct ServiceConfig;
 using ServiceStatus = std::array<u32, 9>;
 
 // Owned by the SCM host's attached thread, never by an RPC association.
@@ -27,8 +27,19 @@ public:
         std::optional<u32> error;
         u64 generation = 0;
         int fd = -1;
-        size_t endpoint;
+        size_t endpoint = 0;
         std::chrono::steady_clock::time_point deadline;
+        // PE starts wait for their direct dependencies; each dependency
+        // is started once and owns its own activation and dispatcher.
+        struct Dependency {
+            std::u16string name;
+            u32 pid;
+            std::shared_ptr<Activation> pending;
+        };
+        std::vector<Dependency> dependencies;
+        ServiceConfig target;
+        std::u16string target_image, target_args;
+        u32 target_account = 0;
         ~Activation();
     };
     u32 start(const ServiceConfig& config, bool demand, std::shared_ptr<Activation>& pending);
@@ -41,6 +52,7 @@ public:
         ServiceStatus status{0, 1};
         size_t handles = 0;
         bool deleting = false;
+        bool planning = false;
         u64 generation = 0;
         std::shared_ptr<Activation> activation;
         // Dispatcher state belongs only to an attached PE process.
@@ -57,10 +69,16 @@ public:
 
 private:
     void advance(Instance& instance, std::vector<pollfd>& waits);
+    void advance_dependencies(Instance& instance);
+    u32 start_dependencies(const ServiceConfig& config, std::vector<Activation::Dependency>& dependencies);
+    u32 prepare_pe(const ServiceConfig& config, std::u16string& image, std::u16string& args, u32& account);
+    u32 launch_pe(Instance& instance, const ServiceConfig& config, const std::u16string& image,
+                  const std::u16string& args, u32 account);
     void finish_delete(const std::u16string& key);
     std::map<std::u16string, Instance> instances_;
     int watch_ = -1;
     bool drain_ = false;
+    unsigned depth_ = 0;
 };
 ServiceRuntime& service_runtime();
 } // namespace nt

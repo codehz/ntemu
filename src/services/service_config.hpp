@@ -11,7 +11,7 @@ namespace nt {
 
 struct ServiceConfig {
     std::u16string name, display, image, group, dependencies, account, dll;
-    u32 type = 0, start = 3, error_control = 1, tag = 0;
+    u32 type = 0, start = 3, error_control = 1, tag = 0, sid_type = 0;
 };
 
 struct ServiceUpdate {

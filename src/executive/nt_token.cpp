@@ -89,7 +89,9 @@ cm::Subject cm::effective_subject() {
     // Native service hosts have no PE process or guest primary token.
     if (!process_ref()) return {};
     if (auto thread = thread_ref()) {
-        if (auto token = thread->impersonation.load()) return subject_of(*token);
+        // Identification-level RPC tokens are queryable, but must not
+        // substitute the caller's privileges for those of the worker.
+        if (auto token = thread->impersonation.load(); token && token->level >= 2) return subject_of(*token);
     }
     return subject_of(*current_primary_token());
 }

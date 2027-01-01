@@ -6,12 +6,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dns_client import setup_network
 
 
 def run():
     build = Path(os.environ.get('NTEMU_BUILD_DIR', 'build')).resolve()
-    subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
     with tempfile.TemporaryDirectory() as work:
+        setup_network(work)
         env = dict(os.environ, NTEMU_SERVER=f'{work}/server', NTEMU_INSTANCE=f'{work}/instance')
         with ExitStack() as stack:
             cmd = [build / 'ntemu', '--log', '0', build / 'tests/adapters.exe', 'W']
@@ -31,10 +32,10 @@ def run():
 
 
 if __name__ == '__main__':
-    if not shutil.which('ip') or not shutil.which('unshare'):
+    if not all(shutil.which(tool) for tool in ('ip', 'unshare', 'mount')):
         sys.exit(77)
     # Never run ip in the invoking namespace, including on a failed unshare.
-    if subprocess.run(['unshare', '-Urn', 'true']).returncode:
+    if subprocess.run(['unshare', '-Urnm', 'true']).returncode:
         sys.exit(77)
     script = 'import sys; sys.path.insert(0, sys.argv[1]); from nsi_changes import run; run()'
-    sys.exit(subprocess.call(['unshare', '-Urn', sys.executable, '-c', script, str(Path(__file__).resolve().parent)]))
+    sys.exit(subprocess.call(['unshare', '-Urnm', sys.executable, '-c', script, str(Path(__file__).resolve().parent)]))

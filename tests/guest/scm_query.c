@@ -65,16 +65,22 @@ void mainCRTStartup(void) {
     CHECK(denied && !EnumServicesStatusExW(denied, 0, 0x30, 3, bytes, 256, &need, &count, 0, 0));
     CHECK(GetLastError() == 5 && CloseServiceHandle(denied));
     CHECK(EnumServicesStatusW(scm, 0x30, 1, bytes, sizeof(buffer), &need, &count, 0));
-    // The NetworkService host may already be live from a preceding guest.
-    // Opening a second handle must not change the observed generation.
     HANDLE dns = OpenServiceW(scm, L"Dnscache", 0x14);
     HANDLE observer = OpenServiceW(scm, L"DNSCACHE", 4);
     CHECK(dns && observer);
     CHECK(QueryServiceStatusEx(observer, 0, (BYTE*)&status, sizeof(status), &need));
     if (status.state == 1) CHECK(StartServiceW(dns, 0, 0));
-    CHECK(QueryServiceStatusEx(observer, 0, (BYTE*)&status, sizeof(status), &need));
-    CHECK(status.state == 4 && status.pid && !status.exit);
+    for (int i = 0; i < 400; i++) {
+        CHECK(QueryServiceStatusEx(observer, 0, (BYTE*)&status, sizeof(status), &need));
+        if (status.state != 2) break;
+        Sleep(25);
+    }
+    CHECK(status.type == 0x10 && status.state == 4 && status.pid && !status.exit);
     DWORD pid = status.pid;
+    HANDLE nsi = OpenServiceW(scm, L"nsi", 4);
+    CHECK(nsi && QueryServiceStatusEx(nsi, 0, (BYTE*)&status, sizeof(status), &need));
+    CHECK(status.state == 4 && status.pid && status.pid != pid && !status.exit);
+    CHECK(CloseServiceHandle(nsi));
     CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1056);
     CHECK(QueryServiceStatusEx(dns, 0, (BYTE*)&status, sizeof(status), &need) && status.pid == pid);
     CHECK(CloseServiceHandle(observer) && CloseServiceHandle(dns));

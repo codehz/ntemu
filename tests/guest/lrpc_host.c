@@ -42,7 +42,8 @@ static void dns_query(void) {
     attrs.name = &mapper;
     CHECK(NtAlpcConnectPortEx(&h, &attrs, 0, 0, 0x20000, sd, 0, 0, 0, 0, 0) == 0xc0000022);
     attrs.name = &port;
-    CHECK(!NtAlpcConnectPortEx(&h, &attrs, 0, 0, 0x20000, sd, 0, 0, 0, 0, 0));
+    DWORD qos[20] = {0, 12, 1, 0};
+    CHECK(!NtAlpcConnectPortEx(&h, &attrs, 0, qos, 0x20000, sd, 0, 0, 0, 0, 0));
     DWORD bind[28] = {72 | (112 << 16)};
     bind[10] = 1;
     bind[13] = 0x45776b01;
@@ -58,7 +59,10 @@ static void dns_query(void) {
     CHECK(!NtRequestWaitReplyPort(h, query, reply));
     DWORD size = reply[0] >> 16;
     CHECK(reply[10] == 3 && reply[13] == 7 && size >= 156 && size <= sizeof(reply));
-    CHECK(reply[16] && reply[17] == reply[30] && !reply[size / 4 - 1]);
+    // NDR32 reports the allocated adapter capacity, not just the live
+    // count. The service can filter entries (e.g. loopback) after allocation.
+    CHECK(reply[16] && reply[17] == reply[31] && reply[30] <= reply[31]);
+    CHECK(reply[17] <= (size - 156) / 116 && !reply[size / 4 - 1]);
     CloseHandle(h);
 }
 static HANDLE resolver_port(void) {

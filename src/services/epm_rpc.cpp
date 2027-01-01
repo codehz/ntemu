@@ -193,7 +193,7 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
     if (!capacity) return st::INVALID_PARAMETER;
     lrpc::Interface iface;
     match = match && !std::memcmp(tail.data(), nil, sizeof(nil)) && local_tower(tower, iface);
-    std::string_view endpoint;
+    std::string endpoint;
     if (match) {
         // The server itself must be able to register while callers wait for
         // SERVICE_RUNNING. Keep the original map request on the EPM loop.
@@ -202,14 +202,24 @@ NTSTATUS epm_rpc(std::span<const Registration> registrations, u32 method,
             demand_fd = client().service_channel(slot);
             if (demand_fd >= 0) return st::PENDING;
         }
-        auto mask = client().live_endpoints();
-        for (size_t i = 0; i < registrations.size(); ++i) {
-            if ((mask & (1u << i)) && registrations[i].interface == iface) {
-                endpoint = registrations[i].endpoint;
-                break;
+        auto fixed = slot ? service_interfaces[slot - 1].port : nullptr;
+        if (fixed && service_pid.value_or(0)) {
+            // A fixed port need not be registered. Attest the actual
+            // listener against the running generation before advertising it.
+            std::u16string_view path(fixed);
+            path.remove_prefix(std::u16string_view(u"\\RPC CONTROL\\").size());
+            LocalEntry candidate{iface, std::string(path.begin(), path.end()), *service_pid};
+            if (listener(candidate, server_sid)) endpoint = std::move(candidate.endpoint);
+        } else if (!slot) {
+            auto mask = client().live_endpoints();
+            for (size_t i = 0; i < registrations.size(); ++i) {
+                if ((mask & (1u << i)) && registrations[i].interface == iface) {
+                    endpoint = registrations[i].endpoint;
+                    break;
+                }
             }
         }
-        if (endpoint.empty()) {
+        if (!fixed && endpoint.empty()) {
             std::erase_if(entries, [&](const auto& e) { return e.interface == iface && listener(e) != e.port; });
             for (const auto& e : entries) {
                 if (e.interface == iface && (!slot || service_pid == e.owner) &&

@@ -183,6 +183,7 @@ u32 load(u64 root, cm::NameView name, ServiceConfig& config, bool summary) {
     if (auto e = key.number(u"Start", config.start)) return e;
     if (auto e = key.number(u"ErrorControl", config.error_control)) return e;
     if (auto e = key.number(u"Tag", config.tag)) return e;
+    if (auto e = key.number(u"ServiceSidType", config.sid_type)) return e;
     if (auto e = key.text(u"ImagePath", config.image)) return e;
     if (auto e = key.text(u"ObjectName", config.account)) return e;
     if (auto e = key.text(u"DependOnService", config.dependencies, true)) return e;

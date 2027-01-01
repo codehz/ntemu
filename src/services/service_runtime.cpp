@@ -196,8 +196,9 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
         auto& [key, process] = *it++;
         if (process.exit_fd < 0) {
             if (process.activation) {
-                advance(process, waits);
-                completed |= !process.activation;
+                if (process.activation->dependencies.empty()) advance(process, waits);
+                else advance_dependencies(process);
+                if (!process.activation) completed = true;
             }
             if (process.deleting) finish_delete(key);
             continue;
@@ -247,6 +248,86 @@ void ServiceRuntime::advance(Instance& instance, std::vector<pollfd>& waits) {
     instance.activation.reset();
 }
 
+void ServiceRuntime::advance_dependencies(Instance& instance) {
+    auto act = instance.activation; // launch_pe replaces the instance on success.
+    u32 error = instance.deleting ? 1072 : drain_ ? 1053 : 0;
+    if (std::chrono::steady_clock::now() >= act->deadline) error = 1053;
+    for (auto& dep : act->dependencies) {
+        if (error) break;
+        auto current = status(dep.name, 0);
+        if ((dep.pending && dep.pending->error.value_or(0)) || (dep.pid && dep.pid != current[7]) ||
+            (current[1] != 2 && current[1] != running)) {
+            error = 1068;
+            break;
+        }
+        dep.pid = current[7];
+        if (current[1] != running) return;
+    }
+    if (!error) error = launch_pe(instance, act->target, act->target_image, act->target_args, act->target_account);
+    act->error = error;
+    if (error) {
+        instance.status = {act->target.type, stopped, 0, error};
+        instance.activation.reset();
+    }
+}
+
+u32 ServiceRuntime::prepare_pe(const ServiceConfig& config, std::u16string& image, std::u16string& args, u32& account) {
+    if (!builtin_account(config.account, account)) return 50;
+    image = config.image;
+    args.clear();
+    if (key_iso(config)) { image = u"C:\\Windows\\System32\\ntservice.exe"; return 0; }
+    std::vector<std::u16string> tokens;
+    if (!tokenize_image(config.image, tokens)) return 87;
+    if (upcase(tokens.front()).ends_with(u"\\SVCHOST.EXE")) {
+        if (auto e = svchost_args(config, tokens, args)) return e;
+        image = u"C:\\Windows\\System32\\svchost.exe";
+    } else if (!config.dll.empty()) return 50;
+    for (const auto& entry : service_interfaces) {
+        if (!entry.sid.empty() && upcase(config.name) == entry.name &&
+            (config.sid_type != 1 || account != entry.account || args.empty())) return 5;
+    }
+    return 0;
+}
+
+u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, const std::u16string& image,
+                             const std::u16string& args, u32 account) {
+    Instance process;
+    process.handles = instance.handles;
+    process.name = config.name;
+    process.split_host = config.type == 0x10 && !args.empty();
+    auto s = client().launch_service(config.name, image, args, account, process.pid, process.exit_fd);
+    if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
+    process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
+    process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    process.command = config.type == 0x10 ? 0x51 : 0x50;
+    instance = std::move(process);
+    return 0;
+}
+
+u32 ServiceRuntime::start_dependencies(const ServiceConfig& config, std::vector<Activation::Dependency>& deps) {
+    std::u16string_view rest = config.dependencies;
+    while (!rest.empty()) {
+        auto part = rest.substr(0, rest.find(u'\0'));
+        rest.remove_prefix(std::min(rest.size(), part.size() + 1));
+        ServiceConfig dep;
+        if (part.empty() || part.front() == u'+' || read_service(part, dep) || dep.start == 4) return 1068;
+        auto key = upcase(dep.name);
+        if (dep.type == 1 && (key == u"NSIPROXY" || key == u"AFD")) continue;
+        // Until RpcSs is image-hosted its local mapper is the available dependency.
+        if (key == u"RPCSS") {
+            dep = {};
+            if (read_service(u"RpcEptMapper", dep) || dep.start == 4) return 1068;
+        }
+        if (check_delete(dep.name)) return 1068;
+        std::shared_ptr<Activation> pending;
+        if (auto e = start(dep, true, pending)) return e == 1059 ? e : 1068;
+        auto current = status(dep.name, dep.type);
+        if (current[1] != running && current[1] != 2) return 1068;
+        deps.push_back({std::move(dep.name), current[7], std::move(pending)});
+    }
+    return 0;
+}
+
 u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_ptr<Activation>& pending) {
     auto index = service_index(config.name);
     auto key = upcase(config.name);
@@ -254,45 +335,35 @@ u32 ServiceRuntime::start(const ServiceConfig& config, bool demand, std::shared_
         if (config.start == 4) return 1058;
         if (config.type != 0x10 && config.type != 0x20) return 50;
         auto& instance = instances_[key];
+        if (instance.planning || depth_ >= 64) return 1059;
         if (instance.exit_fd >= 0) return demand ? 0 : 1056;
-        u32 account;
-        if (!builtin_account(config.account, account)) return 50;
-        std::u16string image = config.image, args;
-        if (key_iso(config)) image = u"C:\\Windows\\System32\\ntservice.exe";
-        else {
-            std::vector<std::u16string> tokens;
-            if (!tokenize_image(config.image, tokens)) return 87;
-            if (upcase(tokens.front()).ends_with(u"\\SVCHOST.EXE")) {
-                if (auto error = svchost_args(config, tokens, args)) return error;
-                image = u"C:\\Windows\\System32\\svchost.exe";
-            } else if (!config.dll.empty()) return 50;
-            std::u16string_view dependencies = config.dependencies;
-            while (!dependencies.empty()) {
-                auto name = dependencies.substr(0, dependencies.find(u'\0'));
-                ServiceConfig dep;
-                if (name.empty() || name.front() == u'+' || read_service(name, dep) || dep.start == 4) return 1068;
-                auto dependency = upcase(dep.name);
-                if (dependency == u"RPCSS") {
-                    if (client().ensure_endpoint(u"\\RPC CONTROL\\EPMAPPER") != st::SUCCESS) return 1068;
-                } else {
-                    // Both drivers are implemented by kernel devices.
-                    const bool device = (dependency == u"NSIPROXY" || dependency == u"AFD") && dep.type == 1;
-                    if (!device && (!refresh() || status(dep.name, dep.type)[1] != running)) return 1068;
-                }
-                if (name.size() == dependencies.size()) break;
-                dependencies.remove_prefix(name.size() + 1);
-            }
+        if (instance.activation) {
+            if (!demand) return 1056;
+            pending = instance.activation;
+            return 0;
         }
-        Instance process;
-        process.handles = instance.handles;
-        process.name = config.name;
-        process.split_host = config.type == 0x10 && !args.empty();
-        auto s = client().launch_service(config.name, image, args, account, process.pid, process.exit_fd);
-        if (!ok(s)) return s == st::OBJECT_NAME_NOT_FOUND ? 2 : 1053;
-        process.status = {config.type, 2, 0, 0, 0, 0, 10000, process.pid};
-        process.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        process.command = config.type == 0x10 ? 0x51 : 0x50;
-        instance = std::move(process);
+        std::u16string image, args;
+        u32 account = 0;
+        if (auto e = prepare_pe(config, image, args, account)) return e;
+        std::vector<Activation::Dependency> deps;
+        if (!key_iso(config) && !config.dependencies.empty()) {
+            instance.planning = true;
+            ++depth_;
+            auto error = start_dependencies(config, deps);
+            --depth_;
+            instance.planning = false;
+            if (error) return error;
+        }
+        if (deps.empty()) return launch_pe(instance, config, image, args, account);
+        pending = std::make_shared<Activation>();
+        pending->target = config;
+        pending->target_image = std::move(image);
+        pending->target_args = std::move(args);
+        pending->target_account = account;
+        pending->dependencies = std::move(deps);
+        pending->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        instance.activation = pending;
+        instance.status = {config.type, 2, 0, 0, 0, 0, 11000, 0};
         return 0;
     }
     if (!(config.type & 0x30)) return 50;

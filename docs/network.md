@@ -5,7 +5,7 @@ Windows 程序使用宿主网络。**绑定通配地址会监听宿主接口**�
 ## 连接和名称解析
 
 - Winsock 支持 IPv4/IPv6 TCP 和 UDP、`select`、`WSAPoll`、重叠 I/O、IOCP、`AcceptEx`、`ConnectEx`、取消及半关闭。IPv6 默认只接收 IPv6；需要双栈时在绑定前关闭 `IPV6_V6ONLY`。
-- [名称解析](../src/devices/nsi.cpp)先查 `C:\Windows\System32\drivers\etc\hosts`，未命中再用宿主解析器。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用宿主全局 DNS 配置，不是逐网卡的 Windows DHCP 租约。
+- [Winsock 名称解析](../src/devices/nsi.cpp)先查 `C:\Windows\System32\drivers\etc\hosts`，未命中再用宿主解析器。`DnsQuery_W` 走另一条路径：原版 [Dnscache](services.md) 负责 DNS 查询与缓存。`GetAdaptersAddresses` 和 `DnsQueryConfig` 使用同一服务的配置。各接口的 DNS 服务器来自实例注册表启动时读取的宿主 `/etc/resolv.conf`，不是逐网卡的 Windows DHCP 租约。
 - IP Helper 可查询接口、单播地址和路由，按前缀及度量值选择路由。原版 `winnsi.dll` 通过动态 RPC 端点向 [NSI 服务](services.md)注册、等待和取消通知。[NSI 代理设备](../src/devices/nsi_changes.cpp)监视宿主接口及单播地址键的增删；一次快照间的短暂变化可能合并。不覆盖全部属性变化、路由通知、策略路由或多路径选择。
 
 ## 代理
@@ -54,6 +54,7 @@ NTEMU_BUILD_DIR=build-extra python3 tests/with_session.py python3 tests/curl_htt
 | 症状 | 测试名或标签 | 检查内容 |
 | --- | --- | --- |
 | 无法连接、解析或选路 | 默认测试 `guest.winsock`、`guest.inet6`、`guest.resolve`、`guest.adapters`、`guest.routes` | 先区分套接字、地址族和 DNS。需联网对照时，可用 `build/ntemu build/tests/resolve.exe --external` 查询 `example.org` |
+| DNS 配置、查询或缓存不符合预期 | `network` 套件的 `extra.dns-client` | 在独立网络和挂载命名空间中对照 A、AAAA、NXDOMAIN、缓存刷新和 TTL 到期前后的 UDP 请求数，需要 `unshare`、`ip`、`mount` |
 | 代理配置串用或请求卡住 | `windows-proxy`、`proxy-isolation`、`pac-scm` | 环境与当前用户配置、绕过列表、WPAD、显式 PAC、不同进程的策略隔离、下载期间 SCM 响应 |
 | 重定向、上传、超时或证书错误 | `windows-http`、`windows-https` | 原版 WinHTTP 和 WinINet 的连接复用、二进制 POST、分段上传、分块读取、取消、异步错误回调和恢复；HTTPS 另测主机名不匹配和不可信证书 |
 | 协商或复用异常 | `windows-http2` | ALPN、HTTP/1.1 回退、多路复用、单流取消、复位、流控、GOAWAY 后重连和 CONNECT |

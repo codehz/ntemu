@@ -361,11 +361,7 @@ struct Manager::State {
 
         // Match NSI's synthetic adapter GUIDs. Keep host settings ephemeral
         // and leave any static NameServer or guest DHCP override intact.
-        std::u16string servers;
-        for (auto& server : name_servers()) {
-            if (!servers.empty()) servers += u' ';
-            servers.append(server.text.begin(), server.text.end());
-        }
+        auto servers = name_servers();
         if (servers.empty()) return st::SUCCESS;
         req.name += u"\\Interfaces";
         status = execute(req, out);

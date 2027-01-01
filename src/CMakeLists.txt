@@ -136,7 +136,6 @@ add_executable(ntemu
     services/csr_blob.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
-    services/dns_rpc.cpp
     services/epm_rpc.cpp
     services/service_demand.cpp
     services/scm_rpc.cpp

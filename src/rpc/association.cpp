@@ -1,7 +1,6 @@
 #include "association.hpp"
 #include "host.hpp"
 #include "kernel_client.hpp"
-#include "dns_rpc.hpp"
 #include "epm_rpc.hpp"
 #include "winhttp_rpc.hpp"
 #include "ole_window.hpp"
@@ -297,9 +296,6 @@ void Association::dispatch(Ipc& io, std::optional<u32> service_pid) {
         }
         break;
     }
-    case ServiceKind::DnsResolver:
-        s = dns_rpc(req->opnum, req->input, payload, written);
-        break;
     case ServiceKind::WinHttp:
         s = winhttp_rpc(req->opnum, req->input, payload, written);
         break;

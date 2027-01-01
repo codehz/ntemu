@@ -71,7 +71,7 @@ void mainCRTStartup(void) {
     CHECK(!I_RpcSendReceive(&m));
     CHECK(m.length == 24 && ((DWORD*)m.buffer)[1] && !((DWORD*)m.buffer)[5]);
     I_RpcFreeBuffer(&m);
-    // EPM and DNS share a host. Resolve DNS without first opening it by name.
+    // Resolve the fixed service port through EPM before any direct connection.
     CHECK(!RpcBindingFromStringBindingW(input, &binding));
     CHECK(!RpcEpResolveBinding(binding, &dns_client));
     CHECK(!RpcBindingToStringBindingW(binding, &output));

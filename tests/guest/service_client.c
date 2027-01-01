@@ -157,11 +157,16 @@ static void svchost_config(HANDLE scm) {
     WORD image[] = L"%SystemRoot%\\System32\\svchost.exe -k LocalService -p -s nsi";
     CHECK(ChangeServiceConfigW(service, same, 4, same, 0, 0, 0, 0, 0, 0, 0));
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1058);
+    HANDLE dns = OpenServiceW(scm, L"Dnscache", 0x14);
+    CHECK(dns && !StartServiceW(dns, 0, 0) && GetLastError() == 1068);
     CHECK(ChangeServiceConfigW(service, same, 2, same,
           L"%SystemRoot%\\System32\\svchost.exe -k MissingGroup", 0, 0, 0, 0, 0, 0));
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1083);
     CHECK(ChangeServiceConfigW(service, same, same, same, image, 0, 0, L"MissingDependency\0", 0, 0, 0));
     CHECK(!StartServiceW(service, 0, 0) && GetLastError() == 1068);
+    CHECK(ChangeServiceConfigW(service, same, same, same, 0, 0, 0, L"Dnscache\0", 0, 0, 0));
+    CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1059);
+    CHECK(CloseServiceHandle(dns));
     // A split svchost service still reports SHARE_PROCESS from the DLL.
     CHECK(ChangeServiceConfigW(service, 0x10, same, same, 0, 0, 0, L"RpcSs\0nsiproxy\0Afd\0", 0, 0, 0));
     CHECK(StartServiceW(service, 0, 0));

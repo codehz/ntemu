@@ -45,15 +45,17 @@ bool ServiceDemands::monitor(ServiceRuntime& runtime, std::vector<pollfd>& waits
         else {
             auto status = runtime.status(name, 0);
             u32 error = runtime.check_delete(name);
+            std::shared_ptr<ServiceRuntime::Activation> pending;
             if (!error && status[1] == 1) {
                 ServiceConfig config;
                 error = read_service(name, config);
-                std::shared_ptr<ServiceRuntime::Activation> pending;
                 if (!error) error = runtime.start(config, true, pending);
                 status = runtime.status(name, 0);
             }
-            if (error || !status[7]) {
+            if (error) {
                 LOG_TRACE("[scm] demand %s failed: %u", narrow(name).c_str(), error);
+                ::close(reply);
+            } else if (status[1] != 2 && status[1] != 4) {
                 ::close(reply);
             } else {
                 start.pid = status[7];
@@ -67,8 +69,9 @@ bool ServiceDemands::monitor(ServiceRuntime& runtime, std::vector<pollfd>& waits
         auto& start = starts_[i];
         if (start.replies.empty()) continue;
         auto status = runtime.status(service_interfaces[i].name, 0);
-        if (status[7] != start.pid || Clock::now() >= start.deadline) start.finish(0);
-        else if (status[1] != 2) start.finish(status[1] == 4 ? start.pid : 0);
+        if ((start.pid && status[7] != start.pid) || Clock::now() >= start.deadline) start.finish(0);
+        else if (status[1] == 2) start.pid = status[7];
+        else start.finish(status[1] == 4 ? status[7] : 0);
     }
     return true;
 }

@@ -1,4 +1,5 @@
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include "csr.hpp"
 #include "log.hpp"
 #include "fs.hpp"
+#include "host.hpp"
 #include "ipc.hpp"
 #include "ipc_attributes.hpp"
 #include "kernel_client.hpp"
@@ -46,7 +48,7 @@ NTSTATUS deadline_for(u64 timeout, Deadline& until) {
 
 // The broker owns readiness. Reading the shared eventfd would steal wakes from
 // other receivers. Close only our SCM_RIGHTS copy, including on interruption.
-NTSTATUS wait_ready(int fd, Deadline until) {
+NTSTATUS wait_ready(int fd, Deadline until, bool service_reply = false) {
     if (fd < 0) return st::UNSUCCESSFUL;
     pollfd p{fd, POLLIN, 0};
     NTSTATUS status;
@@ -79,6 +81,12 @@ NTSTATUS wait_ready(int fd, Deadline until) {
         if (!n || (n < 0 && errno == EINTR)) continue;
         status = n > 0 && (p.revents & POLLIN) ? st::SUCCESS : st::UNSUCCESSFUL;
         break;
+    }
+    // A service demand uses a private seqpacket socket, not an eventfd.
+    // EOF without a running PID means the SCM could not start the service.
+    if (status == st::SUCCESS && service_reply) {
+        u32 pid;
+        if (::recv(fd, &pid, sizeof(pid), MSG_TRUNC) != sizeof(pid) || !pid) status = st::OBJECT_NAME_NOT_FOUND;
     }
     ::close(fd);
     return status;
@@ -546,6 +554,11 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 }  // namespace
 
 NTSTATUS KernelClient::ensure_endpoint(const std::u16string& name) {
+    for (u32 i = 0; i < std::size(service_interfaces); ++i) {
+        auto port = service_interfaces[i].port;
+        if (port && name == port)
+            return wait_ready(service_channel(i + 1), Clock::now() + std::chrono::seconds(11), true);
+    }
     u64 generation = 0;
     for (;;) {
         int fd = -1;

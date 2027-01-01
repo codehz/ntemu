@@ -179,6 +179,7 @@ struct KernelState::Endpoint {
     bool listener = false, closed = false;
     bool local_exporter = false;
     bool service_exporter = false;
+    const ServiceInterface* fixed_service = nullptr;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
     struct KernelCalls {
@@ -399,7 +400,18 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         std::shared_ptr<Object> obj;
         auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
-        if (csr_endpoint(upcase(io.name))) {
+        auto worker_matches = [&](u64 pid, const ServiceInterface& service) {
+            auto worker = services.find(pid);
+            auto proc = ss.procs.find(pid);
+            return worker != services.end() && worker->second.ready &&
+                   worker->second.name == service.name && proc != ss.procs.end() && !proc->second->exited &&
+                   proc->second->account == service.account && proc->second->proc->session_id == SessionManager::services;
+        };
+        const ServiceInterface* fixed = nullptr;
+        auto name = upcase(io.name);
+        for (auto& service : service_interfaces)
+            if (service.port && name == service.port) fixed = &service;
+        if (csr_endpoint(name)) {
             auto session = ss.procs.at(c.pid)->proc->session_id;
             auto it = csr_hosts.find(session);
             if (it == csr_hosts.end() || it->second.draining ||
@@ -421,7 +433,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         }
         if (io.action == A::Create) {
             if (obj) return st::OBJECT_NAME_COLLISION;
-            create(true).limit = io.size;
+            if (fixed && !worker_matches(c.pid, *fixed)) return st::ACCESS_DENIED;
+            auto& listener = create(true);
+            listener.fixed_service = fixed;
+            listener.limit = io.size;
             return st::SUCCESS;
         }
         if (!obj) return st::OBJECT_NAME_NOT_FOUND;
@@ -461,6 +476,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        if (fixed != listener.fixed_service || (fixed && !worker_matches(listener.owner, *fixed)))
+            return st::ACCESS_DENIED;
         // A namespace alias cannot grant access to another session's host.
         if (auto csr = csr_reservation(listener.owner); csr &&
             (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
@@ -479,11 +496,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 if (io.id) {
                     if (io.id > std::size(service_interfaces)) return st::INVALID_PARAMETER;
                     const auto& service = service_interfaces[io.id - 1];
-                    auto worker = services.find(listener.owner);
-                    if (worker == services.end() || !worker->second.ready || worker->second.name != service.name ||
-                        owner->second->identity.size() != 12 || owner->second->identity[8] != service.account ||
-                        owner->second->proc->session_id != SessionManager::services) return st::ACCESS_DENIED;
-                    if (io.port == obj->server_obj) listener.service_exporter = true;
+                    if ((service.port && &service != fixed) || !worker_matches(listener.owner, service))
+                        return st::ACCESS_DENIED;
+                    if (!fixed && io.port == obj->server_obj) listener.service_exporter = true;
                 } else if (io.port == obj->server_obj) listener.local_exporter = true;
                 io.port = obj->server_obj;
                 io.sid = owner->second->identity;
@@ -503,6 +518,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                           (listener.service_exporter && services.contains(listener.owner))) &&
                          io.sid.size() == sizeof(anonymous_logon) &&
                          !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
+            if (fixed && io.server_descriptor) {
+                if (fixed->sid.size_bytes() != io.sid.size() ||
+                    std::memcmp(fixed->sid.data(), io.sid.data(), io.sid.size())) return st::ACCESS_DENIED;
+                local = true;
+            }
             if (!local && owner->second->identity != io.sid) {
                 auto* host = reservation(listener.owner);
                 const bool self = c.pid == listener.owner && is_authority(c.pid);
@@ -530,6 +550,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         io.flags = connection->csr ? 1u : 0u;
         ep.peer = obj->server_obj;
         ep.security_level = io.security_level;
+        ep.fixed_service = fixed;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;
         ep.requests[io.id].server_view_wanted = io.server_view_wanted;
@@ -581,8 +602,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         const u32 level = request->second.security_level;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
-        // Only an explicitly requested impersonation level on both the
-        // connection and this pending message permits a cross-session call.
+        // Identification is limited to a live request on the verified
+        // service listener. It never conveys a handle or impersonation rights.
+        if (!io.flags && level == 1 && sender.security_level == 1 && sender.fixed_service &&
+            services.contains(c.pid) && source.logon) local = true;
+        // Impersonation requires explicit consent on both stages.
         bool service = (services.contains(c.pid) || is_authority(c.pid)) &&
                        sender.security_level == 2 && level == 2;
         if (source.exited || (!local && !service)) return st::ACCESS_DENIED;

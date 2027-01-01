@@ -25,4 +25,7 @@ nt_scenario(extra.windows-https.curl LABELS network windows-https schannel INPUT
     COMMAND "${Python3_EXECUTABLE}" tests/python_https.py --curl-only)
 nt_scenario(extra.nsi-changes LABELS network INPUTS ntemu guest_adapters TIMEOUT 30
     COMMAND "${Python3_EXECUTABLE}" tests/nsi_changes.py)
+nt_scenario(extra.dns-client LABELS network dns-client INPUTS ntemu guest_dns_client TIMEOUT 120
+    COMMAND "${Python3_EXECUTABLE}" tests/dns_client.py)
+set_tests_properties(extra.dns-client PROPERTIES SKIP_RETURN_CODE 77)
 set_tests_properties(extra.nsi-changes PROPERTIES SKIP_RETURN_CODE 77)
