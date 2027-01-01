@@ -125,7 +125,9 @@ template<class Reply> BufOut success(const Reply& r) {
 inline bool ready_event(int fd) {
     if (fd < 0) return false;
     char path[48], target[32];
-    std::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    // A PE's main thread can exit while its RPC workers keep running.
+    // /proc/self/fd is no longer accessible after the group leader exits.
+    std::snprintf(path, sizeof(path), "/proc/thread-self/fd/%d", fd);
     auto n = ::readlink(path, target, sizeof(target));
     int flags = ::fcntl(fd, F_GETFL);
     return n > 0 && std::string_view(target, n) == "anon_inode:[eventfd]" && flags >= 0 && (flags & O_NONBLOCK);
