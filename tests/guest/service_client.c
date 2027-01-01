@@ -252,6 +252,8 @@ static void dependencies(HANDLE scm) {
     check_sessions(parent);
     check_console_logon(parent);
     Status status;
+    if (ControlService(base, 1, &status) || GetLastError() != 1051)
+        fail("stop with a running dependent", GetLastError());
     CHECK(ControlService(dependent, 1, &status));
     await_state(dependent, STOPPED, 0x20);
     CHECK(ControlService(base, 1, &status));

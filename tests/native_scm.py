@@ -71,38 +71,31 @@ with tempfile.TemporaryDirectory() as tmp:
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
-        # Exercise DHCP stop/restart without a running dependent. The
-        # on-demand WinHttpAutoProxySvc can now start during boot and
-        # rejects STOP. Omit its DLL only in this stopped disposable copy;
-        # the first boot and the proxy lifecycle tests use the full image.
-        (instance / 'rootfs/Windows/System32/winhttp.dll').rename(root / 'winhttp.dll')
+        # Keep the full image: system services may have active dependents.
         server = boots.enter_context(runtime(instance, env=env))
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
-        # Dnscache's service ACL denies STOP, so NSI must remain available.
-        # Exercise a stoppable LocalService worker without changing the ACL.
         nsi = status('nsi')
         dns = status('Dnscache')
-        first = status('Dhcp')
+        # Exercise STOP without altering any system service or its dependencies.
+        name = 'NtemuRestart'
+        client = [*command, '--log', '0', fixture('scm_restart')]
+        subprocess.run(client, env=env, check=True, timeout=10)
+        first = status(name)
         worker = child(first)
-        stopped = sc('stop', 'Dhcp')
+        stopped = sc('stop', name)
         assert re.search(rb'STATE\s*:\s*[13]\b', stopped), stopped
         exited(worker)
-        # A dependent automatic service may already have restarted Dhcp
-        # between sc.exe calls. Pin the old worker, not a transient STOPPED.
-        def restart():
-            output = sc('queryex', 'Dhcp')
-            if re.search(rb'STATE\s*:\s*1\b', output):
-                assert re.search(rb'PID\s*:\s*0\b', output), output
-                # ERROR_SERVICE_ALREADY_RUNNING (1056) if autostart won the race.
-                result = subprocess.run([*command, 'sc.exe', 'start', 'Dhcp'], env=env,
-                                        stdout=subprocess.PIPE, timeout=8)
-                assert result.returncode == 0 or (result.returncode == (1056 & 255) and
-                                                   b'1056' in result.stdout), result
-                return True
-            return bool(re.search(rb'STATE\s*:\s*[24]\b', output))
-        until(restart)
-        second = status('Dhcp')
+        status(name, 1)
+        # Two clients race to restart the same worker. Both wait for RUNNING.
+        with ExitStack() as clients:
+            peers = [clients.enter_context(subprocess.Popen([*client, 'R'], env=env, stdout=subprocess.PIPE))
+                     for _ in range(2)]
+            results = [peer.communicate(timeout=10)[0].strip() for peer in peers]
+            codes = [peer.returncode for peer in peers]
+            assert codes == [0, 0], (codes, results)
+            assert sorted(results) == [b'running', b'started'], results
+        second = status(name)
         assert status('RpcEptMapper') == rpc
         scm, = (pid for pid, (_, _, image) in ps(instance).items()
                 if image.lower().split('\\')[-1] == 'services.exe')
@@ -141,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for fd in workers:
             exited(fd)
         assert server.poll() is None and anchor.poll() is None
-        print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={nsi} DNS={dns} Dhcp={first}->{second} reaped')
+        print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={nsi} DNS={dns} {name}={first}->{second} reaped')
     finally:
         for fd in fds:
             os.close(fd)
