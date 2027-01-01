@@ -78,6 +78,7 @@ struct Server {
     const ProcState* resolver_client(u64 resolver, u32 message) const;
     const ProcState* registration_client(u64 receiver, u32 message, u32* cached_groups = nullptr) const;
     const ProcState* activation_client(u64 launcher, u32 message) const;
+    bool filtered_caller(const Conn& conn, const cm::Subject& subject) const;
     bool proxy_worker(u64 pid) const { return hosts_service(pid, u"WINHTTPAUTOPROXYSVC", 19); }
     NsiChanges nsi_changes;
     void nsi_watch(Conn& conn, const NsiTable& table);

@@ -200,17 +200,16 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (r.op == Command::Unwatch && !r.type) conn.peer_watches.erase(r.name);
     } else {
         if (!conn.pid) return fail(st::INVALID_HANDLE);
-        // The resolver and launcher read class metadata under the registering
-        // service's token. Keep the normal key ACL check; authorize only its
-        // matching subject on a live call, never a create or writable handle.
+        // RpcSs and DcomLaunch read metadata while impersonating a caller.
+        // Validate the exact live subject and still apply the normal key ACL.
         constexpr u32 read_key = 0x20019, wow_views = 0x300;
-        bool registration = false;
-        if (conn.mapper_request && r.op == Command::Open && !(r.access & ~(read_key | wow_views)) &&
-            r.subject.service_account) {
+        bool delegated = false;
+        if (conn.mapper_request && r.op == Command::Open && !(r.access & ~(read_key | wow_views))) {
             u32 cached_groups;
-            if (auto source = srv.registration_client(conn.pid, conn.mapper_request, &cached_groups)) {
+            if (!r.subject.service_account) delegated = srv.filtered_caller(conn, r.subject);
+            else if (auto source = srv.registration_client(conn.pid, conn.mapper_request, &cached_groups)) {
                 const auto& token = *source->logon;
-                registration = r.subject.service_account == source->account && r.subject.system == token.system_account() &&
+                delegated = r.subject.service_account == source->account && r.subject.system == token.system_account() &&
                     r.subject.service_sid == token.service_sid && r.subject.extra_sids == token.extra_sids &&
                     (r.subject.groups == token.groups || (cached_groups && r.subject.groups == cached_groups &&
                      !(cached_groups & ~token.groups))) && r.subject.privileges == token.privileges &&
@@ -221,7 +220,7 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         // A filtered sender must present exactly its logon restrictions on
         // subject-bearing ops; missing or weaker data fails closed instead
         // of silently running unfiltered.
-        if (!registration && carries_subject(r.op)) {
+        if (!delegated && carries_subject(r.op)) {
             auto it = srv.ss.procs.find(conn.pid);
             if (it == srv.ss.procs.end() || it->second->exited ||
                 (it->second->logon && r.subject.integrity > it->second->logon->integrity) ||
@@ -229,9 +228,9 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
                                                      r.subject.restrictions))
                 return fail(st::ACCESS_DENIED);
         }
-        if (!registration && r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
+        if (!delegated && r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
             return fail(st::ACCESS_DENIED);
-        if (!registration && r.subject.service_account) {
+        if (!delegated && r.subject.service_account) {
             auto matches = [&](const ProcState& sender) {
                 return sender.logon && (r.subject.system ? sender.account : sender.logon->service_account()) == r.subject.service_account &&
                        sender.logon->service_sid == r.subject.service_sid && sender.logon->extra_sids == r.subject.extra_sids &&

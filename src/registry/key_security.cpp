@@ -279,14 +279,16 @@ Bytes known_dll_directory_security() {
 
 Bytes rpc_directory_security() {
     auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f);
-    // Inherit port synchronize/read control/connect, never directory mutation rights.
-    for (u8 rid : {18, 19, 20}) {
+    // Restricted Code can create an RPC endpoint. This ACE belongs only
+    // to the directory; it must not grant access to the resulting ports.
+    // System/service ACEs instead supply inherited port rights only.
+    for (u8 rid : {12, 18, 19, 20}) {
         u8 sid[] = {1,1,0,0,0,0,0,5,rid,0,0,0};
         auto pos = acl.size();
         acl.resize(pos + 8);
-        acl[pos+1] = 1 | inherit_only;
+        acl[pos+1] = rid == 12 ? 0 : 1 | inherit_only;
         put<u16>(acl, pos+2, 8 + sizeof(sid));
-        put<u32>(acl, pos+4, 0x120001);
+        put<u32>(acl, pos+4, rid == 12 ? 4 : 0x120001);
         acl.insert(acl.end(), std::begin(sid), std::end(sid));
         ++acl[4];
     }

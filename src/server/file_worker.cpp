@@ -390,10 +390,16 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
     if (!in.ok || !conn.pid) s = st::INVALID_PARAMETER;
     if (ok(s) && (op == Op::OpenFile || op == Op::RenameFile)) {
         auto pit = srv.ss.procs.find(conn.pid);
-        if (pit == srv.ss.procs.end() || pit->second->exited ||
-            (pit->second->logon && j.subject.integrity > pit->second->logon->integrity) ||
-            !restrictions_wire::sender_matches(pit->second->logon ? &pit->second->logon->restrictions : nullptr,
-                                                 j.subject.restrictions))
+        // A resolver may inspect the server image on behalf of the caller.
+        // Never extend this to create, overwrite, delete or writable opens.
+        constexpr u32 read_image = 0xa0000000u | cm::file_mapping.read | cm::file_mapping.execute;
+        bool delegated = conn.mapper_request && op == Op::OpenFile && j.disposition == 1 &&
+            !(j.access & ~read_image) && !(j.options & kFileDeleteOnClose) && srv.filtered_caller(conn, j.subject);
+        const auto* sender = pit == srv.ss.procs.end() ? nullptr : pit->second.get();
+        const auto* primary = sender ? sender->logon.get() : nullptr;
+        if (!sender || sender->exited || (!delegated &&
+            ((primary && j.subject.integrity > primary->integrity) ||
+             !restrictions_wire::sender_matches(primary ? &primary->restrictions : nullptr, j.subject.restrictions))))
             s = st::ACCESS_DENIED;
         else if (auto account = j.subject.service_account) {
             // Only the account selector crosses the wire. Bind service SIDs

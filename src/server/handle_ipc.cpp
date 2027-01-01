@@ -585,8 +585,23 @@ const ProcState* Server::activation_client(u64 launcher, u32 message) const {
     if (!sender) return nullptr;
     auto user = resolver_client(sender->owner, sender->requests.at(message).origin);
     if (!user || user->proc->session_id != ss.sessions.active_console_id ||
-        user->logon->restrictions.filtered || user->package_objects[0]) return nullptr;
+        user->logon->restrictions.package.active() || user->package_objects[0]) return nullptr;
     return user;
+}
+
+// Registry and file probes under impersonation retain the desktop caller's
+// restrictions, not those of the worker doing the lookup. Check the live
+// transaction and every access-relevant field before evaluating the ACL.
+bool Server::filtered_caller(const Conn& conn, const cm::Subject& subject) const {
+    if (!conn.mapper_request || !subject.restrictions.filtered || subject.restrictions.package.active() ||
+        subject.system || subject.service_account) return false;
+    auto caller = resolver_client(conn.pid, conn.mapper_request);
+    if (!caller) caller = activation_client(conn.pid, conn.mapper_request);
+    if (!caller || caller->proc->session_id != ss.sessions.active_console_id || caller->account) return false;
+    const auto& token = *caller->logon;
+    return subject.groups == token.groups && subject.privileges == token.privileges &&
+           subject.service_sid == token.service_sid && subject.extra_sids == token.extra_sids &&
+           subject.integrity == token.integrity && subject.restrictions == token.restrictions;
 }
 
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
@@ -886,7 +901,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (!user) return st::ACCESS_DENIED;
             if (service_port) {
                 if (user->proc->session_id != ss.sessions.active_console_id || user->package_objects[0] ||
-                    user->logon->restrictions.filtered) return st::ACCESS_DENIED;
+                    user->logon->restrictions.package.active()) return st::ACCESS_DENIED;
                 auto& callers = listener->second->activation_callers;
                 std::erase_if(callers, [](const auto& caller) { return caller.expired(); });
                 if (std::ranges::none_of(callers, [&](const auto& caller) { return caller.lock() == user->proc; }))

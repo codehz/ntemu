@@ -137,6 +137,10 @@ foreach(account local network)
     nt_scenario(guest.com_local.${account}service LABELS guest INPUTS guest_com_local TIMEOUT 30
         COMMAND ${assert_case} com_local "--expect=com ${account}service ok" -- --${account})
 endforeach()
+nt_scenario(guest.com_local.restricted LABELS guest INPUTS guest_com_local TIMEOUT 30
+    COMMAND ${assert_case} com_local "--expect=com restricted ok" -- --restricted)
+nt_scenario(guest.com_local.restricted_service LABELS guest INPUTS guest_com_local TIMEOUT 30
+    COMMAND ${assert_case} com_local "--expect=com restricted service ok" -- --restricted-service)
 nt_case(epm_resolve "ncalrpc:[NTSVCS] scm ok")
 nt_case(epm_dynamic "epm_dynamic ok")
 nt_case(lsa "lsa packages and logon status ok")

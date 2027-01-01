@@ -27,7 +27,9 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `guest.com_local.sta` 在两个 STA 之间调用 `IStream::CopyTo`。服务端在注册类工厂的线程上运行消息泵；客户端同步等待期间，目标流的 `Write` 必须重入原调用线程。
 
-`guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。该路径面向当前控制台的普通桌面登录，不支持受限令牌、AppContainer 或指定其他账户的 `RunAs`。升级后请使用新的 server socket。
+`guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。该路径面向当前控制台的桌面登录，不支持 AppContainer 或指定其他账户的 `RunAs`。升级后请使用新的 server socket。
+
+`guest.com_local.restricted` 和 `guest.com_local.restricted_service` 使用 `CreateRestrictedToken` 创建写受限客户端。冷启动的 `LocalServer32` 进程保留调用者的限制 SID，客户端和服务端均可读取但不能写入 `HKCU\Software`。激活服务时，服务仍以 SCM 配置的账户运行，客户端调用前后的写入限制不变。
 
 `guest.com_local.surrogate` 将类登记为 `InprocServer32`，并把对应 AppID 的 `DllSurrogate` 设为空字符串。指定 `CLSCTX_LOCAL_SERVER` 时由原版 `System32\dllhost.exe` 承载 DLL；测试核对宿主路径、桌面登录和连续两次激活的进程。旧模板请重新提取并新建实例。
 

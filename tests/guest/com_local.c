@@ -201,21 +201,51 @@ static void surrogate(void) {
     CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, app_key));
 }
 
-static void cold(void) {
-    WCHAR command[MAX_PATH + 3] = L"\"";
-    DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+static void check_filter(void) {
+    HANDLE token;
+    DWORD filtered, size;
+    union { TOKEN_GROUPS groups; BYTE storage[128]; } list;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+    CHECK(GetTokenInformation(token, TokenHasRestrictions, &filtered, sizeof(filtered), &size) && filtered);
+    CHECK(GetTokenInformation(token, TokenRestrictedSids, &list, sizeof(list), &size));
+    CHECK(list.groups.GroupCount == 1 && IsWellKnownSid(list.groups.Groups[0].Sid, WinRestrictedCodeSid));
+    CloseHandle(token);
+    HKEY key;
+    CHECK(!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_QUERY_VALUE, &key));
+    RegCloseKey(key);
+    CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key) == ERROR_ACCESS_DENIED);
+}
+
+// Only the unrestricted parent sets up the class and SCM configuration.
+// The filtered child returns the PID read from the marshaled stream.
+static DWORD restricted_client(BOOL service) {
+    HKEY key;
+    CHECK(!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key));
+    RegCloseKey(key);
+    HANDLE primary, token;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &primary));
+    DWORD sid[] = {0x101, 0x05000000, SECURITY_RESTRICTED_CODE_RID};
+    SID_AND_ATTRIBUTES restriction = {sid, 0};
+    CHECK(CreateRestrictedToken(primary, WRITE_RESTRICTED | DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL,
+                                1, &restriction, &token));
+    CloseHandle(primary);
+    WCHAR path[MAX_PATH], desktop[] = L"com_local.exe --filtered", svc[] = L"com_local.exe --filtered-service";
+    DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
     CHECK(n && n < MAX_PATH);
-    command[n + 1] = '"';
-    command[n + 2] = 0;
-    HKEY cls, server;
-    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
-    CHECK(!RegCreateKeyW(cls, L"LocalServer32", &server));
-    set_string(server, NULL, command);
-    RegCloseKey(server);
-    RegCloseKey(cls);
-    DWORD pid = activate(1);
-    CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
-    CHECK(activate(2) == pid);
+    STARTUPINFOW startup = {sizeof(startup)};
+    PROCESS_INFORMATION child;
+    CHECK(CreateProcessAsUserW(token, path, service ? svc : desktop, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+    CloseHandle(token);
+    CloseHandle(child.hThread);
+    CHECK(WaitForSingleObject(child.hProcess, 12000) == WAIT_OBJECT_0);
+    DWORD pid;
+    CHECK(GetExitCodeProcess(child.hProcess, &pid));
+    CloseHandle(child.hProcess);
+    if (pid <= 1 || pid == STILL_ACTIVE || (pid & 0x80000000)) fail("filtered client", pid);
+    return pid;
+}
+
+static void stop_desktop(DWORD pid) {
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     CHECK(process);
     DWORD session;
@@ -225,6 +255,28 @@ static void cold(void) {
     DWORD code;
     CHECK(GetExitCodeProcess(process, &code) && !code);
     CloseHandle(process);
+}
+
+static void cold(BOOL restricted) {
+    WCHAR command[MAX_PATH + 16] = L"\"";
+    DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+    CHECK(n && n < MAX_PATH);
+    command[n + 1] = '"';
+    command[n + 2] = 0;
+    if (restricted) lstrcatW(command, L" --filtered");
+    HKEY cls, server;
+    CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
+    CHECK(!RegCreateKeyW(cls, L"LocalServer32", &server));
+    set_string(server, NULL, command);
+    RegCloseKey(server);
+    RegCloseKey(cls);
+    if (restricted) restricted_client(FALSE);
+    else {
+        DWORD pid = activate(1);
+        CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
+        CHECK(activate(2) == pid);
+        stop_desktop(pid);
+    }
     CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
 }
 
@@ -296,7 +348,7 @@ static DWORD service_state(SC_HANDLE service, DWORD expected) {
     fail("service state", s.dwCurrentState);
 }
 
-static void local_service(const WCHAR* account, DWORD logon) {
+static void local_service(const WCHAR* account, DWORD logon, BOOL restricted) {
     service_logon = logon;
     WCHAR image[MAX_PATH + 16] = L"\"";
     DWORD n = GetModuleFileNameW(NULL, image + 1, MAX_PATH);
@@ -321,9 +373,9 @@ static void local_service(const WCHAR* account, DWORD logon) {
     SERVICE_STATUS status;
     CHECK(QueryServiceStatus(service, &status));
     CHECK(status.dwCurrentState == SERVICE_STOPPED && status.dwWin32ExitCode == ERROR_SERVICE_NEVER_STARTED);
-    DWORD pid = activate(1);
+    DWORD pid = restricted ? restricted_client(TRUE) : activate(1);
     CHECK(service_state(service, SERVICE_RUNNING) == pid);
-    CHECK(activate(2) == pid);
+    if (!restricted) CHECK(activate(2) == pid);
     CHECK(ControlService(service, SERVICE_CONTROL_STOP, &status));
     service_state(service, SERVICE_STOPPED);
     CHECK(DeleteService(service));
@@ -348,24 +400,62 @@ void mainCRTStartup(void) {
         (length >= 17 && !lstrcmpiW(args + length - 17, L" --sta -Embedding")))
         apartment_thread = GetCurrentThreadId();
     HR(CoInitializeEx(NULL, apartment_thread ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED));
+    if (length >= 22 && !lstrcmpiW(args + length - 22, L" --filtered -Embedding")) {
+        check_filter();
+        stop = OpenEventW(SYNCHRONIZE, FALSE, L"ntemu.com.filtered.stop");
+        CHECK(stop);
+        DWORD cookie = register_class();
+        CHECK(WaitForSingleObject(stop, 15000) == WAIT_OBJECT_0);
+        HR(CoRevokeClassObject(cookie));
+        CloseHandle(stop);
+        CoUninitialize();
+        ExitProcess(0);
+    }
+    BOOL filtered_service = length >= 19 && !lstrcmpiW(args + length - 19, L" --filtered-service");
+    if (filtered_service || (length >= 11 && !lstrcmpiW(args + length - 11, L" --filtered"))) {
+        check_filter();
+        if (filtered_service) service_logon = 0x3e7;
+        else {
+            // KERNELBASE selects BaseNamedObjects\\Restricted for both
+            // processes. The registering parent uses a different directory.
+            stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.filtered.stop");
+            CHECK(stop);
+        }
+        DWORD pid = activate(1);
+        CHECK(activate(2) == pid);
+        check_filter();
+        if (!filtered_service) {
+            stop_desktop(pid);
+            CloseHandle(stop);
+        }
+        CoUninitialize();
+        ExitProcess(pid);
+    }
     ready = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.ready");
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
     if (server) serve();
-    else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --service")) {
-        local_service(NULL, 0x3e7);
+    else if (length >= 13 && !lstrcmpiW(args + length - 13, L" --restricted")) {
+        cold(TRUE);
+        revoked();
+        out("com restricted ok\n");
+    } else if (length >= 21 && !lstrcmpiW(args + length - 21, L" --restricted-service")) {
+        local_service(NULL, 0x3e7, TRUE);
+        out("com restricted service ok\n");
+    } else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --service")) {
+        local_service(NULL, 0x3e7, FALSE);
         out("com service ok\n");
     } else if (length >= 8 && !lstrcmpiW(args + length - 8, L" --local")) {
-        local_service(L"NT AUTHORITY\\LocalService", 0x3e5);
+        local_service(L"NT AUTHORITY\\LocalService", 0x3e5, FALSE);
         out("com localservice ok\n");
     } else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --network")) {
-        local_service(L"NT AUTHORITY\\NetworkService", 0x3e4);
+        local_service(L"NT AUTHORITY\\NetworkService", 0x3e4, FALSE);
         out("com networkservice ok\n");
     } else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
         surrogate();
         out("com surrogate ok\n");
     } else {
-        if (length >= 7 && !lstrcmpiW(args + length - 7, L" --cold")) cold();
+        if (length >= 7 && !lstrcmpiW(args + length - 7, L" --cold")) cold(FALSE);
         else client();
         revoked();
         out(apartment_thread ? "com sta ok\n" : "com local ok\n");

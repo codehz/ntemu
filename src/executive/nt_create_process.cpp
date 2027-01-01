@@ -185,7 +185,9 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
         auto primary = current_primary_token();
         auto original = primary->snapshot();
         auto state = token->snapshot();
-        if (!process().session_id && token->session_id && token->alpc_request && !state.restrictions.filtered) {
+        // The broker takes the entire original logon (including any filter)
+        // from the pending activation, not from the launcher's primary.
+        if (!process().session_id && token->session_id && token->alpc_request && !state.restrictions.package.active()) {
             service.activation = token->alpc_request;
             continue;
         }
