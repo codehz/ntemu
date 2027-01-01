@@ -72,7 +72,7 @@ typedef struct FontMessage {
 } FontMessage;
 
 #ifdef __cplusplus
-extern bool is_font_host;
+inline bool is_font_host = false;
 FontMessage* next_font_request(unsigned char result);
 std::uint64_t font_session();
 // Serialized by lock_gdi; fill inputs immediately before calling font_request.

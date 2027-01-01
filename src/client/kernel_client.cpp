@@ -1,4 +1,5 @@
 #include "kernel_client.hpp"
+#include "companion.hpp"
 #include "cursor.hpp"
 #include "nsi_changes.hpp"
 #include "registry_roots.hpp"
@@ -134,6 +135,7 @@ void KernelClient::connect_server(bool allow_start) {
 
     // Not running: spawn a detached server process. Double-fork so the client does
     // not have to reap the long-lived server.
+    auto runtime = companion("ntemu-runtime");
     pid_t p = ::fork();
     if (p < 0) fatal_connection("fork failed");
     if (p == 0) {
@@ -148,7 +150,7 @@ void KernelClient::connect_server(bool allow_start) {
             if (dn > 2) ::close(dn);
         }
         ::syscall(SYS_close_range, 3u, ~0u, 0);
-        execl("/proc/self/exe", "ntemu", "--server", directory, installation, static_cast<char*>(nullptr));
+        execl(runtime.c_str(), "ntemu-runtime", "--instance", directory, "--root", installation, static_cast<char*>(nullptr));
         _exit(127);
     }
     int st = 0;

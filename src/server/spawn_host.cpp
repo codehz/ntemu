@@ -1,4 +1,5 @@
 #include "server_internal.hpp"
+#include "companion.hpp"
 #include <sys/prctl.h>
 
 namespace nt::server {
@@ -15,12 +16,13 @@ static pid_t fork_detached(int output = -1, int input = -1) {
 
 int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth, int output, int input) {
     auto id = std::to_string(pid), token = std::to_string(auth), level = std::to_string(g_verbose);
+    auto exe = companion("ntemu-host");
     if (auto child = fork_detached(output, input)) return child;
     if (host_kind)
-        ::execl("/proc/self/exe", "ntemu", "--system-process", host_kind, id.c_str(), token.c_str(),
+        ::execl(exe.c_str(), "ntemu-host", "--system-process", host_kind, id.c_str(), token.c_str(),
                 system_root.c_str(), level.c_str(), static_cast<char*>(nullptr));
     else
-        ::execl("/proc/self/exe", "ntemu", "--child", id.c_str(), token.c_str(),
+        ::execl(exe.c_str(), "ntemu-host", "--child", id.c_str(), token.c_str(),
                 system_root.c_str(), level.c_str(), static_cast<char*>(nullptr));
     _exit(127);
 }
@@ -32,9 +34,10 @@ void Server::connect_font(Conn& conn) {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
             return reply_status(conn, st::NO_MEMORY);
+        auto exe = companion("ntemu-host");
         auto pid = fork_detached(pair[1]);
         if (!pid) {
-            ::execl("/proc/self/exe", "ntemu", "--font-host", system_root.c_str(), static_cast<char*>(nullptr));
+            ::execl(exe.c_str(), "ntemu-host", "--font-host", system_root.c_str(), static_cast<char*>(nullptr));
             _exit(127);
         }
         ::close(pair[1]);
@@ -80,9 +83,10 @@ void Server::start_theme() {
     if (!enabled || std::strcmp(enabled, "1")) return;
     int pipe[2];
     if (::pipe2(pipe, O_CLOEXEC | O_NONBLOCK)) return;
+    auto exe = companion("ntemu-host");
     auto pid = fork_detached(pipe[1]);
     if (!pid) {
-        ::execl("/proc/self/exe", "ntemu", "--theme-host", system_root.c_str(), static_cast<char*>(nullptr));
+        ::execl(exe.c_str(), "ntemu-host", "--theme-host", system_root.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
     ::close(pipe[1]);

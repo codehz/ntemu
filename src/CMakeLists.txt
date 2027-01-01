@@ -1,5 +1,5 @@
-add_executable(ntemu
-    main.cpp
+add_library(nt_core STATIC
+    fs/provision.cpp
     boot/boot.cpp
     client/csr_client.cpp
     client/handle_table.cpp
@@ -26,7 +26,7 @@ add_executable(ntemu
     devices/afd.cpp
     devices/afd_poll.cpp
     devices/nsi.cpp
-    devices/nsi_changes.cpp
+    devices/nsi_subscription.cpp
     executive/nt_atom.cpp
     executive/nt_create_process.cpp
     executive/nt_hard_error.cpp
@@ -103,6 +103,9 @@ add_executable(ntemu
     runtime/callback.cpp
     runtime/syscall.cpp
     runtime/trap.cpp
+)
+add_executable(ntemu-runtime server/main.cpp
+    devices/nsi_changes.cpp
     server/atom_table.cpp
     server/caret.cpp
     server/clipboard.cpp
@@ -135,6 +138,8 @@ add_executable(ntemu
     server/spawn_host.cpp
     server/user_table.cpp
     server/window_store.cpp
+)
+target_sources(nt_core PRIVATE
     services/csr_blob.cpp
     services/csr_section.cpp
     services/csr_sxs.cpp
@@ -173,15 +178,28 @@ add_executable(ntemu
     user/shell_drop.cpp
     user/theme_paint.cpp
 )
-target_link_libraries(ntemu PRIVATE nt_host nt_core_headers uring crypto idn2 expat cairo)
-target_link_options(ntemu PRIVATE -Wl,-z,noexecstack)
-add_dependencies(ntemu ntpac)
+# Shared translation units also contain guest-only entry points. Keep them
+# and their embedded Windows images out of the runtime link.
+target_compile_options(nt_core PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(ntemu-runtime PRIVATE -Wl,--gc-sections)
+target_link_libraries(nt_core PUBLIC nt_host nt_core_headers uring crypto idn2 expat cairo)
+target_link_options(nt_core PUBLIC -Wl,-z,noexecstack)
+add_executable(ntemu-host host/main.cpp)
+# Guest handlers register through global constructors, not linker references.
+target_link_libraries(ntemu-host PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,nt_core>")
+target_link_libraries(ntemu-runtime PRIVATE nt_core)
+add_library(nt_control STATIC common/control.cpp)
+target_link_libraries(nt_control PUBLIC nt_host nt_core_headers)
+target_link_libraries(ntemu-runtime PRIVATE nt_control)
+add_executable(ntemu cli/main.cpp)
+target_link_libraries(ntemu PRIVATE nt_control)
+add_dependencies(ntemu ntemu-runtime ntemu-host ntpac)
 if(TARGET ntdisplay)
     add_dependencies(ntemu ntdisplay)
 endif()
 
 set_property(SOURCE gdi/font_catalog.cpp gdi/nt_gdi_text.cpp gdi/font_transport.cpp
-    gdi/font_service.cpp io/nt_file_control.cpp main.cpp APPEND PROPERTY OBJECT_DEPENDS
+    gdi/font_service.cpp io/nt_file_control.cpp host/main.cpp APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_wire.h")
 set_property(SOURCE gdi/font_service.cpp gdi/font_transport.cpp gdi/nt_gdi_text.cpp
     APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_cache.h")
@@ -208,5 +226,5 @@ foreach(host font_host theme_host administrator)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/${host}.pe" "${NTEMU_OBJCOPY}" VERBATIM)
     set_source_files_properties("${object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-    target_sources(ntemu PRIVATE "${object}")
+    target_sources(ntemu-host PRIVATE "${object}")
 endforeach()
