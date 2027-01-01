@@ -67,6 +67,7 @@ FILES = [
     # Classic desktop applications, their resources and the native common controls.
     "winver.exe", "notepad.exe", "charmap.exe", "comctl32.dll", "comdlg32.dll",
     "imm32.dll", "uxtheme.dll", "dwmapi.dll", "wtsapi32.dll", "winbrand.dll", "imageres.dll",
+    "themeservice.dll", "zh-CN/themeservice.dll.mui",
     # Modern file dialogs check System32's ShellStyle, not the Aero theme copy.
     "shellstyle.dll", "*/shellstyle.dll.mui", "dui70.dll", "duser.dll",
     "zh-CN/dui70.dll.mui", "zh-CN/duser.dll.mui",

@@ -18,7 +18,7 @@ nt_scenario(extra.host-lifecycle LABELS system host-lifecycle TIMEOUT 240
     INPUTS ntemu guest_autoproxy guest_scm_lifecycle lifecycle_epm lifecycle_gate
     COMMAND sh tests/host_lifecycle.sh)
 nt_scenario(extra.native-scm LABELS system native-scm
-    INPUTS ntemu guest_sleep guest_schannel guest_dwrite guest_scm_restart
+    INPUTS ntemu guest_sleep guest_schannel guest_dwrite guest_scm_restart guest_user_theme
     COMMAND "${Python3_EXECUTABLE}" tests/native_scm.py)
 nt_scenario(extra.eventlog LABELS system eventlog TIMEOUT 60
     INPUTS ntemu guest_event_classic guest_event_write guest_event_subscribe

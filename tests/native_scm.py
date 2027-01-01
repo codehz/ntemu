@@ -107,6 +107,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert status('SystemEventsBroker') == launcher
         assert status('nsi') == nsi and status('Dnscache') == dns
         assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
+        themes = status('Themes')
+        theme_trace = root / 'theme.log'
+        subprocess.run([*command, '--log', '3', '--trace', theme_trace, fixture('user_theme'), '--service'],
+                       env=env, check=True, timeout=10)
+        assert re.search(rb'NtAlpcSendWaitReceivePort\([^\n]+ from uxtheme\.dll[^\n]*\n'
+                         rb'(?:\[alpc\][^\n]*\n)*    -> 00000000', theme_trace.read_bytes(), re.I)
         font = status('FontCache')
         # DWrite still renders locally if the server accepts a connection
         # but cannot duplicate the cache section into the requesting process.
@@ -124,6 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([*command, '--log', '0', fixture('schannel')], env=env, check=True, timeout=15)
         trace = os.pread(server.log.fileno(), server.log.tell(), 0)
         assert rb'\BaseNamedObjects\FontCachePort owner=' + str(font).encode() + b' ' in trace
+        assert rb'listener=\THEMEAPIPORT owner=' + str(themes).encode() + b' ' in trace
         assert rb'listener=\RPC CONTROL\LSMAPI owner=' + str(lsm).encode() + b' ' in trace
         for pid, account in ((launcher, 18), (lsm, 18), (rpc, 20), (nsi, 19), (dns, 20), (font, 19), (first, 19), (second, 19)):
             assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace

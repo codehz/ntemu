@@ -61,6 +61,8 @@ Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并
 
 DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。新实例初始化时会把桌面账户加入本地 `BUILTIN\Users`，以满足监听端口的访问权限。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的 SAM、文件或自动启动配置。
 
+原版 `Themes` 服务在 LocalSystem 下监听 `\ThemeApiPort`。安装模板需要 `System32\themeservice.dll`，更新模板后使用新实例。`sc.exe queryex Themes` 显示运行只表示服务已启动，不表示交互桌面已启用 Aero。桌面主题选择见[桌面指南](desktop.md)。
+
 LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户和桌面 Administrator 登录。SCM 启动 PE 服务时使用其真实主令牌或 LSASS 签发的服务令牌。KeyIso 由已运行的 `lsass.exe` 加载，停止 KeyIso 不会退出 LSASS。同登录内存保护限同一个 server。
 
 ## 服务配置和生命周期
