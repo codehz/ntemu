@@ -38,6 +38,17 @@ def classic():
     assert b'NtemuProbe' in data and b'ntemu-classic-event' in data, data
 
 
+def modern(marker):
+    deadline = time.monotonic() + 5
+    while True:
+        data = events('Microsoft-Windows-WinHttp/Operational', 1053)
+        if marker in data:
+            assert b'event_write.exe' in data, data
+            return
+        assert time.monotonic() < deadline, (marker, data[-1500:])
+        time.sleep(.1)
+
+
 with runtime(instance):
     ready()
     channels = client('wevtutil.exe', 'el').splitlines()
@@ -47,3 +58,6 @@ with runtime(instance):
         assert name.encode() + b'.evtx' in config, config
     client(fixture('event_classic'))
     classic()
+    output = client(fixture('event_write'))
+    marker = re.search(rb'marker=(ntemu-eventwrite-test-[a-f0-9-]+\.invalid)', output)[1]
+    modern(marker)
