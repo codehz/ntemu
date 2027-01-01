@@ -4,7 +4,7 @@
 
 服务管理器是 Windows 11 的 `services.exe`，运行在 Session 0。升级时重新提取安装根并使用新的实例。用同一实例的 `sc.exe queryex <服务名>` 核对状态和 PID。缺少服务组件时没有备用实现。
 
-新实例配置本地账户时结束安装镜像的 OOBE 和系统安装状态，并把 NSI、Dnscache、Dhcp 加入 `EarlyStartServices`，不改变启动类型或依赖。原版 SCM 自动启动这些服务。`WinHttpAutoProxySvc` 则由 WinHTTP 客户端请求启动，不是 RPC 接口触发器。
+新实例配置本地账户时结束安装镜像的 OOBE 和系统安装状态，只向镜像的 `EarlyStartServices` 追加 NSI 和 Dnscache。原版 SCM 仍按镜像的启动类型和依赖关系启动 `Dhcp`，它可能在登录期间就已运行。`WinHttpAutoProxySvc` 依赖 `Dhcp` 和 Dnscache，由 WinHTTP 客户端请求启动，不是 RPC 接口触发器。已有实例保留原来的早期启动列表。
 
 SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器索引；EPM 未命中时通过实时 ETW 发布匹配事件，DAB 通过 WNF 通知 SCM，服务自行登记端点。桌面启动先等待 LSASS 初始化和登录，再等待 SCM 早期自动启动阶段完成；Session 0 服务可以提前连接。[原版 SCM 测试](../tests/native_scm.py)覆盖 KeyIso 两个接口分别冷启动、非触发接口、服务停止和宿主回收。
 

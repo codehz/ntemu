@@ -90,11 +90,10 @@ static DWORD query_flags(void) {
     return flags;
 }
 
-// No interactive Windows boot follows account setup. Bring the installed
-// automatic network services into SCM's early phase, before guest logon.
-// Keep the image's early services, start types and dependency graph intact.
+// Desktop clients need interface notifications and DNS at first use. Leave
+// DHCP to SCM's normal autostart and dependency handling (e.g. WinHTTP).
 static void early_network(void) {
-    static const WCHAR names[] = L"nsi\0Dnscache\0Dhcp\0";
+    static const WCHAR names[] = L"nsi\0Dnscache\0";
     static WCHAR list[4096];
     HANDLE key;
     DWORD status = RegOpenKeyExW((HANDLE)0xffffffff80000002ULL, L"SYSTEM\\CurrentControlSet\\Control", 0, 3, &key);
