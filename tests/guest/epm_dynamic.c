@@ -49,9 +49,9 @@ static Interface iface = {
     sizeof(Interface), {{0x9e6f1a44, 0x4d5e2c81, 0x7742119a, 0x67452301}, 1},
     {{0x8a885d04, 0x11c91ceb, 0x0008e89f, 0x6048102b}, 2}
 };
-static void resolve(DWORD expected, BOOL call) {
+static void resolve(WORD* address, DWORD expected, BOOL call) {
     HANDLE binding;
-    RPC(RpcBindingFromStringBindingW(L"ncalrpc:", &binding));
+    RPC(RpcBindingFromStringBindingW(address, &binding));
     Interface client = iface;
     client.dispatch = 0;
     CHECK(RpcEpResolveBinding(binding, &client) == expected);
@@ -87,7 +87,7 @@ void mainCRTStartup(void) {
     char* cmd = GetCommandLineA();
     char mode = cmd[test_strlen(cmd) - 1];
     if (mode == 'C' || mode == 'M') {
-        resolve(mode == 'C' ? 0 : 1753, mode == 'C');
+        resolve(L"ncalrpc:", mode == 'C' ? 0 : 1753, mode == 'C');
         ExitProcess(0);
     }
     void* bindings = 0;
@@ -96,7 +96,17 @@ void mainCRTStartup(void) {
     RPC(RpcServerRegisterIf(&iface, 0, 0));
     RPC(RpcServerInqBindings(&bindings));
     RPC(RpcServerListen(1, 10, 1));
+    // A named registration must not satisfy nil-object or other-object lookups.
+    DWORD uuid[4] = {0x7ab13456, 0x4a821234, 0x33221180, 0x77665544};
+    struct { DWORD count; DWORD* object; } objects = {1, uuid};
+    WORD* named = L"7ab13456-1234-4a82-8011-223344556677@ncalrpc:";
+    RPC(RpcEpRegisterW(&iface, bindings, &objects, L"object"));
+    resolve(named, 0, 0);
+    resolve(L"7ab13457-1234-4a82-8011-223344556677@ncalrpc:", 1753, 0);
+    resolve(L"ncalrpc:", 1753, 0);
     RPC(RpcEpRegisterW(&iface, bindings, 0, L"ntemu test"));
+    RPC(RpcEpUnregister(&iface, bindings, &objects));
+    resolve(named, 1753, 0);
     child('C');
     if (mode == 'A') TerminateProcess(GetCurrentProcess(), 0); // no rundown
     RPC(RpcEpUnregister(&iface, bindings, 0));

@@ -129,10 +129,12 @@ NTSTATUS KernelClient::acquire_object(u64 objid) {
     return in.r32();
 }
 
-NameInfo KernelClient::create_directory(const std::u16string& name, u32 flags, const std::vector<u8>& security) {
+NameInfo KernelClient::create_directory(const std::u16string& name, u32 flags, const std::vector<u8>& security,
+                                        u64 shadow) {
     BufOut o;
     o.wstr(name);
     o.w32(flags);
+    o.w64(shadow);
     restrictions_wire::put_dacl(o, cm::effective_subject().default_dacl);
     if (o.b.size() + security.size() > proto::kMaxMessage - 8) {
         NameInfo invalid{};

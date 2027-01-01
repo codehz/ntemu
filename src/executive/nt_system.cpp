@@ -543,7 +543,7 @@ NTSYS(NtGetMUIRegistryInfo) {
 }
 
 // ---- object directory ----------------------------------------------------------------------
-static NTSTATUS directory_or_link(Call& c, ObjType type, bool create) {
+static NTSTATUS directory_or_link(Call& c, ObjType type, bool create, u64 shadow = 0) {
     if (!c.arg(0)) return st::ACCESS_VIOLATION;
     std::u16string path;
     NTSTATUS s = namespace_path(c.arg(2), path);
@@ -559,7 +559,7 @@ static NTSTATUS directory_or_link(Call& c, ObjType type, bool create) {
             s = cm::capture_security(oa->SecurityDescriptor, security);
             if (!ok(s)) return s;
         }
-        ni = client().create_directory(path, flags, security);
+        ni = client().create_directory(path, flags, security, shadow);
     } else {
         if (!c.arg(3)) return st::ACCESS_VIOLATION;
         const auto target = *gp<const UnicodeString>(c.arg(3));
@@ -597,7 +597,15 @@ static NTSTATUS directory_or_link(Call& c, ObjType type, bool create) {
 
 NTSYS(NtOpenDirectoryObject) { return directory_or_link(c, ObjType::Directory, false); }
 NTSYS(NtCreateDirectoryObject) { return directory_or_link(c, ObjType::Directory, true); }
-NTSYS(NtCreateDirectoryObjectEx) { return sys_NtCreateDirectoryObject(c); }
+NTSYS(NtCreateDirectoryObjectEx) {
+    if (!c.arg(3) && !c.arg32(4)) return sys_NtCreateDirectoryObject(c);
+    if (c.arg32(4) != 1) return st::NOT_SUPPORTED; // DIRECTORY_CREATE_SANDBOX
+    HandleEntry e;
+    if (!handles().entry(c.arg(3), e)) return st::INVALID_HANDLE;
+    if (e.obj->type != ObjType::Directory) return st::OBJECT_TYPE_MISMATCH;
+    if (!(e.access & 2) || !e.obj->server_obj) return st::ACCESS_DENIED;
+    return directory_or_link(c, ObjType::Directory, true, e.obj->server_obj);
+}
 
 // NtOpenDirectoryObject exposes directories; enumeration of their entries is done on demand.
 NTSYS(NtQueryDirectoryObject) {

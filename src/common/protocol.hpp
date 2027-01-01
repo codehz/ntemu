@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 28; // AppContainer package and capability SIDs.
+constexpr u32 kProtocolVersion = 29; // Directory shadow object reference.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;

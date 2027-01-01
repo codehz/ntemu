@@ -224,6 +224,12 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     s = st::OBJECT_NAME_EXISTS;
                 } else if (kind == ObjType::Directory) {
                     auto dir = std::make_shared<ObjectDirectory>();
+                    if (auto shadow = in.r64()) {
+                        dir->shadow = lookup_held(conn, shadow, ObjType::Directory, s);
+                        if (!dir->shadow) return reply_status(conn, s);
+                        // Only permanent system directories can be projected.
+                        if (!dir->shadow->permanent) return reply_status(conn, st::ACCESS_DENIED);
+                    }
                     auto acl = restrictions_wire::get_dacl(in);
                     auto it = ss.procs.find(conn.pid);
                     if (!in.ok || it == ss.procs.end() || it->second->identity.empty()) {

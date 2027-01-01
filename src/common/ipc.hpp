@@ -28,6 +28,7 @@ struct Ipc {
 
     bool async_connect = false;
     bool server_descriptor = false;
+    std::vector<u8> server_security;
     bool server_view_wanted = false;
     u64 client_view = 0, server_view = 0;
     u64 client_view_base = 0;
@@ -65,6 +66,10 @@ struct Ipc {
         if (!sid.empty()) out.raw(sid.data(), sid.size());
         out.w32(security_level);
         out.w8(async_connect | (server_descriptor << 1) | (server_view_wanted << 2));
+        if (server_descriptor) {
+            out.w32(server_security.size());
+            if (!server_security.empty()) out.raw(server_security.data(), server_security.size());
+        }
         out.w64(client_view);
         out.w64(server_view);
         out.w64(client_view_base);
@@ -100,6 +105,12 @@ struct Ipc {
         if (connect_flags > 7) return false;
         async_connect = connect_flags & 1;
         server_descriptor = connect_flags & 2;
+        if (server_descriptor) {
+            auto n = in.r32();
+            if (!in.ok || n > 65536 || n > in.n - in.at) return false;
+            server_security.assign(in.p + in.at, in.p + in.at + n);
+            in.at += n;
+        }
         server_view_wanted = connect_flags & 4;
         client_view = in.r64();
         server_view = in.r64();

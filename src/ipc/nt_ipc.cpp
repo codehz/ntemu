@@ -430,7 +430,8 @@ NTSTATUS alpc_connect(Call& c, bool extended) {
         auto s = cm::capture_security(c.arg(5), sd);
         if (!ok(s)) return s;
         s = cm::single_allow_sid(sd, 0x20001, io.sid);
-        if (!ok(s)) return s;
+        if (s == st::NOT_SUPPORTED) io.server_security = std::move(sd);
+        else if (!ok(s)) return s;
         io.server_descriptor = true;
     } else if (c.arg(5)) {
         auto ptr = c.arg(5);

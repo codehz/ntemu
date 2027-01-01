@@ -17,6 +17,7 @@ namespace nt::server {
 struct ObjectDirectory : Object {
     ObjectDirectory() : Object(ObjType::Directory) {}
     std::vector<u8> security;
+    std::shared_ptr<Object> shadow;
 };
 
 struct IssuedToken : Object {

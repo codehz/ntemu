@@ -401,6 +401,16 @@ NTSTATUS Server::register_security_provider(u64 pid, bool ksec) {
     return st::ACCESS_DENIED;
 }
 
+// Compare against the broker's token, never a SID asserted by an exporter.
+static bool endpoint_sid(const ProcState& ps, std::span<const u8> sid) {
+    if (std::ranges::equal(ps.identity, sid)) return true;
+    if (!ps.logon) return false;
+    const auto& token = *ps.logon;
+    if (token.restrictions.package.active() && std::ranges::equal(token.restrictions.package.sid(), sid)) return true;
+    return (token.groups & cm::service_group) && !(token.restrictions.deny_only & cm::service_group) &&
+           token.service_sid[0] && std::ranges::equal(token.service_sid, sid);
+}
+
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
@@ -425,6 +435,31 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         std::shared_ptr<Object> obj;
         auto s = resolve_name(c.pid, io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
+        // Sandbox directories have a private namespace for listeners, but
+        // allow lookup of system RPC endpoints through their shadow. Never
+        // let a package bind or replace a listener in the shadow directory.
+        if (!obj && io.action == A::Connect && !io.name.empty()) {
+            auto pos = io.name.rfind(u'\\');
+            auto parent = io.name.substr(0, pos);
+            std::shared_ptr<Object> dir;
+            if (pos != io.name.npos && ok(k.ns().resolve(parent, false, true, dir)) && dir &&
+                dir->type == ObjType::Directory) {
+                auto& shadow = static_cast<ObjectDirectory&>(*dir).shadow;
+                if (shadow && shadow->name == u"\\RPC Control") {
+                    auto path = shadow->name + io.name.substr(pos);
+                    s = k.ns().resolve(path, true, true, obj);
+                    if (!ok(s)) return s;
+                    if (upcase(path) != u"\\RPC CONTROL\\EPMAPPER") {
+                        auto ep = obj ? ports.find(obj->server_obj) : ports.end();
+                        auto& sender = *ss.procs.at(c.pid);
+                        if (ep == ports.end() || !ep->second->local_exporter ||
+                            sender.package_objects[1] != dir->server_obj ||
+                            ep->second->owner != sender.proc->parent_pid) return st::ACCESS_DENIED;
+                    }
+                    io.name = std::move(path);
+                }
+            }
+        }
         auto worker_matches = [&](u64 pid, const ServiceInterface& service) {
             auto worker = services.find(pid);
             auto proc = ss.procs.find(pid);
@@ -518,6 +553,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             else {
                 auto owner = ss.procs.find(listener.owner);
                 if (owner == ss.procs.end() || owner->second->exited) return disconnected;
+                if (auto id = owner->second->package_objects[1]) {
+                    auto rpc = ss.find_object(id);
+                    if (!rpc || io.id || io.name.substr(0, io.name.rfind(u'\\')) != rpc->name)
+                        return st::ACCESS_DENIED;
+                } else if (io.name.starts_with(u"\\Sessions\\")) return st::ACCESS_DENIED;
                 if (io.id) {
                     if (io.id > std::size(service_interfaces)) return st::INVALID_PARAMETER;
                     const auto& service = service_interfaces[io.id - 1];
@@ -526,9 +566,25 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     if (!fixed && io.port == obj->server_obj) listener.service_exporter = true;
                 } else if (io.port == obj->server_obj) listener.local_exporter = true;
                 io.port = obj->server_obj;
-                io.sid = owner->second->identity;
+                if (io.sid.empty()) io.sid = owner->second->identity;
+                else if (!endpoint_sid(*owner->second, io.sid)) return st::ACCESS_DENIED;
             }
             return st::SUCCESS;
+        }
+        if (!io.server_security.empty()) {
+            // NtAlpcConnectPortEx applies the caller's descriptor to the
+            // listener token. A package grant alone cannot satisfy both passes.
+            auto owner = ss.procs.find(listener.owner);
+            if (owner == ss.procs.end() || owner->second->exited || !owner->second->logon)
+                return st::ACCESS_DENIED;
+            const auto& t = *owner->second->logon;
+            cm::Subject subject{t.groups, t.privileges, false, t.authentication_id,
+                                static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, {}, t.integrity};
+            // PORT_CONNECT is an execute right, not a write to the port.
+            constexpr cm::Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};
+            u32 granted;
+            s = cm::access_check(io.server_security, 0x20001, granted, subject, port_mapping, owner->second->identity);
+            if (!ok(s)) return s;
         }
         if (!io.sid.empty()) {
             LOG_TRACE("[alpc] endpoint=%s owner=%llu required=%s", narrow(io.name).c_str(),
@@ -548,7 +604,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     std::memcmp(fixed->sid.data(), io.sid.data(), io.sid.size())) return st::ACCESS_DENIED;
                 local = true;
             }
-            if (!local && owner->second->identity != io.sid) {
+            if (!local && !endpoint_sid(*owner->second, io.sid)) {
                 auto* host = reservation(listener.owner);
                 const bool self = c.pid == listener.owner && is_authority(c.pid);
                 if (!io.server_descriptor || !host || (!host->ready && !self)) return st::ACCESS_DENIED;
