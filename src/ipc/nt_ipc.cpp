@@ -149,8 +149,14 @@ NTSTATUS create(Call& c, bool alpc) {
     if (!vm.writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
     Ipc io;
     io.action = IpcAction::Create;
+    if (c.arg(1) && !vm.readable(c.arg(1), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
     auto s = namespace_path(c.arg(1), io.name);
     if (!ok(s)) return s;
+    if (c.arg(1) && gp<ObjectAttributes>(c.arg(1))->SecurityDescriptor) {
+        s = cm::capture_security(gp<ObjectAttributes>(c.arg(1))->SecurityDescriptor, io.server_security);
+        if (!ok(s)) return s;
+        io.server_descriptor = true;
+    }
     u32 attrs = handle_attributes(c.arg(1));
     io.flags = attrs;
     if (alpc) {

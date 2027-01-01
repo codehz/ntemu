@@ -108,7 +108,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     ps->authentication_id = 0x3e7;
     // The ALPC access checks and the PE host must see the same primary.
-    if (scm || authority) {
+    if (!csr) {
         auto token = std::make_shared<LogonToken>();
         system_service_token(*token);
         if (scm) {

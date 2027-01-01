@@ -89,6 +89,13 @@ void mainCRTStartup(void) {
     CHECK(NtAlpcCreatePort(&listener, &account, &limits) == 0xc0000022);
     DWORD returned = 0;
     CHECK(NtTraceControl(0x18, 0, 0, 0, 0, &returned) == 0xc0000022);
+    // A protected empty DACL denies even the creator PORT_CONNECT.
+    DWORD deny[] = {0x90040001, 0, 0, 0, 20, 0x80002, 0};
+    object.sd = deny;
+    CHECK(!NtAlpcCreatePort(&listener, &object, &limits));
+    CHECK(NtAlpcConnectPort(&port, &name, 0, &limits, 0, 0, 0, 0, 0, 0, &timeout) == 0xc0000022);
+    CloseHandle(listener);
+    object.sd = 0;
     CHECK(!NtAlpcCreatePort(&listener, &object, &limits));
     struct STARTUPINFOA si;
     struct PROCESS_INFORMATION pi;

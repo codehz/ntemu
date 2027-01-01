@@ -111,6 +111,27 @@ static void setup(WCHAR* password, DWORD flags) {
         if (status) finish(status);
         if (query_flags() != flags) finish(13);
     }
+    // Pre-OOBE SAM lacks the desktop account's BUILTIN\Users membership.
+    // Use the local SAM directly: name lookup can wait for services that
+    // are not started during provisioning, and alias names are localized.
+    typedef DWORD (*Connect)(void*, HANDLE*, DWORD, void*);
+    typedef DWORD (*OpenDomain)(HANDLE, DWORD, void*, HANDLE*);
+    typedef DWORD (*OpenAlias)(HANDLE, DWORD, DWORD, HANDLE*);
+    typedef DWORD (*AddMember)(HANDLE, void*);
+    HANDLE sam = GetModuleHandleW(L"samlib.dll");
+    Connect connect = (Connect)GetProcAddress(sam, "SamConnect");
+    OpenDomain open_domain = (OpenDomain)GetProcAddress(sam, "SamOpenDomain");
+    OpenAlias open_alias = (OpenAlias)GetProcAddress(sam, "SamOpenAlias");
+    AddMember add = (AddMember)GetProcAddress(sam, "SamAddMemberToAlias");
+    if (!sam || !connect || !open_domain || !open_alias || !add) finish(127);
+    HANDLE server, builtin, users;
+    DWORD builtin_sid[] = {0x101, 0x05000000, 32};
+    status = connect(0, &server, 0x20, attributes);
+    if (!status) status = open_domain(server, 0x200, builtin_sid, &builtin);
+    if (!status) status = open_alias(builtin, 1, 545, &users);
+    if (status) finish(status);
+    status = add(users, result.sid);
+    if (status && status != 0xc0000153 /* STATUS_MEMBER_IN_ALIAS */) finish(status);
     // The WIM is a pre-OOBE image. This instance now has a machine name and
     // a local account: SCM must not wait for windeploy's OOBE completion.
     HANDLE key;

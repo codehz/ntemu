@@ -214,6 +214,7 @@ struct KernelState::Endpoint {
     bool nsi_exporter = false, proxy_exporter = false;
     bool host_proxy = false;
     const ServiceInterface* fixed_service = nullptr;
+    std::vector<u8> security;
     std::optional<u16> registration_context;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
@@ -499,6 +500,13 @@ static bool endpoint_sid(const ProcState& ps, std::span<const u8> sid) {
     return enabled_service_sid(ps, sid);
 }
 
+static cm::Subject port_subject(const ProcState& ps) {
+    const auto& t = *ps.logon;
+    return {t.groups, t.privileges, std::ranges::equal(ps.identity, kLocalSystemSid), t.authentication_id,
+            static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, ps.default_dacl,
+            t.integrity, t.extra_sids};
+}
+
 NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     using A = IpcAction;
     auto& ports = ss.ipc_ports;
@@ -578,7 +586,25 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (name == u"\\RPC CONTROL\\NTSVCS" && !is_scm(c)) return st::ACCESS_DENIED;
             if (obj) return st::OBJECT_NAME_COLLISION;
             if (fixed && !worker_matches(c.pid, *fixed)) return st::ACCESS_DENIED;
+            std::vector<u8> security;
+            if (!io.name.empty() && !csr_endpoint(name)) {
+                const auto& caller = *ss.procs.at(c.pid);
+                if (!caller.logon) return st::ACCESS_DENIED;
+                auto parent = io.name.substr(0, std::max<size_t>(1, io.name.rfind(u'\\')));
+                std::shared_ptr<Object> dir;
+                s = k.ns().resolve(parent, true, true, dir);
+                if (!ok(s)) return s;
+                if (!dir || dir->type != ObjType::Directory) return st::OBJECT_PATH_NOT_FOUND;
+                s = cm::create_port_security(static_cast<ObjectDirectory&>(*dir).security,
+                                             io.server_security, security, port_subject(caller));
+                if (!ok(s)) {
+                    LOG_TRACE("[alpc] create denied %s status=%x", narrow(name).c_str(), s);
+                    return s;
+                }
+            }
+            io.server_security.clear();
             auto& listener = create(true);
+            listener.security = std::move(security);
             listener.fixed_service = fixed;
             listener.limit = io.size;
             return st::SUCCESS;
@@ -620,6 +646,17 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto it = ports.find(obj->server_obj);
         if (it == ports.end() || it->second->closed) return disconnected;
         auto& listener = *it->second;
+        if (!listener.security.empty()) {
+            const auto& caller = *ss.procs.at(c.pid);
+            if (!caller.logon) return st::ACCESS_DENIED;
+            u32 granted;
+            s = cm::access_check(listener.security, 1, granted, port_subject(caller), cm::port_mapping, caller.identity);
+            if (!ok(s)) {
+                LOG_TRACE("[alpc] connect denied %s status=%x groups=%x deny=%x", narrow(name).c_str(), s,
+                          caller.logon->groups, caller.logon->restrictions.deny_only);
+                return s;
+            }
+        }
         if (fixed != listener.fixed_service) return st::ACCESS_DENIED;
         if (fixed) {
             // Check the current SCM generation against the resolved listener,
@@ -647,11 +684,6 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto owner = ss.procs.find(listener.owner);
             if (owner == ss.procs.end() || owner->second->exited || !owner->second->logon)
                 return st::ACCESS_DENIED;
-            const auto& t = *owner->second->logon;
-            cm::Subject subject{t.groups, t.privileges, std::ranges::equal(owner->second->identity, kLocalSystemSid), t.authentication_id,
-                                static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, {}, t.integrity, t.extra_sids};
-            // PORT_CONNECT is an execute right, not a write to the port.
-            constexpr cm::Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};
             u32 granted;
             // RPCRT4's anonymous exporter ACE can be accompanied by inherited
             // service ACEs. Apply the same attestation as for a single ACE,
@@ -659,7 +691,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             std::span<const u8> exporter;
             if (attested_exporter())
                 exporter = {reinterpret_cast<const u8*>(anonymous_logon), sizeof(anonymous_logon)};
-            s = cm::access_check(io.server_security, 0x20001, granted, subject, port_mapping,
+            s = cm::access_check(io.server_security, 0x20001, granted, port_subject(*owner->second), cm::port_mapping,
                                  owner->second->identity, exporter);
             if (!ok(s)) return s;
         }

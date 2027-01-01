@@ -466,22 +466,45 @@ NTSTATUS set_security(Bytes& v, u32 info, const Bytes& supplied, View user) {
     return st::SUCCESS;
 }
 
-enum class Child { Key, Directory, File };
+enum class Child { Key, Directory, File, Port };
 
 static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject, Child child) {
     u32 grant;
     auto status = child == Child::Key ? key_access(parent, 4, grant, subject) :
+        child == Child::Port ? access_check(parent, 4, grant, subject, directory_mapping, subject_sid(subject)) :
         access_check(parent, child == Child::Directory ? 4 : 2, grant, subject, file_mapping, subject_sid(subject));
     if (!ok(status)) return status;
     SD p, sd;
     if (!load(parent, p) || (!supplied.empty() && !parse(supplied, sd))) return invalid_sd;
-    if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
+    if (sd.control & 16) {
+        if (child != Child::Port) return st::PRIVILEGE_NOT_HELD;
+        // Public RPC ports can carry mandatory labels, not arbitrary audit ACEs.
+        bool labels_only = true;
+        each_ace(sd.sacl, [&](View ace) {
+            if (ace[0] != 17 || ace.size() != 20 || sid_size(ace.subspan(8)) != 12 || ace[15] != 16)
+                labels_only = false;
+        });
+        if (!labels_only) return st::PRIVILEGE_NOT_HELD;
+    }
     View user = subject_sid(subject);
     if (sd.owner.empty()) sd.owner = user;
     if (sd.group.empty()) sd.group = user;
     status = principals(sd, 3, user);
     if (!ok(status)) return status;
     bool explicit_acl = sd.control & present;
+    Bytes creator_acl;
+    if (!explicit_acl && child == Child::Port) {
+        // Preserve the creator's access when the directory only supplies
+        // supplementary system/service grants for inherited port ACLs.
+        if (subject.default_dacl) {
+            if (!valid_dacl(*subject.default_dacl)) return invalid_acl;
+            sd.dacl = *subject.default_dacl;
+        } else {
+            creator_acl = default_acl(user, port_mapping.all);
+            sd.dacl = creator_acl;
+        }
+        sd.control |= present;
+    }
     Bytes acl;
     if (!(sd.control & protected_acl) && (!explicit_acl || !sd.dacl.empty())) {
         unsigned count = 0;
@@ -498,7 +521,7 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
         unsigned explicit_count = count;
         each_ace(p.dacl, [&](View ace) {
             u8 flags = (ace[1] & ~inherit_only) | 0x10;
-            if (child == Child::File) {
+            if (child == Child::File || child == Child::Port) {
                 if (!(flags & 1)) return;
                 flags &= ~7;
             } else if (!(flags & container)) {
@@ -538,6 +561,10 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
     }
     out = pack(sd);
     return st::SUCCESS;
+}
+
+NTSTATUS create_port_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject) {
+    return inherit_security(parent, supplied, out, subject, Child::Port);
 }
 
 NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject) {

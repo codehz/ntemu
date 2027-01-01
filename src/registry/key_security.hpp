@@ -35,6 +35,9 @@ struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};
 inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
 inline constexpr Mapping directory_mapping{0x20003, 0x2000c, 0x20003, 0xf000f};
+inline constexpr Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};
+NTSTATUS create_port_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
+                              std::vector<u8>& out, const Subject& subject);
 std::vector<u8> restricted_directory_security();
 std::vector<u8> known_dll_directory_security();
 std::vector<u8> rpc_directory_security();
