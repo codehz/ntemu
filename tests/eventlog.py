@@ -69,6 +69,8 @@ with runtime(instance):
 # Cold start: neither process-local buffers nor the original broker survives.
 with runtime(instance):
     ready()
+    resumed = client('--env', 'EVENTLOG_RESUME=1', fixture('event_subscribe'))
+    assert resumed.strip() == b'event bookmark resumed', resumed
     classic()
     modern(marker)
     assert b'ntemu-classic-event' in events(export, 417, '/lf:true')

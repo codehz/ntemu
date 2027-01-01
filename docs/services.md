@@ -29,6 +29,8 @@ Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并
 
 本机应用可用原版 `EvtSubscribe` 订阅 Application 通道，按 XPath 只接收匹配的新事件。推送模式在回调内用 `EvtRender` 读取事件；拉取模式先用 `EvtNext` 读到 `ERROR_NO_MORE_ITEMS`，再重置并等待信号事件，每次收到通知后重复此流程。用 `EvtClose` 取消订阅，不影响其他订阅。
 
+跨进程续订时，应用用 `EvtCreateBookmark(NULL)` 创建书签，处理完每条事件后在事件句柄仍有效时调用 `EvtUpdateBookmark`，再用 `EvtRenderBookmark` 标志将书签渲染为 XML 并保存。重启后用 `EvtCreateBookmark(xml)` 恢复书签，传给带 `EvtSubscribeStartAfterBookmark | EvtSubscribeStrict` 的 `EvtSubscribe`。推送和拉取都会从书签之后补收匹配记录，再继续接收实时事件。严格模式要求书签对应的记录仍在日志中。
+
 [事件日志测试](../tests/eventlog.py)（`extra.eventlog`）覆盖传统 `ReportEventW` 与 `ReadEventLogW`、[实时推送与拉取](../tests/guest/event_subscribe.c)、WinHttp Operational 清单事件、XPath 查询、导出与冷启动读回。未覆盖完整 Security 审计、远程日志收集或事件查看器。
 
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
