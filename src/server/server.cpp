@@ -43,6 +43,10 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             std::memcpy(&table, in.p, sizeof(table));
             return nsi_watch(conn, table);
         }
+        case Op::Wnf:
+            return handle_wnf(conn, in, in_fd);
+        case Op::Trace:
+            return handle_trace(conn, in, in_fd);
         case Op::PublishServiceState:
         case Op::QueryServiceState:
         case Op::UnwatchServiceState:

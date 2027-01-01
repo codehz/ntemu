@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "etw.hpp"
+#include "wnf_system.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
@@ -431,15 +433,6 @@ static_assert(offsetof(EtwRegisterPacket, handle) == 0x18);
 static_assert(offsetof(EtwRegisterPacket, enable_notification) == 0x28);
 static_assert(sizeof(EtwRegisterPacket) == 0xa0);
 
-// EtwEventUnregister calls NtClose. Local duplicates share the registration
-// until the last close; the callback is opaque and belongs to guest ntdll.
-struct EtwRegistration : Object {
-    u8 guid[16];
-    u32 notification_type;
-    u32 registration_id;
-    u64 callback;
-};
-
 NTSTATUS etw_register(Call& c) {
     auto& vm = AddressSpace::get();
     const u64 input = c.arg(1), output = c.arg(3), returned = c.arg(5);
@@ -457,6 +450,11 @@ NTSTATUS etw_register(Call& c) {
         if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
         if (entry.obj->type != ObjType::Event) return st::OBJECT_TYPE_MISMATCH;
         if (!(entry.access & 2)) return st::ACCESS_DENIED;  // EVENT_MODIFY_STATE
+        proto::BufOut out;
+        out.w32(static_cast<u32>(proto::TraceOp::Notify));
+        std::vector<u8> response;
+        auto status = client().trace(out, response, entry.obj->sync_fd);
+        if (!ok(status)) return status;
         etw_notification_event.store(std::move(entry.obj));
         set_length(0);
         return st::SUCCESS;
@@ -474,15 +472,89 @@ NTSTATUS etw_register(Call& c) {
     std::memcpy(&packet, gp<void>(input), offsetof(EtwRegisterPacket, enable_notification));
     if (packet.notification_type != 2 && packet.notification_type != 3) return st::NOT_IMPLEMENTED;
 
-    auto provider = std::make_shared<EtwRegistration>();
-    std::memcpy(provider->guid, packet.guid, sizeof(packet.guid));
-    provider->notification_type = packet.notification_type;
-    provider->registration_id = packet.registration_id;
-    provider->callback = packet.callback;
-    packet.handle = handles().insert(std::move(provider), 0, 0);
-    // No active trace sessions: return an empty enable notification.
+    auto status = etw::register_provider(packet.notification_type, packet.registration_id, packet.guid,
+                                         packet.handle, packet.enable_notification);
+    if (!ok(status)) return status;
     std::memcpy(gp<void>(output), &packet, sizeof(packet));
     set_length(sizeof(packet));
+    return st::SUCCESS;
+}
+
+// Win11 x64 WMI_LOGGER_INFORMATION, not the public EVENT_TRACE_PROPERTIES.
+struct LoggerInfo {
+    u32 size, provider;
+    u64 context, timestamp;
+    u8 guid[16];
+    u32 clock, flags, buffer_kb, minimum, maximum, file_size, mode, flush;
+    u8 options[0x18];
+    u32 buffers, free, lost, written, log_lost, live_lost;
+    u64 thread;
+    UnicodeString file, name;
+    u8 reserved[16];
+};
+static_assert(sizeof(LoggerInfo) == 0xb0 && offsetof(LoggerInfo, name) == 0x90);
+
+NTSTATUS logger_control(Call& c) {
+    auto& vm = AddressSpace::get();
+    if (c.arg32(2) < sizeof(LoggerInfo) || c.arg32(4) < sizeof(LoggerInfo)) return st::BUFFER_TOO_SMALL;
+    if (!vm.readable(c.arg(1), sizeof(LoggerInfo)) || !vm.writable(c.arg(3), sizeof(LoggerInfo)) ||
+        (c.arg(5) && !vm.writable(c.arg(5), 4))) return st::ACCESS_VIOLATION;
+    LoggerInfo info;
+    std::memcpy(&info, gp<void>(c.arg(1)), sizeof(info));
+    if (info.size > c.arg32(2) || info.size < sizeof(info) || info.name.Length > info.name.MaximumLength ||
+        info.name.Length > 2048 || (info.name.Length & 1)) return st::INVALID_PARAMETER;
+    std::u16string name;
+    if (info.name.Length) {
+        if (!vm.readable(info.name.Buffer, info.name.Length)) return st::ACCESS_VIOLATION;
+        name.assign(gp<char16_t>(info.name.Buffer), info.name.Length / 2);
+    }
+    auto op = c.arg32(0) == 1 ? proto::TraceOp::Start : c.arg32(0) == 2 ? proto::TraceOp::Stop : proto::TraceOp::Query;
+    proto::BufOut out;
+    out.w32(static_cast<u32>(op));
+    out.w32(info.context & 0xffff);
+    out.wstr(name);
+    if (op == proto::TraceOp::Start) {
+        if (info.file.Length) return st::NOT_SUPPORTED;
+        out.raw(info.guid, sizeof(info.guid));
+        for (auto value : {info.clock, info.buffer_kb, info.minimum, info.maximum, info.mode, info.flush}) out.w32(value);
+    }
+    std::vector<u8> response;
+    auto status = client().trace(out, response);
+    if (!ok(status)) return status;
+    proto::BufIn in(response);
+    in.r32();
+    info.context = in.r32();
+    for (auto& byte : info.guid) byte = in.r8();
+    info.clock = in.r32();
+    info.buffer_kb = in.r32();
+    info.minimum = in.r32();
+    info.maximum = in.r32();
+    info.mode = in.r32();
+    info.flush = in.r32();
+    if (!in.ok || in.at != in.n) return st::UNSUCCESSFUL;
+    std::memcpy(gp<void>(c.arg(3)), &info, sizeof(info));
+    if (c.arg(5)) *gp<u32>(c.arg(5)) = sizeof(info);
+    return st::SUCCESS;
+}
+
+NTSTATUS enable_provider(Call& c) {
+    auto& vm = AddressSpace::get();
+    if (c.arg32(2) != sizeof(etw::Enable) || c.arg32(4) < 0x48) return st::NOT_SUPPORTED;
+    if (!vm.readable(c.arg(1), sizeof(etw::Enable)) || !vm.writable(c.arg(3), 0x48) ||
+        (c.arg(5) && !vm.writable(c.arg(5), 4))) return st::ACCESS_VIOLATION;
+    etw::Enable enable;
+    std::memcpy(&enable, gp<void>(c.arg(1)), sizeof(enable));
+    proto::BufOut out;
+    out.w32(static_cast<u32>(proto::TraceOp::Enable));
+    out.raw(&enable, sizeof(enable));
+    std::vector<u8> response;
+    auto status = client().trace(out, response);
+    if (!ok(status)) return status;
+    // ETW controller result header. No provider reply handles are returned.
+    enable.reserved2 = 0;
+    enable.registration = 0;
+    std::memcpy(gp<void>(c.arg(3)), &enable, 0x48);
+    if (c.arg(5)) *gp<u32>(c.arg(5)) = 0x48;
     return st::SUCCESS;
 }
 
@@ -490,6 +562,10 @@ NTSTATUS etw_register(Call& c) {
 
 NTSYS(NtTraceControl) {
     if (c.arg32(0) == 0x1b || c.arg32(0) == 0x0f) return etw_register(c);
+    if (c.arg32(0) >= 1 && c.arg32(0) <= 3) return logger_control(c);
+    if (c.arg32(0) == 0xb || c.arg32(0) == 0xe) return etw::consumer_control(c);
+    if (c.arg32(0) == 0x10) return etw::provider_control(c);
+    if (c.arg32(0) == 0x11) return enable_provider(c);
     if (c.arg32(0) != 0x18) return st::NOT_IMPLEMENTED; // EtwRegisterSecurityProvider
     if (c.arg32(2) || c.arg32(4)) return st::INVALID_PARAMETER;
     if (c.arg(5) && !AddressSpace::get().writable(c.arg(5), sizeof(u32))) return st::ACCESS_VIOLATION;
@@ -864,6 +940,7 @@ NTSTATUS power_notification_name(u64 input, u32 size, u64 output, u32 capacity) 
 }
 
 bool is_scm_wnf(u64 name) { return (name >> 32) == proto::kServiceStateTag; }
+bool is_system_wnf(u64 name) { return (name >> 32) == proto::kTemporaryWnfTag; }
 
 }  // namespace
 
@@ -874,6 +951,11 @@ NTSYS(NtSetWnfProcessNotificationEvent) {
     std::lock_guard lk(wnf_mutex());
     if (wnf_event && wnf_event != event) return st::INVALID_PARAMETER;
     for (auto& [name, sub] : wnf_subscriptions) {
+        if (is_system_wnf(name)) {
+            status = wnf::subscribe(name, sub.mask, sub.stamp, sub.id, event->sync_fd);
+            if (!ok(status)) return status;
+            continue;
+        }
         if (!is_scm_wnf(name)) continue;
         u32 stamp, state;
         status = client().query_service_state(name, stamp, state, event->sync_fd);
@@ -890,6 +972,15 @@ NTSYS(NtSubscribeWnfStateChange) {
     auto name = *gp<u64>(c.arg(0));
     u32 mask = c.arg32(2);
     std::lock_guard lk(wnf_mutex());
+    if (is_system_wnf(name)) {
+        auto it = wnf_subscriptions.find(name);
+        auto id = it == wnf_subscriptions.end() ? wnf_next_name().fetch_add(1) : it->second.id;
+        auto status = wnf::subscribe(name, mask, c.arg32(1), id, wnf_event ? wnf_event->sync_fd : -1);
+        if (!ok(status)) return status;
+        wnf_subscriptions[name] = {id, mask, 0, c.arg32(1)};
+        *gp<u64>(c.arg(3)) = id;
+        return st::SUCCESS;
+    }
     if (is_scm_wnf(name)) {
         // The broker attaches (or replaces) this process's subscription and
         // returns the current state in one step; a change after the attach
@@ -923,6 +1014,10 @@ NTSYS(NtUnsubscribeWnfStateChange) {
     if (!AddressSpace::get().readable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(c.arg(0));
     std::lock_guard lk(wnf_mutex());
+    if (is_system_wnf(name)) {
+        auto status = wnf::unsubscribe(name);
+        if (!ok(status) && status != st::OBJECT_NAME_NOT_FOUND) return status;
+    }
     if (is_scm_wnf(name) && wnf_event) {
         NTSTATUS s = client().unwatch_service_state(name);
         if (!ok(s)) return s;
@@ -938,11 +1033,23 @@ NTSYS(NtGetCompleteWnfStateSubscription) {
     static_assert(sizeof(Delivery) == 48);
     u64 out = c.arg(4);
     u32 size = c.arg32(5);
+    if (c.arg(0)) {
+        if (!AddressSpace::get().readable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+        if (is_system_wnf(*gp<u64>(c.arg(0)))) {
+            auto status = wnf::complete(c);
+            if (!ok(status)) return status;
+        }
+    }
     if (!out && !size) return st::SUCCESS; // Complete without fetching another record.
     if (size < sizeof(Delivery)) return st::BUFFER_TOO_SMALL;
     if (!AddressSpace::get().writable(out, size)) return st::ACCESS_VIOLATION;
     std::lock_guard lk(wnf_mutex());
+    bool has_system = false;
     for (auto& [name, sub] : wnf_subscriptions) {
+        if (is_system_wnf(name)) {
+            has_system = true;
+            continue;
+        }
         if (is_scm_wnf(name)) {
             if (!(sub.mask & 1)) continue;
             u32 stamp, state;
@@ -971,12 +1078,21 @@ NTSYS(NtGetCompleteWnfStateSubscription) {
             return st::SUCCESS;
         }
     }
-    return st::NO_MORE_ENTRIES;
+    return has_system ? wnf::receive(out, size) : st::NO_MORE_ENTRIES;
+}
+
+NTSYS(NtQueryWnfStateNameInformation) {
+    if (!AddressSpace::get().readable(c.arg(0), 8)) return st::ACCESS_VIOLATION;
+    auto name = *gp<u64>(c.arg(0));
+    if (is_system_wnf(name)) return wnf::info(c, name);
+    return st::NOT_SUPPORTED;
 }
 
 NTSYS(NtCreateWnfStateName) {
     u64 out = c.arg(0);
     if (!out || !AddressSpace::get().writable(out, 8)) return st::ACCESS_VIOLATION;
+    if (c.arg32(1) == 3 && !c.arg32(2) && !c.arg32(3) && !c.arg(4) && c.arg(6) &&
+        (process().account == 18 || (!process().account && g_config.local_system))) return wnf::create(c);
     u64 name = 0x574E460000000000ull | wnf_next_name().fetch_add(1);
     std::lock_guard lk(wnf_mutex());
     wnf_states()[name] = WnfState{};
@@ -988,6 +1104,7 @@ NTSYS(NtDeleteWnfStateName) {
     u64 name_ptr = c.arg(0);
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
+    if (is_system_wnf(name)) return wnf::remove(name, false);
     if (is_scm_wnf(name)) return st::ACCESS_DENIED; // SCM-owned names are read-only here.
     std::lock_guard lk(wnf_mutex());
     if (!wnf_states().erase(name)) return st::OBJECT_NAME_NOT_FOUND;
@@ -999,6 +1116,10 @@ NTSYS(NtDeleteWnfStateData) {
     u64 name_ptr = c.arg(0);
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
+    if (is_system_wnf(name)) {
+        if (c.arg(1)) return st::INVALID_PARAMETER;
+        return wnf::remove(name, true);
+    }
     if (is_scm_wnf(name)) return st::ACCESS_DENIED;
     std::lock_guard lk(wnf_mutex());
     auto it = wnf_states().find(name);
@@ -1013,6 +1134,7 @@ NTSYS(NtUpdateWnfStateData) {
     u64 name_ptr = c.arg(0);
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
+    if (is_system_wnf(name)) return wnf::update(c, name);
     if (is_scm_wnf(name)) return st::ACCESS_DENIED;
     u64 buf = c.arg(1);
     u32 len = c.arg32(2);
@@ -1030,6 +1152,7 @@ NTSYS(NtQueryWnfStateData) {
     u64 name_ptr = c.arg(0);
     if (!name_ptr || !AddressSpace::get().readable(name_ptr, 8)) return st::ACCESS_VIOLATION;
     u64 name = *gp<u64>(name_ptr);
+    if (is_system_wnf(name)) return wnf::query(c, name);
     u64 stamp_ptr = c.arg(3);
     u64 buf = c.arg(4);
     u64 size_ptr = c.arg(5);

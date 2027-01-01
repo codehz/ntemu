@@ -383,6 +383,8 @@ void Server::cleanup_process(ProcState& ps) {
     }
     ps.jobs.clear();
     service_state_unwatch_pid(pid);
+    trace.detach(pid);
+    wnf.detach(pid);
     close_all_pidfds(ps);
     close_fd(ps.ready_fd);
     ps.transfers.clear();

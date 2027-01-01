@@ -76,7 +76,8 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 37; // SERVICE group, service primary handle and token projection.
+constexpr u32 kProtocolVersion = 39; // Real-time trace sessions and temporary system WNF names.
+constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -213,9 +214,13 @@ enum class Op : u32 {
     OpenPipeDirectory = 137, // name, disposition, default DACL, optional SD -> status, id, information
     BindPackage = 138, // 40-byte package SID, six held object IDs -> status; acquire one reference each
     QueryServiceToken = 139, // held process object -> status, primary token snapshot (no handle)
+    Trace = 140, // trace command, operation-specific payload -> status, result
+    Wnf = 141, // temporary system name: operation, name and payload
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };
+enum class TraceOp : u32 { Start, Stop, Query, Enable, Register, Unregister, Notify, Receive, Write, Open };
+enum class WnfOp : u32 { Create, Delete, Query, Update, Subscribe, Unsubscribe, Info, Receive, Complete };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
 struct BufOut {

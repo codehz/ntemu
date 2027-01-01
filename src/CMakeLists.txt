@@ -35,6 +35,9 @@ add_executable(ntemu
     executive/nt_process.cpp
     executive/nt_sync.cpp
     executive/nt_system.cpp
+    executive/etw_consumer.cpp
+    executive/etw_provider.cpp
+    executive/wnf_system.cpp
     executive/nt_thread.cpp
     executive/nt_token.cpp
     executive/nt_worker.cpp
@@ -118,6 +121,8 @@ add_executable(ntemu
     server/handle_queue.cpp
     server/handle_sync.cpp
     server/handle_service_state.cpp
+    server/handle_trace.cpp
+    server/handle_wnf.cpp
     server/handle_thread.cpp
     server/handle_user.cpp
     server/host_supervisor.cpp

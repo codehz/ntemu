@@ -619,6 +619,18 @@ NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data, DefaultDacl& dacl) {
     return st::SUCCESS;
 }
 
+NTSTATUS KernelClient::wnf(const BufOut& request, std::vector<u8>& response, int event_fd) {
+    call(Op::Wnf, request.b, response, event_fd);
+    if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
+    return BufIn(response).r32();
+}
+
+NTSTATUS KernelClient::trace(const BufOut& request, std::vector<u8>& response, int event_fd) {
+    call(Op::Trace, request.b, response, event_fd);
+    if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
+    return BufIn(response).r32();
+}
+
 NTSTATUS KernelClient::register_security_provider(bool ksec) {
     std::vector<u8> rsp;
     call(ksec ? Op::ConnectKsec : Op::RegisterSecurityProvider, {}, rsp);

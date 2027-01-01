@@ -11,6 +11,8 @@
 #include "host.hpp"
 #include "nsi_changes.hpp"
 #include "presentation.hpp"
+#include "trace_state.hpp"
+#include "wnf_state.hpp"
 
 namespace nt::server {
 
@@ -35,6 +37,8 @@ struct Server {
     u64 instance_id = 0;
     u64 next_luid = 0x1000; // Above the well-known system logon IDs.
     KernelState ss;
+    TraceState trace;
+    WnfState wnf;
     std::map<u32, Presentation> displays;
     HostSupervisor theme, font;
     int theme_ready = -1;
@@ -189,6 +193,8 @@ struct Server {
     void handle_user(Conn& conn, BufIn& in);
     void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
     void handle_service_state(Conn& conn, Op op, BufIn& in, int in_fd);
+    void handle_trace(Conn& conn, BufIn& in, int in_fd);
+    void handle_wnf(Conn& conn, BufIn& in, int in_fd);
 
     void commit_thread_exit(ProcState& ps, Thread& thread, u32 status);
     void commit_process_exit(ProcState& ps, u32 status);

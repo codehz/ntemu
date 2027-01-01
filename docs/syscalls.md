@@ -58,6 +58,8 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 同一 server 内的端口支持连接、双向请求、乱序应答、超时和对端断开唤醒。LPC 连接可在两端映射偏移为零的读写数据节。[ALPC](../src/ipc/nt_ipc.cpp) 还支持取消、单句柄属性、共享 Section 视图和有限的[资源预留](../src/ipc/nt_ipc_attributes.cpp)，不支持多句柄传递。安全上下文只记录有限信息；对活动请求的客户端识别限同会话普通用户，不能借此取得任意调用方的模拟权限。
 
-常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 使用进程内状态表，支持数据和订阅合并通知，不支持跨进程投递。
+常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 的普通状态仍为进程内状态。内置 SCM 的服务状态和 LocalSystem 创建的临时系统作用域通知支持同一 server 内跨进程投递，后者限 LocalSystem，按描述符检查读取和订阅权限，数据上限为 4096 字节。
+
+[实时 ETW](../src/server/handle_trace.cpp) 支持 LocalSystem 创建会话，同进程消费，跨进程启用提供程序和接收清单事件。每个会话限一个实时消费者，不支持跟踪文件、扩展筛选器或完整的诊断跟踪。
 
 `NtQueryLicenseValue` 只读当前实例 `SYSTEM\CurrentControlSet\Control\ProductOptions` 下 `ProductPolicy` 中的 `Kernel-BrandingInfo`（`REG_DWORD`）。这是用于选择本地化品牌资源的编号，不代表授权或激活状态。其他名称返回 `STATUS_OBJECT_NAME_NOT_FOUND`。原版 Winbrand 的显式与隐式版本接口都会通过 `NtQuerySystemInformation(0x86)` 走两阶段策略交换：请求第一段是用请求种子加密的 TLV 内层块（携带 rdtsc nonce、策略名与版本号），外层还带 0xa0 字节表和 8 字节种子。ntemu 按原版内核校验 `SYSTEM_POLICY_INFORMATION` 长度、三段 TLV 与输出长度回写语义（输出缓冲区为空时仍写回所需长度），解封请求取得 nonce 和 edition，再以 WarBird 密码回封响应并在第二段回显 nonce；镜像中的 `winbrand.dll` 保持原版。隐式接口得到与显式 `*ForEdition` 一致的本地化文本，见[品牌回归](../tests/guest/user_branding.c)。
