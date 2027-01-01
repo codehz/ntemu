@@ -116,7 +116,7 @@ KernelClient& KernelClient::get() {
 
 KernelClient& client() { return KernelClient::get(); }
 
-void KernelClient::connect_server() {
+void KernelClient::connect_server(bool allow_start) {
     const char* endpoint = std::getenv("NTEMU_SERVER");
     const char* installation = std::getenv("NTEMU_ROOT");
     if (!endpoint || !installation) fatal_connection("missing instance environment");
@@ -127,6 +127,9 @@ void KernelClient::connect_server() {
         sock_ = negotiate(fd);
         return;
     }
+    // A new thread in an existing guest (including an SCM shutdown handler)
+    // belongs to that server generation. Never recreate a retired session.
+    if (!allow_start) fatal_connection(err);
 
     // Not running: spawn a detached server process. Double-fork so the client does
     // not have to reap the long-lived server.
@@ -163,7 +166,7 @@ void KernelClient::connect_server() {
 void KernelClient::start() {
     std::lock_guard lk(mu_);
     if (sock_ >= 0) return;
-    connect_server();
+    connect_server(true);
 }
 
 void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& response) {
@@ -647,7 +650,7 @@ int KernelClient::call(Op op, const std::vector<u8>& body, std::vector<u8>& rsp,
     if (recv_fd) *recv_fd = -1;
     if (sock_ < 0) {
         std::lock_guard lk(mu_);
-        if (sock_ < 0) connect_server();
+        if (sock_ < 0) connect_server(false);
     }
     std::lock_guard lk(mu_);
     if (!proto::send_message(sock_, op, body, send_fd)) fatal_connection("send");

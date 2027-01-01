@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 poll.unregister(fd)
                 os.close(fd)
                 del tracked[fd]
+        assert not sock.exists(), 'a worker restarted the unlinked server'
         print(f'orphan: server, services.exe ({scm}) and attached hosts exited after unlink')
     finally:
         for fd in tracked:

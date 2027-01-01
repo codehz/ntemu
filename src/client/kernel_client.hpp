@@ -319,7 +319,7 @@ private:
     NameInfo name_request(proto::Op op, const proto::BufOut& request);
     int call(proto::Op op, const std::vector<u8>& body, std::vector<u8>& rsp, int send_fd = -1, int* recv_fd = nullptr);
     template<class Request> auto typed_call(const Request& request);
-    void connect_server();
+    void connect_server(bool allow_start);
 
     NTSTATUS completion_activity(bool active);
     bool completion_active_ = false;
