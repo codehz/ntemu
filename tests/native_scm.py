@@ -75,6 +75,8 @@ with tempfile.TemporaryDirectory() as tmp:
             status('Themes')
             subprocess.run([*command, '--log', '0', fixture('user_theme'), '--registered'],
                            env=env, check=True, timeout=10)
+            subprocess.run([*command, '--log', '0', fixture('user_theme')], env=env, check=True, timeout=10)
+            assert not any(image.lower().endswith('themehost.exe') for _, _, image in ps(instance).values())
         # Keep the full image: system services may have active dependents.
         server = boots.enter_context(runtime(instance, env=env))
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)

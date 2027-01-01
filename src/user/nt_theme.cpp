@@ -12,25 +12,35 @@ namespace {
 constexpr char16_t module[] = u"C:\\Windows\\System32\\uxtheme.dll";
 constexpr char16_t entry[] = u"ThemeInitApiHook";
 
-bool matches(u64 ptr, std::u16string_view expected) {
+bool matches(u64 ptr, std::u16string_view expected, bool path = false) {
     auto& vm = AddressSpace::get();
     if (!vm.readable(ptr, sizeof(UnicodeString))) return false;
     auto name = *gp<UnicodeString>(ptr);
-    return name.Length == expected.size()*2 && name.Length <= name.MaximumLength &&
-           vm.readable(name.Buffer, name.Length) &&
-           std::u16string_view(gp<char16_t>(name.Buffer), expected.size()) == expected;
+    if (name.Length != expected.size()*2 || name.Length > name.MaximumLength ||
+        !vm.readable(name.Buffer, name.Length)) return false;
+    auto actual = std::u16string_view(gp<char16_t>(name.Buffer), expected.size());
+    if (!path) return actual == expected;
+    // GetSystemDirectoryW may return a different spelling of System32.
+    auto fold = [](char16_t ch) { return ch >= u'A' && ch <= u'Z' ? ch + 32 : int(ch); };
+    return std::equal(actual.begin(), actual.end(), expected.begin(),
+                      [&](char16_t a, char16_t b) { return fold(a) == fold(b); });
 }
 
 // Only the system visual style provider is supported. No client-provided
 // library name or function pointer crosses a process boundary.
 NTSYS(NtUserRegisterUserApiHook) {
-    if (!matches(c.arg(0), module) || !matches(c.arg(1), entry) ||
-        !matches(c.arg(2), module) || !matches(c.arg(3), entry)) return 0;
+    if (!matches(c.arg(0), module, true) || !matches(c.arg(1), entry) ||
+        !matches(c.arg(2), module, true) || !matches(c.arg(3), entry)) return 0;
     return ok(client().set_theme_hook(true));
 }
 
 NTSYS(NtUserUnregisterUserApiHook) {
     return ok(client().set_theme_hook(false));
+}
+
+NTSYS(NtUserBroadcastThemeChangeEvent) {
+    // UxTheme has already published the new sections before this call.
+    return ok(client().set_theme_hook(8, c.arg32(1)));
 }
 
 NTSYS(NtUserLoadUserApiHook) {

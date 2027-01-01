@@ -307,7 +307,22 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             if (op == Op::RegisterThemeHook) {
                 u8 command = in.r8();
-                if (!in.ok || command > 7) return reply_status(conn, st::INVALID_PARAMETER);
+                if (!in.ok || command > 8) return reply_status(conn, st::INVALID_PARAMETER);
+                if (command == 8) {
+                    auto flags = in.r32();
+                    if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+                    if (!is_logon(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
+                    session.theme_active = (flags & 1) != 0;
+                    session.resolve_frame();
+                    session.notify_theme(false, true);
+                    return reply_status(conn, st::SUCCESS);
+                }
+                if (command <= 1 && is_logon(conn.pid)) {
+                    // Registration precedes publication. Neither the hook nor
+                    // the bitmap producer owns the session control section.
+                    session.user_table->set_theme_hook(command == 1);
+                    return reply_status(conn, st::SUCCESS);
+                }
                 bool active = command == 1;
                 if (!session.theme_publisher && active) {
                     if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {

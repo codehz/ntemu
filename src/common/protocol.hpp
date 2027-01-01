@@ -185,7 +185,7 @@ enum class Op : u32 {
     PublishSessionBitmap = 109,
     FetchSessionBitmap = 110,
     ClearSessionBitmap = 111,
-    RegisterThemeHook = 112, // u8: 0/1 off/on, 2..6 profiles, 7 + accent (bit 24: frame), 8 + slot + bitmap + rule
+    RegisterThemeHook = 112, // 0/1 hook, 2..6 profile, 7 + accent, 8 + theme change flags
     PublishCaptionGlyphs = 114, // u32 bank, CaptionGlyphs -> status
     ConnectFont = 115, // no payload -> status, u64 factory generation, direct client socket
     Hello = 116, // protocol, ABI profile, canonical root -> status, instance generation

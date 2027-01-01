@@ -153,7 +153,7 @@ void Server::start_theme() {
         session.request_composition = true;
         const char* backend = std::getenv("NTEMU_DISPLAY");
         session.composition_available = backend && !std::strcmp(backend, "headless");
-        LOG_INFO("[frame] composited requested; using classic until Aero is active");
+        session.resolve_frame();
     } else if (frame && std::strcmp(frame, "basic")) {
         LOG_INFO("[frame] invalid NTEMU_FRAME; using basic when Aero is active");
     }

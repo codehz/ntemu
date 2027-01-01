@@ -65,7 +65,7 @@ SectionInfo KernelClient::open_section(const std::u16string& name, u32 flags) {
 NTSTATUS KernelClient::set_theme_hook(u8 command, u32 value) {
     BufOut o;
     o.w8(command);
-    if (command == 7) o.w32(value);
+    if (command == 7 || command == 8) o.w32(value);
     std::span<const u8> rsp;
     call(Op::RegisterThemeHook, o.b, rsp);
     return BufIn(rsp).r32();
