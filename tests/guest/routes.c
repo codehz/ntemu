@@ -29,8 +29,9 @@ void mainCRTStartup(void) {
     if (!dll) test_fail("load ip helper", 1);
     Forward get = (Forward)GetProcAddress(dll, "GetIpForwardTable2");
     Best best = (Best)GetProcAddress(dll, "GetBestRoute2");
+    DWORD (*best_interface)(Address*, DWORD*) = GetProcAddress(dll, "GetBestInterfaceEx");
     Free release = (Free)GetProcAddress(dll, "FreeMibTable");
-    if (!get || !best || !release) test_fail("route APIs", 2);
+    if (!get || !best || !best_interface || !release) test_fail("route APIs", 2);
     WORD families[] = {0, 2, 23};
     int seen = 0;
     for (int f = 0; f < 3; ++f) {
@@ -47,6 +48,8 @@ void mainCRTStartup(void) {
             if (!loopback(&r->destination)) continue;
             found |= family == 2 ? 1 : 2;
             if (!f) continue;
+            DWORD index = 0;
+            if (best_interface(&r->destination, &index) || index != r->index) test_fail("best interface", 7);
             for (int mode = 0; mode < 3; ++mode) {
                 Address src;
                 Route out;

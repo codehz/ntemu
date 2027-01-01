@@ -456,13 +456,11 @@ template<size_t N> NTSTATUS dump_routes(Enumeration& rows, const ifaddrs* links,
     }
 }
 
-template<size_t N> NTSTATUS best_route(Enumeration& rows, int family) {
-    Selection<N> selection{};
-    auto& cols = rows.query.columns;
-    if (cols[0].stride != sizeof(selection.input) || cols[1].stride ||
-        cols[2].stride != sizeof(selection.best) || cols[3].stride) return st::INVALID_PARAMETER;
-    if (!AddressSpace::get().readable(cols[0].data, cols[0].stride)) return st::ACCESS_VIOLATION;
-    std::memcpy(&selection.input, reinterpret_cast<void*>(cols[0].data), cols[0].stride);
+template<size_t N> NTSTATUS select_route(Enumeration& rows, u64 key, u32 size, Selection<N>& selection) {
+    constexpr int family = N == 4 ? AF_INET : AF_INET6;
+    if (size != sizeof(selection.input)) return st::INVALID_PARAMETER;
+    if (!AddressSpace::get().readable(key, size)) return st::ACCESS_VIOLATION;
+    std::memcpy(&selection.input, reinterpret_cast<void*>(key), size);
     ifaddrs* list;
     if (getifaddrs(&list)) return st::UNSUCCESSFUL;
     std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> snapshot(list, freeifaddrs);
@@ -472,6 +470,15 @@ template<size_t N> NTSTATUS best_route(Enumeration& rows, int family) {
     close(fd);
     if (!ok(status)) return status;
     if (!selection.best.info.index) return st::NOT_FOUND;
+    return st::SUCCESS;
+}
+
+template<size_t N> NTSTATUS best_route(Enumeration& rows) {
+    Selection<N> selection{};
+    auto& cols = rows.query.columns;
+    if (cols[1].stride || cols[2].stride != sizeof(selection.best) || cols[3].stride) return st::INVALID_PARAMETER;
+    auto status = select_route(rows, cols[0].data, cols[0].stride, selection);
+    if (!ok(status)) return status;
     rows.query.count = 1;
     rows.put(2, selection.best);
     return rows.status;
@@ -493,13 +500,24 @@ NTSTATUS get_parameter(u64 input, u32 length) {
     if (!vm.readable(p.module, 24)) return st::ACCESS_VIOLATION;
     u32 module;
     std::memcpy(&module, reinterpret_cast<void*>(p.module + 8), 4);
-    if (module != ndis) return st::NOT_FOUND;
     auto read_field = [&](const auto& row) -> NTSTATUS {
         if (!p.size || u64(p.offset) + p.size > sizeof(row)) return st::INVALID_PARAMETER;
         if (!vm.writable(p.data, p.size)) return st::ACCESS_VIOLATION;
         std::memcpy(reinterpret_cast<void*>(p.data), reinterpret_cast<const u8*>(&row) + p.offset, p.size);
         return st::SUCCESS;
     };
+    // GetBestInterfaceEx requests the index field of the same dynamic
+    // route row returned in full by GetBestRoute2.
+    if ((module == ipv4 || module == ipv6) && !p.table && p.kind == 1) {
+        auto route_field = [&]<size_t N>() {
+            Enumeration rows{};
+            Selection<N> selection{};
+            auto status = select_route(rows, p.key, p.key_size, selection);
+            return ok(status) ? read_field(selection.best) : status;
+        };
+        return module == ipv4 ? route_field.operator()<4>() : route_field.operator()<16>();
+    }
+    if (module != ndis) return st::NOT_FOUND;
     // A single network namespace. IP Helper obtains the current compartment
     // from table 8, then maps compartment -> namespace -> default compartment.
     constexpr u32 compartment = 1;
@@ -572,7 +590,7 @@ NTSTATUS nsi_ioctl(u32 code, u64 input, u32 length) {
     u64 key = 0;
     if (single) {
         if (ip && !q.table)
-            return module == ipv4 ? best_route<4>(rows, AF_INET) : best_route<16>(rows, AF_INET6);
+            return module == ipv4 ? best_route<4>(rows) : best_route<16>(rows);
         if (!interfaces && !context) return st::NOT_FOUND;
         // The key column index varies: interface rows index column 0 while the
         // compilation context arrives in column 1 with an exit size in column 0.
