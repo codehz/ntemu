@@ -104,10 +104,13 @@ void Server::init_namespace() {
 
     for (auto& [id, session] : ss.sessions.entries) {
         const auto prefix = session_prefix(id);
-        if (id) directory(prefix);
+        // Session zero has global BaseNamedObjects but package objects
+        // always live under a numbered session, including Session 0.
+        const auto numbered = id ? prefix : std::u16string(u"\\Sessions\\0");
+        directory(numbered);
         const auto base = prefix + u"\\BaseNamedObjects";
         directory(base);
-        directory(prefix + u"\\AppContainerNamedObjects");
+        directory(numbered + u"\\AppContainerNamedObjects");
         directory(prefix + u"\\Windows");
         directory(prefix + u"\\Windows\\WindowStations");
         init_user(session);

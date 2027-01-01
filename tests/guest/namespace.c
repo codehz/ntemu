@@ -26,6 +26,10 @@ void mainCRTStartup(void) {
         CHECK(!NtOpenEvent(&h, 2, &full) && SetEvent(h));
         ExitProcess(0);
     }
+    Attr packages = OA(0, L"\\Sessions\\0\\AppContainerNamedObjects");
+    CHECK(!NtOpenDirectoryObject(&h, 1, &packages) && CloseHandle(h));
+    Attr desktop = OA(0, L"\\Sessions\\1\\AppContainerNamedObjects");
+    CHECK(!NtOpenDirectoryObject(&h, 1, &desktop) && CloseHandle(h));
     Attr commit = OA(0, L"\\KernelObjects\\MaximumCommitCondition");
     DWORD info[2];
     CHECK(!NtOpenEvent(&h, 0x100001, &commit));
