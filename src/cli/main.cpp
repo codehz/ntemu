@@ -1,4 +1,6 @@
 #include "control.hpp"
+#include "profile.hpp"
+#include <exception>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -34,7 +36,7 @@ int usage(FILE* out) {
     return out == stdout ? 0 : failure;
 }
 
-bool parse_options(Args args, std::string& instance, LaunchOptions* launch) {
+bool parse_options(Args args, std::string& instance, std::string& profile, LaunchOptions* launch) {
     while (!args.empty()) {
         std::string_view option = args.front();
         if (!option.starts_with('-')) break;
@@ -49,6 +51,8 @@ bool parse_options(Args args, std::string& instance, LaunchOptions* launch) {
         args = args.subspan(1);
         if (option == "--instance" && instance.empty()) {
             instance = value;
+        } else if (option == "--profile" && profile.empty()) {
+            profile = value;
         } else if (launch && option == "--cwd") {
             launch->cwd = value;
         } else if (launch && option == "--env") {
@@ -158,10 +162,11 @@ int cli(Args args) {
     else if (command == "--help" || command == "-h") return usage(stdout);
     else return usage(stderr);
 
-    std::string instance;
+    std::string instance, profile;
     LaunchOptions options;
-    if (!parse_options(args.subspan(1), instance, op == Op::Launch ? &options : nullptr) ||
-        instance.empty()) return usage(stderr);
+    if (!parse_options(args.subspan(1), instance, profile, op == Op::Launch ? &options : nullptr) ||
+        (!instance.empty() && !profile.empty())) return usage(stderr);
+    if (instance.empty()) instance = Profile::load(profile.empty() ? "default" : profile).directory;
 
     // Check before connecting: a closed stream could otherwise become the control socket.
     if (op == Op::Launch && !options.detach) {
@@ -185,6 +190,9 @@ int cli(Args args) {
 }  // namespace
 }  // namespace nt
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     return nt::cli({argv + 1, static_cast<std::size_t>(argc - 1)});
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "ntemu: %s\n", error.what());
+    return 70;
 }

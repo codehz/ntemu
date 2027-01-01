@@ -15,7 +15,7 @@ struct InstancePaths {
 bool prepare_instance(InstancePaths& paths, const std::string& installation,
                       const std::string& instance);
 
-inline constexpr char server_socket[] = "server.sock";
+inline constexpr char server_socket[] = "kernel.sock";
 sockaddr_un instance_address(int directory_fd);
 
 // Called only during first use, before the private snapshot is published.

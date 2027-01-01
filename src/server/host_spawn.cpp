@@ -9,6 +9,8 @@
 #include <spawn.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <string_view>
+#include <vector>
 
 namespace nt::server {
 namespace {
@@ -36,7 +38,27 @@ int launch(pid_t& child, const char* exe, posix_spawnattr_t& attr, posix_spawn_f
     if (err) return err;
     char name[] = "ntemu-host";
     char* argv[] = {name, nullptr};
-    return posix_spawn(&child, exe, &actions, &attr, argv, environ);
+    // No shell, manager, loader or activation credentials in PE hosts.
+    // Freeze the approved Linux integration variables once per boot.
+    static auto environment = [] {
+        std::vector<char*> vars;
+        for (char** p = environ; *p; ++p) {
+            std::string_view entry(*p);
+            auto key = entry.substr(0, entry.find('='));
+            if (key.starts_with("LC_")) vars.push_back(*p);
+            else for (auto allowed : {"HOME", "USER", "PATH", "LANG", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY",
+                    "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS",
+                    "TERMINAL", "TERM", "SSL_CERT_FILE", "GIO_USE_PROXY_RESOLVER", "REQUEST_METHOD",
+                    "http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                    "NTEMU_ROOT", "NTEMU_INSTANCE", "NTEMU_COLOR_MODE", "NTEMU_FRAME", "NTEMU_DPI_MODE", "NTEMU_TERMINAL",
+                    "NTEMU_HOST_DRAG", "NTEMU_WAYLAND_CLIPBOARD", "NTEMU_X11_CLIPBOARD"}) {
+                if (key == allowed) { vars.push_back(*p); break; }
+            }
+        }
+        vars.push_back(nullptr);
+        return vars;
+    }();
+    return posix_spawn(&child, exe, &actions, &attr, argv, environment.data());
 }
 
 struct TemporaryFds {

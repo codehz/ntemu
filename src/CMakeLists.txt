@@ -191,7 +191,7 @@ add_executable(ntemu-host host/main.cpp)
 # Guest handlers register through global constructors, not linker references.
 target_link_libraries(ntemu-host PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,nt_core>")
 target_link_libraries(ntemu-runtime PRIVATE nt_core)
-add_library(nt_control STATIC common/control.cpp)
+add_library(nt_control STATIC common/control.cpp common/profile.cpp)
 target_link_libraries(nt_control PUBLIC nt_host nt_core_headers)
 target_link_libraries(ntemu-runtime PRIVATE nt_control)
 target_link_libraries(ntemu-host PRIVATE nt_control)

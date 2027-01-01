@@ -152,7 +152,16 @@ sockaddr_un instance_address(int directory_fd) {
 
 bool prepare_instance(InstancePaths& paths, const std::string& installation,
                       const std::string& instance) try {
-    auto source = fs::canonical(installation.empty() ? "rootfs" : installation);
+    std::string template_path = installation;
+    if (template_path.empty() && !instance.empty()) {
+        auto marker = fs::path(instance) / "installation";
+        if (fs::is_regular_file(fs::symlink_status(marker))) {
+            std::ifstream input(marker);
+            template_path.assign(std::istreambuf_iterator<char>{input}, {});
+            if (template_path.empty()) throw std::runtime_error("cannot read instance installation");
+        }
+    }
+    auto source = fs::canonical(template_path.empty() ? "rootfs" : template_path);
     if (source == "/") throw std::runtime_error("NTEMU_ROOT cannot be /");
     fs::path dir = instance.empty() ? env("NTEMU_INSTANCE") : instance;
     if (dir.empty()) dir = default_instance(source);
