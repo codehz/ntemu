@@ -607,8 +607,8 @@ NTSTATUS KernelClient::read_logon(u64 id, LogonToken& data, DefaultDacl& dacl) {
     return st::SUCCESS;
 }
 
-NTSTATUS KernelClient::wnf(const BufOut& request, std::vector<u8>& response, int event_fd) {
-    call(Op::Wnf, request.b, response, event_fd);
+NTSTATUS KernelClient::wnf(const BufOut& request, std::vector<u8>& response) {
+    call(Op::Wnf, request.b, response);
     if (response.size() < sizeof(u32)) return st::UNSUCCESSFUL;
     return BufIn(response).r32();
 }

@@ -320,6 +320,7 @@ struct ProcState {
     std::vector<u8> identity;
     u64 authentication_id = 0;
     std::shared_ptr<const LogonToken> logon;
+    std::shared_ptr<Event> wnf_event;
     std::array<u64, 6> package_objects{};
     u64 service_owner = 0; // service generation; no service authority
     DefaultDacl default_dacl{};

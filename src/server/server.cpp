@@ -45,7 +45,11 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             return nsi_watch(conn, table);
         }
         case Op::Wnf:
-            return handle_wnf(conn, in, in_fd);
+            if (in_fd >= 0) {
+                ::close(in_fd);
+                return reply_status(conn, st::INVALID_PARAMETER);
+            }
+            return handle_wnf(conn, in);
         case Op::Trace:
             return handle_trace(conn, in, in_fd);
         case Op::Atom: {

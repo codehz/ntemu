@@ -184,7 +184,8 @@ struct Server {
     void handle_user(Conn& conn, BufIn& in);
     void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
     void handle_trace(Conn& conn, BufIn& in, int in_fd);
-    void handle_wnf(Conn& conn, BufIn& in, int in_fd);
+    void handle_wnf(Conn& conn, BufIn& in);
+    NTSTATUS notification_event(Conn& conn, BufIn& in, std::shared_ptr<Event>& event);
 
     void commit_thread_exit(ProcState& ps, Thread& thread, u32 status);
     void commit_process_exit(ProcState& ps, u32 status);

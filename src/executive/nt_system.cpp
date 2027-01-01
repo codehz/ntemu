@@ -888,7 +888,6 @@ struct WnfState {
 struct WnfSubscription {
     u64 id;
     u32 mask, pending;
-    u32 stamp = 0; // Initial change stamp when attaching the process event to a system name.
 };
 std::unordered_map<u64, WnfSubscription> wnf_subscriptions;
 std::shared_ptr<Event> wnf_event;
@@ -948,11 +947,14 @@ NTSYS(NtSetWnfProcessNotificationEvent) {
     auto event = ref_as<Event>(c.arg(0), ObjType::Event, status);
     if (!event) return status;
     std::lock_guard lk(wnf_mutex());
-    if (wnf_event && wnf_event != event) return st::INVALID_PARAMETER;
-    for (auto& [name, sub] : wnf_subscriptions) {
-        if (!is_system_wnf(name)) continue;
-        status = wnf::subscribe(name, sub.mask, sub.stamp, sub.id, event->sync_fd);
-        if (!ok(status)) return status;
+    if (wnf_event && wnf_event->server_obj != event->server_obj) return st::INVALID_PARAMETER;
+    status = wnf::set_event(c.arg(0), event->server_obj);
+    if (!ok(status)) return status;
+    for (const auto& [name, sub] : wnf_subscriptions) {
+        if (sub.pending) {
+            ntsync::event_set(event->sync_fd);
+            break;
+        }
     }
     wnf_event = std::move(event);
     return st::SUCCESS;
@@ -967,9 +969,9 @@ NTSYS(NtSubscribeWnfStateChange) {
     if (is_system_wnf(name)) {
         auto it = wnf_subscriptions.find(name);
         auto id = it == wnf_subscriptions.end() ? wnf_next_name().fetch_add(1) : it->second.id;
-        auto status = wnf::subscribe(name, mask, c.arg32(1), id, wnf_event ? wnf_event->sync_fd : -1);
+        auto status = wnf::subscribe(name, mask, c.arg32(1), id);
         if (!ok(status)) return status;
-        wnf_subscriptions[name] = {id, mask, 0, c.arg32(1)};
+        wnf_subscriptions[name] = {id, mask, 0};
         *gp<u64>(c.arg(3)) = id;
         return st::SUCCESS;
     }

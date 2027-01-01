@@ -30,11 +30,11 @@ struct Request {
         out.w64(name);
     }
 
-    NTSTATUS send(int event_fd = -1) {
+    NTSTATUS send() {
         // The broker checks the primary token. Never substitute it for an
         // impersonated principal when reading a cross-process state.
         if (auto thread = thread_ref(); thread && thread->impersonation.load()) return st::ACCESS_DENIED;
-        return client().wnf(out, reply, event_fd);
+        return client().wnf(out, reply);
     }
 };
 
@@ -117,13 +117,21 @@ NTSTATUS remove(u64 name, bool data_only) {
     return req.send();
 }
 
-NTSTATUS subscribe(u64 name, u32 mask, u32 baseline, u64 id, int event_fd) {
+NTSTATUS set_event(u64 handle, u64 object) {
+    Request req(WnfOp::SetEvent, 0, 16);
+    req.out.w64(handle);
+    req.out.w64(object);
+    // This registers the process's own event, not access to a state name.
+    return client().wnf(req.out, req.reply);
+}
+
+NTSTATUS subscribe(u64 name, u32 mask, u32 baseline, u64 id) {
     if (!id || !mask || (mask & ~0x1fu)) return st::INVALID_PARAMETER;
     Request req(WnfOp::Subscribe, name, 16);
     req.out.w32(mask);
     req.out.w32(baseline);
     req.out.w64(id);
-    return req.send(event_fd);
+    return req.send();
 }
 
 NTSTATUS unsubscribe(u64 name) {

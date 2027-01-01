@@ -25,14 +25,6 @@ NTSTATUS read_access(const ProcState& caller, const WnfState::Name& state) {
 
 } // namespace
 
-WnfState::Subscription::~Subscription() {
-    if (event >= 0) ::close(event);
-}
-
-void WnfState::Subscription::signal(u32 stamp) const {
-    if (event >= 0 && pending(stamp)) ntsync::event_set(event);
-}
-
 void WnfState::detach(u64 pid) {
     for (auto it = names.begin(); it != names.end();) {
         if (it->second.owner == pid) it = names.erase(it);
@@ -43,16 +35,32 @@ void WnfState::detach(u64 pid) {
     }
 }
 
-void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
+void Server::handle_wnf(Conn& conn, BufIn& in) {
     auto op = static_cast<WnfOp>(in.r32());
     u64 name = in.r64();
-    WnfState::Subscription incoming;
-    incoming.event = in_fd;
-    if (!in.ok || (in_fd >= 0 && op != WnfOp::Subscribe)) return reply_status(conn, st::INVALID_PARAMETER);
+    if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
     auto caller = ss.procs.find(conn.pid);
     if (!conn.pid || caller == ss.procs.end() || caller->second->exited || caller->second->identity.empty())
         return reply_status(conn, st::INVALID_CID);
-    const auto& process = *caller->second;
+    auto& process = *caller->second;
+    if (op == WnfOp::SetEvent) {
+        if (name) return reply_status(conn, st::INVALID_PARAMETER);
+        std::shared_ptr<Event> event;
+        auto status = notification_event(conn, in, event);
+        if (!ok(status)) return reply_status(conn, status);
+        if (process.wnf_event && process.wnf_event != event) return reply_status(conn, st::INVALID_PARAMETER);
+        process.wnf_event = std::move(event);
+        // Late registration must wake pending deliveries without resubscribing
+        // or rewinding the acknowledgment of an in-flight callback.
+        for (const auto& [key, state] : wnf.names) {
+            auto it = state.subscribers.find(conn.pid);
+            if (it != state.subscribers.end() && it->second.pending(state.stamp)) {
+                ntsync::event_set(process.wnf_event->sync_fd);
+                break;
+            }
+        }
+        return reply_status(conn, st::SUCCESS);
+    }
     BufOut out;
     if (op == WnfOp::Create) {
         if (!std::ranges::equal(process.identity, kLocalSystemSid)) return reply_status(conn, st::ACCESS_DENIED);
@@ -165,15 +173,13 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
             if (!in.ok || in.at != in.n || !id || !mask) return reply_status(conn, st::INVALID_PARAMETER);
             if (subs.size() >= 256 && !subs.contains(conn.pid)) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
             auto& sub = subs[conn.pid];
-            // A late event attachment must not rewind delivery or cancel a callback.
             if (sub.id != id) {
                 sub.id = id;
                 sub.acknowledged = baseline;
                 sub.in_flight = false;
             }
             sub.mask = mask;
-            if (in_fd >= 0) std::swap(sub.event, incoming.event);
-            sub.signal(state.stamp);
+            if (process.wnf_event && sub.pending(state.stamp)) ntsync::event_set(process.wnf_event->sync_fd);
             return reply_status(conn, st::SUCCESS);
         }
         case WnfOp::Unsubscribe:
@@ -190,13 +196,16 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
             auto& sub = found->second;
             sub.in_flight = false;
             sub.acknowledged = sub.delivered;
-            sub.signal(state.stamp);
+            if (process.wnf_event && sub.pending(state.stamp)) ntsync::event_set(process.wnf_event->sync_fd);
             return reply_status(conn, st::SUCCESS);
         }
         default: return reply_status(conn, st::INVALID_PARAMETER);
     }
     if (!++state.stamp) ++state.stamp;
-    for (auto& [pid, sub] : subs) sub.signal(state.stamp);
+    for (const auto& [pid, sub] : subs) {
+        const auto& event = ss.procs.at(pid)->wnf_event;
+        if (event && sub.pending(state.stamp)) ntsync::event_set(event->sync_fd);
+    }
     reply_status(conn, st::SUCCESS);
 }
 

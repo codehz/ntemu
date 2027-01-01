@@ -11,10 +11,7 @@ struct WnfState {
         u64 id = 0;
         u32 mask = 0, acknowledged = 0, delivered = 0;
         bool in_flight = false;
-        int event = -1;
-        ~Subscription();
         bool pending(u32 stamp) const { return (mask & 1) && !in_flight && acknowledged != stamp; }
-        void signal(u32 stamp) const;
     };
     struct Name {
         u64 owner = 0;

@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 41; // Native service manager; SetProcessReady can return a shutdown channel.
+constexpr u32 kProtocolVersion = 42; // WNF registers a process event instead of sending a descriptor per subscription.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
@@ -207,7 +207,7 @@ enum class Op : u32 {
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };
 enum class TraceOp : u32 { Start, Stop, Query, Enable, Register, Unregister, Notify, Receive, Write, Open };
-enum class WnfOp : u32 { Create, Delete, Query, Update, Subscribe, Unsubscribe, Info, Receive, Complete };
+enum class WnfOp : u32 { Create, Delete, Query, Update, Subscribe, Unsubscribe, Info, Receive, Complete, SetEvent };
 
 // Byte buffer writer/reader for request and reply bodies (native little endian).
 struct BufOut {

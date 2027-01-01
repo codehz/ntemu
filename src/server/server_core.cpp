@@ -216,6 +216,23 @@ std::shared_ptr<Object> Server::lookup_held(Conn& conn, u64 id, ObjType kind, NT
     return o;
 }
 
+// Resolve the published handle as well as the object ID: a concurrent close
+// and handle reuse must not redirect notifications to a different event.
+NTSTATUS Server::notification_event(Conn& conn, BufIn& in, std::shared_ptr<Event>& event) {
+    const u64 handle = in.r64() & ~3ull;
+    const u64 id = in.r64();
+    if (!in.ok || in.at != in.n) return st::INVALID_PARAMETER;
+    const auto& handles = ss.procs.at(conn.pid)->transfers.all();
+    auto it = handles.find(handle);
+    if (it == handles.end() || it->second.objid != id) return st::INVALID_HANDLE;
+    NTSTATUS s;
+    auto obj = lookup_held(conn, id, ObjType::Event, s);
+    if (!obj) return s;
+    if (!(it->second.access & 2)) return st::ACCESS_DENIED; // EVENT_MODIFY_STATE
+    event = std::static_pointer_cast<Event>(std::move(obj));
+    return st::SUCCESS;
+}
+
 void Server::put_section_reply(BufOut& o, NTSTATUS status, u64 id, const ServerSection& sec) {
     o.w32(status);
     o.w64(id);
@@ -379,6 +396,7 @@ void Server::cleanup_process(ProcState& ps) {
     ps.jobs.clear();
     trace.detach(pid);
     wnf.detach(pid);
+    ps.wnf_event.reset();
     close_all_pidfds(ps);
     close_fd(ps.ready_fd);
     ps.transfers.clear();
