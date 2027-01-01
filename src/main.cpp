@@ -107,6 +107,11 @@ void nt::provision_administrator(const std::string& source, const std::string& s
     const auto profile = std::filesystem::path(stage) / "rootfs/Users/Administrator";
     for (auto name : {"Desktop", "Documents", "Downloads", "AppData/Local/Temp", "AppData/Roaming"})
         std::filesystem::create_directories(profile / name);
+    for (auto dir : {"ServiceProfiles/LocalService", "ServiceProfiles/NetworkService", "System32/config/systemprofile"}) {
+        auto service = std::filesystem::path(stage) / "rootfs/Windows" / dir;
+        std::filesystem::create_directories(service / "AppData/Local/Temp");
+        std::filesystem::create_directories(service / "AppData/Roaming");
+    }
     // Require a real cold logon against the persisted SAM before publication.
     start_account_server(source, stage);
 }

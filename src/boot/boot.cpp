@@ -637,9 +637,12 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         env_chars = bytes / 2;
     } else if (g_config.account || g_config.local_system) {
         const char* name = g_config.account == 19 ? "LocalService" : g_config.account == 20 ? "NetworkService" : "SYSTEM";
-        env = {u"ComSpec=C:\\Windows\\System32\\cmd.exe", u"Path=C:\\Windows\\System32;C:\\Windows",
+        const auto profile = g_config.account == 19 || g_config.account == 20
+            ? u"C:\\Windows\\ServiceProfiles\\" + widen(name) : u"C:\\Windows\\System32\\config\\systemprofile";
+        env = {u"APPDATA=" + profile + u"\\AppData\\Roaming", u"ComSpec=C:\\Windows\\System32\\cmd.exe",
+               u"LOCALAPPDATA=" + profile + u"\\AppData\\Local", u"Path=C:\\Windows\\System32;C:\\Windows",
                u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
-               u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"windir=C:\\Windows"};
+               u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"USERPROFILE=" + profile, u"windir=C:\\Windows"};
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
         env = default_environment();

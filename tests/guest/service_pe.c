@@ -58,6 +58,12 @@ static void check_session(void) {
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session != 0)
         test_fail("service_pe: current process session not zero\n", 1);
     if (WTSGetActiveConsoleSessionId() != 1) test_fail("service_pe: active console not one\n", 1);
+    static const WORD expected[] = L"C:\\Windows\\System32\\config\\systemprofile";
+    WORD profile[128];
+    if (GetEnvironmentVariableW(L"USERPROFILE", profile, 128) != sizeof(expected) / sizeof(WORD) - 1)
+        test_fail("service_pe: missing profile\n", 1);
+    for (DWORD i = 0; i < sizeof(expected) / sizeof(WORD); ++i)
+        if (profile[i] != expected[i]) test_fail("service_pe: wrong profile\n", 1);
     HANDLE token;
     if (!OpenProcessToken(GetCurrentProcess(), 8, &token)) test_fail("service_pe: TOKEN_QUERY failed\n", 1);
     session = ~0u;
