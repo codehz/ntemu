@@ -65,10 +65,11 @@ NTSTATUS service_control(ScmState& state, u32 method, std::span<const u8> input,
         if (handle && handle->status_only && process && handle->name == process->name) {
             auto& status = process->status;
             u32 previous = status[1], next = word(input, 24);
-            // A DLL may report SHARE_PROCESS even when SCM split the group
-            // into OWN_PROCESS workers. The configured type belongs to SCM.
+            // A split svchost DLL can report the original shared group
+            // or the isolated worker. Keep SCM's configured type either way.
             const auto reported = word(input, 20);
-            if ((reported != status[0] && !(process->split_host && reported == 0x20)) ||
+            const bool split_type = process->split_host && (reported == 0x10 || reported == 0x20);
+            if ((reported != status[0] && !split_type) ||
                 !next || next > 4 || previous == 1 ||
                 (previous == 3 && next > 1 && next != 3) || (previous == 4 && next == 2)) error = 13;
             else {

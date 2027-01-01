@@ -623,14 +623,16 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     const bool kernel = header.pid == 4 && io.security_level == 1 && io.id == 0;
     const bool system = (g_config.local_system || kernel) && io.context == 0x3e7 &&
                         std::ranges::equal(io.sid, kLocalSystemSid);
-    bool service_account = false;
-    if (g_config.account) {
+    // Match the broker's sender identity, not the account of the server.
+    // A LocalService client can call a LocalSystem RPC service (e.g. LSA).
+    auto builtin = [&](u8 rid, u64 authentication_id) {
+        if (io.id != 0 || io.context != authentication_id) return false;
         u8 sid[sizeof(kLocalSystemSid)];
         std::memcpy(sid, kLocalSystemSid, sizeof(sid));
-        sid[8] = static_cast<u8>(g_config.account);
-        service_account = io.context == (g_config.account == 19 ? 0x3e5u : g_config.account == 20 ? 0x3e4u : 0x3e7u) &&
-                          std::ranges::equal(io.sid, std::span<const u8>(sid, sizeof(sid)));
-    }
+        sid[8] = rid;
+        return std::ranges::equal(io.sid, sid);
+    };
+    const bool service_account = builtin(19, 0x3e5) || builtin(20, 0x3e4);
     if (!self && !system && !service_account && !std::ranges::equal(io.sid, cm::profile_sid()))
         return st::NOT_SUPPORTED;
     std::shared_ptr<Token> token;
