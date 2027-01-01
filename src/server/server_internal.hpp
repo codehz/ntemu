@@ -60,7 +60,7 @@ struct Server {
     std::shared_ptr<const LogonToken> candidate;
     std::array<std::shared_ptr<const LogonToken>, 2> service_logons; // LocalService, NetworkService
     bool provisioning = false;
-    bool native_scm = false;
+    bool native_scm = true;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
     void ensure_desktop(Conn& conn);

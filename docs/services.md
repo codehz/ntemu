@@ -2,17 +2,17 @@
 
 判断一个服务能否使用，先区分三件事：**注册表里有配置、端口已监听、服务已报告运行**。打开服务句柄不会启动服务。
 
-要使用 Windows 11 的 `services.exe`，重新提取安装根，并在启动独立 server 前设置 `NTEMU_NATIVE_SCM=1`。使用新的实例和 socket。原版 SCM 按实例注册表自动启动服务；固定 RPC 端口只连接已发布的服务，不回退到内置 SCM。用同一实例的 `sc.exe queryex <服务名>` 核对状态和 PID。
+默认使用 Windows 11 的 `services.exe`。升级时重新提取安装根并使用新的实例和 socket。原版 SCM 按实例注册表自动启动服务；固定 RPC 端口只连接已发布的服务，不回退到内置 SCM。用同一实例的 `sc.exe queryex <服务名>` 核对状态和 PID。
 
 新实例配置本地账户时结束安装镜像的 OOBE 和系统安装状态，并把 NSI、Dnscache、Dhcp 加入 `EarlyStartServices`，不改变启动类型或依赖。原版 SCM 自动启动这些服务。`WinHttpAutoProxySvc` 则由 WinHTTP 客户端请求启动，不是 RPC 接口触发器。
 
 SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器索引；EPM 未命中时通过实时 ETW 发布匹配事件，DAB 通过 WNF 通知 SCM，服务自行登记端点。桌面客户端首次访问 SCM 时等待早期自动启动阶段，Session 0 服务可以提前连接。[原版 SCM 测试](../tests/native_scm.py)覆盖 KeyIso 两个接口分别冷启动、非触发接口、服务停止和宿主回收。
 
-新建、重配置和删除服务仍建议使用内置 SCM。精简安装根缺少部分后台代理，原版 SCM 在注册触发器时可能阻塞服务数据库写操作。原版模式下，固定接口 `NTSVCS` 和 `DNSRESOLVER` 使用客户端协议端点信息，不依赖内置 SCM 补充的 EPM 记录。
+精简安装根中，若后台代理的 RPC 触发器指向的所有服务 DLL 均未安装，`BackgroundModel\Brokers` 的镜像视图不公布该对象。服务配置、触发器和权限保持不变。固定接口 `NTSVCS` 和 `DNSRESOLVER` 使用客户端协议端点信息。服务创建、修改显示名、启停、删除及共享宿主见[独立服务](../tests/service_pe.sh)和[共享服务](../tests/guest/shared_svchost.sh)测试。
 
 ## 内置 SCM
 
-默认的内置 SCM 不扫描镜像中的自动启动项。下文的按需启动和恢复策略仅适用于此模式。
+需要对照旧行为时，在启动独立 server 前设置 `NTEMU_NATIVE_SCM=0`，使用单独的实例和 socket。内置 SCM 不扫描镜像中的自动启动项。下文的按需启动和恢复策略仅适用于此模式。
 
 [架构概览](architecture.md)介绍进程分工；NT LPC/ALPC 的具体限制见[系统调用](syscalls.md)。下文只讨论客户端能用的服务及其生命周期。
 

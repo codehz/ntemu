@@ -36,9 +36,6 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
     env = dict(os.environ, NTEMU_SERVER=socket, NTEMU_ROOT=str(root),
                NTEMU_LOG='3', NTEMU_DISPLAY='headless')
     env.pop('NTEMU_INSTANCE', None)
-    # Exercise the Windows client's own demand start unless comparing the
-    # built-in dispatcher explicitly. No service observer runs before GET.
-    env.setdefault('NTEMU_NATIVE_SCM', '1')
     url = f'http://127.0.0.1:{server.server_port}/slow.pac'
     with open(tmp + '/server.log', 'wb') as log:
         broker = subprocess.Popen([NTEMU, '--server', socket], env=env,

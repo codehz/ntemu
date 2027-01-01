@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from paths import NTEMU, fixture
 
@@ -63,3 +64,12 @@ with tempfile.TemporaryDirectory() as work:
     query(second, 'legacy.sock', reject=True)
     assert not key.exists() and not (second / 'account.sid').exists()
     query(first, 'isolated.sock')
+
+    # Session 0 workers can still be opening instance files after the last
+    # desktop client exits. Keep both roots intact through server shutdown.
+    deadline = time.monotonic() + 10
+    while list(root.glob('*.sock')) or list(root.glob('ntemu-*/session-*.sock')):
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Administrator test servers did not shut down')
+        time.sleep(.05)
+    assert not key.exists() and not (second / 'account.sid').exists()

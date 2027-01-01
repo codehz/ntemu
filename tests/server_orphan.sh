@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sock, log = work / 'server.sock', work / 'server.log'
     env = dict(os.environ, NTEMU_ROOT=str(template), NTEMU_INSTANCE=str(work / 'instance'),
                NTEMU_SERVER=str(sock), NTEMU_LOG='3')
-    env['NTEMU_NATIVE_SCM'] = '1'
+    env.pop('NTEMU_NATIVE_SCM', None)
     with log.open('wb') as output:
         server = subprocess.Popen([sys.argv[1], '--server', sock], env=env, stderr=output)
     poll = select.poll()

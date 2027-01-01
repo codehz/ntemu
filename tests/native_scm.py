@@ -23,8 +23,9 @@ def until(probe, timeout=6):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     sock, log = root / 'server.sock', root / 'server.log'
-    env = dict(os.environ, NTEMU_NATIVE_SCM='1', NTEMU_INSTANCE=str(root / 'instance'),
+    env = dict(os.environ, NTEMU_INSTANCE=str(root / 'instance'),
                NTEMU_SERVER=str(sock), NTEMU_LOG='3')
+    env.pop('NTEMU_NATIVE_SCM', None)  # Exercise the server default.
     with log.open('wb') as output:
         server = subprocess.Popen([NTEMU, '--server', sock], env=env, stderr=output)
     anchor = None
@@ -71,6 +72,8 @@ with tempfile.TemporaryDirectory() as tmp:
         anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
         assert status('RpcEptMapper') == rpc
+        scm = int(re.search(rb'kind=System generation=\d+ pid=(\d+)', log.read_bytes())[1])
+        manager = child(scm)
         launcher = status('DcomLaunch')
         assert launcher != rpc
         assert status('SystemEventsBroker') == launcher
@@ -93,10 +96,10 @@ with tempfile.TemporaryDirectory() as tmp:
         trace = log.read_bytes()
         for pid, account in ((launcher, 18), (rpc, 20), (nsi, 19), (dns, 20), (first, 19), (second, 19)):
             assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace
-        scm = int(re.search(rb'kind=System generation=\d+ pid=(\d+)', trace)[1])
         workers = [child(pid) for pid in (launcher, rpc, nsi, dns, second)]
         assert anchor.poll() is None
-        signal.pidfd_send_signal(child(scm), signal.SIGKILL)
+        assert not select.select([manager], [], [], 0)[0], 'SCM exited before forced shutdown'
+        signal.pidfd_send_signal(manager, signal.SIGKILL)
         for fd in workers:
             exited(fd)
         assert server.poll() is None and anchor.poll() is None

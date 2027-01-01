@@ -140,7 +140,10 @@ def settle():
 
 def launch(role='1', sock=a, stderr=None, *, url=None, executable=binary, gate=False):
     env = dict(os.environ, NTEMU_SERVER=sock, NTEMU_INSTANCE=str(instance))
-    env['NTEMU_NATIVE_SCM'] = '0' if builtin else '1'
+    if builtin:
+        env['NTEMU_NATIVE_SCM'] = '0'
+    else:
+        env.pop('NTEMU_NATIVE_SCM', None)
     if gate:
         env['LD_PRELOAD'] = support + '/gate.so'
         env['NTEMU_LIFECYCLE_GATE'] = tmp + '/armed'

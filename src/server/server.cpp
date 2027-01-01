@@ -608,7 +608,7 @@ int run_server(const InstancePaths& paths) {
     auto* srv = new Server();
     srv->system_root = root;
     srv->provisioning = provisioning;
-    if (const char* mode = std::getenv("NTEMU_NATIVE_SCM")) srv->native_scm = !std::strcmp(mode, "1");
+    if (const char* mode = std::getenv("NTEMU_NATIVE_SCM")) srv->native_scm = std::strcmp(mode, "0") != 0;
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         ::close(lfd);
         ::unlink(socket_path.c_str());
