@@ -25,6 +25,8 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 同一桌面登录中的进程可以用 `CLSCTX_LOCAL_SERVER` 激活已注册的类。[进程外 COM 测试](../tests/guest/com_local.c)使用原版 `CoRegisterClassObject`、`CoResumeClassObjects` 和 `CoCreateInstance`，通过 `IStream` 读回服务端 PID 和对象序号，并检查撤销后返回 `REGDB_E_CLASSNOTREG`。
 
+`guest.com_local.sta` 在两个 STA 之间调用 `IStream::CopyTo`。服务端在注册类工厂的线程上运行消息泵；客户端同步等待期间，目标流的 `Write` 必须重入原调用线程。
+
 `guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。该路径面向当前控制台的普通桌面登录，不支持受限令牌、AppContainer 或指定其他账户的 `RunAs`。升级后请使用新的 server socket。
 
 DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。新实例初始化时会把桌面账户加入本地 `BUILTIN\Users`，以满足监听端口的访问权限。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的 SAM、文件或自动启动配置。

@@ -1,4 +1,4 @@
-// Exercise stock COM registration and standard marshaling between two MTA processes.
+// Exercise stock COM registration and standard marshaling between two processes.
 #define COBJMACROS
 #define INITGUID
 #include <windows.h>
@@ -7,6 +7,7 @@
 static const CLSID clsid = {0xd730a683, 0xe8ed, 0x4dce, {0xb3, 0x30, 0x84, 0x74, 0x36, 0x25, 0x01, 0x35}};
 static HANDLE ready, stop;
 static LONG serial;
+static DWORD apartment_thread;
 
 static void out(const char* text) {
     DWORD n;
@@ -45,6 +46,7 @@ static LUID desktop_logon(void) {
 }
 
 static HRESULT WINAPI create(IClassFactory* self, IUnknown* outer, REFIID iid, void** result) {
+    if (apartment_thread) CHECK(GetCurrentThreadId() == apartment_thread);
     *result = NULL;
     if (outer) return CLASS_E_NOAGGREGATION;
     IStream* stream;
@@ -66,21 +68,69 @@ static HRESULT WINAPI lock(IClassFactory* self, BOOL acquire) {
 static IClassFactoryVtbl methods = {query, retain, release, create, lock};
 static IClassFactory factory = {&methods};
 
+static void pump(void) {
+    for (;;) {
+        DWORD result = MsgWaitForMultipleObjectsEx(1, &stop, 10000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_OBJECT_0) return;
+        CHECK(result == WAIT_OBJECT_0 + 1);
+        MSG msg;
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            CHECK(msg.message != WM_QUIT);
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
 static void serve(void) {
     DWORD cookie;
     HR(CoRegisterClassObject(&clsid, (IUnknown*)&factory, CLSCTX_LOCAL_SERVER,
                              REGCLS_MULTIPLEUSE | REGCLS_SUSPENDED, &cookie));
     HR(CoResumeClassObjects());
     CHECK(SetEvent(ready));
-    CHECK(WaitForSingleObject(stop, 10000) == WAIT_OBJECT_0);
+    if (apartment_thread) pump();
+    else CHECK(WaitForSingleObject(stop, 10000) == WAIT_OBJECT_0);
     HR(CoRevokeClassObject(cookie));
 }
+
+// CopyTo makes a synchronous call back into the waiting client STA. Keep the
+// destination non-agile so that a worker thread cannot satisfy the check.
+static DWORD copied[4];
+static BOOL copying;
+static LONG sink_refs = 1;
+static ULONG WINAPI sink_add(IStream* self) { return InterlockedIncrement(&sink_refs); }
+static ULONG WINAPI sink_release(IStream* self) { return InterlockedDecrement(&sink_refs); }
+static HRESULT WINAPI sink_query(IStream* self, REFIID iid, void** result) {
+    *result = NULL;
+    if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_ISequentialStream) &&
+        !IsEqualIID(iid, &IID_IStream)) return E_NOINTERFACE;
+    *result = self;
+    sink_add(self);
+    return S_OK;
+}
+static HRESULT WINAPI sink_write(IStream* self, const void* buf, ULONG size, ULONG* written) {
+    CHECK(copying && GetCurrentThreadId() == apartment_thread && size == sizeof(copied));
+    CopyMemory(copied, buf, size);
+    if (written) *written = size;
+    return S_OK;
+}
+static IStreamVtbl sink_methods = {.QueryInterface = sink_query, .AddRef = sink_add,
+                                   .Release = sink_release, .Write = sink_write};
+static IStream sink = {&sink_methods};
 
 static DWORD activate(DWORD sequence) {
     IStream* stream;
     HR(CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream));
     DWORD data[4], read;
-    HR(IStream_Read(stream, data, sizeof(data), &read));
+    if (apartment_thread) {
+        ULARGE_INTEGER count = {.QuadPart = sizeof(data)}, sent, received;
+        copying = TRUE;
+        HR(IStream_CopyTo(stream, &sink, count, &sent, &received));
+        copying = FALSE;
+        CHECK(sent.QuadPart == sizeof(data) && received.QuadPart == sizeof(data));
+        CopyMemory(data, copied, sizeof(data));
+        read = sizeof(data);
+    } else HR(IStream_Read(stream, data, sizeof(data), &read));
     CHECK(read == sizeof(data) && data[0] && data[0] != GetCurrentProcessId() && data[1] == sequence);
     LUID logon = desktop_logon();
     CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
@@ -117,12 +167,12 @@ static void cold(void) {
 }
 
 static void client(void) {
-    WCHAR path[MAX_PATH], command[] = L"com_local.exe -Embedding";
+    WCHAR path[MAX_PATH], mta[] = L"com_local.exe -Embedding", sta[] = L"com_local.exe --sta -Embedding";
     DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH);
     CHECK(n && n < MAX_PATH);
     static STARTUPINFOW startup = {sizeof(startup)};
     PROCESS_INFORMATION child;
-    CHECK(CreateProcessW(path, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+    CHECK(CreateProcessW(path, apartment_thread ? sta : mta, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
     CloseHandle(child.hThread);
     HANDLE wait[] = {ready, child.hProcess};
     CHECK(WaitForMultipleObjects(2, wait, FALSE, 8000) == WAIT_OBJECT_0);
@@ -142,18 +192,22 @@ static void revoked(void) {
 }
 
 void mainCRTStartup(void) {
-    HR(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    const WCHAR* args = GetCommandLineW();
+    DWORD length = lstrlenW(args);
+    BOOL server = length >= 11 && !lstrcmpiW(args + length - 11, L" -Embedding");
+    if ((length >= 6 && !lstrcmpiW(args + length - 6, L" --sta")) ||
+        (length >= 17 && !lstrcmpiW(args + length - 17, L" --sta -Embedding")))
+        apartment_thread = GetCurrentThreadId();
+    HR(CoInitializeEx(NULL, apartment_thread ? COINIT_APARTMENTTHREADED : COINIT_MULTITHREADED));
     ready = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.ready");
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
-    const WCHAR* args = GetCommandLineW();
-    DWORD length = lstrlenW(args);
-    if (length >= 11 && !lstrcmpiW(args + length - 11, L" -Embedding")) serve();
+    if (server) serve();
     else {
         if (length >= 7 && !lstrcmpiW(args + length - 7, L" --cold")) cold();
         else client();
         revoked();
-        out("com local ok\n");
+        out(apartment_thread ? "com sta ok\n" : "com local ok\n");
     }
     CloseHandle(ready);
     CloseHandle(stop);
