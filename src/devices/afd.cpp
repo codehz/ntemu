@@ -103,10 +103,45 @@ struct OpenPacket {
 struct Buffer { u32 length, pad; u64 data; };
 struct DatagramInfo { u64 buffers; u32 count, flags, tdi_flags, pad; u64 address, length; };
 struct SendInfo { u64 buffers; u32 count, flags; u8 tdi[72]; u32 length, pad; u64 address; };
+// SEND_MESSAGE supplies lengths and flags by value, RECEIVE_MESSAGE by pointer.
+struct MessageInfo { DatagramInfo datagram; u64 control, length, flags; };
+struct ControlHeader { u64 length; u32 level, type; };
+static_assert(sizeof(MessageInfo) == 64 && sizeof(ControlHeader) == 16);
 static_assert(sizeof(OpenPacket) == 48 && sizeof(Buffer) == 16);
 static_assert(sizeof(DatagramInfo) == 40 && sizeof(SendInfo) == 104);
 
 }  // namespace
+
+void SocketMessage::finish_message() {
+    if (address_length) {
+        export_address(source, destination, msg.msg_namelen);
+        *address_length = msg.msg_namelen;
+    }
+    if (!message_flags) return;
+    u32 flags = (msg.msg_flags & MSG_TRUNC ? 0x100 : 0) | (msg.msg_flags & MSG_CTRUNC ? 0x200 : 0);
+    u32 used = 0;
+    for (auto* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+        bool v4 = c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO;
+        if (!v4 && !(c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO)) continue;
+        ControlHeader header{sizeof(ControlHeader) + (v4 ? 8 : 20), v4 ? 0u : 41u, 19};
+        if (header.length > control_capacity - used) {
+            flags |= 0x200; // MSG_CTRUNC
+            break;
+        }
+        auto dest = control_out + used;
+        std::memcpy(dest, &header, sizeof(header));
+        dest += sizeof(header);
+        if (v4) {
+            in_pktinfo info;
+            std::memcpy(&info, CMSG_DATA(c), sizeof(info));
+            std::memcpy(dest, &info.ipi_addr, 4);
+            std::memcpy(dest + 4, &info.ipi_ifindex, 4);
+        } else std::memcpy(dest, CMSG_DATA(c), 20);
+        used += std::min<u32>(control_capacity - used, CMSG_ALIGN(header.length));
+    }
+    *control_length = used;
+    *message_flags = flags;
+}
 
 NTSTATUS socket_error(int error = errno) {
     switch (error) {
@@ -213,9 +248,53 @@ NTSTATUS accept_ex(Endpoint& listener, u64 in, u32 size, u64 out, u32 capacity,
     return st::PENDING;
 }
 
+NTSTATUS message_control(SocketMessage& packet, const MessageInfo& args) {
+    auto& vm = AddressSpace::get();
+    auto& msg = packet.msg;
+    if (!packet.sending) {
+        if (!vm.writable(args.length, 4) || !vm.writable(args.flags, 4)) return st::ACCESS_VIOLATION;
+        packet.control_length = gp<u32>(args.length);
+        packet.message_flags = gp<u32>(args.flags);
+        packet.control_capacity = *packet.control_length;
+        if (packet.control_capacity && !vm.writable(args.control, packet.control_capacity)) return st::ACCESS_VIOLATION;
+        packet.control_out = gp<u8>(args.control);
+        msg.msg_control = packet.control;
+        msg.msg_controllen = sizeof(packet.control);
+        return st::SUCCESS;
+    }
+    if (!args.length) return st::SUCCESS;
+    if (args.length > sizeof(packet.control) || args.length < sizeof(ControlHeader)) return st::INVALID_PARAMETER;
+    if (!vm.readable(args.control, args.length)) return st::ACCESS_VIOLATION;
+    ControlHeader header;
+    std::memcpy(&header, gp<void>(args.control), sizeof(header));
+    // IP_PKTINFO_EX appends a DWORD to the address and interface index.
+    if ((header.type != 19 && header.type != 51) || (header.level != 0 && header.level != 41))
+        return st::NOT_SUPPORTED;
+    bool v4 = header.level == 0;
+    size_t expected = sizeof(header) + (v4 ? 8 : 20) + (header.type == 51 ? 4 : 0);
+    if (header.length != expected || args.length < header.length ||
+        args.length > CMSG_ALIGN(header.length)) return st::INVALID_PARAMETER;
+    size_t bytes = v4 ? sizeof(in_pktinfo) : sizeof(in6_pktinfo);
+    msg.msg_control = packet.control;
+    msg.msg_controllen = CMSG_SPACE(bytes);
+    auto c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_len = CMSG_LEN(bytes);
+    c->cmsg_level = v4 ? IPPROTO_IP : IPPROTO_IPV6;
+    c->cmsg_type = v4 ? IP_PKTINFO : IPV6_PKTINFO;
+    auto data = gp<u8>(args.control) + sizeof(header);
+    if (v4) {
+        in_pktinfo info{};
+        std::memcpy(&info.ipi_spec_dst, data, 4);
+        std::memcpy(&info.ipi_ifindex, data + 4, 4);
+        std::memcpy(CMSG_DATA(c), &info, sizeof(info));
+    } else std::memcpy(CMSG_DATA(c), data, bytes);
+    return st::SUCCESS;
+}
+
 NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& info,
-                  std::unique_ptr<SocketMessage>& pending) {
-    if (size < (stream ? 20 : send ? sizeof(SendInfo) : sizeof(DatagramInfo))) return st::INVALID_PARAMETER;
+                  std::unique_ptr<SocketMessage>& pending, bool message = false) {
+    if (size < (message ? sizeof(MessageInfo) : stream ? 20 : send ? sizeof(SendInfo) : sizeof(DatagramInfo)))
+        return st::INVALID_PARAMETER;
     auto& vm = AddressSpace::get();
     auto& args = *gp<const DatagramInfo>(in);
     if (!args.count || args.count > 1024) return st::INVALID_PARAMETER;
@@ -233,10 +312,15 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
     }
     msg.msg_iov = packet->buffers.data();
     msg.msg_iovlen = args.count;
-    if (send && !stream) {
-        auto& dest = *gp<const SendInfo>(in);
-        if (!vm.readable(dest.address, ep.address_size())) return st::ACCESS_VIOLATION;
-        auto s = import_address(packet->destination, dest.address, dest.length, ep.family);
+    if (message) {
+        auto status = message_control(*packet, *gp<const MessageInfo>(in));
+        if (!ok(status)) return status;
+    }
+    if (send && !stream && (!message || args.address)) {
+        auto address = message ? args.address : gp<const SendInfo>(in)->address;
+        auto length = message ? args.length : gp<const SendInfo>(in)->length;
+        if (!vm.readable(address, ep.address_size())) return st::ACCESS_VIOLATION;
+        auto s = import_address(packet->destination, address, length, ep.family);
         if (!ok(s)) return s;
         msg.msg_name = &packet->destination;
         msg.msg_namelen = ep.address_size();
@@ -262,10 +346,7 @@ NTSTATUS transfer(Endpoint& ep, bool send, bool stream, u64 in, u32 size, u64& i
         }
         return socket_error();
     }
-    if (packet->address_length) {
-        export_address(packet->source, packet->destination, msg.msg_namelen);
-        *packet->address_length = msg.msg_namelen;
-    }
+    packet->finish_message();
     info = n;
     // Only a synchronous nonblocking send reports a short prefix immediately.
     // Overlapped stream sends own the remaining buffers until completion.
@@ -350,11 +431,13 @@ NTSTATUS transport_option(Endpoint& ep, u64 in, u32 size, u64 out, u32 capacity,
         {0xffff, 0x3007, IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, true},
         {0, 3, IPPROTO_IP, IP_TOS, false},
         {0, 4, IPPROTO_IP, IP_TTL, false},
+        {0, 19, IPPROTO_IP, IP_PKTINFO, true},
         {6, 1, IPPROTO_TCP, TCP_NODELAY, true},
         {6, 3, IPPROTO_TCP, TCP_KEEPIDLE, false},
         {6, 16, IPPROTO_TCP, TCP_KEEPCNT, false},
         {6, 17, IPPROTO_TCP, TCP_KEEPINTVL, false},
         {41, 4, IPPROTO_IPV6, IPV6_UNICAST_HOPS, false},
+        {41, 19, IPPROTO_IPV6, IPV6_RECVPKTINFO, true},
         {41, 27, IPPROTO_IPV6, IPV6_V6ONLY, true},
     };
     for (auto& opt : options) {
@@ -650,6 +733,8 @@ NTSTATUS afd_ioctl(File& file, u32 code, u64 in, u32 size, u64 out, u32 capacity
             return transfer(ep, code == 0x1201f, true, in, size, info, pending);
         case 0x1201b: case 0x12023:
             return transfer(ep, code == 0x12023, false, in, size, info, pending);
+        case 0x120cf: case 0x120d3:
+            return transfer(ep, code == 0x120d3, false, in, size, info, pending, true);
         default: return st::INVALID_DEVICE_REQUEST;
     }
 }

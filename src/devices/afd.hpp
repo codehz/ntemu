@@ -18,6 +18,12 @@ struct SocketMessage {
     void* source = nullptr;
     msghdr msg{};
     std::vector<iovec> buffers;
+    // The kernel may retain this storage until an overlapped receive completes.
+    alignas(cmsghdr) u8 control[CMSG_SPACE(sizeof(in6_pktinfo)) + CMSG_SPACE(sizeof(in_pktinfo))]{};
+    u8* control_out = nullptr;
+    u32 control_capacity = 0;
+    u32 *control_length = nullptr, *message_flags = nullptr;
+    void finish_message();
     // Advance only the private descriptor snapshot, never the guest WSABUFs.
     bool advance_send(size_t bytes) {
         while (msg.msg_iovlen) {

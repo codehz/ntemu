@@ -104,6 +104,33 @@ WS int WSAIoctl(Socket, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*)
 WS int setsockopt(Socket, int, int, const void*, int);
 WS int getsockopt(Socket, int, int, void*, int*);
 WS int getpeername(Socket, Addr*, int*);
+
+static void udp_message(Socket a, Socket b, Addr local) {
+    typedef struct { Addr* address; int length; Buffer* data; DWORD count; Buffer control; DWORD flags; } Msg;
+    typedef struct { ULONG_PTR length; DWORD level, type, address, index, extra; } Packet;
+    DWORD rxid[] = {0xf689d7c8, 0x436b6f1f, 0x4fe5538a, 0x22c351e3};
+    DWORD txid[] = {0xa441e712, 0x43ca754f, 0xee0da784, 0x6d60cf44};
+    int (*receive)(Socket, Msg*, DWORD*, Overlapped*, void*) = 0;
+    int (*transmit)(Socket, Msg*, DWORD, DWORD*, Overlapped*, void*) = 0;
+    DWORD n, enabled = 1;
+    if (WSAIoctl(a, 0xc8000006, rxid, 16, &receive, sizeof(receive), &n, 0, 0) ||
+        WSAIoctl(b, 0xc8000006, txid, 16, &transmit, sizeof(transmit), &n, 0, 0) ||
+        setsockopt(a, 0, 19, &enabled, 4)) fail("packet info setup\n");
+    Addr peer;
+    char data[4];
+    Buffer rx = {sizeof(data), data}, tx = {3, "pkt"};
+    Packet in = {0}, out = {28, 0, 51, local.address};
+    Msg request = {&peer, 16, &rx, 1, {sizeof(in), (char*)&in}};
+    Msg send = {&local, 16, &tx, 1, {sizeof(out), (char*)&out}};
+    Overlapped ov = {0};
+    ov.event = CreateEventA(0, 1, 0, 0);
+    if (!ov.event || receive(a, &request, &n, &ov, 0) != -1 || WSAGetLastError() != 997) fail("RecvMsg pending\n");
+    if (transmit(b, &send, 0, &n, 0, 0) || n != 3) fail("SendMsg\n");
+    if (WaitForSingleObject(ov.event, 2000) || ov.status || ov.bytes != 3 || data[2] != 't' ||
+        peer.address != local.address || request.flags || request.control.size != 24 || in.length != 24 ||
+        in.level || in.type != 19 || in.address != local.address || !in.index) fail("RecvMsg packet info\n");
+    CloseHandle(ov.event);
+}
 static void connect_ex(Socket server, Addr local, DWORD initial) {
     DWORD id[] = {0x25a207b9, 0x4660ddf3, 0xe576e98e, 0x3e06748c};
     BOOL (__stdcall *start)(Socket, Addr*, int, void*, DWORD, DWORD*, Overlapped*) = 0;
@@ -383,6 +410,7 @@ void mainCRTStartup(void) {
     char buf[8];
     if (recvfrom(a, buf, 8, 0, &peer, &size) != 3 || peer.address != local.address || !peer.port ||
         buf[0] != 'u' || buf[1] != 'd' || buf[2] != 'p') fail("receive\n");
+    udp_message(a, b, local);
     async_poll(a, b, local);
     udp_async(a, b, local);
     if (closesocket(a) || closesocket(b)) fail("close\n");

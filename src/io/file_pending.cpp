@@ -227,10 +227,7 @@ class IoRing {
                 op->transferred = op->message->collect();
             } else if (op->message) {
                 auto& d = *op->message;
-                if (d.address_length) {
-                    export_address(d.source, d.destination, d.msg.msg_namelen);
-                    *d.address_length = d.msg.msg_namelen;
-                }
+                d.finish_message();
                 if (d.msg.msg_flags & MSG_TRUNC) status = st::BUFFER_OVERFLOW;
                 op->transferred = result;
                 if (d.attach) status = d.attach();
