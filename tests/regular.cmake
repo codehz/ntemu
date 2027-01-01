@@ -141,7 +141,7 @@ nt_scenario(guest.com_local.restricted LABELS guest INPUTS guest_com_local TIMEO
     COMMAND ${assert_case} com_local "--expect=com restricted ok" -- --restricted)
 nt_scenario(guest.com_local.restricted_service LABELS guest INPUTS guest_com_local TIMEOUT 30
     COMMAND ${assert_case} com_local "--expect=com restricted service ok" -- --restricted-service)
-foreach(mode container lpac)
+foreach(mode container lpac low low-service)
     nt_scenario(guest.com_local.${mode} LABELS guest INPUTS guest_com_local TIMEOUT 30
         COMMAND ${assert_case} com_local "--expect=com ${mode} ok" -- --${mode})
 endforeach()

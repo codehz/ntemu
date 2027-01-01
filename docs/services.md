@@ -31,6 +31,8 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `guest.com_local.restricted` 和 `guest.com_local.restricted_service` 使用 `CreateRestrictedToken` 创建写受限客户端。冷启动的 `LocalServer32` 进程保留调用者的限制 SID，客户端和服务端均可读取但不能写入 `HKCU\Software`。激活服务时，服务仍以 SCM 配置的账户运行，客户端调用前后的写入限制不变。
 
+`guest.com_local.low` 验证低完整性、无包且不带限制 SID 的调用者冷启动同样为低完整性的桌面服务器。`guest.com_local.low-service` 验证允许低完整性执行的 AppID：服务继续使用 SCM 的系统账户，调用前后客户端都不能写入中完整性的用户配置。
+
 `guest.com_local.container` 和 `guest.com_local.lpac` 使用原版 `CreateAppContainerToken` 为未打包的客户端创建包令牌。LPAC 退出 ALL APPLICATION PACKAGES 授权，并显式请求 `lpacCom`、`registryRead` 和 `lpacIdentityServices`。服务的 AppID 向该包 SID 授予本地启动、激活和访问权限，执行标签为低。测试核对包身份、服务 PID、重复调用和客户端写入限制。不包含 MSIX 安装或包内服务器激活。协议 45 需要新 server。
 
 `guest.com_local.surrogate` 将类登记为 `InprocServer32`，并把对应 AppID 的 `DllSurrogate` 设为空字符串。指定 `CLSCTX_LOCAL_SERVER` 时由原版 `System32\dllhost.exe` 承载 DLL；测试核对宿主路径、桌面登录和连续两次激活的进程。旧模板请重新提取并新建实例。

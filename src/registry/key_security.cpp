@@ -274,6 +274,8 @@ Bytes known_dll_directory_security() {
     return pack({present, kLocalSystemSid, kLocalSystemSid, {}, acl});
 }
 
+constexpr u8 low_label[] = {2,0,28,0,1,0,0,0, 17,0,20,0,1,0,0,0, 1,1,0,0,0,0,0,16,0,16,0,0};
+
 Bytes rpc_directory_security() {
     auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f);
     // Restricted Code can create an RPC endpoint. This ACE belongs only
@@ -290,16 +292,17 @@ Bytes rpc_directory_security() {
         ++acl[4];
     }
     put<u16>(acl, 2, acl.size());
-    return pack({present, kLocalSystemSid, kLocalSystemSid, {}, acl});
+    // Low-integrity callers can publish their own callbacks. The mandatory
+    // label has no inheritance flags; endpoint DACLs still govern connects.
+    return pack({present | 16, kLocalSystemSid, kLocalSystemSid, low_label, acl});
 }
 
 Bytes restricted_directory_security() {
     // KERNELBASE falls back to BaseNamedObjects\\Restricted when it can
     // traverse, but cannot create objects in the ordinary session directory.
     constexpr u8 restricted[] = {1,1,0,0,0,0,0,5,12,0,0,0};
-    constexpr u8 low[] = {2,0,28,0,1,0,0,0, 17,0,20,0,1,0,0,0, 1,1,0,0,0,0,0,16,0,16,0,0};
     auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f, 0, restricted);
-    return pack({present | 16, kLocalSystemSid, kLocalSystemSid, low, acl});
+    return pack({present | 16, kLocalSystemSid, kLocalSystemSid, low_label, acl});
 }
 
 NTSTATUS create_object_security(View owner, Bytes& v, Mapping mapping, const DefaultDacl& fallback, u32 public_access) {
