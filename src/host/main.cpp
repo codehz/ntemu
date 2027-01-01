@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <unistd.h>
 
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -79,19 +80,34 @@ int main(int argc, char** argv) {
         if (!read_bootstrap(info)) return 70;
         host_boot_id = info.boot;
         diagnostic_fd = 5;
-        ::fcntl(diagnostic_fd, F_SETFD, FD_CLOEXEC);
+        if (::fcntl(diagnostic_fd, F_SETFD, FD_CLOEXEC)) return 70;
         g_verbose = info.log;
+        if (!std::strcmp(info.role, "console") || !std::strcmp(info.role, "console-tty")) {
+            if (info.pid || info.auth || info.console[0] != '/') return 70;
+            return run_console_host(info.console, !std::strcmp(info.role, "console") ? "hidden" : "tty", info.log);
+        }
+        if (info.console[0]) return 70;
+        bool worker = !std::strcmp(info.role, "font") || !std::strcmp(info.role, "theme");
+        if (worker ? (info.pid || info.auth) : (!info.pid || !info.auth)) return 70;
         if (!std::strcmp(info.role, "font")) return font_host(info.root);
         if (!std::strcmp(info.role, "theme")) return theme_host(info.root);
+        if (*info.role && std::strcmp(info.role, "application") && std::strcmp(info.role, "csr")) return 70;
         fs_init(info.root);
         if (!std::strcmp(info.role, "csr")) return run_csr_host(info.pid, info.auth);
         ::prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
         AddressSpace::get().init();
         trap_init();
-        boot_child(info.pid, info.auth);
+        boot_child(info.pid, info.auth, !std::strcmp(info.role, "application"));
     }
-    if (argc >= 4 && std::string(argv[1]) == "--console-host") {
-        return run_console_host(argv[2], argv[3], argc >= 5 ? std::atoi(argv[4]) : 1);
+    // External terminal servers may close inherited descriptors and reparent
+    // the command. This entry point cannot start a PE or hidden host.
+    if (argc == 4 && !std::strcmp(argv[1], "--terminal-console") && argv[2][0] == '/' &&
+        std::strlen(argv[2]) < sizeof(sockaddr_un::sun_path) && ::isatty(0)) {
+        int log = 0;
+        auto end = argv[3] + std::strlen(argv[3]);
+        auto [ptr, ec] = std::from_chars(argv[3], end, log);
+        if (ec != std::errc{} || ptr != end || log < 0) return 70;
+        return run_console_host(argv[2], "tty", log);
     }
     return 70;
 }

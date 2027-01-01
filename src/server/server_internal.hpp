@@ -44,6 +44,7 @@ struct Server {
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
     u64 instance_id = 0;
+    std::string profile_name;
     u64 next_luid = 0x1000; // Above the well-known system logon IDs.
     KernelState ss;
     TraceState trace;
@@ -58,6 +59,9 @@ struct Server {
     int font_control = -1;
     void connect_font(Conn&);
     void stop_font();
+    std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
+    void spawn_console(Conn&, BufIn&, int);
+    bool reap_console(int fd);
     struct Reservation : HostSupervisor {
         u64 pid = 0;
         int event = -1;
@@ -70,7 +74,6 @@ struct Server {
     bool provisioning = false;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
-    void ensure_desktop(Conn& conn, bool account_only);
     void finish_account();
     bool is_logon(u64 pid) const {
         auto it = hosts.find(Identity::Logon);
@@ -104,7 +107,6 @@ struct Server {
     void publish_authority(Reservation& host);
     NTSTATUS register_security_provider(u64 pid, bool ksec);
     Clock::time_point service_deadline{};
-    int service_drain_event = -1;
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
     void monitor_services(Clock::time_point now);

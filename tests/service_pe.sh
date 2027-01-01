@@ -19,12 +19,11 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 instance=$work/instance
 client='C:\service_client.exe'
-export NTEMU_INSTANCE="$instance"
 run_client() {
     expected=$1
     shift
     rc=0
-    timeout -k 2 30 "$ntemu" --log 0 "$client" "$@" >"$work/output" 2>&1 || rc=$?
+    timeout -k 2 30 "$ntemu" run --instance "$instance" --log 0 "$client" "$@" >"$work/output" 2>&1 || rc=$?
     failure=$instance/rootfs/service.failure
     if [ "$rc" -ne 0 ] || [ "$(cat "$work/output")" != "$expected" ] || [ -f "$failure" ]; then
         printf 'FAIL service_client %s (exit %s)\n' "${1:-own}" "$rc" >&2
@@ -40,17 +39,20 @@ for mode in O S; do
 done
 run_client 'dependencies ok' D
 
-python3 - "$ntemu" "$client" "$work" <<'PY'
+python3 - "$ntemu" "$client" "$work" "$(dirname "$0")" <<'PY'
 import os
+import select
 from pathlib import Path
-import re
 import subprocess as sp
 import sys
 import time
 
-ntemu, client, directory = sys.argv[1:]
+ntemu, client, directory, tests = sys.argv[1:]
+sys.path.insert(0, tests)
+from runtime import ps, runtime
+
 work = Path(directory)
-basic = Path(os.environ['NTEMU_INSTANCE']) / 'rootfs'
+basic = work / 'instance/rootfs'
 children = []
 
 def until(condition, description):
@@ -61,10 +63,9 @@ def until(condition, description):
         time.sleep(.025)
 
 def start(instance, mode):
-    env = dict(os.environ, NTEMU_INSTANCE=str(instance))
     with (work / mode).open('wb') as log:
-        proc = sp.Popen([ntemu, '--log', '0', client, mode],
-                        env=env, stdout=log, stderr=sp.STDOUT)
+        proc = sp.Popen([ntemu, 'exec', '--instance', instance, '--log', '0', client, mode],
+                        stdout=log, stderr=sp.STDOUT)
     children.append(proc)
     return proc
 
@@ -81,15 +82,16 @@ def finish(proc):
         raise RuntimeError((work / proc.args[-1]).read_text())
 
 def cold(instance, mode, expected):
-    env = dict(os.environ, NTEMU_INSTANCE=str(instance))
-    result = sp.run([ntemu, '--log', '0', client, mode], env=env, timeout=15,
+    result = sp.run([ntemu, 'run', '--instance', instance, '--log', '0', client, mode], timeout=30,
                     stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     if result.returncode or result.stdout != expected + '\n':
         raise RuntimeError(f'cold {mode}: {result.returncode}: {result.stdout}')
     shutdown(instance / 'rootfs')
 
 def shutdown(root):
-    until(lambda: not (root.parent / 'server.sock').exists(), 'server socket cleanup')
+    for name in ('control.sock', 'kernel.sock'):
+        if (root.parent / name).exists():
+            raise RuntimeError(f'leftover socket: {name}')
     failure = root / 'service.failure'
     if failure.exists():
         raise RuntimeError(failure.read_text())
@@ -115,32 +117,46 @@ def lifecycle(instance, stuck):
 
     # Track the actual Linux child, not the server-local Windows PID.
     # Match the PID reported by SCM, not the other PE children (LSASS).
-    pattern = rf'^ntemu --child {service} [0-9]+ ' + re.escape(str(root.resolve())) + ' [0-9]+$'
-    pid = sp.check_output(['pgrep', '-f', pattern], text=True, timeout=5)
-    process = Path('/proc') / str(int(pid))
-    released = time.monotonic()
+    pid = ps(instance, ntemu)[service][1]
+    process = Path('/proc') / str(pid)
     (root / 'renamed').touch()
     finish(observer)
-    until(marker.exists, 'SHUTDOWN delivery')
-    if time.monotonic() - released < .25:
-        raise RuntimeError('SHUTDOWN before idle grace elapsed')
+    time.sleep(.6)
+    if marker.exists() or ps(instance, ntemu)[service][1] != pid:
+        raise RuntimeError('service stopped after last client disconnected')
+    fd = os.pidfd_open(pid)
+    try:
+        released = time.monotonic()
+        with sp.Popen([ntemu, 'shutdown', '--instance', instance]) as stop:
+            try:
+                until(marker.exists, 'SHUTDOWN delivery')
+                if not select.select([fd], [], [], 10)[0]:
+                    raise RuntimeError('service child did not exit')
+                elapsed = time.monotonic() - released
+                if stop.wait(timeout=15):
+                    raise RuntimeError('shutdown failed')
+            finally:
+                if stop.poll() is None:
+                    stop.kill()
+    finally:
+        os.close(fd)
     until(lambda: not process.exists(), 'service child reaped')
-    if stuck and time.monotonic() - released < 2:
+    if stuck and elapsed < 2:
         raise RuntimeError('stuck service exited before forced fallback')
     if marker.read_bytes() != (b'stuck' if stuck else b'grace'):
         raise RuntimeError('wrong SHUTDOWN marker')
     if (root / 'stop.marker').exists():
         raise RuntimeError('STOP sent during shutdown')
-    shutdown(root)
-    # No live service database survives this boundary. Reopen the same instance
-    # through fresh servers to verify the rename, reset state and durable deletion.
-    cold(instance, 'C', 'cold ok')
-    cold(instance, 'X', 'deleted ok')
 
 try:
     shutdown(basic)
     for instance, stuck in ((work / 'grace', False), (work / 'stuck', True)):
-        lifecycle(instance, stuck)
+        with runtime(instance, ntemu=ntemu):
+            lifecycle(instance, stuck)
+        shutdown(instance / 'rootfs')
+        # Reopen through fresh boots to verify rename, reset and durable deletion.
+        cold(instance, 'C', 'cold ok')
+        cold(instance, 'X', 'deleted ok')
 except Exception:
     for failure in work.glob('*/rootfs/service.failure'):
         print(failure.read_text(), file=sys.stderr)

@@ -115,7 +115,7 @@ def run(server, mode, path, *, proxy=None, error=None):
         mode = ('a' if mode.startswith('a') else '') + f'p{proxy.server_port}:' + mode.lstrip('a')
     log = BUILD / f'websocket-{mode}-{path}.log'
     with log.open('wb') as errors:
-        result = subprocess.run([NTEMU, '--log', '3', fixture('websocket'),
+        result = subprocess.run([NTEMU, 'run', '--log', '3', fixture('websocket'),
                                  f'{mode}{server.server_port}/{path}'], env=env, stdout=subprocess.PIPE,
                                 stderr=errors, timeout=55)
     if error:

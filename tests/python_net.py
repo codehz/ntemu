@@ -27,7 +27,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
 
 with log.open('wb') as errors:
     try:
-        result = subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_PY_LOG', '0'),
+        result = subprocess.run([NTEMU, 'run', '--log', os.environ.get('NTEMU_PY_LOG', '0'),
                                  str(exe), '-u', script, *host], stdout=subprocess.PIPE, stderr=errors, timeout=20)
     except subprocess.TimeoutExpired:
         raise SystemExit(f'Python guest timed out; see {log}')

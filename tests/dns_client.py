@@ -70,7 +70,7 @@ def run():
         sock.settimeout(0.1)
         counts = Counter()
         env = dict(os.environ, NTEMU_INSTANCE=instance)
-        cmd = [build / 'ntemu', '--log', '0', build / 'tests/dns_client.exe']
+        cmd = [build / 'ntemu', 'run', '--log', '0', build / 'tests/dns_client.exe']
         with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True) as app:
             deadline = time.monotonic() + 25
             try:

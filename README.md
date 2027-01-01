@@ -16,13 +16,26 @@ python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
 cmake -S . -B build -G Ninja
 cmake --build build
 
-./build/ntemu --log 0 build/tests/hello.exe
-./build/ntemu --log 0 'C:\Windows\System32\cmd.exe' /c echo hello world
+./build/ntemu run --ephemeral --root rootfs --log 0 build/tests/hello.exe
+./build/ntemu run --ephemeral --root rootfs --log 0 'C:\Windows\System32\cmd.exe' /c echo hello world
 ```
 
-两条命令都应输出 `hello world` 并返回 0。前者运行仓库构建的测试程序，后者运行镜像中的原版 `cmd.exe`。有图形环境时，可用 `./build/ntemu notepad.exe` 打开记事本。
+两条命令都应输出 `hello world` 并返回 0。前者运行仓库构建的测试程序，后者运行镜像中的原版 `cmd.exe`。每次都从只读模板 `rootfs` 创建临时实例，结束后清理。临时实例不会撤销对宿主文件的修改。
 
-`rootfs` 是只读安装模板。首次运行会创建可写实例；切换 `--instance DIR` 即可隔离 `C:` 和注册表，无需重新提取镜像。默认位置、重置和旧数据说明见[实例隔离](docs/usage.md#实例隔离)。
+要保留 `C:` 和注册表，创建一次持久实例。下面在终端 A 前台启动运行时，在终端 B 启动程序，结束后显式关机：
+
+```bash
+# 终端 A
+./build/ntemu instance create --instance .work/demo --root rootfs
+./build/ntemu-runtime --instance .work/demo
+
+# 终端 B（等待 Runtime ready:）
+./build/ntemu exec --instance .work/demo --env GREETING=hello cmd.exe /c set GREETING
+./build/ntemu exec --instance .work/demo notepad.exe  # 需要图形环境
+./build/ntemu shutdown --instance .work/demo
+```
+
+也可以用[命名配置和 systemd 用户套接字](docs/usage.md#命名配置)按需启动。配置好 `default` 后，`ntemu exec notepad.exe` 即可连接；其他配置用 `ntemu exec --profile NAME notepad.exe`。只需独占运行一次且保留数据时，用 `ntemu run --instance DIR PROGRAM`，不要同时启动常驻运行时。
 
 ## 文档
 

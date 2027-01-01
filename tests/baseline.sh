@@ -18,11 +18,9 @@ from pathlib import Path
 phase, binary = sys.argv[1:]
 instance = os.fsencode('NTEMU_INSTANCE=' + os.environ['NTEMU_INSTANCE'])
 
-# Count live same-instance processes whose cmdline names this binary (including
-# the server's short argv[0] 'ntemu'). Verify exe to exclude shell/helper
-# arguments. Sample only before launch or after foreground guests are reaped.
+# Account for the CLI and both companion binaries after foreground reap.
 def matches(proc, args):
-    return bool(args[0]) and (proc / 'exe').samefile(binary)
+    return bool(args[0]) and any((proc / 'exe').samefile(binary + suffix) for suffix in ('', '-runtime', '-host'))
 
 for pid in (os.getpid(), os.getppid()):
     proc = Path('/proc') / str(pid)
@@ -41,7 +39,7 @@ def sample():
         except (OSError, IndexError):
             continue  # process exited or inaccessible
     # The server binds via a directory fd; /proc/net/unix need not show the absolute path.
-    sock = Path(os.environ['NTEMU_INSTANCE']) / 'server.sock'
+    sock = Path(os.environ['NTEMU_INSTANCE']) / 'kernel.sock'
     return (len(commands), int(sock.is_socket())), commands
 
 starting = phase == 'start'
@@ -84,7 +82,7 @@ account start
 
 unset NTEMU_SCM_ROLE
 rc=0
-out=$("$ntemu" --log 0 "$b/tests/scm_observe.exe") || rc=$?
+out=$("$ntemu" run --log 0 "$b/tests/scm_observe.exe") || rc=$?
 if [ -z "$out" ]; then rc=2; fi
 printf '%s\n' "$out" | LC_ALL=C sort -k1,1
 printf '%s\n' "$out" | awk '{
@@ -123,7 +121,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
     thread.start()
     try:
         url = f'http://127.0.0.1:{server.server_port}/proxy.pac'
-        result = subprocess.run([sys.argv[1], '--log', '0', sys.argv[2], url],
+        result = subprocess.run([sys.argv[1], 'run', '--log', '0', sys.argv[2], url],
                                 stdout=subprocess.PIPE, text=True, timeout=15)
         summary = ' '.join(result.stdout.splitlines())[:120]
         print(f'winhttp:{summary} exit={result.returncode}')

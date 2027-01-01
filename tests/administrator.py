@@ -1,30 +1,22 @@
-"""New instances log on without a setup command. Existing instances never reset accounts."""
+"""New instances log on without setup. Existing instances never reset accounts."""
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 
 from paths import NTEMU, fixture
+from runtime import runtime
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     first, second = root / 'first', root / 'second'
     env = dict(os.environ, NTEMU_INSTANCE=str(first), XDG_STATE_HOME=str(root / 'state'))
 
-    def shutdown(*instances):
-        # Session 0 workers may still be opening files after the last client exits.
-        deadline = time.monotonic() + 10
-        while any((instance / 'server.sock').exists() for instance in instances):
-            if time.monotonic() >= deadline:
-                raise RuntimeError('Administrator test servers did not shut down')
-            time.sleep(.05)
-
-    def query(instance=None, *, child=False, reject=False, default=False):
+    def query(instance=None, *, child=False, reject=False, default=False, live=False):
         settings = env.copy()
         if default:
             del settings['NTEMU_INSTANCE']
-        args = [NTEMU, '--log', '0']
+        args = [NTEMU, 'exec' if live else 'run', '--log', '0']
         if instance:
             args.extend(['--instance', instance])
         exe = fixture('administrator')
@@ -32,52 +24,59 @@ with tempfile.TemporaryDirectory() as work:
             args.extend(['cmd.exe', '/d', '/c', 'Z:' + str(Path(exe).resolve()).replace('/', '\\')])
         else:
             args.append(exe)
-        result = subprocess.run(args, env=settings, stdout=subprocess.PIPE, timeout=25)
+        result = subprocess.run(args, env=settings, stdout=subprocess.PIPE, timeout=45)
         if reject:
-            assert result.returncode == 70 and not result.stdout, result.returncode
+            assert result.returncode == 70 and not result.stdout, result
         else:
-            assert result.returncode == 0 and result.stdout.strip() == b'enabled', result.stdout
+            assert result.returncode == 0 and result.stdout.strip() == b'enabled', result
 
     query(default=True)
     default, = (root / 'state/ntemu/instances').iterdir()
-    shutdown(default)
+    assert (default / 'login.key').is_file() and not first.exists()
     query()
-    shutdown(first)
     second.mkdir()
     query(second)
-    query(first)
-    query(first, child=True)
-    for instance in (first, second):
-        assert (instance / 'login.key').stat().st_mode & 0o777 == 0o600
-        assert (instance / 'rootfs/Users/Administrator/Documents').is_dir()
-        assert not (instance / 'login.pending').exists()
+    with runtime(first, env=env):
+        query(first, live=True)
+        query(first, child=True, live=True)
+        for instance in (first, second):
+            assert (instance / 'login.key').stat().st_mode & 0o777 == 0o600
+            assert (instance / 'rootfs/Users/Administrator/Documents').is_dir()
+            assert not (instance / 'login.pending').exists()
 
-    # Even a warm server must not let a launcher use invalid account metadata.
-    sid = first / 'account.sid'
-    socket = first / 'server.sock'
-    identity = socket.stat().st_ino
-    sid.rename(first / 'saved.sid')
+        # A competing boot must still validate account metadata. Exec uses
+        # the account already authenticated by the running instance.
+        sid = first / 'account.sid'
+        socket = first / 'control.sock'
+        identity = socket.stat().st_ino
+        saved = sid.rename(first / 'saved.sid')
+        sid.write_bytes(bytes(28))
+        attempt = subprocess.run([Path(NTEMU).with_name('ntemu-runtime'), '--instance', first],
+                                 env=env, capture_output=True, timeout=10)
+        assert attempt.returncode == 70 and b'invalid Administrator account SID' in attempt.stderr, attempt
+        assert socket.stat().st_ino == identity
+        saved.replace(sid)
+        query(first, live=True)
+
+    # Reject the malformed SID even without an existing owner's lock.
+    saved = sid.rename(first / 'saved.sid')
     sid.write_bytes(bytes(28))
     query(first, reject=True)
-    assert socket.stat().st_ino == identity
-    (first / 'saved.sid').replace(sid)
+    saved.replace(sid)
 
-    # Each attempt uses a fresh server. Never repair missing login material,
+    # Each run owns a fresh boot. Never repair missing login material,
     # silently fall back to a different desktop or modify another instance.
-    shutdown(first, second)
     key = second / 'login.key'
-    key.write_bytes(os.urandom(32))
+    invalid = os.urandom(32)
+    key.write_bytes(invalid)
     for _ in range(2):
         query(second, reject=True)
-        shutdown(second)
+        assert key.read_bytes() == invalid
     key.unlink()
     query(second, reject=True)
-    shutdown(second)
     assert not key.exists()
     (second / 'account.sid').unlink()
     query(second, reject=True)
-    shutdown(second)
     assert not key.exists() and not (second / 'account.sid').exists()
     query(first)
-    shutdown(first)
     assert not key.exists() and not (second / 'account.sid').exists()

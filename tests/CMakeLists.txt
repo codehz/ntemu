@@ -41,6 +41,16 @@ endfunction()
 include(host.cmake)
 include(regular.cmake)
 
+foreach(scenario boot launch profile)
+    nt_scenario(runtime.${scenario} LABELS runtime INPUTS guest_hello guest_hello_exit guest_sleep TIMEOUT 90
+        COMMAND "${Python3_EXECUTABLE}" tests/runtime_${scenario}.py)
+endforeach()
+find_program(SOCKET_ACTIVATE systemd-socket-activate)
+if(NTEMU_HAVE_SYSTEMD AND SOCKET_ACTIVATE)
+    nt_scenario(runtime.activation LABELS runtime INPUTS guest_hello_exit TIMEOUT 60
+        COMMAND "${Python3_EXECUTABLE}" tests/runtime_activation.py)
+endif()
+
 set(available_suites system desktop wayland network python soak toolchain upstream)
 list(REMOVE_DUPLICATES NTEMU_SUITES)
 foreach(suite IN LISTS NTEMU_SUITES)

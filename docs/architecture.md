@@ -1,6 +1,6 @@
 # 运行时架构
 
-一个 Windows 应用对应一个执行原生 PE 的 Linux 进程。应用进程负责地址空间和调用现场；kernel server 负责多个进程必须一致观察的状态。两者来自同一个 `ntemu` 可执行文件，但不共享地址空间。
+一个 Windows 应用对应一个执行原生 PE 的 Linux 宿主进程。`ntemu` 是命令行客户端，`ntemu-runtime` 运行 kernel server 并监管宿主，`ntemu-host` 执行应用或承担系统宿主职责。应用进程负责地址空间和调用现场；kernel server 负责多个进程必须一致观察的状态。
 
 ```mermaid
 flowchart TB
@@ -24,12 +24,12 @@ flowchart TB
 
 ## 一次程序启动
 
-1. [入口](../src/main.cpp)从安装模板选择或创建[持久实例](../src/fs/instance.cpp)，再解析程序路径、命令行和工作目录，初始化地址空间与信号处理。[Kernel Client](../src/client/kernel_client.cpp)连接或自动拉起 server，登记 NT 进程与初始线程。
+1. [CLI](../src/cli/main.cpp) 通过控制套接字提交启动请求和标准流。`run` 独占运行一次；`exec` 连接手动启动或由 [systemd 按需激活](usage.md#systemd-用户套接字激活)的运行时。[运行时](../src/server/main.cpp)独占实例并[启动宿主](../src/server/launch.cpp)。[宿主](../src/host/main.cpp)建立自己的地址空间和信号处理现场，通过 [Kernel Client](../src/client/kernel_client.cpp) 与同一 server 通信。
 2. [引导代码](../src/boot/boot.cpp)使用 [PE 映射器](../src/memory/image.cpp)装入 `ntdll.dll` 和 EXE，构造共享数据页、PEB、TEB、进程参数、NLS 数据及初始寄存器。`GS` 指向 TEB，`FS` 继续服务于 Linux TLS。
 3. `LdrInitializeThunk` 由 Windows 自己执行，负责加载依赖、解析 API Set、调用 DLL 初始化代码。`NtContinue` 恢复上下文，进入 `RtlUserThreadStart`。结构布局和定位加载失败的线索见 [ABI 参考](reference.md)。
 4. 每个 guest 线程都启用 Syscall User Dispatch。Windows 代码执行 `syscall` 时，[陷阱处理器](../src/runtime/trap.cpp)从 `SIGSYS` 的保存现场取参数，[分发器](../src/runtime/syscall.cpp)调用对应入口。普通返回写回 `RAX`；继续执行、异常分发等路径可替换整个上下文。
 
-`NtCreateUserProcess` 创建的子进程通过 `--child` 附着到同一实例，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。`\Device\ConDrv` 请求由[控制台子系统](../src/console/)与独立 console host 处理。
+`NtCreateUserProcess` 创建的子进程附着到同一运行时，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。`\Device\ConDrv` 请求由[控制台子系统](../src/console/)与独立 console host 处理。
 
 ## 状态由谁维护
 
@@ -37,12 +37,14 @@ flowchart TB
 | --- | --- | --- |
 | Installation | 只读 Windows 文件和原始 hive 模板 | 实例首次创建时取快照。模板后续变更不回灌到已有实例 |
 | Instance | 可写 `rootfs/` 和独立的 `registry/` | 实例由目录实际路径标识，绑定安装模板。[注册表 worker](../src/server/registry_worker.cpp) 以实例快照中的原生 hive 为基线 |
-| kernel server | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | 独占实例，通过实例内的 `server.sock` 通信。握手核对 `C:` 实际路径、信任根、协议和 ABI；进程内新连接还要匹配原 server ID |
+| kernel server | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | 独占实例，通过 `kernel.sock` 处理内核 RPC。握手核对 `C:` 实际路径、信任根、协议和 ABI；进程内新连接还要匹配原 server ID |
 | Windows Session | 命名对象目录、窗口站、桌面、消息队列、输入、CSR | 服务使用 Session 0，交互程序使用 Session 1；不是任意数量的登录会话。见[用户态服务](services.md) |
 | 进程与线程 | VM、PEB/TEB、本地句柄、回调、APC、挂起的 I/O | guest 指针在所属进程验证和使用，不能让 server 直接解引用；线程各有自己的客户端连接 |
 | 共享对象 | [ObjectStore](../src/server/server_state.hpp)跟踪进程引用和内核持有的引用 | [本地句柄槽](../src/client/handle_table.cpp)、server 对象 ID、宿主 fd 和 C++ 对象的生存期不同。复制、继承、关闭和最后释放不是同一操作 |
 
 ## 跨进程请求与等待
+
+启动和管理命令使用实例的 `control.sock` 或 `$XDG_RUNTIME_DIR/ntemu/NAME.sock`，不要把控制连接当作内核 RPC。共享运行时不会因最后一个 CLI 退出而停止，需显式关机。
 
 客户端通过 Unix `SOCK_SEQPACKET` 发送请求，`SCM_RIGHTS` 传递 fd。操作号和报文边界见[协议](../src/common/protocol.hpp)，进程、继承和句柄的双端编解码见 [wire](../src/wire/)。修改协议时保持已有操作号，核对双方字段顺序、长度、状态和 fd 归属。不要把本地句柄值直接当作服务端对象 ID，也不要在实例切换后重放有副作用的请求。
 
@@ -52,7 +54,7 @@ flowchart TB
 
 - [完成逻辑](../src/io/file_completion.cpp)区分未受理、即时完成和挂起，不能只看 `NT_SUCCESS`。挂起时固定通知目标，完成时写入 IOSB，再按策略通知事件、APC 或 IOCP；不能在完成线程重新解释可能已复用的句柄。取消请求不表示原请求已完成。
 - [退出提交](../src/server/server_core.cpp)区分请求终止、提交退出码、清理和唤醒。线程退出先释放窗口与队列、遗弃持有的 mutex，再唤醒等待者。进程清理先释放映射、锁、管道等引用，再唤醒进程等待者。其他进程仍可持有已退出对象的句柄。
-- 要检查退出后的引用，在新实例启动前把 `NTEMU_SERVER_STATS` 设为一个**尚不存在**的 TSV 文件路径。每行对应一次进程清理采样，不是 server 空闲退出快照。`process_refs` 和 `kernel_pins` 分开计数；`staged` 是尚未物化的槽，`ref_mismatches` 用于查引用对账差异。回归入口见[测试指南](testing.md#选择专项)。
+- 要检查退出后的引用，在手动启动 `ntemu-runtime --instance DIR` 前把 `NTEMU_SERVER_STATS` 设为一个**尚不存在**的 TSV 文件路径。每行对应一次进程清理采样，不是关机快照。`process_refs` 和 `kernel_pins` 分开计数；`staged` 是尚未物化的槽，`ref_mismatches` 用于查引用对账差异。回归入口见[测试指南](testing.md#选择专项)。
 
 ## 窗口与显示
 

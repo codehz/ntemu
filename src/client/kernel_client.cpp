@@ -513,22 +513,6 @@ u64 KernelClient::allocate_luid() {
     return next++;
 }
 
-NTSTATUS KernelClient::ensure_desktop(bool account_only) {
-    for (;;) {
-        int fd = -1;
-        std::vector<u8> rsp;
-        call(account_only ? Op::EnsureAccount : Op::EnsureDesktop, {}, rsp, -1, &fd);
-        BufIn in(rsp);
-        auto status = in.r32();
-        if (fd < 0) return in.ok && status != st::PENDING ? status : st::UNSUCCESSFUL;
-        pollfd p{fd, POLLIN, 0};
-        int n;
-        do n = ::poll(&p, 1, 15000); while (n < 0 && errno == EINTR);
-        ::close(fd);
-        if (n <= 0 || !(p.revents & POLLIN)) return st::UNSUCCESSFUL;
-    }
-}
-
 NTSTATUS KernelClient::bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects) {
     proto::BufOut out;
     out.raw(package.sid().data(), package.sid().size());

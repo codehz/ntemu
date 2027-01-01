@@ -6,9 +6,9 @@ ntemu runs unmodified x86_64 Windows PE programs and Microsoft DLLs directly in 
 
 ## Architecture & Data Flow
 
-1. `src/main.cpp` initializes path resolution, virtual memory and traps. `src/boot/boot.cpp` maps ntdll and the executable, builds the PEB, TEB and process parameters, then enters ntdll’s `LdrInitializeThunk`. Guest GS points to the TEB; FS remains Linux TLS.
+1. `src/cli/main.cpp` handles `ntemu` commands. `ntemu-runtime` (`src/server/main.cpp`) owns the instance and launches `ntemu-host` (`src/host/main.cpp`). `src/boot/boot.cpp` maps ntdll and the executable, builds the PEB, TEB and process parameters, then enters ntdll’s `LdrInitializeThunk`. Guest GS points to the TEB; FS remains Linux TLS.
 2. Linux Syscall User Dispatch raises `SIGSYS` for guest syscalls. `src/runtime/trap.cpp` passes the saved context to `src/runtime/syscall.cpp`. Follow this implementation over older seccomp descriptions.
-3. The client owns mappings, handles and file I/O. The auto-started server owns shared names, waits, process/thread IDs and file sharing rules. Each thread makes synchronous Unix socket requests; the server uses a poll loop. A wait can block the caller without blocking the server.
+3. The client owns mappings, handles and file I/O. The runtime owns shared names, waits, process/thread IDs and file sharing rules. Keep CLI control traffic separate from per-thread kernel RPC (`kernel.sock`). The server uses epoll; a wait can block the caller without blocking the server.
 
 ## Key Directories
 
@@ -24,14 +24,18 @@ cmake -S . -B build -G Ninja
 cmake --build build              # build/ntemu, host tests and required fixtures
 # First run only, if rootfs/ is missing:
 python3 scripts/extract_rootfs.py --iso /path/to/windows11-x64.iso
-./build/ntemu --log 2 build/tests/hello.exe
-./build/ntemu 'C:\Windows\System32\cmd.exe' /c echo hello world
+./build/ntemu run --ephemeral --root rootfs --log 2 build/tests/hello.exe
+./build/ntemu run --ephemeral --root rootfs --log 0 'C:\Windows\System32\cmd.exe' /c echo hello world
 ctest --test-dir build --output-on-failure
 ctest --test-dir build -L '^guest$'
 cmake --build build --target clean
 ~~~
 
-Use `--root DIR` or `NTEMU_ROOT` for a nondefault root. Use `--log 0` for output checks, `2` for syscall traces and `3` for object, file and memory detail. No lint target exists; review `-Wall -Wextra` diagnostics.
+For persistent state, use `ntemu instance create --instance DIR --root DIR` once. `ntemu run --instance DIR PROGRAM` owns the instance exclusively for one run. For shared launches start `ntemu-runtime --instance DIR` in the foreground, wait for readiness, then use `ntemu exec --instance DIR --env KEY=VALUE PROGRAM` and `ntemu shutdown --instance DIR`. Do not wait for idle exit.
+
+Alternatively use `ntemu-runtime --profile NAME` or systemd user socket activation (`ntemu@NAME.socket`), then `ntemu exec --profile NAME PROGRAM`. Bare `exec` selects profile `default`. Profiles clear inherited `NTEMU_*`, proxy and CA overrides; see `src/common/profile.cpp` and `docs/usage.md`. Use isolated instances for tests, not the user's default profile.
+
+Use `--log 0` for output checks, `2` for syscall traces and `3` for object, file and memory detail. Check runtime stderr or direct guest logs to `--trace FILE`. No lint target exists; review `-Wall -Wextra` diagnostics.
 
 ## Code Conventions & Common Patterns
 

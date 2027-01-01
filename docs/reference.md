@@ -218,7 +218,7 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 
 ### 进程初始化阶段加载器会做什么
 
-以下是交互会话中观察到的典型顺序，可用 `./build/ntemu --log 2 build/tests/hello.exe` 对照。探测项会随程序和 DLL 变化。
+以下是交互会话中观察到的典型顺序，可用 `./build/ntemu run --ephemeral --root rootfs --log 2 build/tests/hello.exe` 对照。探测项会随程序和 DLL 变化。
 
 1. ntdll 读 PEB/ProcessParameters，调用 `NtQueryPerformanceCounter`、多次 `NtProtectVirtualMemory`
    （只读页临时改为 RW 再改回）、`NtQueryVirtualMemory(MemoryImageInformation=6)`。

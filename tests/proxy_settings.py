@@ -4,6 +4,7 @@ import os
 import subprocess
 import threading
 from paths import BUILD, NTEMU, fixture
+from runtime import runtime
 from with_session import private_instance
 from with_template import with_hosts
 
@@ -40,11 +41,12 @@ with endpoint(b'P') as proxy, endpoint(b'D') as origin, private_instance() as in
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
     env['NTEMU_INSTANCE'] = instance
-    command = [NTEMU, '--log', '3', fixture('proxy_settings')]
-    with open(BUILD / 'proxy-settings.log', 'wb') as log:
+    command = [NTEMU, 'exec', '--instance', instance, '--log', '3',
+               '--trace', BUILD / 'proxy-settings.trace', fixture('proxy_settings')]
+    env.update(http_proxy='http://127.0.0.1:1', no_proxy='*')
+    with runtime(instance, env=env), open(BUILD / 'proxy-settings.log', 'wb') as log:
         subprocess.run([*command, f's{port}:{target}'], stderr=log, env=env, timeout=20, check=True)
-        # A guest profile must win over the process-local Linux default.
-        env.update(http_proxy='http://127.0.0.1:1', no_proxy='*')
+        # The guest profile must win over the runtime's Linux default.
         result = subprocess.run([*command, f'{port}:{target}'], stdout=subprocess.PIPE,
                                 stderr=log, env=env, timeout=20)
     if result.returncode:

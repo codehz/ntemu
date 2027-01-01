@@ -43,7 +43,7 @@ bool parse_launch(const control::Packet& packet, LaunchSpec& out) {
     auto log = field();
     auto end = log.data() + log.size();
     auto [ptr, ec] = std::from_chars(log.data(), end, spec.log);
-    if (ec != std::errc{} || ptr != end || spec.log < 0) return false;
+    if (ec != std::errc{} || ptr != end || spec.log < 0 || spec.log > 3) return false;
     auto cwd = field();
     if (cwd.empty()) return false;
 

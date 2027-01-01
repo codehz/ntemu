@@ -12,14 +12,16 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ntemu-life.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 python3 "$(dirname "$0")/with_template.py" --file "$dir/scm_lifecycle.exe" --file "$dir/autoproxy.exe" \
-    --file "$support/epm_resolve.exe" --file "$support/gate.exe" -- python3 -u - "$tmp" "$b/ntemu" "$support" <<'PY'
+    --file "$support/epm_resolve.exe" --file "$support/gate.exe" -- python3 -u - "$tmp" "$b/ntemu" "$support" "$(dirname "$0")" <<'PY'
 import os, re, signal, socket, subprocess, sys, time
 import http.server, select, shutil, threading
 from contextlib import contextmanager, ExitStack
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-tmp, binary, support = sys.argv[1:]
-root = Path(os.environ['NTEMU_ROOT'])
+tmp, binary, support, tests = sys.argv[1:]
+sys.path.insert(0, tests)
+from runtime import ps, runtime as foreground
+
 base = Path(tmp).resolve()
 children = []
 failed = False
@@ -30,35 +32,35 @@ def check(condition, detail):
         raise RuntimeError(detail)
 
 
-def processes():
-    result = {}
-    for p in Path('/proc').glob('[0-9]*'):
-        try:
-            if not (p / 'exe').samefile(binary):
-                continue
-            args = (p / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
-            env = dict(x.split(b'=', 1) for x in (p / 'environ').read_bytes().split(b'\0') if b'=' in x)
-            kind = 'guest'
-            if env.get(b'NTEMU_INSTANCE') != os.fsencode(instance):
-                continue
-            if args[1:2] == [b'--server']:
-                kind = 'server'
-            elif args[1:2] == [b'--child']:
-                kind = ('PE', args[2].decode())
-            if args[0]:
-                result[int(p.name)] = kind
-        except (OSError, IndexError):
-            continue
-    return result
-
-
 def hosts():
-    result = {}
-    for pid, key in processes().items():
-        if isinstance(key, tuple):
-            check(key not in result, f'duplicate host {key}')
-            result[key] = pid
-    return result
+    return {('PE', str(pid)): host for pid, (_, host, _) in ps(instance, binary).items() if host}
+
+
+@contextmanager
+def boot(*, contenders=1, crash=False):
+    global owner
+    with ExitStack() as stack:
+        with foreground(instance, ntemu=binary, contenders=contenders,
+                        expected_exit=-signal.SIGKILL if crash else 0) as owner:
+            yield
+            # death() pins children before SIGKILL; normal shutdown starts here.
+            pinned = [] if crash else pin_children(stack)
+        for fd in pinned:
+            exited(fd)
+        check(not any(path.exists() for path in endpoints), 'runtime left listeners')
+
+
+def pin_children(stack):
+    direct = Path(f'/proc/{owner.pid}/task/{owner.pid}/children').read_text().split()
+    pinned = []
+    for pid in direct:
+        try:
+            fd = os.pidfd_open(int(pid))
+        except ProcessLookupError:
+            continue
+        stack.callback(os.close, fd)
+        pinned.append(fd)
+    return pinned
 
 
 def states(output):
@@ -81,9 +83,10 @@ def demanded(keys, service_pid, group):
 
 
 def one(kind):
-    found = [pid for pid, item in processes().items() if item == kind]
-    check(len(found) == 1, f'{kind} pids={found}')
-    return found[0]
+    if kind == 'server':
+        check(owner.poll() is None, 'runtime exited early')
+        return owner.pid
+    return hosts()[kind]
 
 
 @contextmanager
@@ -113,28 +116,6 @@ def kill(kind):
     return pid
 
 
-def counts():
-    return len(processes()), int(endpoint.is_socket())
-
-
-def settle():
-    start = time.monotonic()
-    previous = None
-    # 300ms idle grace, 3s for SCM and two 500ms host deadlines, then
-    # two consecutive empty samples. Allow for the supervisor's 50ms ticks.
-    for step in range(51):
-        time.sleep(max(0, start + step / 10 - time.monotonic()))
-        current = counts()
-        if step >= 2 and previous == current == (0, 0):
-            return f'procs:start=0 procs:end=0 listeners=0 settled={step*100}ms'
-        previous = current
-    raise RuntimeError(f'procs:start=0 procs:end={current[0]} listeners={current[1]} settle timeout')
-
-
-def environment():
-    return dict(os.environ, NTEMU_ROOT=str(root), NTEMU_INSTANCE=str(instance))
-
-
 def launch(role='1', stderr=None, *, url=None, gate=None):
     if url:
         args = [r'C:\autoproxy.exe', url]
@@ -144,8 +125,8 @@ def launch(role='1', stderr=None, *, url=None, gate=None):
         args = [r'C:\scm_lifecycle.exe', '-' + role] if role else [r'C:\epm_resolve.exe']
     log = Path(tmp) / str(len(children))
     with log.open('wb') as out:
-        p = subprocess.Popen([binary, '--root', str(root), '--log', '0', *args], stdout=out, stderr=stderr,
-                             env=environment())
+        p = subprocess.Popen([binary, 'exec', '--instance', instance, '--log', '0', *args],
+                             stdout=out, stderr=stderr)
     children.append((p, log))
     return p, log
 
@@ -225,39 +206,19 @@ def trigger():
 
 @contextmanager
 def session():
-    # Keep a non-SCM client connected until every assertion on this generation
-    # has completed. An explicit private server gives us its own host trace.
-    trace = Path(tmp) / 'server.log'
-    release = drive / 'release.anchor'
-    release.unlink(missing_ok=True)
-    with trace.open('wb') as log:
-        server = subprocess.Popen([binary, '--server', instance, root], stderr=log,
-                                  env=dict(environment(), NTEMU_LOG='3'))
-    anchor = None
-    try:
-        until(lambda: server.poll() is not None or endpoint.is_socket(), 'server socket')
-        check(server.poll() is None, 'server failed to start')
-        anchor = launch('A')
-        until(lambda: anchor[0].poll() is not None or 'holding anchor' in anchor[1].read_text(), 'anchor')
-        check(anchor[0].poll() is None and one('server') == server.pid, 'lost private server')
+    with boot():
+        release = drive / 'release.anchor'
+        release.unlink(missing_ok=True)
+        anchor = holding('A')
         resolve()
-        match = re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', trace.read_bytes())
-        check(match, 'no services.exe reservation')
-        manager = ('PE', match[1].decode())
+        scm, = (pid for pid, (_, _, image) in ps(instance, binary).items()
+                if PureWindowsPath(image).name.lower() == 'services.exe')
+        manager = ('PE', str(scm))
         with pin(manager) as fd:
             yield manager, fd
-        check(server.poll() is None and anchor[0].poll() is None, 'generation ended early')
+        check(owner.poll() is None and anchor[0].poll() is None, 'generation ended early')
         release.touch()
         finish(anchor)
-        check(server.wait(timeout=10) == 0, 'server shutdown failed')
-    finally:
-        if anchor and anchor[0].poll() is None:
-            anchor[0].kill()
-            anchor[0].wait(timeout=2)
-        if server.poll() is None:
-            server.kill()
-            server.wait(timeout=5)
-    settle()
 
 
 def resolve():
@@ -450,8 +411,6 @@ def wsplit():
             after = hosts()
             check(restarted == dict(group, winhttp=('PE', new)) and local not in after and ('PE', new) in after and
                   not select.select([fd], [], [], 0)[0] and
-                  # The manager is pinned above. Its leader may have exited,
-                  # making /proc/<pid>/exe unavailable while RPC threads live.
                   all(after.get(key) == initial[key] for key in group.values()),
                   f'hosts={initial}->{after}')
             pac('after')
@@ -461,56 +420,64 @@ def wsplit():
 
 
 def idle():
-    observe()
-    time.sleep(.275)
-    return 'reconnected service_pid=' + observe()
+    first = observe()
+    time.sleep(.6)
+    check(observe() == first, 'service changed during idle interval')
+    return 'reconnected service_pid=' + first
 
 
 def death():
     first, epm = observation()
     running = hosts()
     demanded(set(running), first, epm)
-    server = kill('server')
-    # SIGKILL leaves a stale filesystem entry. Unlike a live listener it
-    # must refuse connections even before the next server reclaims it.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
-        try:
-            probe.connect(str(endpoint))
-        except ConnectionRefusedError:
-            endpoint.unlink()
-        else:
-            raise RuntimeError('listener survived server death')
-    detail = settle()
-    return f'server={server} hosts={sorted(running)} gone; {detail}'
+    with ExitStack() as stack:
+        pinned = pin_children(stack)
+        server = kill('server')
+        for fd in pinned:
+            exited(fd)
+    # SIGKILL leaves stale paths, but neither socket may accept connections.
+    for endpoint in endpoints:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+            try:
+                probe.connect(str(endpoint))
+            except ConnectionRefusedError:
+                endpoint.unlink()
+            else:
+                raise RuntimeError('listener survived runtime death')
+    return f'runtime={server} hosts={sorted(running)} gone'
 
 
 def peer():
-    # The instance server owns the registry. A second client must keep that
-    # same owner alive after the first disconnects, then allow it to exit.
+    # The foreground owner survives both client disconnects.
     anchor = holding('A')
-    owner = one('server')
+    original = one('server')
     with pin('server') as fd:
         job = holding('P')
         (drive / 'release.anchor').touch()
         finish(anchor)
         time.sleep(.6)
         check(job[0].poll() is None, 'peer exited early')
-        check(owner == one('server') and endpoint.is_socket(), 'owner changed')
+        check(original == one('server') and all(p.is_socket() for p in endpoints), 'owner changed')
         finish(job)
-        exited(fd)
-    check(not endpoint.exists(), 'owner left its socket behind')
-    return f'owner={owner} retained past idle grace and shut down'
+        time.sleep(.6)
+        check(not select.select([fd], [], [], 0)[0], 'runtime exited on last disconnect')
+        check(hosts(), 'empty runtime after last disconnect')
+    return f'owner={original} retained after both clients exited'
 
 
 for case in (concurrent, trigger, idle, death, peer, startup, stalled, runtime, split, wsplit):
     name = case.__name__
     instance = base / name
     drive = instance / 'rootfs'
-    endpoint = instance / 'server.sock'
+    endpoints = (instance / 'control.sock', instance / 'kernel.sock')
     try:
-        check(counts() == (0, 0), 'instance already active')
-        print(f'case {name}: pass {case()}')
-        print(f'case {name} no-leftovers: {settle()}')
+        check(not instance.exists(), 'instance already active')
+        if case in (concurrent, trigger, idle, death, peer):
+            with boot(contenders=3 if case is concurrent else 1, crash=case is death):
+                detail = case()
+        else:
+            detail = case()
+        print(f'case {name}: pass {detail}')
         shutil.rmtree(instance)
     except Exception as e:
         failed = True

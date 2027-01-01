@@ -11,7 +11,7 @@ fixtures=$2
 shift 2
 tests=$(dirname "$0")/..
 python3 "$tests/with_template.py" --system32 "$fixtures/shared_service.dll" -- \
-    python3 "$tests/with_session.py" timeout -k 2 40 "$emulator" --log 0 "$fixtures/shared_svchost.exe" "$@" >"$work/output" 2>&1 || rc=$?
+    python3 "$tests/with_session.py" timeout -k 2 40 "$emulator" run --log 0 "$fixtures/shared_svchost.exe" "$@" >"$work/output" 2>&1 || rc=$?
 if [ "$rc" -ne 0 ] || [ "$(cat "$work/output")" != "$expected" ]; then
     echo "FAIL shared svchost (exit $rc)" >&2
     cat "$work/output" >&2

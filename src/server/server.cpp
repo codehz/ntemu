@@ -261,11 +261,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
-        case Op::EnsureAccount:
-        case Op::EnsureDesktop:
-            if (in_fd >= 0) ::close(in_fd);
-            if (in_fd >= 0 || in.n || conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
-            return ensure_desktop(conn, op == Op::EnsureAccount);
+        case Op::SpawnConsole:
+            return spawn_console(conn, in, in_fd);
         case Op::BindPackage: {
             PackageIdentity package{};
             for (auto& byte : package.package_sid) byte = in.r8();
@@ -544,7 +541,7 @@ void request_stop(int) {
 }
 }  // namespace
 
-int run_server(const InstancePaths& paths, bool account_only, int listener) {
+int run_server(const InstancePaths& paths, const std::string& profile, bool account_only, int listener, int private_fd) {
     const auto& [root, registry, directory, provisioning] = paths;
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
@@ -555,7 +552,9 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
         int dir, lock = -1, listener = -1;
         bool bound = false;
         int control_fd = -1;
-        ~Publication() {
+        ~Publication() { release(); }
+        void release() {
+            if (dir < 0) return;
             if (control_fd >= 0) {
                 ::close(control_fd);
                 ::unlinkat(dir, control::socket_name, 0);
@@ -563,7 +562,8 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
             if (listener >= 0) ::close(listener);
             if (bound) ::unlinkat(dir, server_socket, 0);
             if (lock >= 0) ::close(lock);
-            if (dir >= 0) ::close(dir);
+            ::close(dir);
+            dir = -1;
         }
     } publication{::open(directory.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
     if (publication.dir < 0) return 1;
@@ -575,16 +575,17 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
     }
 
     struct stat st{};
-    if (!::fstatat(publication.dir, server_socket, &st, AT_SYMLINK_NOFOLLOW)) {
-        if (!S_ISSOCK(st.st_mode) || ::unlinkat(publication.dir, server_socket, 0)) return 1;
-    } else if (errno != ENOENT) return 1;
+    for (const char* name : {server_socket, control::socket_name}) {
+        if (!::fstatat(publication.dir, name, &st, AT_SYMLINK_NOFOLLOW)) {
+            if (!S_ISSOCK(st.st_mode) || ::unlinkat(publication.dir, name, 0)) return 1;
+        } else if (errno != ENOENT) return 1;
+    }
     int lfd = publication.listener = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     auto addr = instance_address(publication.dir);
     if (lfd < 0 || ::bind(lfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return 1;
     publication.bound = true;
     if (::fchmodat(publication.dir, server_socket, 0600, 0) || ::listen(lfd, 64)) return 1;
 
-    g_verbose = std::getenv("NTEMU_LOG") ? std::atoi(std::getenv("NTEMU_LOG")) : 0;
     // The broker holds wait objects and sockets for every Session 0 service
     // before the first desktop process starts. A shell's 1024-fd soft limit
     // can be exhausted by autostart alone. Leave the hard limit unchanged.
@@ -596,6 +597,7 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
     }
     auto* srv = new Server();
     srv->system_root = root;
+    srv->profile_name = profile;
     srv->provisioning = provisioning;
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         delete srv;
@@ -638,7 +640,7 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
     bool ready = false, stopping = false;
     int result = 0;
     auto shutdown = [&] {
-        if (!stopping && !account_only) activation::stopping();
+        if (!stopping && !account_only && private_fd < 0) activation::stopping();
         if (stopping) return;
         stopping = true;
         srv->begin_service_shutdown(Clock::now());
@@ -663,9 +665,14 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
         if (!ready && !stopping) {
             auto status = advance_boot();
             if (status == st::SUCCESS && account_only) shutdown();
+            else if (status == st::SUCCESS && private_fd >= 0) {
+                ready = true;
+                srv->start_theme();
+                srv->controls.insert(private_fd);
+                srv->watch_fd(private_fd);
+                if (!control::send(private_fd, control::Op::Ready, 0, srv->instance_id)) shutdown();
+            }
             else if (status == st::SUCCESS) {
-                if (!::fstatat(publication.dir, control::socket_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISSOCK(st.st_mode))
-                    ::unlinkat(publication.dir, control::socket_name, 0);
                 publication.control_fd = control::listen_instance(publication.dir);
                 if (publication.control_fd >= 0) srv->watch_fd(publication.control_fd);
                 if (publication.control_fd < 0) { result = 1; shutdown(); }
@@ -712,6 +719,13 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
                 ++it;
             }
         }
+        // A private Runtime accepts one launch. Its lifetime includes detached
+        // ordinary descendants, but never SCM workers or their helpers.
+        if (private_fd >= 0 && ready && !stopping && !srv->controls.contains(private_fd) &&
+            srv->launches.empty() && std::none_of(srv->guests.begin(), srv->guests.end(), [&](const auto& guest) {
+                auto proc = srv->ss.procs.find(guest.first);
+                return proc != srv->ss.procs.end() && proc->second->workload;
+            })) shutdown();
         if (!srv->services.empty()) {
             running = true;
             next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
@@ -749,6 +763,7 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
                 srv->finish_theme_start(::read(fd, &byte, 1) == 1 && byte == 'R');
                 continue;
             }
+            if (srv->reap_console(fd)) continue;
             if (fd == srv->theme.exit_watch) {
                 srv->finish_theme_start(false);
                 srv->stop_theme();
@@ -852,9 +867,11 @@ int run_server(const InstancePaths& paths, bool account_only, int listener) {
     stop_event = -1;
     ::close(stop);
     srv->stop_theme();
+    srv->consoles.clear();
     srv->stop_font();
     int reply = srv->shutdown_reply;
     delete srv;
+    publication.release();
     if (reply >= 0) {
         control::send(reply, control::Op::Ready);
         ::close(reply);

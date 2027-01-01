@@ -196,8 +196,8 @@ def session(args, dialog, shortcut, restart, samples):
         stack.enter_context(process(env, 'xcompmgr', '-n'))
         until(lambda: conn.get_selection_owner(d.compositor), 'compositor')
         root = Path(env.get('NTEMU_ROOT') or SYSROOT / 'rootfs').resolve()
-        stack.enter_context(process(env, NTEMU, '--server', instance, root))
-        until((instance / 'server.sock').is_socket, 'server startup', timeout=30)
+        stack.enter_context(process(env, NTEMU + '-runtime', '--instance', instance, '--root', root))
+        until((instance / 'control.sock').is_socket, 'runtime startup', timeout=30)
         # Measure the classic toolbar, not the DirectUI picker. Omit the
         # modern prerequisite only in this disposable instance.
         system = instance / 'rootfs/Windows/System32'
@@ -205,7 +205,7 @@ def session(args, dialog, shortcut, restart, samples):
             if dll.name.lower() == 'shellstyle.dll':
                 dll.unlink()
                 break
-        stack.enter_context(process(env, NTEMU, '--log', '0', r'C:\Windows\System32\notepad.exe'))
+        stack.enter_context(process(env, NTEMU, 'exec', '--instance', instance, '--log', '0', r'C:\Windows\System32\notepad.exe'))
         try:
             main = until(lambda: d.named('记事本'), 'Notepad', timeout=30)
             d.tool('windowfocus', main)

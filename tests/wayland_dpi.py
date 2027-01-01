@@ -6,6 +6,7 @@ import subprocess as sp
 import tempfile
 import time
 from paths import NTEMU, fixture
+from runtime import runtime
 
 
 def until(check, label):
@@ -58,8 +59,7 @@ def virtual_pointer(path):
 def run(tmp):
     instance = tmp / 'instance'
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
-               WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='2', NTEMU_DISPLAY='wayland',
-               NTEMU_INSTANCE=str(instance))
+               WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='2', NTEMU_DISPLAY='wayland')
     for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK'):
         env.pop(key, None)
     config = tmp / 'config'
@@ -99,18 +99,15 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
                             return r
 
         trace = tmp / 'wayland.log'
-        with trace.open('w') as log:
-            server = sp.Popen([NTEMU, '--server', instance, str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())],
-                              env=dict(env, WAYLAND_DEBUG='client'), stderr=log)
-        try:
-            until((instance / 'server.sock').is_socket, 'server startup')
+        with pointer, trace.open('w+b') as log, runtime(
+                instance, env=dict(env, WAYLAND_DEBUG='client'), stderr=log):
             for name in ('user_dpi', 'user_dpi_pmv2'):
                 ipc('focus output HEADLESS-1')
                 ipc('output HEADLESS-2 scale 2')
                 out = tmp / name
                 with out.open('w') as f:
-                    guest = sp.Popen([NTEMU, '--log', '0', fixture(name), '96',
-                                      '--interactive'], env=env, stdout=f)
+                    guest = sp.Popen([NTEMU, 'exec', '--instance', instance, '--log', '0',
+                                      fixture(name), '96', '--interactive'], env=env, stdout=f)
                 try:
                     until(lambda: 'DPI ready' in out.read_text(), 'guest startup')
                     until(lambda: surface('HEADLESS-1'), 'initial surface')
@@ -141,9 +138,6 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
                     raise
                 finally:
                     stop(guest)
-        finally:
-            stop(server)
-            pointer.close()
     finally:
         stop(sway)
 

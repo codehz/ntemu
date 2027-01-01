@@ -18,7 +18,7 @@ def private_instance():
         finally:
             # Allow service rundown and final stats writes before removing the tree.
             deadline = time.monotonic() + 10
-            while (instance / 'server.sock').is_socket():
+            while (instance / 'kernel.sock').is_socket():
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f'server did not exit: {instance}')
                 time.sleep(.025)

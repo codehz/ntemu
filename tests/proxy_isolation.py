@@ -1,15 +1,20 @@
 import os
 import subprocess
 from contextlib import ExitStack
+from runtime import runtime
 from with_session import private_instance
 from paths import NTEMU, fixture
 
-with private_instance() as instance, ExitStack() as stack:
+with ExitStack() as stack:
     guests = []
-    for port in (8181, 8282):
+    for port, other in ((8181, 8282), (8282, 8181)):
+        instance = stack.enter_context(private_instance())
         proxy = f'127.0.0.1:{port}'
         env = dict(os.environ, NTEMU_INSTANCE=instance, http_proxy='http://' + proxy, no_proxy='localhost')
-        child = subprocess.Popen([NTEMU, '--log', '0', fixture('proxy_isolation')],
+        stack.enter_context(runtime(instance, env=env))
+        # The exec caller's conflicting settings must not replace boot policy.
+        env['http_proxy'] = f'http://127.0.0.1:{other}'
+        child = subprocess.Popen([NTEMU, 'exec', '--instance', instance, '--log', '0', fixture('proxy_isolation')],
                                  env=env, stdout=subprocess.PIPE, text=True)
         stack.enter_context(child)
         stack.callback(child.kill)

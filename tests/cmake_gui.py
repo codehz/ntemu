@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from paths import BUILD, NTEMU
+from runtime import runtime
 
 
 def windows(path):
@@ -24,17 +25,18 @@ project(Desktop NONE)
 option(SHOW_DETAILS "Include detailed output" OFF)
 '''
     source.write_text(project)
-    env = dict(os.environ, NTEMU_INSTANCE=str(work / 'instance'), NTEMU_DISPLAY='x11')
-    command = [NTEMU, '--log', '0']
-    subprocess.run([*command, tools / 'cmake.exe', '-S', windows(work), '-B', windows(out),
-                    '-G', 'Ninja', '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + windows(ninja)], env=env, check=True)
-    # The CLI seeds only the generator/cache. The GUI must process the new rules.
-    source.write_text(project + '''file(WRITE "${CMAKE_BINARY_DIR}/configured.txt" "${SHOW_DETAILS}")
+    instance = work / 'instance'
+    command = [NTEMU, 'exec', '--instance', instance, '--log', '0']
+    with runtime(instance, env=dict(os.environ, NTEMU_DISPLAY='x11')):
+        subprocess.run([*command, tools / 'cmake.exe', '-S', windows(work), '-B', windows(out),
+                        '-G', 'Ninja', '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + windows(ninja)], check=True)
+        # The CLI seeds only the generator/cache. The GUI must process the new rules.
+        source.write_text(project + '''file(WRITE "${CMAKE_BINARY_DIR}/configured.txt" "${SHOW_DETAILS}")
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated.txt" CONTENT "${SHOW_DETAILS}")
 add_custom_target(desktop_result)
 ''')
-    print(f'{out}: search for show, check SHOW_DETAILS, Configure, Generate, close.', flush=True)
-    subprocess.run([*command, tools / 'cmake-gui.exe', windows(out)], env=env, check=True)
+        print(f'{out}: search for show, check SHOW_DETAILS, Configure, Generate, close.', flush=True)
+        subprocess.run([*command, tools / 'cmake-gui.exe', windows(out)], check=True)
     for marker in ('configured.txt', 'generated.txt'):
         if not (out / marker).is_file() or (out / marker).read_text().strip() != 'ON':
             raise SystemExit(f'Expected {marker} with SHOW_DETAILS enabled')

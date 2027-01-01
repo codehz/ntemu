@@ -12,7 +12,7 @@ if not ninja.is_file():
 
 def build(root, target, code=0):
     directory = 'Z:' + str(root.resolve()).replace('/', '\\')
-    result = subprocess.run([NTEMU, '--log', '0', str(ninja), '-C', directory,
+    result = subprocess.run([NTEMU, 'run', '--log', '0', str(ninja), '-C', directory,
                              '-j2', '-v', target], capture_output=True, timeout=20)
     if result.returncode != code:
         raise SystemExit(f'Ninja exit {result.returncode}: {result.stdout!r} {result.stderr!r}')

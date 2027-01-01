@@ -26,7 +26,7 @@ with http.server.ThreadingHTTPServer((host, 0), Handler) as server, log.open('wb
     thread.start()
     url = f'http://{host}:{server.server_port}/ntemu'
     try:
-        result = subprocess.run([NTEMU, '--log', '3', r'C:\Windows\System32\curl.exe',
+        result = subprocess.run([NTEMU, 'run', '--log', '3', r'C:\Windows\System32\curl.exe',
                                  '-q', '--noproxy', '*', '-fsS', '--max-time', '4', url],
                                 stdout=subprocess.PIPE, stderr=errors, timeout=8)
     except subprocess.TimeoutExpired:

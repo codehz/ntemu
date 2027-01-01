@@ -200,7 +200,7 @@ def guest(client, origin, path, expected, *, prefix='', env=None, exit_code=0):
     origin.requests.clear()
     log = BUILD / f'{client}-policy{"-tls" if env else ""}.log'
     with log.open('wb') as errors:
-        result = subprocess.run([NTEMU, '--log', '3', fixture(client),
+        result = subprocess.run([NTEMU, 'run', '--log', '3', fixture(client),
                                  f'{prefix}{origin.server_port}{path}'], stdout=subprocess.PIPE,
                                 stderr=errors, timeout=10, env=env)
     if (result.returncode, result.stdout) != (exit_code, expected):

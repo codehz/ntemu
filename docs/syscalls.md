@@ -11,7 +11,7 @@ rg -n 'NTSYS\(Nt' src --glob '*.cpp' | sort
 rg -n 'NTSYS\(NtCreateFile\)' src
 ```
 
-`--log 1` 显示从 DLL 解析到的服务数与已绑定数，`ntdll.dll` 和 `win32u.dll` 分开统计。未绑定入口首次调用时告警并返回 `STATUS_NOT_IMPLEMENTED`。已绑定不代表全部参数、信息类和副作用均已实现；需结合 handler 和[回归断言](../tests/regular.cmake)判断。
+`ntemu run --ephemeral --root rootfs --log 1 build/tests/hello.exe` 的诊断日志显示从 DLL 解析到的服务数与已绑定数，`ntdll.dll` 和 `win32u.dll` 分开统计。未绑定入口首次调用时告警并返回 `STATUS_NOT_IMPLEMENTED`。已绑定不代表全部参数、信息类和副作用均已实现；需结合 handler 和[回归断言](../tests/regular.cmake)判断。
 
 ## 文件、目录、设备和映射
 

@@ -624,7 +624,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
         env = default_environment();
-        if (!spec.console_decided) {
+        if (spec.application) {
             auto bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
             if (bytes < 0 || bytes > 128 * 1024) _exit(70);
             std::string overrides(bytes, '\0');
@@ -749,10 +749,6 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
 
 [[noreturn]] void boot(const BootSpec& spec) {
     client().start();
-    if (!ok(client().ensure_desktop())) {
-        logf("fatal: desktop logon failed");
-        _exit(70);
-    }
     auto ids = client().new_process(static_cast<u64>(getpid()), spec.image, spec.cmdline);
     if (!ok(ids.status)) {
         if (ids.status == st::TOO_MANY_OPENED_FILES)
@@ -763,7 +759,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     boot_process(ids, spec, ids.auth, 0, 0, {});
 }
 
-[[noreturn]] void boot_child(u64 pid, u64 auth) {
+[[noreturn]] void boot_child(u64 pid, u64 auth, bool application) {
     auto ap = client().attach_process(pid, auth);
     if (!ok(ap.status)) {
         logf("fatal: child process attach failed (0x%x)", ap.status);
@@ -792,7 +788,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.console_flags = ap.console_flags;
     spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];
-    spec.console_decided = ap.parent_pid || ap.local_system || ap.managed_service;
+    spec.application = application;
+    spec.console_decided = !application;
     spec.managed_service = ap.managed_service;
     if (ap.local_system && !ap.parent_pid && spec.image == u"C:\\Windows\\System32\\ntlogon.exe") {
         spec.image_fd = ::memfd_create("ntemu-logon", MFD_CLOEXEC);

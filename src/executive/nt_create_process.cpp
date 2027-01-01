@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "log.hpp"
 #include <sys/socket.h>
 #include "abi/environment.hpp"
 #include <fcntl.h>
@@ -81,8 +82,8 @@ static int child_environment_fd(u64 env, size_t bytes) {
         ::close(fd);
         return -1;
     }
-    int files[] = {0, 1, 2, fd};
-    bool sent = control::send(pair[0], control::Op::Launch, 0, 0, 0, {}, files);
+    int files[] = {0, 1, 2, fd, diagnostic_fd};
+    bool sent = control::send(pair[0], control::Op::Launch, g_verbose, 0, 0, {}, files);
     ::close(fd);
     ::close(pair[0]);
     if (sent) return pair[1];

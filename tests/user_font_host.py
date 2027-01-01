@@ -9,6 +9,7 @@ import subprocess as sp
 import tempfile
 import time
 from paths import NTEMU, fixture
+from runtime import runtime
 
 ROOT = str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())
 RESULT = struct.Struct('<5I')
@@ -54,55 +55,42 @@ def finish(client):
     require(client.wait(timeout=10) == 0, (client.pid, client.returncode))
 
 
-def hosts(parent):
+def children(pid):
     # A worker thread may have spawned the child. Never enumerate global PIDs.
-    require(parent.poll() is None, f'{parent.pid} exited: {parent.returncode}')
     found = set()
-    for task in Path(f'/proc/{parent.pid}/task').iterdir():
+    for task in Path(f'/proc/{pid}/task').iterdir():
         try:
-            children = (task / 'children').read_text().split()
+            found.update(map(int, (task / 'children').read_text().split()))
         except FileNotFoundError:
             continue
-        for child in children:
-            proc = Path('/proc') / child
-            try:
-                args = (proc / 'cmdline').read_bytes().split(b'\0')
-                if args[1:2] == [b'--font-host']:
-                    env = (proc / 'environ').read_bytes().split(b'\0')
-                    instance = next(v.split(b'=', 1)[1] for v in env if v.startswith(b'NTEMU_INSTANCE='))
-                    require(args[2] == instance + b'/rootfs', args)
-                    require((proc / 'exe').samefile(f'/proc/{parent.pid}/exe'), args)
-                    found.add(int(child))
-            except (FileNotFoundError, ProcessLookupError):
-                continue
     return found
 
 
-def crash(server, pid):
+def crash(hosts, pid):
     fd = os.pidfd_open(pid)
     try:
-        require(hosts(server) == {pid}, 'font host changed before kill')
+        require(hosts() == {pid}, 'font host changed before kill')
         signal.pidfd_send_signal(fd, signal.SIGKILL)
         require(select.select([fd], [], [], 10)[0], 'font host did not die')
         until(lambda: not Path(f'/proc/{pid}').exists(), 'font host not reaped')
     finally:
         os.close(fd)
-    require(not hosts(server), 'host restarted before next request')
+    require(not hosts(), 'host restarted before next request')
 
 
-def regression(server, start):
+def regression(hosts, start):
     a, b, ref_a, ref_b = [start() for _ in range(4)]
     clients = [a, b, ref_a, ref_b]
 
     def shared(expected):
-        actual = hosts(server)
+        actual = hosts()
         require(actual == expected, (actual, expected))
         for client in clients:
-            require(not hosts(client), f'private host under {client.pid}')
+            require(not hosts(client), f'private host under {client.host_pid}')
 
     shared(set())
     wa = sample(a, b'A')
-    old, = hosts(server)
+    old, = hosts()
     wb = sample(b, b'B')
     require(wa[0] != wb[0] and wa[1] != wb[1], (wa, wb))
     shared({old})
@@ -117,8 +105,9 @@ def regression(server, start):
     clients.remove(ref_a)
     parallel(clients, b'W', [wa, wb, wb])
     shared({old})
-    ref_b.kill()
-    require(ref_b.wait(timeout=10) == -signal.SIGKILL, 'reference guest survived kill')
+    signal.pidfd_send_signal(ref_b.host_fd, signal.SIGKILL)
+    require(select.select([ref_b.host_fd], [], [], 10)[0], 'reference guest survived kill')
+    ref_b.wait(timeout=10)
     clients.remove(ref_b)
     parallel(clients, b'W', [wa, wb])
     shared({old})
@@ -131,11 +120,10 @@ def regression(server, start):
         shared({old})
     require(batches[0] == batches[1], ('CJK raster mismatch', batches))
 
-
-    crash(server, old)
+    crash(hosts, old)
     # Rebuild in B,A order so reusing the original numeric IDs cannot work.
     require(sample(b, b'Q') == qb, 'B lost selected font')
-    new, = hosts(server)
+    new, = hosts()
     require(new != old, 'expected replacement host')
     require(sample(a, b'Q') == qa, 'A lost selected font')
     for _ in range(4):
@@ -157,7 +145,7 @@ def pss(pid):
     raise AssertionError(f'missing PSS for {pid}')
 
 
-def benchmark(server, start):
+def benchmark(hosts, start, identify):
     clients = []
     for face in (b'A', b'B', b'A', b'B'):
         before = time.perf_counter()
@@ -168,8 +156,9 @@ def benchmark(server, start):
         clients.append(client)
         print(f'client {len(clients)} first font from launch {(done-before)*1000:.2f} ms, '
               f'from ready {(done-ready)*1000:.2f} ms')
-    helpers = hosts(server).union(*(hosts(c) for c in clients))
-    guests = sum(pss(c.pid) for c in clients)
+        identify(client)
+    helpers = hosts().union(*(hosts(c) for c in clients))
+    guests = sum(pss(c.host_pid) for c in clients)
     fonts = sum(pss(pid) for pid in helpers)
     print(f'PSS KiB: guests={guests} font-hosts({len(helpers)})={fonts} total={guests+fonts}')
 
@@ -192,40 +181,55 @@ def benchmark(server, start):
 
 def run(binary, directory, bench):
     instance = Path(directory) / 'instance'
-    socket = instance / 'server.sock'
     env = dict(os.environ, NTEMU_ROOT=ROOT, NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='headless')
     for key in ('NTEMU_THEME', 'NTEMU_FRAME', 'NTEMU_SERVER_STATS'):
         env.pop(key, None)
-    server = sp.Popen([binary, '--server', instance, ROOT], env=env, stdin=sp.DEVNULL)
+
+    def processes(image):
+        table = sp.check_output([binary, 'ps', '--instance', instance], text=True, timeout=5)
+        return {int(row[2]) for row in (line.split('\t', 3) for line in table.splitlines()[1:])
+                if row[3].replace('\\', '/').split('/')[-1].lower() == image}
+
+    def hosts(client=None):
+        parent = client.host_pid if client else server.pid
+        workers = processes('fonthost.exe') & children(parent)
+        for pid in workers:
+            environment = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+            require(b'NTEMU_INSTANCE=' + os.fsencode(instance) in environment, f'wrong font host instance: {pid}')
+            require(Path(f'/proc/{pid}/exe').samefile(Path(binary).with_name('ntemu-host')), pid)
+        return workers
+
     guests = []
 
     def start():
-        require(server.poll() is None, 'explicit server exited')
-        client = sp.Popen([binary, '--log', '0', fixture('user_font_host')],
+        require(server.poll() is None, 'runtime exited')
+        client = sp.Popen([binary, 'exec', '--instance', instance, '--log', '0', fixture('user_font_host')],
                           env=env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         guests.append(client)
         require(receive(client, 1) == b'R', 'guest failed before font request')
+        if not bench:
+            identify(client)
         return client
 
-    try:
-        until(socket.is_socket, 'server socket timeout')
-        helpers = (benchmark if bench else regression)(server, start)
-        require(server.wait(timeout=10) == 0, f'idle server exit {server.returncode}')
-        require(not socket.exists(), 'server left socket behind')
-        for pid in helpers:
-            until(lambda: not Path(f'/proc/{pid}').exists(), f'host {pid} still present')
-    finally:
-        for client in guests:
-            if client.poll() is None:
-                client.kill()
-            client.wait(timeout=5)
-            client.stdin.close()
-            client.stdout.close()
+    def identify(client):
+        client.host_pid, = processes('user_font_host.exe') - {c.host_pid for c in guests[:-1]}
+        client.host_fd = os.pidfd_open(client.host_pid)
+        require(client.host_pid in children(server.pid), 'guest not owned by runtime')
+
+    with runtime(instance, root=ROOT, env=env, ntemu=binary) as server:
         try:
-            server.wait(timeout=6)
-        except sp.TimeoutExpired:
-            server.kill()
-            server.wait(timeout=5)
+            helpers = benchmark(hosts, start, identify) if bench else regression(hosts, start)
+        finally:
+            for client in guests:
+                if client.poll() is None:
+                    client.kill()
+                client.wait(timeout=5)
+                client.stdin.close()
+                client.stdout.close()
+                if hasattr(client, 'host_fd'):
+                    os.close(client.host_fd)
+    for pid in helpers:
+        until(lambda: not Path(f'/proc/{pid}').exists(), f'host {pid} still present')
 
 
 if __name__ == '__main__':

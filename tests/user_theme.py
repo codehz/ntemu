@@ -2,12 +2,12 @@
 import os
 import select
 import subprocess as sp
-import time
 import uuid
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from paths import NTEMU, fixture
+from runtime import runtime
 
 
 instances = tempfile.TemporaryDirectory(dir='/tmp')
@@ -25,7 +25,7 @@ def session(mode='light', themed=False):
     return env
 
 
-base = [NTEMU, '--log', '0']
+base = [NTEMU, 'run', '--log', '0']
 consumer = base + [fixture('user_theme')]
 
 
@@ -46,11 +46,13 @@ def expect(proc, line, timeout=10):
 
 @contextmanager
 def watch(env, option, ready):
-    # The watcher is the first guest and pins this server across client launches.
-    with sp.Popen(consumer + [option], env=env, stdout=sp.PIPE, bufsize=0) as proc:
+    instance = env['NTEMU_INSTANCE']
+    command = [NTEMU, 'exec', '--instance', instance, '--log', '0']
+    probe = command + [fixture('user_theme')]
+    with runtime(instance, env=env), sp.Popen(probe + [option], env=env, stdout=sp.PIPE, bufsize=0) as proc:
         try:
             expect(proc, ready, timeout=40)
-            yield proc
+            yield proc, command, probe
             if proc.wait(timeout=10):
                 raise RuntimeError(f'{option} failed: exit {proc.returncode}')
         finally:
@@ -105,7 +107,7 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
         print(f'light/dark window arrows ok ({dpi} DPI, default and v6 manifests)')
 
 light = session(themed=True)
-with watch(light, '--watch', 'watching') as watcher:
+with watch(light, '--watch', 'watching') as (watcher, base, consumer):
     print(run(light, consumer + ['--immersive']), end='')
     with sp.Popen(consumer + ['--first'], env=light, text=True, stdout=sp.PIPE) as first:
         try:
@@ -144,6 +146,8 @@ with watch(light, '--watch', 'watching') as watcher:
         print(run(light, base + [fixture(control)]), end='')
     run(light, consumer + ['--finish'])
 
+base = [NTEMU, 'run', '--log', '0']
+consumer = base + [fixture('user_theme')]
 preference = session(themed=True)
 print(run(preference, consumer + ['--app-preference']), end='')
 
@@ -160,8 +164,9 @@ for mode, arg in [('light', '--pixels'), ('dark', '--pixels'), ('dark', '--pixel
         print(mode, frame, arg, 'menu pixels ok')
 
 dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
-socket = Path(dark['NTEMU_INSTANCE']) / 'server.sock'
-with watch(dark, '--watch-colors', 'watching colors') as watcher:
+socket = Path(dark['NTEMU_INSTANCE']) / 'control.sock'
+with watch(dark, '--watch-colors', 'watching colors') as (watcher, base, consumer):
+    seamless = base + [fixture('user_seamless')]
     if not socket.is_socket():
         raise RuntimeError(f'missing active server socket: {socket}')
     # A later client cannot override the session's frame preference.
@@ -177,10 +182,6 @@ with watch(dark, '--watch-colors', 'watching colors') as watcher:
             print(run(dark, seamless + ([] if mode == 'high-contrast' else ['--composited'])), end='')
 print('live dark -> light -> high contrast -> dark and pre-dispatch control state ok')
 
-# No stop request: the built-in publisher must not keep an idle server alive.
-deadline = time.monotonic() + 10
-while socket.exists():
-    if time.monotonic() >= deadline:
-        raise TimeoutError(f'themed server did not idle out: {socket}')
-    time.sleep(0.05)
-print('themed server idle shutdown ok')
+if socket.exists():
+    raise RuntimeError(f'themed runtime left control socket: {socket}')
+print('themed runtime shutdown ok')

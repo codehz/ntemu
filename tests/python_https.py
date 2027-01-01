@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
                     # Same path, different trust anchors. The server keeps its original leaf.
                     subprocess.run(['openssl', 'req', '-x509', '-key', key, '-days', '1',
                                     '-subj', '/CN=other', '-out', cert], check=True)
-                result = subprocess.run([NTEMU, '--log', '0', r'C:\Windows\System32\curl.exe',
+                result = subprocess.run([NTEMU, 'run', '--log', '0', r'C:\Windows\System32\curl.exe',
                                          '-q', '--noproxy', '*', '-fsS', '--max-time', '5',
                                          f'https://{host}:{server.server_port}/ntemu'],
                                         capture_output=True, timeout=9, env=env)

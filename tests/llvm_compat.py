@@ -17,7 +17,7 @@ def windows(path):
 def run(exe, *args, code=0, timeout=60):
     if not exe.is_file():
         raise SystemExit(f'Missing {exe}; install tools with scripts/fetch_toolchain.sh')
-    result = subprocess.run([NTEMU, '--log', '0', exe, *args],
+    result = subprocess.run([NTEMU, 'run', '--log', '0', exe, *args],
                             capture_output=True, timeout=timeout)
     if result.returncode != code:
         raise SystemExit(f'{exe} exit {result.returncode}, expected {code}: '

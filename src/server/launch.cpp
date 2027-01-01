@@ -36,6 +36,7 @@ bool Server::launch(int fd, const control::Packet& request) {
     auto ps = std::make_unique<ProcState>();
     auto p = ps->proc = std::make_shared<Process>();
     auto t = std::make_shared<Thread>();
+    ps->workload = true;
     p->session_id = ss.sessions.active_console_id;
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
@@ -99,6 +100,10 @@ bool Server::dispatch_control(int fd, int listener, bool& shutdown) {
         if (shutdown || (packet.boot && packet.boot != instance_id)) {
             response = Op::Error;
             text = "runtime unavailable";
+        } else if (!packet.profile.empty() && packet.profile != profile_name) {
+            response = Op::Error;
+            text = "runtime profile mismatch: requested " + packet.profile + ", running " +
+                   (profile_name.empty() ? "without a profile" : profile_name);
         } else if (packet.op == Op::Launch) {
             if (launch(fd, packet)) return true;
             response = Op::Error;

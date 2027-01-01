@@ -323,6 +323,7 @@ struct ProcState {
     std::shared_ptr<Event> wnf_event;
     std::array<u64, 6> package_objects{};
     u64 service_owner = 0; // service generation; no service authority
+    bool workload = false; // Launch root or ordinary descendant, not a service/activation worker.
     DefaultDacl default_dacl{};
     u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
     int epoch_fd = -1;

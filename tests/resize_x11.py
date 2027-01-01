@@ -1,14 +1,16 @@
 """xvfb-run -a -s '-screen 0 3200x2200x24' python3 tests/resize_x11.py"""
 import argparse
+from contextlib import ExitStack
 import ctypes as c
 import os
 import select
-import signal
 import socket
 import subprocess as sp
 import tempfile
 import time
 from paths import NTEMU, fixture
+from resize_wayland import suspended
+from runtime import runtime
 
 
 class Message(c.Structure):
@@ -114,7 +116,8 @@ def run(dpi, tmp, mode):
 
     def scale(n):
         return (n * dpi + 48) // 96
-    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_INSTANCE=tmp+'/instance',
+    instance = tmp + '/instance'
+    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi),
                NTEMU_X11_OBSERVER=tmp+'/obs', NTEMU_COLOR_MODE='light')
     env.pop('NTEMU_FRAME', None)
     if mode in ('composited', 'fallback'):
@@ -123,10 +126,11 @@ def run(dpi, tmp, mode):
         env['NTEMU_THEME'] = '1'
     else:
         env.pop('NTEMU_THEME', None)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events, ExitStack() as stack:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)
-        args = [NTEMU, '--log', '0', fixture('user_seamless'), '--resize-probe']
+        stack.enter_context(runtime(instance, env=env))
+        args = [NTEMU, 'exec', '--instance', instance, '--log', '0', fixture('user_seamless'), '--resize-probe']
         if composited:
             args.append('--composited')
         guest = sp.Popen(args, env=env, stdin=sp.PIPE, stdout=sp.PIPE)
@@ -161,21 +165,19 @@ def run(dpi, tmp, mode):
                     assert select.select([guest.stdout], [], [], 2)[0], f'missing hit {hit}'
                     assert guest.stdout.readline() == f'hit {hit}\n'.encode()
             reference = capture(*initial)
-            guest.send_signal(signal.SIGSTOP)
-            os.waitpid(guest.pid, os.WUNTRACED)
-            ack = sync_request(win)
-            # No guest can cover exposed pixels. Shrink, reverse, and grow
-            # from different corners; previews may not compound their crops.
-            for a, b, w, h in [(80,80,700,480), (160,130,400,270), (16,16,632,410),
-                               (16,96,640,330), (90,96,566,330), (90,96,680,460)]:
-                w, h = scale(w), scale(h)
-                x.XMoveResizeWindow(d, win, scale(a), scale(b), w, h)
-                x.XSync(d, 0)
-                wait(lambda: capture(w, h) == reference and corners_hit(win, w, h), f'preview {w}x{h}')
-                if ack:
-                    wait(ack, 'WM sync counter')
-                    ack = None
-            guest.send_signal(signal.SIGCONT)
+            with suspended(instance, fixture('user_seamless')):
+                ack = sync_request(win)
+                # No guest can cover exposed pixels. Shrink, reverse, and grow
+                # from different corners; previews may not compound their crops.
+                for a, b, w, h in [(80,80,700,480), (160,130,400,270), (16,16,632,410),
+                                   (16,96,640,330), (90,96,566,330), (90,96,680,460)]:
+                    w, h = scale(w), scale(h)
+                    x.XMoveResizeWindow(d, win, scale(a), scale(b), w, h)
+                    x.XSync(d, 0)
+                    wait(lambda: capture(w, h) == reference and corners_hit(win, w, h), f'preview {w}x{h}')
+                    if ack:
+                        wait(ack, 'WM sync counter')
+                        ack = None
             assert select.select([guest.stdout], [], [], 4)[0] and guest.stdout.readline() == b'painting\n'
             # Hold the incomplete tile across several Present cycles.
             time.sleep(.08)

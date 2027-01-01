@@ -16,7 +16,7 @@ def check_guest(name, checks, *args):
     log = BUILD / f'python-{name}.log'
     with log.open('wb') as errors:
         try:
-            result = subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_PY_LOG', '0'),
+            result = subprocess.run([NTEMU, 'run', '--log', os.environ.get('NTEMU_PY_LOG', '0'),
                                      str(exe), '-u', script, *args], stdout=subprocess.PIPE, stderr=errors, timeout=30)
         except subprocess.TimeoutExpired:
             raise SystemExit(f'Python guest timed out; see {log}')

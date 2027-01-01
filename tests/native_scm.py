@@ -1,4 +1,5 @@
-"""Exercise the Windows SCM, including abrupt owner loss, on a private server."""
+"""Exercise the Windows SCM, including abrupt owner loss, on a private runtime."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import tempfile
 import time
 
 from paths import NTEMU, fixture
+from runtime import ps, runtime
 
 
 def until(probe, timeout=6):
@@ -23,15 +25,13 @@ def until(probe, timeout=6):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     instance = root / 'instance'
-    sock, log = instance / 'server.sock', root / 'server.log'
-    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
-    with log.open('wb') as output:
-        server = subprocess.Popen([NTEMU, '--server', instance], env=env, stderr=output)
+    env = dict(os.environ, NTEMU_LOG='3')
+    command = [NTEMU, 'exec', '--instance', instance]
     anchor = None
     fds = []
 
     def sc(action, name):
-        result = subprocess.run([NTEMU, '--log', '0', r'C:\Windows\System32\sc.exe', action, name],
+        result = subprocess.run([*command, '--log', '0', r'C:\Windows\System32\sc.exe', action, name],
                                 env=env, stdout=subprocess.PIPE, timeout=8)
         assert result.returncode == 0, (action, name, result.returncode, result.stdout)
         return result.stdout
@@ -47,32 +47,32 @@ with tempfile.TemporaryDirectory() as tmp:
         return until(query)[1]
 
     def child(nt_pid):
-        # Only this server's direct PE children. Pin before inspecting the
-        # command line, so a reused Linux PID can never receive the signal.
-        proc = Path('/proc') / str(server.pid)
-        for pid in (proc / 'task' / str(server.pid) / 'children').read_text().split():
-            try:
-                fd = os.pidfd_open(int(pid))
-                fds.append(fd)
-                cmd = (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
-                if cmd[1:3] == [b'--child', str(nt_pid).encode()]:
-                    return fd
-            except ProcessLookupError:
-                continue
-            except FileNotFoundError:
-                continue
-        raise AssertionError(f'no live PE child for NT PID {nt_pid}')
+        # Pin and revalidate both the instance mapping and direct parentage
+        # before a reused Linux PID could receive a signal.
+        row = ps(instance)[nt_pid]
+        pid = row[1]
+        fd = os.pidfd_open(pid)
+        fds.append(fd)
+        assert ps(instance).get(nt_pid) == row, (nt_pid, row)
+        direct = Path(f'/proc/{server.pid}/task/{server.pid}/children').read_text().split()
+        assert str(pid) in direct, (nt_pid, pid, direct)
+        return fd
 
     def exited(fd):
         assert select.select([fd], [], [], 5)[0], 'orphaned service process'
 
+    boots = ExitStack()
     try:
-        until(sock.is_socket, 15)
-        # Reconnect after SCM accepted shutdown, before the broker exits.
-        # The next desktop needs a fresh login registered with the new LSM.
-        old_lsm = status('LSM')
-        until(lambda: b'[host] SCM shutdown pid=' in log.read_bytes())
-        anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
+        # Reconnect after explicit shutdown. NT PIDs can repeat across boots;
+        # the old login's LSM host must be gone before the next desktop starts.
+        with runtime(instance, env=env) as server:
+            old_lsm = child(status('LSM'))
+            server.terminate()
+            server.wait(timeout=15)
+            assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
+        exited(old_lsm)
+        server = boots.enter_context(runtime(instance, env=env))
+        anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
         # Dnscache's service ACL denies STOP, so NSI must remain available.
         # Exercise a stoppable LocalService worker without changing the ACL.
@@ -80,17 +80,31 @@ with tempfile.TemporaryDirectory() as tmp:
         dns = status('Dnscache')
         first = status('Dhcp')
         worker = child(first)
-        sc('stop', 'Dhcp')
-        assert status('Dhcp', 1) == 0
+        stopped = sc('stop', 'Dhcp')
+        assert re.search(rb'STATE\s*:\s*[13]\b', stopped), stopped
         exited(worker)
-        sc('start', 'Dhcp')
+        # A dependent automatic service may already have restarted Dhcp
+        # between sc.exe calls. Pin the old worker, not a transient STOPPED.
+        def restart():
+            output = sc('queryex', 'Dhcp')
+            if re.search(rb'STATE\s*:\s*1\b', output):
+                assert re.search(rb'PID\s*:\s*0\b', output), output
+                # ERROR_SERVICE_ALREADY_RUNNING (1056) if autostart won the race.
+                result = subprocess.run([*command, 'sc.exe', 'start', 'Dhcp'], env=env,
+                                        stdout=subprocess.PIPE, timeout=8)
+                assert result.returncode == 0 or (result.returncode == (1056 & 255) and
+                                                   b'1056' in result.stdout), result
+                return True
+            return bool(re.search(rb'STATE\s*:\s*[24]\b', output))
+        until(restart)
         second = status('Dhcp')
         assert status('RpcEptMapper') == rpc
-        scm = int(re.findall(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())[-1])
+        scm, = (pid for pid, (_, _, image) in ps(instance).items()
+                if image.lower().split('\\')[-1] == 'services.exe')
         manager = child(scm)
         launcher = status('DcomLaunch')
         lsm = status('LSM')
-        assert lsm != old_lsm and server.poll() is None
+        assert server.poll() is None
         assert launcher != rpc
         assert status('SystemEventsBroker') == launcher
         assert status('nsi') == nsi and status('Dnscache') == dns
@@ -98,19 +112,21 @@ with tempfile.TemporaryDirectory() as tmp:
         font = status('FontCache')
         # DWrite still renders locally if the server accepts a connection
         # but cannot duplicate the cache section into the requesting process.
-        draw = subprocess.run([NTEMU, '--log', '3', fixture('dwrite')], env=env,
-                              capture_output=True, check=True, timeout=12)
+        draw = root / 'draw.log'
+        subprocess.run([*command, '--log', '3', '--trace', draw, fixture('dwrite')], env=env,
+                       check=True, timeout=12)
+        diagnostics = draw.read_bytes()
         calls = re.findall(rb'NtAlpcSendWaitReceivePort\([^\n]+ from dwrite\.dll[^\n]*\n'
-                           rb'(?:\[alpc\][^\n]*\n)*    -> ([0-9a-f]+)', draw.stderr, re.I)
+                           rb'(?:\[alpc\][^\n]*\n)*    -> ([0-9a-f]+)', diagnostics, re.I)
         assert calls and all(s == b'00000000' for s in calls), calls
         assert re.search(rb'NtMapViewOfSection(?:Ex)?\(4[0-9a-f]{7},[^\n]*\n(?:\[[^\n]*\n)*?    -> 00000000',
-                         draw.stderr, re.I), 'no mapped remote cache section'
-        assert rb'\BaseNamedObjects\FontCachePort owner=' + str(font).encode() + b' ' in log.read_bytes()
-        assert rb'listener=\RPC CONTROL\LSMAPI owner=' + str(lsm).encode() + b' ' in log.read_bytes()
+                         diagnostics, re.I), 'no mapped remote cache section'
         # Both TriggerInfo entries must activate KeyIso via EPM. The guest
         # checks that an unlisted third interface cannot start the service.
-        subprocess.run([NTEMU, '--log', '0', fixture('schannel')], env=env, check=True, timeout=15)
-        trace = log.read_bytes()
+        subprocess.run([*command, '--log', '0', fixture('schannel')], env=env, check=True, timeout=15)
+        trace = os.pread(server.log.fileno(), server.log.tell(), 0)
+        assert rb'\BaseNamedObjects\FontCachePort owner=' + str(font).encode() + b' ' in trace
+        assert rb'listener=\RPC CONTROL\LSMAPI owner=' + str(lsm).encode() + b' ' in trace
         for pid, account in ((launcher, 18), (lsm, 18), (rpc, 20), (nsi, 19), (dns, 20), (font, 19), (first, 19), (second, 19)):
             assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace
         workers = [child(pid) for pid in (launcher, lsm, rpc, nsi, dns, font, second)]
@@ -124,12 +140,8 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         for fd in fds:
             os.close(fd)
-        if anchor is not None:
-            anchor.terminate()
-            anchor.wait(timeout=5)
         try:
-            server.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
-            raise
+            boots.close()
+        finally:
+            if anchor is not None:
+                anchor.wait(timeout=5)

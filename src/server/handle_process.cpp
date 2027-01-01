@@ -180,41 +180,6 @@ void Server::publish_authority(Reservation& host) {
     LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
 }
 
-void Server::ensure_desktop(Conn& conn, bool account_only) {
-    // A new launcher can arrive even after SCM has accepted shutdown.
-    // Wait for the entire login generation, not just its service workers.
-    if (stopping_services()) {
-        if (service_drain_event < 0) service_drain_event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (service_drain_event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-        BufOut out;
-        out.w32(st::PENDING);
-        return reply(conn, out, service_drain_event);
-    }
-    // Pin each wait to the generation it started. A failed host must not
-    // silently restart in an endless EnsureDesktop retry loop.
-    auto wait_host = [&](Identity role, u64& generation) {
-        auto status = bootstrap(conn, role, generation);
-        if (status == st::SUCCESS) return false;
-        if (status == st::PENDING) {
-            auto& host = hosts.at(role);
-            generation = host.draining ? 0 : host.generation;
-            BufOut out;
-            out.w32(status);
-            reply(conn, out, host.event);
-        } else reply_status(conn, status);
-        return true;
-    };
-    if (account_status != st::PENDING && account_status != st::SUCCESS) return reply_status(conn, account_status);
-    if (wait_host(Identity::Authority, conn.authority_generation)) return;
-    if (account_status == st::PENDING) {
-        u64 generation = 0; // finish_account records a terminal result on exit.
-        if (wait_host(Identity::Logon, generation)) return;
-    }
-    if (!account_only && !provisioning && account_status == st::SUCCESS &&
-        wait_host(Identity::System, conn.scm_generation)) return;
-    reply_status(conn, account_status);
-}
-
 struct AccountResult { u64 authentication_id; u32 sid[7], error; };
 
 void Server::finish_account() {
@@ -430,10 +395,6 @@ void Server::monitor_services(Clock::time_point now) {
             session.sequence = session.state = 0;
         }
         service_deadline = {};
-        if (service_drain_event >= 0) {
-            while (::eventfd_write(service_drain_event, 1) < 0 && errno == EINTR) {}
-            close_fd(service_drain_event);
-        }
     }
 }
 
@@ -481,6 +442,13 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
+            // Only embedded desktop helpers use this operation. Applications
+            // attach to an NT process reserved before posix_spawn instead.
+            if (!conn.host_socket || !desktop_logon || host_tid != host_pid ||
+                !((font.child > 0 && host_pid == static_cast<u64>(font.child)) ||
+                  (theme.child > 0 && host_pid == static_cast<u64>(theme.child))) ||
+                !peer_is(conn, static_cast<pid_t>(host_pid)))
+                return reply_status(conn, st::ACCESS_DENIED);
             auto p = std::make_shared<Process>();
             p->session_id = ss.sessions.active_console_id;
             p->pid = k.alloc_process_id();
@@ -504,11 +472,12 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             p->sync_fd = pfd;
             t->sync_fd = tfd;
             u64 pid = p->pid, tid = t->tid;
-            u64 proc_obj = ss.add_object(p);
-            u64 thread_obj = ss.add_object(t);
             auto ps = std::make_unique<ProcState>();
             ps->proc = p;
-            bind_user(*ps, nullptr, nullptr, *t);
+            auto status = bind_user(*ps, nullptr, nullptr, *t);
+            if (!ok(status)) return reply_status(conn, status);
+            u64 proc_obj = ss.add_object(p);
+            u64 thread_obj = ss.add_object(t);
             ps->proc_obj = proc_obj;
             ps->parent_pid = 0;
             ps->create_time = p->create_time;
@@ -830,7 +799,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             const auto scm = hosts.find(Identity::System);
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
             struct stat block{};
-            if (service ? supplied : (!received || files.op != control::Op::Launch || files.fds.size() != 4 ||
+            if (service ? supplied : (!received || files.op != control::Op::Launch || files.fds.size() != 5 ||
+                    files.status > 3 ||
                     ::fstat(files.fds[3], &block) ||
                     !S_ISREG(block.st_mode) || block.st_size < 4 || block.st_size % 2 ||
                     static_cast<size_t>(block.st_size) > kMaxEnvironmentBytes))
@@ -1001,6 +971,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 thread_obj = ss.add_object(t);
             ps->proc_obj = proc_obj;
             ps->parent_pid = conn.pid;
+            ps->workload = owner.workload;
             ps->create_time = p->create_time;
             ps->host_pid = 0;
             ps->auth = make_token();
@@ -1014,10 +985,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[2] = console.error.value;
             ps->default_dacl = std::move(default_dacl);
             if (service || run_as) {
-                if (run_as) {
-                    ps->service_owner = conn.pid;
-                    ps->ready_fd = notification;
-                }
+                if (run_as) ps->service_owner = conn.pid;
                 ps->account = account;
                 ps->logon = std::move(service_token);
                 auto length = account ? sizeof(kLocalSystemSid) : sizeof(ps->logon->sid);
@@ -1035,7 +1003,6 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 ps->authentication_id = principal.authentication_id;
                 ps->identity = principal.identity;
                 ps->account = principal.account;
-                ps->ready_fd = notification;
             }
             ps->inherited = inh;
             for (const auto& h : inh) {
@@ -1052,9 +1019,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             u64 auth = ss.procs[pid]->auth;
             ss.acquire(pid, proc_obj);
             ss.acquire(pid, thread_obj);
-            auto child = spawn_host(getpid(), instance_id, pid, auth, nullptr, system_root, g_verbose,
+            auto child = spawn_host(getpid(), instance_id, pid, auth, nullptr, system_root,
+                                    service ? g_verbose : static_cast<int>(files.status),
                                     service ? -1 : files.fds[0], service ? -1 : files.fds[1],
-                                    service ? -1 : files.fds[2], service ? -1 : files.fds[3]);
+                                    service ? -1 : files.fds[2], service ? -1 : files.fds[3],
+                                    service ? STDERR_FILENO : files.fds[4]);
             if (child < 0) {
                 ::close(notification);
                 cleanup_process(*ss.procs.at(pid));
@@ -1072,7 +1041,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
                 p->create_time, wire::Session{p->session_id}});
             reply(conn, o, notification);
-            if (service && conn.dead) services.at(pid).terminate();
+            if (conn.dead) {
+                if (service) services.at(pid).terminate();
+                else guests.at(pid).terminate();
+            }
             break;
         }
         case Op::Bootstrap: {
@@ -1134,6 +1106,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto host = reservation(pid);
+            if (!host && kind.empty() && service == services.end() && !guests.contains(pid))
+                return reply_status(conn, st::ACCESS_DENIED);
             if (host && (host->draining || !kind.empty() || host_pid != static_cast<u64>(host->child) ||
                          !peer_is(conn, host->child) || Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);
@@ -1203,6 +1177,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::NOT_FOUND);
                 break;
             }
+            if (!in.ok || pit->first != conn.pid || pit->second->ready)
+                return reply_status(conn, st::INVALID_PARAMETER);
             proc->peb = peb;
             proc->image_base = image_base;
             pit->second->boot_pp = pp;

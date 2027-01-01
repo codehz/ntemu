@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 48; // Runtime spawns children with a transferred environment.
+constexpr u32 kProtocolVersion = 49; // Console helpers are Runtime children.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
@@ -194,7 +194,7 @@ enum class Op : u32 {
     AllocateLuids = 127,
     IssueLogon = 128,
     ReadLogon = 129,
-    EnsureDesktop = 130,
+    // 130 reserved (formerly EnsureDesktop)
     SetTokenPolicy = 131,
     NsiWatch = 133, // NSI device: module/table -> subscription lifetime fd
     OpenPipeDirectory = 137, // name, disposition, default DACL, optional SD -> status, id, information
@@ -202,10 +202,13 @@ enum class Op : u32 {
     QueryServiceToken = 139, // held process object -> status, primary token snapshot (no handle)
     Trace = 140, // trace command, operation-specific payload -> status, result
     Wnf = 141, // temporary system name: operation, name and payload
-    EnsureAccount = 142, // Cold SAM verification without a desktop or SCM.
+    // 142 reserved (formerly EnsureAccount)
     SessionChange = 143, // session, sequence, event, new state, previous state -> status
     DuplicateSessionToken = 144, // pending login request or held primary HANDLE -> token object and LUID
+    SpawnConsole = 145, // mode, log, socket bytes + descriptor bundle -> status, diagnostic bytes
 };
+
+enum class ConsoleMode : u32 { Hidden, Tty, Terminal };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };
 enum class TraceOp : u32 { Start, Stop, Query, Enable, Register, Unregister, Notify, Receive, Write, Open };

@@ -15,7 +15,8 @@ namespace nt::control {
 namespace {
 
 constexpr uint32_t magic = 0x4345544e;  // NTEC
-constexpr uint32_t version = 1;
+constexpr uint32_t version = 2;
+constexpr size_t max_profile = 64;
 constexpr size_t max_data = 128 * 1024;
 constexpr size_t max_fds = 16;
 
@@ -24,7 +25,8 @@ struct Header {
     Op op;
     uint32_t status;
     uint64_t boot, pid;
-    uint32_t size, count;
+    uint32_t size;
+    uint16_t count, profile_size;  // Profile bytes precede the operation payload.
 };
 static_assert(sizeof(Header) == 40);
 
@@ -56,6 +58,7 @@ Packet& Packet::operator=(Packet&& other) noexcept {
         status = other.status;
         boot = other.boot;
         pid = other.pid;
+        profile = std::move(other.profile);
         data = std::move(other.data);
         fds = std::move(other.fds);
     }
@@ -63,21 +66,22 @@ Packet& Packet::operator=(Packet&& other) noexcept {
 }
 
 bool send(int sock, Op op, uint32_t status, uint64_t boot, uint64_t pid,
-          std::string_view data, std::span<const int> fds) {
+          std::string_view data, std::span<const int> fds, std::string_view profile) {
     if (op > Op::Error) {
         errno = EINVAL;
         return false;
     }
-    if (data.size() > max_data || fds.size() > max_fds) {
+    if (data.size() > max_data || fds.size() > max_fds || profile.size() > max_profile) {
         errno = EMSGSIZE;
         return false;
     }
     Header h{magic, version, op, status, boot, pid, static_cast<uint32_t>(data.size()),
-             static_cast<uint32_t>(fds.size())};
-    iovec iov[] = {{&h, sizeof(h)}, {const_cast<char*>(data.data()), data.size()}};
+             static_cast<uint16_t>(fds.size()), static_cast<uint16_t>(profile.size())};
+    iovec iov[] = {{&h, sizeof(h)}, {const_cast<char*>(profile.data()), profile.size()},
+                   {const_cast<char*>(data.data()), data.size()}};
     msghdr msg{};
     msg.msg_iov = iov;
-    msg.msg_iovlen = data.empty() ? 1 : 2;
+    msg.msg_iovlen = 3;
     alignas(cmsghdr) char control[CMSG_SPACE(max_fds * sizeof(int))]{};
     if (!fds.empty()) {
         msg.msg_control = control;
@@ -92,7 +96,7 @@ bool send(int sock, Op op, uint32_t status, uint64_t boot, uint64_t pid,
     do {
         n = ::sendmsg(sock, &msg, MSG_NOSIGNAL);
     } while (n < 0 && errno == EINTR);
-    return n == static_cast<ssize_t>(sizeof(h) + data.size());
+    return n == static_cast<ssize_t>(sizeof(h) + profile.size() + data.size());
 }
 
 bool receive(int sock, Packet& out) {
@@ -105,7 +109,7 @@ bool receive(int sock, Packet& out, int flags) {
         return false;
     }
     Header h{};
-    char data[max_data];
+    char data[max_profile + max_data];
     iovec iov[] = {{&h, sizeof(h)}, {data, sizeof(data)}};
     alignas(cmsghdr) char control[CMSG_SPACE(max_fds * sizeof(int))];
     msghdr msg{};
@@ -135,7 +139,8 @@ bool receive(int sock, Packet& out, int flags) {
         return false;
     }
     if (n < static_cast<ssize_t>(sizeof(h)) || h.magic != magic || h.version != version ||
-        h.op > Op::Error || h.size != static_cast<size_t>(n) - sizeof(h) || h.count != packet.fds.size()) {
+        h.op > Op::Error || h.profile_size > max_profile || h.size > max_data ||
+        sizeof(h) + h.profile_size + h.size != static_cast<size_t>(n) || h.count != packet.fds.size()) {
         errno = n == 0 ? ECONNRESET : EPROTO;
         return false;
     }
@@ -143,7 +148,8 @@ bool receive(int sock, Packet& out, int flags) {
     packet.status = h.status;
     packet.boot = h.boot;
     packet.pid = h.pid;
-    packet.data.assign(data, h.size);
+    packet.profile.assign(data, h.profile_size);
+    packet.data.assign(data + h.profile_size, h.size);
     out = std::move(packet);
     return true;
 }

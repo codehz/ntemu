@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -775,18 +776,24 @@ int run_console_host(const char* sock_path, const char* mode, int verbose) {
         return 1;
     }
     std::strcpy(a.sun_path, sock_path);
-    ::unlink(sock_path);
-    if (::bind(lfd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 || ::listen(lfd, 32) != 0) {
+    // A late terminal must never replace the hidden fallback's listener.
+    bool bound = ::bind(lfd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
+    if (!bound || ::listen(lfd, 32) != 0) {
+        LOG_INFO("[console] cannot listen on %s: %s", sock_path, std::strerror(errno));
+        if (bound) ::unlink(sock_path);
         ::close(lfd);
         host_shutdown();
         return 1;
     }
     auto& st = state();
     st.input_closed = !st.raw_set;
+    // The creator may fail before attaching or before creating its child.
+    auto attach_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     for (;;) {
         {
             std::lock_guard guard(members_mu);
             if (ever_attached && members.empty()) break;
+            if (!ever_attached && std::chrono::steady_clock::now() >= attach_deadline) break;
         }
         pollfd p[] = {{lfd, POLLIN, 0}, {st.raw_set && !st.input_closed ? st.in_fd : -1, POLLIN, 0}};
         int pr = ::poll(p, 2, 200);

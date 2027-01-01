@@ -10,11 +10,13 @@ Windows 程序使用宿主网络。**绑定通配地址会监听宿主接口**�
 
 ## 代理
 
-例如，给一个程序的 HTTP 和 HTTPS 目标指定同一个 HTTP 代理，回环地址直连：
+使用[命名配置](usage.md#命名配置)时，在 `[network]` 设置 `proxy = "desktop"`（使用桌面解析器）、`proxy = "direct"`（直连）或 `proxy = "http://127.0.0.1:7890"`（HTTP 和 HTTPS 目标共用）。`trust = "system"` 使用系统 CA，也可写 PEM 包绝对路径。运行时先清除继承的代理和证书覆盖变量；修改后重启运行时，不要用 `exec --env` 配置宿主网络。
+
+下文的环境变量用于 `run` 或手动 `ntemu-runtime --instance DIR`。例如，给一次临时运行指定 HTTP 代理，回环地址直连：
 
 ```bash
 http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
-  no_proxy=localhost,127.0.0.1,::1 ./build/ntemu app.exe
+  no_proxy=localhost,127.0.0.1,::1 ./build/ntemu run --ephemeral --root rootfs app.exe
 ```
 
 [宿主代理转换](../src/net/proxy.cpp)按调用进程读取配置，不把代理写进共享注册表。Windows 程序显式指定的代理、直连、PAC 或已有的 Windows 代理配置优先。
@@ -35,10 +37,10 @@ http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890 \
 Windows 自带的 `curl.exe` 和 WinHTTP 通过原版 SSPI 使用镜像中的 Schannel。安全包目录由独立的 `lsass.exe` 提供，`lsasrv.dll`、`sspisrv.dll` 必须来自同一 Windows 镜像的 System32。无需在 `ntemu` 旁放置同名 DLL。TLS 握手、协商和记录保护由 Windows 组件完成。默认使用系统 CA；可指定宿主 PEM 文件，例如：
 
 ```bash
-SSL_CERT_FILE=./ca.pem ./build/ntemu curl.exe https://localhost:8443/
+SSL_CERT_FILE="$PWD/ca.pem" ./build/ntemu run --ephemeral --root rootfs curl.exe https://localhost:8443/
 ```
 
-Windows 证书链检查可读取 PEM 根证书，不写入注册表或替换已有 Windows 根证书。`SSL_CERT_FILE` 必须可读。LSASS 会缓存证书链；同一运行中的实例拒绝不同的信任根。切换前等 server 退出，或用 `--instance` 选择另一个目录。使用 OpenSSL 的 Windows 程序也能通过 `SSL_CERT_FILE` 获得映射后的路径。这里不提供完整的 Windows 证书策略、入站 TLS 或客户端证书支持。
+Windows 证书链检查可读取 PEM 根证书，不写入注册表或替换已有 Windows 根证书。`SSL_CERT_FILE` 必须可读。LSASS 会缓存证书链；同一运行中的实例拒绝不同的信任根。切换前用 `ntemu shutdown` 指定相应实例或配置并等运行时退出，或另建实例。使用 OpenSSL 的 Windows 程序也能通过 `SSL_CERT_FILE` 获得映射后的路径。这里不提供完整的 Windows 证书策略、入站 TLS 或客户端证书支持。
 
 HTTP Digest 需要镜像中的 `System32\wdigest.dll` 和 `System32\C_28591.NLS`，旧安装需重新提取模板并新建实例。HTTP 回归覆盖源站 Basic、Digest（显式 ASCII 凭据、`qop=auth`）及 HTTP/CONNECT 代理 Basic。Basic 不加密凭据；不要在明文连接上使用真实凭据。上述用例不能证明集成登录或持久缓存可用。
 
@@ -53,7 +55,7 @@ NTEMU_BUILD_DIR=build-extra python3 tests/with_session.py python3 tests/curl_htt
 
 | 症状 | 测试名或标签 | 检查内容 |
 | --- | --- | --- |
-| 无法连接、解析或选路 | 默认测试 `guest.winsock`、`guest.inet6`、`guest.resolve`、`guest.adapters`、`guest.routes` | 先区分套接字、地址族和 DNS。需联网对照时，可用 `build/ntemu build/tests/resolve.exe --external` 查询 `example.org` |
+| 无法连接、解析或选路 | 默认测试 `guest.winsock`、`guest.inet6`、`guest.resolve`、`guest.adapters`、`guest.routes` | 先区分套接字、地址族和 DNS。需联网对照时，可用 `build/ntemu run --ephemeral --root rootfs build/tests/resolve.exe --external` 查询 `example.org` |
 | DNS 配置、查询或缓存不符合预期 | `network` 套件的 `extra.dns-client` | 在独立网络和挂载命名空间中对照 A、AAAA、NXDOMAIN、缓存刷新和 TTL 到期前后的 UDP 请求数，需要 `unshare`、`ip`、`mount` |
 | 代理配置串用或请求卡住 | `windows-proxy`、`proxy-isolation`、`pac-scm` | 环境与当前用户配置、绕过列表、WPAD、显式 PAC、不同进程的策略隔离、下载期间 SCM 响应 |
 | 重定向、上传、超时或证书错误 | `windows-http`、`windows-https` | 原版 WinHTTP 和 WinINet 的连接复用、二进制 POST、分段上传、分块读取、取消、异步错误回调和恢复；HTTPS 另测主机名不匹配和不可信证书 |

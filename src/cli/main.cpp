@@ -1,3 +1,4 @@
+#include "private_runtime.hpp"
 #include "control.hpp"
 #include "profile.hpp"
 #include "terminal.hpp"
@@ -35,13 +36,18 @@ struct LaunchOptions {
 };
 
 int usage(FILE* out) {
-    std::fputs("usage: ntemu exec --instance DIR [--cwd WINDOWS_PATH] [--env KEY=VAL]...\n"
-               "                 [--log N] [--detach] [--] PROGRAM [ARG...]\n"
-               "       ntemu {shutdown|status|ps} --instance DIR\n", out);
+    std::fputs("usage: ntemu exec [--instance DIR | --profile NAME] [--detach] [OPTIONS] PROGRAM [ARG...]\n"
+               "       ntemu run [--instance DIR | --ephemeral] [--root DIR] [OPTIONS] PROGRAM [ARG...]\n"
+               "       ntemu instance create --instance DIR --root DIR\n"
+               "       ntemu {shutdown|status|ps} [--instance DIR | --profile NAME]\n"
+               "OPTIONS: [--cwd WINDOWS_PATH] [--env KEY=VALUE]... [--log N] [--trace FILE] [--]\n", out);
     return out == stdout ? 0 : failure;
 }
 
-bool parse_options(Args args, std::string& instance, std::string& profile, LaunchOptions* launch) {
+struct PrivateOptions { std::string root; bool ephemeral = false; };
+
+bool parse_options(Args args, std::string& instance, std::string& profile, LaunchOptions* launch,
+                   PrivateOptions* owned) {
     while (!args.empty()) {
         std::string_view option = args.front();
         if (!option.starts_with('-')) break;
@@ -51,11 +57,17 @@ bool parse_options(Args args, std::string& instance, std::string& profile, Launc
             launch->detach = true;
             continue;
         }
+        if (owned && launch && option == "--ephemeral") {
+            owned->ephemeral = true;
+            continue;
+        }
         if (args.empty() || !*args.front()) return false;
         std::string_view value = args.front();
         args = args.subspan(1);
         if (option == "--instance" && instance.empty()) {
             instance = value;
+        } else if (owned && option == "--root") {
+            owned->root = value;
         } else if (option == "--profile" && profile.empty()) {
             profile = value;
         } else if (launch && option == "--trace") {
@@ -69,7 +81,7 @@ bool parse_options(Args args, std::string& instance, std::string& profile, Launc
         } else if (launch && option == "--log") {
             auto end = value.data() + value.size();
             auto [ptr, ec] = std::from_chars(value.data(), end, launch->log);
-            if (ec != std::errc{} || ptr != end || launch->log < 0) return false;
+            if (ec != std::errc{} || ptr != end || launch->log < 0 || launch->log > 3) return false;
         } else {
             return false;
         }
@@ -120,7 +132,7 @@ bool receive_reply(int sock, Op expected, Packet& reply) {
     return true;
 }
 
-int launch(int sock, const LaunchOptions& options) {
+int launch(int sock, const LaunchOptions& options, std::string_view profile, bool& completed) {
     auto data = launch_data(options);
     int fds[] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
     if (options.detach) {
@@ -142,7 +154,7 @@ int launch(int sock, const LaunchOptions& options) {
         if (trace < 0) { std::perror("ntemu: trace"); return failure; }
         streams.push_back(trace);
     }
-    bool sent = control::send(sock, Op::Launch, options.detach ? 1 : 0, 0, 0, data, streams);
+    bool sent = control::send(sock, Op::Launch, options.detach ? 1 : 0, 0, 0, data, streams, profile);
     if (options.trace) ::close(streams.back());
     terminal.release_slave();
     if (!sent) std::perror("ntemu: send launch request");
@@ -153,11 +165,12 @@ int launch(int sock, const LaunchOptions& options) {
     if (!terminal.wait(sock) || !receive_reply(sock, Op::Ready, reply)) return failure;
     if (options.detach) return 0;
     if (!terminal.wait(sock) || !receive_reply(sock, Op::Exit, reply)) return failure;
+    completed = true;
     return static_cast<int>(reply.status & 0xff);
 }
 
-int manage(int sock, Op op) {
-    if (!control::send(sock, op)) {
+int manage(int sock, Op op, std::string_view profile) {
+    if (!control::send(sock, op, 0, 0, 0, {}, {}, profile)) {
         std::perror("ntemu: send control request");
         return failure;
     }
@@ -175,7 +188,10 @@ int cli(Args args) {
     if (args.empty()) return usage(stderr);
     std::string_view command = args.front();
     Op op;
-    if (command == "exec") op = Op::Launch;
+    bool create = command == "instance" && args.size() > 1 && std::string_view(args[1]) == "create";
+    bool owned = command == "run" || create;
+    if (create) { args = args.subspan(1); op = Op::Status; }
+    else if (command == "exec" || command == "run") op = Op::Launch;
     else if (command == "shutdown") op = Op::Shutdown;
     else if (command == "status") op = Op::Status;
     else if (command == "ps") op = Op::Ps;
@@ -184,9 +200,13 @@ int cli(Args args) {
 
     std::string instance, profile;
     LaunchOptions options;
-    if (!parse_options(args.subspan(1), instance, profile, op == Op::Launch ? &options : nullptr) ||
-        (!instance.empty() && !profile.empty())) return usage(stderr);
-    if (instance.empty()) {
+    PrivateOptions boot;
+    PrivateRuntime runtime;
+    if (!parse_options(args.subspan(1), instance, profile, op == Op::Launch ? &options : nullptr, owned ? &boot : nullptr) ||
+        (!instance.empty() && !profile.empty()) || (owned && (!profile.empty() || options.detach)) ||
+        (boot.ephemeral && !instance.empty())) return usage(stderr);
+    if (create) return runtime.start(instance, boot.root, false, true) < 0 ? failure : 0;
+    if (!owned && instance.empty()) {
         if (profile.empty()) profile = "default";
         instance = Profile::load(profile).directory;
     }
@@ -200,7 +220,8 @@ int cli(Args args) {
             }
         }
     }
-    int sock = control::connect_instance(instance);
+    int sock = owned ? runtime.start(instance, boot.root, boot.ephemeral, false) : control::connect_instance(instance);
+    if (owned && sock < 0) return failure;
     // Management probes must never start an offline runtime.
     if (sock < 0 && !profile.empty() && op == Op::Launch && std::getenv("XDG_RUNTIME_DIR")) {
         auto path = Profile::endpoint(profile);
@@ -218,8 +239,10 @@ int cli(Args args) {
         std::perror("ntemu: connect to instance");
         return failure;
     }
-    int result = op == Op::Launch ? launch(sock, options) : manage(sock, op);
+    bool completed = false;
+    int result = op == Op::Launch ? launch(sock, options, profile, completed) : manage(sock, op, profile);
     ::close(sock);
+    if (owned && !runtime.finish(!completed)) return failure;
     return result;
 }
 

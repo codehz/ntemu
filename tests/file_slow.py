@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from paths import FIXTURES, NTEMU
+from runtime import runtime
 from with_session import private_instance
 
 
@@ -16,8 +17,9 @@ def main(ntemu=NTEMU, fixtures=FIXTURES):
     with tempfile.TemporaryDirectory(prefix="ntemu-file-") as tmp, private_instance() as instance:
         env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_DISPLAY="headless")
         exe = shutil.copy(Path(fixtures) / "file.exe", tmp)
-        guest = [ntemu, "--log", "0"]
-        with open(Path(tmp) / "nt-file-a.tmp", "wb") as leased:
+        guest = [ntemu, "exec", "--instance", instance, "--log", "0"]
+        with (runtime(instance, env=env, ntemu=ntemu),
+              open(Path(tmp) / "nt-file-a.tmp", "wb") as leased):
             # The kernel requests a lease break when the server opens the file.
             # No sleep, artificial server delay, or scheduler timing assumption.
             signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})

@@ -38,7 +38,7 @@ def libuv(directory):
     for name in cases:
         cwd = directory / name
         cwd.mkdir()
-        cmd = [NTEMU, '--log', '0', '--cwd', windows(cwd),
+        cmd = [NTEMU, 'run', '--log', '0', '--cwd', windows(cwd),
                directory / 'uv_run_tests_a.exe', name, name]
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=15)
@@ -61,7 +61,7 @@ def rebuild(directory, jobs):
     with private_instance() as instance:
         env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_SERVER_STATS=str(stats))
         start = time.monotonic()
-        subprocess.run([NTEMU, '--log', '0', cmake, '--build', windows(directory),
+        subprocess.run([NTEMU, 'run', '--log', '0', cmake, '--build', windows(directory),
                         '--clean-first', '--parallel', str(jobs)], env=env, check=True,
                        stdout=subprocess.DEVNULL, timeout=120)
         elapsed = time.monotonic() - start

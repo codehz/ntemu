@@ -8,6 +8,7 @@ import subprocess
 import socket
 import threading
 from paths import BUILD, NTEMU, fixture
+from runtime import runtime
 from with_session import private_instance
 from with_template import with_hosts
 
@@ -46,15 +47,15 @@ with (endpoint(b'D') as origin, endpoint(b'P') as first, endpoint(b'P') as secon
       private_instance() as instance):
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env['NTEMU_INSTANCE'] = instance
     env['GIO_USE_PROXY_RESOLVER'] = 'dummy'
-    command = [NTEMU, '--log', '0', fixture('host_proxy')]
+    command = [NTEMU, 'exec', '--log', '0']
 
-    def run(mode, **settings):
+    def run(mode, *, boot=instance, **settings):
         trace = BUILD / f'host-proxy-{mode}.log'
-        with trace.open('wb') as log:
-            result = subprocess.run([*command, mode], stdout=subprocess.PIPE, stderr=log,
-                                    env=env | settings, timeout=20)
+        boot_env = dict(env, NTEMU_INSTANCE=boot, **settings)
+        with runtime(boot, env=boot_env), trace.open('wb') as log:
+            result = subprocess.run([*command, '--instance', boot, fixture('host_proxy'), mode],
+                                    stdout=subprocess.PIPE, stderr=log, env=env, timeout=20)
         if result.returncode:
             raise RuntimeError(f'{mode}: {result.returncode}: {result.stdout!r} see {trace}; '
                                f'{first=} {second=} {origin=}')
@@ -69,10 +70,11 @@ with (endpoint(b'D') as origin, endpoint(b'P') as first, endpoint(b'P') as secon
         raise AssertionError(direct)
     direct.clear()
 
-    # Same root and kernel server, independent process environments.
+    # Concurrent boots project different host settings despite identical callers.
     def configured(port):
-        run(f'r{target}:{port}', http_proxy=f'http://user@127.0.0.1:{port}', HTTP_PROXY='http://127.0.0.1:1',
-            no_proxy='skip.test')
+        with private_instance() as boot:
+            run(f'r{target}:{port}', boot=boot, http_proxy=f'http://user@127.0.0.1:{port}',
+                HTTP_PROXY='http://127.0.0.1:1', no_proxy='skip.test')
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(configured, [first[0], second[0]]))
@@ -84,7 +86,7 @@ with (endpoint(b'D') as origin, endpoint(b'P') as first, endpoint(b'P') as secon
     if sorted(direct) != sorted((bypass + explicit) * 2):
         raise AssertionError(direct)
     direct.clear()
-    print('PASS host proxy inheritance, process isolation, default, automatic, preconfig and direct routes')
+    print('PASS host proxy inheritance, runtime isolation, default, automatic, preconfig and direct routes')
 
     rules = '192.0.2.0/25,port.test:8080,2001:db8::1,.example.test'
     run('a', http_proxy='http://127.0.0.1:8181', no_proxy=rules)
@@ -124,7 +126,7 @@ with (endpoint(b'D') as origin, endpoint(b'P') as first, endpoint(b'P') as secon
     else:
         if probe.returncode or f'127.0.0.1:{first[0]}'.encode() not in probe.stdout:
             raise AssertionError(probe)
-        # Desktop settings belong to the caller, even on the same broker.
+        # Desktop settings belong to the runtime, not the exec caller.
         run(f'g{target}', **desktop)
         if first[1] != expected[1:] or sorted(direct) != sorted([('/winhttp', authority)] + bypass + explicit):
             raise AssertionError((direct, first))

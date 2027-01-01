@@ -11,7 +11,7 @@ def main():
     document = work / 'sample.txt'
     document.write_bytes(b'original')
     guest = 'Z:' + str(document).replace('/', '\\')
-    command = [NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
+    command = [NTEMU, 'run', '--log', os.environ.get('NTEMU_LOG', '0'),
                r'C:\Windows\System32\notepad.exe', guest]
     print(f'{document}: Ctrl+A, type desktop, Ctrl+S, close.', flush=True)
     for attempt in range(2):

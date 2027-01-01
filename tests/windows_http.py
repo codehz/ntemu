@@ -180,7 +180,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp,
                     prefix = 'a' + prefix
                 log = BUILD / f'{client}-{suffix}.log'
                 with log.open('wb') as errors:
-                    result = subprocess.run([NTEMU, '--log', '3', fixture(client),
+                    result = subprocess.run([NTEMU, 'run', '--log', '3', fixture(client),
                                              prefix + str(port)], stdout=subprocess.PIPE,
                                             stderr=errors, timeout=8, env=env)
                 if mode in uploads:

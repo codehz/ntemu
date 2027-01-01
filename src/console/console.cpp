@@ -2,14 +2,11 @@
 #include "console.hpp"
 
 #include <fcntl.h>
-#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -252,101 +249,9 @@ void console_shutdown_process() { console_detach(); }
 std::string console_alloc_socket_path() { return unique_socket_path(); }
 
 bool console_spawn_host(const std::string& sock, bool tty, bool new_terminal, std::string& err) {
-    if (new_terminal) {
-        // Launch a Linux terminal emulator with the host inside its pty.
-        const char* term = nullptr;
-        const char* forced = std::getenv("NTEMU_TERMINAL");
-        if (forced && *forced) term = forced;
-        else {
-            const char* envterm = std::getenv("TERMINAL");
-            if (envterm && *envterm && (::access(envterm, X_OK) == 0 || ::access((std::string("/usr/bin/") + envterm).c_str(), X_OK) == 0))
-                term = envterm;
-            if (!term) {
-                const char* candidates[] = {"foot", "alacritty", "kitty", "xterm", "gnome-terminal"};
-                for (const char* c : candidates) {
-                    if (::access(c, X_OK) == 0 || ::access((std::string("/usr/bin/") + c).c_str(), X_OK) == 0) {
-                        term = c;
-                        break;
-                    }
-                }
-            }
-            const char* disp = std::getenv("WAYLAND_DISPLAY");
-            const char* xdisp = std::getenv("DISPLAY");
-            if (!(disp && *disp) && !(xdisp && *xdisp)) {
-                err = "no graphical display available";
-                return false;
-            }
-        }
-        if (!term || !*term) {
-            err = "no terminal emulator found";
-            return false;
-        }
-        char exe[PATH_MAX];
-        ssize_t elen = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-        if (elen <= 0) { err = "cannot resolve executable"; return false; }
-        exe[elen] = 0;
-        pid_t p = ::fork();
-        if (p < 0) { err = "fork failed"; return false; }
-        if (p == 0) {
-            ::setsid();
-            // The launcher is short-lived for terminals that fork a server (kitty, foot).
-            // Its child host will be reparented and keeps running.
-            pid_t keeper = ::fork();
-            if (keeper != 0) ::_exit(0);
-            ::setsid();
-            int dn = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-            if (dn >= 0) {
-                ::dup2(dn, 0);
-                ::dup2(dn, 1);
-                ::dup2(dn, 2);
-                if (dn > 2) ::close(dn);
-            }
-            ::syscall(SYS_close_range, 3u, ~0u, 0);
-            char ps[64];
-            std::snprintf(ps, sizeof(ps), "%d", g_verbose);
-            const char* base = std::strrchr(term, '/');
-            base = base ? base + 1 : term;
-            if (std::strstr(base, "gnome-terminal")) {
-                ::execlp(term, term, "--", exe, "--console-host", sock.c_str(), "tty", ps,
-                         static_cast<char*>(nullptr));
-            } else {
-                ::execlp(term, term, "-e", exe, "--console-host", sock.c_str(), "tty", ps,
-                         static_cast<char*>(nullptr));
-            }
-            ::_exit(127);
-        }
-        int st = 0;
-        while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {}
-        return true;
-    }
-    pid_t p = ::fork();
-    if (p < 0) { err = "fork failed"; return false; }
-    if (p == 0) {
-        if (!tty) {
-            ::setsid();
-            pid_t p2 = ::fork();
-            if (p2 != 0) ::_exit(0);
-            int dn = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-            if (dn >= 0) {
-                ::dup2(dn, 0); ::dup2(dn, 1); ::dup2(dn, 2);
-                if (dn > 2) ::close(dn);
-            }
-            ::syscall(SYS_close_range, 3u, ~0u, 0);
-        } else {
-            // Keep the terminal's process group; drop unrelated descriptors.
-            ::syscall(SYS_close_range, 3u, ~0u, 0);
-        }
-        char ps[64];
-        std::snprintf(ps, sizeof(ps), "%d", g_verbose);
-        const char* mode = tty ? "tty" : "hidden";
-        ::execl("/proc/self/exe", "ntemu", "--console-host", sock.c_str(), mode, ps, static_cast<char*>(nullptr));
-        ::_exit(127);
-    }
-    if (!tty) {
-        int st = 0;
-        while (::waitpid(p, &st, 0) < 0 && errno == EINTR) {}
-    }
-    return true;
+    using proto::ConsoleMode;
+    auto mode = new_terminal ? ConsoleMode::Terminal : tty ? ConsoleMode::Tty : ConsoleMode::Hidden;
+    return client().spawn_console(sock, mode, err);
 }
 
 bool console_wait_host(const std::string& sock, int timeout_ms) {

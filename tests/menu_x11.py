@@ -1,16 +1,18 @@
 """xvfb-run -a -s '-screen 0 1920x1200x24' python3 tests/menu_x11.py"""
+from contextlib import ExitStack
 import os
 import select
 import socket
 import subprocess as sp
 import tempfile
 from paths import NTEMU, fixture
+from runtime import runtime
 
 
 def run(dpi, tmp):
-    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi),
-               NTEMU_INSTANCE=tmp + '/instance', NTEMU_X11_OBSERVER=tmp + '/observer')
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
+    instance = tmp + '/instance'
+    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_X11_OBSERVER=tmp + '/observer')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events, ExitStack() as stack:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)
 
@@ -20,8 +22,9 @@ def run(dpi, tmp):
                 if kind == b'map':
                     return xid.decode(), int(width)
 
-        guest = sp.Popen([NTEMU, '--log', '0', fixture('user_menu'), '--interactive'],
-                         env=env, stdout=sp.PIPE, bufsize=0)
+        stack.enter_context(runtime(instance, env=env))
+        guest = sp.Popen([NTEMU, 'exec', '--instance', instance, '--log', '0', fixture('user_menu'),
+                          '--interactive'], env=env, stdout=sp.PIPE, bufsize=0)
         try:
             win, width = mapped()
             # Some Xvfb seats clamp pointer motion to the first 1280 pixels.

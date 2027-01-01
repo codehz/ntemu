@@ -1,6 +1,9 @@
 #include "kernel_client.hpp"
 #include "typed_call.hpp"
 
+#include <sys/socket.h>
+#include <cstring>
+#include "log.hpp"
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -11,6 +14,55 @@ namespace nt {
 using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
+
+bool KernelClient::spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error) {
+    BufOut out;
+    out.w32(static_cast<u32>(mode));
+    out.w32(g_verbose);
+    out.wbytes(sock);
+    // Kernel RPC carries one descriptor. Queue the launcher's exact stdio
+    // and trace descriptors before dispatch; Runtime must never wait on us.
+    int transfer = diagnostic_fd;
+    if (mode == proto::ConsoleMode::Tty) {
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) {
+            error = std::strerror(errno);
+            return false;
+        }
+        int fds[] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO, diagnostic_fd};
+        alignas(cmsghdr) char rights[CMSG_SPACE(sizeof(fds))]{};
+        char tag = 'T';
+        iovec data{&tag, 1};
+        msghdr msg{};
+        msg.msg_iov = &data;
+        msg.msg_iovlen = 1;
+        msg.msg_control = rights;
+        msg.msg_controllen = sizeof(rights);
+        auto* c = CMSG_FIRSTHDR(&msg);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(sizeof(fds));
+        std::memcpy(CMSG_DATA(c), fds, sizeof(fds));
+        ssize_t sent;
+        do sent = ::sendmsg(pair[0], &msg, MSG_NOSIGNAL); while (sent < 0 && errno == EINTR);
+        ::close(pair[0]);
+        if (sent != 1) {
+            error = "cannot transfer console descriptors";
+            ::close(pair[1]);
+            return false;
+        }
+        transfer = pair[1];
+    }
+    std::vector<u8> response;
+    call(Op::SpawnConsole, out.b, response, transfer);
+    if (mode == proto::ConsoleMode::Tty) ::close(transfer);
+    BufIn in(response);
+    auto status = in.r32();
+    error = in.rbytes();
+    if (in.ok && in.at == in.n && ok(status)) return true;
+    if (error.empty()) error = "Runtime rejected console launch";
+    return false;
+}
 
 ProcIds KernelClient::new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline) {
     auto r = typed_call(wire::NewProcess<true>{wire::HostPid{host_pid},

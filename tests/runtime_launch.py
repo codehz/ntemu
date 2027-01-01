@@ -42,6 +42,16 @@ def exercise(instance, env):
 
     cli('status', want=70)
     assert not instance.exists(), 'status initialized a missing instance'
+    cli('instance', '--root', ROOT, want=70)  # missing subcommand
+    sp.run([NTEMU, 'instance', 'create', '--instance', instance, '--root', ROOT],
+           env=env, check=True, timeout=60)
+    assert (instance / 'installation').is_file() and not (instance / 'control.sock').exists()
+    trace = instance.parent / 'hello.trace'
+    assert cli('run', '--log', '2', '--trace', trace, fixture('hello')) == b'hello world'
+    assert b'[sys]' in trace.read_bytes()
+    cli('run', '--detach', fixture('sleep'), want=70)
+    cli('run', '--trace', instance, fixture('sleep'), want=70)
+    assert not (instance / 'kernel.sock').exists(), 'failed launch leaked private runtime'
 
     # Drain runtime diagnostics throughout the test, even during shutdown.
     log = instance.parent / 'runtime.log'
@@ -57,6 +67,7 @@ def exercise(instance, env):
                 time.sleep(0.05)
                 stream.seek(0)
         cli('status')
+        assert not cli('run', fixture('hello'), want=70), 'run joined shared runtime'
         cli('exec', fixture('hello_exit'), want=42)
         hello = cli('exec', fixture('hello'))
         assert hello == b'hello world', hello
@@ -90,6 +101,7 @@ def exercise(instance, env):
         listing = cli('ps')
         assert b'sleep.exe' in listing.lower(), listing
         cli('shutdown')
+        assert not (instance / 'kernel.sock').exists() and not (instance / 'control.sock').exists()
         code = runtime.wait(timeout=30)
         assert code == 0, code
         cli('status', want=70)
@@ -111,4 +123,10 @@ with tempfile.TemporaryDirectory(prefix='ntemu-launch-', dir='/tmp') as tmp:
     for key in ('NTEMU_INSTANCE', 'NTEMU_SERVER', 'NTEMU_ROOT', 'LINUX_CALLER_ONLY', 'FOO', 'PIPE_VALUE'):
         env.pop(key, None)
     exercise(Path(tmp) / 'instance', env)
+    ephemeral = Path(tmp) / 'temporary'
+    ephemeral.mkdir()
+    result = sp.run([NTEMU, 'run', '--ephemeral', '--root', ROOT, '--log', '0', fixture('hello')],
+                    env=dict(env, TMPDIR=str(ephemeral)), capture_output=True, timeout=60)
+    assert (result.returncode, result.stdout.strip(), result.stderr) == (0, b'hello world', b''), result
+    assert not list(ephemeral.iterdir()), 'ephemeral instance left files behind'
     print('PASS foreground runtime, independent launches, detach and shutdown')

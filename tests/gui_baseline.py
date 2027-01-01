@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 from paths import BUILD, NTEMU, fixture
+from runtime import runtime
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
@@ -34,21 +35,22 @@ def collect(name, image, instance, display):
         guest = 'C:\\' + str(image.relative_to(ROOT)).replace('/', '\\')
     except ValueError:
         guest = str(image)
-    env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_DISPLAY=display)
-    args = [NTEMU, '--root', str(ROOT), '--log', '2', guest]
+    env = dict(os.environ, NTEMU_DISPLAY=display)
+    args = [NTEMU, 'exec', '--instance', instance, '--log', '2', '--trace', log, guest]
     if name == 'display-control':
         args.append('--interactive')
     evidence = {'connected': False, 'windows': [], 'presented': []}
-    with log.open('wb') as trace, stdout.open('wb') as output, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
+    with stdout.open('wb') as output, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         if display == 'x11':
             env['NTEMU_X11_OBSERVER'] = instance + '.maps'
             events.bind(env['NTEMU_X11_OBSERVER'])
             events.setblocking(False)
-        try:
-            proc = subprocess.run(args, env=env, stdout=output, stderr=trace, timeout=3)
-            result = f'exit {proc.returncode}'
-        except subprocess.TimeoutExpired:
-            result = 'timeout'
+        with runtime(instance, root=ROOT, env=env):
+            try:
+                proc = subprocess.run(args, stdout=output, timeout=3)
+                result = f'exit {proc.returncode}'
+            except subprocess.TimeoutExpired:
+                result = 'timeout'
         if display == 'x11':
             while True:
                 try:

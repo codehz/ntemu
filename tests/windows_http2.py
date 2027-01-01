@@ -130,7 +130,7 @@ def run(client, protocol='h2', version=ssl.TLSVersion.TLSv1_3, *, case='baseline
             mode = f'hp{proxy.server_port}:s'
         log = BUILD / f'{client}-http2-{case}.log'
         with log.open('wb') as errors:
-            result = subprocess.run([NTEMU, '--log', '3', fixture(client),
+            result = subprocess.run([NTEMU, 'run', '--log', '3', fixture(client),
                                      mode + str(server.server_port) + suffix], env=dict(os.environ, SSL_CERT_FILE=str(cert)),
                                     stdout=subprocess.PIPE, stderr=errors, timeout=15)
         if (result.returncode or result.stdout != output or server.protocols != [protocol] * (2 if server.goaway else 1)

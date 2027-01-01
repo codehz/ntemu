@@ -28,14 +28,14 @@ def main(argv):
         extra = argv[index + 1:]
         argv = argv[:index]
     args = parser.parse_args(argv)
-    command = ['timeout', '-k', '2', '20', NTEMU, '--log', '0']
+    command = ['timeout', '-k', '2', '20', str(NTEMU), 'run', '--log', '0']
     if args.cmd:
         if not Path('rootfs/Windows/System32/cmd.exe').is_file():
             print('Skipping cmd: no rootfs/Windows/System32/cmd.exe')
             return 77
         command.extend([r'C:\Windows\System32\cmd.exe', '/c', 'echo', 'hello', 'world'])
     else:
-        command.append(fixture(args.name))
+        command.append(str(fixture(args.name)))
     command.extend(extra)
     expected = None if args.expect is None else args.expect.encode()
     try:

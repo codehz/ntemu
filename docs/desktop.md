@@ -4,19 +4,17 @@ ntemu 把 Windows 顶层窗口分别显示在 Linux 桌面上，不创建容纳�
 
 ## 在当前桌面启动
 
-从图形会话的终端运行，保留宿主的 `DISPLAY`、`WAYLAND_DISPLAY` 和 `XDG_RUNTIME_DIR`。下面的 Bash 函数每次启动一个新实例，方便比较后端和外观：
+从图形会话的终端运行，保留宿主的 `DISPLAY`、`WAYLAND_DISPLAY` 和 `XDG_RUNTIME_DIR`。下面每次使用独立临时实例，方便比较后端和外观：
 
 ```bash
-new_desktop() {
-    python3 tests/with_session.py "$@"
-}
-
-new_desktop build/ntemu notepad.exe
-NTEMU_DISPLAY=x11 NTEMU_X11_DPI=192 new_desktop build/ntemu notepad.exe
-NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/ntemu notepad.exe
+build/ntemu run --ephemeral --root rootfs notepad.exe
+NTEMU_DISPLAY=x11 NTEMU_X11_DPI=192 build/ntemu run --ephemeral --root rootfs notepad.exe
+NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited build/ntemu run --ephemeral --root rootfs notepad.exe
 ```
 
-同一[实例](usage.md#实例隔离)的程序共享 server 和桌面会话。server 启动时继承显示环境。换构建、后端、DPI、主题或宿主集成开关时，等该实例的 server 退出再启动，或选用其他实例；仅修改后续应用的环境不够。
+共享桌面时，在手动启动 `ntemu-runtime --instance DIR` 前设置下文的环境变量，再用 `ntemu exec --instance DIR notepad.exe`。换构建、后端、DPI、主题或宿主集成开关时，先 `ntemu shutdown --instance DIR` 并等运行时退出。`exec --env` 不能重配显示宿主。
+
+使用[命名配置](usage.md#命名配置)时，运行时会清除继承的 `NTEMU_*`。在 `[display]` 设置 `backend`、`headless_dpi`、`clipboard` 和 `host_drag`，在 `[desktop]` 设置 `theme`、`frame` 和 `color_mode`。例如 `clipboard = "bidirectional"` 同时打开两种后端的剪贴板。表外的调试开关请用 `run` 或手动实例模式。
 
 | `NTEMU_DISPLAY` | 选择和限制 |
 | --- | --- |
@@ -34,7 +32,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 - **文件对话框**：更新提取清单后，重新运行 `scripts/extract_rootfs.py` 并使用新实例。简体中文记事本的现代“打开”和“另存为”窗口支持切换目录、打开和另存文本、查看 BMP、JPEG、PNG 缩略图及详细信息，按 Esc 取消。文件右键菜单可重命名、查看属性、复制及确认删除，在目录空白处右键可粘贴。带钩子的 `GetOpenFileNameW` / `GetSaveFileNameW` 仍可使用经典界面，其高 DPI 工具栏图标可能很小。
 - **目录自动刷新**：现代“打开”对话框会跟踪当前本地目录的文件新增、重命名和删除，包括宿主对同一实例目录的操作。通知异步到达，无需按 F5；新文件仍须符合当前文件类型筛选条件。修改安装模板不会更新已创建的实例。
 - **搜索与筛选**：现代对话框默认按文件类型筛选。要查看图片，请先选“所有文件”。右上角搜索框支持当前目录的文件名搜索；未运行索引服务时会提示搜索较慢，首次查询还需生成用户的查询缓存。
-- **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `NTEMU_INSTANCE`，正常关闭程序，等 server 退出再用目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
+- **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `run --instance DIR`，正常关闭程序，等命令返回再用目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
 - **主题**：默认经典。`NTEMU_THEME=1` 启用 Aero 控件和 `NTEMU_FRAME=basic` 装饰。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。X11 缺少合成器时回退 Basic；高对比度或主题失效时回退经典。应用可用 `DWMWA_USE_IMMERSIVE_DARK_MODE` 为单个窗口启用跟随配色的标题栏，不代表完整 DWM 支持。
 - **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 覆盖会话启动时的配色，不写回注册表。普通深色偏好不反转传统系统颜色，也不强制应用、菜单或标题栏变暗。原版 UxTheme 仍从当前用户的 `AppsUseLightTheme` 读取应用偏好。单设配色或边框不会启用主题。
 - **公共控件版本**：由应用或 DLL 的程序集清单选择，与 `NTEMU_THEME` 无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
@@ -85,10 +83,10 @@ ctest --test-dir build-extra -L '^wayland-dpi$' --output-on-failure
 
 ### 实际桌面：检查操作结果
 
-在实际桌面的终端用前面的 `new_desktop`，不要套短超时。可将 `x11` 换成 `wayland` 分别检查：
+在实际桌面的终端运行，不要套短超时。可将 `x11` 换成 `wayland` 分别检查：
 
 ```bash
-NTEMU_DISPLAY=x11 new_desktop build-extra/ntemu build-extra/tests/user_seamless.exe --interactive
+NTEMU_DISPLAY=x11 build-extra/ntemu run --ephemeral --root rootfs build-extra/tests/user_seamless.exe --interactive
 ```
 
 1. 确认主窗与工具窗独立显示，子色块留在主窗内。单击色块、按普通键，确认重绘和焦点正确。
@@ -114,7 +112,7 @@ NTEMU_BUILD_DIR=build-extra python3 tests/cmake_gui.py
 ```bash
 cmake --build build-extra --target engcopybits gui_digits
 build-extra/engcopybits --local
-new_desktop build-extra/ntemu build-extra/gui_digits.exe
+build-extra/ntemu run --ephemeral --root rootfs build-extra/gui_digits.exe
 ```
 
 `engcopybits` 在宿主侧检查光栅操作的真值表，不需要显示。`gui_digits.exe` 用于观察数字字形、右对齐和裁剪；检查时记录字体、DPI 和实际画面。
@@ -122,6 +120,6 @@ new_desktop build-extra/ntemu build-extra/gui_digits.exe
 ## 定位显示问题
 
 - **看不到窗口**：先查实际 server 的环境和 `ntemu` 同目录下的 `ntdisplay`。在真实 X 桌面直接运行上面的 `gui_baseline.py --display x11 --control`（去掉 `xvfb-run -a`）。用 `xprop -root _NET_CLIENT_LIST` 找托管窗口，再按 XID 查 `_NET_WM_NAME`、`WM_CLASS`、`WM_TRANSIENT_FOR` 和 `_NET_WM_STATE`。`_NET_WM_PID` 指向显示宿主，不是 guest；菜单可能不在托管列表中。
-- **有窗口但不响应或空白**：给 `ntemu` 加 `--log 2`，按 HWND 对照取消息、窗口过程、`WM_NCPAINT`、`WM_PAINT` 和 `BeginPaint`/`EndPaint`。USER32/GDI32 有用户态快路径，缺少某条系统调用不代表没有调用对应 API。
-- **原生 Wayland 协议**：自动启动的 server 会重定向标准错误。如需跟踪，在终端中用 `dir=$(mktemp -d)` 创建私有目录，记下路径，运行 `NTEMU_DISPLAY=wayland WAYLAND_DEBUG=client build/ntemu --server "$dir"`。在另一终端用 `--instance` 指定该目录和相同安装根启动应用。检查 `ack_configure`、`attach`、`damage`、`commit` 和缓冲区释放。
+- **有窗口但不响应或空白**：用 `ntemu exec --log 2 --trace gui.log notepad.exe` 跟踪默认配置下的程序，按 HWND 对照取消息、窗口过程、`WM_NCPAINT`、`WM_PAINT` 和 `BeginPaint`/`EndPaint`。USER32/GDI32 有用户态快路径，缺少某条系统调用不代表没有调用对应 API。
+- **原生 Wayland 协议**：在终端运行 `NTEMU_DISPLAY=wayland WAYLAND_DEBUG=client build/ntemu run --ephemeral --root rootfs notepad.exe`。检查 `ack_configure`、`attach`、`damage`、`commit` 和缓冲区释放。
 - **缩放闪烁或卡顿**：分开记录 guest 绘制、宿主提交和实际完成。X11 有 Present 时按完成事件调度，不假定固定 60 Hz；排除跳过帧后比较完成时间与帧序号。XWayland 完成事件不等于物理扫描输出，仍需实际拖动观察。

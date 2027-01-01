@@ -193,6 +193,7 @@ public:
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
     NTSTATUS query_service_token(u64 proc_obj, LogonToken& data);
+    bool spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error);
     NTSTATUS set_console(const std::string& sock);
     NTSTATUS get_console(u64 pid, std::string& sock);
     ThreadInfo open_thread(u64 pid, u64 tid);
@@ -294,7 +295,6 @@ public:
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
     u64 allocate_luid();
-    NTSTATUS ensure_desktop(bool account_only = false);
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS issue_logon(const LogonToken& data, u64& id);
     NTSTATUS duplicate_session_token(u32 request, u64 handle, u64& id, u64& luid);

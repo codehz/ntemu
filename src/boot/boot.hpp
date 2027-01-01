@@ -32,6 +32,7 @@ struct BootSpec {
     u32 console_group = 0;
     u64 std_handle[3] = {};    // 0: host fd, 1/2: console in/out, ~0: absent, else inherited handle
     bool console_decided = false;  // child process: console_sock empty means detached
+    bool application = false; // FD 3 carries explicit launch overrides, not an inherited block.
     bool managed_service = false; // SCM constructs the initial environment; descendants inherit normally.
     int image_fd = -1;  // optional embedded PE; boot takes ownership
 };
@@ -44,7 +45,7 @@ struct NtdllEntry {
 extern NtdllEntry g_ntdll;
 
 [[noreturn]] void boot(const BootSpec& spec);
-[[noreturn]] void boot_child(u64 pid, u64 auth);
+[[noreturn]] void boot_child(u64 pid, u64 auth, bool application);
 
 std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, NTSTATUS& status);
 SectionImage& exe_image();

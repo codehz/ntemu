@@ -19,7 +19,7 @@ def main():
         port = server.getsockname()[1]
         print(f'Select Raw, host 127.0.0.1, port {port}, Open. '
               'Type the displayed digits and press Enter.', flush=True)
-        guest = subprocess.Popen([NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
+        guest = subprocess.Popen([NTEMU, 'run', '--log', os.environ.get('NTEMU_LOG', '0'),
                                   args.putty.resolve()], env=env)
         try:
             server.settimeout(1)

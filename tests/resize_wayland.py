@@ -13,6 +13,7 @@ import tempfile
 import time
 from wayland_dpi import virtual_pointer
 from paths import NTEMU, fixture
+from runtime import runtime
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
@@ -196,11 +197,37 @@ def verify_odd_pixels(path, ipc, rect):
     print('user_dpi_pmv2 192 dpi odd stripes and hover ok')
 
 
+@contextmanager
+def suspended(instance, image):
+    # The CLI waits on the control socket; only the runtime's PE host paints.
+    def host():
+        table = sp.check_output([NTEMU, 'ps', '--instance', instance], text=True, timeout=3)
+        pid, = (int(row[2]) for row in (line.split('\t', 3) for line in table.splitlines()[1:])
+                if row[3].replace('\\', '/').split('/')[-1].lower() == Path(image).name.lower())
+        return pid
+
+    pid = host()
+    fd = os.pidfd_open(pid)
+    try:
+        if host() != pid:
+            raise RuntimeError(f'{image} host changed before suspension')
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        try:
+            tasks = Path(f'/proc/{pid}/task')
+            until(lambda: all((t / 'stat').read_text().rsplit(')', 1)[1].split()[0] == 'T'
+                              for t in tasks.iterdir()), lambda: 'guest SIGSTOP')
+            yield
+        finally:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+    finally:
+        os.close(fd)
+
+
 def run(tmp, app, scale, mode):
     instance = tmp / 'instance'
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='1', NTEMU_DISPLAY='wayland',
-               NTEMU_INSTANCE=str(instance), NTEMU_COLOR_MODE='light')
+               NTEMU_COLOR_MODE='light')
     env.pop('NTEMU_FRAME', None)
     if mode == 'composited':
         env['NTEMU_FRAME'] = mode
@@ -229,9 +256,8 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         env['WAYLAND_DISPLAY'], env['SWAYSOCK'] = until(
             lambda: ready.exists() and ready.read_text().split(), lambda: 'Sway startup')
         path = tmp / env['WAYLAND_DISPLAY']
-        start(NTEMU, '--server', instance, ROOT)
-        until((instance / 'server.sock').is_socket, lambda: 'server startup')
-        guest = start(NTEMU, '--log', '0', *APPS[app])
+        stack.enter_context(runtime(instance, root=ROOT, env=env))
+        guest = start(NTEMU, 'exec', '--instance', instance, '--log', '0', *APPS[app])
 
         def ipc(*args):
             return json.loads(sp.check_output(['swaymsg', '-r', *args], env=env, timeout=3))
@@ -275,16 +301,11 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         if not probe or mode == 'composited':
             resize(480, 320)
         verify('initial', 480, 320, True)
-        guest.send_signal(signal.SIGSTOP)
-        try:
-            until(lambda: os.waitid(os.P_PID, guest.pid, os.WSTOPPED | os.WNOHANG),
-                  lambda: 'guest SIGSTOP')
+        with suspended(instance, APPS[app][0]):
             resize(800, 540)
             verify('grow stopped', 800, 540)
             resize(600, 400)
             verify('reverse stopped', 600, 400)
-        finally:
-            guest.send_signal(signal.SIGCONT)
         verify('resumed', 600, 400, True)
         time.sleep(.25)
         verify('settled', 600, 400, True)

@@ -16,6 +16,8 @@ struct Packet {
     Op op = Op::Error;
     uint32_t status = 0;
     uint64_t boot = 0, pid = 0;
+    // Required runtime identity for profile requests; empty for direct instance access.
+    std::string profile;
     std::string data;
     // Owned until destruction or replacement. Set an entry to -1 to take it.
     std::vector<int> fds;
@@ -31,7 +33,7 @@ struct Packet {
 // Sending borrows descriptors. Both operations honor O_NONBLOCK; the server
 // can also pass MSG_DONTWAIT for a single receive on a blocking socket.
 bool send(int sock, Op op, uint32_t status = 0, uint64_t boot = 0, uint64_t pid = 0,
-          std::string_view data = {}, std::span<const int> fds = {});
+          std::string_view data = {}, std::span<const int> fds = {}, std::string_view profile = {});
 bool receive(int sock, Packet& out);
 bool receive(int sock, Packet& out, int flags);
 

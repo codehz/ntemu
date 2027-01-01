@@ -56,13 +56,13 @@ LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户
 
 ## 服务配置和生命周期
 
-同一 server 的客户端共用一个 SCM。通过服务管理 API 创建和修改服务，不要依靠直接改写注册表刷新运行中的服务数据库。配置保存在[实例](usage.md#实例隔离)注册表，冷启动可以读回。即使显式共享实例，两个独立 server 也不共享 PID、运行状态或 SCM 缓存，不保证实时同步。
+同一运行时的客户端共用一个 SCM。通过服务管理 API 创建和修改服务，不要依靠直接改写注册表刷新运行中的服务数据库。配置保存在[实例](usage.md#实例隔离)注册表，冷启动可以读回。同一实例不能同时运行两套 SCM。要查询当前会话而非另开一次运行，用 `ntemu exec --profile NAME sc.exe queryex 服务名` 或改用 `--instance DIR`。
 
 `svchost.exe` 根据服务组、账户和 `Parameters\ServiceDll` 加载 DLL，允许符合条件的服务共享进程。停止一个服务不意味着整个宿主退出。`WaitServiceState` 使用 Windows 发布的 WNF 状态。`DeleteService` 标记删除；服务停止且最后的引用释放后才能重新使用名称。
 
 [进程监管](../src/server/handle_process.cpp)区分进程附着、监听端口、早期自动启动完成和单个服务的就绪状态。SCM 异常退出时回收该代 worker，不重放旧 RPC 请求。应用应重新打开失效的句柄。
 
-最后一个桌面客户端退出并经过空闲宽限期后，server 向 SCM 的控制台处理函数投递 `CTRL_SHUTDOWN_EVENT`，Windows 负责通知接受关机控制的服务。关机等待有上限；超时或进程异常时强制回收。没有显式持久服务模式。
+共享运行时不会在最后一个桌面程序退出后自动停止。用 `ntemu shutdown --profile NAME` 或 `ntemu shutdown --instance DIR` 显式关机；`run` 则在一次运行结束时收尾。关机时 server 向 SCM 的控制台处理函数投递 `CTRL_SHUTDOWN_EVENT`，Windows 负责通知接受关机控制的服务。关机等待有上限；超时或进程异常时强制回收。启用 [systemd 用户套接字](usage.md#systemd-用户套接字激活)后，下次连接可启动新运行时，这与 Windows 服务的按需启动是两回事。
 
 ## CSR：启动期的另一条路径
 
@@ -80,7 +80,7 @@ CSR 不经过 LRPC 或 SCM。每个 kernel server 分别为 Session 0 和 1 保�
 
 | 症状 | 先检查 | 回归入口 |
 | --- | --- | --- |
-| Win32 启动或 USER32 连接失败 | `--log 3` 中的 `[csr]`，区分连接、传输、API 结果与本地映射 | `guest.csr`、[跨客户 Session 与宿主重启](../tests/csr_session.py) |
+| Win32 启动或 USER32 连接失败 | `exec --log 3 --trace csr.log` 的 `[csr]`，区分连接、传输、API 结果与本地映射 | `guest.csr`、[跨客户 Session 与宿主重启](../tests/csr_session.py) |
 | 端口能连但调用失败 | bind 接口版本、语法、方法号、上下文所属关联 | `host.lrpc_codec`、`guest.lrpc_host`、`guest.lsa` |
 | 服务可见但启动失败或删除未完成 | 配置类型、账户、依赖、调度器注册、状态和未关闭句柄 | [独立 PE 服务](../tests/service_pe.sh) |
 | PID 不一致、宿主未退出或意外重启 | 是否同一 server、端点代次、其他客户及注册表 peer | [宿主生命周期](../tests/host_lifecycle.sh)、[server 异常退出](../tests/server_orphan.sh) |

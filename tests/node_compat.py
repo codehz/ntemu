@@ -22,7 +22,7 @@ setTimeout(() => {
     });
 }, 5);
 '''
-result = subprocess.run([NTEMU, '--log', '0', str(node), '-e', script],
+result = subprocess.run([NTEMU, 'run', '--log', '0', str(node), '-e', script],
                         capture_output=True, timeout=20)
 if (result.returncode != 7 or result.stdout.splitlines() != [b'stdout'] or
         result.stderr.splitlines() != [b'stderr ']):

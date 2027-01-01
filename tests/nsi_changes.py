@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from dns_client import run_private_network, setup_network
+from runtime import runtime
 from with_session import private_instance
 
 
@@ -13,8 +14,8 @@ def run():
     with tempfile.TemporaryDirectory() as work, private_instance() as instance:
         setup_network(work)
         env = dict(os.environ, NTEMU_INSTANCE=instance)
-        with ExitStack() as stack:
-            cmd = [build / 'ntemu', '--log', '0', build / 'tests/adapters.exe', 'W']
+        with runtime(instance, env=env), ExitStack() as stack:
+            cmd = [build / 'ntemu', 'exec', '--instance', instance, '--log', '0', build / 'tests/adapters.exe', 'W']
             apps = [stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env))
                     for _ in range(2)]
             for expected, action in [('watching', 'add'), ('added', 'del')]:

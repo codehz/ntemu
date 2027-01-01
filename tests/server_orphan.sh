@@ -5,17 +5,17 @@ b=$(realpath -m -- "$b") || exit 1
 for artifact in "$b/ntemu" "$b/tests/epm_resolve.exe"; do
     [ -f "$artifact" ] || { echo "missing artifact: $artifact" >&2; exit 1; }
 done
-python3 "$(dirname "$0")/with_template.py" --file "$b/tests/epm_resolve.exe" -- python3 - "$b/ntemu" <<'PY'
-import os, re, select, subprocess, sys, tempfile, time
-from pathlib import Path
+python3 "$(dirname "$0")/with_template.py" --file "$b/tests/epm_resolve.exe" -- python3 - "$b/ntemu" "$(dirname "$0")" <<'PY'
+import os, select, subprocess, sys, tempfile, time
+from pathlib import Path, PureWindowsPath
+
+binary, tests = sys.argv[1:]
+sys.path.insert(0, tests)
+from runtime import ps, runtime
 
 with tempfile.TemporaryDirectory() as tmp:
-    work = Path(tmp)
-    instance = work / 'instance'
-    sock, log = instance / 'server.sock', work / 'server.log'
-    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
-    with log.open('wb') as output:
-        server = subprocess.Popen([sys.argv[1], '--server', instance], env=env, stderr=output)
+    instance = Path(tmp) / 'instance'
+    sock = instance / 'control.sock'
     poll = select.poll()
     tracked = {}
 
@@ -24,35 +24,30 @@ with tempfile.TemporaryDirectory() as tmp:
         tracked[fd] = (pid, name)
         poll.register(fd, select.POLLIN)
 
-    try:
-        deadline = time.monotonic() + 15
-        while not sock.is_socket():
-            assert server.poll() is None and time.monotonic() < deadline, 'server startup failed'
-            time.sleep(.025)
-        probe = subprocess.run([sys.argv[1], '--log', '0', r'C:\epm_resolve.exe'],
-                               env=env, text=True, stdout=subprocess.PIPE, timeout=15)
+    with runtime(instance, ntemu=binary) as server:
+        probe = subprocess.run([binary, 'exec', '--instance', instance, '--log', '0', r'C:\epm_resolve.exe'],
+                               text=True, stdout=subprocess.PIPE, timeout=15)
         assert not probe.returncode and 'scm ok' in probe.stdout, (probe.returncode, probe.stdout)
 
-        # Match the server's SCM reservation, not another service on the socket.
-        match = re.search(rb'kind=services\.exe generation=\d+ pid=(\d+)', log.read_bytes())
-        assert match, 'no SCM reservation'
-        scm = 'PE:' + match[1].decode()
-        track(server.pid, 'server')
-        children = Path(f'/proc/{server.pid}/task/{server.pid}/children')
-        for pid in children.read_text().split():
-            try:
-                args = (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
-                if args[1:2] == [b'--child']:
-                    track(int(pid), 'PE:' + args[2].decode())
-                elif args[1:2] == [b'--system-process']:
-                    track(int(pid), args[2].decode().removeprefix('services:'))
-            except (FileNotFoundError, ProcessLookupError):
+        table = ps(instance, binary)
+        scm, = (pid for pid, (_, _, image) in table.items() if PureWindowsPath(image).name.lower() == 'services.exe')
+        track(server.pid, 'runtime')
+        for pid, (_, host, image) in table.items():
+            if not host:
                 continue
-        names = {name for _, name in tracked.values()}
-        assert scm in names and not {'System', 'NetworkService'} & names, (scm, names)
-        assert sum(name.startswith('PE:') and name != scm for name in names) >= 4, names
+            try:
+                track(host, PureWindowsPath(image).name)
+            except ProcessLookupError:
+                continue
+        names = [name for _, name in tracked.values()]
+        assert any(host == table[scm][1] and name.lower() == 'services.exe' for host, name in tracked.values()), names
+        assert not {'System', 'NetworkService'}.intersection(names), names
+        assert sum(name.lower() == 'svchost.exe' for name in names) >= 4, names
+        # Losing the control path is not a shutdown request. The foreground
+        # owner must still drain all attached hosts on SIGTERM without it.
         sock.unlink()
-        deadline = time.monotonic() + 3
+        server.terminate()
+        deadline = time.monotonic() + 5
         while tracked:
             events = poll.poll(max(0, int((deadline - time.monotonic()) * 1000)))
             assert events, f'orphaned service or broker: {list(tracked.values())}'
@@ -61,11 +56,5 @@ with tempfile.TemporaryDirectory() as tmp:
                 os.close(fd)
                 del tracked[fd]
         assert not sock.exists(), 'a worker restarted the unlinked server'
-        print(f'orphan: server, services.exe ({scm}) and attached hosts exited after unlink')
-    finally:
-        for fd in tracked:
-            os.close(fd)
-        if server.poll() is None:
-            server.kill()
-        server.wait(timeout=5)
+        print(f'orphan: runtime, services.exe ({scm}) and attached hosts exited without control socket')
 PY

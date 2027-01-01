@@ -4,16 +4,14 @@ from collections import deque
 import csv
 import os
 from pathlib import Path
-import re
 import select
 import shutil
-import socket
-import struct
 import subprocess
 import tempfile
 
 from python_guest import guest_path
 from paths import BUILD, NTEMU
+from runtime import runtime
 from with_session import private_instance
 
 
@@ -24,15 +22,18 @@ def sample(pid):
             int(status['VmSize'].split()[0]), int(status['VmRSS'].split()[0]))
 
 
-def server_pid(instance):
-    # Like ntemu, avoid the Unix socket path limit even under a long TMPDIR.
-    fd = os.open(instance, os.O_DIRECTORY)
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-            sock.connect(f'/proc/self/fd/{fd}/server.sock')
-            return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
-    finally:
-        os.close(fd)
+def workload(instance, scenario):
+    # The CLI only relays stdio. Resolve host PIDs at the first idle barrier,
+    # when the only Python child still running is the optional SyncManager.
+    output = subprocess.check_output([NTEMU, 'ps', '--instance', instance], text=True, timeout=5)
+    rows = list(csv.DictReader(output.splitlines(), delimiter='\t'))
+    parent, = (row for row in rows if row['PPID'] == '0' and
+               row['IMAGE'].replace('\\', '/').split('/')[-1].lower() == Path(exe).name.lower())
+    roles = {'parent': int(parent['HOST'])}
+    if scenario == 'manager':
+        manager, = (row for row in rows if row['PPID'] == parent['PID'])
+        roles['manager'] = int(manager['HOST'])
+    return roles, int(parent['PID'])
 
 
 def minima(rows):
@@ -89,14 +90,15 @@ def check_growth(scenario, role, samples, report):
 def run(scenario, rounds, stats, depth):
     log = BUILD / f'soak-{scenario}.log'
     report = log.with_suffix('.tsv')
-    level = '1' if scenario == 'manager' else '0'
-    args = [NTEMU, '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
+    args = ['--log', '0', exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
     if scenario in ('io-exit', 'shared-io', 'consumers', 'batches'):
         args.append(str(depth))
-    with private_instance() as instance, log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
-            args, env=dict(os.environ, NTEMU_INSTANCE=instance, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats)),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
+    env = dict(os.environ, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats))
+    with (private_instance() as instance, runtime(instance, env=env) as server,
+          log.open('wb') as errors, report.open('w') as out,
+          subprocess.Popen([NTEMU, 'exec', '--instance', instance, *args],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc):
         try:
             print('round\trole\tFDs\tthreads\tVM_KiB\tRSS_KiB', file=out)
             for i in range(rounds):
@@ -106,14 +108,8 @@ def run(scenario, rounds, stats, depth):
                 if line != f'IDLE {i}'.encode():
                     raise SystemExit(f'{scenario} round {i}: unexpected {line!r}; see {log}')
                 if i == 0:
-                    roles = {'parent': proc.pid, 'server': server_pid(instance)}
-                    if scenario == 'manager':
-                        # The first child is the persistent SyncManager. Guest PIDs
-                        # are server IDs, not valid /proc indices.
-                        match = re.search(rb'\[process\] created pid \d+ tid \d+ host (\d+)', log.read_bytes())
-                        if not match:
-                            raise SystemExit(f'Missing Manager host PID; see {log}')
-                        roles['manager'] = int(match[1])
+                    roles, parent_pid = workload(instance, scenario)
+                    roles['server'] = server.pid
                     samples = {role: History(rounds) for role in roles}
                 for role, pid in roles.items():
                     values = sample(pid)
@@ -137,24 +133,26 @@ def run(scenario, rounds, stats, depth):
         exits = ports = packets = 0
         final = False
         for row in csv.DictReader(stream, delimiter='\t'):
+            # Earlier PIDs belong to the login and boot services.
+            if int(row['pid']) < parent_pid:
+                continue
             rows += 1
-            # In this isolated session only the parent remains after the
-            # second worker exits; the parent itself leaves zero owners.
-            if scenario == 'io-exit' and int(row['owners']):
+            # Services can still own handles when the Python parent exits.
+            if scenario == 'io-exit' and int(row['pid']) != parent_pid:
                 exits += 1
                 if not int(row['exit_ports']) or int(row['exit_packets']) < 8:
                     raise SystemExit(f"PID {row['pid']} did not release its IOCP backlog; see {retention}")
                 ports += int(row['exit_ports'])
                 packets += int(row['exit_packets'])
             if scenario in ('consumers', 'batches'):
-                final = not int(row['owners'])
+                final = int(row['pid']) == parent_pid
                 if int(row['surviving_ports']) != int(not final):
                     raise SystemExit(f'Unexpected surviving port count after consumer exit; see {retention}')
                 exits += not final
             if scenario == 'shared-io':
                 # Each round retires the previous port before spawning the
                 # next child. No shared queue may outlive the final parent.
-                final = not int(row['owners'])
+                final = int(row['pid']) == parent_pid
                 counts = tuple(int(row[k]) for k in ('shared_ports', 'preserved_packets', 'surviving_ports'))
                 if counts != ((0, 0, 0) if final else (1, 1, 1)):
                     raise SystemExit(f"PID {row['pid']} unexpected shared IOCP counts {counts}; see {retention}")
