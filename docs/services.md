@@ -27,7 +27,9 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `guest.com_local.sta` 在两个 STA 之间调用 `IStream::CopyTo`。服务端在注册类工厂的线程上运行消息泵；客户端同步等待期间，目标流的 `Write` 必须重入原调用线程。
 
-`guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。该路径面向当前控制台的桌面登录，不支持 AppContainer 或指定其他账户的 `RunAs`。升级后请使用新的 server socket。
+`guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。默认使用当前控制台的桌面调用者身份，不支持从 AppContainer 冷启动桌面服务器。
+
+`guest.com_local.runas` 和 `guest.com_local.runas-network` 用 `AppID\RunAs` 配置 `NT AUTHORITY\LocalService` 或 `NT AUTHORITY\NetworkService`。这类 `LocalServer32` 是 Session 0 的普通进程，不需要创建 SCM 服务。`guest.com_local.runas-missing` 验证不存在的账户返回 `CO_E_RUNAS_LOGON_FAILURE`。未支持 `Interactive User` 的会话令牌查询及指定用户名、密码的启动。
 
 `guest.com_local.restricted` 和 `guest.com_local.restricted_service` 使用 `CreateRestrictedToken` 创建写受限客户端。冷启动的 `LocalServer32` 进程保留调用者的限制 SID，客户端和服务端均可读取但不能写入 `HKCU\Software`。激活服务时，服务仍以 SCM 配置的账户运行，客户端调用前后的写入限制不变。
 

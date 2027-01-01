@@ -12,11 +12,11 @@ inline constexpr u32 kMaxExtraServiceSids = 25;
 using ServiceSid = std::array<u8, 32>;
 using ExtraServiceSids = std::array<ServiceSid, kMaxExtraServiceSids>;
 
-// A service launch names a live handle in the SCM, never a caller-supplied SID.
+// A brokered launch names a live token handle in SCM or DcomLaunch, never a caller-supplied SID.
 struct ServicePrimary {
     u64 handle = 0;
     u32 privileges = 0, available_privileges = 0;
-    u32 activation = 0;  // Pending ALPC request, mutually exclusive with an SCM handle.
+    u32 activation = 0;  // Pending caller request, mutually exclusive with a primary handle.
 };
 
 // A child can request less authority from its own logon. No caller-supplied

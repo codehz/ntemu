@@ -393,8 +393,9 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         // A resolver may inspect the server image on behalf of the caller.
         // Never extend this to create, overwrite, delete or writable opens.
         constexpr u32 read_image = 0xa0000000u | cm::file_mapping.read | cm::file_mapping.execute;
-        bool delegated = conn.mapper_request && op == Op::OpenFile && j.disposition == 1 &&
-            !(j.access & ~read_image) && !(j.options & kFileDeleteOnClose) && srv.filtered_caller(conn, j.subject);
+        bool probe = conn.mapper_request && op == Op::OpenFile && j.disposition == 1 &&
+            !(j.access & ~read_image) && !(j.options & kFileDeleteOnClose);
+        bool delegated = probe && srv.filtered_caller(conn, j.subject);
         const auto* sender = pit == srv.ss.procs.end() ? nullptr : pit->second.get();
         const auto* primary = sender ? sender->logon.get() : nullptr;
         if (!sender || sender->exited || (!delegated &&
@@ -404,10 +405,18 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         else if (auto account = j.subject.service_account) {
             // Only the account selector crosses the wire. Bind service SIDs
             // and enabled groups to the server's authenticated logon token.
-            const auto& p = *pit->second;
-            const auto& token = p.logon;
+            const auto* principal = sender;
+            if (probe && (account == 19 || account == 20) && account != sender->account) {
+                // RpcSs reopens the image while the RunAs server registers.
+                // Only the pending registrant can supply the service identity.
+                if (auto source = srv.registration_client(conn.pid, conn.mapper_request);
+                    source && source->account == account && source->logon->groups == j.subject.groups &&
+                    source->logon->privileges == j.subject.privileges && source->logon->integrity == j.subject.integrity &&
+                    source->logon->restrictions == j.subject.restrictions) principal = source;
+            }
+            const auto& token = principal->logon;
             if (account == 18) {
-                if (!std::ranges::equal(p.identity, kLocalSystemSid)) s = st::ACCESS_DENIED;
+                if (!std::ranges::equal(principal->identity, kLocalSystemSid)) s = st::ACCESS_DENIED;
                 j.subject.system = true;
             } else if (!token || account != token->service_account()) s = st::ACCESS_DENIED;
             if (token) {

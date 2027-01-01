@@ -238,13 +238,19 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
             };
             const auto& sender = *srv.ss.procs.at(conn.pid);
             if (!matches(sender)) {
-                // KernelBase probes the registry under the service token while
-                // completing CreateProcessAsUser. Match its own live child.
-                if (!srv.is_scm(conn) || !std::ranges::any_of(srv.services, [&](const auto& worker) {
-                    if (worker.second.owner != conn.pid) return false;
-                    auto it = srv.ss.procs.find(worker.first);
-                    if (it == srv.ss.procs.end() || it->second->exited || it->second->draining || !matches(*it->second)) return false;
-                    const auto& token = *it->second->logon;
+                // KernelBase probes the registry while completing CreateProcessAsUser.
+                // DcomLaunch may only read under its own live RunAs child's token.
+                bool scm = srv.is_scm(conn);
+                if (!scm && (r.op != Command::Open || (r.access & ~(read_key | wow_views)) ||
+                             !srv.activation_client(conn.pid, conn.mapper_request))) return fail(st::ACCESS_DENIED);
+                if (!std::ranges::any_of(srv.ss.procs, [&](const auto& entry) {
+                    const auto& child = *entry.second;
+                    if (child.exited || child.draining || child.proc->parent_pid != conn.pid || !matches(child)) return false;
+                    if (scm) {
+                        auto worker = srv.services.find(entry.first);
+                        if (worker == srv.services.end() || worker->second.owner != conn.pid) return false;
+                    } else if (child.service_owner != conn.pid) return false;
+                    const auto& token = *child.logon;
                     return r.subject.system == token.system_account() && !(r.subject.groups & ~token.groups) &&
                            !(r.subject.privileges & ~token.available_privileges) && r.subject.integrity == token.integrity &&
                            restrictions_wire::sender_matches(&token.restrictions, r.subject.restrictions);

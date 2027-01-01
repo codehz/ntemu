@@ -455,7 +455,8 @@ NTSYS(NtCreateUserProcess) {
         abort_child();
         return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
     }
-    if (!service.handle && !spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
+    // Only SCM workers are spawned by the broker (zero attach cookie).
+    if (ci.auth && !spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         ::close(pfd);
         ::close(tfd);

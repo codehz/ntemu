@@ -224,7 +224,7 @@ static void check_filter(BOOL low) {
     CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key) == ERROR_ACCESS_DENIED);
 }
 
-enum Client { Desktop, Filtered, Container, Lpac, Low };
+enum Client { Desktop, Filtered, Container, Lpac, Low, RunLocal, RunNetwork, UnknownAccount };
 static DWORD package_sid[] = {0x801, 0x0f000000, 2, 11, 22, 33, 44, 55, 66, 77};
 #define PACKAGE L"S-1-15-2-11-22-33-44-55-66-77"
 
@@ -322,7 +322,8 @@ static DWORD package_client(BOOL lpac) {
 
 // Only the unrestricted parent sets up the class and SCM configuration.
 // The filtered child returns the PID read from the marshaled stream.
-static DWORD restricted_client(BOOL service, BOOL low) {
+static DWORD restricted_client(BOOL service, enum Client client) {
+    BOOL low = client == Low;
     HKEY key;
     CHECK(!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key));
     RegCloseKey(key);
@@ -370,14 +371,45 @@ static void cold(enum Client client) {
     CHECK(n && n < MAX_PATH);
     command[n + 1] = '"';
     command[n + 2] = 0;
-    if (client != Desktop) lstrcatW(command, client == Low ? L" --il" : L" --filtered");
+    if (client == Low || client == Filtered) lstrcatW(command, client == Low ? L" --il" : L" --filtered");
+    BOOL run_as = client == RunLocal || client == RunNetwork || client == UnknownAccount;
+    if (client == RunLocal || client == RunNetwork) lstrcatW(command, L" --account");
     HKEY cls, server;
     CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
+    if (run_as) {
+        HKEY app;
+        set_string(cls, L"AppID", APP_ID);
+        CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, app_key, &app));
+        set_string(app, L"RunAs", client == RunLocal ? L"NT AUTHORITY\\LocalService" :
+                   client == RunNetwork ? L"NT AUTHORITY\\NetworkService" : L".\\NtemuNoSuchAccount");
+        RegCloseKey(app);
+    }
     CHECK(!RegCreateKeyW(cls, L"LocalServer32", &server));
     set_string(server, NULL, command);
     RegCloseKey(server);
     RegCloseKey(cls);
-    if (client != Desktop) restricted_client(FALSE, client == Low);
+    if (client == UnknownAccount) {
+        IStream* stream;
+        HRESULT hr = CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream);
+        if (hr != CO_E_RUNAS_LOGON_FAILURE) fail("missing RunAs account", hr);
+        CHECK(WaitForSingleObject(ready, 0) == WAIT_TIMEOUT);
+    } else if (run_as) {
+        PSECURITY_DESCRIPTOR sd;
+        CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;BA)(A;;0x100002;;;LS)(A;;0x100002;;;NS)", SDDL_REVISION_1, &sd, NULL));
+        SECURITY_ATTRIBUTES sa = {sizeof(sa), sd, FALSE};
+        HANDLE finish = CreateEventW(&sa, TRUE, FALSE, L"Global\\ntemu.runas.finish");
+        HANDLE done = CreateEventW(&sa, TRUE, FALSE, L"Global\\ntemu.runas.done");
+        LocalFree(sd);
+        CHECK(finish && done);
+        service_logon = client == RunLocal ? 0x3e5 : 0x3e4;
+        DWORD pid = activate(1);
+        CHECK(activate(2) == pid);
+        CHECK(SetEvent(finish));
+        CHECK(WaitForSingleObject(done, 5000) == WAIT_OBJECT_0);
+        CloseHandle(finish);
+        CloseHandle(done);
+    } else if (client != Desktop) restricted_client(FALSE, client);
     else {
         DWORD pid = activate(1);
         CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
@@ -385,6 +417,7 @@ static void cold(enum Client client) {
         stop_desktop(pid);
     }
     CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
+    if (run_as) CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, app_key));
 }
 
 static void client(void) {
@@ -507,7 +540,7 @@ static void local_service(const WCHAR* account, DWORD logon, enum Client client)
     CHECK(QueryServiceStatus(service, &status));
     CHECK(status.dwCurrentState == SERVICE_STOPPED && status.dwWin32ExitCode == ERROR_SERVICE_NEVER_STARTED);
     DWORD pid = client == Desktop ? activate(1) : client == Container || client == Lpac ?
-                package_client(client == Lpac) : restricted_client(TRUE, client == Low);
+                package_client(client == Lpac) : restricted_client(TRUE, client);
     CHECK(service_state(service, SERVICE_RUNNING) == pid);
     if (client == Desktop) CHECK(activate(2) == pid);
     CHECK(ControlService(service, SERVICE_CONTROL_STOP, &status));
@@ -558,6 +591,20 @@ void mainCRTStartup(void) {
     }
     BOOL low_service = length >= 13 && !lstrcmpiW(args + length - 13, L" --il-service");
     BOOL low = low_service || (length >= 5 && !lstrcmpiW(args + length - 5, L" --il"));
+    if (length >= 21 && !lstrcmpiW(args + length - 21, L" --account -Embedding")) {
+        service_host = TRUE;
+        stop = OpenEventW(SYNCHRONIZE, FALSE, L"Global\\ntemu.runas.finish");
+        HANDLE done = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Global\\ntemu.runas.done");
+        CHECK(stop && done);
+        DWORD cookie = register_class();
+        CHECK(WaitForSingleObject(stop, 10000) == WAIT_OBJECT_0);
+        HR(CoRevokeClassObject(cookie));
+        CoUninitialize();
+        CHECK(SetEvent(done));
+        CloseHandle(done);
+        CloseHandle(stop);
+        ExitProcess(0);
+    }
     BOOL filtered_service = low_service || (length >= 19 && !lstrcmpiW(args + length - 19, L" --filtered-service"));
     if (low || filtered_service || (length >= 11 && !lstrcmpiW(args + length - 11, L" --filtered"))) {
         check_filter(low);
@@ -582,7 +629,19 @@ void mainCRTStartup(void) {
     stop = CreateEventW(NULL, TRUE, FALSE, L"ntemu.com.stop");
     CHECK(ready && stop);
     if (server) serve();
-    else if (length >= 13 && !lstrcmpiW(args + length - 13, L" --restricted")) {
+    else if (length >= 8 && !lstrcmpiW(args + length - 8, L" --runas")) {
+        cold(RunLocal);
+        revoked();
+        out("com runas ok\n");
+    } else if (length >= 16 && !lstrcmpiW(args + length - 16, L" --runas-network")) {
+        cold(RunNetwork);
+        revoked();
+        out("com runas-network ok\n");
+    } else if (length >= 16 && !lstrcmpiW(args + length - 16, L" --runas-missing")) {
+        cold(UnknownAccount);
+        revoked();
+        out("com runas-missing ok\n");
+    } else if (length >= 13 && !lstrcmpiW(args + length - 13, L" --restricted")) {
         cold(Filtered);
         revoked();
         out("com restricted ok\n");

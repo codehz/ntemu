@@ -762,6 +762,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             // A draining SCM must not fall through to ordinary, unsupervised creation.
             const auto scm = hosts.find(Identity::System);
             const bool service = scm != hosts.end() && scm->second.pid == conn.pid;
+            const bool run_as = primary.handle && !service;
             u32 account = 0;
             std::shared_ptr<const LogonToken> service_token;
             const ProcState* activation = nullptr;
@@ -772,6 +773,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     activation = activation_client(conn.pid, primary.activation);
                     if (!activation || service) return reply_status(conn, st::ACCESS_DENIED);
                     default_dacl = activation->default_dacl;
+                } else if (run_as) {
+                    // Only a live desktop activation delegated by RpcSs to
+                    // DcomLaunch may consume an issued non-SCM primary here.
+                    if (!activation_client(conn.pid, conn.mapper_request)) return reply_status(conn, st::ACCESS_DENIED);
                 } else {
                     if (!service || !is_scm(conn)) return reply_status(conn, st::ACCESS_DENIED);
                     image.erase(0, 4);
@@ -787,7 +792,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 account = 18;
                 service_token = parent.logon;
                 default_dacl = parent.default_dacl;
-            } else if (service) {
+            } else if (primary.handle) {
                 const auto& handles = ss.procs.at(conn.pid)->transfers.all();
                 auto it = handles.find(primary.handle);
                 if (it == handles.end() || !(it->second.access & 1)) return reply_status(conn, st::ACCESS_DENIED);
@@ -796,7 +801,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 const auto& issued = static_cast<const IssuedToken&>(*obj);
                 const auto& data = issued.data;
                 account = data.system_account() ? 18 : data.service_account();
-                if (!account || data.session || data.restrictions.filtered || !issued.default_dacl ||
+                if (!account || data.session || data.restrictions.filtered || (service && !issued.default_dacl) ||
+                    (run_as && (account == 18 || (data.available_groups & cm::service_groups))) ||
                     (primary.available_privileges & ~data.available_privileges) ||
                     (primary.privileges & ~(data.privileges & primary.available_privileges)))
                     return reply_status(conn, st::ACCESS_DENIED);
@@ -901,7 +907,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto ps = std::make_unique<ProcState>();
             ps->proc = p;
             ps->desktop_name = std::move(desktop);
-            s = bind_user(*ps, service ? nullptr : parent->second.get(), conn.thread.get(), *t);
+            s = bind_user(*ps, service || run_as ? nullptr : parent->second.get(), conn.thread.get(), *t);
             if (!ok(s)) {
                 reply_status(conn, s);
                 break;
@@ -927,13 +933,17 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[1] = console.output.value;
             ps->boot_std[2] = console.error.value;
             ps->default_dacl = std::move(default_dacl);
-            if (service) {
+            if (service || run_as) {
+                if (run_as) {
+                    ps->service_owner = conn.pid;
+                    ps->ready_fd = notification;
+                }
                 ps->account = account;
                 ps->logon = std::move(service_token);
                 ps->identity.assign(ps->logon->sid, ps->logon->sid + sizeof(kLocalSystemSid));
                 ps->authentication_id = ps->logon->authentication_id;
-                LOG_TRACE("[scm] service pid=%llu account=%u command=%s", (unsigned long long)pid, account,
-                          narrow(cmdline).c_str());
+                LOG_TRACE("[scm] %s pid=%llu account=%u command=%s", run_as ? "RunAs" : "service",
+                          (unsigned long long)pid, account, narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
                 if (!activation) ps->service_owner = services.contains(conn.pid) ? conn.pid : owner.service_owner;

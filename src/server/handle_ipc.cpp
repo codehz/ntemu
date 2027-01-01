@@ -553,13 +553,23 @@ const ProcState* Server::resolver_client(u64 resolver, u32 message) const {
     return caller->second.get();
 }
 
-// Account and enabled service SID must both come from the SCM worker's
-// primary token. Sharing a built-in account alone does not identify a host.
-static bool service_exporter(const ProcState* worker) {
-    if (!worker) return false;
+// A RunAs server has a real account token but no SCM service SID. Only
+// the directly launched process qualifies, never descendants or peers
+// that happen to share the same built-in account.
+static const ProcState* com_exporter(const Server& server, u64 pid) {
+    auto worker = server.service_worker(pid);
+    if (!worker) {
+        auto it = server.ss.procs.find(pid);
+        if (it == server.ss.procs.end()) return nullptr;
+        const auto& p = *it->second;
+        if (p.exited || !p.service_owner || p.service_owner != p.proc->parent_pid ||
+            !p.logon || !p.logon->service_account() || p.proc->session_id != SessionManager::services ||
+            !server.hosts_service(p.service_owner, u"DCOMLAUNCH", 18)) return nullptr;
+        return &p;
+    }
     const auto& token = *worker->logon;
-    return (token.system_account() || token.service_account()) &&
-           (token.groups & ~token.restrictions.deny_only & cm::service_groups);
+    if (!(token.system_account() || token.service_account())) return nullptr;
+    return (token.groups & ~token.restrictions.deny_only & cm::service_groups) ? worker : nullptr;
 }
 
 const ProcState* Server::registration_client(u64 receiver, u32 message, u32* cached_groups) const {
@@ -573,8 +583,8 @@ const ProcState* Server::registration_client(u64 receiver, u32 message, u32* cac
     if (!hosts_service(receiver, u"RPCSS", 20)) return nullptr;
     auto sender = pending_sender(ss, receiver, message, PortRole::Mapper);
     if (!sender) return nullptr;
-    auto worker = service_worker(sender->owner);
-    if (!service_exporter(worker)) return nullptr;
+    auto worker = com_exporter(*this, sender->owner);
+    if (!worker) return nullptr;
     if (cached_groups) *cached_groups = sender->service_groups;
     return worker;
 }
@@ -898,7 +908,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto listener = ports.find(ep.listener ? io.port : ep.parent);
         const bool service_port = !io.flags && sender.role == PortRole::Ordinary && sender.security_level == 1 &&
             listener != ports.end() && listener->second->listener && !listener->second->closed &&
-            listener->second->owner == c.pid && service_exporter(service_worker(c.pid));
+            listener->second->owner == c.pid && com_exporter(*this, c.pid);
         // Subsequent calls on the exported interface can identify that same
         // process, never impersonate it or acquire a process handle.
         if (service_port && level == 1 && std::ranges::any_of(listener->second->activation_callers,
@@ -975,7 +985,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             return st::SUCCESS;
         }
         c.mapper_request = sender.role == PortRole::Mapper && level == 2 ? io.id : 0;
-        if (c.mapper_request && !sender.service_origin && service_exporter(service_worker(sender.owner))) {
+        if (c.mapper_request && !sender.service_origin && com_exporter(*this, sender.owner)) {
             // RpcSs can retain this token while svchost enables another
             // service SID in its primary. Record the exact initial group mask.
             peer->second->service_origin = io.id;
