@@ -363,12 +363,22 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
     if (a.valid & kSecurity) {
         if (!port) return st::INVALID_HANDLE;
         auto id = *gp<u64>(attrs + sizeof(Header) + 16);
-        std::lock_guard lock(port->security_lock);
-        auto it = port->security_levels.find(id);
-        if (it == port->security_levels.end()) return st::INVALID_HANDLE;
+        if (id == u64(-2)) {
+            // Inline security context: RPCRT4 supplies a fresh QoS on a
+            // reused association instead of retaining a port context handle.
+            auto qos = *gp<u64>(attrs + sizeof(Header) + 8);
+            if (!AddressSpace::get().readable(qos, 12)) return st::ACCESS_VIOLATION;
+            auto level = *gp<u32>(qos + 4);
+            if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
+            io.security_level = level;
+        } else {
+            std::lock_guard lock(port->security_lock);
+            auto it = port->security_levels.find(id);
+            if (it == port->security_levels.end()) return st::INVALID_HANDLE;
+            io.security_level = it->second;
+        }
         LOG_TRACE("[alpc] association=%llu endpoint=%s level=%u", (unsigned long long)port_id,
-                  narrow(port->name).c_str(), it->second);
-        io.security_level = it->second;
+                  narrow(port->name).c_str(), io.security_level);
     }
     if (port && (a.valid & kContext)) io.msg_context = a.context->message;
     if (a.valid & kHandle) {

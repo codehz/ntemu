@@ -167,7 +167,16 @@ void mainCRTStartup(void) {
     CHECK(request(port, 31, 0, &msg, &brief) == WAIT_TIMEOUT);
     CHECK(SetEvent(gate));
     CHECK(CloseHandle(gate));
-    CHECK(!request(port, 41, 0, &msg, &timeout) && msg.value == 42);
+    // On a second request RPCRT4 can supply inline QoS instead of a
+    // previously created context. Bad handles still fail before delivery.
+    DWORD qos[] = {12, 1, 0};
+    Attrs security = {0x80000000u, 0x80000000u, {0, (ULONG_PTR)qos, 0x12345}};
+    CHECK(request(port, 41, &security, &msg, &timeout) == 0xc0000008);
+    security.storage[2] = (ULONG_PTR)-2;
+    qos[1] = 4;
+    CHECK(request(port, 41, &security, &msg, &timeout) == 0xc000000d);
+    qos[1] = 1;
+    CHECK(!request(port, 41, &security, &msg, &timeout) && msg.value == 42);
     CHECK(request(port, 51, 0, &msg, &timeout) == PORT_DISCONNECTED);
     DWORD code;
     CHECK(!WaitForSingleObject(pi.hProcess, 5000) && GetExitCodeProcess(pi.hProcess, &code) && !code);
