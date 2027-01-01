@@ -137,6 +137,7 @@ struct Transaction {
     bool async = false;
     u32 security_level = ~0u;
     u64 sender_tid = 0;
+    u32 origin = 0;
     u64 message_context = 0;
     u64 exporter = 0;
     lrpc::Interface registration{};
@@ -802,6 +803,34 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             sender.security_level == 2 && level == 2) level = 1;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
+        // An inline security context on a nested resolver call identifies
+        // the original client, not the NetworkService host. Verify both
+        // pending calls and restrict the callback to the same desktop logon.
+        if (auto origin = request->second.origin; origin && !io.flags && level == 2 &&
+            sender.security_level == 1 && target.logon && !target.package_objects[0] &&
+            target.proc->session_id != SessionManager::services && hosts_service(sender.owner, u"RPCSS", 20)) {
+            for (const auto& [id, client] : ports) {
+                auto call = client->requests.find(origin);
+                if (call == client->requests.end() || call->second.status != st::PENDING ||
+                    call->second.security_level != 2 || client->security_level != 2 ||
+                    client->closed || client->role != PortRole::Mapper) continue;
+                auto receiver = ports.find(client->peer);
+                auto caller = ss.procs.find(client->owner);
+                if (receiver == ports.end() || receiver->second->closed || receiver->second->owner != sender.owner ||
+                    caller == ss.procs.end() || caller->second->exited) break;
+                const auto& user = *caller->second;
+                if (!user.logon || user.authentication_id != target.authentication_id ||
+                    user.proc->session_id != target.proc->session_id || user.identity != target.identity) break;
+                io.sid = user.identity;
+                io.security_level = 1;
+                io.id = user.proc->session_id;
+                io.context = user.authentication_id;
+                io.data.resize(sizeof(LogonToken));
+                std::memcpy(io.data.data(), user.logon.get(), sizeof(LogonToken));
+                return st::SUCCESS;
+            }
+            return st::ACCESS_DENIED;
+        }
         // Identification is limited to a live request on the verified
         // service listener. It never conveys a handle or impersonation rights.
         if (!io.flags && level == 1 && (sender.security_level == 1 || sender.security_level == 2) &&
@@ -1108,6 +1137,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
             t.sender_tid = c.tid;
+            if (ep.owner == c.pid && io.context <= UINT32_MAX) t.origin = io.context;
             if (ep.registration_context && ep.owner == c.pid && ep.role == PortRole::Mapper) {
                 auto req = lrpc::parse_request(msg->msg.data);
                 if (req && req->opnum == 2) {

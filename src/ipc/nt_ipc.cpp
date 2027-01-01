@@ -648,6 +648,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     } else token = std::make_shared<Token>(client().allocate_luid());
     token->kind = 2;
     token->level = io.security_level;
+    if (token->level == 2) token->alpc_request = header.id;
     token->session_id = io.id;
     token->authentication_id = io.context;
     if (self) {

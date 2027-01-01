@@ -362,10 +362,24 @@ NTSYS(NtQuerySystemInformationEx) {
     u32 len = c.arg32(4);
     u32* ret = out_ptr<u32>(c.arg(5));
     if (cls == 0xB5 || cls == 0xE6) {  // SystemSupportedProcessorArchitectures
-        if (ret) *ret = 8;
-        if (len < 8) return st::BUFFER_TOO_SMALL;
-        std::memset(gp<void>(buf), 0, 8);
-        *gp<u16>(buf) = 9;  // PROCESSOR_ARCHITECTURE_AMD64
+        // SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION is a terminated
+        // array of PE machine IDs and flags, not SYSTEM_INFO architecture IDs.
+        auto& vm = AddressSpace::get();
+        if (ret && !vm.writable(c.arg(5), sizeof(*ret))) return st::ACCESS_VIOLATION;
+        if (c.arg32(2) != sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
+        if (!vm.readable(c.arg(1), sizeof(u64))) return st::ACCESS_VIOLATION;
+        u64 handle = *gp<u64>(c.arg(1));
+        if (handle && handle != kCurrentProcess) {
+            auto obj = handles().get(handle);
+            if (!obj || obj->type != ObjType::Process) return st::INVALID_HANDLE;
+        }
+        constexpr u32 amd64 = 0x8664, kernel = 1, user = 2, native = 4, process_machine = 8;
+        u32 flags = kernel | user | native | (handle ? process_machine : 0);
+        u32 machines[] = {amd64 | (flags << 16), 0};
+        if (ret) *ret = sizeof(machines);
+        if (len < sizeof(machines)) return st::BUFFER_TOO_SMALL;
+        if (!vm.writable(buf, sizeof(machines))) return st::ACCESS_VIOLATION;
+        std::memcpy(gp<void>(buf), machines, sizeof(machines));
         return st::SUCCESS;
     }
     if (cls == 0x6B) {  // SystemLogicalProcessorAndGroupInformation

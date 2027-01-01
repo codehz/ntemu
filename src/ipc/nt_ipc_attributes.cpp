@@ -371,6 +371,10 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
             auto level = *gp<u32>(qos + 4);
             if (*gp<u32>(qos) != 12 || level > 3) return st::INVALID_PARAMETER;
             io.security_level = level;
+            if (io.action == IpcAction::Request && level == 2) {
+                auto token = thread_ref()->impersonation.load();
+                if (token) io.context = token->alpc_request;
+            }
         } else {
             std::lock_guard lock(port->security_lock);
             auto it = port->security_levels.find(id);

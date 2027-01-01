@@ -266,6 +266,7 @@ struct Token : Object {
     u8 user_sid[40] = {};  // own SID
     u8 logon_sid[20] = {};
     u32 session_id = 0;
+    u32 alpc_request = 0;  // Origin of a temporary impersonation context, not an authority.
     // Dropping the reference does not change the token's AuthenticationId.
     u64 authentication_id = 0;
     std::shared_ptr<const u64> logon_reference;
