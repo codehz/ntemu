@@ -38,6 +38,8 @@ API HANDLE OpenEventW(DWORD, DWORD, const WCHAR*);
 API HANDLE LoadLibraryW(const WCHAR*);
 API DWORD CloseHandle(HANDLE);
 API __declspec(noreturn) void ExitProcess(DWORD);
+DWORD notify_session(HANDLE user);
+static HANDLE interactive;
 
 enum { ACCOUNT_DISABLED = 2 };
 static const WCHAR account[] = L"Administrator";
@@ -58,6 +60,18 @@ static __declspec(noreturn) void finish(DWORD error) {
         typedef DWORD (*Connect)(void);
         Connect connect = (Connect)GetProcAddress(winsta, "_WinStationWaitForConnect");
         if (!connect || !connect()) ExitProcess(1);
+        // Connecting the terminal is part of LSM startup. Account callbacks
+        // need the SCM's early services and must not race that startup.
+        ready = OpenEventW(0x100000, 0, L"Global\\SC_AutoStartPhase1Done");
+        if (!ready || WaitForSingleObject(ready, 0xffffffff)) ExitProcess(1);
+        CloseHandle(ready);
+        DWORD status = notify_session(interactive);
+        if (status) ExitProcess(status);
+        Connect complete = (Connect)GetProcAddress(winsta, "WinStationReportLoggedOnCompleted");
+        if (!complete || !complete()) ExitProcess(1);
+        // A second record confirms completion, not just authentication.
+        if (!WriteFile(GetStdHandle(-11), &result.authentication_id, sizeof(QWORD), &written, 0) ||
+            written != sizeof(QWORD)) ExitProcess(1);
         WaitForSingleObject((HANDLE)-1, 0xffffffff);
     }
     ExitProcess(error != 0);
@@ -190,6 +204,7 @@ void mainCRTStartup(void) {
         QWORD statistics[7];
         if (!GetTokenInformation(token, 10, statistics, sizeof(statistics), &n)) finish(GetLastError());
         result.authentication_id = statistics[1];
+        interactive = token;
     }
     for (int i = 0; i < 37; ++i) ((volatile WCHAR*)password)[i] = 0;
     finish(0);

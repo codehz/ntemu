@@ -140,6 +140,7 @@ struct Transaction {
     u32 security_level = ~0u;
     u64 sender_tid = 0;
     u32 origin = 0;
+    u64 interactive_logon = 0;
     u64 message_context = 0;
     u64 exporter = 0;
     lrpc::Interface registration{};
@@ -933,6 +934,28 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!io.flags) c.mapper_request = 0;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
+        // LSM resolves the account through LSASS while servicing OnLogon.
+        // Only the still-pending login call can authorize the nested lookup.
+        u64 login = request->second.interactive_logon;
+        if (login && (!is_logon(sender.owner) || !hosts_service(c.pid, u"LSM", 18) ||
+                      source.proc->session_id != ss.sessions.active_console_id)) return st::ACCESS_DENIED;
+        if (request->second.origin && sender.role == PortRole::Authority && is_authority(c.pid) &&
+            hosts_service(sender.owner, u"LSM", 18)) {
+            auto origin = pending_sender(ss, sender.owner, request->second.origin, PortRole::Ordinary);
+            if (origin && is_logon(origin->owner))
+                login = origin->requests.at(request->second.origin).interactive_logon;
+        }
+        if (login) {
+            if (io.flags || level != 2 || sender.security_level != 2 || source.exited ||
+                !desktop_logon || desktop_logon->authentication_id != login) return st::ACCESS_DENIED;
+            io.sid.assign(std::begin(desktop_logon->sid), std::end(desktop_logon->sid));
+            io.security_level = level;
+            io.id = ss.sessions.active_console_id;
+            io.context = desktop_logon->authentication_id;
+            io.data.resize(sizeof(LogonToken));
+            std::memcpy(io.data.data(), desktop_logon.get(), sizeof(LogonToken));
+            return st::SUCCESS;
+        }
         // Only the real RpcSs may identify a desktop caller to the service
         // it selected. Bind the relationship to the listener, not its name.
         auto listener = ports.find(ep.listener ? io.port : ep.parent);
@@ -1320,6 +1343,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!ok(s)) return s;
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
+            if (ep.owner == c.pid && is_logon(c.pid) && desktop_logon &&
+                io.context == (desktop_logon->authentication_id | (1ull << 63)) && hosts_service(peer.owner, u"LSM", 18))
+                t.interactive_logon = desktop_logon->authentication_id;
             t.sender_tid = c.tid;
             if (ep.owner == c.pid && io.context <= UINT32_MAX) t.origin = io.context;
             // RpcSs caches the token from its first resolver call. For a

@@ -24,6 +24,8 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
 
+桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
+
 同一桌面登录中的进程可以用 `CLSCTX_LOCAL_SERVER` 激活已注册的类。[进程外 COM 测试](../tests/guest/com_local.c)使用原版 `CoRegisterClassObject`、`CoResumeClassObjects` 和 `CoCreateInstance`，通过 `IStream` 读回服务端 PID 和对象序号，并检查撤销后返回 `REGDB_E_CLASSNOTREG`。
 
 `guest.com_local.sta` 在两个 STA 之间调用 `IStream::CopyTo`。服务端在注册类工厂的线程上运行消息泵；客户端同步等待期间，目标流的 `Write` 必须重入原调用线程。

@@ -213,10 +213,11 @@ void Server::ensure_desktop(Conn& conn, bool account_only) {
     reply_status(conn, account_status);
 }
 
+struct AccountResult { u64 authentication_id; u32 sid[7], error; };
+
 void Server::finish_account() {
-    struct Result { u64 authentication_id; u32 sid[7], error; } result{};
+    AccountResult result{};
     const bool complete = ::pread(account_result, &result, sizeof(result), 0) == sizeof(result);
-    close_fd(account_result);
     account_status = st::ACCESS_DENIED;
     if (!complete || result.error) {
         LOG_TRACE("[logon] helper failed: complete=%d error=%08x", complete, result.error);
@@ -231,6 +232,7 @@ void Server::finish_account() {
         desktop_logon = candidate;
         account_status = st::SUCCESS;
     }
+    if (!desktop_logon) close_fd(account_result);
     candidate.reset();
 }
 
@@ -239,9 +241,11 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
     const auto authority = hosts.find(Identity::Authority);
     bool lsa = authority != hosts.end() && &authority->second == &host;
     if (host.reap()) {
-        if (is_logon(host.pid)) {
-            if (account_result >= 0) finish_account();
+        if (hosts.contains(Identity::Logon) && &hosts.at(Identity::Logon) == &host) {
+            if (provisioning && account_result >= 0) finish_account();
             else {
+                close_fd(account_result);
+                candidate.reset();
                 desktop_logon.reset();
                 account_status = host.draining ? st::PENDING : st::ACCESS_DENIED;
             }
@@ -290,8 +294,14 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
             if (!host.ready) host.mark_ready();
             path = u"\\BaseNamedObjects\\SC_AutoStartPhase1Done";
             bool manual, signaled;
+            const auto& console = ss.sessions.entries.at(ss.sessions.active_console_id);
+            u64 completed = 0;
             if (ok(k.ns().resolve(path, true, true, obj)) && obj && obj->type == ObjType::Event &&
-                ss.holds_ref(host.pid, obj->server_obj) && !ntsync::event_read(obj->sync_fd, manual, signaled) && signaled) {
+                ss.holds_ref(host.pid, obj->server_obj) && !ntsync::event_read(obj->sync_fd, manual, signaled) && signaled &&
+                desktop_logon && console.state == 6 && hosts_service(console.notifier, u"LSM", 18) &&
+                ::pread(account_result, &completed, sizeof(completed), sizeof(AccountResult)) == sizeof(completed) &&
+                completed == desktop_logon->authentication_id) {
+                close_fd(account_result);
                 LOG_TRACE("[host] SCM early services ready pid=%llu", (unsigned long long)host.pid);
                 wake_host(host);
             }
@@ -562,6 +572,15 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto obj = lookup_held(conn, req.process.value, ObjType::Process, s);
             if (!obj) return reply_status(conn, s);
             const auto pid = static_cast<Process&>(*obj).pid;
+            // The system notification subscriber checks the primary (not
+            // impersonation) token of the live, supervised login process.
+            if (is_logon(pid) && hosts_service(conn.pid, u"LSM", 18) && desktop_logon) {
+                auto it = ss.procs.find(pid);
+                if (it == ss.procs.end() || it->second->proc != obj || it->second->exited || !it->second->logon)
+                    return reply_status(conn, st::INVALID_HANDLE);
+                auto out = wire::success(wire::ServiceTokenReply{*it->second->logon});
+                return reply(conn, out);
+            }
             auto target = managed(pid);
             if (!target || target == caller || target->owner != caller->owner)
                 return reply_status(conn, st::ACCESS_DENIED);

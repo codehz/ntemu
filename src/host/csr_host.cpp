@@ -315,6 +315,15 @@ struct Station {
                     // WinStationDoConnect: attach this CSR to the local terminal.
                     terminal = true;
                     command.status = st::SUCCESS;
+                } else if (command.api == 26 && terminal && link.data.size() >= offsetof(Command, data) + 0x1b0) {
+                    // WinStationSetDynamicTimeZone. Only the existing local
+                    // zero-bias zone is supported, not client redirection.
+                    auto zero = [&](unsigned offset) {
+                        u32 value;
+                        std::memcpy(&value, command.data + offset, sizeof(value));
+                        return !value;
+                    };
+                    if (zero(0) && zero(84) && zero(168)) command.status = st::SUCCESS;
                 }
                 command.reply = 1;
             }

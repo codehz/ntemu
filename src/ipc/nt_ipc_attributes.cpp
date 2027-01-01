@@ -388,7 +388,14 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, bool* released) {
                   narrow(port->name).c_str(), io.security_level);
     }
     if (dynamic && io.action == IpcAction::Request) {
-        if (auto token = thread_ref()->impersonation.load()) io.context = token->alpc_request;
+        if (auto token = thread_ref()->impersonation.load()) {
+            io.context = token->alpc_request;
+            if (!io.context && token->level >= 2) {
+                std::lock_guard lock(token->mu);
+                if (token->logon_reference && !token->state.restrictions.filtered)
+                    io.context = *token->logon_reference | (1ull << 63);
+            }
+        }
     }
     if (port && (a.valid & kContext)) io.msg_context = a.context->message;
     if (a.valid & kHandle) {
