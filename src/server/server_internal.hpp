@@ -50,7 +50,6 @@ struct Server {
     void connect_font(Conn&);
     void stop_font();
     struct Reservation : HostSupervisor {
-        u32 published = 0;
         u64 pid = 0;
         int event = -1;
         bool draining = false;

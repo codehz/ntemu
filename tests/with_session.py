@@ -9,7 +9,7 @@ import tempfile
 if __name__ == '__main__':
     if len(sys.argv) < 2:
         sys.exit('usage: with_session.py COMMAND [ARG...]')
-    with tempfile.TemporaryDirectory(prefix='ntemu-', dir='/tmp') as tmp:
+    with tempfile.TemporaryDirectory(prefix='ntemu-') as tmp:
         env = dict(os.environ, NTEMU_SERVER=tmp + '/server.sock')
         env.pop('NTEMU_INSTANCE', None)
         status = subprocess.run(sys.argv[1:], env=env).returncode

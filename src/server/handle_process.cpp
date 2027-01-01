@@ -59,7 +59,6 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
     const bool logon = identity == Identity::Logon;
     const auto session = csr ? ss.procs.at(c.pid)->proc->session_id : SessionManager::services;
     if (csr) csr_hosts[session].session_id = session;
-    const bool authority = identity == Identity::Authority;
     const bool scm = !csr && identity == Identity::System;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
     // A process can reconnect as soon as its old endpoint disconnects,
@@ -173,20 +172,6 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
 void Server::publish_authority(Reservation& host) {
     bool manual, signaled;
     if (!authority_ready || ntsync::event_read(authority_ready->sync_fd, manual, signaled) || !signaled) return;
-    u32 published = 0;
-    for (size_t i = 0; i < std::size(endpoints); ++i) {
-        const auto& ep = endpoints[i];
-        if (ep.identity != Identity::Authority) continue;
-        std::u16string path = ep.name;
-        std::shared_ptr<Object> obj;
-        if (!ok(k.ns().resolve(path, true, true, obj)) || !obj) {
-            if (ep.optional) continue;
-            return;
-        }
-        if (!owns_listener(obj->server_obj, host.pid)) return;
-        published |= 1u << i;
-    }
-    host.published = published;
     host.mark_ready();
     wake_host(host);
     LOG_TRACE("[host] LSASS ready pid=%llu", (unsigned long long)host.pid);
@@ -275,33 +260,24 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         wake_host(host);
         host.pid = 0;
         host.draining = false;
-        host.published = 0;
         return Clock::time_point::max();
     }
     if (lsa && !host.ready && !host.draining) publish_authority(host);
     if (host.event >= 0 && !host.draining && reservation(host.pid) == &host &&
         hosts.contains(Identity::System) && &host == &hosts.at(Identity::System)) {
-        for (size_t i = 0; i < std::size(endpoints); ++i) {
-            if (endpoints[i].identity != Identity::System) continue;
-            std::u16string path = endpoints[i].name;
-            std::shared_ptr<Object> obj;
-            if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || !owns_listener(obj->server_obj, host.pid)) continue;
-            if (!host.published) {
-                int next = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-                if (next < 0) break;
-                host.published = 1u << i;
-                wake_host(host);
-                host.event = next;
-                host.mark_ready();
-            }
+        // Session 0 can use the real SCM listener immediately. Desktop
+        // admission waits on the original eventfd through the early phase.
+        std::u16string path = u"\\RPC Control\\ntsvcs";
+        std::shared_ptr<Object> obj;
+        if (ok(k.ns().resolve(path, true, true, obj)) && obj && owns_listener(obj->server_obj, host.pid)) {
+            if (!host.ready) host.mark_ready();
             path = u"\\BaseNamedObjects\\SC_AutoStartPhase1Done";
             bool manual, signaled;
-            if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || obj->type != ObjType::Event ||
-                !ss.holds_ref(host.pid, obj->server_obj) || ntsync::event_read(obj->sync_fd, manual, signaled) || !signaled)
-                break;
-            LOG_TRACE("[host] SCM early services ready pid=%llu", (unsigned long long)host.pid);
-            wake_host(host);
-            break;
+            if (ok(k.ns().resolve(path, true, true, obj)) && obj && obj->type == ObjType::Event &&
+                ss.holds_ref(host.pid, obj->server_obj) && !ntsync::event_read(obj->sync_fd, manual, signaled) && signaled) {
+                LOG_TRACE("[host] SCM early services ready pid=%llu", (unsigned long long)host.pid);
+                wake_host(host);
+            }
         }
     }
     if (!host.ready && now >= host.deadline) host.terminate();

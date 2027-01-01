@@ -135,9 +135,9 @@ def counts():
 def settle():
     start = time.monotonic()
     previous = None
-    # Server shutdown includes idle grace, a 2s service deadline and two
-    # 500ms host deadlines. Require two consecutive empty samples after it.
-    for step in range(41):
+    # 300ms idle grace, 3s for SCM and two 500ms host deadlines, then
+    # two consecutive empty samples. Allow for the supervisor's 50ms ticks.
+    for step in range(51):
         time.sleep(max(0, start + step / 10 - time.monotonic()))
         current = counts()
         if step >= 2 and previous == current == (0, 0):

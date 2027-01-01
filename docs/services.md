@@ -6,13 +6,13 @@
 
 新实例配置本地账户时结束安装镜像的 OOBE 和系统安装状态，并把 NSI、Dnscache、Dhcp 加入 `EarlyStartServices`，不改变启动类型或依赖。原版 SCM 自动启动这些服务。`WinHttpAutoProxySvc` 则由 WinHTTP 客户端请求启动，不是 RPC 接口触发器。
 
-SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器索引；EPM 未命中时通过实时 ETW 发布匹配事件，DAB 通过 WNF 通知 SCM，服务自行登记端点。桌面客户端首次访问 SCM 时等待早期自动启动阶段，Session 0 服务可以提前连接。[原版 SCM 测试](../tests/native_scm.py)覆盖 KeyIso 两个接口分别冷启动、非触发接口、服务停止和宿主回收。
+SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器索引；EPM 未命中时通过实时 ETW 发布匹配事件，DAB 通过 WNF 通知 SCM，服务自行登记端点。桌面启动先等待 LSASS 初始化和登录，再等待 SCM 早期自动启动阶段完成；Session 0 服务可以提前连接。[原版 SCM 测试](../tests/native_scm.py)覆盖 KeyIso 两个接口分别冷启动、非触发接口、服务停止和宿主回收。
 
 精简安装根中，若后台代理的 RPC 触发器指向的所有服务 DLL 均未安装，`BackgroundModel\Brokers` 的镜像视图不公布该对象。服务配置、触发器和权限保持不变。固定接口 `NTSVCS` 和 `DNSRESOLVER` 使用客户端协议端点信息。服务创建、修改显示名、启停、删除及共享宿主见[独立服务](../tests/service_pe.sh)和[共享服务](../tests/guest/shared_svchost.sh)测试。
 
 ## 服务与端点
 
-客户端经 `rpcrt4.dll` 发起本地 RPC。下表中的固定端口位于 `\RPC CONTROL\`，只能连接到实际发布端口的进程。[端口归属](../src/host/host.hpp)、服务账户和服务 SID 分别核验。模拟的 NT 身份不提供 Linux 安全隔离。
+客户端经 `rpcrt4.dll` 发起本地 RPC。下表中的固定端口位于 `\RPC CONTROL\`，只能连接到实际发布端口的进程。[端口归属与访问权限](../src/server/handle_ipc.cpp)按监听对象和当前令牌核验。共享服务宿主可同时持有多个服务 SID。模拟的 NT 身份不提供 Linux 安全隔离。
 
 | 端点 | 所属进程 | 用途 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
 
-DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的文件或自动启动配置。
+DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。新实例初始化时会把桌面账户加入本地 `BUILTIN\Users`，以满足监听端口的访问权限。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的 SAM、文件或自动启动配置。
 
 LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户和桌面 Administrator 登录。SCM 启动 PE 服务时使用其真实主令牌或 LSASS 签发的服务令牌。KeyIso 由已运行的 `lsass.exe` 加载，停止 KeyIso 不会退出 LSASS。同登录内存保护限同一个 server。
 

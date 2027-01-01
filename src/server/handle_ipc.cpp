@@ -1,10 +1,28 @@
 #include "server_internal.hpp"
 #include "csr.hpp"
 #include "ipc.hpp"
+#include "lrpc.hpp"
 #include <set>
 
 namespace nt::server {
 namespace {
+constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
+
+// Directory ACLs cannot reserve an individual name before its first create.
+// These names also convey protocol-specific rights; ordinary service ports
+// require no declaration here. Never use a reservation to start a service.
+enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper };
+PortRole port_role(std::u16string_view name) {
+    if (name == u"\\RPC CONTROL\\NTSVCS") return PortRole::Manager;
+    if (name == u"\\RPC CONTROL\\LSASSPIRPC" || name == u"\\RPC CONTROL\\LSAPOLICYLOOKUP" ||
+        name == u"\\RPC CONTROL\\LSARPC_ENDPOINT" || name == u"\\RPC CONTROL\\SAMSS LPC") return PortRole::Authority;
+    if (name == u"\\BASENAMEDOBJECTS\\FONTCACHEPORT") return PortRole::Cache;
+    if (name == u"\\RPC CONTROL\\DNSRESOLVER") return PortRole::Resolver;
+    if (name == u"\\RPC CONTROL\\ACTKERNEL") return PortRole::Activation;
+    if (name == u"\\RPC CONTROL\\EPMAPPER") return PortRole::Mapper;
+    return PortRole::Ordinary;
+}
+
 // Only protocol consumers need to recognize a particular registered interface.
 constexpr lrpc::Interface nsi_interface{0x7ea70bcf, 0x4f6a48af, 0x446a6889, 0xfad55407, 1};
 constexpr lrpc::Interface proxy_interface{0x3473dd4d, 0x40062e88, 0x5722ba9c, 0x10dd0909, 0x10005};
@@ -213,7 +231,7 @@ struct KernelState::Endpoint {
     bool local_exporter = false;
     bool nsi_exporter = false, proxy_exporter = false;
     bool host_proxy = false;
-    const ServiceInterface* fixed_service = nullptr;
+    PortRole role = PortRole::Ordinary;
     std::vector<u8> security;
     std::optional<u16> registration_context;
     // The kernel client lives only as long as its registered listener.
@@ -555,13 +573,23 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 }
             }
         }
-        auto worker_matches = [&](u64 pid, const ServiceInterface& service) {
-            return hosts_service(pid, service.name, service.account);
-        };
-        const ServiceInterface* fixed = nullptr;
         auto name = upcase(io.name);
-        for (auto& service : service_interfaces)
-            if (service.port && name == service.port) fixed = &service;
+        const auto role = port_role(name);
+        auto authorized_owner = [&](u64 pid) {
+            switch (role) {
+                case PortRole::Ordinary: return true;
+                case PortRole::Authority: return is_authority(pid);
+                case PortRole::Manager: {
+                    auto scm = hosts.find(Identity::System);
+                    return scm != hosts.end() && scm->second.pid == pid && !scm->second.draining;
+                }
+                case PortRole::Cache: return hosts_service(pid, u"FONTCACHE", 19);
+                case PortRole::Resolver: return hosts_service(pid, u"DNSCACHE", 20);
+                case PortRole::Activation: return hosts_service(pid, u"DCOMLAUNCH", 18);
+                case PortRole::Mapper: return hosts_service(pid, u"RPCEPTMAPPER", 20);
+            }
+            return false;
+        };
         if (csr_endpoint(name)) {
             auto session = ss.procs.at(c.pid)->proc->session_id;
             auto it = csr_hosts.find(session);
@@ -578,14 +606,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (io.action != A::Create || !is_authority(c.pid))
                 return st::ACCESS_DENIED;
         }
-        if (io.action == A::Create && !is_authority(c.pid)) {
-            for (auto& ep : endpoints)
-                if (ep.identity == Identity::Authority && upcase(io.name) == ep.name) return st::ACCESS_DENIED;
-        }
         if (io.action == A::Create) {
-            if (name == u"\\RPC CONTROL\\NTSVCS" && !is_scm(c)) return st::ACCESS_DENIED;
+            if ((role == PortRole::Manager && !is_scm(c)) || !authorized_owner(c.pid)) return st::ACCESS_DENIED;
             if (obj) return st::OBJECT_NAME_COLLISION;
-            if (fixed && !worker_matches(c.pid, *fixed)) return st::ACCESS_DENIED;
             std::vector<u8> security;
             if (!io.name.empty() && !csr_endpoint(name)) {
                 const auto& caller = *ss.procs.at(c.pid);
@@ -605,7 +628,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             io.server_security.clear();
             auto& listener = create(true);
             listener.security = std::move(security);
-            listener.fixed_service = fixed;
+            listener.role = role;
             listener.limit = io.size;
             return st::SUCCESS;
         }
@@ -657,15 +680,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 return s;
             }
         }
-        if (fixed != listener.fixed_service) return st::ACCESS_DENIED;
-        if (fixed) {
-            // Check the current SCM generation against the resolved listener,
-            // not a name lookup made before this connection.
-            auto scm = hosts.find(Identity::System);
-            if (stopping_services() || scm == hosts.end() || !scm->second.ready || scm->second.draining ||
-                !listener.listener || !worker_matches(listener.owner, *fixed) ||
-                services.at(listener.owner).owner != scm->second.pid) return st::ACCESS_DENIED;
-        }
+        if (role != listener.role || !listener.listener || !authorized_owner(listener.owner)) return st::ACCESS_DENIED;
+        if (services.contains(listener.owner) && role != PortRole::Ordinary &&
+            (stopping_services() || !hosts.at(Identity::System).ready)) return st::ACCESS_DENIED;
         // A namespace alias cannot grant access to another session's host.
         if (auto csr = csr_reservation(listener.owner); csr &&
             (csr->session_id != ss.procs.at(c.pid)->proc->session_id || !csr->ready || csr->draining))
@@ -701,33 +718,15 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             auto owner = ss.procs.find(listener.owner);
             if (owner == ss.procs.end() || owner->second->exited || owner->second->identity.empty())
                 return st::NOT_SUPPORTED;
-            // A service binding crosses accounts only on an EPM-attested
-            // listener of that specific SCM worker. Ordinary exporters stay local.
-            bool local = io.server_descriptor && attested_exporter() &&
-                         io.sid.size() == sizeof(anonymous_logon) &&
-                         !std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon));
-            if (fixed && io.server_descriptor) {
-                if (fixed->anonymous) {
-                    if (io.sid.size() != sizeof(anonymous_logon) ||
-                        std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon))) return st::ACCESS_DENIED;
-                } else if (!enabled_service_sid(*owner->second, io.sid)) return st::ACCESS_DENIED;
-                local = true;
-            }
-            if (!local && !endpoint_sid(*owner->second, io.sid)) {
-                auto* host = reservation(listener.owner);
-                const bool self = c.pid == listener.owner && is_authority(c.pid);
-                if (!io.server_descriptor || !host || (!host->ready && !self)) return st::ACCESS_DENIED;
-                bool matched = false;
-                auto name = upcase(io.name);
-                for (size_t i = 0; i < std::size(endpoints); ++i) {
-                    const auto& ep = endpoints[i];
-                    if (name != ep.name) continue;
-                    if (self ? ep.identity != Identity::Authority : !(host->published & (1u << i))) continue;
-                    matched = ep.descriptor_sid.size_bytes() == io.sid.size() &&
-                              !std::memcmp(ep.descriptor_sid.data(), io.sid.data(), io.sid.size());
-                    break;
-                }
-                if (!matched) return st::ACCESS_DENIED;
+            if (!endpoint_sid(*owner->second, io.sid)) {
+                // The anonymous exporter ACE is not a process SID. Accept it
+                // only for a live attested listener, never for RequiredServerSid.
+                if (!io.server_descriptor || io.sid.size() != sizeof(anonymous_logon) ||
+                    std::memcmp(io.sid.data(), anonymous_logon, sizeof(anonymous_logon))) return st::ACCESS_DENIED;
+                bool authority = role == PortRole::Authority &&
+                                 (c.pid == listener.owner || hosts.at(Identity::Authority).ready);
+                if (!authority && role != PortRole::Activation && role != PortRole::Mapper && !attested_exporter())
+                    return st::ACCESS_DENIED;
             }
         }
         io.id = id();
@@ -745,7 +744,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         }
         ep.peer = obj->server_obj;
         ep.security_level = io.security_level;
-        ep.fixed_service = fixed;
+        ep.role = role;
         ep.handshake = io.id;
         ep.requests[io.id].async = io.async_connect;
         ep.requests[io.id].server_view_wanted = io.server_view_wanted;
@@ -806,7 +805,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         // Identification is limited to a live request on the verified
         // service listener. It never conveys a handle or impersonation rights.
         if (!io.flags && level == 1 && (sender.security_level == 1 || sender.security_level == 2) &&
-            sender.fixed_service && services.contains(c.pid) &&
+            sender.role != PortRole::Ordinary && service_worker(c.pid) &&
             (source.logon || is_authority(sender.owner) || hosts[Identity::System].pid == sender.owner ||
              (services.contains(sender.owner) && services.at(sender.owner).ready &&
               std::ranges::equal(source.identity, kLocalSystemSid)))) local = true;
@@ -840,7 +839,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     return st::SUCCESS;
                 }
                 if (io.flags != 1 || io.access != 0x1000) return st::ACCESS_DENIED;
-            } else if (sender.fixed_service && std::u16string_view(sender.fixed_service->name) == u"FONTCACHE") {
+            } else if (sender.role == PortRole::Cache && service_worker(c.pid)) {
                 // The attested cache listener duplicates its shared sections into
                 // the requesting process. No query or VM access is needed.
                 if (io.flags != 1 || io.access != 0x40 || !source.logon || source.package_objects[0] ||
@@ -1072,8 +1071,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             pump_notifications(ss, peer);
             return st::SUCCESS;
         }
-        if (peer.fixed_service && std::u16string_view(peer.fixed_service->name) == u"RPCEPTMAPPER" &&
-            ep.owner == c.pid && services.contains(c.pid)) {
+        if (peer.role == PortRole::Mapper && ep.owner == c.pid && service_worker(c.pid)) {
             if (auto bind = lrpc::parse_bind(io.data); bind && bind->syntax_mask) {
                 u16 context;
                 // Bind carries separate NDR32 and NDR64 presentation IDs.
@@ -1110,8 +1108,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
             t.sender_tid = c.tid;
-            if (ep.registration_context && ep.owner == c.pid && ep.fixed_service &&
-                std::u16string_view(ep.fixed_service->name) == u"RPCEPTMAPPER") {
+            if (ep.registration_context && ep.owner == c.pid && ep.role == PortRole::Mapper) {
                 auto req = lrpc::parse_request(msg->msg.data);
                 if (req && req->opnum == 2) {
                     u16 context;
