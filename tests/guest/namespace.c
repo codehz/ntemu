@@ -30,6 +30,24 @@ void mainCRTStartup(void) {
     CHECK(!NtOpenDirectoryObject(&h, 1, &packages) && CloseHandle(h));
     Attr desktop = OA(0, L"\\Sessions\\1\\AppContainerNamedObjects");
     CHECK(!NtOpenDirectoryObject(&h, 1, &desktop) && CloseHandle(h));
+    {
+        Attr dir = OA(0, L"\\Sessions\\1\\AppContainerNamedObjects\\ntemu-label");
+        HANDLE creator, reader;
+        CHECK(!NtCreateDirectoryObject(&creator, 0xf000f, &dir));
+        CHECK(!NtOpenDirectoryObject(&reader, 0x20001, &dir));
+        DWORD label[] = {0x80100001,0,0,20,0, 0x001c0002,1,
+                         0x00140011,1,0x101,0x10000000,0x1000};
+        CHECK(NtSetSecurityObject(reader, 16, label) == 0xc0000022);
+        CHECK(!NtSetSecurityObject(creator, 16, label));
+        DWORD info[32], size;
+        CHECK(!NtQuerySecurityObject(reader, 16, info, sizeof(info), &size));
+        CHECK(info[3] == 20 && info[11] == 0x1000);
+        DWORD deny[] = {0x80040001,0,0,0,20, 0x001c0002,1,
+                        0x00140001,4,0x101,0x01000000,0};
+        CHECK(!NtSetSecurityObject(creator, 4, deny));
+        CHECK(NtOpenDirectoryObject(&h, 4, &dir) == 0xc0000022);
+        CHECK(CloseHandle(reader) && CloseHandle(creator));
+    }
     Attr commit = OA(0, L"\\KernelObjects\\MaximumCommitCondition");
     DWORD info[2];
     CHECK(!NtOpenEvent(&h, 0x100001, &commit));

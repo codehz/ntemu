@@ -1,5 +1,7 @@
 #include "server_internal.hpp"
 #include "wire/handle.hpp"
+#include "key_security.hpp"
+#include "restrictions_wire.hpp"
 
 #include <sys/mman.h>
 
@@ -198,7 +200,20 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                     }
                     s = st::OBJECT_NAME_EXISTS;
                 } else if (kind == ObjType::Directory) {
-                    obj = std::make_shared<Object>(kind);
+                    auto dir = std::make_shared<ObjectDirectory>();
+                    auto acl = restrictions_wire::get_dacl(in);
+                    auto it = ss.procs.find(conn.pid);
+                    if (!in.ok || it == ss.procs.end() || it->second->identity.empty()) {
+                        reply_status(conn, st::INVALID_PARAMETER);
+                        break;
+                    }
+                    dir->security.assign(in.p + in.at, in.p + in.n);
+                    s = cm::create_object_security(it->second->identity, dir->security, cm::directory_mapping, acl);
+                    if (!ok(s)) {
+                        reply_status(conn, s);
+                        break;
+                    }
+                    obj = std::move(dir);
                 } else {
                     obj = std::make_shared<SymbolicLink>(std::move(target));
                 }

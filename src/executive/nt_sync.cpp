@@ -179,7 +179,7 @@ static NTSTATUS sync_handle(Call& c, u64 attrs, u32 access, ObjType type, Reques
         }
         if (granted & 0x02000000) granted = cm::event_mapping.all;
     } else if (type == ObjType::Event) {
-        s = client().check_event_access(ni.objid, access, granted);
+        s = client().check_object_access(ni.objid, access, granted);
         if (!ok(s)) {
             client().release_object(ni.objid);
             return s;

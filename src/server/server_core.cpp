@@ -91,7 +91,10 @@ void Server::init_namespace() {
         if (!k.ns().insert(path, obj, existing)) _exit(70);
     };
     auto directory = [&](const std::u16string& path) {
-        publish(path, std::make_shared<Object>(ObjType::Directory));
+        auto dir = std::make_shared<ObjectDirectory>();
+        if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, 0x2000f)))
+            _exit(70);
+        publish(path, dir);
     };
     for (const char16_t* path : {u"\\", u"\\KnownDlls", u"\\KernelObjects", u"\\??", u"\\GLOBAL??",
                                   u"\\RPC Control", u"\\SECURITY", u"\\Sessions"}) {
@@ -110,6 +113,9 @@ void Server::init_namespace() {
         directory(numbered);
         const auto base = prefix + u"\\BaseNamedObjects";
         directory(base);
+        auto restricted = std::make_shared<ObjectDirectory>();
+        restricted->security = cm::restricted_directory_security();
+        publish(base + u"\\Restricted", restricted);
         directory(numbered + u"\\AppContainerNamedObjects");
         directory(prefix + u"\\Windows");
         directory(prefix + u"\\Windows\\WindowStations");
@@ -130,7 +136,7 @@ void Server::init_namespace() {
         int dev = ntsync_device();
         if (dev < 0) return;
         auto event = std::make_shared<Event>();
-        if (!ok(cm::create_event_security(kLocalSystemSid, event->security, true))) return;
+        if (!ok(cm::create_object_security(kLocalSystemSid, event->security, cm::event_mapping, {}, 0x120001))) return;
         event->sync_fd = ntsync::create_event(dev, true, signaled);
         if (event->sync_fd >= 0) publish(path, event);
     };

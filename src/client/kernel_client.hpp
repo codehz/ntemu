@@ -217,11 +217,11 @@ public:
     NTSTATUS duplicate_handle(u64 source_pid, u64 handle, u64 target_pid, u32 attributes,
                             u32 access, u32 options, u64& result);
     NTSTATUS lookup_handle(u64 handle, InheritedHandle& info);
-    NameInfo create_directory(const std::u16string& name, u32 flags);
+    NameInfo create_directory(const std::u16string& name, u32 flags, const std::vector<u8>& security);
     NameInfo create_link(const std::u16string& name, u32 flags, const std::u16string& target);
     std::vector<DirEntry> list_directory(u64 objid, NTSTATUS& status);
-    NTSTATUS event_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted);
-    NTSTATUS check_event_access(u64 id, u32 desired, u32& granted);
+    NTSTATUS object_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted);
+    NTSTATUS check_object_access(u64 id, u32 desired, u32& granted);
 
     NameInfo create_event(const std::u16string& name, bool manual, bool initial, u32 flags, std::vector<u8> security = {});
     NameInfo create_mutant(const std::u16string& name, bool initial, u32 flags);

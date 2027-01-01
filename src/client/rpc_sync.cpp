@@ -41,7 +41,7 @@ NameInfo KernelClient::create_event(const std::u16string& name, bool manual, boo
     return ni;
 }
 
-NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted) {
+NTSTATUS KernelClient::object_security(u64 id, u32 mode, u32 value, std::vector<u8>& out, u32& granted) {
     BufOut o;
     o.w64(id);
     o.w32(mode);
@@ -54,7 +54,7 @@ NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u
     if (mode == 2 && o.b.size() + out.size() > proto::kMaxMessage - 8) return st::INVALID_PARAMETER;
     if (mode == 2 && !out.empty()) o.raw(out.data(), out.size());
     std::vector<u8> rsp;
-    call(Op::EventSecurity, o.b, rsp);
+    call(Op::ObjectSecurity, o.b, rsp);
     BufIn in(rsp);
     NTSTATUS s = in.r32();
     if (!ok(s)) return s;
@@ -67,9 +67,9 @@ NTSTATUS KernelClient::event_security(u64 id, u32 mode, u32 value, std::vector<u
     return in.ok ? s : st::UNSUCCESSFUL;
 }
 
-NTSTATUS KernelClient::check_event_access(u64 id, u32 desired, u32& granted) {
+NTSTATUS KernelClient::check_object_access(u64 id, u32 desired, u32& granted) {
     std::vector<u8> ignored;
-    return event_security(id, 0, desired, ignored, granted);
+    return object_security(id, 0, desired, ignored, granted);
 }
 NameInfo KernelClient::create_mutant(const std::u16string& name, bool initial, u32 flags) {
     BufOut o;

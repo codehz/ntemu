@@ -38,6 +38,7 @@ inline bool transferable_type(ObjType t) {
 }
 
 inline bool duplicate_access(ObjType type, u32 source, u32& access) {
+    if (type == ObjType::Directory) return !(access & ~source);
     if (type == ObjType::WindowStation || type == ObjType::Desktop) return !(access & ~source);
     if (type != ObjType::File && type != ObjType::Token && !is_registry_object(type)) return true;
     const bool file = type == ObjType::File, token = type == ObjType::Token;

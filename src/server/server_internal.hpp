@@ -14,6 +14,11 @@
 
 namespace nt::server {
 
+struct ObjectDirectory : Object {
+    ObjectDirectory() : Object(ObjType::Directory) {}
+    std::vector<u8> security;
+};
+
 struct IssuedToken : Object {
     explicit IssuedToken(const LogonToken& value) : Object(ObjType::Token), data(value) {}
     LogonToken data;

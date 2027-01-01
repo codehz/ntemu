@@ -94,7 +94,7 @@ Bytes pack(const SD& sd) {
     return out;
 }
 
-Bytes default_acl(View owner, u32 mask, u32 public_access = 0, u8 flags = 0) {
+Bytes default_acl(View owner, u32 mask, u32 public_access = 0, u8 flags = 0, View additional = {}) {
     Bytes acl(8);
     acl[0] = 2;
     auto allow = [&](View sid, u32 rights) {
@@ -109,6 +109,7 @@ Bytes default_acl(View owner, u32 mask, u32 public_access = 0, u8 flags = 0) {
     allow(owner, mask);
     if (!std::ranges::equal(owner, kLocalSystemSid)) allow(kLocalSystemSid, mask);
     if (public_access) allow(world, public_access);
+    if (!additional.empty()) allow(additional, public_access);
     put<u16>(acl, 2, acl.size());
     return acl;
 }
@@ -250,7 +251,16 @@ const Bytes& default_file_security() {
     return descriptor;
 }
 
-NTSTATUS create_event_security(View owner, Bytes& v, bool notification, const DefaultDacl& fallback) {
+Bytes restricted_directory_security() {
+    // KERNELBASE falls back to BaseNamedObjects\\Restricted when it can
+    // traverse, but cannot create objects in the ordinary session directory.
+    constexpr u8 restricted[] = {1,1,0,0,0,0,0,5,12,0,0,0};
+    constexpr u8 low[] = {2,0,28,0,1,0,0,0, 17,0,20,0,1,0,0,0, 1,1,0,0,0,0,0,16,0,16,0,0};
+    auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f, 0, restricted);
+    return pack({present | 16, kLocalSystemSid, kLocalSystemSid, low, acl});
+}
+
+NTSTATUS create_object_security(View owner, Bytes& v, Mapping mapping, const DefaultDacl& fallback, u32 public_access) {
     SD sd;
     if (!v.empty() && !parse(v, sd)) return invalid_sd;
     if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
@@ -264,7 +274,7 @@ NTSTATUS create_event_security(View owner, Bytes& v, bool notification, const De
             if (!valid_dacl(*fallback)) return invalid_acl;
             sd.dacl = *fallback;
         } else {
-            acl = default_acl(owner, event_mapping.all, notification ? 0x120001 : 0);
+            acl = default_acl(owner, mapping.all, public_access);
             sd.dacl = acl;
         }
         sd.control |= present;

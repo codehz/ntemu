@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 25; // Integrity level on child tokens and access-check subjects.
+constexpr u32 kProtocolVersion = 26; // Capture directory security descriptors on creation.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -200,7 +200,7 @@ enum class Op : u32 {
     PublishCursor = 121, // u64 HCURSOR, u32 width, height, hotspot x, y + sealed ARGB fd
     PublishAnimation = 122, // HCURSOR, frame/step counts, HCURSORs, (index, jiffies) pairs
     KsecMemory = 123, // u32 flags (encrypt=1, impersonated console user=2), data -> status, data
-    EventSecurity = 124, // u64 id, u32 mode (0=check, 1=query, 2=set), u32 value, u32 groups, u32 privileges, [SD] -> status, [granted|SD]
+    ObjectSecurity = 124, // id, mode (0=check, 1=query, 2=set), value, subject, [SD] -> status, [granted|SD]
     RegisterSecurityProvider = 125, // no payload -> status
     ConnectKsec = 126, // register the authority with KsecDD
     AllocateLuids = 127,

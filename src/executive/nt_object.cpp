@@ -153,7 +153,11 @@ NTSYS(NtDuplicateObject) {
     if (close_source && (source.attributes & 1)) return 0xc0000235;
     if (options & 4) handle_attributes = source.attributes;
     u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
-    if (!(options & kSameAccess) && !duplicate_access(obj->type, source.access, access)) return st::ACCESS_DENIED;
+    if (!(options & kSameAccess) && !duplicate_access(obj->type, source.access, access)) {
+        if (obj->type != ObjType::Directory) return st::ACCESS_DENIED;
+        status = client().check_object_access(obj->server_obj, desired_access, access);
+        if (!ok(status)) return status;
+    }
     if (target_out && !AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
 
     if (target_out) {

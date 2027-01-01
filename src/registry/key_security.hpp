@@ -22,9 +22,11 @@ Subject effective_subject();
 struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};
 inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
+inline constexpr Mapping directory_mapping{0x20003, 0x2000c, 0x20003, 0xf000f};
+std::vector<u8> restricted_directory_security();
 u32 map_access(u32 mask, Mapping mapping);
-NTSTATUS create_event_security(std::span<const u8> owner, std::vector<u8>& sd, bool notification = false,
-                               const DefaultDacl& fallback = {});
+NTSTATUS create_object_security(std::span<const u8> owner, std::vector<u8>& sd, Mapping mapping,
+                                const DefaultDacl& fallback = {}, u32 public_access = 0);
 const std::vector<u8>& default_file_security();
 NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, const Subject& subject, Mapping mapping,
                       std::span<const u8> user = profile_sid());
