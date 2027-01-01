@@ -10,15 +10,20 @@ from paths import NTEMU, fixture
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     first, second = root / 'first', root / 'second'
-    env = dict(os.environ, NTEMU_INSTANCE=str(first), XDG_STATE_HOME=str(root / 'state'), XDG_RUNTIME_DIR=work)
-    env.pop('NTEMU_SERVER', None)
+    env = dict(os.environ, NTEMU_INSTANCE=str(first), XDG_STATE_HOME=str(root / 'state'))
 
-    def query(instance=None, sock=None, *, child=False, reject=False, default=False):
+    def shutdown(*instances):
+        # Session 0 workers may still be opening files after the last client exits.
+        deadline = time.monotonic() + 10
+        while any((instance / 'server.sock').exists() for instance in instances):
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Administrator test servers did not shut down')
+            time.sleep(.05)
+
+    def query(instance=None, *, child=False, reject=False, default=False):
         settings = env.copy()
         if default:
             del settings['NTEMU_INSTANCE']
-        if sock:
-            settings['NTEMU_SERVER'] = str(root / sock)
         args = [NTEMU, '--log', '0']
         if instance:
             args.extend(['--instance', instance])
@@ -34,11 +39,14 @@ with tempfile.TemporaryDirectory() as work:
             assert result.returncode == 0 and result.stdout.strip() == b'enabled', result.stdout
 
     query(default=True)
+    default, = (root / 'state/ntemu/instances').iterdir()
+    shutdown(default)
     query()
-    query(first, 'cold.sock')
-    query(first, 'child.sock', child=True)
+    shutdown(first)
     second.mkdir()
-    query(second, 'second.sock')
+    query(second)
+    query(first)
+    query(first, child=True)
     for instance in (first, second):
         assert (instance / 'login.key').stat().st_mode & 0o777 == 0o600
         assert (instance / 'rootfs/Users/Administrator/Documents').is_dir()
@@ -46,30 +54,30 @@ with tempfile.TemporaryDirectory() as work:
 
     # Even a warm server must not let a launcher use invalid account metadata.
     sid = first / 'account.sid'
+    socket = first / 'server.sock'
+    identity = socket.stat().st_ino
     sid.rename(first / 'saved.sid')
     sid.write_bytes(bytes(28))
-    query(first, 'cold.sock', reject=True)
+    query(first, reject=True)
+    assert socket.stat().st_ino == identity
     (first / 'saved.sid').replace(sid)
 
     # Each attempt uses a fresh server. Never repair missing login material,
     # silently fall back to a different desktop or modify another instance.
+    shutdown(first, second)
     key = second / 'login.key'
     key.write_bytes(os.urandom(32))
-    query(second, 'mismatch.sock', reject=True)
-    query(second, 'retry.sock', reject=True)
+    for _ in range(2):
+        query(second, reject=True)
+        shutdown(second)
     key.unlink()
-    query(second, 'missing.sock', reject=True)
+    query(second, reject=True)
+    shutdown(second)
     assert not key.exists()
     (second / 'account.sid').unlink()
-    query(second, 'legacy.sock', reject=True)
+    query(second, reject=True)
+    shutdown(second)
     assert not key.exists() and not (second / 'account.sid').exists()
-    query(first, 'isolated.sock')
-
-    # Session 0 workers can still be opening instance files after the last
-    # desktop client exits. Keep both roots intact through server shutdown.
-    deadline = time.monotonic() + 10
-    while list(root.glob('*.sock')) or list(root.glob('ntemu-*/session-*.sock')):
-        if time.monotonic() >= deadline:
-            raise RuntimeError('Administrator test servers did not shut down')
-        time.sleep(.05)
+    query(first)
+    shutdown(first)
     assert not key.exists() and not (second / 'account.sid').exists()

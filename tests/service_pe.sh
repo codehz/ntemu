@@ -16,7 +16,7 @@ instance=$work/instance
 cp -a --reflink=auto "$source" "$template"
 cp "$dir/service_pe.exe" "$dir/service_client.exe" "$template/"
 client='C:\service_client.exe'
-export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance" NTEMU_SERVER="$work/service.sock"
+export NTEMU_ROOT="$template" NTEMU_INSTANCE="$instance"
 run_client() {
     expected=$1
     shift
@@ -47,7 +47,7 @@ import time
 
 ntemu, client, directory = sys.argv[1:]
 work = Path(directory)
-root = Path(os.environ['NTEMU_INSTANCE']) / 'rootfs'
+basic = Path(os.environ['NTEMU_INSTANCE']) / 'rootfs'
 children = []
 
 def until(condition, description):
@@ -57,8 +57,8 @@ def until(condition, description):
             raise RuntimeError('timeout: ' + description)
         time.sleep(.025)
 
-def start(mode):
-    env = dict(os.environ, NTEMU_SERVER=str(work / 'live.sock'))
+def start(instance, mode):
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance))
     with (work / mode).open('wb') as log:
         proc = sp.Popen([ntemu, '--log', '0', client, mode],
                         env=env, stdout=log, stderr=sp.STDOUT)
@@ -77,33 +77,32 @@ def finish(proc):
     if proc.wait(timeout=10):
         raise RuntimeError((work / proc.args[-1]).read_text())
 
-def cold(mode, expected):
-    env = dict(os.environ, NTEMU_SERVER=str(work / (mode + '.sock')))
+def cold(instance, mode, expected):
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance))
     result = sp.run([ntemu, '--log', '0', client, mode], env=env, timeout=15,
                     stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
     if result.returncode or result.stdout != expected + '\n':
         raise RuntimeError(f'cold {mode}: {result.returncode}: {result.stdout}')
-    shutdown()
+    shutdown(instance / 'rootfs')
 
-def shutdown():
-    until(lambda: not list(work.glob('*.sock')), 'server socket cleanup')
+def shutdown(root):
+    until(lambda: not (root.parent / 'server.sock').exists(), 'server socket cleanup')
     failure = root / 'service.failure'
     if failure.exists():
         raise RuntimeError(failure.read_text())
 
-def lifecycle(stuck):
+def lifecycle(instance, stuck):
+    root = instance / 'rootfs'
     marker = root / 'shutdown.marker'
-    for file in ('stop.marker', 'shutdown.marker', 'observed', 'renamed', 'stuck'):
-        (root / file).unlink(missing_ok=True)
+    launcher = start(instance, 'L')
+    ready(launcher)
     if stuck:
         (root / 'stuck').touch()
-    launcher = start('L')
-    ready(launcher)
-    observer = start('A')
+    observer = start(instance, 'A')
     ready(observer)
     (root / 'observed').touch()
     finish(launcher)
-    peer = start('B')
+    peer = start(instance, 'B')
     finish(peer)
     service = int((work / 'A').read_text().splitlines()[0])
     if (work / 'B').read_text() != f'{service}\n':
@@ -129,19 +128,19 @@ def lifecycle(stuck):
         raise RuntimeError('wrong SHUTDOWN marker')
     if (root / 'stop.marker').exists():
         raise RuntimeError('STOP sent during shutdown')
-    shutdown()
+    shutdown(root)
     # No live service database survives this boundary. Reopen the same instance
     # through fresh servers to verify the rename, reset state and durable deletion.
-    cold('C', 'cold ok')
-    cold('X', 'deleted ok')
+    cold(instance, 'C', 'cold ok')
+    cold(instance, 'X', 'deleted ok')
 
 try:
-    shutdown()  # Basic case must also release its server.
-    lifecycle(False)
-    lifecycle(True)
+    shutdown(basic)
+    for instance, stuck in ((work / 'grace', False), (work / 'stuck', True)):
+        lifecycle(instance, stuck)
 except Exception:
-    if (root / 'service.failure').exists():
-        print((root / 'service.failure').read_text(), file=sys.stderr)
+    for failure in work.glob('*/rootfs/service.failure'):
+        print(failure.read_text(), file=sys.stderr)
     raise
 finally:
     for proc in children:

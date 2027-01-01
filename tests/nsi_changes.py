@@ -7,13 +7,14 @@ import subprocess
 import sys
 import tempfile
 from dns_client import setup_network
+from with_session import private_instance
 
 
 def run():
     build = Path(os.environ.get('NTEMU_BUILD_DIR', 'build')).resolve()
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory() as work, private_instance() as instance:
         setup_network(work)
-        env = dict(os.environ, NTEMU_SERVER=f'{work}/server', NTEMU_INSTANCE=f'{work}/instance')
+        env = dict(os.environ, NTEMU_INSTANCE=instance)
         with ExitStack() as stack:
             cmd = [build / 'ntemu', '--log', '0', build / 'tests/adapters.exe', 'W']
             apps = [stack.enter_context(subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env))

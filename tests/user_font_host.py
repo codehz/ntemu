@@ -191,13 +191,12 @@ def benchmark(server, start):
 
 
 def run(binary, directory, bench):
-    socket = Path(directory) / 'session.sock'
     instance = Path(directory) / 'instance'
-    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_ROOT=ROOT,
-               NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='headless')
+    socket = instance / 'server.sock'
+    env = dict(os.environ, NTEMU_ROOT=ROOT, NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='headless')
     for key in ('NTEMU_THEME', 'NTEMU_FRAME', 'NTEMU_SERVER_STATS'):
         env.pop(key, None)
-    server = sp.Popen([binary, '--server', socket, ROOT], env=env, stdin=sp.DEVNULL)
+    server = sp.Popen([binary, '--server', instance, ROOT], env=env, stdin=sp.DEVNULL)
     guests = []
 
     def start():

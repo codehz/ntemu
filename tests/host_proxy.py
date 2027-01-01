@@ -9,6 +9,7 @@ import socket
 import tempfile
 import threading
 from paths import BUILD, NTEMU, fixture
+from with_session import private_instance
 
 
 @contextmanager
@@ -40,31 +41,23 @@ def endpoint(marker):
             thread.join()
 
 
-with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory() as sockets, endpoint(b'D') as origin,
-      endpoint(b'P') as first, endpoint(b'P') as second):
+with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, endpoint(b'D') as origin,
+      endpoint(b'P') as first, endpoint(b'P') as second, private_instance() as instance):
     root = Path(tmp)
     source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
     system = root / 'Windows/System32'
-    (system / 'config').mkdir(parents=True)
-    for path in (source / 'Windows/System32').iterdir():
-        if path.suffix.lower() in {'.dll', '.nls'} or path.name.lower() in {'lsass.exe', 'svchost.exe', 'pacjsworker.exe'}:
-            try:
-                os.link(path, system / path.name)
-            except OSError:
-                shutil.copy2(path, system / path.name)
-    shutil.copystat(source / 'Windows/System32', system)
-    for hive in ('SYSTEM', 'SOFTWARE', 'DEFAULT', 'SAM', 'SECURITY'):
-        (system / 'config' / hive).symlink_to(source / 'Windows/System32/config' / hive)
+    # Include SCM service images, Winsock metadata and locale data for Dnscache.
+    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
     (root / 'Users/Default').mkdir(parents=True)
     (root / 'Users/Default/NTUSER.DAT').symlink_to(source / 'Users/Default/NTUSER.DAT')
-    for directory in ('Windows/SystemResources', 'Windows/System32/zh-CN'):
-        shutil.copytree(source / directory, root / directory)
+    for directory in ('Windows/SystemResources', 'Windows/Globalization'):
+        shutil.copytree(source / directory, root / directory, copy_function=os.symlink)
     hosts = system / 'drivers/etc/hosts'
-    hosts.parent.mkdir(parents=True)
+    hosts.unlink(missing_ok=True)
     hosts.write_text('127.0.0.1 proxy.test skip.test WPAD. # guest-only aliases\n')
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=sockets + '/instance', NTEMU_SERVER=sockets + '/server.sock')
+    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=instance)
     env['GIO_USE_PROXY_RESOLVER'] = 'dummy'
     command = [NTEMU, '--root', tmp, '--log', '0', fixture('host_proxy')]
 
@@ -122,7 +115,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory
     first[1].clear()
 
     # Optional real GNOME backend, with settings confined to this test's keyfile.
-    desktop = dict(XDG_CONFIG_HOME=sockets + '/config', GSETTINGS_BACKEND='keyfile',
+    desktop = dict(XDG_CONFIG_HOME=str(Path(instance).parent / 'config'), GSETTINGS_BACKEND='keyfile',
                    XDG_CURRENT_DESKTOP='GNOME', GIO_USE_PROXY_RESOLVER='gnome')
     def setting(section, key, value):
         subprocess.run(['gsettings', 'set', 'org.gnome.system.proxy' + section, key, value],

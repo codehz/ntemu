@@ -387,10 +387,7 @@ struct Conn {
     u64 serial = 0;
     u64 authority_generation = 0, scm_generation = 0;
     bool negotiated = false;
-    bool registry_peer = false;
     bool host_socket = false;
-    std::set<std::u16string> peer_watches;
-    std::multiset<u64> peer_transactions;
     int fd = -1;
     u64 pid = 0, tid = 0, host_pid = 0;
     u32 mapper_request = 0; // Last impersonation on this RPC worker connection.

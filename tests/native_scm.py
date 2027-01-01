@@ -22,11 +22,11 @@ def until(probe, timeout=6):
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    sock, log = root / 'server.sock', root / 'server.log'
-    env = dict(os.environ, NTEMU_INSTANCE=str(root / 'instance'),
-               NTEMU_SERVER=str(sock), NTEMU_LOG='3')
+    instance = root / 'instance'
+    sock, log = instance / 'server.sock', root / 'server.log'
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
     with log.open('wb') as output:
-        server = subprocess.Popen([NTEMU, '--server', sock], env=env, stderr=output)
+        server = subprocess.Popen([NTEMU, '--server', instance], env=env, stderr=output)
     anchor = None
     fds = []
 

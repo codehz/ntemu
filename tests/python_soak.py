@@ -14,6 +14,7 @@ import tempfile
 
 from python_guest import guest_path
 from paths import BUILD, NTEMU
+from with_session import private_instance
 
 
 def sample(pid):
@@ -23,10 +24,15 @@ def sample(pid):
             int(status['VmSize'].split()[0]), int(status['VmRSS'].split()[0]))
 
 
-def server_pid(path):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
-        sock.connect(path)
-        return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+def server_pid(instance):
+    # Like ntemu, avoid the Unix socket path limit even under a long TMPDIR.
+    fd = os.open(instance, os.O_DIRECTORY)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+            sock.connect(f'/proc/self/fd/{fd}/server.sock')
+            return struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    finally:
+        os.close(fd)
 
 
 def minima(rows):
@@ -80,18 +86,17 @@ def check_growth(scenario, role, samples, report):
             raise SystemExit(f'{scenario} {role}: rising {metric} idle minima {series}; see {report}')
 
 
-def run(scenario, rounds, path, depth):
+def run(scenario, rounds, stats, depth):
     log = BUILD / f'soak-{scenario}.log'
     report = log.with_suffix('.tsv')
-    stats = Path(path + '.tsv')
-    env = dict(os.environ, NTEMU_SERVER=path, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats))
     level = '1' if scenario == 'manager' else '0'
     args = [NTEMU, '--log', level, exe, '-u', guest_path('tests/guest/python_soak.py'),
             scenario, str(rounds)]
     if scenario in ('io-exit', 'shared-io', 'consumers', 'batches'):
         args.append(str(depth))
-    with log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
-            args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
+    with private_instance() as instance, log.open('wb') as errors, report.open('w') as out, subprocess.Popen(
+            args, env=dict(os.environ, NTEMU_INSTANCE=instance, MALLOC_ARENA_MAX='2', NTEMU_SERVER_STATS=str(stats)),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as proc:
         try:
             print('round\trole\tFDs\tthreads\tVM_KiB\tRSS_KiB', file=out)
             for i in range(rounds):
@@ -101,7 +106,7 @@ def run(scenario, rounds, path, depth):
                 if line != f'IDLE {i}'.encode():
                     raise SystemExit(f'{scenario} round {i}: unexpected {line!r}; see {log}')
                 if i == 0:
-                    roles = {'parent': proc.pid, 'server': server_pid(path)}
+                    roles = {'parent': proc.pid, 'server': server_pid(instance)}
                     if scenario == 'manager':
                         # The first child is the persistent SyncManager. Guest PIDs
                         # are server IDs, not valid /proc indices.
@@ -202,4 +207,4 @@ if __name__ == '__main__':
         raise SystemExit(f'NTEMU_SOAK_SCENARIOS must select from {", ".join(available)}')
     for scenario in dict.fromkeys(selected):
         with tempfile.TemporaryDirectory() as directory:
-            run(scenario, rounds, directory + '/nt.sock', depth)
+            run(scenario, rounds, Path(directory) / 'server.tsv', depth)

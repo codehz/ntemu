@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from with_session import private_instance
 
 
 # Responses change on the second wire request, not on the second API call.
@@ -62,12 +63,13 @@ def setup_network(work):
 
 def run():
     build = Path(os.environ.get('NTEMU_BUILD_DIR', 'build')).resolve()
-    with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with (tempfile.TemporaryDirectory() as work, private_instance() as instance,
+          socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock):
         setup_network(work)
         sock.bind(('192.0.2.53', 53))
         sock.settimeout(0.1)
         counts = Counter()
-        env = dict(os.environ, NTEMU_SERVER=f'{work}/server', NTEMU_INSTANCE=f'{work}/instance')
+        env = dict(os.environ, NTEMU_INSTANCE=instance)
         cmd = [build / 'ntemu', '--log', '0', build / 'tests/dns_client.exe']
         with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True) as app:
             deadline = time.monotonic() + 25

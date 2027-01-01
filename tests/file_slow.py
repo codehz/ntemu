@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 from paths import FIXTURES, NTEMU
+from with_session import private_instance
 
 
 def main(ntemu=NTEMU, fixtures=FIXTURES):
-    with tempfile.TemporaryDirectory(prefix="ntemu-file-") as tmp:
-        env = dict(os.environ, NTEMU_SERVER=tmp + "/server", NTEMU_DISPLAY="headless")
+    with tempfile.TemporaryDirectory(prefix="ntemu-file-") as tmp, private_instance() as instance:
+        env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_DISPLAY="headless")
         exe = shutil.copy(Path(fixtures) / "file.exe", tmp)
         guest = [ntemu, "--log", "0"]
         with open(Path(tmp) / "nt-file-a.tmp", "wb") as leased:

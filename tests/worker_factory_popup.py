@@ -176,10 +176,11 @@ class Display:
 
 def session(args, dialog, shortcut, restart, samples):
     with tempfile.TemporaryDirectory(prefix='wf-', dir='/tmp') as tmp, ExitStack() as stack:
-        env = dict(os.environ, NTEMU_SERVER=tmp + '/server.sock', NTEMU_DISPLAY='x11',
+        instance = Path(tmp) / 'instance'
+        env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='x11',
                    NTEMU_X11_DPI='192', NTEMU_THEME='1', NTEMU_FRAME='composited',
                    NTEMU_COLOR_MODE='light')
-        for key in ('NTEMU_INSTANCE', 'NTEMU_X11_OBSERVER', 'WAYLAND_DISPLAY', 'DISPLAY'):
+        for key in ('NTEMU_X11_OBSERVER', 'WAYLAND_DISPLAY', 'DISPLAY'):
             env.pop(key, None)
         read_fd, write_fd = os.pipe()
         with os.fdopen(read_fd, 'rb') as pipe, os.fdopen(write_fd, 'wb'):
@@ -195,11 +196,11 @@ def session(args, dialog, shortcut, restart, samples):
         stack.enter_context(process(env, 'xcompmgr', '-n'))
         until(lambda: conn.get_selection_owner(d.compositor), 'compositor')
         root = Path(env.get('NTEMU_ROOT') or SYSROOT / 'rootfs').resolve()
-        stack.enter_context(process(env, NTEMU, '--server', env['NTEMU_SERVER'], root))
-        until(Path(env['NTEMU_SERVER']).is_socket, 'server startup', timeout=30)
+        stack.enter_context(process(env, NTEMU, '--server', instance, root))
+        until((instance / 'server.sock').is_socket, 'server startup', timeout=30)
         # Measure the classic toolbar, not the DirectUI picker. Omit the
         # modern prerequisite only in this disposable instance.
-        system = Path(tmp) / 'server.sock.instance/rootfs/Windows/System32'
+        system = instance / 'rootfs/Windows/System32'
         for dll in system.iterdir():
             if dll.name.lower() == 'shellstyle.dll':
                 dll.unlink()
@@ -224,7 +225,7 @@ def session(args, dialog, shortcut, restart, samples):
                       f'{g.width}x{g.height}+{g.x}+{g.y} map={times[0]:.3f}ms '
                       f'visible={times[1]:.3f}ms', flush=True)
             if args.smoke and restart == 1:
-                d.smoke(args, Path(tmp) / 'server.sock.instance/rootfs/Users/Administrator/Documents/pictures', dialog)
+                d.smoke(args, instance / 'rootfs/Users/Administrator/Documents/pictures', dialog)
             d.tool('key', 'Escape')
             until(lambda: not d.named(dialog), 'dialog close')
             d.tool('key', 'alt+F4')

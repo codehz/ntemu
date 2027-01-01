@@ -43,7 +43,7 @@ static void usage() {
                  "  --log N        log level: 0 quiet, 1 info (default), 2 syscalls, 3 verbose\n"
                  "  -v, -vv        same as --log 2 / --log 3\n"
                  "PROGRAM is a host path (reachable as drive Z:) or a Windows path.\n"
-                 "Environment: NTEMU_ROOT, NTEMU_INSTANCE, NTEMU_SERVER, NTEMU_LOG,\n"
+                 "Environment: NTEMU_ROOT, NTEMU_INSTANCE, NTEMU_LOG,\n"
                  "             NTEMU_THEME=1 (enable Aero on server startup),\n"
                  "             NTEMU_FRAME=basic|composited (Aero only, default basic).\n");
     std::exit(2);
@@ -66,12 +66,11 @@ static void start_account_server(const std::string& source, const std::string& s
     auto child = ::fork();
     if (child < 0) throw std::runtime_error("cannot start setup");
     if (!child) {
-        ::unsetenv("NTEMU_SERVER");
         ::unsetenv("NTEMU_SERVER_STATS");
         ::unsetenv("NTEMU_THEME"); // Staging has no desktop or theme clients.
         ::unsetenv("SSL_CERT_FILE");
         InstancePaths paths;
-        if (!prepare_instance(paths, source, stage, "")) _exit(70);
+        if (!prepare_instance(paths, source, stage)) _exit(70);
         fs_init(paths.root);
         client().start();
         _exit(ok(client().ensure_desktop(true)) ? 0 : 70);
@@ -168,7 +167,7 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--server") {
         const char* root = argc >= 4 ? argv[3] : std::getenv("NTEMU_ROOT");
         InstancePaths paths;
-        if (argc < 3 || !prepare_instance(paths, root ? root : "", "", argv[2])) return 2;
+        if (argc < 3 || argc > 4 || !prepare_instance(paths, root ? root : "", argv[2])) return 2;
         return run_server(paths);
     }
     if (argc >= 4 && std::string(argv[1]) == "--console-host") {
@@ -232,7 +231,7 @@ int main(int argc, char** argv) {
     }
     if (i >= argc) usage();
     InstancePaths paths;
-    if (!prepare_instance(paths, root, instance, "")) return 70;
+    if (!prepare_instance(paths, root, instance)) return 70;
     fs_init(paths.root);
     AddressSpace::get().init();
     trap_init();

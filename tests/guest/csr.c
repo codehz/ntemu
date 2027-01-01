@@ -89,6 +89,10 @@ void mainCRTStartup(void) {
         BYTE byte;
         DWORD count;
         test_out("csr ready\n");
+        // One instance also hosts the services session's CSR. Identify the
+        // desktop server from this connection, not host process ordering.
+        DWORD csr_pid = (DWORD)connection[5];
+        CHECK(WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), &csr_pid, sizeof(csr_pid), &count, 0) && count == sizeof(csr_pid));
         CHECK(ReadFile(GetStdHandle((DWORD)-10), &byte, 1, &count, 0) && count == 1);
         if (byte == 'r') {
             ULONG_PTR capacity = sizeof(reply);

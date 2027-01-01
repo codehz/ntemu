@@ -24,7 +24,7 @@ project(Desktop NONE)
 option(SHOW_DETAILS "Include detailed output" OFF)
 '''
     source.write_text(project)
-    env = dict(os.environ, NTEMU_SERVER=str(work.resolve() / 'kernel.sock'), NTEMU_DISPLAY='x11')
+    env = dict(os.environ, NTEMU_INSTANCE=str(work / 'instance'), NTEMU_DISPLAY='x11')
     command = [NTEMU, '--log', '0']
     subprocess.run([*command, tools / 'cmake.exe', '-S', windows(work), '-B', windows(out),
                     '-G', 'Ninja', '-DCMAKE_MAKE_PROGRAM:FILEPATH=' + windows(ninja)], env=env, check=True)

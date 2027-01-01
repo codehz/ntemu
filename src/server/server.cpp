@@ -11,8 +11,7 @@
 namespace nt::server {
 
 void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
-    // Registry peers have their own root-scoped election and never attach NT processes.
-    if (!conn.registry_peer && !conn.negotiated && op != Op::Hello) {
+    if (!conn.negotiated && op != Op::Hello) {
         if (in_fd >= 0) ::close(in_fd);
         conn.dead = true;
         return;
@@ -535,58 +534,37 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
 namespace nt {
 
 int run_server(const InstancePaths& paths) {
-    const auto& [root, registry, socket_path, provisioning] = paths;
+    const auto& [root, registry, directory, provisioning] = paths;
     using namespace server;
     signal(SIGPIPE, SIG_IGN);
 
-    if (socket_path.size() + 1 > sizeof(sockaddr_un::sun_path)) return 2;
-    int lfd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (lfd < 0) return 1;
-
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::memcpy(addr.sun_path, socket_path.c_str(), socket_path.size() + 1);
-    socklen_t addrlen = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + socket_path.size() + 1);
-
-    // A racing launcher can see a bound but not yet listening socket and
-    // mistake ECONNREFUSED for a stale path. Serialize probe through listen.
-    auto slash = socket_path.rfind('/');
-    auto dir = slash == std::string::npos ? "." : socket_path.substr(0, slash + 1);
+    // Own the entire instance from stale socket cleanup through the last
+    // registry flush. A missing socket alone never authorizes a second boot.
     struct Publication {
-        int fd;
-        ~Publication() { if (fd >= 0) ::close(fd); }
-    } publication{::open(dir.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC)};
-    if (publication.fd < 0 || ::flock(publication.fd, LOCK_EX)) {
-        ::close(lfd);
-        return 1;
-    }
-    // If another server already owns the socket, stay out of the way.
-    struct stat st{};
-    if (::stat(socket_path.c_str(), &st) == 0 && S_ISSOCK(st.st_mode)) {
-        int probe = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-        if (probe >= 0) {
-            if (::connect(probe, reinterpret_cast<sockaddr*>(&addr), addrlen) == 0) {
-                ::close(probe);
-                ::close(lfd);
-                return 0;
-            }
-            ::close(probe);
+        int dir, lock = -1, listener = -1;
+        bool bound = false;
+        ~Publication() {
+            if (listener >= 0) ::close(listener);
+            if (bound) ::unlinkat(dir, server_socket, 0);
+            if (lock >= 0) ::close(lock);
+            if (dir >= 0) ::close(dir);
         }
-        ::unlink(socket_path.c_str());
-    }
-    if (::bind(lfd, reinterpret_cast<sockaddr*>(&addr), addrlen) != 0) {
-        ::close(lfd);
-        return 1;
-    }
-    ::chmod(socket_path.c_str(), 0600);
-    if (::listen(lfd, 64) != 0) {
-        ::close(lfd);
-        ::unlink(socket_path.c_str());
-        return 1;
-    }
+    } publication{::open(directory.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+    if (publication.dir < 0) return 1;
+    publication.lock = ::openat(publication.dir, "registry/owner.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (publication.lock < 0) return 1;
+    if (::flock(publication.lock, LOCK_EX | LOCK_NB)) return errno == EWOULDBLOCK ? 0 : 1;
 
-    ::close(publication.fd);
-    publication.fd = -1;
+    struct stat st{};
+    if (!::fstatat(publication.dir, server_socket, &st, AT_SYMLINK_NOFOLLOW)) {
+        if (!S_ISSOCK(st.st_mode) || ::unlinkat(publication.dir, server_socket, 0)) return 1;
+    } else if (errno != ENOENT) return 1;
+    int lfd = publication.listener = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    auto addr = instance_address(publication.dir);
+    if (lfd < 0 || ::bind(lfd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) return 1;
+    publication.bound = true;
+    if (::fchmodat(publication.dir, server_socket, 0600, 0) || ::listen(lfd, 64)) return 1;
+
     g_verbose = std::getenv("NTEMU_LOG") ? std::atoi(std::getenv("NTEMU_LOG")) : 0;
     // The broker holds wait objects and sockets for every Session 0 service
     // before the first desktop process starts. A shell's 1024-fd soft limit
@@ -597,13 +575,10 @@ int run_server(const InstancePaths& paths) {
         if (::setrlimit(RLIMIT_NOFILE, &files) < 0)
             LOG_INFO("[server] cannot raise RLIMIT_NOFILE: %s", std::strerror(errno));
     }
-    ::setenv("NTEMU_SERVER", socket_path.c_str(), 1);
     auto* srv = new Server();
     srv->system_root = root;
     srv->provisioning = provisioning;
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
-        ::close(lfd);
-        ::unlink(socket_path.c_str());
         delete srv;
         return 1;
     }
@@ -611,20 +586,15 @@ int run_server(const InstancePaths& paths) {
     srv->timer_fd = ::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
     if (srv->epoll_fd < 0 || srv->timer_fd < 0) {
         delete srv;
-        ::close(lfd);
-        ::unlink(socket_path.c_str());
         return 1;
     }
     srv->init_namespace();
     if (!srv->registry.start(root, registry) || !srv->ss.files.start()) {
         delete srv;
-        ::close(lfd);
-        ::unlink(socket_path.c_str());
         return 1;
     }
     srv->watch_fd(srv->ss.files.ready);
     srv->watch_fd(srv->registry.ready);
-    if (srv->registry.listener >= 0) srv->watch_fd(srv->registry.listener);
     srv->watch_fd(lfd);
     srv->watch_fd(srv->timer_fd);
     srv->start_theme();
@@ -641,10 +611,9 @@ int run_server(const InstancePaths& paths) {
     };
 
     auto started = Clock::now();
-    // Registry clients retain the root owner, not its local service hosts.
-    auto has_clients = [&](bool registry) {
+    auto has_clients = [&] {
         for (auto& [fd, c] : srv->ss.conns) {
-            if (c->host_socket || c->registry_peer != registry) continue;
+            if (c->host_socket) continue;
             // A service can keep a worker alive until SCM sends STOP. Do
             // not count its authenticated children as interactive clients.
             auto it = srv->ss.procs.find(c->pid);
@@ -678,11 +647,10 @@ int run_server(const InstancePaths& paths) {
             running = true;
             next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
         }
-        if (has_clients(false)) idle_since = {};
+        if (has_clients()) idle_since = {};
         else if (!draining && !srv->stopping_services()) {
             if (had_client && idle_since == Clock::time_point{}) idle_since = now;
-            if (running || !has_clients(true))
-                next_wake = std::min(next_wake, had_client ? idle_since + grace : started + std::chrono::seconds(5));
+            next_wake = std::min(next_wake, had_client ? idle_since + grace : started + std::chrono::seconds(5));
         }
         for (auto& [id, display] : srv->displays)
             display.collect(*srv, srv->ss.sessions.entries.at(id), next_wake);
@@ -727,10 +695,6 @@ int run_server(const InstancePaths& paths) {
             }
             if (fd == srv->registry.ready) {
                 srv->registry.complete(*srv);
-                continue;
-            }
-            if (fd == srv->registry.listener) {
-                srv->registry.accept_peer(*srv);
                 continue;
             }
             if (fd == lfd) {
@@ -787,13 +751,8 @@ int run_server(const InstancePaths& paths) {
                     srv->close_conn(fd);
                     continue;
                 }
-                if (!conn.registry_peer && !conn.host_socket) had_client = true;
+                if (!conn.host_socket) had_client = true;
                 BufIn in(body);
-                if (conn.registry_peer && op != Op::Registry) {
-                    if (in_fd >= 0) ::close(in_fd);
-                    srv->close_conn(fd);
-                    continue;
-                }
                 srv->handle(conn, op, in, in_fd);
                 if (conn.dead) {
                     srv->close_conn(fd);
@@ -812,22 +771,15 @@ int run_server(const InstancePaths& paths) {
                 srv->cleanup_process(*it->second);
             }
         }
-        // The timer may be delivered before the registry listener in this
-        // epoll batch. Admit queued elections before deciding to drain. The
-        // peer receives its ack only after insertion in ss.conns.
         auto now2 = Clock::now();
-        if (srv->registry.listener >= 0 && !has_clients(false) &&
-            (had_client ? idle_since != Clock::time_point{} && now2 - idle_since >= grace
-                        : now2 - started >= std::chrono::seconds(5)))
-            srv->registry.accept_peer(*srv);
-        if (!has_clients(false) && srv->ss.files.idle()) {
+        if (!has_clients() && srv->ss.files.idle()) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= grace) {
-                    if (!running && !has_clients(true)) break;
-                    if (running && !srv->stopping_services()) srv->begin_service_shutdown(now2);
+                    if (!running) break;
+                    if (!srv->stopping_services()) srv->begin_service_shutdown(now2);
                 }
-            } else if (!has_clients(true) && now2 - started >= std::chrono::seconds(5)) {
+            } else if (now2 - started >= std::chrono::seconds(5)) {
                 break;
             }
         } else {
@@ -835,8 +787,6 @@ int run_server(const InstancePaths& paths) {
         }
     }
 
-    ::close(lfd);
-    ::unlink(socket_path.c_str());
     srv->stop_theme();
     srv->stop_font();
     delete srv;

@@ -163,6 +163,7 @@ with (tempfile.TemporaryDirectory(dir=BUILD) as tmp,
                 env = os.environ.copy()
                 prefix = ''
                 if secure:
+                    env['NTEMU_INSTANCE'] = str(Path(tmp) / ('default' if mode == 'untrusted' else 'trusted'))
                     prefix = 'i' if mode == 'mismatch' else 's'
                     if mode == 'untrusted':
                         env.pop('SSL_CERT_FILE', None)

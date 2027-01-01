@@ -1,15 +1,14 @@
 #include "instance.hpp"
 #include "key_security.hpp"
 #include "file_security.hpp"
-#include "registry_roots.hpp"
 
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <sys/un.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -140,26 +139,26 @@ fs::path outside(const fs::path& source, const fs::path& path) {
 }
 }  // namespace
 
+// Bind and connect relative to the same directory, even when its absolute
+// path exceeds sun_path. Neither the runtime directory nor trust selects it.
+sockaddr_un instance_address(int directory_fd) {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    // The guest's thread-group leader may have exited before a worker
+    // connects, in which case /proc/self/fd is no longer available.
+    std::snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/thread-self/fd/%d/%s", directory_fd, server_socket);
+    return addr;
+}
+
 bool prepare_instance(InstancePaths& paths, const std::string& installation,
-                      const std::string& instance, const std::string& socket) try {
+                      const std::string& instance) try {
     auto source = fs::canonical(installation.empty() ? "rootfs" : installation);
     if (source == "/") throw std::runtime_error("NTEMU_ROOT cannot be /");
     fs::path dir = instance.empty() ? env("NTEMU_INSTANCE") : instance;
-    paths.socket = socket.empty() ? env("NTEMU_SERVER") : socket;
-    if (dir.empty()) dir = paths.socket.empty() ? default_instance(source) : fs::path(paths.socket + ".instance");
+    if (dir.empty()) dir = default_instance(source);
     dir = outside(source, dir);
     if (dir == "/" || under_path(source, dir)) throw std::runtime_error("NTEMU_ROOT inside instance: " + dir.string());
-    if (paths.socket.empty()) {
-        auto runtime = env("XDG_RUNTIME_DIR");
-        auto parent = outside(source, (runtime.empty() ? "/tmp" : runtime) + "/ntemu-" + std::to_string(::getuid()));
-        paths.socket = parent / ("session-" + path_id(dir) + ".sock");
-        if (::mkdir(parent.c_str(), 0700) && errno != EEXIST)
-            throw std::system_error(errno, std::generic_category(), parent);
-    }
-    outside(source, paths.socket);
-    // --server receives the resolved path. Select storage before splitting
-    // the volatile namespace by LSASS trust, so the registry stays shared.
-    if (auto bundle = env("SSL_CERT_FILE"); socket.empty() && !bundle.empty()) {
+    if (auto bundle = env("SSL_CERT_FILE"); !bundle.empty()) {
         auto path = fs::canonical(bundle);
         if (!fs::is_regular_file(path) || ::access(path.c_str(), R_OK))
             throw std::runtime_error("SSL_CERT_FILE must be a readable file");
@@ -167,6 +166,7 @@ bool prepare_instance(InstancePaths& paths, const std::string& installation,
             throw std::system_error(errno, std::generic_category(), "setting SSL_CERT_FILE");
     }
     if (auto stats = env("NTEMU_SERVER_STATS"); !stats.empty()) outside(source, stats);
+    paths.directory = dir;
     paths.root = dir / "rootfs";
     paths.registry = dir / "registry";
     auto marker = dir / "installation";
@@ -187,18 +187,7 @@ bool prepare_instance(InstancePaths& paths, const std::string& installation,
     if (!fs::is_regular_file(fs::symlink_status(key)) || fs::file_size(key) != 32 ||
         (!paths.provisioning && (!fs::is_regular_file(fs::symlink_status(sid)) || fs::file_size(sid) != 28)))
         throw std::runtime_error("missing Administrator login data; restore the instance or choose a new --instance directory: " + dir.string());
-    // The private setup server runs without the caller's trust bundle.
-    // Cache the caller's trust profile only after forking the setup client.
-    if (socket.empty() && !env("SSL_CERT_FILE").empty()) {
-        fs::path endpoint = paths.socket;
-        const auto id = path_id(endpoint.filename().string() + roots::trust_profile());
-        paths.socket = endpoint.parent_path() / ("ca-" + id + ".sock");
-        outside(source, paths.socket);
-    }
-    if (paths.socket.size() >= sizeof(sockaddr_un::sun_path))
-        throw std::runtime_error("server socket path too long");
-    if (::setenv("NTEMU_ROOT", source.c_str(), 1) || ::setenv("NTEMU_INSTANCE", dir.c_str(), 1) ||
-        ::setenv("NTEMU_SERVER", paths.socket.c_str(), 1))
+    if (::setenv("NTEMU_ROOT", source.c_str(), 1) || ::setenv("NTEMU_INSTANCE", dir.c_str(), 1))
         throw std::system_error(errno, std::generic_category(), "setting instance environment");
     // Pin the validated account mapping before connecting to a running
     // server. Only the first, System-only setup boot can lack an account.

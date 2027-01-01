@@ -2,7 +2,7 @@
 
 判断一个服务能否使用，先区分三件事：**注册表里有配置、端口已监听、服务已报告运行**。打开服务句柄不会启动服务。
 
-服务管理器是 Windows 11 的 `services.exe`，运行在 Session 0。升级时重新提取安装根并使用新的实例和 socket。用同一 server 的 `sc.exe queryex <服务名>` 核对状态和 PID。缺少服务组件时没有备用实现。
+服务管理器是 Windows 11 的 `services.exe`，运行在 Session 0。升级时重新提取安装根并使用新的实例。用同一实例的 `sc.exe queryex <服务名>` 核对状态和 PID。缺少服务组件时没有备用实现。
 
 新实例配置本地账户时结束安装镜像的 OOBE 和系统安装状态，并把 NSI、Dnscache、Dhcp 加入 `EarlyStartServices`，不改变启动类型或依赖。原版 SCM 自动启动这些服务。`WinHttpAutoProxySvc` 则由 WinHTTP 客户端请求启动，不是 RPC 接口触发器。
 
@@ -62,7 +62,7 @@ LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户
 
 [进程监管](../src/server/handle_process.cpp)区分进程附着、监听端口、早期自动启动完成和单个服务的就绪状态。SCM 异常退出时回收该代 worker，不重放旧 RPC 请求。应用应重新打开失效的句柄。
 
-最后一个桌面客户端退出并经过空闲宽限期后，server 向 SCM 的控制台处理函数投递 `CTRL_SHUTDOWN_EVENT`，Windows 负责通知接受关机控制的服务。关机等待有上限；超时或进程异常时强制回收。为其他 server 服务的注册表 owner 独立保活。没有显式持久服务模式。
+最后一个桌面客户端退出并经过空闲宽限期后，server 向 SCM 的控制台处理函数投递 `CTRL_SHUTDOWN_EVENT`，Windows 负责通知接受关机控制的服务。关机等待有上限；超时或进程异常时强制回收。没有显式持久服务模式。
 
 ## CSR：启动期的另一条路径
 

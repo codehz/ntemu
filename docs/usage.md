@@ -71,7 +71,9 @@ ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGR
 
 ## 实例隔离
 
-首次运行从安装模板创建独立的 `C:`，注册表日志、快照和 owner 锁位于实例的 `registry/`，不在 `C:` 内。实例保留到下次运行，退出程序或停止 server 不会重置它。
+**实例由目录的实际路径标识。** 同一目录同时只运行一个 kernel server，启动多个程序会共享进程命名空间、命名对象、窗口、服务、`C:` 和注册表。相对路径、绝对路径和指向该目录的符号链接等价。需要同时运行两个独立环境时，指定不同的实例目录。
+
+首次运行从安装模板创建独立的 `C:`，注册表日志、快照和实例锁位于实例的 `registry/`，不在 `C:` 内。退出程序或停止 server 不会重置实例。
 
 新实例默认启用并自动登录 Windows 内置本地 `Administrator`（RID 500）。首次启动和后续运行使用同一条命令：
 
@@ -85,8 +87,8 @@ ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGR
 
 | 选择方式（优先级从高到低） | 实例目录 |
 | --- | --- |
-| `--instance DIR` 或 `NTEMU_INSTANCE=DIR` | 指定目录，可不存在或为空。不同 socket 显式指定同一目录时共享 `C:` 和注册表，但不共享进程、命名对象、窗口或运行中的服务 |
-| 只指定 `NTEMU_SERVER=/path/to/a.sock` | `/path/to/a.sock.instance`。换 socket 默认也换实例；删除 socket 文件不会清除实例 |
+| `--instance DIR` | 指定目录，可不存在或为空 |
+| `NTEMU_INSTANCE=DIR` | 未指定命令行选项时使用该目录 |
 | 都不指定 | `$XDG_STATE_HOME/ntemu/instances/<安装路径哈希>`，未设置时使用 `~/.local/state/ntemu/instances/`。安装目录的符号链接别名使用同一默认实例 |
 
 ```bash
@@ -97,9 +99,9 @@ ntemu [--root DIR] [--instance DIR] [--cwd PATH] [--log N | -v | -vv] [--] PROGR
 NTEMU_DISPLAY=headless python3 tests/with_session.py ./build/ntemu cmd.exe /c ver
 ```
 
-默认 server socket 位于 `$XDG_RUNTIME_DIR/ntemu-<uid>/session-<实例路径哈希>.sock`，未设置运行时目录时改用 `/tmp`。指定 `NTEMU_SERVER` 时父目录须已存在。不要把实例、socket 或统计文件放在安装模板内。已绑定的实例拒绝其他安装目录，同一运行中 socket 也拒绝其他实例。
+`<实例目录>/server.sock` 由 server 自动创建和清理，不要手动删除或移动。`NTEMU_SERVER` 不再生效。以前只设置了 `NTEMU_SERVER=/path/to/a.sock` 的用户，先退出旧 server，再用 `--instance /path/to/a.sock.instance` 继续使用原数据。不要把实例或统计文件放在安装模板内。已绑定的实例拒绝其他安装目录。
 
-指定非空 `SSL_CERT_FILE` 时，`NTEMU_SERVER` 仍决定默认实例，但实际 socket 是同一目录下按原 socket 名和信任根集合区分的 `ca-<哈希>.sock`。切换信任根会隔离 LSASS 和其他运行时对象，不隔离同一实例的注册表和文件。需要完全隔离时另设 `NTEMU_INSTANCE`。
+运行中的 server 会拒绝信任根不同的连接。切换 `SSL_CERT_FILE` 前先退出该实例的所有程序，等 server 退出；要并行使用多套信任根请指定不同实例。
 
 **更新与重置**：首次创建优先用写时复制（reflink），不支持时需要完整副本的时间和空间。普通文件链接复制为独立文件，目录符号链接和特殊文件不支持。更新模板不会覆盖已有实例；要使用新文件集，换一个新实例目录。重置前退出使用该实例的所有程序并等 server 退出，再备份或移走整个实例目录，不要单独替换 hive 或注册表日志。
 
@@ -107,7 +109,7 @@ NTEMU_DISPLAY=headless python3 tests/with_session.py ./build/ntemu cmd.exe /c ve
 
 ## 启动失败时
 
-1. 先用 `--log 0` 区分程序的标准输出、错误输出和退出码。退出码 70 可能来自 ntemu 初始化失败，恢复默认日志查看 `fatal` 原因。检查安装根、`ntdll.dll`、SUD 和 `/dev/ntsync`；若提示根目录、协议或 ABI 不匹配，使用新 socket，不要终止其他实例。
+1. 先用 `--log 0` 区分程序的标准输出、错误输出和退出码。退出码 70 可能来自 ntemu 初始化失败，恢复默认日志查看 `fatal` 原因。检查安装根、`ntdll.dll`、SUD 和 `/dev/ntsync`；若提示协议或 ABI 不匹配，等该实例的旧 server 退出或换用其他实例。
 2. 仅某个程序失败时，检查镜像有没有缺少依赖或语言资源。旧安装运行批处理时若缺 `CmdBatNotificationStub`，检查 `Windows/System32/cmdext.dll`。更新文件集后再试。
 3. 用 `-v` 定位最先改变程序行为的返回状态，必要时用 `-vv`。加载器和 CRT 会探测可选服务；未实现调用通常只告警一次，单条告警不能证明是根因。反过来，USER32/GDI 可能直接读取共享数据而不触发系统调用。
 4. 根据症状选择[最小回归](testing.md)，再对照[加载器初始化顺序](reference.md)或[系统调用边界](syscalls.md)。

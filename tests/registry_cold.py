@@ -1,4 +1,4 @@
-"""Exercise live registry sharing and cold recovery across independent servers."""
+"""Exercise concurrent instance startup, live registry sharing and cold recovery."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -28,19 +28,14 @@ with tempfile.TemporaryDirectory() as tmp:
 
     original = template_state()
 
-    def environment(socket, shared=True):
-        env = dict(os.environ, NTEMU_SERVER=str(root / f'{socket}.sock'))
-        if shared:
-            env['NTEMU_INSTANCE'] = str(instance)
-        else:
-            env.pop('NTEMU_INSTANCE', None)
-        return env
+    def environment(target):
+        return dict(os.environ, NTEMU_INSTANCE=str(target))
 
     def reader(index):
         result = subprocess.run(
             [NTEMU, '--root', template, '--log', '0', fixture('registry_read')],
             capture_output=True,
-            env=environment(index),
+            env=environment(instance),
             timeout=20,
         )
         if result.returncode:
@@ -51,17 +46,17 @@ with tempfile.TemporaryDirectory() as tmp:
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(reader, range(4)))
 
-    def wait_for_shutdown(*names):
+    def wait_for_shutdown(target):
         deadline = time.monotonic() + 10
-        while any((root / f"{name}.sock").exists() for name in names):
+        while (target / 'server.sock').exists():
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"servers did not shut down: {names}")
+                raise RuntimeError(f'instance server did not shut down: {target}')
             time.sleep(0.05)
 
-    def guest(role, *, default_socket=None):
+    def guest(role, target=instance):
         return subprocess.Popen(
             [NTEMU, '--root', template, '--log', '0', fixture('registry_cold'), role],
-            env=environment(default_socket or role, shared=default_socket is None),
+            env=environment(target),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
 
@@ -78,10 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
         if proc.wait(timeout=20):
             raise RuntimeError(f"guest failed after {marker!r}")
 
-    wait_for_shutdown(*range(4))
+    wait_for_shutdown(instance)
     with guest("A") as owner:
         expect(owner, b"seeded")
-        socket = root / "A.sock"
+        socket = instance / 'server.sock'
         identity = socket.stat().st_ino
         with guest("B") as peer:
             finish(owner, b"updated")
@@ -93,7 +88,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 finish(observer, b"shared")
             finish(peer, b"released")
 
-    wait_for_shutdown("A", "B", "C")
+    wait_for_shutdown(instance)
     # Re-extracting the same WIM replaces the file, preserving its timestamp.
     hive = instance / 'rootfs/Windows/System32/config/SYSTEM'
     if hive.is_symlink() or hive.samefile(baseline):
@@ -103,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
     replacement.replace(hive)
     with guest("D") as restarted:
         finish(restarted, b"recovered")
-    wait_for_shutdown("D")
+    wait_for_shutdown(instance)
     # A changed baseline must still be rejected without rewriting the journal.
     journal = instance / 'registry/registry.log'
     before = journal.read_bytes()
@@ -111,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         reader('changed')
     except RuntimeError:
-        wait_for_shutdown('changed')
+        wait_for_shutdown(instance)
     else:
         raise RuntimeError('accepted a different hive baseline')
     if journal.read_bytes() != before:
@@ -120,15 +115,17 @@ with tempfile.TemporaryDirectory() as tmp:
     if not before or (instance / 'rootfs/registry.db').exists():
         raise RuntimeError('expected durable instance state without a legacy database')
 
-    # Neither socket has an explicit instance. Only the writer may recover Stage.
-    with guest('W', default_socket='writer') as writer:
+    # Only the writer instance may recover Stage from its journal.
+    written, other = root / 'writer', root / 'other'
+    with guest('W', written) as writer:
         finish(writer, b'written')
-    wait_for_shutdown('writer')
-    with guest('I', default_socket='other') as isolated:
+    wait_for_shutdown(written)
+    with guest('I', other) as isolated:
         finish(isolated, b'isolated')
-    with guest('D', default_socket='writer') as restarted:
+    with guest('D', written) as restarted:
         finish(restarted, b'recovered')
-    wait_for_shutdown('writer', 'other')
+    wait_for_shutdown(written)
+    wait_for_shutdown(other)
     if template_state() != original:
         raise RuntimeError('modified installation template or legacy registry state')
-    print('PASS concurrent instance registry ownership and default socket isolation')
+    print('PASS concurrent registry ownership, cold recovery and instance isolation')

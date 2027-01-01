@@ -9,7 +9,7 @@ for artifact in "$ntemu" "$b/tests/scm_observe.exe"; do
 done
 work=$(mktemp -d /tmp/ntemu-baseline.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-export NTEMU_INSTANCE="$work/instance" NTEMU_SERVER="$work/session.sock"
+export NTEMU_INSTANCE="$work/instance"
 account() {
     python3 - "$1" "$ntemu" <<'PY'
 import os, sys, time
@@ -40,10 +40,9 @@ def sample():
                 commands.append(args)
         except (OSError, IndexError):
             continue  # process exited or inaccessible
-    sockets = {os.environ['NTEMU_SERVER']}
-    listeners = {f[7] for row in Path('/proc/net/unix').read_text().splitlines()
-                 if len(f := row.split(None, 7)) == 8 and f[3] == '00010000'}
-    return (len(commands), len(sockets & listeners)), commands
+    # The server binds via a directory fd; /proc/net/unix need not show the absolute path.
+    sock = Path(os.environ['NTEMU_INSTANCE']) / 'server.sock'
+    return (len(commands), int(sock.is_socket())), commands
 
 starting = phase == 'start'
 start = time.monotonic()

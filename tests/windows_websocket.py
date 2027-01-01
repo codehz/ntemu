@@ -109,6 +109,7 @@ def run(server, mode, path, *, proxy=None, error=None):
     env.pop('SSL_CERT_FILE', None)
     if (mode.endswith('s') and not error) or mode.endswith('i'):
         env['SSL_CERT_FILE'] = str(cert)
+    env['NTEMU_INSTANCE'] = str(Path(tmp) / ('trusted' if 'SSL_CERT_FILE' in env else 'default'))
     if proxy:
         proxy.origin, proxy.protected, proxy.auth = server, True, []
         mode = ('a' if mode.startswith('a') else '') + f'p{proxy.server_port}:' + mode.lstrip('a')

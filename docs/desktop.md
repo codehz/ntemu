@@ -16,7 +16,7 @@ NTEMU_DISPLAY=x11 NTEMU_X11_DPI=192 new_desktop build/ntemu notepad.exe
 NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/ntemu notepad.exe
 ```
 
-共享 server 启动时继承显示环境。换构建、后端、DPI、主题或宿主集成开关时，先设置环境再启动新 server；仅修改后续应用的环境不够。要让多个程序共享同一会话，请使用同一个实例和 socket。新 socket 默认使用独立的 `C:` 和注册表；要保留数据，显式指定相同的 `NTEMU_INSTANCE`，见[实例隔离](usage.md#实例隔离)。
+同一[实例](usage.md#实例隔离)的程序共享 server 和桌面会话。server 启动时继承显示环境。换构建、后端、DPI、主题或宿主集成开关时，等该实例的 server 退出再启动，或选用其他实例；仅修改后续应用的环境不够。
 
 | `NTEMU_DISPLAY` | 选择和限制 |
 | --- | --- |
@@ -34,7 +34,7 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited new_desktop build/nte
 - **文件对话框**：更新提取清单后，重新运行 `scripts/extract_rootfs.py` 并使用新实例。简体中文记事本的现代“打开”和“另存为”窗口支持切换目录、打开和另存文本、查看 BMP、JPEG、PNG 缩略图及详细信息，按 Esc 取消。文件右键菜单可重命名、查看属性、复制及确认删除，在目录空白处右键可粘贴。带钩子的 `GetOpenFileNameW` / `GetSaveFileNameW` 仍可使用经典界面，其高 DPI 工具栏图标可能很小。
 - **目录自动刷新**：现代“打开”对话框会跟踪当前本地目录的文件新增、重命名和删除，包括宿主对同一实例目录的操作。通知异步到达，无需按 F5；新文件仍须符合当前文件类型筛选条件。修改安装模板不会更新已创建的实例。
 - **搜索与筛选**：现代对话框默认按文件类型筛选。要查看图片，请先选“所有文件”。右上角搜索框支持当前目录的文件名搜索；未运行索引服务时会提示搜索较慢，首次查询还需生成用户的查询缓存。
-- **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `NTEMU_INSTANCE`，正常关闭程序，再用新 socket 和目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
+- **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `NTEMU_INSTANCE`，正常关闭程序，等 server 退出再用目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
 - **主题**：默认经典。`NTEMU_THEME=1` 启用 Aero 控件和 `NTEMU_FRAME=basic` 装饰。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。X11 缺少合成器时回退 Basic；高对比度或主题失效时回退经典。应用可用 `DWMWA_USE_IMMERSIVE_DARK_MODE` 为单个窗口启用跟随配色的标题栏，不代表完整 DWM 支持。
 - **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 覆盖会话启动时的配色，不写回注册表。普通深色偏好不反转传统系统颜色，也不强制应用、菜单或标题栏变暗。原版 UxTheme 仍从当前用户的 `AppsUseLightTheme` 读取应用偏好。单设配色或边框不会启用主题。
 - **公共控件版本**：由应用或 DLL 的程序集清单选择，与 `NTEMU_THEME` 无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
@@ -68,7 +68,7 @@ ctest --test-dir build-extra -L '^gui-baseline$' -V
 
 第一组分别检查窗口消息、对话框、菜单、公共控件、位图、字形和 DPI 行为。`desktop` 专项还可按标签选 `user-dlu`（多档 DPI 的对话框单位）、`user-theme`、`menu-audit`、`user-font-host`。软件 GDI 像素回读可以定位绘制问题，但不能验证宿主最终画面。字形使用 DirectWrite 灰度或单色覆盖，不是 RGB ClearType。
 
-`gui-baseline` 用独立 socket 查询系统类并观察 winver、记事本、字符映射表和注册表编辑器；有 Windows CMake 3.31.8 时还观察 cmake-gui。每个应用最多观察约 3 秒。查看 `build-extra/gui-baseline/` 中的 `summary.json`、标准输出和调用日志。通过只说明诊断完成且必需样本齐全；退出、超时或首次未实现调用都不足以判断应用是否可用。
+`gui-baseline` 用独立实例查询系统类并观察 winver、记事本、字符映射表和注册表编辑器；有 Windows CMake 3.31.8 时还观察 cmake-gui。每个应用最多观察约 3 秒。查看 `build-extra/gui-baseline/` 中的 `summary.json`、标准输出和调用日志。通过只说明诊断完成且必需样本齐全；退出、超时或首次未实现调用都不足以判断应用是否可用。
 
 ### 隔离显示：检查宿主协议、几何和像素
 
@@ -97,7 +97,7 @@ NTEMU_DISPLAY=x11 new_desktop build-extra/ntemu build-extra/tests/user_seamless.
 
 在 `--interactive` 后加 `--animated-cursor`，将鼠标停在子色块内，检查 `.ani` 光标是否按不同帧时长循环，十字热点保持不动。按住左键隐藏，松开切换为系统等待光标，再单击恢复动画。移出色块后应恢复箭头或边框缩放光标。用 `--bitmap-cursors` 对照静态彩色和单色光标。
 
-以下脚本自行分配 socket，固定使用 X11/XWayland，不会因外部设置 `NTEMU_DISPLAY=wayland` 而改测原生 Wayland。逐个运行：
+以下脚本自行创建实例，固定使用 X11/XWayland，不会因外部设置 `NTEMU_DISPLAY=wayland` 而改测原生 Wayland。逐个运行：
 
 ```bash
 NTEMU_BUILD_DIR=build-extra python3 tests/notepad_gui.py
@@ -123,5 +123,5 @@ new_desktop build-extra/ntemu build-extra/gui_digits.exe
 
 - **看不到窗口**：先查实际 server 的环境和 `ntemu` 同目录下的 `ntdisplay`。在真实 X 桌面直接运行上面的 `gui_baseline.py --display x11 --control`（去掉 `xvfb-run -a`）。用 `xprop -root _NET_CLIENT_LIST` 找托管窗口，再按 XID 查 `_NET_WM_NAME`、`WM_CLASS`、`WM_TRANSIENT_FOR` 和 `_NET_WM_STATE`。`_NET_WM_PID` 指向显示宿主，不是 guest；菜单可能不在托管列表中。
 - **有窗口但不响应或空白**：给 `ntemu` 加 `--log 2`，按 HWND 对照取消息、窗口过程、`WM_NCPAINT`、`WM_PAINT` 和 `BeginPaint`/`EndPaint`。USER32/GDI32 有用户态快路径，缺少某条系统调用不代表没有调用对应 API。
-- **原生 Wayland 协议**：自动启动的 server 会重定向标准错误。如需跟踪，在终端中用 `dir=$(mktemp -d)` 创建私有目录，记下路径，运行 `NTEMU_DISPLAY=wayland WAYLAND_DEBUG=client build/ntemu --server "$dir/server.sock"`。在另一终端用同一个 `NTEMU_SERVER` 路径和相同安装根启动应用。检查 `ack_configure`、`attach`、`damage`、`commit` 和缓冲区释放。
+- **原生 Wayland 协议**：自动启动的 server 会重定向标准错误。如需跟踪，在终端中用 `dir=$(mktemp -d)` 创建私有目录，记下路径，运行 `NTEMU_DISPLAY=wayland WAYLAND_DEBUG=client build/ntemu --server "$dir"`。在另一终端用 `--instance` 指定该目录和相同安装根启动应用。检查 `ack_configure`、`attach`、`damage`、`commit` 和缓冲区释放。
 - **缩放闪烁或卡顿**：分开记录 guest 绘制、宿主提交和实际完成。X11 有 Present 时按完成事件调度，不假定固定 60 Hz；排除跳过帧后比较完成时间与帧序号。XWayland 完成事件不等于物理扫描输出，仍需实际拖动观察。

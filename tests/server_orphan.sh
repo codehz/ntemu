@@ -15,11 +15,11 @@ with tempfile.TemporaryDirectory() as tmp:
     source = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
     subprocess.run(['cp', '-a', '--reflink=auto', source, template], check=True)
     shutil.copy(sys.argv[2], template)
-    sock, log = work / 'server.sock', work / 'server.log'
-    env = dict(os.environ, NTEMU_ROOT=str(template), NTEMU_INSTANCE=str(work / 'instance'),
-               NTEMU_SERVER=str(sock), NTEMU_LOG='3')
+    instance = work / 'instance'
+    sock, log = instance / 'server.sock', work / 'server.log'
+    env = dict(os.environ, NTEMU_ROOT=str(template), NTEMU_INSTANCE=str(instance), NTEMU_LOG='3')
     with log.open('wb') as output:
-        server = subprocess.Popen([sys.argv[1], '--server', sock], env=env, stderr=output)
+        server = subprocess.Popen([sys.argv[1], '--server', instance], env=env, stderr=output)
     poll = select.poll()
     tracked = {}
 

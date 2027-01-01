@@ -292,6 +292,7 @@ def tunnels(tmp, proxy):
                 proxy.requests.clear()
                 names.clear()
                 env = os.environ.copy()
+                env['NTEMU_INSTANCE'] = str(Path(tmp) / ('trusted' if trusted else 'default'))
                 if trusted:
                     env['SSL_CERT_FILE'] = str(cert)
                     guest(client, origin, '/result?via=tunnel', b'POST' + BODY, prefix=prefix, env=env)
@@ -305,6 +306,7 @@ def tunnels(tmp, proxy):
                 assert names == ['origin.test'], names
             print(f'PASS {client} CONNECT, origin SNI and trust rejection')
             env['SSL_CERT_FILE'] = str(cert)
+            env['NTEMU_INSTANCE'] = str(Path(tmp) / 'trusted')
             proxy_authentication(client, origin, proxy, env)
 
 

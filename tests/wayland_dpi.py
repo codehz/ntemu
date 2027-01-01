@@ -56,9 +56,10 @@ def virtual_pointer(path):
 
 
 def run(tmp):
+    instance = tmp / 'instance'
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='2', NTEMU_DISPLAY='wayland',
-               NTEMU_SERVER=str(tmp / 'nt.sock'))
+               NTEMU_INSTANCE=str(instance))
     for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK'):
         env.pop(key, None)
     config = tmp / 'config'
@@ -99,10 +100,10 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
 
         trace = tmp / 'wayland.log'
         with trace.open('w') as log:
-            server = sp.Popen([NTEMU, '--server', env['NTEMU_SERVER'], str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())],
+            server = sp.Popen([NTEMU, '--server', instance, str(Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve())],
                               env=dict(env, WAYLAND_DEBUG='client'), stderr=log)
         try:
-            until(lambda: Path(env['NTEMU_SERVER']).is_socket(), 'server startup')
+            until((instance / 'server.sock').is_socket, 'server startup')
             for name in ('user_dpi', 'user_dpi_pmv2'):
                 ipc('focus output HEADLESS-1')
                 ipc('output HEADLESS-2 scale 2')

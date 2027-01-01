@@ -114,7 +114,7 @@ def run(dpi, tmp, mode):
 
     def scale(n):
         return (n * dpi + 48) // 96
-    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_SERVER=tmp+'/s',
+    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi), NTEMU_INSTANCE=tmp+'/instance',
                NTEMU_X11_OBSERVER=tmp+'/obs', NTEMU_COLOR_MODE='light')
     env.pop('NTEMU_FRAME', None)
     if mode in ('composited', 'fallback'):

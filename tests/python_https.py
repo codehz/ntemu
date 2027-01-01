@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     requests = []
     tls.sni_callback = lambda sock, host, ctx: names.append(host)
     os.environ['SSL_CERT_FILE'] = os.path.relpath(cert)
+    os.environ['NTEMU_INSTANCE'] = str(Path(tmp) / 'trusted')
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
@@ -51,6 +52,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             for host, mode in [('localhost', 'trusted'), ('127.0.0.1', 'trusted'),
                                ('localhost', 'default'), ('localhost', 'rotated')]:
                 env = os.environ.copy()
+                env['NTEMU_INSTANCE'] = str(Path(tmp) / mode)
                 if mode == 'default':
                     env.pop('SSL_CERT_FILE')
                 elif mode == 'rotated':

@@ -14,7 +14,7 @@ def main():
     parser.add_argument('putty', type=Path, help='Windows putty.exe')
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(dir=BUILD, prefix='putty-')).resolve()
-    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_SERVER=str(work / 'server.sock'))
+    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_INSTANCE=str(work / 'instance'))
     with socket.create_server(('127.0.0.1', 0)) as server:
         port = server.getsockname()[1]
         print(f'Select Raw, host 127.0.0.1, port {port}, Open. '

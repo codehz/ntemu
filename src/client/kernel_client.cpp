@@ -23,6 +23,7 @@
 #include <string>
 
 #include "fs.hpp"
+#include "instance.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #ifndef MFD_NOEXEC_SEAL
@@ -58,23 +59,22 @@ NTSTATUS KernelClient::publish_caption_glyphs(u32 bank, const CaptionGlyphs& gly
 
 namespace {
 
-int try_connect(const std::string& path, std::string& error) {
+int try_connect(const char* directory, std::string& error) {
     int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         error = "socket() failed";
         return -1;
     }
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    if (path.size() + 1 > sizeof(addr.sun_path)) {
-        error = "server socket path too long";
-        ::close(fd);
-        return -1;
+    int dir = ::open(directory, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (dir >= 0) {
+        auto addr = instance_address(dir);
+        int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+        if (rc) error = std::strerror(errno);
+        ::close(dir);
+        if (!rc) return fd;
+    } else {
+        error = std::strerror(errno);
     }
-    std::memcpy(addr.sun_path, path.c_str(), path.size() + 1);
-    socklen_t len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + path.size() + 1);
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), len) == 0) return fd;
-    error = std::strerror(errno);
     ::close(fd);
     return -1;
 }
@@ -98,7 +98,7 @@ int negotiate(int sock) {
     BufIn in(reply);
     auto status = in.r32();
     if (status == st::NOT_SUPPORTED)
-        fatal_connection("incompatible kernel server protocol; use a new NTEMU_SERVER socket");
+        fatal_connection("incompatible kernel server protocol; restart the instance or choose another --instance");
     if (status == st::INVALID_PARAMETER) fatal_connection("instance or trust profile does not match running server");
     u64 id = in.r64();
     if (!ok(status) || !in.ok || in.at != in.n || !id) fatal_connection("incompatible server protocol or ABI");
@@ -119,12 +119,11 @@ KernelClient& KernelClient::get() {
 KernelClient& client() { return KernelClient::get(); }
 
 void KernelClient::connect_server(bool allow_start) {
-    const char* endpoint = std::getenv("NTEMU_SERVER");
+    const char* directory = std::getenv("NTEMU_INSTANCE");
     const char* installation = std::getenv("NTEMU_ROOT");
-    if (!endpoint || !installation) fatal_connection("missing instance environment");
-    std::string path = endpoint;
+    if (!directory || !installation) fatal_connection("missing instance environment");
     std::string err;
-    int fd = try_connect(path, err);
+    int fd = try_connect(directory, err);
     if (fd >= 0) {
         sock_ = negotiate(fd);
         return;
@@ -149,20 +148,20 @@ void KernelClient::connect_server(bool allow_start) {
             if (dn > 2) ::close(dn);
         }
         ::syscall(SYS_close_range, 3u, ~0u, 0);
-        execl("/proc/self/exe", "ntemu", "--server", path.c_str(), installation, static_cast<char*>(nullptr));
+        execl("/proc/self/exe", "ntemu", "--server", directory, installation, static_cast<char*>(nullptr));
         _exit(127);
     }
     int st = 0;
     ::waitpid(p, &st, 0);
     for (int attempt = 0; attempt < 1000; ++attempt) {
-        fd = try_connect(path, err);
+        fd = try_connect(directory, err);
         if (fd >= 0) {
             sock_ = negotiate(fd);
             return;
         }
         ::usleep(2000);
     }
-    fatal_connection("cannot start server at " + path + ": " + err);
+    fatal_connection(std::string("cannot start server for instance ") + directory + ": " + err);
 }
 
 void KernelClient::start() {

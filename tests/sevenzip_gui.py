@@ -19,7 +19,7 @@ def main():
         archive.writestr('nested/payload.bin', payload)
     print(f'{source}: enter nested, select payload.bin, F5, extract to {work}.\n'
           'Backspace twice, select payload.bin, click Add, create payload.7z, close.', flush=True)
-    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_SERVER=str(work / 'server.sock'))
+    env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_INSTANCE=str(work / 'instance'))
     subprocess.run([NTEMU, '--log', os.environ.get('NTEMU_LOG', '0'),
                     args.manager.resolve(), 'Z:' + str(source).replace('/', '\\')],
                    env=env, check=True)

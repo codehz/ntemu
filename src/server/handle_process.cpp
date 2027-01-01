@@ -420,7 +420,7 @@ void Server::monitor_services(Clock::time_point now) {
         if (running) return;
 
         // This event belongs to the kernel namespace, which can outlive
-        // the LSM that signaled it (including when retaining registry peers).
+        // the LSM that signaled it.
         std::u16string path = u"\\BaseNamedObjects\\TermSrvReadyEvent";
         std::shared_ptr<Object> obj;
         if (ok(k.ns().resolve(path, true, true, obj)) && obj) ntsync::event_reset(obj->sync_fd);

@@ -31,20 +31,20 @@ class Pac(http.server.BaseHTTPRequestHandler):
 
 
 with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Pac) as server:
-    socket = tmp + '/socket'
+    instance = Path(tmp) / 'instance'
+    socket = instance / 'server.sock'
     root = Path(os.getenv('NTEMU_ROOT') or 'rootfs').resolve()
-    env = dict(os.environ, NTEMU_SERVER=socket, NTEMU_ROOT=str(root),
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_ROOT=str(root),
                NTEMU_LOG='3', NTEMU_DISPLAY='headless')
-    env.pop('NTEMU_INSTANCE', None)
     url = f'http://127.0.0.1:{server.server_port}/slow.pac'
     with open(tmp + '/server.log', 'wb') as log:
-        broker = subprocess.Popen([NTEMU, '--server', socket], env=env,
+        broker = subprocess.Popen([NTEMU, '--server', instance], env=env,
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         client = None
         try:
             deadline = time.monotonic() + 10
-            while not Path(socket).is_socket():
+            while not socket.is_socket():
                 assert broker.poll() is None and time.monotonic() < deadline, 'explicit server did not start'
                 time.sleep(0.02)
             command = [NTEMU, '--log', '0']
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127
             assert client.returncode == 0 and output.splitlines() == ['DIRECT', 'DIRECT'], output
             # Broker shutdown stops the service and reaps its workers.
             assert broker.wait(timeout=15) == 0, 'broker did not exit after idle shutdown'
-            assert not Path(socket).exists(), 'broker left socket behind'
+            assert not socket.exists(), 'broker left socket behind'
             trace = Path(log.name).read_text(errors='replace')
             workers = re.findall(rf'\[scm\] service={pids[0]} child=\d+ host=(\d+) image=.*?\\pacjsworker\.exe',
                                  trace, re.I)

@@ -197,9 +197,10 @@ def verify_odd_pixels(path, ipc, rect):
 
 
 def run(tmp, app, scale, mode):
+    instance = tmp / 'instance'
     env = dict(os.environ, XDG_RUNTIME_DIR=str(tmp), WLR_BACKENDS='headless',
                WLR_RENDERER='pixman', WLR_HEADLESS_OUTPUTS='1', NTEMU_DISPLAY='wayland',
-               NTEMU_SERVER=str(tmp / 'nt.sock'), NTEMU_COLOR_MODE='light')
+               NTEMU_INSTANCE=str(instance), NTEMU_COLOR_MODE='light')
     env.pop('NTEMU_FRAME', None)
     if mode == 'composited':
         env['NTEMU_FRAME'] = mode
@@ -228,8 +229,8 @@ exec echo "$WAYLAND_DISPLAY $SWAYSOCK" > "$XDG_RUNTIME_DIR/ready"
         env['WAYLAND_DISPLAY'], env['SWAYSOCK'] = until(
             lambda: ready.exists() and ready.read_text().split(), lambda: 'Sway startup')
         path = tmp / env['WAYLAND_DISPLAY']
-        start(NTEMU, '--server', env['NTEMU_SERVER'], ROOT)
-        until(lambda: Path(env['NTEMU_SERVER']).is_socket(), lambda: 'server startup')
+        start(NTEMU, '--server', instance, ROOT)
+        until((instance / 'server.sock').is_socket, lambda: 'server startup')
         guest = start(NTEMU, '--log', '0', *APPS[app])
 
         def ipc(*args):

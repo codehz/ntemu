@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     alias = work / 'alias'
     alias.symlink_to(template)
     env = dict(os.environ, NTEMU_ROOT=str(template), XDG_STATE_HOME=str(work / 'state'), XDG_RUNTIME_DIR=tmp)
-    for key in ('NTEMU_SERVER', 'NTEMU_INSTANCE', 'NTEMU_SERVER_STATS'):
+    for key in ('NTEMU_SERVER', 'NTEMU_INSTANCE', 'NTEMU_SERVER_STATS', 'SSL_CERT_FILE'):
         env.pop(key, None)
 
     def state():
@@ -49,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
             raise RuntimeError(result)
         return result.stdout.strip()
 
-    a, b = work / 'a', work / 'b'
+    # No instance path length limit from sockaddr_un.sun_path.
+    a, b = work / 'a', work / ('b' * 110)
     a.mkdir()  # Existing empty directories are valid first-use destinations.
     broken = template / 'unsupported'
     broken.symlink_to(system, target_is_directory=True)
@@ -59,7 +61,27 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     before = state()
     cmd('echo changed>C:\\seed.txt', '--instance', a, NTEMU_INSTANCE=str(b))
     assert not b.exists()
-    cmd('cmd /c echo child>C:\\created.txt', root=alias, NTEMU_INSTANCE=str(a))
+    instance_alias = work / 'a-link'
+    instance_alias.symlink_to(a)
+    endpoint = a / 'server.sock'
+    legacy = work / 'other.sock'
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as pin:
+        pin.connect(str(endpoint))
+        inode = endpoint.stat().st_ino
+        cmd('cmd /c echo child>C:\\created.txt', root=alias, NTEMU_INSTANCE=str(instance_alias),
+            NTEMU_SERVER=str(legacy), XDG_RUNTIME_DIR=str(work / 'other-runtime'))
+        assert endpoint.stat().st_ino == inode and not legacy.exists()
+        # A different LSASS trust profile must not create a second server.
+        bundle = work / 'empty.pem'
+        bundle.touch()
+        cmd('echo rejected', '--instance', a, SSL_CERT_FILE=str(bundle), want=70)
+        # Even removing the pathname cannot release the live server's lock.
+        displaced = endpoint.rename(work / 'displaced.sock')
+        try:
+            subprocess.run([NTEMU, '--server', instance_alias], env=env, check=True, timeout=3)
+            assert not endpoint.exists()
+        finally:
+            displaced.rename(endpoint)
     cmd('ren C:\\second.txt renamed.txt', '--instance', a)
     cmd('del C:\\renamed.txt', '--instance', a)
     private = a / 'rootfs'
@@ -85,17 +107,20 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     assert (a / 'installation').read_text() == str(template)
     assert (b / 'rootfs/seed.txt').read_bytes() == seed.read_bytes()
     cmd('echo default>C:\\seed.txt')
-    assert cmd(r'type C:\seed.txt', root=alias) == b'default'
+    assert cmd(r'type C:\seed.txt', root=alias, NTEMU_SERVER=str(legacy)) == b'default'
+    assert not legacy.exists() and not Path(str(legacy) + '.instance').exists()
     cmd('echo rejected', '--instance', alias / 'bad', want=70)
-    cmd('echo rejected', '--instance', a, NTEMU_SERVER=str(template / 'bad.sock'), want=70)
     cmd('echo rejected', '--instance', a, root=b / 'rootfs', want=70)
     assert state() == before and seed.read_bytes() == b'original\r\n'
 
     deadline = time.monotonic() + 10
-    while list(work.glob('ntemu-*/session-*.sock')):
+    while endpoint.exists() or (b / 'server.sock').exists() or list(work.glob('state/ntemu/instances/*/server.sock')):
         if time.monotonic() >= deadline:
             raise RuntimeError('instances did not shut down')
         time.sleep(.05)
+    # Simulate a stale socket left by an unclean exit.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as stale:
+        stale.bind(str(endpoint))
     assert cmd(r'type C:\seed.txt', '--instance', a) == b'changed'
     assert state() == before
     print('PASS independent C: snapshots, template protection and cold restart')

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 from paths import BUILD, NTEMU, fixture
+from with_session import private_instance
 
 
 @contextmanager
@@ -34,7 +35,8 @@ def endpoint(marker):
             thread.join()
 
 
-with tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(dir='/tmp') as sockets, endpoint(b'P') as proxy, endpoint(b'D') as origin:
+with (tempfile.TemporaryDirectory(dir=BUILD) as tmp, endpoint(b'P') as proxy,
+      endpoint(b'D') as origin, private_instance() as instance):
     root = Path(tmp)
     source = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
     system = root / 'Windows/System32'
@@ -52,7 +54,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp, tempfile.TemporaryDirectory(
     port, proxied = proxy
     target, direct = origin
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith('_proxy')}
-    env.update(NTEMU_ROOT=tmp, NTEMU_SERVER=sockets + '/server.sock')
+    env.update(NTEMU_ROOT=tmp, NTEMU_INSTANCE=instance)
     command = [NTEMU, '--root', tmp, '--log', '3', fixture('proxy_settings')]
     with open(BUILD / 'proxy-settings.log', 'wb') as log:
         subprocess.run([*command, f's{port}:{target}'], stderr=log, env=env, timeout=20, check=True)

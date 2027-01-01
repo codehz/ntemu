@@ -14,7 +14,7 @@ flowchart TB
     S --> K[对象、进程、文件共享、ALPC]
     S --> U[Session USER]
     S --> W[文件和注册表 worker]
-    W --> R[持久实例的注册表 owner]
+    W --> R[实例的注册表快照和日志]
     K <-->|ALPC| A[原生服务宿主与 PE 服务]
     U <-->|窗口、像素与输入| D[ntdisplay]
     L <-->|直接通道| F[字体宿主]
@@ -36,8 +36,8 @@ flowchart TB
 | 作用域 | 负责的状态 | 边界 |
 | --- | --- | --- |
 | Installation | 只读 Windows 文件和原始 hive 模板 | 实例首次创建时取快照。模板后续变更不回灌到已有实例 |
-| Instance | 可写 `rootfs/` 和独立的 `registry/` | 实例绑定安装目录的实际路径。注册表以实例快照中的原生 hive 为基线；同实例多个 server 通过[注册表 worker](../src/server/registry_worker.cpp)协调同一棵树 |
-| kernel server | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | socket 用于寻址。连接握手核对实例的 `C:` 实际路径、协议和 ABI；进程内新连接还要匹配原 server ID |
+| Instance | 可写 `rootfs/` 和独立的 `registry/` | 实例由目录实际路径标识，绑定安装模板。[注册表 worker](../src/server/registry_worker.cpp) 以实例快照中的原生 hive 为基线 |
+| kernel server | NT PID/TID、对象、句柄传递、Job、共享打开规则、端口和宿主监督 | 独占实例，通过实例内的 `server.sock` 通信。握手核对 `C:` 实际路径、信任根、协议和 ABI；进程内新连接还要匹配原 server ID |
 | Windows Session | 命名对象目录、窗口站、桌面、消息队列、输入、CSR | 服务使用 Session 0，交互程序使用 Session 1；不是任意数量的登录会话。见[用户态服务](services.md) |
 | 进程与线程 | VM、PEB/TEB、本地句柄、回调、APC、挂起的 I/O | guest 指针在所属进程验证和使用，不能让 server 直接解引用；线程各有自己的客户端连接 |
 | 共享对象 | [ObjectStore](../src/server/server_state.hpp)跟踪进程引用和内核持有的引用 | [本地句柄槽](../src/client/handle_table.cpp)、server 对象 ID、宿主 fd 和 C++ 对象的生存期不同。复制、继承、关闭和最后释放不是同一操作 |

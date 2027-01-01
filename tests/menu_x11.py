@@ -9,7 +9,7 @@ from paths import NTEMU, fixture
 
 def run(dpi, tmp):
     env = dict(os.environ, NTEMU_DISPLAY='x11', NTEMU_X11_DPI=str(dpi),
-               NTEMU_SERVER=tmp + '/server', NTEMU_X11_OBSERVER=tmp + '/observer')
+               NTEMU_INSTANCE=tmp + '/instance', NTEMU_X11_OBSERVER=tmp + '/observer')
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)

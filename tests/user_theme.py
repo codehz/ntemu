@@ -10,12 +10,12 @@ from pathlib import Path
 from paths import NTEMU, fixture
 
 
-sockets = tempfile.TemporaryDirectory(dir='/tmp')
+instances = tempfile.TemporaryDirectory(dir='/tmp')
 
 
 def session(mode='light', themed=False):
-    socket = Path(sockets.name) / f'theme-{uuid.uuid4().hex}.sock'
-    env = dict(os.environ, NTEMU_SERVER=str(socket), NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96',
+    instance = Path(instances.name) / f'theme-{uuid.uuid4().hex}'
+    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96',
                NTEMU_COLOR_MODE=mode)
     env.setdefault('NTEMU_DISPLAY', 'headless')
     env.pop('NTEMU_THEME', None)
@@ -145,7 +145,6 @@ with watch(light, '--watch', 'watching') as watcher:
     run(light, consumer + ['--finish'])
 
 preference = session(themed=True)
-preference.pop('NTEMU_INSTANCE', None)
 print(run(preference, consumer + ['--app-preference']), end='')
 
 for mode in ('dark', 'high-contrast'):
@@ -161,7 +160,7 @@ for mode, arg in [('light', '--pixels'), ('dark', '--pixels'), ('dark', '--pixel
         print(mode, frame, arg, 'menu pixels ok')
 
 dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
-socket = Path(dark['NTEMU_SERVER'])
+socket = Path(dark['NTEMU_INSTANCE']) / 'server.sock'
 with watch(dark, '--watch-colors', 'watching colors') as watcher:
     if not socket.is_socket():
         raise RuntimeError(f'missing active server socket: {socket}')

@@ -25,7 +25,7 @@ CALL = re.compile(r'\[sys\] (Nt\w+)(\(| .*?is not implemented)')
 EXIT = re.compile(r'\[process\] exit status (0x[0-9a-fA-F]+)')
 
 
-def collect(name, image, endpoint, display):
+def collect(name, image, instance, display):
     log = OUT / f'{name}.log'
     stdout = OUT / f'{name}.out'
     if not image.is_file():
@@ -34,14 +34,14 @@ def collect(name, image, endpoint, display):
         guest = 'C:\\' + str(image.relative_to(ROOT)).replace('/', '\\')
     except ValueError:
         guest = str(image)
-    env = dict(os.environ, NTEMU_SERVER=endpoint, NTEMU_DISPLAY=display)
+    env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_DISPLAY=display)
     args = [NTEMU, '--root', str(ROOT), '--log', '2', guest]
     if name == 'display-control':
         args.append('--interactive')
     evidence = {'connected': False, 'windows': [], 'presented': []}
     with log.open('wb') as trace, stdout.open('wb') as output, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         if display == 'x11':
-            env['NTEMU_X11_OBSERVER'] = endpoint + '.maps'
+            env['NTEMU_X11_OBSERVER'] = instance + '.maps'
             events.bind(env['NTEMU_X11_OBSERVER'])
             events.setblocking(False)
         try:
@@ -113,7 +113,7 @@ def main():
     rows = {}
     with tempfile.TemporaryDirectory(prefix='ntemu-gui-') as tmp:
         for name, image in APPS.items():
-            row = rows[name] = collect(name, image, f'{tmp}/{name}.sock', args.display)
+            row = rows[name] = collect(name, image, f'{tmp}/{name}', args.display)
             row['display'] = args.display
             extra = ''
             if name == 'cmake-gui' and 'font_trace' in row:

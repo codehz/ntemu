@@ -11,6 +11,7 @@ import time
 from cmake_build import build, cmake, windows
 from llvm_compat import llvm, run
 from paths import BUILD, NTEMU
+from with_session import private_instance
 
 projects = {
     'libuv': (['-DBUILD_TESTING=ON', '-DLIBUV_BUILD_TESTS=ON', '-DLIBUV_BUILD_BENCH=OFF'], 'uv_run_tests_a'),
@@ -55,14 +56,15 @@ def libuv(directory):
 
 
 def rebuild(directory, jobs):
-    # Server statistics are created exclusively. Use a fresh socket and file per build.
+    # Server statistics are created exclusively. Use a fresh instance and file per build.
     stats = directory / f'j{jobs}.tsv'
-    env = dict(os.environ, NTEMU_SERVER=str(directory / f'j{jobs}.sock'), NTEMU_SERVER_STATS=str(stats))
-    start = time.monotonic()
-    subprocess.run([NTEMU, '--log', '0', cmake, '--build', windows(directory),
-                    '--clean-first', '--parallel', str(jobs)], env=env, check=True,
-                   stdout=subprocess.DEVNULL, timeout=120)
-    elapsed = time.monotonic() - start
+    with private_instance() as instance:
+        env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_SERVER_STATS=str(stats))
+        start = time.monotonic()
+        subprocess.run([NTEMU, '--log', '0', cmake, '--build', windows(directory),
+                        '--clean-first', '--parallel', str(jobs)], env=env, check=True,
+                       stdout=subprocess.DEVNULL, timeout=120)
+        elapsed = time.monotonic() - start
     report = BUILD / f'zlib-j{jobs}.server.tsv'
     shutil.copyfile(stats, report)
     with report.open() as stream:
