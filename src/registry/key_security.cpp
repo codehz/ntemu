@@ -94,12 +94,13 @@ Bytes pack(const SD& sd) {
     return out;
 }
 
-Bytes default_acl(View owner, u32 mask, u32 public_access = 0) {
+Bytes default_acl(View owner, u32 mask, u32 public_access = 0, u8 flags = 0) {
     Bytes acl(8);
     acl[0] = 2;
     auto allow = [&](View sid, u32 rights) {
         auto pos = acl.size();
         acl.resize(pos + 8);
+        acl[pos + 1] = flags;
         put<u16>(acl, pos + 2, 8 + sid.size());
         put<u32>(acl, pos + 4, rights);
         acl.insert(acl.end(), sid.begin(), sid.end());
@@ -237,6 +238,10 @@ Bytes namespace_key_security() {
     // image ACLs. This ACE does not propagate to children.
     const auto profile = profile_sid();
     return pack({present, profile, profile, {}, default_acl(profile, key_mapping.all, key_mapping.read)});
+}
+
+Bytes service_profile_security(View owner) {
+    return pack({present, owner, owner, {}, default_acl(owner, key_mapping.all, 0, container)});
 }
 
 const Bytes& default_file_security() {

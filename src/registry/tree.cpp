@@ -22,6 +22,8 @@ constexpr u64 kClasses = kNamespace | 7;
 constexpr u64 kClassesLink = kNamespace | 8;
 constexpr u64 kClassesWow = kNamespace | 9;
 constexpr u64 kProfile = kNamespace | 10;
+constexpr u64 kLocalService = kNamespace | 11;
+constexpr u64 kNetworkService = kNamespace | 13;
 
 NTSTATUS load_security(HiveView& view, u32 cell, Delta& d) {
     std::span<const u8> sd;
@@ -238,6 +240,21 @@ NTSTATUS Tree::init(const std::string& root) {
     if (!ok(status)) return status;
     status = mount(HiveId::Default, "/Windows/System32/config/DEFAULT", kUser, u".DEFAULT");
     if (!ok(status)) return status;
+    // The install image has no NTUSER.DAT for the service accounts. Give
+    // each its own stable CM roots; writes live in the instance overlay.
+    auto service_profile = [&](u64 id, u8 rid) {
+        Subject service{};
+        service.service_account = rid;
+        const auto owner = subject_sid(service);
+        const auto name = sid_text(owner);
+        auto& profile = add_synthetic(id, kUser, name);
+        profile.security = service_profile_security(owner);
+        profile.children.emplace(fold(u"Software"), id + 1);
+        baseline_.at(kUser).children.emplace(fold(name), id);
+        add_synthetic(id + 1, id, u"Software").security = profile.security;
+    };
+    service_profile(kLocalService, 19);
+    service_profile(kNetworkService, 20);
     const std::u16string profile_sid_text = sid_text(profile_sid());
     status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, profile_sid_text);
     if (!ok(status)) return status;

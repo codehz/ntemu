@@ -36,6 +36,24 @@ int main() {
         tree.apply(batch);
         return reply.key.id;
     };
+    for (u8 rid : {19, 20}) {
+        auto open = request(Command::Open, 0, rid == 19 ? u"\\Registry\\User\\S-1-5-19\\Software"
+                                                       : u"\\Registry\\User\\S-1-5-20\\Software");
+        open.access = 4;
+        open.subject.service_account = rid;
+        auto root = read(open);
+        auto child = request(Command::Create, root, u"Settings");
+        child.subject = open.subject;
+        commit(child, root, 1);
+        open.name += u"\\Settings";
+        open.access = 2;
+        read(open);
+        open.subject.service_account = rid == 19 ? 20 : 19;
+        CHECK(tree.read(open, reply) == st::ACCESS_DENIED);
+        open.subject.service_account = 0;
+        open.subject.system = true;
+        read(open);
+    }
     const auto software = read(request(Command::Open, 0, u"\\Registry\\Machine\\Software"));
     const auto first = tree.next();
     CHECK(tree.prepare(request(Command::Create, software, u"NtEmuMutation\\Missing"), batch, reply) ==

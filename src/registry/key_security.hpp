@@ -10,6 +10,7 @@ inline constexpr u8 admins[] = {1,2,0,0,0,0,0,5,32,0,0,0,32,2,0,0};
 inline constexpr u8 logon_prefix[] = {1,3,0,0,0,0,0,5,5,0,0,0};
 inline constexpr u32 logon_group = 1u << 4;
 std::vector<u8> namespace_key_security();
+std::vector<u8> service_profile_security(std::span<const u8> owner);
 inline constexpr u32 service_group = 1u << 5;
 inline constexpr std::span<const u8> group_sids[] = {world, authenticated, users, admins};
 // The desktop account is mounted after provisioning. During the private

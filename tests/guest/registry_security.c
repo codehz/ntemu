@@ -26,6 +26,14 @@ void mainCRTStartup(void) {
     Attr oa = {sizeof(Attr), 0, 0, &name, 64, 0, 0, 0};
     HANDLE h, k, limited;
     DWORD n, buf[128];
+    // The desktop logon must not write either service account's HKCU.
+    static WORD profiles[][48] = {L"\\Registry\\User\\S-1-5-19\\Software", L"\\Registry\\User\\S-1-5-20\\Software"};
+    for (int i = 0; i < 2; ++i) {
+        Unicode service = {0, sizeof(profiles[i]), 0, profiles[i]};
+        while (service.buf[service.len / 2]) service.len += 2;
+        Attr profile = {sizeof(Attr), 0, 0, &service, 64, 0, 0, 0};
+        CHECK(open(&limited, 2, &profile) == 0xc0000022);
+    }
     CHECK(!create(&h, 0xf003f, &oa, 0, 0, 1, 0));
     CHECK(query(h, 7, 0, 0, &n) == 0xc0000023 && n <= sizeof(buf));
     CHECK(!query(h, 7, buf, n, &n));
