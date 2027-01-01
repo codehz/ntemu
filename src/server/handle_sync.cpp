@@ -32,7 +32,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
     // Only a missing final component or an unnamed request needs a new sync fd.
     auto needs_create = [&](std::u16string& name, u32 flags, ObjType type) {
         std::shared_ptr<Object> existing;
-        auto status = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, existing);
+        auto status = resolve_name(conn.pid, name, flags & OBJ_CASE_INSENSITIVE, true, existing);
         if (!ok(status)) reply_status(conn, status);
         else if (!existing) return true;
         else if (existing->type != type) reply_status(conn, st::OBJECT_TYPE_MISMATCH);

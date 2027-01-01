@@ -94,6 +94,16 @@ static cm::Subject subject_of(Token& token) {
             state.integrity};
 }
 
+bool cm::package_process() {
+    if (!process_ref()) return false;
+    const auto& logon = process().logon;
+    return logon && logon->restrictions.package.active();
+}
+
+cm::Subject cm::primary_subject() {
+    return subject_of(*current_primary_token());
+}
+
 cm::Subject cm::effective_subject() {
     // Native service hosts have no PE process or guest primary token.
     if (!process_ref()) return {};
@@ -162,7 +172,7 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, co
     return st::SUCCESS;
 }
 
-static NTSTATUS put_restricted_sids(u64 buf, u32 len, u32* ret, const TokenRestrictions& restrictions) {
+static NTSTATUS put_packed_sids(u64 buf, u32 len, u32* ret, const PackedSids& restrictions, u32 attrs) {
     u32 count = restrictions.count();
     u32 offset = 8 + count * sizeof(TokenGroup);
     u32 need = offset + restrictions.used;
@@ -177,7 +187,7 @@ static NTSTATUS put_restricted_sids(u64 buf, u32 len, u32* ret, const TokenRestr
     while (!rest.empty()) {
         auto size = TokenRestrictions::sid_size(rest);
         if (!size) return st::INVALID_PARAMETER;
-        *out++ = {buf + offset, 7, 0}; // mandatory, enabled by default, enabled
+        *out++ = {buf + offset, attrs, 0};
         std::memcpy(gp<void>(buf + offset), rest.data(), size);
         offset += size;
         rest = rest.subspan(size);
@@ -314,7 +324,7 @@ NTSYS(NtQueryInformationToken) {
         }
         case 11: { // TokenRestrictedSids
             auto state = tok->snapshot();
-            return put_restricted_sids(buf, len, ret, state.restrictions);
+            return put_packed_sids(buf, len, ret, state.restrictions, 7);
         }
         case 3: {
             auto state = tok->snapshot();
@@ -373,14 +383,22 @@ NTSYS(NtQueryInformationToken) {
         }
         case 26: return put_fixed<u32>(buf, len, ret, 0);  // TokenUIAccess
         case 27: return put_fixed<u32>(buf, len, ret, tok->snapshot().mandatory_policy);
-        case 29: return put_fixed<u32>(buf, len, ret, 0);  // TokenIsAppContainer
-        case 30: {  // TokenCapabilities: empty
+        case 29: // TokenIsAppContainer
+        case 46: // TokenIsLessPrivilegedAppContainer: no implicit ALL APPLICATION PACKAGES grant.
+            return put_fixed<u32>(buf, len, ret, tok->snapshot().restrictions.package.active());
+        case 30: { // TokenCapabilities
+            auto package = tok->snapshot().restrictions.package;
+            if (package.active()) return put_packed_sids(buf, len, ret, package.capabilities, 4);
             if (ret) *ret = 4;
             if (len < 4) return st::INFO_LENGTH_MISMATCH;
             *gp<u32>(buf) = 0;
             return st::SUCCESS;
         }
-        case 31: return put_fixed<u64>(buf, len, ret, 0); // TokenAppContainerSid
+        case 31: { // TokenAppContainerSid
+            auto package = tok->snapshot().restrictions.package;
+            if (!package.active()) return put_fixed<u64>(buf, len, ret, 0);
+            return put_sid_info(buf, len, ret, package.sid().data(), package.sid().size(), 0, false, 8);
+        }
         case 42: return put_fixed<u32>(buf, len, ret, 0);  // TokenPrivateNameSpace
         case 0x2c: {  // TokenBnoIsolation: isolation disabled
             if (len < 0x120) return st::INFO_LENGTH_MISMATCH;
@@ -701,6 +719,87 @@ NTSYS(NtDuplicateToken) {
     return st::SUCCESS;
 }
 
+
+NTSYS(NtCreateLowBoxToken) {
+    auto& vm = AddressSpace::get();
+    if (!vm.writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    NTSTATUS s;
+    auto source = token_of(c.arg(1), s, 2); // TOKEN_DUPLICATE
+    if (!source) return s;
+    if (source->kind != 1) return 0xc00000a8;
+    auto state = source->snapshot();
+    auto& package = state.restrictions.package;
+    if (package.active() || !state.restrictions.filtered || state.integrity > 0x1000 ||
+        source->session_id != process().session_id || source->authentication_id != process().authentication_id)
+        return st::ACCESS_DENIED;
+    if (c.arg(3)) {
+        if (!vm.readable(c.arg(3), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
+        auto oa = *gp<ObjectAttributes>(c.arg(3));
+        if (oa.Length != sizeof(oa) || oa.ObjectName || oa.RootDirectory || oa.SecurityDescriptor ||
+            oa.SecurityQualityOfService || oa.Attributes)
+            return st::NOT_SUPPORTED;
+    }
+    if (!vm.readable(c.arg(4), package.sid().size())) return st::ACCESS_VIOLATION;
+    std::memcpy(package.package_sid.data(), gp<void>(c.arg(4)), package.sid().size());
+    if (!package.active() || !package.valid()) return st::INVALID_PARAMETER;
+    auto count = c.arg32(5);
+    if (count > package.capabilities.data.size() / 16) return st::INVALID_PARAMETER;
+    if (count && !vm.readable(c.arg(6), count * sizeof(TokenGroup))) return st::ACCESS_VIOLATION;
+    for (u32 i = 0; i < count; ++i) {
+        const auto cap = gp<TokenGroup>(c.arg(6))[i];
+        if (cap.attributes != 4) return st::NOT_SUPPORTED;
+        if (!vm.readable(cap.sid, 8)) return st::ACCESS_VIOLATION;
+        const auto* data = gp<u8>(cap.sid);
+        const size_t n = 8 + 4 * data[1];
+        if (!vm.readable(cap.sid, n)) return st::ACCESS_VIOLATION;
+        if (!package.capabilities.append({data, n})) return st::INVALID_PARAMETER;
+    }
+    if (!package.valid()) return st::INVALID_PARAMETER;
+    std::array<u64, 6> objects;
+    if (c.arg32(7) != objects.size()) return st::NOT_SUPPORTED;
+    if (!vm.readable(c.arg(8), sizeof(objects))) return st::ACCESS_VIOLATION;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        HandleEntry entry;
+        if (!handles().entry(gp<u64>(c.arg(8))[i], entry) || !entry.obj->server_obj) return st::INVALID_HANDLE;
+        auto type = i < 3 ? ObjType::Directory : i < 5 ? ObjType::SymbolicLink : ObjType::File;
+        if (entry.obj->type != type) return st::OBJECT_TYPE_MISMATCH;
+        if (type == ObjType::File) {
+            auto& file = static_cast<File&>(*entry.obj);
+            if (file.dev != File::Dev::Pipe || !file.directory) return st::OBJECT_TYPE_MISMATCH;
+        }
+        u32 required = i < 3 ? 0xf : i < 5 ? 1 : 6;
+        if ((entry.access & required) != required) return st::ACCESS_DENIED;
+        objects[i] = entry.obj->server_obj;
+    }
+    // The caller closes the six input handles immediately. Retain a single
+    // broker reference set shared across token duplicates until last close.
+    s = client().bind_package(package, objects);
+    if (!ok(s)) return s;
+    state.package_objects.reset(new std::array<u64, 6>(objects), [](auto* ids) {
+        for (auto id : *ids) client().release_object(id);
+        delete ids;
+    });
+    state.available_privileges &= 1u << 23;
+    state.privileges &= state.available_privileges;
+    auto copy = std::make_shared<Token>(client().allocate_luid());
+    copy->user_sid_len = source->user_sid_len;
+    std::memcpy(copy->user_sid, source->user_sid, source->user_sid_len);
+    std::memcpy(copy->logon_sid, source->logon_sid, sizeof(copy->logon_sid));
+    copy->session_id = source->session_id;
+    copy->authentication_id = source->authentication_id;
+    {
+        std::lock_guard lock(source->mu);
+        copy->logon_reference = source->logon_reference;
+    }
+    copy->state = std::move(state);
+    copy->kind = 1;
+    u32 access = c.arg32(2);
+    if (!duplicate_access(ObjType::Token, 0xf01ff, access)) return st::ACCESS_DENIED;
+    auto handle = handles().insert(copy, access, 0);
+    if (!handle) return st::INSUFFICIENT_RESOURCES;
+    *gp<u64>(c.arg(0)) = handle;
+    return st::SUCCESS;
+}
 
 NTSYS(NtFilterToken) {
     constexpr u32 disable_max = 1, write_restricted = 8;

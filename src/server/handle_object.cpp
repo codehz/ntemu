@@ -1,3 +1,4 @@
+#include "csr.hpp"
 #include "server_internal.hpp"
 #include "wire/handle.hpp"
 #include "key_security.hpp"
@@ -6,6 +7,25 @@
 #include <sys/mman.h>
 
 namespace nt::server {
+
+// Bound package directories are the only writable named namespace of a
+// LowBox. Check the resolved path too, including symbolic-link targets.
+NTSTATUS Server::resolve_name(u64 pid, std::u16string& path, bool insensitive, bool follow,
+                              std::shared_ptr<Object>& obj) {
+    auto sender = ss.procs.find(pid);
+    if (sender == ss.procs.end()) return st::INVALID_CID;
+    auto& ps = *sender->second;
+    if (path.empty() || !ps.package_objects[0]) return k.ns().resolve(path, insensitive, follow, obj);
+    auto root = ss.find_object(ps.package_objects[0]);
+    if (!root) return st::ACCESS_DENIED;
+    auto s = k.ns().resolve(path, insensitive, follow, obj);
+    if (!ok(s)) return s;
+    if (path == root->name || (path.starts_with(root->name) && path[root->name.size()] == u'\\')) return s;
+    // Existing system objects remain subject to their type-specific checks.
+    if (obj && (obj->permanent || (obj->type == ObjType::Section && path.starts_with(u"\\KnownDlls\\")))) return s;
+    if (obj && obj->type == ObjType::Port && csr_endpoint(upcase(path))) return s;
+    return st::ACCESS_DENIED;
+}
 
 void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
     NTSTATUS s;
@@ -184,7 +204,7 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             std::shared_ptr<Object> obj;
-            s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, follow, obj);
+            s = resolve_name(conn.pid, name, flags & OBJ_CASE_INSENSITIVE, follow, obj);
             if (!ok(s)) {
                 reply_status(conn, s);
                 break;

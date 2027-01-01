@@ -171,6 +171,7 @@ def install_image_security(wim, index, dest, wanted):
               and name.lower().endswith(('.exe', '.dll'))}
     if not images:
         return
+    images.add('Windows/System32')  # ntdll opens the directory for traversal before loading DLLs.
     cmd = ['wimlib-imagex', 'dir', wim, str(index), '--path=/Windows/System32', '--detailed']
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL='C.UTF-8')) as proc:
         current = None

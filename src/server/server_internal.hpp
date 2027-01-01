@@ -26,6 +26,8 @@ struct IssuedToken : Object {
 };
 
 struct Server {
+    bool validate_package(u64 pid, const PackageIdentity& package, const std::array<u64, 6>& objects);
+    NTSTATUS resolve_name(u64 pid, std::u16string& path, bool insensitive, bool follow, std::shared_ptr<Object>& obj);
     RegistryWorker registry;  // Outlives KernelState and the last key's watch cancellation.
     u64 next_connection = 1;
     u64 instance_id = 0;

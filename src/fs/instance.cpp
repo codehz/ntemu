@@ -52,15 +52,7 @@ struct File {
     ~File() { if (fd >= 0) ::close(fd); }
 };
 
-// Never hard-link or retain a host symlink: metadata, shared mappings and
-// open handles must have the same isolation as an ordinary WriteFile.
-void copy_regular(const fs::path& from, const fs::path& to) {
-    File src{::open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
-    if (src.fd < 0) throw std::system_error(errno, std::generic_category(), from);
-    File dst{::open(to.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)};
-    if (dst.fd < 0) throw std::system_error(errno, std::generic_category(), to);
-    if (::ioctl(dst.fd, FICLONE, src.fd))
-        fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+void copy_security(const fs::path& from, const fs::path& to, const File& src, const File& dst) {
     // Neither a reflink nor copy_file carries our NT security descriptor.
     // Do not copy unrelated host attributes or synthesize absent ACLs.
     ssize_t n = ::fgetxattr(src.fd, disk::security_attr, nullptr, 0);
@@ -73,12 +65,31 @@ void copy_regular(const fs::path& from, const fs::path& to) {
     } else if (errno != ENODATA && errno != ENOTSUP) {
         throw std::system_error(errno, std::generic_category(), from);
     }
+}
+
+// Never hard-link or retain a host symlink: metadata, shared mappings and
+// open handles must have the same isolation as an ordinary WriteFile.
+void copy_regular(const fs::path& from, const fs::path& to) {
+    File src{::open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    if (src.fd < 0) throw std::system_error(errno, std::generic_category(), from);
+    File dst{::open(to.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600)};
+    if (dst.fd < 0) throw std::system_error(errno, std::generic_category(), to);
+    if (::ioctl(dst.fd, FICLONE, src.fd))
+        fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+    copy_security(from, to, src, dst);
     fs::permissions(to, fs::perms::owner_read | fs::perms::owner_write);
     fs::last_write_time(to, fs::last_write_time(from));
 }
 
 void snapshot(const fs::path& source, const fs::path& target, bool top = true) {
     fs::create_directory(target);
+    {
+        File src{::open(source.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
+        if (src.fd < 0) throw std::system_error(errno, std::generic_category(), source);
+        File dst{::open(target.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
+        if (dst.fd < 0) throw std::system_error(errno, std::generic_category(), target);
+        copy_security(source, target, src, dst);
+    }
     for (const auto& entry : fs::directory_iterator(source)) {
         auto name = entry.path().filename();
         if (top && (name == ".ntemu" || name == "registry.db" || name == "registry.db-wal" ||

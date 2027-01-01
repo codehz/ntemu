@@ -301,6 +301,31 @@ void Server::monitor_services(Clock::time_point now) {
     }
 }
 
+bool Server::validate_package(u64 pid, const PackageIdentity& package, const std::array<u64, 6>& objects) {
+    auto it = ss.procs.find(pid);
+    if (it == ss.procs.end() || it->second->exited) return false;
+    auto root = u"\\Sessions\\" + widen(std::to_string(it->second->proc->session_id)) +
+                u"\\AppContainerNamedObjects\\" + cm::sid_text(package.sid());
+    constexpr std::u16string_view suffixes[] = {u"", u"\\RPC Control", u"\\Global", u"\\Local", u"\\Session"};
+    for (size_t i = 0; i < objects.size(); ++i) {
+        if (!ss.holds_ref(pid, objects[i])) return false;
+        auto obj = ss.find_object(objects[i]);
+        if (!obj) return false;
+        if (i == 5) {
+            if (obj->type != ObjType::PipeDirectory ||
+                static_cast<PipeDirectory&>(*obj).key != upcase(u"\\Device\\NamedPipe" + root)) return false;
+        } else {
+            if (obj->name != std::u16string(root).append(suffixes[i])) return false;
+            if (i < 3) {
+                if (obj->type != ObjType::Directory) return false;
+            } else if (obj->type != ObjType::SymbolicLink || static_cast<SymbolicLink&>(*obj).target != root) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
     NTSTATUS s;
     auto close_in_fd = [&] {
@@ -707,6 +732,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }
+            const auto& owner = *parent->second;
             auto child_logon = parent->second->logon;
             if (filter) {
                 // Only reductions of the broker's own authenticated parent
@@ -718,6 +744,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     (f.groups & ~child_logon->groups) || (f.restrictions.deny_only & ~f.available_groups) ||
                     (f.groups & f.restrictions.deny_only) ||
                     ((child_logon->groups & ~f.groups) & ~f.restrictions.deny_only) ||
+                    (f.restrictions.package.active() && (f.integrity > 0x1000 ||
+                        !validate_package(conn.pid, f.restrictions.package, f.package_objects))) ||
                     f.integrity > child_logon->integrity ||
                     (f.available_privileges & ~child_logon->available_privileges) ||
                     (f.privileges & ~(child_logon->privileges & f.available_privileges))) {
@@ -811,6 +839,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                           narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
+                if (ps->logon && ps->logon->restrictions.package.active()) {
+                    ps->package_objects = filter ? filter->package_objects : owner.package_objects;
+                    for (auto id : ps->package_objects) ss.acquire(pid, id);
+                }
                 ps->default_dacl = std::move(default_dacl);
                 ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;

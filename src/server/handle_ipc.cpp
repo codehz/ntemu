@@ -423,7 +423,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         io.action == A::CheckListener) {
         if (io.server_view || (io.client_view && io.action != A::Connect)) return st::INVALID_PARAMETER;
         std::shared_ptr<Object> obj;
-        auto s = k.ns().resolve(io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
+        auto s = resolve_name(c.pid, io.name, io.flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return s;
         auto worker_matches = [&](u64 pid, const ServiceInterface& service) {
             auto worker = services.find(pid);

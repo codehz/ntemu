@@ -87,6 +87,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     }
     if (!rp.device.empty()) {
         const std::u16string d = upcase(rp.device);
+        if (process().logon && process().logon->restrictions.package.active() &&
+            d != u"NULL" && d != u"NUL" && d != u"CNG" && d != u"KSECDD") return st::ACCESS_DENIED;
         std::shared_ptr<File> f;
         // Without an open packet, a single component is a caller-selected
         // name for an AFD control handle, not a transport endpoint.

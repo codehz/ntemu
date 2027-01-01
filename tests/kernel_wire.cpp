@@ -27,6 +27,9 @@ int main() {
     filter.restrictions.filtered = filter.restrictions.write_only = true;
     constexpr u8 restricted[] = {1, 1, 0, 0, 0, 0, 0, 5, 12, 0, 0, 0};
     assert(filter.restrictions.append(restricted));
+    filter.restrictions.package.package_sid = {1, 8, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 7};
+    constexpr u8 cap[] = {1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0};
+    assert(filter.restrictions.package.capabilities.append(cap));
     proto::BufOut frame;
     wire::encode(frame, request);
     auto accepts = [&] {

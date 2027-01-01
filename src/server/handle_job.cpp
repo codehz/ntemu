@@ -32,7 +32,7 @@ void Server::handle_job(Conn& conn, BufIn& in) {
     BufOut out;
     if (naming) {
         std::shared_ptr<Object> obj;
-        s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, obj);
+        s = resolve_name(conn.pid, name, flags & OBJ_CASE_INSENSITIVE, true, obj);
         if (!ok(s)) return reply_status(conn, s);
         if (obj) {
             if (obj->type != ObjType::Job) return reply_status(conn, st::OBJECT_TYPE_MISMATCH);

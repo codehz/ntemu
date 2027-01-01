@@ -157,6 +157,7 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
         o.w32(f.available_privileges);
         o.w32(f.integrity);
         restrictions_wire::put(o, f.restrictions);
+        if (f.restrictions.package.active()) for (auto id : f.package_objects) o.w64(id);
     }
 }
 inline void decode(BufIn& i, CreateProcess<>& r) {
@@ -177,6 +178,7 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     f.available_privileges = i.r32();
     f.integrity = i.r32();
     if (filtered != 1 || !restrictions_wire::get(i, f.restrictions) || !f.restrictions.filtered) i.ok = false;
+    if (f.restrictions.package.active()) for (auto& id : f.package_objects) id = i.r64();
 }
 
 template<bool B = false> struct AttachReply {

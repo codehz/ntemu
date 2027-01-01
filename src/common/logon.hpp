@@ -13,6 +13,7 @@ struct ChildFilter {
     TokenRestrictions restrictions;
     DefaultDacl default_dacl{};
     u32 integrity = 0x2000;
+    std::array<u64, 6> package_objects{};
 };
 
 // Fixed-size token projection for a local account. No guest pointers or
@@ -39,5 +40,5 @@ struct LogonToken {
         return 0;
     }
 };
-static_assert(sizeof(LogonToken) == 400);
+static_assert(sizeof(LogonToken) == 704);
 }

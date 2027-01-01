@@ -14,6 +14,7 @@
 
 #include "boot.hpp"
 #include "console.hpp"
+#include "file_security.hpp"
 #include "fs.hpp"
 #include "io/file_handle.hpp"
 #include "image.hpp"
@@ -37,6 +38,10 @@ static std::shared_ptr<SectionImage> make_image_section(const std::string& host_
     int fd = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         s = st::ACCESS_DENIED;
+        return nullptr;
+    }
+    if (!nt::ok(s = disk::check_image(fd, nt_path))) {
+        ::close(fd);
         return nullptr;
     }
     auto sec = std::make_shared<SectionImage>();
@@ -67,6 +72,7 @@ static std::shared_ptr<SectionImage> section_from_info(const SectionInfo& si) {
     sec->fd = si.fd;
     sec->owns_fd = true;
     if (sec->image) {
+        if (!ok(disk::check_image(sec->fd, sec->nt_path))) return nullptr;
         NTSTATUS s = read_image_info(sec->fd, sec->img);
         if (!nt::ok(s)) return nullptr;
         sec->size = sec->img.size_of_image;
@@ -85,7 +91,16 @@ static std::shared_ptr<SectionImage> open_known_dll(const std::u16string& path, 
     NTSTATUS s;
     if (!nt::ok(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + name, rp)) || !rp.exists) return nullptr;
     auto sec = make_image_section(rp.host, u"\\??\\C:\\Windows\\System32\\" + name, s);
-    if (!sec) return nullptr;
+    if (!sec) {
+        status = s;
+        return nullptr;
+    }
+    // A package can consume a KnownDll but must never publish a new
+    // section into the system-wide directory on a lazy lookup.
+    if (cm::package_process()) {
+        sec->name = path;
+        return sec;
+    }
     auto si = client().create_section(path, true, flags | OBJ_OPENIF, true, sec->attrs, sec->prot, sec->size, sec->nt_path,
                                       widen(sec->host_path), sec->fd);
     if (!nt::ok(si.status)) {
@@ -123,6 +138,8 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         sec->nt_path = f->nt_path;
         sec->attrs = alloc_attrs;
         sec->prot = prot;
+        s = disk::check_image(sec->fd, f->nt_path);
+        if (!ok(s)) return s;
         s = read_image_info(sec->fd, sec->img);
         if (!nt::ok(s)) return st::INVALID_IMAGE_FORMAT;
         if (sec->img.machine != IMAGE_FILE_MACHINE_AMD64) {
@@ -192,6 +209,10 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
             sec->size = si.size;
             sec->nt_path = si.nt_path;
             sec->host_path = narrow(si.host_path);
+            if (sec->image && !ok(s = disk::check_image(sec->fd, sec->nt_path))) {
+                client().release_object(si.objid);
+                return s;
+            }
             if (sec->image && !nt::ok(read_image_info(sec->fd, sec->img))) {
                 client().release_object(si.objid);
                 return st::INVALID_IMAGE_FORMAT;

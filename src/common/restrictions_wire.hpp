@@ -37,6 +37,13 @@ inline void put(proto::BufOut& out, const TokenRestrictions& r) {
     out.w8(r.write_only ? 1 : 0);
     out.raw(&r.used, sizeof(r.used));
     if (r.used <= r.data.size()) out.raw(r.data.data(), r.used);
+    out.w8(r.package.active());
+    if (r.package.active()) {
+        out.raw(r.package.sid().data(), r.package.sid().size());
+        const auto& caps = r.package.capabilities;
+        out.w32(caps.used);
+        if (caps.used && caps.used <= caps.data.size()) out.raw(caps.data.data(), caps.used);
+    }
 }
 
 // Returns false on truncation, a malformed SID stream or an invalid
@@ -54,6 +61,17 @@ inline bool get(proto::BufIn& in, TokenRestrictions& r) {
     if (!in.ok || write_only > 1 || r.used > r.data.size() || r.used > in.n - in.at) return false;
     std::memcpy(r.data.data(), in.p + in.at, r.used);
     in.at += r.used;
+    auto packaged = in.r8();
+    if (!in.ok || packaged > 1) return false;
+    if (packaged) {
+        for (auto& byte : r.package.package_sid) byte = in.r8();
+        auto& caps = r.package.capabilities;
+        const auto n = in.r32();
+        if (!in.ok || !r.package.active() || n > caps.data.size() || n > in.n - in.at) return false;
+        caps.used = n;
+        std::memcpy(caps.data.data(), in.p + in.at, n);
+        in.at += n;
+    }
     return in.ok && r.valid();
 }
 

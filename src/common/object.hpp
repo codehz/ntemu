@@ -277,6 +277,7 @@ struct Token : Object {
         u32 available_privileges = (1u << 23) | (1u << 9);  // also SeTakeOwnershipPrivilege
         std::array<u8, 32> service_sid{};
         TokenRestrictions restrictions{};
+        std::shared_ptr<const std::array<u64, 6>> package_objects{};
         DefaultDacl default_dacl{};
     } state;
     std::mutex mu;

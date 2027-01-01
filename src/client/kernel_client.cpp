@@ -583,6 +583,15 @@ NTSTATUS KernelClient::ensure_desktop() {
     }
 }
 
+NTSTATUS KernelClient::bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects) {
+    proto::BufOut out;
+    out.raw(package.sid().data(), package.sid().size());
+    for (auto id : objects) out.w64(id);
+    std::vector<u8> rsp;
+    call(proto::Op::BindPackage, out.b, rsp);
+    return proto::BufIn(rsp).r32();
+}
+
 NTSTATUS KernelClient::issue_logon(const LogonToken& data, u64& id) {
     BufOut out;
     out.raw(&data, sizeof(data));

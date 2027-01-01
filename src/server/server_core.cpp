@@ -92,7 +92,8 @@ void Server::init_namespace() {
     };
     auto directory = [&](const std::u16string& path) {
         auto dir = std::make_shared<ObjectDirectory>();
-        if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, 0x2000f)))
+        if (path == u"\\KnownDlls") dir->security = cm::known_dll_directory_security();
+        else if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, 0x2000f)))
             _exit(70);
         publish(path, dir);
     };

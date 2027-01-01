@@ -304,6 +304,7 @@ public:
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     u64 allocate_luid();
     NTSTATUS ensure_desktop();
+    NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS issue_logon(const LogonToken& data, u64& id);
     NTSTATUS read_logon(u64 id, LogonToken& data);
     NTSTATUS set_token_policy(u64 id, u32 cls, u64 value);

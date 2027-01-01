@@ -244,7 +244,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             if (!name.empty()) {
                 std::shared_ptr<Object> ex;
-                s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, ex);
+                s = resolve_name(conn.pid, name, flags & OBJ_CASE_INSENSITIVE, true, ex);
                 if (!ok(s)) {
                     if (fd >= 0) ::close(fd);
                     reply_status(conn, s);
@@ -409,7 +409,12 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             std::shared_ptr<Object> ex;
-            s = k.ns().resolve(name, flags & OBJ_CASE_INSENSITIVE, true, ex);
+            s = resolve_name(conn.pid, name, flags & OBJ_CASE_INSENSITIVE, true, ex);
+            // Permit a lookup miss, not creation. The loader opens and
+            // checks the System32 image locally for a package caller.
+            constexpr std::u16string_view known = u"\\KnownDlls\\";
+            if (s == st::ACCESS_DENIED && !ex && name.starts_with(known) &&
+                name.find(u'\\', known.size()) == name.npos) s = st::SUCCESS;
             if (!ok(s)) {
                 reply_status(conn, s);
                 break;

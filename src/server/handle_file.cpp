@@ -162,6 +162,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
             break;
         }
         case Op::CreatePipe: {
+            if (conn.pid && ss.procs.at(conn.pid)->package_objects[0]) return reply_status(conn, st::ACCESS_DENIED);
             std::u16string name = in.rstr();
             u32 options = in.r32();
             bool message = in.r8(), read_message = in.r8();
@@ -233,6 +234,7 @@ void Server::handle_file(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::WaitPipe:
         case Op::OpenPipe: {
+            if (conn.pid && ss.procs.at(conn.pid)->package_objects[0]) return reply_status(conn, st::ACCESS_DENIED);
             std::u16string name = in.rstr();
             u32 options = op == Op::OpenPipe ? in.r32() : 0;
             close_in_fd();

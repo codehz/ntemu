@@ -20,6 +20,7 @@
 
 #include "fs.hpp"
 #include "console.hpp"
+#include "file_security.hpp"
 #include "kernel_client.hpp"
 #include "ntsync.hpp"
 #include "log.hpp"
@@ -187,6 +188,10 @@ std::shared_ptr<SectionImage> open_image_section(const std::u16string& nt_path, 
     int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         status = st::ACCESS_DENIED;
+        return nullptr;
+    }
+    if (!nt::ok(status = disk::check_image(fd, nt_path))) {
+        ::close(fd);
         return nullptr;
     }
     return image_from_fd(fd, rp.host, nt_path, status);

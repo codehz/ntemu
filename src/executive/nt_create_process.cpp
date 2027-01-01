@@ -23,6 +23,7 @@
 #include "console.hpp"
 #include "kernel_client.hpp"
 #include "image.hpp"
+#include "file_security.hpp"
 #include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
@@ -191,6 +192,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
             original.mandatory_policy != state.mandatory_policy) return st::ACCESS_DENIED;
         filter = ChildFilter{state.groups, state.available_groups, state.privileges,
                              state.available_privileges, state.restrictions, state.default_dacl, state.integrity};
+        if (state.restrictions.package.active()) {
+            if (!state.package_objects) return st::ACCESS_DENIED;
+            filter->package_objects = *state.package_objects;
+        }
     }
     return st::SUCCESS;
 }
@@ -301,6 +306,15 @@ NTSYS(NtCreateUserProcess) {
     NTSTATUS image_status;
     auto target_sec = open_image_section(image, image_status);
     if (!target_sec) return image_status;
+    if (filter && filter->restrictions.package.active()) {
+        auto subject = cm::primary_subject();
+        subject.groups = filter->groups;
+        subject.privileges = filter->privileges;
+        subject.integrity = filter->integrity;
+        subject.restrictions = filter->restrictions;
+        auto status = disk::check_package_image(target_sec->fd, image, subject);
+        if (!ok(status)) return status;
+    }
     const bool cui = target_sec->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI;
     u64 child_console = *gp<u64>(pp + 0x10);
     u32 console_flags = *gp<u32>(pp + 0x18);
@@ -456,7 +470,7 @@ NTSYS(NtCreateUserProcess) {
         t->suspended.store(qi.suspended);
     }
     u64 file_handle = 0;
-    int fd = ::open(target_sec->host_path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = ::fcntl(target_sec->fd, F_DUPFD_CLOEXEC, 0);
     if (fd >= 0) {
         auto f = std::make_shared<File>();
         f->fd = fd;
@@ -464,9 +478,9 @@ NTSYS(NtCreateUserProcess) {
         f->dev = File::Dev::Disk;
         f->host_path = target_sec->host_path;
         f->nt_path = image;
-        f->access = 0x12019F;
+        f->access = cm::package_process() || (filter && filter->restrictions.package.active()) ? 0x1200a9 : 0x12019f;
         f->options = 0x40;
-        file_handle = handles().insert(f, 0x12019F, 0);
+        file_handle = handles().insert(f, f->access, 0);
     }
     u64 section_handle = handles().insert(target_sec, 0x1F0007, 0);
     auto si = image_information(target_sec->img);

@@ -1,3 +1,4 @@
+#include "key_security.hpp"
 #include "fs.hpp"
 #include "instance.hpp"
 #include <filesystem>
@@ -254,6 +255,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
         parts.push_back(p);
     }
 
+    if (drive == u'Z' && cm::package_process()) return st::ACCESS_DENIED;
     std::string base = drive == u'C' ? g_root : "/";
     if (base != "/" && base.empty()) return st::OBJECT_PATH_NOT_FOUND;
     std::string cur = base;

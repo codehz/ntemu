@@ -19,11 +19,14 @@ std::span<const u8> profile_sid();
 // Render a binary SID as its S-1-5-21-... text form.
 std::u16string sid_text(std::span<const u8> sid);
 Subject effective_subject();
+bool package_process();
+Subject primary_subject();
 struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};
 inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
 inline constexpr Mapping directory_mapping{0x20003, 0x2000c, 0x20003, 0xf000f};
 std::vector<u8> restricted_directory_security();
+std::vector<u8> known_dll_directory_security();
 u32 map_access(u32 mask, Mapping mapping);
 NTSTATUS create_object_security(std::span<const u8> owner, std::vector<u8>& sd, Mapping mapping,
                                 const DefaultDacl& fallback = {}, u32 public_access = 0);

@@ -1,11 +1,13 @@
 #pragma once
 #include <cerrno>
+#include <cstring>
 #include <fcntl.h>
+#include <span>
+#include <string_view>
 #include <sys/file.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 #include "key_security.hpp"
-
 namespace nt::disk {
 inline constexpr char security_attr[] = "user.ntemu.security";
 
@@ -61,5 +63,23 @@ inline NTSTATUS check_path(const std::string& path, u32 desired, cm::Subject sub
     auto s = load_path(path, sd);
     u32 granted;
     return ok(s) ? cm::access_check(sd, desired, granted, subject, cm::file_mapping) : s;
+}
+
+// The primary package, not an impersonated client, must be entitled to
+// execute the image. Use the already-open fd to avoid a second path lookup.
+inline NTSTATUS check_package_image(int fd, const std::u16string& nt_path, const cm::Subject& subject) {
+    auto path = upcase(nt_path);
+    if (!path.starts_with(u"\\??\\C:\\") && !path.starts_with(u"C:\\") &&
+        !path.starts_with(u"\\DEVICE\\HARDDISKVOLUME3\\")) return st::ACCESS_DENIED;
+    std::vector<u8> sd;
+    auto s = load(fd, sd);
+    if (!ok(s)) return s;
+    u32 granted;
+    return cm::access_check(sd, 0x1200a9, granted, subject, cm::file_mapping, cm::subject_sid(subject));
+}
+
+inline NTSTATUS check_image(int fd, const std::u16string& nt_path) {
+    if (!cm::package_process()) return st::SUCCESS;
+    return check_package_image(fd, nt_path, cm::primary_subject());
 }
 }  // namespace nt::disk

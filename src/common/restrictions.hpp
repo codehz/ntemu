@@ -14,10 +14,7 @@ using DefaultDacl = std::shared_ptr<const std::vector<u8>>;
 
 // Packed restricting SIDs, independent of the normal group list. This value
 // crosses the broker boundary; no guest pointers or allocated state.
-struct TokenRestrictions {
-    u32 deny_only = 0;
-    bool write_only = false;
-    bool filtered = false;
+struct PackedSids {
     u16 used = 0;
     std::array<u8, 256> data{};
 
@@ -55,10 +52,45 @@ struct TokenRestrictions {
         }
         return n;
     }
+    bool operator==(const PackedSids&) const = default;
+};
+
+struct PackageIdentity {
+    std::array<u8, 40> package_sid{};
+    PackedSids capabilities;
+    bool active() const { return package_sid[0] != 0; }
+    std::span<const u8> sid() const { return package_sid; }
+    bool contains(std::span<const u8> value) const {
+        return active() && ((value.size() == package_sid.size() && !std::memcmp(value.data(), package_sid.data(), value.size())) ||
+                            capabilities.contains(value));
+    }
     bool valid() const {
-        return (filtered || (!deny_only && !write_only && !used)) && (!used || count() != 0);
+        if (!active()) return !capabilities.used && package_sid == std::array<u8, 40>{};
+        constexpr u8 prefix[] = {1,8,0,0,0,0,0,15,2,0,0,0};
+        if (std::memcmp(package_sid.data(), prefix, sizeof(prefix)) || capabilities.used > capabilities.data.size())
+            return false;
+        auto bytes = std::span(capabilities.data).first(capabilities.used);
+        constexpr u8 authority[] = {0,0,0,0,0,15,3,0,0,0};
+        while (!bytes.empty()) {
+            const auto n = PackedSids::sid_size(bytes);
+            if (n < 16 || std::memcmp(bytes.data()+2, authority, sizeof(authority))) return false;
+            bytes = bytes.subspan(n);
+        }
+        return true;
+    }
+    bool operator==(const PackageIdentity&) const = default;
+};
+
+struct TokenRestrictions : PackedSids {
+    u32 deny_only = 0;
+    bool write_only = false;
+    bool filtered = false;
+    PackageIdentity package{};
+    bool valid() const {
+        return (filtered || (!deny_only && !write_only && !used && !package.active())) &&
+               (!used || count() != 0) && package.valid();
     }
     bool operator==(const TokenRestrictions&) const = default;
 };
-static_assert(sizeof(TokenRestrictions) == 264);
+static_assert(sizeof(TokenRestrictions) == 564);
 } // namespace nt

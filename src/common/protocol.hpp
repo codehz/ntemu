@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 27; // Session-scoped NPFS directories.
+constexpr u32 kProtocolVersion = 28; // AppContainer package and capability SIDs.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -214,6 +214,7 @@ enum class Op : u32 {
     QueryServiceState = 135, // u64 WNF name (+ optional ntsync event fd via SCM_RIGHTS) -> status, u32 stamp, u32 mask
     UnwatchServiceState = 136, // u64 WNF name -> status
     OpenPipeDirectory = 137, // name, disposition, default DACL, optional SD -> status, id, information
+    BindPackage = 138, // 40-byte package SID, six held object IDs -> status; acquire one reference each
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

@@ -124,11 +124,18 @@ bool load(View v, SD& sd) {
     return true;
 }
 
+constexpr u8 all_restricted[] = {1,2,0,0,0,0,0,15,2,0,0,0,2,0,0,0};
 // Membership for one DACL walk. `deny_ace` selects deny-only matching: a
 // deny-only group matches deny ACEs only, never allow ACEs. In the
-// restricted pass only packed restricting SIDs match (presence-based);
-// the token's own groups and the user SID are invisible there.
-bool member(View sid, const Subject& subject, View user, bool deny_ace, bool restricting) {
+// restricting pass only packed restricting SIDs match (presence-based);
+// the token's own groups and the user SID are invisible there. In the
+// package pass only the package SID, an enabled capability, or
+// S-1-15-2-2 (all restricted applications) match, also presence-based:
+// deny ACEs for those SIDs deny, allow ACEs for them grant.
+bool member(View sid, const Subject& subject, View user, bool deny_ace, bool restricting, bool package = false) {
+    if (package) {
+        return same(sid, all_restricted) || subject.restrictions.package.contains(sid);
+    }
     if (restricting) return subject.restrictions.contains(sid);
     if (same(sid, user)) return true;
     u32 mask = deny_ace ? subject.groups | subject.restrictions.deny_only
@@ -251,6 +258,13 @@ const Bytes& default_file_security() {
     return descriptor;
 }
 
+Bytes known_dll_directory_security() {
+    // Ldr queries and traverses KnownDlls before loading KernelBase. No
+    // directory mutation or inherited grants; each image has its own SD.
+    auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x20003, 0, all_restricted);
+    return pack({present, kLocalSystemSid, kLocalSystemSid, {}, acl});
+}
+
 Bytes restricted_directory_security() {
     // KERNELBASE falls back to BaseNamedObjects\\Restricted when it can
     // traverse, but cannot create objects in the ordinary session directory.
@@ -300,7 +314,10 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
     const bool restricted = subject.restrictions.filtered && subject.restrictions.used != 0;
     bool owner = same(sd.owner, user);
     // Both passes honor ACE order. An OWNER RIGHTS ACE suppresses implicit grants.
-    auto walk = [&](bool restricting) {
+    // The package pass is independent of the restricting pass: a package
+    // identity may still hold a full (non-filtered) token.
+    enum class Pass { Ordinary, Restricting, Package };
+    auto walk = [&](Pass pass) {
         u32 allowed = sd.dacl.empty() ? mapping.all : 0;
         bool owner_rights = false;
         u32 denied = 0;
@@ -310,9 +327,10 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
             View sid = ace.subspan(8, sid_size(ace.subspan(8)));
             if (owner && same(sid, owner_sid)) {
                 owner_rights = true;
-                if (restricting && !subject.restrictions.contains(sd.owner)) return;
+                if (pass == Pass::Restricting && !subject.restrictions.contains(sd.owner)) return;
+                if (pass == Pass::Package && !subject.restrictions.package.contains(sd.owner)) return;
             }
-            else if (!member(sid, subject, user, ace[0] != 0, restricting)) return;
+            else if (!member(sid, subject, user, ace[0] != 0, pass == Pass::Restricting, pass == Pass::Package)) return;
             // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
             // COM supplies only GenericExecute and uses explicit local rights.
             u32 mask = map_access(get<u32>(ace, 4), mapping);
@@ -320,16 +338,27 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
             if (ace[0]) denied |= mask & ~allowed;
             else allowed |= mask & ~denied;
         });
-        if (owner && !owner_rights && (!restricting || subject.restrictions.contains(sd.owner)))
+        // Owner rights do not count as a package grant: in the package
+        // pass only an explicit package/capability/all-restricted ACE counts.
+        if (owner && !owner_rights && (pass == Pass::Ordinary ||
+                (pass == Pass::Restricting && subject.restrictions.contains(sd.owner)) ||
+                (pass == Pass::Package && subject.restrictions.package.contains(sd.owner))))
             allowed |= 0x60000 & mapping.all;
         return allowed;
     };
-    u32 allowed = walk(false);
+    u32 allowed = walk(Pass::Ordinary);
     if ((desired & 0x80000) && (subject.privileges & (1u << 9))) allowed |= 0x80000;
     if (restricted) {
-        u32 r_allowed = walk(true);
+        u32 r_allowed = walk(Pass::Restricting);
         if (subject.restrictions.write_only) allowed = (allowed & ~write_mask) | (allowed & r_allowed & write_mask);
         else allowed &= r_allowed;
+    }
+    if (subject.restrictions.package.active()) {
+        // LPAC: a package's effective rights are the intersection of its
+        // ordinary rights and what the package identity is granted. Deny
+        // ACEs matching the package identity already subtract through
+        // the negative-mask logic in walk().
+        allowed &= walk(Pass::Package);
     }
     // Unlabelled objects default to medium integrity and NO_WRITE_UP.
     // Mandatory denials also constrain owner rights and MAXIMUM_ALLOWED.

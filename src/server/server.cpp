@@ -317,6 +317,17 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (in_fd >= 0) ::close(in_fd);
             if (in_fd >= 0 || in.n || conn.pid) return reply_status(conn, st::INVALID_PARAMETER);
             return ensure_desktop(conn);
+        case Op::BindPackage: {
+            PackageIdentity package{};
+            for (auto& byte : package.package_sid) byte = in.r8();
+            std::array<u64, 6> objects;
+            for (auto& id : objects) id = in.r64();
+            if (!in.ok || in.at != in.n || !package.active() || !package.valid())
+                return reply_status(conn, st::INVALID_PARAMETER);
+            if (!validate_package(conn.pid, package, objects)) return reply_status(conn, st::ACCESS_DENIED);
+            for (auto id : objects) ss.acquire(conn.pid, id);
+            return reply_status(conn, st::SUCCESS);
+        }
         case Op::IssueLogon: {
             if (in_fd >= 0) ::close(in_fd);
             LogonToken data;
