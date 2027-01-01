@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 
-from paths import NTEMU
+from paths import NTEMU, fixture
 from runtime import runtime
 
 instance = Path(os.environ['NTEMU_INSTANCE'])
@@ -28,6 +28,16 @@ def ready():
         time.sleep(.1)
 
 
+def events(channel, event_id, *options):
+    return client('wevtutil.exe', 'qe', channel, f'/q:*[System[EventID={event_id}]]',
+                  '/rd:true', '/c:10', '/f:xml', *options)
+
+
+def classic():
+    data = events('Application', 417)
+    assert b'NtemuProbe' in data and b'ntemu-classic-event' in data, data
+
+
 with runtime(instance):
     ready()
     channels = client('wevtutil.exe', 'el').splitlines()
@@ -35,3 +45,5 @@ with runtime(instance):
         assert name.encode() in channels, channels[:10]
         config = client('wevtutil.exe', 'gl', name, '/f:xml')
         assert name.encode() + b'.evtx' in config, config
+    client(fixture('event_classic'))
+    classic()
