@@ -579,7 +579,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (owner == ss.procs.end() || owner->second->exited || !owner->second->logon)
                 return st::ACCESS_DENIED;
             const auto& t = *owner->second->logon;
-            cm::Subject subject{t.groups, t.privileges, false, t.authentication_id,
+            cm::Subject subject{t.groups, t.privileges, std::ranges::equal(owner->second->identity, kLocalSystemSid), t.authentication_id,
                                 static_cast<u8>(t.service_account()), t.service_sid, t.restrictions, {}, t.integrity};
             // PORT_CONNECT is an execute right, not a write to the port.
             constexpr cm::Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};

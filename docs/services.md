@@ -38,6 +38,7 @@ SCM 的 RPC 上下文属于各自的关联（association），不是 NT 对象�
 - **原生服务**：支持无参数启动端点表中有服务名的后端。等待端点发布时 SCM 仍能处理其他查询。状态依据对应端点和宿主代次，不只看同身份进程是否存在。
 - **受管 PE 服务**：支持显式无参数启动 `SERVICE_WIN32_OWN_PROCESS` 和 `SERVICE_WIN32_SHARE_PROCESS`，每个进程运行一个服务。支持内建账户 LocalSystem、LocalService 和 NetworkService。服务通过 Windows 调度器注册、报告状态并接收停止控制；进程创建成功不等于 `SERVICE_RUNNING`。禁用服务不能启动，未支持的依赖返回 `ERROR_SERVICE_DEPENDENCY_FAIL`。
 - **svchost**：系统目录中的原版 `svchost.exe` 根据 `-k` 组、`-p` 选项和 `-s` 服务名加载 `Parameters\ServiceDll`。服务必须在注册表对应的 Svchost 组内。SCM 在启动 `Dnscache` 前等待 NSI 报告运行；`Afd` 和 `nsiproxy` 由内核设备提供，RpcSs 依赖目前只确保本地端点映射可用。旧安装需重新提取包含 `svchost.exe`、`nsisvc.dll`、`dnsrslvr.dll`、`dnsext.dll` 的模板并使用新实例。
+- **DcomLaunch**：可经 SCM 显式启动，由 LocalSystem 服务宿主加载镜像中的 `rpcss.dll`，监听本地 `actkernel`。旧模板需重新提取。启动该服务不等于启用完整的 COM 激活。
 - **Dhcp**：原版 `dhcpcore.dll`、`dhcpcore6.dll` 和 `umpdc.dll` 需要新安装模板和实例。服务启动不代表支持动态配置网络接口。
 - **服务状态等待**：`WaitServiceState` 可以等待已打开服务的状态变化，服务启动和停止期间仍能从其他进程查询状态。
 - **LSASS**：首次访问 LSA 初始化事件或 LSA、SAM 端点时，在 Session 0 启动镜像程序，不走 SCM 服务分派。检查子系统初始化事件及监听端口的实际所有权。安装镜像缺少组件时没有宿主安全包目录作为后备。服务端访问检查使用调用方令牌；不提供完整的 Windows 审计日志。

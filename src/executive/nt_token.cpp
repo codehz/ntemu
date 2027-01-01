@@ -88,7 +88,8 @@ static cm::Subject subject_of(Token& token) {
     std::memcpy(parts, token.logon_sid + 12, sizeof(parts));
     const bool builtin = token.user_sid_len == sizeof(kLocalSystemSid) &&
                          !std::memcmp(token.user_sid, kLocalSystemSid, 8);
-    const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20) ? token.user_sid[8] : 0;
+    const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20 ||
+                       (token.user_sid[8] == 18 && state.service_sid[0])) ? token.user_sid[8] : 0;
     return {state.groups, state.privileges, builtin && !std::memcmp(token.user_sid, kLocalSystemSid, 12),
             (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions, state.default_dacl,
             state.integrity};
@@ -162,6 +163,7 @@ static NTSTATUS put_groups(u64 buf, u32 len, u32* ret, u32 mask, u32 enabled, co
         u32 index = std::countr_zero(mask);
         auto sid = group_sid(index);
         u32 attrs = index == 3 ? 0xau : 3u;
+        if ((1u << index) == cm::service_group) attrs = 2; // enabled by default, not mandatory
         if ((1u << index) == cm::logon_group) attrs |= 0xc0000000;
         if (enabled & (1u << index)) attrs |= 4;
         if (deny_only & (1u << index)) attrs = (attrs & 0xc0000000u) | 0x10;
@@ -562,7 +564,7 @@ NTSYS(NtAdjustGroupsToken) {
                 if (entry.attributes & 4) return 0xc00002b3; // STATUS_CANT_ENABLE_DENY_ONLY
             }
             else if (entry.attributes & 4) next |= bit;
-            else if (bit != 8) return 0xc000005d;  // STATUS_CANT_DISABLE_MANDATORY
+            else if (bit != 8 && bit != cm::service_group) return 0xc000005d; // STATUS_CANT_DISABLE_MANDATORY
             else next &= ~bit;
         }
     }

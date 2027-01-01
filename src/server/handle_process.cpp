@@ -676,7 +676,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     reply_status(conn, 0xc000005f); // STATUS_NO_SUCH_LOGON_SESSION
                     break;
                 }
-                if (sid_type > 1 || (sid_type && account == 18)) {
+                if (sid_type > 1) {
                     reply_status(conn, st::NOT_SUPPORTED);
                     break;
                 }
@@ -684,7 +684,21 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 if (sid_type == 1) {
                     // SERVICE_SID_TYPE_UNRESTRICTED: S-1-5-80 followed by the
                     // SHA-1 of the uppercase UTF-16 service name, without NUL.
-                    auto token = std::make_shared<LogonToken>(*service_token);
+                    auto token = std::make_shared<LogonToken>();
+                    if (service_token) *token = *service_token;
+                    else {
+                        const Token::State state;
+                        token->kind = 1;
+                        token->authentication_id = 0x3e7;
+                        std::memcpy(token->sid, kLocalSystemSid, sizeof(kLocalSystemSid));
+                        token->groups = state.groups;
+                        token->available_groups = state.available_groups;
+                        constexpr u32 privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
+                        token->privileges = state.privileges | privileges;
+                        token->available_privileges = state.available_privileges | privileges;
+                        token->mandatory_policy = state.mandatory_policy;
+                        token->integrity = 0x4000;
+                    }
                     auto name = upcase(service_name);
                     token->service_sid = {1, 6, 0, 0, 0, 0, 0, 5, 80};
                     token->groups |= cm::service_group;
@@ -835,6 +849,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 if (account == 18) {
                     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
                     ps->authentication_id = 0x3e7;
+                    ps->logon = std::move(service_token);
                 } else {
                     ps->logon = std::move(service_token);
                     ps->identity.assign(ps->logon->sid, ps->logon->sid + 12);

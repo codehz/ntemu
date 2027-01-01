@@ -84,6 +84,16 @@ void mainCRTStartup(void) {
     CHECK(!StartServiceW(dns, 0, 0) && GetLastError() == 1056);
     CHECK(QueryServiceStatusEx(dns, 0, (BYTE*)&status, sizeof(status), &need) && status.pid == pid);
     CHECK(CloseServiceHandle(observer) && CloseServiceHandle(dns));
+    HANDLE dcom = OpenServiceW(scm, L"DcomLaunch", 0x14);
+    CHECK(dcom && QueryServiceStatusEx(dcom, 0, (BYTE*)&status, sizeof(status), &need));
+    if (status.state == 1) CHECK(StartServiceW(dcom, 0, 0));
+    for (int i = 0; i < 400; ++i) {
+        CHECK(QueryServiceStatusEx(dcom, 0, (BYTE*)&status, sizeof(status), &need));
+        if (status.state != 2) break;
+        Sleep(25);
+    }
+    CHECK(status.state == 4 && status.pid && status.pid != pid && !status.exit);
+    CHECK(CloseServiceHandle(dcom));
     CHECK(CloseServiceHandle(scm));
     test_out("scm query ok\n");
     ExitProcess(0);

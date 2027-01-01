@@ -646,7 +646,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
         if (io.data.size() != sizeof(LogonToken)) return st::INVALID_PARAMETER;
         LogonToken sender;
         std::memcpy(&sender, io.data.data(), sizeof(sender));
-        auto sid = std::span<const u8>(sender.sid, sender.service_account() ? 12 : sizeof(sender.sid));
+        auto sid = std::span<const u8>(sender.sid, system || sender.service_account() ? 12 : sizeof(sender.sid));
         if (sender.authentication_id != io.context || !std::ranges::equal(io.sid, sid))
             return st::ACCESS_DENIED;
         sender.token_id = client().allocate_luid();

@@ -742,6 +742,7 @@ std::unordered_map<u64, WnfState>& wnf_states() {
     static std::unordered_map<u64, WnfState> states{
         {0x07851e3fa3bc0875ull, {}}, // RpcServerRegisterIf3
         {0x0280032ea3bc0875ull, {}}, // RtlRegisterFeatureConfigurationChangeNotification
+        {0x13810338a3bc2875ull, {}}, // Session user token change (DcomLaunch)
     };
     return states;
 }

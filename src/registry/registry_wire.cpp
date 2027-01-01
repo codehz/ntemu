@@ -108,7 +108,8 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
     r.subject.logon_id = in.r64();
     r.subject.service_account = in.r8();
     if (r.subject.service_account) {
-        if (r.subject.service_account != 19 && r.subject.service_account != 20) return false;
+        if (r.subject.service_account == 18 ? !r.subject.system :
+            (r.subject.service_account != 19 && r.subject.service_account != 20) || r.subject.system) return false;
         for (auto& byte : r.subject.service_sid) byte = in.r8();
     }
     r.subject.integrity = in.r32();
