@@ -35,6 +35,8 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `LocalService` 是注册表值名，不指定服务的运行账户。启用服务 SID 的独立进程服务可以使用 LocalSystem、LocalService 或 NetworkService；后两种账户分别由 `guest.com_local.localservice` 和 `guest.com_local.networkservice` 验证。
 
+`guest.com_local.shared` 通过两个独立的 AppID 按需启动同组的两个 LocalSystem 服务。两个类工厂在同一个原版 `svchost.exe` 内运行；第一个服务停止并撤销类工厂后，第二个仍能在原进程中创建新对象。
+
 DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。新实例初始化时会把桌面账户加入本地 `BUILTIN\Users`，以满足监听端口的访问权限。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的 SAM、文件或自动启动配置。
 
 LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户和桌面 Administrator 登录。SCM 启动 PE 服务时使用其真实主令牌或 LSASS 签发的服务令牌。KeyIso 由已运行的 `lsass.exe` 加载，停止 KeyIso 不会退出 LSASS。同登录内存保护限同一个 server。

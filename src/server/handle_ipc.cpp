@@ -235,7 +235,7 @@ struct KernelState::Endpoint {
     PortRole role = PortRole::Ordinary;
     std::vector<u8> security;
     std::optional<u16> registration_context;
-    u32 service_origin = 0;
+    u32 service_origin = 0, service_groups = 0;
     std::vector<std::weak_ptr<Process>> activation_callers;
     // The kernel client lives only as long as its registered listener.
     u64 kernel_client = 0;
@@ -562,15 +562,21 @@ static bool service_exporter(const ProcState* worker) {
            (token.groups & ~token.restrictions.deny_only & cm::service_groups);
 }
 
-const ProcState* Server::registration_client(u64 receiver, u32 message) const {
+const ProcState* Server::registration_client(u64 receiver, u32 message, u32* cached_groups) const {
     if (!message) return nullptr;
-    const ProcState* source;
     if (hosts_service(receiver, u"DCOMLAUNCH", 18)) {
         auto sender = pending_sender(ss, receiver, message, PortRole::Activation);
         if (!sender) return nullptr;
-        source = resolver_client(sender->owner, sender->requests.at(message).origin);
-    } else source = resolver_client(receiver, message);
-    return source && service_exporter(service_worker(source->proc->pid)) ? source : nullptr;
+        message = sender->requests.at(message).origin;
+        receiver = sender->owner;
+    }
+    if (!hosts_service(receiver, u"RPCSS", 20)) return nullptr;
+    auto sender = pending_sender(ss, receiver, message, PortRole::Mapper);
+    if (!sender) return nullptr;
+    auto worker = service_worker(sender->owner);
+    if (!service_exporter(worker)) return nullptr;
+    if (cached_groups) *cached_groups = sender->service_groups;
+    return worker;
 }
 
 const ProcState* Server::activation_client(u64 launcher, u32 message) const {
@@ -944,8 +950,12 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             return st::SUCCESS;
         }
         c.mapper_request = sender.role == PortRole::Mapper && level == 2 ? io.id : 0;
-        if (c.mapper_request && !sender.service_origin && service_exporter(service_worker(sender.owner)))
+        if (c.mapper_request && !sender.service_origin && service_exporter(service_worker(sender.owner))) {
+            // RpcSs can retain this token while svchost enables another
+            // service SID in its primary. Record the exact initial group mask.
             peer->second->service_origin = io.id;
+            peer->second->service_groups = source.logon->groups;
+        }
         io.sid = source.identity;
         io.security_level = level;
         io.id = source.proc->session_id;

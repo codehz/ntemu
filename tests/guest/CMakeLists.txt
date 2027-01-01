@@ -38,6 +38,7 @@ set(link_user_dpi_pmv2 /manifest:embed "/manifestinput:${manifest}")
 set(dep_user_dpi_pmv2 "${manifest}")
 set(dep_user_icons "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
 set(dep_user_seamless "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
+set(dep_shared_svchost "${CMAKE_CURRENT_SOURCE_DIR}/shared/classes.h")
 foreach(name IN ITEMS alpc_sid registry registry_read registry_security security)
     set(dep_${name} "${CMAKE_CURRENT_SOURCE_DIR}/current_sid.h")
 endforeach()
@@ -79,6 +80,7 @@ nt_guest(scm_lifecycle SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/scm_observe.c"
     COMPILE_OPTIONS -DSCM_LIFECYCLE LIBS ${libs_scm_observe})
 nt_pe(guest_shared_service DLL OUTPUT "${fixtures}/shared_service.dll"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shared/service.c"
+    DEPENDS "${dep_shared_svchost}"
     COMPILE_OPTIONS -fno-builtin ${nt_wine_headers} LIBS ${libs_shared_service})
 add_dependencies(guest_shared_svchost guest_shared_service)
 nt_pe(guest_com_surrogate DLL OUTPUT "${fixtures}/com_surrogate.dll"

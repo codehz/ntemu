@@ -145,6 +145,8 @@ nt_scenario(guest.service_pe LABELS guest INPUTS guest_service_client guest_serv
     COMMAND sh tests/service_pe.sh "$<TARGET_FILE:ntemu>" "${fixtures}")
 nt_scenario(guest.shared_svchost LABELS guest INPUTS guest_shared_svchost guest_shared_service TIMEOUT 60
     COMMAND sh tests/guest/shared_svchost.sh "$<TARGET_FILE:ntemu>" "${fixtures}")
+nt_scenario(guest.com_local.shared LABELS guest INPUTS guest_shared_svchost guest_shared_service TIMEOUT 60
+    COMMAND sh tests/guest/shared_svchost.sh "$<TARGET_FILE:ntemu>" "${fixtures}" --com)
 nt_case(ctx "context ok")
 nt_case(seh "seh ok")
 nt_case(x87 "x87 OK")

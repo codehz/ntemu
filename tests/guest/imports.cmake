@@ -31,6 +31,8 @@ endforeach()
 
 list(APPEND compile_dwrite ${nt_wine_headers})
 list(APPEND compile_shared_svchost ${nt_wine_headers})
+list(APPEND libs_shared_svchost libole32.a libntdll.a)
+list(APPEND libs_shared_service libole32.a libntdll.a)
 list(APPEND libs_dwrite libdwrite.a)
 list(APPEND libs_user_menu libgdi32.a)
 list(APPEND libs_user_actctx libuser32.a)

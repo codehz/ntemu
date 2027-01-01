@@ -1,5 +1,6 @@
-#include <windows.h>
-#include <winsvc.h>
+#include "shared/classes.h"
+
+static BOOL com;
 
 #define CHECK(call) do { if (!(call)) fail(#call, GetLastError()); } while (0)
 #define REG(call) do { LONG error = (call); if (error) fail(#call, error); } while (0)
@@ -25,10 +26,37 @@ static __declspec(noreturn) void fail(const char* reason, DWORD code) {
     ExitProcess(1);
 }
 
+static void register_class(const WCHAR* name, int index) {
+    // Each class uses its own CLSID as its AppID.
+    WCHAR guid[39], path[80] = L"Software\\Classes\\CLSID\\";
+    CHECK(StringFromGUID2(&shared_classes[index], guid, ARRAYSIZE(guid)));
+    HKEY key;
+    REG(RegCreateKeyW(HKEY_LOCAL_MACHINE, lstrcatW(path, guid), &key));
+    VALUE(key, L"AppID", REG_SZ, guid);
+    REG(RegCloseKey(key));
+    lstrcpyW(path, L"Software\\Classes\\AppID\\");
+    REG(RegCreateKeyW(HKEY_LOCAL_MACHINE, lstrcatW(path, guid), &key));
+    REG(RegSetValueExW(key, L"LocalService", 0, REG_SZ, (const BYTE*)name, (lstrlenW(name) + 1) * sizeof(WCHAR)));
+    REG(RegCloseKey(key));
+}
+
+static DWORD activate(DWORD index, DWORD serial) {
+    IStream* stream;
+    HRESULT hr = CoCreateInstance(&shared_classes[index], NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream);
+    if (FAILED(hr)) fail("CoCreateInstance", hr);
+    DWORD data[3], bytes;
+    hr = IStream_Read(stream, data, sizeof(data), &bytes);
+    IStream_Release(stream);
+    if (FAILED(hr) || bytes != sizeof(data)) fail("IStream::Read", hr);
+    if (data[1] != index || data[2] != serial) fail("wrong shared factory", data[1]);
+    return data[0];
+}
+
 static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name) {
     static const WCHAR image[] = L"%SystemRoot%\\System32\\svchost.exe -k NtemuSharedTest";
     static const WCHAR dll[] = L"%SystemRoot%\\System32\\shared_service.dll";
-    DWORD access = SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE;
+    DWORD access = SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE;
+    if (!com) access |= SERVICE_START;
     SC_HANDLE service = CreateServiceW(scm, name, name, access, SERVICE_WIN32_SHARE_PROCESS,
                                        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, image,
                                        NULL, NULL, NULL, NULL, NULL);
@@ -42,6 +70,7 @@ static SC_HANDLE configure(SC_HANDLE scm, HKEY services, const WCHAR* name) {
     CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
     REG(RegCreateKeyExW(key, L"Parameters", 0, NULL, 0, KEY_SET_VALUE, NULL, &parameters, NULL));
     VALUE(parameters, L"ServiceDll", REG_EXPAND_SZ, dll);
+    if (com) VALUE(parameters, L"ServiceMain", REG_SZ, L"ComServiceMain");
     REG(RegCloseKey(parameters));
     REG(RegCloseKey(key));
     return service;
@@ -90,6 +119,9 @@ static void stop(SC_HANDLE service, const WCHAR* path, DWORD expected_pid) {
 }
 
 void mainCRTStartup(void) {
+    const WCHAR* args = GetCommandLineW();
+    int length = lstrlenW(args);
+    com = length >= 6 && !lstrcmpiW(args + length - 6, L" --com");
     static const WCHAR members[] = L"NtemuSharedA\0NtemuSharedB\0";
     HKEY groups, services;
     REG(RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Svchost",
@@ -112,8 +144,16 @@ void mainCRTStartup(void) {
 
     receipt(L"C:\\A.stop");
     receipt(L"C:\\B.stop");
-    CHECK(StartServiceW(a, 0, NULL));
+    DWORD first = 0;
+    if (com) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+        if (FAILED(hr)) fail("CoInitializeEx", hr);
+        register_class(L"NtemuSharedA", 0);
+        register_class(L"NtemuSharedB", 1);
+        first = activate(0, 1);
+    } else CHECK(StartServiceW(a, 0, NULL));
     DWORD pid = await_state(a, SERVICE_RUNNING);
+    if (com && first != pid) fail("A COM PID", first);
     if (pid == GetCurrentProcessId()) fail("client PID", pid);
     // A never-started service can report ERROR_SERVICE_NEVER_STARTED rather than success.
     SERVICE_STATUS initial;
@@ -122,7 +162,9 @@ void mainCRTStartup(void) {
     if (initial.dwServiceType != SERVICE_WIN32_SHARE_PROCESS) fail("service type", initial.dwServiceType);
     if (initial.dwWin32ExitCode && initial.dwWin32ExitCode != ERROR_SERVICE_NEVER_STARTED)
         fail("B initial exit", initial.dwWin32ExitCode);
-    CHECK(StartServiceW(b, 0, NULL));
+    if (com) {
+        if (activate(1, 1) != pid) fail("B COM PID", pid);
+    } else CHECK(StartServiceW(b, 0, NULL));
     DWORD second = await_state(b, SERVICE_RUNNING);
     if (second != pid) fail("B has a separate host", second);
     if (await_state(a, SERVICE_RUNNING) != pid) fail("A changed host", pid);
@@ -132,12 +174,14 @@ void mainCRTStartup(void) {
     CHECK(pending != INVALID_HANDLE_VALUE);
     if (GetFileSize(pending, NULL) != 0) fail("B stopped with A", pid);
     CHECK(CloseHandle(pending));
+    if (com && activate(1, 2) != pid) fail("B lost its factory", pid);
     stop(b, L"C:\\B.stop", pid);
     CHECK(DeleteService(b));
     CHECK(DeleteService(a));
     CHECK(CloseServiceHandle(b));
     CHECK(CloseServiceHandle(a));
     CHECK(CloseServiceHandle(scm));
-    out("shared svchost ok\n");
+    if (com) CoUninitialize();
+    out(com ? "shared com ok\n" : "shared svchost ok\n");
     ExitProcess(0);
 }
