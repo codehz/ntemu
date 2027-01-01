@@ -265,6 +265,23 @@ Bytes known_dll_directory_security() {
     return pack({present, kLocalSystemSid, kLocalSystemSid, {}, acl});
 }
 
+Bytes rpc_directory_security() {
+    auto acl = default_acl(kLocalSystemSid, directory_mapping.all, 0x2000f);
+    // Inherit port synchronize/read control/connect, never directory mutation rights.
+    for (u8 rid : {18, 19, 20}) {
+        u8 sid[] = {1,1,0,0,0,0,0,5,rid,0,0,0};
+        auto pos = acl.size();
+        acl.resize(pos + 8);
+        acl[pos+1] = 1 | inherit_only;
+        put<u16>(acl, pos+2, 8 + sizeof(sid));
+        put<u32>(acl, pos+4, 0x120001);
+        acl.insert(acl.end(), std::begin(sid), std::end(sid));
+        ++acl[4];
+    }
+    put<u16>(acl, 2, acl.size());
+    return pack({present, kLocalSystemSid, kLocalSystemSid, {}, acl});
+}
+
 Bytes restricted_directory_security() {
     // KERNELBASE falls back to BaseNamedObjects\\Restricted when it can
     // traverse, but cannot create objects in the ordinary session directory.

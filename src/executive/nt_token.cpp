@@ -595,6 +595,10 @@ NTSYS(NtAdjustGroupsToken) {
                                  tok->state, tok->logon_sid);
         if (!ok(status)) return status;
     }
+    if (((next ^ tok->state.groups) & cm::service_groups) && tok == current_primary_token()) {
+        auto status = client().set_token_policy(0, 2, next & cm::service_groups);
+        if (!ok(status)) return status;
+    }
     if (next != tok->state.groups) tok->modified_id = client().allocate_luid();
     tok->state.groups = next;
     return s;
@@ -985,6 +989,7 @@ NTSYS(NtCreateTokenEx) {
         return st::INVALID_PARAMETER;
     auto entries = gp<TokenGroup>(c.arg(7) + 8);
     data.integrity = 0x2000;
+    u32 service_count = 0;
     for (u32 i = 0; i < group_count; ++i) {
         u8 sid_buf[68];
         size_t sid_len = 0;
@@ -1003,6 +1008,14 @@ NTSYS(NtCreateTokenEx) {
         if (is_logon_sid(sid_buf, sid_len) && (entries[i].attributes & 0xc0000000) == 0xc0000000) {
             std::memcpy(data.logon_sid, sid_buf, sid_len);
             mapped = cm::logon_group;
+        }
+        constexpr u8 service_prefix[] = {1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0};
+        if (sid_len == sizeof(ServiceSid) && !std::memcmp(sid_buf, service_prefix, sizeof(service_prefix))) {
+            if (service_count > kMaxExtraServiceSids || (entries[i].attributes & 0x10) ||
+                cm::service_sid_bit(data.service_sid, data.extra_sids, {sid_buf, sid_len})) return st::NOT_SUPPORTED;
+            auto& dest = service_count ? data.extra_sids[service_count - 1] : data.service_sid;
+            std::memcpy(dest.data(), sid_buf, sid_len);
+            mapped = cm::service_group << service_count++;
         }
         if (!mapped) continue;
         data.available_groups |= mapped;

@@ -257,10 +257,11 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
                                                const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
-                                               u32 console_flags, u32 console_group, const ChildFilter* filter) {
+                                               u32 console_flags, u32 console_group, const ChildFilter* filter, ServicePrimary primary) {
     wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, flags, inherited,
         {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
     if (filter) request.filter = *filter;
+    request.primary = primary;
     request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
     auto r = typed_call(request);
     CreateProcessInfo out;

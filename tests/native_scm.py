@@ -1,0 +1,107 @@
+"""Exercise the Windows SCM, including abrupt owner loss, on a private server."""
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import tempfile
+import time
+
+from paths import NTEMU, fixture
+
+
+def until(probe, timeout=6):
+    deadline = time.monotonic() + timeout
+    while not (result := probe()):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'timeout waiting for {probe}')
+        time.sleep(.05)
+    return result
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    sock, log = root / 'server.sock', root / 'server.log'
+    env = dict(os.environ, NTEMU_NATIVE_SCM='1', NTEMU_INSTANCE=str(root / 'instance'),
+               NTEMU_SERVER=str(sock), NTEMU_LOG='3')
+    with log.open('wb') as output:
+        server = subprocess.Popen([NTEMU, '--server', sock], env=env, stderr=output)
+    anchor = None
+    fds = []
+
+    def sc(action, name):
+        result = subprocess.run([NTEMU, '--log', '0', r'C:\Windows\System32\sc.exe', action, name],
+                                env=env, stdout=subprocess.PIPE, timeout=8)
+        assert result.returncode == 0, (action, name, result.returncode, result.stdout)
+        return result.stdout
+
+    def status(name, state=4):
+        def query():
+            output = sc('queryex', name)
+            if not re.search(rb'STATE\s*:\s*%d\b' % state, output):
+                return None
+            pid = int(re.search(rb'PID\s*:\s*(\d+)', output)[1])
+            assert (pid > 0) == (state == 4), output
+            return state, pid
+        return until(query)[1]
+
+    def child(nt_pid):
+        # Only this server's direct PE children. Pin before inspecting the
+        # command line, so a reused Linux PID can never receive the signal.
+        proc = Path('/proc') / str(server.pid)
+        for pid in (proc / 'task' / str(server.pid) / 'children').read_text().split():
+            try:
+                fd = os.pidfd_open(int(pid))
+                fds.append(fd)
+                cmd = (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
+                if cmd[1:3] == [b'--child', str(nt_pid).encode()]:
+                    return fd
+            except ProcessLookupError:
+                continue
+            except FileNotFoundError:
+                continue
+        raise AssertionError(f'no live PE child for NT PID {nt_pid}')
+
+    def exited(fd):
+        assert select.select([fd], [], [], 5)[0], 'orphaned service process'
+
+    try:
+        until(sock.is_socket, 15)
+        anchor = subprocess.Popen([NTEMU, '--log', '0', fixture('sleep')], env=env)
+        rpc = status('RpcSs')
+        assert status('RpcEptMapper') == rpc
+        launcher = status('DcomLaunch')
+        assert launcher != rpc
+        sc('start', 'nsi')
+        first = status('nsi')
+        worker = child(first)
+        sc('stop', 'nsi')
+        assert status('nsi', 1) == 0
+        exited(worker)
+        sc('start', 'nsi')
+        second = status('nsi')
+        assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
+        trace = log.read_bytes()
+        for pid, account in ((launcher, 18), (rpc, 20), (first, 19), (second, 19)):
+            assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace
+        scm = int(re.search(rb'kind=System generation=\d+ pid=(\d+)', trace)[1])
+        workers = [child(pid) for pid in (launcher, rpc, second)]
+        assert anchor.poll() is None
+        signal.pidfd_send_signal(child(scm), signal.SIGKILL)
+        for fd in workers:
+            exited(fd)
+        assert server.poll() is None and anchor.poll() is None
+        print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={first}->{second} reaped')
+    finally:
+        for fd in fds:
+            os.close(fd)
+        if anchor is not None:
+            anchor.terminate()
+            anchor.wait(timeout=5)
+        try:
+            server.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+            raise

@@ -214,10 +214,25 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         if (r.subject.system && !std::ranges::equal(srv.ss.procs.at(conn.pid)->identity, kLocalSystemSid))
             return fail(st::ACCESS_DENIED);
         if (r.subject.service_account) {
+            auto matches = [&](const ProcState& sender) {
+                return sender.logon && (r.subject.system ? sender.account : sender.logon->service_account()) == r.subject.service_account &&
+                       sender.logon->service_sid == r.subject.service_sid && sender.logon->extra_sids == r.subject.extra_sids &&
+                       !(r.subject.groups & cm::service_groups & ~sender.logon->groups);
+            };
             const auto& sender = *srv.ss.procs.at(conn.pid);
-            if (!sender.logon || (r.subject.system ? sender.account : sender.logon->service_account()) != r.subject.service_account ||
-                sender.logon->service_sid != r.subject.service_sid || sender.logon->extra_sids != r.subject.extra_sids ||
-                (r.subject.groups & cm::service_groups & ~sender.logon->groups)) return fail(st::ACCESS_DENIED);
+            if (!matches(sender)) {
+                // KernelBase probes the registry under the service token while
+                // completing CreateProcessAsUser. Match its own live child.
+                if (!srv.native_scm || !srv.is_scm(conn) || !std::ranges::any_of(srv.services, [&](const auto& worker) {
+                    if (worker.second.owner != conn.pid) return false;
+                    auto it = srv.ss.procs.find(worker.first);
+                    if (it == srv.ss.procs.end() || it->second->exited || it->second->draining || !matches(*it->second)) return false;
+                    const auto& token = *it->second->logon;
+                    return r.subject.system == token.system_account() && !(r.subject.groups & ~token.groups) &&
+                           !(r.subject.privileges & ~token.available_privileges) && r.subject.integrity == token.integrity &&
+                           restrictions_wire::sender_matches(&token.restrictions, r.subject.restrictions);
+                })) return fail(st::ACCESS_DENIED);
+            }
         }
         if (r.op == Command::ReleaseTransaction) return fail(st::INVALID_PARAMETER);
         if (r.op == Command::SetValue) {

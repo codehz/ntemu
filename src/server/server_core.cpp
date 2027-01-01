@@ -93,6 +93,7 @@ void Server::init_namespace() {
     auto directory = [&](const std::u16string& path, u32 access = 0x2000f) {
         auto dir = std::make_shared<ObjectDirectory>();
         if (path == u"\\KnownDlls") dir->security = cm::known_dll_directory_security();
+        else if (native_scm && path == u"\\RPC Control") dir->security = cm::rpc_directory_security();
         else if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, access)))
             _exit(70);
         publish(path, dir);
@@ -150,9 +151,8 @@ void Server::init_namespace() {
     // SystemMemoryUsageInformation reports committed <= physical, limit = 2 * physical.
     notification_event(u"\\KernelObjects\\MaximumCommitCondition", false);
 
-    // Built-in services are ready at bootstrap. SCM clients should attempt
-    // the service connection immediately (unavailable services still fail).
     notification_event(u"\\SECURITY\\LSA_AUTHENTICATION_INITIALIZED", false);
+    if (native_scm) return; // services.exe creates and signals its own startup events.
     notification_event(u"\\BaseNamedObjects\\SvcctrlStartEvent_A3752DX", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartPhase1Done", true);
     notification_event(u"\\BaseNamedObjects\\SC_AutoStartComplete", false);

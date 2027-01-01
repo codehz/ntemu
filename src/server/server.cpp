@@ -66,6 +66,22 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!slot) {
                 close_fd(service_control);
                 service_control = pair[1];
+            } else if (native_scm) {
+                // Native SCM owns demand start. Only report an already published
+                // endpoint belonging to a live worker of this SCM generation.
+                auto& service = service_interfaces[slot - 1];
+                std::shared_ptr<Object> obj;
+                std::u16string path = service.port;
+                if (ok(k.ns().resolve(path, true, true, obj)) && obj) {
+                    for (auto& [pid, worker] : services) {
+                        if (worker.owner != scm.pid || !worker.ready || worker.name != service.name ||
+                            !owns_listener(obj->server_obj, pid)) continue;
+                        u32 owner = pid;
+                        ::send(pair[1], &owner, sizeof(owner), MSG_NOSIGNAL);
+                        break;
+                    }
+                }
+                ::close(pair[1]);
             } else {
                 BufOut request;
                 request.raw(in.p, in.n);
@@ -324,6 +340,20 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             const auto id = in.r64();
             const auto cls = in.r32();
             const auto value = in.r64();
+            if (!id && cls == 2 && in.ok && in.at == in.n && in_fd < 0) {
+                // A shared service host adjusts its own primary's service groups
+                // as members enter and leave. Only LSASS-assigned SIDs qualify.
+                auto it = ss.procs.find(conn.pid);
+                if (it == ss.procs.end() || it->second->exited || !it->second->logon)
+                    return reply_status(conn, st::ACCESS_DENIED);
+                auto& primary = it->second->logon;
+                u32 allowed = primary->available_groups & cm::service_groups & ~primary->restrictions.deny_only;
+                if (value & ~u64(allowed)) return reply_status(conn, st::ACCESS_DENIED);
+                auto updated = std::make_shared<LogonToken>(*primary);
+                updated->groups = (primary->groups & ~cm::service_groups) | u32(value);
+                primary = std::move(updated);
+                return reply_status(conn, st::SUCCESS);
+            }
             if (cls == 6 && in.ok && in_fd < 0) {
                 // The wire value for TokenDefaultDacl is the caller's handle.
                 // Validate the grant independently of the token object ID.
@@ -574,6 +604,7 @@ int run_server(const InstancePaths& paths) {
     auto* srv = new Server();
     srv->system_root = root;
     srv->provisioning = provisioning;
+    if (const char* mode = std::getenv("NTEMU_NATIVE_SCM")) srv->native_scm = !std::strcmp(mode, "1");
     if (::getrandom(&srv->instance_id, sizeof(u64), 0) != sizeof(u64) || !srv->instance_id) {
         ::close(lfd);
         ::unlink(socket_path.c_str());

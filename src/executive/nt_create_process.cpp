@@ -164,7 +164,7 @@ static void fill_create_info(u64 ci_ptr, const ProcessStateInfo& ps, u64 file_ha
     put(0x50, &z32, 4);            // ManifestSize
 }
 
-static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
+static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, ServicePrimary& service) {
     if (!list) return st::SUCCESS;
     auto& vm = AddressSpace::get();
     if (!vm.readable(list, 8)) return st::ACCESS_VIOLATION;
@@ -174,7 +174,7 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
     for (u64 at = list + 8; at < list + total; at += 32) {
         auto attr = *gp<u64>(at);
         if ((attr & 0xffff) != 2) continue; // PsAttributeToken
-        if (filter || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64)) return st::INVALID_PARAMETER;
+        if (filter || service.handle || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64)) return st::INVALID_PARAMETER;
         HandleEntry entry;
         if (!handles().entry(*gp<u64>(at + 16), entry)) return st::INVALID_HANDLE;
         if (entry.obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
@@ -184,6 +184,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
         auto primary = current_primary_token();
         auto original = primary->snapshot();
         auto state = token->snapshot();
+        if (token->server_obj && !process().session_id && !state.restrictions.filtered) {
+            service = {*gp<u64>(at + 16), state.privileges, state.available_privileges};
+            continue;
+        }
         if (!state.restrictions.filtered || primary->authentication_id != token->authentication_id ||
             primary->session_id != token->session_id || primary->user_sid_len != token->user_sid_len ||
             std::memcmp(primary->user_sid, token->user_sid, token->user_sid_len) ||
@@ -254,7 +258,8 @@ NTSYS(NtCreateUserProcess) {
     if (cwd.empty()) cwd = g_config.cwd;
     u32 create_flags = process_flags | ((thread_flags & 1u) ? 0x200u : 0u);
     std::optional<ChildFilter> filter;
-    auto filter_status = child_filter(c.arg(10), filter);
+    ServicePrimary service;
+    auto filter_status = child_filter(c.arg(10), filter, service);
     if (!ok(filter_status)) return filter_status;
     std::vector<InheritedHandle> inherited;
     if (process_flags & (0x4u | 0x100u)) {
@@ -404,7 +409,7 @@ NTSYS(NtCreateUserProcess) {
 
     auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_sock,
                                       std_want[0], std_want[1], std_want[2], console_flags, console_group,
-                                      filter ? &*filter : nullptr);
+                                      filter ? &*filter : nullptr, service);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);
         return ci.status;
@@ -424,7 +429,7 @@ NTSYS(NtCreateUserProcess) {
         abort_child();
         return nt::ok(gs) ? st::UNSUCCESSFUL : gs;
     }
-    if (!spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
+    if (!service.handle && !spawn_child_host(ci.pid, ci.auth, env, env_bytes)) {
         if (ci.ready_fd >= 0) ::close(ci.ready_fd);
         ::close(pfd);
         ::close(tfd);

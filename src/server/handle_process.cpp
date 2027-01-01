@@ -74,10 +74,11 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (csr) csr_hosts[session].session_id = session;
     const auto identity = logon ? Identity::Logon : csr ? Identity::System : ep->identity;
     const bool authority = identity == Identity::Authority;
+    const bool scm = native_scm && !csr && identity == Identity::System;
     Reservation& host = csr ? static_cast<Reservation&>(csr_hosts[session]) : hosts[identity];
     // A process can reconnect as soon as its old endpoint disconnects,
     // before the periodic supervisor tick observes the child's exit.
-    if ((csr || authority) && host.child) monitor_host(host, Clock::now());
+    if ((csr || authority || scm) && host.child) monitor_host(host, Clock::now());
     if (host.draining) {
         if (host.event < 0) host.event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         return host.event < 0 ? st::INSUFFICIENT_RESOURCES : st::PENDING;
@@ -85,7 +86,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     if (generation && (generation != host.generation || !host.pid)) return st::UNSUCCESSFUL;
     // Image extensions call their own listeners before publishing readiness.
     // The normal port lookup and owner/descriptor checks still apply.
-    if (!logon && host.pid == c.pid) return authority ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
+    if (!logon && host.pid == c.pid) return authority || scm ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
     if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
     if (!logon) {
         std::shared_ptr<Object> existing;
@@ -108,20 +109,27 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     }
     auto pid = p->pid = t->pid = k.alloc_process_id();
     auto tid = ps->initial_tid = t->tid = k.alloc_thread_id();
-    if (!authority && !logon) ps->system_kind = csr ? "csr" : kind(identity);
+    if (!authority && !logon && !scm) ps->system_kind = csr ? "csr" : kind(identity);
     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
     ps->authentication_id = 0x3e7;
-    // LSASS authenticates the SCM through its ALPC sender token. Publish
-    // the same primary token to the host and the broker, not just its SID.
-    if (!csr && identity == Identity::System) {
+    // The ALPC access checks and the PE host must see the same primary.
+    if ((!csr && identity == Identity::System) || (native_scm && authority)) {
         auto token = std::make_shared<LogonToken>();
         system_service_token(*token, 0x4000);
+        if (scm) {
+            // LSASS derives LocalSystem service logons from the SCM token.
+            // Debug, Impersonate and CreateGlobal start enabled. AssignPrimaryToken,
+            // IncreaseQuota, Backup and Restore must be explicitly enabled.
+            constexpr u32 enabled = (1u << 20) | (1u << 29) | (1u << 30);
+            token->privileges |= enabled;
+            token->available_privileges |= enabled | (1u << 3) | (1u << 5) | (1u << 17) | (1u << 18);
+        }
         ps->logon = std::move(token);
     }
     ps->auth = make_token();
-    if (authority || logon) {
+    if (authority || logon || scm) {
         ps->boot_cwd = u"C:\\Windows\\System32\\";
-        p->image_path = ps->boot_cwd + (logon ? u"ntlogon.exe" : u"lsass.exe");
+        p->image_path = ps->boot_cwd + (logon ? u"ntlogon.exe" : scm ? u"services.exe" : u"lsass.exe");
         p->command_line = logon ? (provisioning ? u"setup" : u"login") : p->image_path;
     } else p->image_path = csr ? u"csrss.exe" : u"services.exe";
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
@@ -129,7 +137,7 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     ss.acquire(pid, ps->proc_obj = ss.add_object(p));
     ss.acquire(pid, ps->thread_objs[tid] = ss.add_object(t));
     ss.procs[pid] = std::move(ps);
-    if (authority || logon) create_gate(*ss.procs.at(pid), tid, false);
+    if (authority || logon || scm) create_gate(*ss.procs.at(pid), tid, false);
     host.pid = pid;
     ss.invalidate_endpoints();
     auto& reserved = *ss.procs.at(pid);
@@ -143,9 +151,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
             ? spawn_detached(nullptr, pid, reserved.auth, account_result, input) : -1;
         close_fd(input);
         if (child < 0) close_fd(account_result);
-    } else child = spawn_detached(authority ? nullptr : reserved.system_kind.c_str(), pid, reserved.auth);
+    } else child = spawn_detached(authority || scm ? nullptr : reserved.system_kind.c_str(), pid, reserved.auth);
     host.adopt(child, Clock::now() + std::chrono::seconds(10));
-    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), authority ? kind(identity) : reserved.system_kind.c_str(),
+    LOG_TRACE("[host] instance=%d kind=%s generation=%llu pid=%llu endpoint=%s", ::getpid(), authority || scm ? kind(identity) : reserved.system_kind.c_str(),
               (unsigned long long)host.generation, (unsigned long long)pid, narrow(name).c_str());
     if (host.child > 0) return st::PENDING;
     host.pid = 0;
@@ -173,6 +181,8 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
         return st::INVALID_HANDLE;
     host->mark_ready();
     wake_host(*host);
+    if (native_scm && host->session_id != SessionManager::services)
+        bootstrap(conn, u"\\RPC CONTROL\\NTSVCS", 0);
     ss.invalidate_endpoints();
     return st::SUCCESS;
 }
@@ -180,6 +190,7 @@ NTSTATUS Server::publish_csr_host(Conn& conn) {
 // LSASRV waits on this barrier before enrolling its security dispatcher.
 // Neither publication order nor a previous generation is sufficient alone.
 void Server::update_security_services() {
+    if (native_scm) return; // The PE SCM owns the LSASS dispatcher barrier.
     auto ready = [&](Identity id) {
         auto it = hosts.find(id);
         return it != hosts.end() && it->second.pid && it->second.ready && !it->second.draining;
@@ -307,6 +318,20 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         return Clock::time_point::max();
     }
     if (lsa && !host.ready && !host.draining) publish_authority(host);
+    if (native_scm && !host.ready && !host.draining && reservation(host.pid) == &host &&
+        hosts.contains(Identity::System) && &host == &hosts.at(Identity::System)) {
+        for (size_t i = 0; i < std::size(endpoints); ++i) {
+            if (endpoints[i].identity != Identity::System) continue;
+            std::u16string path = endpoints[i].name;
+            std::shared_ptr<Object> obj;
+            if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || !owns_listener(obj->server_obj, host.pid)) continue;
+            host.published = 1u << i;
+            host.mark_ready();
+            wake_host(host);
+            ss.invalidate_endpoints();
+            break;
+        }
+    }
     if (!host.ready && now >= host.deadline) host.terminate();
     return now + std::chrono::milliseconds(50);
 }
@@ -346,8 +371,10 @@ void Server::monitor_services(Clock::time_point now) {
             else while (ss.procs.count(pid) && !ss.procs.at(pid)->conns.empty())
                 close_conn((*ss.procs.at(pid)->conns.begin())->fd);
         }
-        while (::eventfd_write(service.exit_fd, 1) < 0 && errno == EINTR) {}
-        ::close(service.exit_fd);
+        if (service.exit_fd >= 0) {
+            while (::eventfd_write(service.exit_fd, 1) < 0 && errno == EINTR) {}
+            ::close(service.exit_fd);
+        }
         it = services.erase(it);
     }
     if (services.empty() && stopping_services()) {
@@ -739,10 +766,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::LaunchService:
         case Op::CreateProcess: {
-            const bool service = op == Op::LaunchService;
+            bool service = op == Op::LaunchService;
             if (!service && in_fd >= 0) in.ok = false;
             close_in_fd();
-            if (service && !is_scm(conn)) {
+            if (service && (native_scm || !is_scm(conn))) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
@@ -822,7 +849,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else {
                 req = wire::request<wire::CreateProcess<>>(in, in_fd);
             }
-            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl] = req;
+            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl, primary] = req;
             if (default_dacl && !cm::valid_dacl(*default_dacl)) {
                 reply_status(conn, cm::invalid_acl);
                 break;
@@ -830,6 +857,45 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
+            }
+            const bool native = primary.handle != 0;
+            if (native || (native_scm && is_scm(conn))) {
+                if (!native_scm || !native || !is_scm(conn) || filter || !inh.empty() || stopping_services() ||
+                    !image.starts_with(u"\\??\\") || !service_image(image.substr(4)))
+                    return reply_status(conn, st::ACCESS_DENIED);
+                const auto& handles = ss.procs.at(conn.pid)->transfers.all();
+                auto it = handles.find(primary.handle);
+                if (it == handles.end() || !(it->second.access & 1)) return reply_status(conn, st::ACCESS_DENIED);
+                auto obj = lookup_held(conn, it->second.objid, ObjType::Token, s);
+                if (!obj) return reply_status(conn, s);
+                const auto& issued = static_cast<const IssuedToken&>(*obj);
+                const auto& data = issued.data;
+                account = data.system_account() ? 18 : data.service_account();
+                if (!account || data.session || data.restrictions.filtered || !issued.default_dacl ||
+                    (primary.available_privileges & ~data.available_privileges) ||
+                    (primary.privileges & ~(data.privileges & primary.available_privileges)))
+                    return reply_status(conn, st::ACCESS_DENIED);
+                auto token = std::make_shared<LogonToken>(data);
+                token->available_privileges = primary.available_privileges;
+                token->privileges = primary.privileges;
+                service_token = std::move(token);
+                default_dacl = issued.default_dacl;
+                image.erase(0, 4);
+                service = true;
+                // Never derive fixed endpoint ownership from -k or a guest-supplied name.
+                if (upcase(image) == u"C:\\WINDOWS\\SYSTEM32\\SVCHOST.EXE") {
+                    for (auto& iface : service_interfaces) {
+                        if (iface.account != account) continue;
+                        ServiceSid sid{1, 6, 0, 0, 0, 0, 0, 5, 80};
+                        std::u16string_view name = iface.name;
+                        if (!EVP_Digest(name.data(), name.size() * 2, sid.data() + 12, nullptr, EVP_sha1(), nullptr))
+                            return reply_status(conn, st::UNSUCCESSFUL);
+                        if (data.groups & cm::service_sid_bit(data.service_sid, data.extra_sids, sid)) {
+                            service_name = name;
+                            break;
+                        }
+                    }
+                }
             }
             bool refs_ok = true;
             for (auto& h : inh) {
@@ -952,6 +1018,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->boot_std[2] = console.error.value;
             if (service) {
                 ps->account = account;
+                if (native) ps->default_dacl = std::move(default_dacl);
                 if (account == 18) {
                     ps->identity.assign(std::begin(kLocalSystemSid), std::end(kLocalSystemSid));
                     ps->authentication_id = 0x3e7;
@@ -999,15 +1066,20 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     reply_status(conn, st::INSUFFICIENT_RESOURCES);
                     break;
                 }
-                auto& worker = services.try_emplace(pid, conn.pid, notification).first->second;
+                auto& worker = services.try_emplace(pid, conn.pid, native ? -1 : notification).first->second;
                 worker.name = upcase(service_name);
                 worker.adopt(child);
-                BufOut out;
-                out.w32(st::SUCCESS);
-                out.w32(static_cast<u32>(pid));
-                reply(conn, out, notification);
-                if (conn.dead) worker.terminate();
-                break;
+                if (!native) {
+                    BufOut out;
+                    out.w32(st::SUCCESS);
+                    out.w32(static_cast<u32>(pid));
+                    reply(conn, out, notification);
+                    if (conn.dead) worker.terminate();
+                    break;
+                }
+                // Native CreateProcess waits for initial attach, not process exit.
+                ss.procs.at(pid)->ready_fd = notification;
+                auth = 0;
             }
             ss.acquire(conn.pid, proc_obj);
             ss.acquire(conn.pid, thread_obj);
@@ -1017,6 +1089,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 {wire::Pid{pid}, wire::Tid{tid}, wire::ObjectId{proc_obj}, wire::ObjectId{thread_obj}, auth},
                 p->create_time, wire::Session{p->session_id}});
             reply(conn, o, notification);
+            if (native && conn.dead) services.at(pid).terminate();
             break;
         }
         case Op::Bootstrap: {
@@ -1150,7 +1223,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto host = reservation(pid);
-            if (kind.empty() && host && ((!is_authority(pid) && !is_logon(pid)) || host_pid != static_cast<u64>(host->child) ||
+            bool scm = native_scm && host && hosts.contains(Identity::System) && &hosts.at(Identity::System) == host && !host->draining;
+            if (kind.empty() && host && ((!is_authority(pid) && !is_logon(pid) && !scm) || host_pid != static_cast<u64>(host->child) ||
                 !peer_is(conn, host->child) || Clock::now() >= host->deadline)) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;

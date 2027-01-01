@@ -152,6 +152,7 @@ template<bool B = false> struct CreateProcess {
     Console<B> console;
     std::optional<ChildFilter> filter;
     DefaultDacl default_dacl{};
+    ServicePrimary primary{};
 };
 template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.wstr(r.image);
@@ -162,6 +163,11 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     encode(o, r.inherited);
     encode(o, r.console);
     restrictions_wire::put_dacl(o, r.default_dacl);
+    o.w64(r.primary.handle);
+    if (r.primary.handle) {
+        o.w32(r.primary.privileges);
+        o.w32(r.primary.available_privileges);
+    }
     o.w8(r.filter.has_value());
     if (r.filter) {
         const auto& f = *r.filter;
@@ -183,7 +189,13 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     decode(i, r.inherited);
     decode(i, r.console);
     r.default_dacl = restrictions_wire::get_dacl(i);
+    r.primary.handle = i.r64();
+    if (r.primary.handle) {
+        r.primary.privileges = i.r32();
+        r.primary.available_privileges = i.r32();
+    }
     auto filtered = i.r8();
+    if (filtered && r.primary.handle) { i.ok = false; return; }
     if (!filtered) return;
     auto& f = r.filter.emplace();
     f.groups = i.r32();

@@ -117,6 +117,7 @@ struct Transaction {
     NTSTATUS status = st::PENDING;
     bool async = false;
     u32 security_level = ~0u;
+    u64 sender_tid = 0;
     u64 message_context = 0;
     u64 exporter = 0;
     bool service = false;
@@ -572,6 +573,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 if (ep.identity == Identity::Authority && upcase(io.name) == ep.name) return st::ACCESS_DENIED;
         }
         if (io.action == A::Create) {
+            if (name == u"\\RPC CONTROL\\NTSVCS" && !is_scm(c)) return st::ACCESS_DENIED;
             if (obj) return st::OBJECT_NAME_COLLISION;
             if (fixed && !worker_matches(c.pid, *fixed)) return st::ACCESS_DENIED;
             auto& listener = create(true);
@@ -754,15 +756,36 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
              (services.contains(sender.owner) && services.at(sender.owner).ready &&
               std::ranges::equal(source.identity, kLocalSystemSid)))) local = true;
         // Impersonation requires explicit consent on both stages.
-        bool service = (services.contains(c.pid) || is_authority(c.pid)) &&
+        bool scm = false;
+        if (native_scm && is_scm(c)) {
+            std::u16string path = u"\\RPC Control\\ntsvcs";
+            std::shared_ptr<Object> obj;
+            scm = ok(k.ns().resolve(path, true, true, obj)) && obj &&
+                  obj->server_obj == (ep.listener ? io.port : ep.parent) && owns_listener(obj->server_obj, c.pid);
+        }
+        bool service = (services.contains(c.pid) || is_authority(c.pid) || scm) &&
                        sender.security_level == 2 && level == 2;
         if (source.exited || (!local && !service)) return st::ACCESS_DENIED;
         if (io.flags) {
             // Do not let the message header choose a process or grant a
             // general process handle from an unrelated RPC listener.
             LOG_TRACE("[alpc] open sender access=%x", io.access);
-            if (io.flags != 1 || !service || !is_authority(c.pid) || (io.access & ~0x101478u))
-                return st::ACCESS_DENIED;
+            if (!service) return st::ACCESS_DENIED;
+            if (scm) {
+                auto worker = services.find(sender.owner);
+                // LSASS hosts the security service dispatcher, but is reserved
+                // independently of SCM and must survive its exit.
+                bool authority = is_authority(sender.owner) && source.ready;
+                if (source.draining || (!authority && (worker == services.end() || worker->second.owner != c.pid || !worker->second.ready)))
+                    return st::ACCESS_DENIED;
+                if (io.flags == 2 && io.access == 0x800) { // THREAD_QUERY_LIMITED_INFORMATION
+                    auto thread = source.threads.find(request->second.sender_tid);
+                    if (thread == source.threads.end() || thread->second->exited) return st::ACCESS_DENIED;
+                    io.context = thread->first;
+                    return st::SUCCESS;
+                }
+                if (io.flags != 1 || io.access != 0x1000) return st::ACCESS_DENIED;
+            } else if (io.flags != 1 || !is_authority(c.pid) || (io.access & ~0x101478u)) return st::ACCESS_DENIED;
             io.context = sender.owner;
             return st::SUCCESS;
         }
@@ -1063,6 +1086,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!ok(s)) return s;
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
+            t.sender_tid = c.tid;
             if (ep.registration_context && ep.owner == c.pid && ep.fixed_service &&
                 std::u16string_view(ep.fixed_service->name) == u"RPCEPTMAPPER") {
                 auto req = lrpc::parse_request(msg->msg.data);

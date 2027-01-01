@@ -15,6 +15,7 @@
 #include "boot.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
+#include "ipc.hpp"
 #include "image.hpp"
 #include "log.hpp"
 #include "object.hpp"
@@ -146,15 +147,7 @@ NTSYS(NtSetInformationThread) {
     return st::SUCCESS;
 }
 
-NTSYS(NtOpenThread) {
-    u64 handle_out = c.arg(0);
-    u32 access = c.arg32(1);
-    u64 attrs = c.arg(2);
-    u64 cid = c.arg(3);
-    if (!cid) return st::OBJECT_NAME_NOT_FOUND;
-    u64 pid = *gp<u64>(cid);
-    u64 tid = *gp<u64>(cid + 8);
-
+static NTSTATUS open_thread_handle(u64 handle_out, u32 access, u64 attrs, u64 pid, u64 tid) {
     auto ti = client().open_thread(pid, tid);
     if (!nt::ok(ti.status)) return st::OBJECT_NAME_NOT_FOUND;
     std::shared_ptr<Thread> chosen;
@@ -187,6 +180,35 @@ NTSYS(NtOpenThread) {
     }
     *gp<u64>(handle_out) = handles().insert(chosen, access, handle_attributes(attrs));
     return st::SUCCESS;
+}
+
+NTSYS(NtOpenThread) {
+    auto cid = c.arg(3);
+    if (!cid) return st::OBJECT_NAME_NOT_FOUND;
+    if (!AddressSpace::get().readable(cid, 16) || !AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    return open_thread_handle(c.arg(0), c.arg32(1), c.arg(2), *gp<u64>(cid), *gp<u64>(cid + 8));
+}
+
+NTSYS(NtAlpcOpenSenderThread) {
+    if (c.arg32(3)) return st::NOT_SUPPORTED;
+    NTSTATUS s;
+    auto port = ref_as<Port>(c.arg(1), ObjType::Port, s);
+    if (!port) return s;
+    if (!AddressSpace::get().readable(c.arg(2), sizeof(PortMessage)) ||
+        !AddressSpace::get().writable(c.arg(0), sizeof(u64))) return st::ACCESS_VIOLATION;
+    auto msg = *gp<PortMessage>(c.arg(2));
+    Ipc io;
+    io.action = IpcAction::IdentifySender;
+    io.port = port->server_obj;
+    io.id = msg.id;
+    io.context = msg.pid;
+    io.flags = 2;
+    io.access = c.arg32(4);
+    int fd = -1;
+    s = client().ipc(io, fd);
+    if (!ok(s)) return s;
+    if (msg.tid != io.context) return st::ACCESS_DENIED;
+    return open_thread_handle(c.arg(0), io.access, c.arg(5), msg.pid, msg.tid);
 }
 
 namespace {

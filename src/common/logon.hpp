@@ -6,11 +6,17 @@
 #include <array>
 
 namespace nt {
-// Group bits 0..4 are fixed groups and the logon SID, bit 5 is the
+// Group bits 0..5 are fixed groups and the logon SID, bit 6 is the
 // launched service. Shared host members occupy consecutive higher bits.
-inline constexpr u32 kMaxExtraServiceSids = 26;
+inline constexpr u32 kMaxExtraServiceSids = 25;
 using ServiceSid = std::array<u8, 32>;
 using ExtraServiceSids = std::array<ServiceSid, kMaxExtraServiceSids>;
+
+// A service launch names a live handle in the SCM, never a caller-supplied SID.
+struct ServicePrimary {
+    u64 handle = 0;
+    u32 privileges = 0, available_privileges = 0;
+};
 
 // A child can request less authority from its own logon. No caller-supplied
 // identity, logon ID, session or token object is accepted on this path.
@@ -53,5 +59,5 @@ struct LogonToken {
         return 0;
     }
 };
-static_assert(sizeof(LogonToken) == 1536);
+static_assert(sizeof(LogonToken) == 1504);
 }

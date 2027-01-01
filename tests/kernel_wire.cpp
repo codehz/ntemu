@@ -59,6 +59,19 @@ int main() {
     proto::BufIn cut(frame.b);
     wire::request<wire::CreateProcess<>>(cut, -1);
     assert(!cut.ok);
+    request.primary = {0x12340004, 1u << 23, (1u << 23) | (1u << 8)};
+    auto decode_primary = [&] {
+        proto::BufOut encoded;
+        wire::encode(encoded, request);
+        proto::BufIn in(encoded.b);
+        auto decoded = wire::request<wire::CreateProcess<>>(in, -1);
+        return in.ok && decoded.primary.handle == request.primary.handle &&
+               decoded.primary.privileges == request.primary.privileges &&
+               decoded.primary.available_privileges == request.primary.available_privileges;
+    };
+    assert(!decode_primary()); // A filtered child cannot also replace its primary.
+    request.filter.reset();
+    assert(decode_primary());
 
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair));
