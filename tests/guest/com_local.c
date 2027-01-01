@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <winsvc.h>
+#include <sddl.h>
 
 static const CLSID clsid = {0xd730a683, 0xe8ed, 0x4dce, {0xb3, 0x30, 0x84, 0x74, 0x36, 0x25, 0x01, 0x35}};
 static HANDLE ready, stop;
@@ -216,6 +217,102 @@ static void check_filter(void) {
     CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key) == ERROR_ACCESS_DENIED);
 }
 
+enum Client { Desktop, Filtered, Container, Lpac };
+static DWORD package_sid[] = {0x801, 0x0f000000, 2, 11, 22, 33, 44, 55, 66, 77};
+#define PACKAGE L"S-1-15-2-11-22-33-44-55-66-77"
+
+static void check_container(BOOL lpac) {
+    HANDLE token;
+    DWORD value, size;
+    union { TOKEN_APPCONTAINER_INFORMATION info; BYTE storage[96]; } id;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+    CHECK(GetTokenInformation(token, TokenIsAppContainer, &value, sizeof(value), &size) && value);
+    CHECK(GetTokenInformation(token, TokenIsLessPrivilegedAppContainer, &value, sizeof(value), &size) && value == lpac);
+    CHECK(GetTokenInformation(token, TokenAppContainerSid, &id, sizeof(id), &size));
+    CHECK(EqualSid(id.info.TokenAppContainer, package_sid));
+    CloseHandle(token);
+    HKEY key;
+    CHECK(RegOpenKeyExW(HKEY_LOCAL_MACHINE, app_key, 0, KEY_SET_VALUE, &key) == ERROR_ACCESS_DENIED);
+}
+
+static DWORD child_result(PROCESS_INFORMATION child) {
+    CloseHandle(child.hThread);
+    CHECK(WaitForSingleObject(child.hProcess, 12000) == WAIT_OBJECT_0);
+    DWORD pid;
+    CHECK(GetExitCodeProcess(child.hProcess, &pid));
+    CloseHandle(child.hProcess);
+    if (pid <= 1 || pid == STILL_ACTIVE || (pid & 0x80000000)) fail("client exit", pid);
+    return pid;
+}
+
+static DWORD package_client(BOOL lpac) {
+    WCHAR source[MAX_PATH], path[] = L"C:\\com_client.exe";
+    WCHAR normal[] = L"com_client.exe --ac", restricted[] = L"com_client.exe --lp";
+    DWORD n = GetModuleFileNameW(NULL, source, MAX_PATH);
+    CHECK(n && n < MAX_PATH);
+    HANDLE input = CreateFileW(source, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(input != INVALID_HANDLE_VALUE);
+    HANDLE output = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    CHECK(output != INVALID_HANDLE_VALUE);
+    static BYTE buffer[16384];
+    for (;;) {
+        DWORD read, written;
+        CHECK(ReadFile(input, buffer, sizeof(buffer), &read, NULL));
+        if (!read) break;
+        CHECK(WriteFile(output, buffer, read, &written, NULL) && written == read);
+    }
+    CloseHandle(input);
+    CloseHandle(output);
+    PSECURITY_DESCRIPTOR sd;
+    CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        L"D:(A;;FA;;;BA)(A;;GRGX;;;WD)(A;;GRGX;;;" PACKAGE L")", SDDL_REVISION_1, &sd, NULL));
+    CHECK(SetFileSecurityW(path, DACL_SECURITY_INFORMATION, sd));
+    LocalFree(sd);
+    struct { PSID sid; SID_AND_ATTRIBUTES* caps; DWORD count, reserved; } security = {package_sid};
+    WCHAR* names[] = {L"lpacCom", L"registryRead", L"lpacIdentityServices"};
+    DWORD group[16], capabilities[ARRAYSIZE(names)][16];
+    SID_AND_ATTRIBUTES caps[ARRAYSIZE(names)];
+    if (lpac) {
+        typedef LONG (WINAPI *Derive)(void*, PSID, PSID);
+        Derive derive = (Derive)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDeriveCapabilitySidsFromName");
+        for (DWORD i = 0; i < ARRAYSIZE(names); ++i) {
+            WORD bytes = lstrlenW(names[i]) * sizeof(WCHAR);
+            struct { WORD len, max; WCHAR* name; } string = {bytes, bytes + 2, names[i]};
+            CHECK(derive && !derive(&string, group, capabilities[i]));
+            caps[i] = (SID_AND_ATTRIBUTES){capabilities[i], SE_GROUP_ENABLED};
+        }
+        security.caps = caps;
+        security.count = ARRAYSIZE(caps);
+    }
+    // Use the native LowBox factory for an unpackaged executable. No
+    // installation, profile registration or package repository is involved.
+    typedef HRESULT (WINAPI *CreateContainer)(HANDLE, void*, HANDLE*);
+    CreateContainer create_token = (CreateContainer)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),
+                                                                  "CreateAppContainerToken");
+    HANDLE token = NULL;
+    CHECK(create_token);
+    HR(create_token(NULL, &security, &token));
+    CHECK(token);
+    STARTUPINFOEXW startup = {0};
+    startup.StartupInfo.cb = sizeof(startup);
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    startup.lpAttributeList = LocalAlloc(LPTR, size);
+    CHECK(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size));
+    DWORD opt_out = lpac;
+    CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+        PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &opt_out, sizeof(opt_out), NULL, NULL));
+    PROCESS_INFORMATION child;
+    CHECK(CreateProcessAsUserW(token, path, lpac ? restricted : normal, NULL, NULL, FALSE,
+                               EXTENDED_STARTUPINFO_PRESENT, NULL, L"C:\\", &startup.StartupInfo, &child));
+    CloseHandle(token);
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    LocalFree(startup.lpAttributeList);
+    DWORD pid = child_result(child);
+    CHECK(DeleteFileW(path));
+    return pid;
+}
+
 // Only the unrestricted parent sets up the class and SCM configuration.
 // The filtered child returns the PID read from the marshaled stream.
 static DWORD restricted_client(BOOL service) {
@@ -236,13 +333,7 @@ static DWORD restricted_client(BOOL service) {
     PROCESS_INFORMATION child;
     CHECK(CreateProcessAsUserW(token, path, service ? svc : desktop, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
     CloseHandle(token);
-    CloseHandle(child.hThread);
-    CHECK(WaitForSingleObject(child.hProcess, 12000) == WAIT_OBJECT_0);
-    DWORD pid;
-    CHECK(GetExitCodeProcess(child.hProcess, &pid));
-    CloseHandle(child.hProcess);
-    if (pid <= 1 || pid == STILL_ACTIVE || (pid & 0x80000000)) fail("filtered client", pid);
-    return pid;
+    return child_result(child);
 }
 
 static void stop_desktop(DWORD pid) {
@@ -321,6 +412,10 @@ static void WINAPI service_main(DWORD argc, WCHAR** argv) {
     SERVICE_STATUS status = {SERVICE_WIN32_OWN_PROCESS, SERVICE_START_PENDING, 0, 0, 0, 1, 10000};
     CHECK(SetServiceStatus(handle, &status));
     HR(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    GUID appid;
+    HR(CLSIDFromString(APP_ID, &appid));
+    HR(CoInitializeSecurity((PSECURITY_DESCRIPTOR)&appid, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
+                            RPC_C_IMP_LEVEL_IDENTIFY, NULL, EOAC_APPID, NULL));
     DWORD cookie = register_class();
     status.dwCurrentState = SERVICE_RUNNING;
     status.dwControlsAccepted = SERVICE_ACCEPT_STOP;
@@ -348,7 +443,7 @@ static DWORD service_state(SC_HANDLE service, DWORD expected) {
     fail("service state", s.dwCurrentState);
 }
 
-static void local_service(const WCHAR* account, DWORD logon, BOOL restricted) {
+static void local_service(const WCHAR* account, DWORD logon, enum Client client) {
     service_logon = logon;
     WCHAR image[MAX_PATH + 16] = L"\"";
     DWORD n = GetModuleFileNameW(NULL, image + 1, MAX_PATH);
@@ -366,16 +461,34 @@ static void local_service(const WCHAR* account, DWORD logon, BOOL restricted) {
     HKEY cls, app;
     CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
     set_string(cls, L"AppID", APP_ID);
-    RegCloseKey(cls);
     CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, app_key, &app));
     set_string(app, L"LocalService", service_name);
+    if (client == Container || client == Lpac) {
+        PSECURITY_DESCRIPTOR sd;
+        DWORD size;
+        CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;KA;;;BA)(A;;KR;;;WD)(A;;KR;;;" PACKAGE L")", SDDL_REVISION_1, &sd, NULL));
+        CHECK(!RegSetKeySecurity(cls, DACL_SECURITY_INFORMATION, sd));
+        CHECK(!RegSetKeySecurity(app, DACL_SECURITY_INFORMATION, sd));
+        LocalFree(sd);
+        CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:SYG:SYD:(A;;0xb;;;WD)(A;;0xb;;;" PACKAGE L")S:(ML;;NX;;;LW)", SDDL_REVISION_1, &sd, &size));
+        CHECK(!RegSetValueExW(app, L"LaunchPermission", 0, REG_BINARY, sd, size));
+        LocalFree(sd);
+        CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"O:SYG:SYD:(A;;0x3;;;WD)(A;;0x3;;;" PACKAGE L")S:(ML;;NX;;;LW)", SDDL_REVISION_1, &sd, &size));
+        CHECK(!RegSetValueExW(app, L"AccessPermission", 0, REG_BINARY, sd, size));
+        LocalFree(sd);
+    }
+    RegCloseKey(cls);
     RegCloseKey(app);
     SERVICE_STATUS status;
     CHECK(QueryServiceStatus(service, &status));
     CHECK(status.dwCurrentState == SERVICE_STOPPED && status.dwWin32ExitCode == ERROR_SERVICE_NEVER_STARTED);
-    DWORD pid = restricted ? restricted_client(TRUE) : activate(1);
+    DWORD pid = client == Desktop ? activate(1) : client == Filtered ? restricted_client(TRUE) :
+                package_client(client == Lpac);
     CHECK(service_state(service, SERVICE_RUNNING) == pid);
-    if (!restricted) CHECK(activate(2) == pid);
+    if (client == Desktop) CHECK(activate(2) == pid);
     CHECK(ControlService(service, SERVICE_CONTROL_STOP, &status));
     service_state(service, SERVICE_STOPPED);
     CHECK(DeleteService(service));
@@ -411,6 +524,16 @@ void mainCRTStartup(void) {
         CoUninitialize();
         ExitProcess(0);
     }
+    BOOL lpac = length >= 5 && !lstrcmpiW(args + length - 5, L" --lp");
+    if (lpac || (length >= 5 && !lstrcmpiW(args + length - 5, L" --ac"))) {
+        check_container(lpac);
+        service_logon = 0x3e7;
+        DWORD pid = activate(1);
+        CHECK(activate(2) == pid);
+        check_container(lpac);
+        CoUninitialize();
+        ExitProcess(pid);
+    }
     BOOL filtered_service = length >= 19 && !lstrcmpiW(args + length - 19, L" --filtered-service");
     if (filtered_service || (length >= 11 && !lstrcmpiW(args + length - 11, L" --filtered"))) {
         check_filter();
@@ -439,17 +562,23 @@ void mainCRTStartup(void) {
         cold(TRUE);
         revoked();
         out("com restricted ok\n");
+    } else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --container")) {
+        local_service(NULL, 0x3e7, Container);
+        out("com container ok\n");
+    } else if (length >= 7 && !lstrcmpiW(args + length - 7, L" --lpac")) {
+        local_service(NULL, 0x3e7, Lpac);
+        out("com lpac ok\n");
     } else if (length >= 21 && !lstrcmpiW(args + length - 21, L" --restricted-service")) {
-        local_service(NULL, 0x3e7, TRUE);
+        local_service(NULL, 0x3e7, Filtered);
         out("com restricted service ok\n");
     } else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --service")) {
-        local_service(NULL, 0x3e7, FALSE);
+        local_service(NULL, 0x3e7, Desktop);
         out("com service ok\n");
     } else if (length >= 8 && !lstrcmpiW(args + length - 8, L" --local")) {
-        local_service(L"NT AUTHORITY\\LocalService", 0x3e5, FALSE);
+        local_service(L"NT AUTHORITY\\LocalService", 0x3e5, Desktop);
         out("com localservice ok\n");
     } else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --network")) {
-        local_service(L"NT AUTHORITY\\NetworkService", 0x3e4, FALSE);
+        local_service(L"NT AUTHORITY\\NetworkService", 0x3e4, Desktop);
         out("com networkservice ok\n");
     } else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
         surrogate();

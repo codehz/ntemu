@@ -424,6 +424,9 @@ NTSTATUS Tree::init(const std::string& root) {
             }
         } else if (status != st::OBJECT_NAME_NOT_FOUND) return status;
         auto& classes = add_synthetic(kClasses, kUser, classesName);
+        // RpcSs opens this namespace under the caller's identity. A
+        // package can enumerate the root, not inherit access to its keys.
+        classes.security = namespace_key_security();
         baseline_.at(kUser).children[fold(classesName)] = kClasses;
         add_synthetic(kClassesWow, kClasses, u"Wow6432Node");
         classes.children[fold(u"Wow6432Node")] = kClassesWow;

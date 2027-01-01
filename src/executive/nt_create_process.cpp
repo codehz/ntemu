@@ -171,8 +171,21 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
     u64 total = *gp<u64>(list);
     if (total < 8 || (total - 8) % 32 || total > 65536) return st::INVALID_PARAMETER;
     if (!vm.readable(list, total)) return st::ACCESS_VIOLATION;
+    std::optional<u32> package_policy;
     for (u64 at = list + 8; at < list + total; at += 32) {
         auto attr = *gp<u64>(at);
+        // PsAttributeAllApplicationPackagesPolicy: input PULONG, not an inline value.
+        if ((attr & 0xffff) == 21) {
+            if (package_policy || attr != 0x20015 || *gp<u64>(at + 8) != sizeof(u32) || *gp<u64>(at + 24))
+                return st::INVALID_PARAMETER;
+            const auto value = *gp<u64>(at + 16);
+            if (!vm.readable(value, sizeof(u32))) return st::ACCESS_VIOLATION;
+            u32 flags;
+            std::memcpy(&flags, gp<const void>(value), sizeof(flags));
+            if (flags & ~1u) return st::INVALID_PARAMETER;
+            package_policy = flags;
+            continue;
+        }
         if ((attr & 0xffff) != 2) continue; // PsAttributeToken
         if (filter || service.handle || service.activation || attr != 0x60002 || *gp<u64>(at + 8) != sizeof(u64))
             return st::INVALID_PARAMETER;
@@ -208,6 +221,12 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
             if (!state.package_objects) return st::ACCESS_DENIED;
             filter->package_objects = *state.package_objects;
         }
+    }
+    // Apply OPT_OUT only to the child's snapshot, regardless of attribute
+    // order. A zero policy never relaxes an existing LPAC token.
+    if (package_policy.value_or(0)) {
+        if (!filter || !filter->restrictions.package.active()) return st::INVALID_PARAMETER;
+        filter->restrictions.package.lpac = true;
     }
     return st::SUCCESS;
 }

@@ -124,18 +124,15 @@ bool load(View v, SD& sd) {
     return true;
 }
 
-constexpr u8 all_restricted[] = {1,2,0,0,0,0,0,15,2,0,0,0,2,0,0,0};
+constexpr auto& all_restricted = PackageIdentity::all_restricted;
 // Membership for one DACL walk. `deny_ace` selects deny-only matching: a
 // deny-only group matches deny ACEs only, never allow ACEs. In the
 // restricting pass only packed restricting SIDs match (presence-based);
 // the token's own groups and the user SID are invisible there. In the
-// package pass only the package SID, an enabled capability, or
-// S-1-15-2-2 (all restricted applications) match, also presence-based:
-// deny ACEs for those SIDs deny, allow ACEs for them grant.
+// package pass implicit package groups, package SID and capabilities
+// match both allow and deny ACEs.
 bool member(View sid, const Subject& subject, View user, bool deny_ace, bool restricting, bool package = false) {
-    if (package) {
-        return same(sid, all_restricted) || subject.restrictions.package.contains(sid);
-    }
+    if (package) return subject.restrictions.package.matches_ace(sid);
     if (restricting) return subject.restrictions.contains(sid);
     if (same(sid, user)) return true;
     u32 mask = deny_ace ? subject.groups | subject.restrictions.deny_only
@@ -372,7 +369,7 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
             else allowed |= mask & ~denied;
         });
         // Owner rights do not count as a package grant: in the package
-        // pass only an explicit package/capability/all-restricted ACE counts.
+        // pass only an explicit package, capability or package group ACE counts.
         if (owner && !owner_rights && (pass == Pass::Ordinary ||
                 (pass == Pass::Restricting && subject.restrictions.contains(sd.owner)) ||
                 (pass == Pass::Package && subject.restrictions.package.contains(sd.owner))))
@@ -387,7 +384,7 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
         else allowed &= r_allowed;
     }
     if (subject.restrictions.package.active()) {
-        // LPAC: a package's effective rights are the intersection of its
+        // A package's effective rights are the intersection of its
         // ordinary rights and what the package identity is granted. Deny
         // ACEs matching the package identity already subtract through
         // the negative-mask logic in walk().

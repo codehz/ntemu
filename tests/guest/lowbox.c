@@ -23,6 +23,41 @@ API BOOL CreateRestrictedToken(HANDLE, DWORD, DWORD, void*, DWORD, void*, DWORD,
 
 typedef struct { DWORD* sid; DWORD attributes; } SidAttr;
 typedef DWORD (*CreateLowBox)(HANDLE*, HANDLE, DWORD, void*, DWORD*, DWORD, SidAttr*, DWORD, HANDLE*);
+static DWORD query32(HANDLE token, DWORD cls);
+typedef DWORD (*CreateUser)(HANDLE*, HANDLE*, DWORD, DWORD, void*, void*, DWORD, DWORD, void*, void*, void*);
+
+static void check_policy(HANDLE token) {
+    CreateUser create = (CreateUser)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtCreateUserProcess");
+    CHECK(create);
+    // Stop after attribute capture, at lookup of a deliberately absent image.
+    ULONG_PTR pp[32] = {sizeof(pp), 1};
+    Unicode image = STR(L"C:\\Windows\\ntemu-lowbox-missing.exe");
+    *(Unicode*)&pp[12] = image;
+    DWORD policy = 1;
+    ULONG_PTR list[] = {9 * 8, 0x20015, 4, (ULONG_PTR)&policy, 0, 0x60002, 8, (ULONG_PTR)token, 0};
+    HANDLE process, thread;
+#define LAUNCH() create(&process, &thread, 0, 0, 0, 0, 0, 0, pp, 0, list)
+    CHECK(LAUNCH() == 0xc0000034);
+    CHECK(query32(token, 46) == 0);
+    policy = 2;
+    CHECK(LAUNCH() == 0xc000000d);
+    policy = 0;
+    CHECK(LAUNCH() == 0xc0000034);
+    list[2] = 8;
+    CHECK(LAUNCH() == 0xc000000d);
+    list[2] = 4;
+    list[3] = 1;
+    CHECK(LAUNCH() == 0xc0000005);
+    list[3] = (ULONG_PTR)&policy;
+    list[5] = 0x20015;
+    list[6] = 4;
+    list[7] = (ULONG_PTR)&policy;
+    CHECK(LAUNCH() == 0xc000000d);
+    list[0] = 5 * 8;
+    policy = 1;
+    CHECK(LAUNCH() == 0xc000000d);
+#undef LAUNCH
+}
 
 static DWORD query32(HANDLE token, DWORD cls) {
     DWORD value, len;
@@ -92,9 +127,11 @@ void mainCRTStartup(void) {
     bad_sid[9] += 1; // package SID that does not match the directory
     HANDLE bad_out = 0;
     CHECK(create(&bad_out, reduced, 0x4e, 0, bad_sid, 1, &cap, 6, objs) != 0);
-    CHECK(!create(&lowbox, reduced, 0x4e, 0, pkg_sid, 1, &cap, 6, objs) && lowbox);
+    CHECK(!create(&lowbox, reduced, 0x4f, 0, pkg_sid, 1, &cap, 6, objs) && lowbox);
     for (DWORD i = 0; i < 6; ++i) CHECK(CloseHandle(objs[i]));
     CHECK(query32(lowbox, 29) == 1);
+    CHECK(!query32(reduced, 46) && !query32(lowbox, 46));
+    check_policy(lowbox);
     ULONG_PTR caps[16], sid_buf[6];
     DWORD need;
     CHECK(NtQueryInformationToken(lowbox, 30, 0, 0, &need) == 0xc0000023 && need <= sizeof(caps));
@@ -114,6 +151,12 @@ void mainCRTStartup(void) {
     build_sd(sd, pkg_sid, 10);
     access(imp, sd, 0, 4);
     build_sd(sd, cap_sid, 12);
+    access(imp, sd, 0, 4);
+    DWORD apps[] = {0x201, 0x0f000000, 2, 1};
+    build_sd(sd, apps, 4);
+    access(imp, sd, 0, 4);
+    apps[3] = 2;
+    build_sd(sd, apps, 4);
     access(imp, sd, 0, 4);
     CHECK(CloseHandle(imp) && CloseHandle(lowbox) && CloseHandle(reduced) && CloseHandle(primary));
     CHECK(NtOpenDirectoryObject(&imp, 1, &root) == 0xc0000034);

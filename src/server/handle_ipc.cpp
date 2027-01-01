@@ -579,13 +579,17 @@ const ProcState* Server::registration_client(u64 receiver, u32 message, u32* cac
     return worker;
 }
 
-const ProcState* Server::activation_client(u64 launcher, u32 message) const {
-    if (!hosts_service(launcher, u"DCOMLAUNCH", 18)) return nullptr;
-    auto sender = pending_sender(ss, launcher, message, PortRole::Activation);
+static const ProcState* activation_origin(const Server& srv, u64 launcher, u32 message) {
+    if (!srv.hosts_service(launcher, u"DCOMLAUNCH", 18)) return nullptr;
+    auto sender = pending_sender(srv.ss, launcher, message, PortRole::Activation);
     if (!sender) return nullptr;
-    auto user = resolver_client(sender->owner, sender->requests.at(message).origin);
-    if (!user || user->proc->session_id != ss.sessions.active_console_id ||
-        user->logon->restrictions.package.active() || user->package_objects[0]) return nullptr;
+    auto user = srv.resolver_client(sender->owner, sender->requests.at(message).origin);
+    return user && user->proc->session_id == srv.ss.sessions.active_console_id ? user : nullptr;
+}
+
+const ProcState* Server::activation_client(u64 launcher, u32 message) const {
+    auto user = activation_origin(*this, launcher, message);
+    if (!user || user->logon->restrictions.package.active() || user->package_objects[0]) return nullptr;
     return user;
 }
 
@@ -593,10 +597,10 @@ const ProcState* Server::activation_client(u64 launcher, u32 message) const {
 // restrictions, not those of the worker doing the lookup. Check the live
 // transaction and every access-relevant field before evaluating the ACL.
 bool Server::filtered_caller(const Conn& conn, const cm::Subject& subject) const {
-    if (!conn.mapper_request || !subject.restrictions.filtered || subject.restrictions.package.active() ||
+    if (!conn.mapper_request || !subject.restrictions.filtered ||
         subject.system || subject.service_account) return false;
     auto caller = resolver_client(conn.pid, conn.mapper_request);
-    if (!caller) caller = activation_client(conn.pid, conn.mapper_request);
+    if (!caller) caller = activation_origin(*this, conn.pid, conn.mapper_request);
     if (!caller || caller->proc->session_id != ss.sessions.active_console_id || caller->account) return false;
     const auto& token = *caller->logon;
     return subject.groups == token.groups && subject.privileges == token.privileges &&
@@ -641,12 +645,19 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     auto path = shadow->name + io.name.substr(pos);
                     s = k.ns().resolve(path, true, true, obj);
                     if (!ok(s)) return s;
-                    if (upcase(path) != u"\\RPC CONTROL\\EPMAPPER") {
+                    auto endpoint = upcase(path);
+                    if (endpoint != u"\\RPC CONTROL\\EPMAPPER" && endpoint != u"\\RPC CONTROL\\LSAPOLICYLOOKUP") {
                         auto ep = obj ? ports.find(obj->server_obj) : ports.end();
                         auto& sender = *ss.procs.at(c.pid);
-                        if (ep == ports.end() || !ep->second->local_exporter ||
-                            sender.package_objects[1] != dir->server_obj ||
-                            ep->second->owner != sender.proc->parent_pid) return st::ACCESS_DENIED;
+                        if (ep == ports.end() || sender.package_objects[1] != dir->server_obj)
+                            return st::ACCESS_DENIED;
+                        const auto& listener = *ep->second;
+                        // A service class factory is selected by RpcSs, not
+                        // registered as an ordinary EPM exporter by its parent.
+                        bool parent = listener.local_exporter && listener.owner == sender.proc->parent_pid;
+                        if (!parent && std::ranges::none_of(listener.activation_callers,
+                            [&](const auto& caller) { return caller.lock() == sender.proc; }))
+                            return st::ACCESS_DENIED;
                     }
                     io.name = std::move(path);
                 }
@@ -896,12 +907,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             (sender.role == PortRole::Activation || (sender.security_level == 1 && target.logon &&
              !target.package_objects[0] && (service_port || target.proc->session_id != SessionManager::services)))) {
             bool launch = sender.role == PortRole::Activation;
-            auto user = launch ? activation_client(c.pid, io.id) : resolver_client(sender.owner, request->second.origin);
+            auto user = launch ? activation_origin(*this, c.pid, io.id) : resolver_client(sender.owner, request->second.origin);
             if (launch && !user) user = registration_client(c.pid, io.id);
             if (!user) return st::ACCESS_DENIED;
             if (service_port) {
-                if (user->proc->session_id != ss.sessions.active_console_id || user->package_objects[0] ||
-                    user->logon->restrictions.package.active()) return st::ACCESS_DENIED;
+                if (user->proc->session_id != ss.sessions.active_console_id) return st::ACCESS_DENIED;
                 auto& callers = listener->second->activation_callers;
                 std::erase_if(callers, [](const auto& caller) { return caller.expired(); });
                 if (std::ranges::none_of(callers, [&](const auto& caller) { return caller.lock() == user->proc; }))

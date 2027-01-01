@@ -37,7 +37,8 @@ inline void put(proto::BufOut& out, const TokenRestrictions& r) {
     out.w8(r.write_only ? 1 : 0);
     out.raw(&r.used, sizeof(r.used));
     if (r.used <= r.data.size()) out.raw(r.data.data(), r.used);
-    out.w8(r.package.active());
+    // Package discriminator: absent, ordinary AppContainer, LPAC.
+    out.w8(r.package.lpac ? 2 : r.package.active());
     if (r.package.active()) {
         out.raw(r.package.sid().data(), r.package.sid().size());
         const auto& caps = r.package.capabilities;
@@ -62,8 +63,9 @@ inline bool get(proto::BufIn& in, TokenRestrictions& r) {
     std::memcpy(r.data.data(), in.p + in.at, r.used);
     in.at += r.used;
     auto packaged = in.r8();
-    if (!in.ok || packaged > 1) return false;
+    if (!in.ok || packaged > 2) return false;
     if (packaged) {
+        r.package.lpac = packaged == 2;
         for (auto& byte : r.package.package_sid) byte = in.r8();
         auto& caps = r.package.capabilities;
         const auto n = in.r32();

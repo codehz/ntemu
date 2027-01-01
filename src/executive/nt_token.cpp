@@ -404,8 +404,9 @@ NTSYS(NtQueryInformationToken) {
         case 48: // TokenIsAppSilo: neither a logon nor a LowBox creates a silo.
             return put_fixed<u32>(buf, len, ret, 0);
         case 29: // TokenIsAppContainer
-        case 46: // TokenIsLessPrivilegedAppContainer: no implicit ALL APPLICATION PACKAGES grant.
             return put_fixed<u32>(buf, len, ret, tok->snapshot().restrictions.package.active());
+        case 46: // TokenIsLessPrivilegedAppContainer
+            return put_fixed<u32>(buf, len, ret, tok->snapshot().restrictions.package.lpac);
         case 30: { // TokenCapabilities
             auto package = tok->snapshot().restrictions.package;
             if (package.active()) return put_packed_sids(buf, len, ret, package.capabilities, 4);
@@ -757,9 +758,13 @@ NTSYS(NtCreateLowBoxToken) {
     if (source->kind != 1) return 0xc00000a8;
     auto state = source->snapshot();
     auto& package = state.restrictions.package;
-    if (package.active() || !state.restrictions.filtered || state.integrity > 0x1000 ||
-        source->session_id != process().session_id || source->authentication_id != process().authentication_id)
+    if (package.active() || source->session_id != process().session_id ||
+        source->authentication_id != process().authentication_id)
         return st::ACCESS_DENIED;
+    // CreateProcess with SECURITY_CAPABILITIES passes the desktop primary
+    // directly. Reduce the new token, never the source or a lower label.
+    state.restrictions.filtered = true;
+    state.integrity = std::min(state.integrity, 0x1000u);
     if (c.arg(3)) {
         if (!vm.readable(c.arg(3), sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
         auto oa = *gp<ObjectAttributes>(c.arg(3));

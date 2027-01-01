@@ -58,14 +58,25 @@ struct PackedSids {
 struct PackageIdentity {
     std::array<u8, 40> package_sid{};
     PackedSids capabilities;
+    bool lpac = false;
     bool active() const { return package_sid[0] != 0; }
     std::span<const u8> sid() const { return package_sid; }
     bool contains(std::span<const u8> value) const {
         return active() && ((value.size() == package_sid.size() && !std::memcmp(value.data(), package_sid.data(), value.size())) ||
                             capabilities.contains(value));
     }
+    // Implicit package groups match ACEs but never confer ownership.
+    static constexpr u8 all_restricted[] = {1,2,0,0,0,0,0,15,2,0,0,0,2,0,0,0};
+    bool matches_ace(std::span<const u8> value) const {
+        static constexpr u8 all_packages[] = {1,2,0,0,0,0,0,15,2,0,0,0,1,0,0,0};
+        if (!active()) return false;
+        if (value.size() == sizeof(all_restricted) &&
+            (!std::memcmp(value.data(), all_restricted, sizeof(all_restricted)) ||
+             (!lpac && !std::memcmp(value.data(), all_packages, sizeof(all_packages))))) return true;
+        return contains(value);
+    }
     bool valid() const {
-        if (!active()) return !capabilities.used && package_sid == std::array<u8, 40>{};
+        if (!active()) return !lpac && !capabilities.used && package_sid == std::array<u8, 40>{};
         constexpr u8 prefix[] = {1,8,0,0,0,0,0,15,2,0,0,0};
         if (std::memcmp(package_sid.data(), prefix, sizeof(prefix)) || capabilities.used > capabilities.data.size())
             return false;
@@ -82,9 +93,9 @@ struct PackageIdentity {
 };
 
 struct TokenRestrictions : PackedSids {
-    u32 deny_only = 0;
     bool write_only = false;
     bool filtered = false;
+    u32 deny_only = 0;
     PackageIdentity package{};
     bool valid() const {
         return (filtered || (!deny_only && !write_only && !used && !package.active())) &&
