@@ -649,6 +649,7 @@ NTSYS(NtAlpcImpersonateClientOfPort) {
     token->kind = 2;
     token->level = io.security_level;
     if (token->level == 2) token->alpc_request = header.id;
+    token->session_source = io.flags && token->level == 2;
     token->session_id = io.id;
     token->authentication_id = io.context;
     if (self) {

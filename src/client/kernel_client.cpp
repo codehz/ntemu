@@ -581,6 +581,21 @@ NTSTATUS KernelClient::issue_logon(const LogonToken& data, u64& id) {
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 
+NTSTATUS KernelClient::duplicate_session_token(u32 request, u64 handle, u64& id, u64& luid) {
+    BufOut out;
+    out.w32(request);
+    out.w64(handle);
+    std::vector<u8> rsp;
+    call(Op::DuplicateSessionToken, out.b, rsp);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (ok(status)) {
+        id = in.r64();
+        luid = in.r64();
+    }
+    return in.ok && in.at == in.n ? status : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::set_token_policy(u64 id, u32 cls, u64 value, const DefaultDacl& dacl) {
     BufOut out;
     out.w64(id);

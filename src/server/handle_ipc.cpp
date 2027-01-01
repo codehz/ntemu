@@ -59,13 +59,17 @@ struct Packet {
         if (msg.client_view) ss.unpin(msg.client_view);
         if (msg.server_view) ss.unpin(msg.server_view);
     }
-    NTSTATUS capture(Conn& c, Ipc& io, u16 type) {
+    NTSTATUS capture(Conn& c, Ipc& io, u16 type, bool session_reply = false) {
         if (io.data.size() < 40) return st::INVALID_PARAMETER;
         if (io.handle) {
             auto& table = ss.procs.at(c.pid)->transfers.all();
             auto it = table.find(io.handle);
             if (it == table.end()) return st::INVALID_HANDLE;
             auto& e = it->second;
+            auto object = ss.find_object(e.objid);
+            if (!object) return st::INVALID_HANDLE;
+            if (object->type == ObjType::Token && static_cast<IssuedToken&>(*object).session_owner && !session_reply)
+                return st::ACCESS_DENIED;
             if (io.access & ~e.access) return st::ACCESS_DENIED;
             msg.access = io.access ? io.access : e.access;
             ss.pin(e.objid);
@@ -548,6 +552,41 @@ static const KernelState::Endpoint* pending_sender(const KernelState& state, u64
     return nullptr;
 }
 
+NTSTATUS Server::duplicate_session_token(u64 pid, u32 request, u64 handle, u64& id, u64& luid) {
+    const auto& console = ss.sessions.entries.at(ss.sessions.active_console_id);
+    if (!desktop_logon || console.notifier != pid || !hosts_service(pid, u"LSM", 18) || stopping_services())
+        return st::ACCESS_DENIED;
+    std::shared_ptr<IssuedToken> source;
+    if (request) {
+        auto sender = pending_sender(ss, pid, request, PortRole::Ordinary);
+        if (!sender || !is_logon(sender->owner) ||
+            sender->requests.at(request).interactive_logon != desktop_logon->authentication_id)
+            return st::ACCESS_DENIED;
+        source = login_token.lock();
+        if (!source || !ss.holds_ref(sender->owner, source->server_obj)) return st::INVALID_HANDLE;
+    } else {
+        auto& table = ss.procs.at(pid)->transfers.all();
+        auto it = table.find(handle);
+        if (it == table.end() || !ss.holds_ref(pid, it->second.objid)) return st::INVALID_HANDLE;
+        auto obj = ss.find_object(it->second.objid);
+        if (!obj || obj->type != ObjType::Token || !(it->second.access & 2)) return st::ACCESS_DENIED;
+        source = std::static_pointer_cast<IssuedToken>(obj);
+        if (source->session_owner != pid || console.state != 6) return st::ACCESS_DENIED;
+    }
+    if (source->data.kind != 1 || source->data.authentication_id != desktop_logon->authentication_id ||
+        std::memcmp(source->data.sid, desktop_logon->sid, sizeof(source->data.sid))) return st::ACCESS_DENIED;
+    if (next_luid == UINT64_MAX) return st::INSUFFICIENT_RESOURCES;
+    auto copy = std::make_shared<IssuedToken>(source->data);
+    copy->session_owner = pid;
+    copy->data.session = console.id;
+    copy->data.token_id = luid = next_luid++;
+    copy->security = source->security;
+    copy->default_dacl = source->default_dacl;
+    id = ss.add_object(copy);
+    ss.acquire(pid, id);
+    return st::SUCCESS;
+}
+
 const ProcState* Server::resolver_client(u64 resolver, u32 message) const {
     if (!hosts_service(resolver, u"RPCSS", 20)) return nullptr;
     auto sender = pending_sender(ss, resolver, message, PortRole::Mapper);
@@ -566,9 +605,13 @@ static const ProcState* com_exporter(const Server& server, u64 pid) {
         auto it = server.ss.procs.find(pid);
         if (it == server.ss.procs.end()) return nullptr;
         const auto& p = *it->second;
-        if (p.exited || !p.service_owner || p.service_owner != p.proc->parent_pid ||
-            !p.logon || !p.logon->service_account() || p.proc->session_id != SessionManager::services ||
+        if (p.exited || !p.service_owner || p.service_owner != p.proc->parent_pid || !p.logon ||
             !server.hosts_service(p.service_owner, u"DCOMLAUNCH", 18)) return nullptr;
+        if (!p.logon->service_account()) {
+            if (!server.desktop_logon || p.proc->session_id != server.ss.sessions.active_console_id ||
+                p.authentication_id != server.desktop_logon->authentication_id || p.logon->restrictions.filtered ||
+                !std::ranges::equal(p.identity, server.desktop_logon->sid)) return nullptr;
+        } else if (p.proc->session_id != SessionManager::services) return nullptr;
         return &p;
     }
     const auto& token = *worker->logon;
@@ -949,6 +992,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (io.flags || level != 2 || sender.security_level != 2 || source.exited ||
                 !desktop_logon || desktop_logon->authentication_id != login) return st::ACCESS_DENIED;
             io.sid.assign(std::begin(desktop_logon->sid), std::end(desktop_logon->sid));
+            io.flags = request->second.interactive_logon != 0;
             io.security_level = level;
             io.id = ss.sessions.active_console_id;
             io.context = desktop_logon->authentication_id;
@@ -1327,7 +1371,28 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 }
             }
         }
-        auto s = msg->capture(c, io, 2);
+        if (io.handle && peer.role == PortRole::Session) {
+            const auto* caller = service_worker(peer.owner);
+            const auto& console = ss.sessions.entries.at(ss.sessions.active_console_id);
+            if (!caller || caller->account != 18 || !(caller->logon->privileges & (1u << 7)) ||
+                !caller->logon->system_account() || caller->logon->restrictions.filtered ||
+                console.notifier != c.pid || console.state != 6 || !hosts_service(c.pid, u"LSM", 18) ||
+                !desktop_logon || stopping_services()) return st::ACCESS_DENIED;
+            auto& handles = ss.procs.at(c.pid)->transfers.all();
+            auto it = handles.find(io.handle);
+            if (it == handles.end()) return st::INVALID_HANDLE;
+            auto obj = ss.find_object(it->second.objid);
+            if (!obj || obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
+            const auto& token = static_cast<const IssuedToken&>(*obj);
+            if (token.session_owner != c.pid || token.data.session != console.id ||
+                token.data.authentication_id != desktop_logon->authentication_id) return st::ACCESS_DENIED;
+        }
+        // RpcSs queries the registered server identity in a separate
+        // actkernel call, not a continuation of the activation request.
+        bool resolver_reply = io.handle && io.access == 8 && peer.role == PortRole::Activation &&
+            hosts_service(peer.owner, u"RPCSS", 20) && hosts_service(c.pid, u"DCOMLAUNCH", 18) &&
+            !stopping_services();
+        auto s = msg->capture(c, io, 2, peer.role == PortRole::Session || resolver_reply);
         if (!ok(s)) return s;
         if (!t->second.async) {
             t->second.reply = std::move(msg);

@@ -296,6 +296,7 @@ public:
     NTSTATUS ensure_desktop(bool account_only = false);
     NTSTATUS bind_package(const PackageIdentity& package, const std::array<u64, 6>& objects);
     NTSTATUS issue_logon(const LogonToken& data, u64& id);
+    NTSTATUS duplicate_session_token(u32 request, u64 handle, u64& id, u64& luid);
     NTSTATUS read_logon(u64 id, LogonToken& data, DefaultDacl& dacl);
     NTSTATUS set_token_policy(u64 id, u32 cls, u64 value, const DefaultDacl& dacl = {});
     NTSTATUS register_security_provider(bool ksec = false);

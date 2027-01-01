@@ -25,6 +25,9 @@ API BOOL DeleteService(HANDLE);
 API HANDLE OpenServiceW(HANDLE, WORD*, DWORD);
 API BOOL CloseServiceHandle(HANDLE);
 API HANDLE LoadLibraryA(const char*);
+API BOOL EqualSid(void*, void*);
+API DWORD GetLengthSid(void*);
+API void SetLastError(DWORD);
 
 enum { STOPPED = 1, START_PENDING, STOP_PENDING, RUNNING };
 static ULONG_PTR buffer[1024];
@@ -46,6 +49,50 @@ static __declspec(noreturn) void fail(const char* what, DWORD code) {
     test_out(": ");
     print_number(code);
     test_fail("\n", 1);
+}
+
+static void prepare_logon_result(void) {
+    // Keep the desktop DACL; the service's default denies desktop reads.
+    HANDLE file = CreateFileA("C:\\service.logon", 0x40000000, 0, 0, 1, 0, 0);
+    CHECK(file != INVALID_HANDLE_VALUE && CloseHandle(file));
+}
+
+static void check_console_logon(DWORD service_pid) {
+    HANDLE token;
+    DWORD session, size;
+    CHECK(OpenProcessToken(GetCurrentProcess(), 8 /* TOKEN_QUERY */, &token));
+    CHECK(GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size));
+    CHECK(size == sizeof(session) && session == WTSGetActiveConsoleSessionId());
+
+    typedef BOOL (__stdcall *QueryUserToken)(DWORD, HANDLE*);
+    HANDLE dll = LoadLibraryA("WTSAPI32.DLL");
+    CHECK(dll);
+    QueryUserToken query = (QueryUserToken)GetProcAddress(dll, "WTSQueryUserToken");
+    CHECK(query);
+    HANDLE denied = 0;
+    SetLastError(0);
+    if (query(session, &denied) || denied) fail("desktop WTSQueryUserToken returned a token", session);
+    DWORD error = GetLastError();
+    if (error != 5 && error != 1314) fail("desktop WTSQueryUserToken expected access or privilege denial", error);
+
+    // Compare the running service's result with our primary token, not a fixed account or token ID.
+    struct { BYTE* sid; DWORD attributes; BYTE storage[72]; } user;
+    ULONG_PTR stats[7];
+    CHECK(GetTokenInformation(token, 1 /* TokenUser */, &user, sizeof(user), &size));
+    CHECK(GetTokenInformation(token, 10 /* TokenStatistics */, stats, sizeof(stats), &size));
+    CHECK(size == sizeof(stats) && stats[1]);
+    CHECK(CloseHandle(token));
+
+    struct { ULONG_PTR auth_id; DWORD pid; BYTE sid[68]; } logon;
+    HANDLE file = CreateFileA("C:\\service.logon", 0x80000000, 0, 0, 3, 0, 0);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    CHECK(ReadFile(file, &logon, sizeof(logon), &size, 0));
+    CHECK(CloseHandle(file));
+    CHECK(DeleteFileA("C:\\service.logon"));
+    CHECK(size == sizeof(logon) && logon.pid == service_pid);
+    CHECK(logon.auth_id == stats[1]);
+    CHECK(logon.sid[1] <= 15 && GetLengthSid(user.sid) == GetLengthSid(logon.sid));
+    CHECK(EqualSid(user.sid, logon.sid));
 }
 
 static void check_sessions(DWORD service_pid) {
@@ -196,12 +243,14 @@ static void dependencies(HANDLE scm) {
         GetLastError() != 1059) fail("circular dependency", GetLastError());
 
     // Start through the repaired edge. Both dispatchers must be running in distinct processes.
+    prepare_logon_result();
     CHECK(StartServiceW(dependent, 0, 0));
     DWORD pid = await_state(dependent, RUNNING, 0x20);
     DWORD parent = await_state(base, RUNNING, 0x10);
     if (pid == parent) fail("dependency shares PID", pid);
     check_sessions(pid);
     check_sessions(parent);
+    check_console_logon(parent);
     Status status;
     CHECK(ControlService(dependent, 1, &status));
     await_state(dependent, STOPPED, 0x20);
@@ -285,6 +334,7 @@ void mainCRTStartup(void) {
     rename_service(service, display);
     check_display(service, display);
 
+    if (type == 0x10) prepare_logon_result();
     CHECK(StartServiceW(service, 0, 0));
     WaitServiceStateFn wait_state = load_wait_service_state();
     if (!wait_state(service, 8 /* SERVICE_RUNNING mask */, 5000, 0)) {
@@ -301,7 +351,9 @@ void mainCRTStartup(void) {
         }
         fail("WaitServiceState RUNNING", error);
     }
-    check_sessions(await_state(service, RUNNING, type));
+    DWORD service_pid = await_state(service, RUNNING, type);
+    check_sessions(service_pid);
+    if (type == 0x10) check_console_logon(service_pid);
     check_events(mode == 'S');
     if (mode == 'L') {
         gate("C:\\observed");

@@ -725,7 +725,16 @@ NTSYS(NtDuplicateToken) {
     }
     if (level > 3 || (tok->kind == 2 && (level > tok->level || (kind == 1 && tok->level < 2))))
         return 0xc00000a5; // STATUS_BAD_IMPERSONATION_LEVEL
-    auto copy = std::make_shared<Token>(client().allocate_luid());
+    u64 object = 0, luid;
+    if (tok->session_source && kind == 1 && !c.flag(3)) {
+        // The source must be a pending login or a primary already held by LSM.
+        s = client().duplicate_session_token(tok->server_obj ? 0 : tok->alpc_request,
+                                             tok->server_obj ? c.arg(0) & ~3ull : 0, object, luid);
+        if (!ok(s)) return s;
+    } else luid = client().allocate_luid();
+    auto copy = std::make_shared<Token>(luid);
+    copy->server_obj = object;
+    copy->session_source = object != 0;
     copy->user_sid_len = tok->user_sid_len;
     std::memcpy(copy->user_sid, tok->user_sid, tok->user_sid_len);
     std::memcpy(copy->logon_sid, tok->logon_sid, sizeof(copy->logon_sid));

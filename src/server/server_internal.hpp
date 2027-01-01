@@ -27,6 +27,7 @@ struct IssuedToken : Object {
     LogonToken data;
     DefaultDacl default_dacl;
     std::vector<u8> security;
+    u64 session_owner = 0; // LSM generation that duplicated this primary
 };
 
 struct Server {
@@ -57,6 +58,7 @@ struct Server {
     std::map<Identity, Reservation> hosts;
     std::shared_ptr<const LogonToken> desktop_logon;
     std::shared_ptr<const LogonToken> candidate;
+    std::weak_ptr<IssuedToken> login_token;
     bool provisioning = false;
     int account_result = -1;
     NTSTATUS account_status = st::PENDING;
@@ -67,6 +69,7 @@ struct Server {
         return pid && it != hosts.end() && it->second.pid == pid && !it->second.draining;
     }
     NTSTATUS issue_logon(u64 pid, const LogonToken& data, u64& id);
+    NTSTATUS duplicate_session_token(u64 pid, u32 request, u64 handle, u64& id, u64& luid);
     struct ServiceChild : HostSupervisor {
         explicit ServiceChild(u64 owner) : owner(owner) {}
         u64 owner;

@@ -289,6 +289,21 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             out.w64(id);
             return reply(conn, out);
         }
+        case Op::DuplicateSessionToken: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto request = in.r32();
+            auto handle = in.r64();
+            if (in_fd >= 0 || !in.ok || in.at != in.n || bool(request) == bool(handle))
+                return reply_status(conn, st::INVALID_PARAMETER);
+            u64 id, luid;
+            auto status = duplicate_session_token(conn.pid, request, handle, id, luid);
+            if (!ok(status)) return reply_status(conn, status);
+            BufOut out;
+            out.w32(status);
+            out.w64(id);
+            out.w64(luid);
+            return reply(conn, out);
+        }
         case Op::SetTokenPolicy: {
             if (in_fd >= 0) ::close(in_fd);
             const auto id = in.r64();
@@ -327,11 +342,18 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::SUCCESS);
             }
             if (!in.ok || in.at != in.n || in_fd >= 0) return reply_status(conn, st::INVALID_PARAMETER);
-            if (!is_authority(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
             NTSTATUS status;
             auto obj = lookup_held(conn, id, ObjType::Token, status);
             if (!obj) return reply_status(conn, status);
             auto& data = static_cast<IssuedToken&>(*obj).data;
+            if (!is_authority(conn.pid)) {
+                // DcomLaunch reasserts the session of its WTS primary. Do
+                // not permit a privileged service to retarget the login.
+                auto owner = static_cast<IssuedToken&>(*obj).session_owner;
+                if (cls != 12 || !owner || value != data.session || value != ss.sessions.active_console_id ||
+                    !hosts_service(owner, u"LSM", 18) || !activation_client(conn.pid, conn.mapper_request))
+                    return reply_status(conn, st::ACCESS_DENIED);
+            }
             if (cls == 27 && value <= 3) data.mandatory_policy = value;
             else if (cls == 17 && !data.origin) data.origin = value;
             else if (cls == 12 && (value == 0 || value == ss.sessions.active_console_id)) data.session = value;

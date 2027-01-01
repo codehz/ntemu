@@ -38,13 +38,19 @@ static HRESULT WINAPI query(IClassFactory* self, REFIID iid, void** result) {
     retain(self);
     return S_OK;
 }
+static DWORD active_session(void) {
+    DWORD session = WTSGetActiveConsoleSessionId();
+    CHECK(session && session != 0xffffffff);
+    return session;
+}
+
 static LUID process_logon(void) {
     HANDLE token;
     DWORD session, size;
     TOKEN_STATISTICS stats;
     CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
     CHECK(GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size));
-    CHECK(session == (service_host ? 0 : 1));
+    CHECK(session == (service_host ? 0 : active_session()));
     CHECK(GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &size));
     if (service_host) {
         union { TOKEN_USER user; BYTE storage[128]; } info;
@@ -57,6 +63,16 @@ static LUID process_logon(void) {
     return stats.AuthenticationId;
 }
 
+static void process_sid(DWORD* sid) {
+    HANDLE token;
+    DWORD size;
+    union { TOKEN_USER user; BYTE storage[128]; } info;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token));
+    CHECK(GetTokenInformation(token, TokenUser, &info, sizeof(info), &size));
+    CHECK(CopySid(SECURITY_MAX_SID_SIZE, sid, info.user.User.Sid));
+    CloseHandle(token);
+}
+
 static HRESULT WINAPI create(IClassFactory* self, IUnknown* outer, REFIID iid, void** result) {
     if (apartment_thread) CHECK(GetCurrentThreadId() == apartment_thread);
     *result = NULL;
@@ -65,7 +81,8 @@ static HRESULT WINAPI create(IClassFactory* self, IUnknown* outer, REFIID iid, v
     HRESULT hr = CreateStreamOnHGlobal(NULL, TRUE, &stream);
     if (FAILED(hr)) return hr;
     LUID logon = process_logon();
-    DWORD data[] = {GetCurrentProcessId(), InterlockedIncrement(&serial), logon.LowPart, logon.HighPart};
+    DWORD data[4 + SECURITY_MAX_SID_SIZE / 4] = {GetCurrentProcessId(), InterlockedIncrement(&serial), logon.LowPart, logon.HighPart};
+    process_sid(data + 4);
     LARGE_INTEGER zero = {0};
     hr = IStream_Write(stream, data, sizeof(data), NULL);
     if (SUCCEEDED(hr)) hr = IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
@@ -126,7 +143,7 @@ static void serve(void) {
 
 // CopyTo makes a synchronous call back into the waiting client STA. Keep the
 // destination non-agile so that a worker thread cannot satisfy the check.
-static DWORD copied[4];
+static DWORD copied[4 + SECURITY_MAX_SID_SIZE / 4];
 static BOOL copying;
 static LONG sink_refs = 1;
 static ULONG WINAPI sink_add(IStream* self) { return InterlockedIncrement(&sink_refs); }
@@ -152,7 +169,7 @@ static IStream sink = {&sink_methods};
 static DWORD activate(DWORD sequence) {
     IStream* stream;
     HR(CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream));
-    DWORD data[4], read;
+    DWORD data[4 + SECURITY_MAX_SID_SIZE / 4], read;
     if (apartment_thread) {
         ULARGE_INTEGER count = {.QuadPart = sizeof(data)}, sent, received;
         copying = TRUE;
@@ -165,7 +182,12 @@ static DWORD activate(DWORD sequence) {
     CHECK(read == sizeof(data) && data[0] && data[0] != GetCurrentProcessId() && data[1] == sequence);
     LUID logon = process_logon();
     if (service_logon) CHECK(data[2] == service_logon && !data[3] && logon.LowPart != data[2]);
-    else CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
+    else {
+        DWORD local[SECURITY_MAX_SID_SIZE / 4];
+        process_sid(local);
+        CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
+        CHECK(EqualSid(local, data + 4));
+    }
     IStream_Release(stream);
     return data[0];
 }
@@ -224,7 +246,7 @@ static void check_filter(BOOL low) {
     CHECK(RegOpenKeyExW(HKEY_CURRENT_USER, L"Software", 0, KEY_SET_VALUE, &key) == ERROR_ACCESS_DENIED);
 }
 
-enum Client { Desktop, Filtered, Container, Lpac, Low, RunLocal, RunNetwork, UnknownAccount };
+enum Client { Desktop, Filtered, Container, Lpac, Low, RunLocal, RunNetwork, RunInteractive, UnknownAccount };
 static DWORD package_sid[] = {0x801, 0x0f000000, 2, 11, 22, 33, 44, 55, 66, 77};
 #define PACKAGE L"S-1-15-2-11-22-33-44-55-66-77"
 
@@ -353,11 +375,20 @@ static DWORD restricted_client(BOOL service, enum Client client) {
     return child_result(child);
 }
 
+// activate() already compares the full logon LUID returned by the factory.
+// Check the actual process behind that PID on each activation as well.
+static void check_interactive(DWORD pid) {
+    DWORD active = active_session(), session, size;
+    CHECK(ProcessIdToSessionId(GetCurrentProcessId(), &session) && session == active);
+    CHECK(ProcessIdToSessionId(pid, &session) && session == active);
+    CHECK(pid != GetCurrentProcessId());
+}
+
 static void stop_desktop(DWORD pid) {
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     CHECK(process);
     DWORD session;
-    CHECK(ProcessIdToSessionId(pid, &session) && session == 1);
+    CHECK(ProcessIdToSessionId(pid, &session) && session == active_session());
     CHECK(SetEvent(stop));
     CHECK(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0);
     DWORD code;
@@ -372,15 +403,17 @@ static void cold(enum Client client) {
     command[n + 1] = '"';
     command[n + 2] = 0;
     if (client == Low || client == Filtered) lstrcatW(command, client == Low ? L" --il" : L" --filtered");
-    BOOL run_as = client == RunLocal || client == RunNetwork || client == UnknownAccount;
-    if (client == RunLocal || client == RunNetwork) lstrcatW(command, L" --account");
+    BOOL service_account = client == RunLocal || client == RunNetwork;
+    BOOL run_as = service_account || client == RunInteractive || client == UnknownAccount;
+    if (service_account) lstrcatW(command, L" --account");
     HKEY cls, server;
     CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, class_key, &cls));
     if (run_as) {
         HKEY app;
         set_string(cls, L"AppID", APP_ID);
         CHECK(!RegCreateKeyW(HKEY_LOCAL_MACHINE, app_key, &app));
-        set_string(app, L"RunAs", client == RunLocal ? L"NT AUTHORITY\\LocalService" :
+        set_string(app, L"RunAs", client == RunInteractive ? L"Interactive User" :
+                   client == RunLocal ? L"NT AUTHORITY\\LocalService" :
                    client == RunNetwork ? L"NT AUTHORITY\\NetworkService" : L".\\NtemuNoSuchAccount");
         RegCloseKey(app);
     }
@@ -393,7 +426,7 @@ static void cold(enum Client client) {
         HRESULT hr = CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER, &IID_IStream, (void**)&stream);
         if (hr != CO_E_RUNAS_LOGON_FAILURE) fail("missing RunAs account", hr);
         CHECK(WaitForSingleObject(ready, 0) == WAIT_TIMEOUT);
-    } else if (run_as) {
+    } else if (service_account) {
         PSECURITY_DESCRIPTOR sd;
         CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(
             L"D:(A;;GA;;;BA)(A;;0x100002;;;LS)(A;;0x100002;;;NS)", SDDL_REVISION_1, &sd, NULL));
@@ -409,11 +442,13 @@ static void cold(enum Client client) {
         CHECK(WaitForSingleObject(done, 5000) == WAIT_OBJECT_0);
         CloseHandle(finish);
         CloseHandle(done);
-    } else if (client != Desktop) restricted_client(FALSE, client);
+    } else if (client == Filtered || client == Low) restricted_client(FALSE, client);
     else {
         DWORD pid = activate(1);
         CHECK(WaitForSingleObject(ready, 5000) == WAIT_OBJECT_0);
+        if (client == RunInteractive) check_interactive(pid);
         CHECK(activate(2) == pid);
+        if (client == RunInteractive) check_interactive(pid);
         stop_desktop(pid);
     }
     CHECK(!RegDeleteTreeW(HKEY_LOCAL_MACHINE, class_key));
@@ -637,6 +672,10 @@ void mainCRTStartup(void) {
         cold(RunNetwork);
         revoked();
         out("com runas-network ok\n");
+    } else if (length >= 20 && !lstrcmpiW(args + length - 20, L" --runas-interactive")) {
+        cold(RunInteractive);
+        revoked();
+        out("com runas-interactive ok\n");
     } else if (length >= 16 && !lstrcmpiW(args + length - 16, L" --runas-missing")) {
         cold(UnknownAccount);
         revoked();

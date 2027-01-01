@@ -837,7 +837,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 const auto& issued = static_cast<const IssuedToken&>(*obj);
                 const auto& data = issued.data;
                 account = data.system_account() ? 18 : data.service_account();
-                if (!account || data.session || data.restrictions.filtered || (service && !issued.default_dacl) ||
+                bool interactive = run_as && issued.session_owner && desktop_logon && !account &&
+                    data.session == ss.sessions.active_console_id && data.authentication_id == desktop_logon->authentication_id &&
+                    hosts_service(issued.session_owner, u"LSM", 18);
+                if ((!interactive && (!account || data.session)) || data.restrictions.filtered || (service && !issued.default_dacl) ||
                     (run_as && (account == 18 || (data.available_groups & cm::service_groups))) ||
                     (primary.available_privileges & ~data.available_privileges) ||
                     (primary.privileges & ~(data.privileges & primary.available_privileges)))
@@ -918,7 +921,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             auto p = std::make_shared<Process>();
-            p->session_id = service ? SessionManager::services : principal.proc->session_id;
+            p->session_id = service_token ? service_token->session : principal.proc->session_id;
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
             p->image_path = image;
@@ -943,6 +946,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto ps = std::make_unique<ProcState>();
             ps->proc = p;
             ps->desktop_name = std::move(desktop);
+            // A creator's inherited station name is local to its session.
+            // Resolve the target's input desktop instead when crossing sessions.
+            if (run_as && owner.proc->session_id != p->session_id && ps->desktop_name == owner.desktop_name)
+                ps->desktop_name.clear();
             s = bind_user(*ps, service || run_as ? nullptr : parent->second.get(), conn.thread.get(), *t);
             if (!ok(s)) {
                 reply_status(conn, s);
@@ -976,7 +983,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 }
                 ps->account = account;
                 ps->logon = std::move(service_token);
-                ps->identity.assign(ps->logon->sid, ps->logon->sid + sizeof(kLocalSystemSid));
+                auto length = account ? sizeof(kLocalSystemSid) : sizeof(ps->logon->sid);
+                ps->identity.assign(ps->logon->sid, ps->logon->sid + length);
                 ps->authentication_id = ps->logon->authentication_id;
                 LOG_TRACE("[scm] %s pid=%llu account=%u command=%s", run_as ? "RunAs" : "service",
                           (unsigned long long)pid, account, narrow(cmdline).c_str());

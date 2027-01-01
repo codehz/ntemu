@@ -10,6 +10,9 @@ API BOOL ProcessIdToSessionId(DWORD, DWORD*);
 API DWORD WTSGetActiveConsoleSessionId(void);
 API BOOL OpenProcessToken(HANDLE, DWORD, HANDLE*);
 API BOOL GetTokenInformation(HANDLE, DWORD, void*, DWORD, DWORD*);
+API HANDLE LoadLibraryA(const char*);
+API DWORD GetLengthSid(void*);
+API void SetLastError(DWORD);
 ULONG_PTR __readgsqword(DWORD);
 #pragma intrinsic(__readgsqword)
 API BOOL StartServiceCtrlDispatcherW(Entry*);
@@ -107,6 +110,63 @@ static void check_session(void) {
     if (!CloseHandle(token)) fail("service_pe: close token failed\n", GetLastError());
 }
 
+static void check_console_token(void) {
+    typedef BOOL (__stdcall *QueryUserToken)(DWORD, HANDLE*);
+    typedef DWORD (__stdcall *QueryObject)(HANDLE, DWORD, void*, DWORD, DWORD*);
+    HANDLE dll = LoadLibraryA("WTSAPI32.DLL");
+    if (!dll) fail("service_pe: load WTSAPI32.DLL\n", GetLastError());
+    QueryUserToken query = (QueryUserToken)GetProcAddress(dll, "WTSQueryUserToken");
+    if (!query) fail("service_pe: missing WTSQueryUserToken\n", GetLastError());
+    QueryObject object = (QueryObject)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueryObject");
+    if (!object) fail("service_pe: missing NtQueryObject\n", GetLastError());
+
+    DWORD active = WTSGetActiveConsoleSessionId(), size;
+    HANDLE token = 0;
+    if (!query(active, &token) || !token || token == INVALID_HANDLE_VALUE)
+        fail("service_pe: WTSQueryUserToken(active)\n", GetLastError());
+    DWORD basic[14];
+    DWORD status = object(token, 0 /* ObjectBasicInformation */, basic, sizeof(basic), &size);
+    if (status) fail("service_pe: WTS NtQueryObject\n", status);
+    // CreateProcessAsUser requires TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY.
+    const DWORD required = 1 | 2 | 8;
+    if ((basic[1] & required) != required) fail("service_pe: WTS GrantedAccess\n", basic[1]);
+    DWORD type = 0, session = ~0u;
+    if (!GetTokenInformation(token, 8 /* TokenType */, &type, sizeof(type), &size))
+        fail("service_pe: WTS TokenType\n", GetLastError());
+    if (size != sizeof(type) || type != 1 /* TokenPrimary */) fail("service_pe: not primary\n", type);
+    if (!GetTokenInformation(token, 12 /* TokenSessionId */, &session, sizeof(session), &size))
+        fail("service_pe: WTS TokenSessionId\n", GetLastError());
+    if (size != sizeof(session) || session != active) fail("service_pe: wrong WTS session\n", session);
+
+    struct { BYTE* sid; DWORD attributes; BYTE storage[72]; } user;
+    ULONG_PTR stats[7];
+    if (!GetTokenInformation(token, 1 /* TokenUser */, &user, sizeof(user), &size))
+        fail("service_pe: WTS TokenUser\n", GetLastError());
+    if (!GetTokenInformation(token, 10 /* TokenStatistics */, stats, sizeof(stats), &size))
+        fail("service_pe: WTS TokenStatistics\n", GetLastError());
+    if (size != sizeof(stats) || !stats[1]) fail("service_pe: missing WTS logon ID\n", size);
+    if (!CloseHandle(token)) fail("service_pe: close WTS token\n", GetLastError());
+    SetLastError(0);
+    if (GetTokenInformation(token, 8, &type, sizeof(type), &size) || GetLastError() != 6)
+        fail("service_pe: expected ERROR_INVALID_HANDLE after close\n", GetLastError());
+    token = 0;
+    SetLastError(0);
+    if (query(0x12345678, &token) || token || !GetLastError())
+        fail("service_pe: invalid WTS session\n", GetLastError());
+
+    // Publish only values, never guest pointers or token handles, before SERVICE_RUNNING.
+    struct { ULONG_PTR auth_id; DWORD pid; BYTE sid[68]; } logon;
+    test_zero(&logon, sizeof(logon));
+    logon.auth_id = stats[1]; // TOKEN_STATISTICS: TokenId followed by the logon LUID.
+    logon.pid = GetCurrentProcessId();
+    DWORD length = GetLengthSid(user.sid);
+    if (length < 8 || length > sizeof(logon.sid)) fail("service_pe: WTS SID length\n", length);
+    for (DWORD i = 0; i < length; ++i) logon.sid[i] = user.sid[i];
+    HANDLE file = CreateFileA("C:\\service.logon", 0x40000000, 0, 0, 3, 0, 0);
+    if (file == INVALID_HANDLE_VALUE || !WriteFile(file, &logon, sizeof(logon), &size, 0) ||
+        size != sizeof(logon) || !CloseHandle(file)) fail("service_pe: write WTS logon\n", GetLastError());
+}
+
 static void __stdcall service_main(DWORD argc, WORD** argv) {
     (void)argc;
     (void)argv;
@@ -116,6 +176,7 @@ static void __stdcall service_main(DWORD argc, WORD** argv) {
     if (!registration) fail("service_pe: RegisterServiceCtrlHandlerExW failed\n", GetLastError());
     report(START_PENDING, 0, "service_pe: START_PENDING failed\n");
     check_session();
+    if (service_type == SERVICE_WIN32_OWN_PROCESS) check_console_token();
     // A service child is not an SCM launch. It inherits both the primary
     // token and this environment change, rather than a fresh service block.
     struct STARTUPINFOA si;

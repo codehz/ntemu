@@ -20,7 +20,7 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `LSASSPIRPC`、`LSAPOLICYLOOKUP`、`LSARPC_ENDPOINT`、`SAMSS LPC` | `lsass.exe` | 本地登录、SSPI、策略和 SAM；不提供域控制器 |
 | `EPMAPPER` | RpcSs 与 RpcEptMapper 的共享宿主 | 本地 RPC 登记、解析和 COM 对象解析 |
 | `actkernel` | DcomLaunch | 按 `LocalServer32` 启动桌面用户的进程外 COM 服务端 |
-| `LSMApi` | LSM（Local Session Manager） | 本地会话管理；协议 46，需重新提取包含 `lsm.dll`、`sysntfy.dll` 和 `wmsgapi.dll` 的安装根并使用新实例 |
+| `LSMApi` | LSM（Local Session Manager） | 本地会话管理；协议 47，需重新提取包含 `lsm.dll`、`sysntfy.dll` 和 `wmsgapi.dll` 的安装根并使用新实例 |
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
 
@@ -32,7 +32,9 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `guest.com_local.cold` 不预启动进程。客户端在实例注册表 `HKLM\Software\Classes\CLSID` 下写入带引号的 `LocalServer32` 路径，首次激活由原版 DcomLaunch 启动服务端，再次激活复用该进程。默认使用当前控制台的桌面调用者身份，不支持从 AppContainer 冷启动桌面服务器。
 
-`guest.com_local.runas` 和 `guest.com_local.runas-network` 用 `AppID\RunAs` 配置 `NT AUTHORITY\LocalService` 或 `NT AUTHORITY\NetworkService`。这类 `LocalServer32` 是 Session 0 的普通进程，不需要创建 SCM 服务。`guest.com_local.runas-missing` 验证不存在的账户返回 `CO_E_RUNAS_LOGON_FAILURE`。未支持 `Interactive User` 的会话令牌查询及指定用户名、密码的启动。
+`guest.com_local.runas` 和 `guest.com_local.runas-network` 用 `AppID\RunAs` 配置 `NT AUTHORITY\LocalService` 或 `NT AUTHORITY\NetworkService`。这类 `LocalServer32` 是 Session 0 的普通进程，不需要创建 SCM 服务。`guest.com_local.runas-missing` 验证不存在的账户返回 `CO_E_RUNAS_LOGON_FAILURE`。不支持指定用户名、密码的启动。
+
+`guest.service_pe` 从具备 `SeTcbPrivilege` 的 LocalSystem 服务查询 `WTSQueryUserToken`，与桌面客户端核对用户 SID 和登录 LUID；普通桌面调用者不能取得该令牌。`guest.com_local.runas-interactive` 验证 `AppID\RunAs="Interactive User"` 在已登录的控制台会话启动并复用进程。
 
 `guest.com_local.restricted` 和 `guest.com_local.restricted_service` 使用 `CreateRestrictedToken` 创建写受限客户端。冷启动的 `LocalServer32` 进程保留调用者的限制 SID，客户端和服务端均可读取但不能写入 `HKCU\Software`。激活服务时，服务仍以 SCM 配置的账户运行，客户端调用前后的写入限制不变。
 
