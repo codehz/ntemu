@@ -137,6 +137,7 @@ template<bool B = false> struct CreateProcess {
     Field<B, std::vector<InheritedHandle>> inherited;
     Console<B> console;
     std::optional<ChildFilter> filter;
+    DefaultDacl default_dacl{};
 };
 template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.wstr(r.image);
@@ -146,6 +147,7 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.w32(r.flags);
     encode(o, r.inherited);
     encode(o, r.console);
+    restrictions_wire::put_dacl(o, r.default_dacl);
     o.w8(r.filter.has_value());
     if (r.filter) {
         const auto& f = *r.filter;
@@ -164,6 +166,7 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     r.flags = i.r32();
     decode(i, r.inherited);
     decode(i, r.console);
+    r.default_dacl = restrictions_wire::get_dacl(i);
     auto filtered = i.r8();
     if (!filtered) return;
     auto& f = r.filter.emplace();
@@ -193,6 +196,7 @@ template<bool B = false> struct AttachReply {
     u32 account = 0;
     bool has_logon = false;
     LogonToken logon{};
+    DefaultDacl default_dacl{};
 };
 template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     encode(o, r.ids);
@@ -213,6 +217,7 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     o.w32(r.account);
     o.w8(r.has_logon ? 1 : 0);
     encode(o, r.logon);
+    restrictions_wire::put_dacl(o, r.default_dacl);
 }
 inline void decode(BufIn& i, AttachReply<>& r) {
     decode(i, r.ids);
@@ -233,6 +238,7 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     r.account = i.r32();
     r.has_logon = i.r8() != 0;
     decode(i, r.logon);
+    r.default_dacl = restrictions_wire::get_dacl(i);
 }
 
 template<bool B = false> struct AttachProcess {

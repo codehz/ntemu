@@ -11,6 +11,7 @@ namespace nt {
 struct ChildFilter {
     u32 groups, available_groups, privileges, available_privileges;
     TokenRestrictions restrictions;
+    DefaultDacl default_dacl{};
 };
 
 // Fixed-size token projection for a local account. No guest pointers or

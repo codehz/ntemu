@@ -213,6 +213,10 @@ View subject_sid(const Subject& subject) {
     return subject.system ? View(kLocalSystemSid) : profile_sid();
 }
 
+bool valid_dacl(View acl) {
+    return acl.size() >= 8 && get<u16>(acl, 2) == acl.size() && acl_valid(acl, true);
+}
+
 bool valid_security(const Bytes& v) {
     SD sd;
     return parse(v, sd);
@@ -241,7 +245,7 @@ const Bytes& default_file_security() {
     return descriptor;
 }
 
-NTSTATUS create_event_security(View owner, Bytes& v, bool notification) {
+NTSTATUS create_event_security(View owner, Bytes& v, bool notification, const DefaultDacl& fallback) {
     SD sd;
     if (!v.empty() && !parse(v, sd)) return invalid_sd;
     if (sd.control & 16) return st::PRIVILEGE_NOT_HELD;
@@ -251,8 +255,13 @@ NTSTATUS create_event_security(View owner, Bytes& v, bool notification) {
     if (!ok(s)) return s;
     Bytes acl;
     if (!(sd.control & present)) {
-        acl = default_acl(owner, event_mapping.all, notification ? 0x120001 : 0);
-        sd.dacl = acl;
+        if (fallback) {
+            if (!valid_dacl(*fallback)) return invalid_acl;
+            sd.dacl = *fallback;
+        } else {
+            acl = default_acl(owner, event_mapping.all, notification ? 0x120001 : 0);
+            sd.dacl = acl;
+        }
         sd.control |= present;
     }
     v = pack(sd);
@@ -425,8 +434,13 @@ static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Byt
         }
     }
     if (!(sd.control & present)) {
-        acl = default_acl(user, child == Child::Key ? key_mapping.all : file_mapping.all);
-        sd.dacl = acl;
+        if (subject.default_dacl) {
+            if (!valid_dacl(*subject.default_dacl)) return invalid_acl;
+            sd.dacl = *subject.default_dacl;
+        } else {
+            acl = default_acl(user, child == Child::Key ? key_mapping.all : file_mapping.all);
+            sd.dacl = acl;
+        }
         sd.control |= present;
     }
     out = pack(sd);

@@ -163,6 +163,7 @@ struct Process : Object {
     u32 session_id = 0;
     u64 authentication_id = 0;
     std::shared_ptr<const LogonToken> logon;
+    DefaultDacl default_dacl{};
     u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
@@ -274,6 +275,7 @@ struct Token : Object {
         u32 available_privileges = (1u << 23) | (1u << 9);  // also SeTakeOwnershipPrivilege
         std::array<u8, 32> service_sid{};
         TokenRestrictions restrictions{};
+        DefaultDacl default_dacl{};
     } state;
     std::mutex mu;
     State snapshot() {

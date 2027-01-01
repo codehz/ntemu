@@ -22,6 +22,7 @@ NameInfo KernelClient::create_event(const std::u16string& name, bool manual, boo
     o.w8(manual ? 1 : 0);
     o.w8(initial ? 1 : 0);
     o.w32(flags);
+    restrictions_wire::put_dacl(o, cm::effective_subject().default_dacl);
     if (o.b.size() + security.size() > proto::kMaxMessage - 8) {
         NameInfo invalid{};
         invalid.status = st::INVALID_PARAMETER;

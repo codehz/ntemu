@@ -18,6 +18,7 @@ struct Subject {
     u8 service_account = 0;
     std::array<u8, 32> service_sid{};
     TokenRestrictions restrictions{};
+    DefaultDacl default_dacl{};
 };
 
 using NameView = std::u16string_view;

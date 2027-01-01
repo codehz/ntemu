@@ -82,6 +82,7 @@ bool encode(Packet& packet, const Request& r, Subject subject) {
     if (subject.service_account) out.raw(subject.service_sid.data(), subject.service_sid.size());
     if (!subject.restrictions.valid()) return false;
     restrictions_wire::put(out, subject.restrictions);
+    restrictions_wire::put_dacl(out, subject.default_dacl);
     out.wstr(r.name);
     out.wstr(r.class_name);
     put_data(out, r.data);
@@ -110,6 +111,7 @@ bool decode(proto::BufIn& in, int& fd, Request& r) {
         for (auto& byte : r.subject.service_sid) byte = in.r8();
     }
     if (!restrictions_wire::get(in, r.subject.restrictions)) return false;
+    r.subject.default_dacl = restrictions_wire::get_dacl(in);
     r.name = in.rstr();
     r.class_name = in.rstr();
     get_data(in, r.data);

@@ -76,7 +76,7 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 23; // Filtered child tokens and subject restrictions.
+constexpr u32 kProtocolVersion = 24; // Default DACL on process and object creation.
 constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
 constexpr size_t kMaxServiceStates = 256;
 constexpr size_t kMaxServiceStateSubscriptions = 1024;
@@ -103,7 +103,7 @@ enum class Op : u32 {
     ReleaseObject = 9,
     CreateDirectory = 10,
     ListDirectory = 11,
-    CreateEvent = 12, // name, manual, initial, flags, optional self-relative SD
+    CreateEvent = 12, // name, manual, initial, flags, default DACL, optional self-relative SD
     CreateMutant = 17,
     CreateSemaphore = 20,
     CreateSection = 24,

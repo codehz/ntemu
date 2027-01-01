@@ -190,7 +190,7 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter) {
             original.service_sid != state.service_sid || original.integrity != state.integrity ||
             original.mandatory_policy != state.mandatory_policy) return st::ACCESS_DENIED;
         filter = ChildFilter{state.groups, state.available_groups, state.privileges,
-                             state.available_privileges, state.restrictions};
+                             state.available_privileges, state.restrictions, state.default_dacl};
     }
     return st::SUCCESS;
 }

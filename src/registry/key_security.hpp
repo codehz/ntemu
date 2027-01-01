@@ -22,13 +22,16 @@ struct Mapping { u32 read, write, execute, all; };
 inline constexpr Mapping file_mapping{0x120089, 0x120116, 0x1200a0, 0x1f01ff};
 inline constexpr Mapping event_mapping{0x20001, 0x20002, 0x120000, 0x1f0003};
 u32 map_access(u32 mask, Mapping mapping);
-NTSTATUS create_event_security(std::span<const u8> owner, std::vector<u8>& sd, bool notification = false);
+NTSTATUS create_event_security(std::span<const u8> owner, std::vector<u8>& sd, bool notification = false,
+                               const DefaultDacl& fallback = {});
 const std::vector<u8>& default_file_security();
 NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, const Subject& subject, Mapping mapping,
                       std::span<const u8> user = profile_sid());
 NTSTATUS create_file_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
                               std::vector<u8>& out, const Subject& subject, bool directory);
 inline constexpr NTSTATUS invalid_sd = 0xc0000079;
+inline constexpr NTSTATUS invalid_acl = 0xc0000077;
+bool valid_dacl(std::span<const u8> acl);
 bool valid_security(const std::vector<u8>& sd);
 NTSTATUS capture_security(u64 address, std::vector<u8>& out);
 NTSTATUS single_allow_sid(const std::vector<u8>& sd, u32 required, std::vector<u8>& sid);

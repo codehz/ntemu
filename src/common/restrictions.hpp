@@ -4,7 +4,14 @@
 #include <cstring>
 #include <span>
 
+#include <memory>
+#include <vector>
+
 namespace nt {
+// An absent override uses the account default. An empty ACL still has an
+// eight-byte ACL header and denies access; it is not a null DACL.
+using DefaultDacl = std::shared_ptr<const std::vector<u8>>;
+
 // Packed restricting SIDs, independent of the normal group list. This value
 // crosses the broker boundary; no guest pointers or allocated state.
 struct TokenRestrictions {

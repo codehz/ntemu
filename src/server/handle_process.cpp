@@ -672,7 +672,11 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             } else {
                 req = wire::request<wire::CreateProcess<>>(in, in_fd);
             }
-            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter] = req;
+            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl] = req;
+            if (default_dacl && !cm::valid_dacl(*default_dacl)) {
+                reply_status(conn, cm::invalid_acl);
+                break;
+            }
             if (!in.ok || conn.pid == 0 || image.empty()) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
@@ -805,6 +809,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                           narrow(cmdline).c_str());
             } else {
                 ps->logon = std::move(child_logon);
+                ps->default_dacl = std::move(default_dacl);
                 ps->authentication_id = parent->second->authentication_id;
                 ps->identity = parent->second->identity;
                 ps->account = parent->second->account;
@@ -1048,7 +1053,8 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
                  ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
-                service != services.end(), ps.account, ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{}});
+                service != services.end(), ps.account, ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{},
+                ps.default_dacl});
             reply(conn, o);
             break;
         }

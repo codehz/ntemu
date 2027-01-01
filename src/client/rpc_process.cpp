@@ -255,6 +255,7 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
     wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, flags, inherited,
         {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
     if (filter) request.filter = *filter;
+    request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
     auto r = typed_call(request);
     CreateProcessInfo out;
     auto& b = r.body;
@@ -437,6 +438,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.managed_service = b.managed_service;
     out.account = b.account;
     if (b.has_logon) out.logon = std::make_shared<const LogonToken>(b.logon);
+    out.default_dacl = std::move(b.default_dacl);
     return out;
 }
 

@@ -41,6 +41,7 @@ struct ProcIds {
     NTSTATUS status = 0;
     u64 pid = 0, tid = 0, proc_obj = 0, thread_obj = 0, auth = 0;
     std::shared_ptr<const LogonToken> logon;
+    DefaultDacl default_dacl{};
 };
 
 struct ProcessInfo {
@@ -76,6 +77,7 @@ struct AttachProcessInfo {
     u32 console_group = 0;
     u64 std_handle[3] = {};
     std::shared_ptr<const LogonToken> logon;
+    DefaultDacl default_dacl{};
 };
 
 struct ProcessStateInfo {

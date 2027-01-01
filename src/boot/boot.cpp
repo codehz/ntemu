@@ -420,6 +420,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     proc_ptr->session_id = ids.session_id;
     proc_ptr->authentication_id = ids.authentication_id;
     proc_ptr->logon = ids.logon;
+    proc_ptr->default_dacl = ids.default_dacl;
     proc_ptr->account = g_config.account;
     proc_ptr->parent_pid = parent_pid;
     proc_ptr->host_pid = static_cast<u64>(::getpid());
@@ -784,6 +785,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     ids.thread_obj = ap.thread_obj;
     ids.auth = ap.auth;
     ids.logon = std::move(ap.logon);
+    ids.default_dacl = std::move(ap.default_dacl);
     g_config.local_system = ap.local_system;
     g_config.account = ap.account;
     BootSpec spec;

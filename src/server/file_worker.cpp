@@ -361,6 +361,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         in.r32(); // file attributes
         j.subject = {in.r32(), in.r32()};
         if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
+        j.subject.default_dacl = restrictions_wire::get_dacl(in);
         if (j.host.empty()) s = st::INVALID_PARAMETER;
         if (in.ok) j.supplied.assign(in.p + in.at, in.p + in.n);
     } else {

@@ -321,6 +321,7 @@ struct ProcState {
     std::vector<u8> identity;
     u64 authentication_id = 0;
     std::shared_ptr<const LogonToken> logon;
+    DefaultDacl default_dacl{};
     u32 account = 0; // Builtin service account RID (18/19/20); 0 = logon-backed.
     int epoch_fd = -1;
     u64* handle_epoch = nullptr;

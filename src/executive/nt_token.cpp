@@ -62,9 +62,12 @@ std::shared_ptr<Token> current_primary_token() {
             // LSASS logon session and logon SID with its parent.
             auto primary = *owner->logon;
             primary.token_id = id;
-            return make_logon_token(primary, owner->session_id);
+            auto t = make_logon_token(primary, owner->session_id);
+            t->state.default_dacl = owner->default_dacl;
+            return t;
         }
         auto t = std::make_shared<Token>(id);
+        t->state.default_dacl = owner->default_dacl;
         t->session_id = owner->session_id;
         t->authentication_id = owner->authentication_id;
         t->user_sid_len = sizeof(kLocalSystemSid);
@@ -87,7 +90,7 @@ static cm::Subject subject_of(Token& token) {
                          !std::memcmp(token.user_sid, kLocalSystemSid, 8);
     const u8 account = builtin && (token.user_sid[8] == 19 || token.user_sid[8] == 20) ? token.user_sid[8] : 0;
     return {state.groups, state.privileges, builtin && !std::memcmp(token.user_sid, kLocalSystemSid, 12),
-            (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions};
+            (u64(parts[0]) << 32) | parts[1], account, state.service_sid, state.restrictions, state.default_dacl};
 }
 
 cm::Subject cm::effective_subject() {
@@ -258,6 +261,7 @@ static NTSTATUS put_sid_info(u64 buf, u32 len, u32* ret, const u8* sid, size_t s
     u32 need = static_cast<u32>(header + sid_len);
     if (ret) *ret = need;
     if (len < need) return st::BUFFER_TOO_SMALL;
+    if (!AddressSpace::get().writable(buf, need)) return st::ACCESS_VIOLATION;
     std::memset(gp<void>(buf), 0, header);
     *gp<u64>(buf) = buf + header;
     if (with_attributes) *gp<u32>(buf + 8) = attrs;
@@ -318,7 +322,9 @@ NTSYS(NtQueryInformationToken) {
         case 4:  // TokenOwner
         case 5:  // TokenPrimaryGroup
             return put_sid_info(buf, len, ret, tok->user_sid, tok->user_sid_len, 0, false, 8);
-        case 6: { // TokenDefaultDacl: one GENERIC_ALL ACE for the token user.
+        case 6: { // TokenDefaultDacl
+            if (auto dacl = tok->snapshot().default_dacl)
+                return put_sid_info(buf, len, ret, dacl->data(), dacl->size(), 0, false, 8);
             u8 acl[16 + sizeof(tok->user_sid)] = {2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10};
             acl[2] = 16 + tok->user_sid_len;
             acl[10] = 8 + tok->user_sid_len;
@@ -393,6 +399,23 @@ NTSYS(NtSetInformationToken) {
     auto cls = c.arg32(1);
     auto tok = token_of(c.arg(0), s, cls == 12 || cls == 14 ? 0x100 : 0x80);
     if (!tok) return s;
+    if (cls == 6) { // TOKEN_DEFAULT_DACL contains a pointer, not an inline ACL.
+        if (c.arg32(3) < sizeof(u64)) return st::INFO_LENGTH_MISMATCH;
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(c.arg(2), sizeof(u64))) return st::ACCESS_VIOLATION;
+        const auto ptr = *gp<u64>(c.arg(2));
+        if (!ptr || tok->server_obj) return st::NOT_SUPPORTED;
+        if (!vm.readable(ptr, 8)) return st::ACCESS_VIOLATION;
+        const auto size = *gp<u16>(ptr + 2);
+        if (size < 8) return cm::invalid_acl;
+        if (!vm.readable(ptr, size)) return st::ACCESS_VIOLATION;
+        auto acl = std::make_shared<const std::vector<u8>>(gp<u8>(ptr), gp<u8>(ptr) + size);
+        if (!cm::valid_dacl(*acl)) return cm::invalid_acl;
+        std::lock_guard lock(tok->mu);
+        tok->state.default_dacl = std::move(acl);
+        tok->modified_id = client().allocate_luid();
+        return st::SUCCESS;
+    }
     if (cls == 16) {
         if (!(cm::effective_subject().privileges & (1u << 7))) return st::PRIVILEGE_NOT_HELD;
         // A zero-length list inherits the machine policy. Nonempty

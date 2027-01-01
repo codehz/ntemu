@@ -27,6 +27,7 @@ FileInfo KernelClient::open_file(const std::string& host_path, const std::u16str
     o.w32(subject.groups);
     o.w32(subject.privileges);
     restrictions_wire::put(o, subject.restrictions);
+    restrictions_wire::put_dacl(o, subject.default_dacl);
     if (!security.empty()) o.raw(security.data(), security.size());
     std::vector<u8> rsp;
     int rfd = -1;

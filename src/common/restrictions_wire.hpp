@@ -5,6 +5,23 @@
 
 namespace nt::restrictions_wire {
 
+inline void put_dacl(proto::BufOut& out, const DefaultDacl& acl) {
+    out.w32(acl ? acl->size() : 0);
+    if (acl) out.raw(acl->data(), acl->size());
+}
+
+inline DefaultDacl get_dacl(proto::BufIn& in) {
+    const auto size = in.r32();
+    if (!size) return {};
+    if (!in.ok || size < 8 || size > 0xffff || size > in.n - in.at) {
+        in.ok = false;
+        return {};
+    }
+    const auto* bytes = in.p + in.at;
+    in.at += size;
+    return std::make_shared<const std::vector<u8>>(bytes, bytes + size);
+}
+
 // Compact subject-restriction codec shared by the file, sync and registry
 // wire protocols. Unfiltered subjects cost one zero byte; filtered subjects
 // carry the deny mask, write-only flag and packed restricting SIDs.

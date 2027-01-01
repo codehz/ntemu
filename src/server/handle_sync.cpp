@@ -46,6 +46,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
             bool manual = in.r8() != 0;
             bool initial = in.r8() != 0;
             u32 flags = in.r32();
+            auto dacl = restrictions_wire::get_dacl(in);
             close_in_fd();
             if (!in.ok || conn.pid == 0) {
                 reply_status(conn, st::INVALID_PARAMETER);
@@ -57,7 +58,7 @@ void Server::handle_sync(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             std::vector<u8> supplied(in.p + in.at, in.p + in.n);
-            s = cm::create_event_security(it->second->identity, supplied);
+            s = cm::create_event_security(it->second->identity, supplied, false, dacl);
             if (!ok(s)) {
                 reply_status(conn, s);
                 break;
