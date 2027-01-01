@@ -245,7 +245,7 @@ Bytes namespace_key_security() {
     // Namespace containers are readable; individual hives retain their
     // image ACLs. This ACE does not propagate to children.
     const auto profile = profile_sid();
-    return pack({present, profile, profile, {}, default_acl(profile, key_mapping.all, key_mapping.read)});
+    return pack({present, profile, profile, {}, default_acl(profile, key_mapping.all, key_mapping.read, 0, all_restricted)});
 }
 
 Bytes service_profile_security(View owner) {

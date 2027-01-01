@@ -680,7 +680,13 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (sender.owner != io.context || !ss.procs.contains(sender.owner)) return st::ACCESS_DENIED;
         const auto& source = *ss.procs.at(sender.owner);
         const auto& target = *ss.procs.at(c.pid);
-        const u32 level = request->second.security_level;
+        u32 level = request->second.security_level;
+        // A sandboxed child can identify a pending call from its creator.
+        // Never confer the creator's impersonation authority or a process
+        // handle, even if the connection offered SecurityImpersonation.
+        if (!io.flags && target.package_objects[0] && target.proc->parent_pid == sender.owner &&
+            source.logon && target.logon && source.authentication_id == target.authentication_id &&
+            sender.security_level == 2 && level == 2) level = 1;
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
         // Identification is limited to a live request on the verified

@@ -36,6 +36,20 @@ int main() {
         tree.apply(batch);
         return reply.key.id;
     };
+    {
+        auto open = request(Command::Open, 0, u"\\Registry\\Machine");
+        open.subject.service_account = 19;
+        open.subject.integrity = 0x1000;
+        open.subject.restrictions.filtered = true;
+        open.subject.restrictions.package.package_sid = {1,8,0,0,0,0,0,15,2,0,0,0,27};
+        open.access = 0x20019;
+        read(open);
+        open.access = 4;
+        CHECK(tree.read(open, reply) == st::ACCESS_DENIED);
+        open.name = u"\\Registry\\User\\S-1-5-19\\Software";
+        open.access = 1;
+        CHECK(tree.read(open, reply) == st::ACCESS_DENIED);
+    }
     for (u8 rid : {19, 20}) {
         auto open = request(Command::Open, 0, rid == 19 ? u"\\Registry\\User\\S-1-5-19\\Software"
                                                        : u"\\Registry\\User\\S-1-5-20\\Software");
