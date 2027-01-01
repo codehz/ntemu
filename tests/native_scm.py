@@ -71,6 +71,10 @@ with tempfile.TemporaryDirectory() as tmp:
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
+        with runtime(instance, env=dict(env, NTEMU_THEME='native')):
+            status('Themes')
+            subprocess.run([*command, '--log', '0', fixture('user_theme'), '--registered'],
+                           env=env, check=True, timeout=10)
         # Keep the full image: system services may have active dependents.
         server = boots.enter_context(runtime(instance, env=env))
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)

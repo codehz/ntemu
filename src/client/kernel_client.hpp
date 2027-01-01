@@ -194,7 +194,7 @@ public:
     ProcIds new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline);
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
-    NTSTATUS query_service_token(u64 proc_obj, LogonToken& data);
+    NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data);
     bool spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error);
     NTSTATUS set_console(const std::string& sock);
     NTSTATUS get_console(u64 pid, std::string& sock);

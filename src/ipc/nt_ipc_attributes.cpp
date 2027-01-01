@@ -404,6 +404,8 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, AsyncSend* async) {
                 if (token->logon_reference && !token->state.restrictions.filtered)
                     io.context = *token->logon_reference | (1ull << 63);
             }
+            // Unknown impersonation must not look like a primary-only sender.
+            if (!io.context) io.context = UINT64_MAX;
         }
     }
     if (port && (a.valid & kContext)) {

@@ -246,11 +246,12 @@ static NTSTATUS open_process_token(u64 h, u32 access, u32 attrs, u64 out) {
     if (!(entry.access & 0x1400)) return st::ACCESS_DENIED; // QUERY_INFORMATION or QUERY_LIMITED_INFORMATION
     if (entry.obj.get() == &process()) return open_token(out, access, attrs, current_primary_token());
 
-    // Accept only TOKEN_QUERY and optional READ_CONTROL, never MAXIMUM_ALLOWED
-    // or rights silently stripped by token_access. Don't act for an RPC client.
-    if ((access & ~0x20008u) || !(access & 8) || thread_ref()->impersonation.load()) return st::ACCESS_DENIED;
+    // The broker checks the caller, target and requested grant. A dynamic
+    // ALPC caller can offer impersonation rights; never expand generic masks.
+    if (((access & ~0x20008u) && access != 0xe) || !(access & 8) || thread_ref()->impersonation.load())
+        return st::ACCESS_DENIED;
     LogonToken data;
-    auto s = client().query_service_token(entry.obj->server_obj, data);
+    auto s = client().query_service_token(entry.obj->server_obj, access, data);
     if (!ok(s)) return s;
     // No server object: the snapshot cannot be exported as an issued token.
     return open_token(out, access, attrs, make_logon_token(data, data.session));
@@ -271,7 +272,14 @@ static NTSTATUS open_thread_token(u64 h, u32 access, u32 attrs, u64 out) {
         if (e.obj->type != ObjType::Thread) return st::OBJECT_TYPE_MISMATCH;
         if (!(e.access & 0x840)) return st::ACCESS_DENIED;
         th = std::static_pointer_cast<Thread>(e.obj);
-        if (th->pid != process().pid) return st::NOT_SUPPORTED;
+        if (th->pid != process().pid) {
+            if (access != 0xe || thread_ref()->impersonation.load()) return st::NOT_SUPPORTED;
+            LogonToken data;
+            // Only the absence of impersonation can currently be attested
+            // for a blocked remote sender. Never substitute its primary here.
+            auto status = client().query_service_token(th->server_obj, access, data);
+            return ok(status) ? st::NOT_SUPPORTED : status;
+        }
     }
     auto tok = th->impersonation.load();
     if (!tok) return st::NO_TOKEN;

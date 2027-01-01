@@ -414,8 +414,13 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto type = ss.find_object(it->second.objid)->type;
             if (type == ObjType::Token && (conn.pid != src || (dst != src && !is_authority(src)))) {
-                reply_status(conn, st::ACCESS_DENIED);
-                break;
+                // UXInit passes the logged-in user's handle during its
+                // synchronous notification, not the login process primary.
+                if (dst != conn.pid || options != 2 || !is_logon(src) ||
+                    !theme_request(dst, src) || login_token.lock() != ss.find_object(it->second.objid)) {
+                    reply_status(conn, st::ACCESS_DENIED);
+                    break;
+                }
             }
             if ((type == ObjType::Desktop || type == ObjType::WindowStation) &&
                 source->second->proc->session_id != dest.proc->session_id) {

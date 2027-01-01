@@ -122,6 +122,10 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
         ps->boot_cwd = u"C:\\Windows\\System32\\";
         p->image_path = ps->boot_cwd + (logon ? u"ntlogon.exe" : scm ? u"services.exe" : u"lsass.exe");
         p->command_line = logon ? (provisioning ? u"setup" : u"login") : p->image_path;
+        if (logon && !provisioning) {
+            const char* theme = std::getenv("NTEMU_THEME");
+            if (theme && !std::strcmp(theme, "native")) p->command_line = u"login themes";
+        }
     }
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
     ps->threads[tid] = t;
@@ -566,12 +570,29 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto caller = managed(conn.pid);
             if (!caller || ss.procs.at(conn.pid)->account != 18 || !peer_is(conn, caller->child) || stopping_services())
                 return reply_status(conn, st::ACCESS_DENIED);
-            auto obj = lookup_held(conn, req.process.value, ObjType::Process, s);
-            if (!obj) return reply_status(conn, s);
-            const auto pid = static_cast<Process&>(*obj).pid;
+            auto obj = ss.find_object(req.object.value);
+            if (!obj || !ss.holds_ref(conn.pid, req.object.value)) return reply_status(conn, st::INVALID_HANDLE);
+            bool thread = obj->type == ObjType::Thread;
+            if (!thread && obj->type != ObjType::Process) return reply_status(conn, st::OBJECT_TYPE_MISMATCH);
+            const auto pid = thread ? static_cast<Thread&>(*obj).pid : static_cast<Process&>(*obj).pid;
+            if (req.access == 0xe) {
+                auto it = ss.procs.find(pid);
+                bool impersonating = false;
+                u64 tid = thread ? static_cast<Thread&>(*obj).tid : 0;
+                if (it == ss.procs.end() || it->second->exited || !it->second->logon || !desktop_logon ||
+                    it->second->proc->session_id != ss.sessions.active_console_id ||
+                    it->second->authentication_id != desktop_logon->authentication_id ||
+                    !theme_request(conn.pid, pid, tid, &impersonating)) return reply_status(conn, st::ACCESS_DENIED);
+                if (impersonating) return reply_status(conn, st::NOT_SUPPORTED);
+                if (thread) return reply_status(conn, st::NO_TOKEN);
+                auto out = wire::success(wire::ServiceTokenReply{*it->second->logon});
+                return reply(conn, out);
+            }
+            if (thread || (req.access & ~0x20008u) || !(req.access & 8)) return reply_status(conn, st::ACCESS_DENIED);
             // The system notification subscriber checks the primary (not
             // impersonation) token of the live, supervised login process.
-            if (is_logon(pid) && hosts_service(conn.pid, u"LSM", 18) && desktop_logon) {
+            if (is_logon(pid) && desktop_logon &&
+                (hosts_service(conn.pid, u"LSM", 18) || theme_request(conn.pid, pid))) {
                 auto it = ss.procs.find(pid);
                 if (it == ss.procs.end() || it->second->proc != obj || it->second->exited || !it->second->logon)
                     return reply_status(conn, st::INVALID_HANDLE);

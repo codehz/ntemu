@@ -147,6 +147,7 @@ struct Transaction {
     u64 sender_tid = 0;
     u32 origin = 0;
     u64 interactive_logon = 0;
+    bool impersonating = false;
     u64 message_context = 0;
     u64 exporter = 0;
     lrpc::Interface registration{};
@@ -552,6 +553,23 @@ static const KernelState::Endpoint* pending_sender(const KernelState& state, u64
             return client.get();
     }
     return nullptr;
+}
+
+// A direct ALPC service may open the sending thread and then its process
+// while the synchronous caller is blocked. Never infer authority from a PID
+// or the service account alone, or from an already answered request.
+bool Server::theme_request(u64 service, u64 sender, u64 tid, bool* impersonating) const {
+    if (!hosts_service(service, u"THEMES", 18)) return false;
+    for (const auto& [id, port] : ss.ipc_ports) {
+        if (port->owner != sender || port->role != PortRole::Themes || port->closed) continue;
+        for (const auto& [message, call] : port->requests) {
+            if (call.async || !call.sender_tid || (tid && call.sender_tid != tid)) continue;
+            if (pending_sender(ss, service, message, PortRole::Themes) != port.get()) continue;
+            if (impersonating) *impersonating = call.impersonating;
+            return true;
+        }
+    }
+    return false;
 }
 
 NTSTATUS Server::duplicate_session_token(u64 pid, u32 request, u64 handle, u64& id, u64& luid) {
@@ -1418,6 +1436,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 io.context == (desktop_logon->authentication_id | (1ull << 63)) && hosts_service(peer.owner, u"LSM", 18))
                 t.interactive_logon = desktop_logon->authentication_id;
             t.sender_tid = c.tid;
+            t.impersonating = io.context != 0;
             if (ep.owner == c.pid && io.context <= UINT32_MAX) t.origin = io.context;
             // RpcSs caches the token from its first resolver call. For a
             // nested service lookup, require a new pending call on that very

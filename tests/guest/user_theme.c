@@ -533,7 +533,7 @@ void mainCRTStartup(void) {
         ++arg;
     }
     while (*arg == ' ' || *arg == '\t') ++arg;
-    if (!lstrcmpA(arg, "--service")) {
+    if (!lstrcmpA(arg, "--service") || !lstrcmpA(arg, "--registered")) {
         // Win11 UxTheme #1 sends request 1. Unlike the change-number query,
         // this cannot succeed by reading the session's control section.
         DWORD (*query)(void) = GetProcAddress(GetModuleHandleA("uxtheme.dll"), (const char*)1);
@@ -541,7 +541,9 @@ void mainCRTStartup(void) {
         // Classic desktop: no UXInit registration, so the service replies
         // STATUS_UNSUCCESSFUL. An absent port returns 0x8007041d instead.
         DWORD flags = query();
-        CHECK(!flags && GetLastError() == 0xd0000001);
+        DWORD error = GetLastError();
+        if (!lstrcmpA(arg, "--registered")) CHECK(flags == 3 && !error);
+        else CHECK(!flags && error == 0xd0000001);
         ExitProcess(0);
     }
     if (!lstrcmpA(arg, "--app-preference")) app_preference();

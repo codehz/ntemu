@@ -76,10 +76,11 @@ inline void decode(BufIn& i, ServiceTokenReply& r) { decode(i, r.logon); }
 struct QueryServiceToken {
     static constexpr Op op = Op::QueryServiceToken;
     using Reply = ServiceTokenReply;
-    ObjectId process;
+    ObjectId object;
+    u32 access;
 };
-inline void encode(BufOut& o, const QueryServiceToken& r) { o.w64(r.process.value); }
-inline void decode(BufIn& i, QueryServiceToken& r) { r.process = ObjectId{i.r64()}; }
+inline void encode(BufOut& o, const QueryServiceToken& r) { o.w64(r.object.value); o.w32(r.access); }
+inline void decode(BufIn& i, QueryServiceToken& r) { r.object = ObjectId{i.r64()}; r.access = i.r32(); }
 
 template<bool B = false> struct NewReply {
     ProcessIds ids;

@@ -157,9 +157,18 @@ NTSYS(NtDuplicateObject) {
         ? source.access : desired_access;
     if ((options & kNoUpgrade) && (!source_real_handle || (access & ~source.access))) return st::ACCESS_DENIED;
     if (!(options & kSameAccess) && !duplicate_access(obj->type, source.access, access)) {
-        if (obj->type != ObjType::Directory) return st::ACCESS_DENIED;
-        status = client().check_object_access(obj->server_obj, desired_access, access);
-        if (!ok(status)) return status;
+        if (obj->type == ObjType::Process && access == 0x100000) {
+            // A local wait-only duplicate can get a fresh process grant.
+            // Reopen by PID, but never accept a reused PID or NO_UPGRADE.
+            auto fresh = client().open_process(static_cast<Process&>(*obj).pid);
+            if (!ok(fresh.status)) return fresh.status;
+            client().release_object(fresh.objid);
+            if (fresh.objid != obj->server_obj) return st::ACCESS_DENIED;
+        } else {
+            if (obj->type != ObjType::Directory) return st::ACCESS_DENIED;
+            status = client().check_object_access(obj->server_obj, desired_access, access);
+            if (!ok(status)) return status;
+        }
     }
     if (target_out && !AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
 

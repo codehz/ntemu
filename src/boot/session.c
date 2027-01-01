@@ -44,6 +44,21 @@ static DWORD notify(RPC_BINDING_HANDLE binding, DWORD method, DWORD session) {
     return error;
 }
 
+// UXInit owns the console's ThemeSection and watches ThemesStartEvent for
+// the lifetime of the login process. The create callbacks run as SYSTEM.
+static HMODULE create_themes(void) {
+    if (lstrcmpW(GetCommandLineW(), L"login themes")) return NULL;
+    HMODULE module = LoadLibraryExW(L"UXInit.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) return NULL;
+    typedef void (WINAPI *Create)(void);
+    Create early = (Create)GetProcAddress(module, "ThemesOnEarlyCreateSession");
+    Create create = (Create)GetProcAddress(module, "ThemesOnCreateSession");
+    if (!early || !create) return NULL;
+    early();
+    create();
+    return module;
+}
+
 DWORD notify_session(HANDLE user) {
     static const char object[16] = "termsrv";
     DWORD session;
@@ -54,10 +69,16 @@ DWORD notify_session(HANDLE user) {
     error = RpcBindingSetObject(binding, (UUID*)object);
     if (!error) error = RpcEpResolveBinding(binding, &subscriber);
     if (!error) error = notify(binding, 1, session);
+    HMODULE themes = error ? NULL : create_themes();
     if (!error) {
         if (!ImpersonateLoggedOnUser(user)) error = GetLastError();
         else {
             error = notify(binding, 4, session);
+            if (!error && themes) {
+                typedef void (WINAPI *Logon)(DWORD);
+                Logon logon = (Logon)GetProcAddress(themes, "ThemesOnLogon");
+                if (logon) logon(0);
+            }
             if (!RevertToSelf()) ExitProcess(1);
         }
     }
