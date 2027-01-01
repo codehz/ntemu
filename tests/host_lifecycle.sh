@@ -101,7 +101,9 @@ def counts():
 def settle():
     start = time.monotonic()
     previous = None
-    for step in range(31):
+    # Server shutdown includes idle grace, a 2s service deadline and two
+    # 500ms host deadlines. Require two consecutive empty samples after it.
+    for step in range(41):
         time.sleep(max(0, start + step / 10 - time.monotonic()))
         current = counts()
         if step >= 2 and previous == current == (0, 0):
@@ -195,8 +197,9 @@ def startup():
     anchor = launch('P', executable=str(private))
     until(lambda: 'holding peer' in anchor[1].read_text(), 'private server')
     server = one('server')
-    # Login already used SCM and EPM. Release NTSVCS for the collision
-    # probe before denying the private server's next host exec.
+    # Login need not contact EPM. Demand it explicitly before taking the
+    # host snapshot, then release NTSVCS for the collision probe.
+    check(finish(launch(None, stderr=subprocess.DEVNULL)) == 'ncalrpc:[NTSVCS] scm ok', 'EPM setup failed')
     scm, = [key for key in hosts() if key[0] == 'System']
     kill(scm)
     until(lambda: scm not in hosts(), 'SCM shutdown')
