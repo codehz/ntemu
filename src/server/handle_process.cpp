@@ -118,9 +118,10 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
         system_service_token(*token, 0x4000);
         if (scm) {
             // LSASS derives LocalSystem service logons from the SCM token.
-            // Debug, Impersonate and CreateGlobal start enabled. AssignPrimaryToken,
-            // IncreaseQuota, Backup and Restore must be explicitly enabled.
-            constexpr u32 enabled = (1u << 20) | (1u << 29) | (1u << 30);
+            // CreatePermanent is required by SystemEventsBroker in the shared
+            // DcomLaunch host. AssignPrimaryToken, IncreaseQuota, Backup and
+            // Restore must be explicitly enabled.
+            constexpr u32 enabled = (1u << 16) | (1u << 20) | (1u << 29) | (1u << 30);
             token->privileges |= enabled;
             token->available_privileges |= enabled | (1u << 3) | (1u << 5) | (1u << 17) | (1u << 18);
         }

@@ -49,6 +49,7 @@ FILES = [
     "keyiso.dll", "ncryptprov.dll", "ncryptsslp.dll", "schannel.dll", "dssenh.dll",
     "rpcss.dll", "RpcEpMap.dll",  # DcomLaunch, RpcSs and RpcEptMapper
     "services.exe", "devobj.dll", "EventAggregation.dll", "scesrv.dll", "WUDFPlatform.dll",
+    "SystemEventsBrokerServer.dll", "BrokerLib.dll", "dab.dll", "dabapi.dll",
     "sc.exe", "zh-CN/sc.exe.mui",
     "lsass.exe", "lsasrv.dll", "lsaadt.dll", "sspisrv.dll", "samsrv.dll",
     "samlib.dll", "zh-CN/samsrv.dll.mui", "msv1_0.dll", "NtlmShared.dll", "dpapisrv.dll", "dsrole.dll",

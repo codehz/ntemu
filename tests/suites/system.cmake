@@ -17,6 +17,6 @@ nt_scenario(extra.server-orphan LABELS system server-orphan INPUTS ntemu guest_e
 nt_scenario(extra.host-lifecycle LABELS system host-lifecycle
     INPUTS ntemu guest_autoproxy guest_scm_lifecycle lifecycle_epm lifecycle_gate
     COMMAND sh tests/host_lifecycle.sh)
-nt_scenario(extra.native-scm LABELS system native-scm INPUTS ntemu guest_sleep
+nt_scenario(extra.native-scm LABELS system native-scm INPUTS ntemu guest_sleep guest_schannel
     COMMAND "${Python3_EXECUTABLE}" tests/native_scm.py)
 set_tests_properties(extra.server-orphan extra.host-lifecycle extra.native-scm PROPERTIES RUN_SERIAL TRUE)

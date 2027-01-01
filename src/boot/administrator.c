@@ -22,6 +22,10 @@ API DWORD LsaClose(HANDLE);
 API DWORD LogonUserW(const WCHAR*, const WCHAR*, const WCHAR*, DWORD, DWORD, HANDLE*);
 API DWORD GetTokenInformation(HANDLE, DWORD, void*, DWORD, DWORD*);
 API DWORD GetComputerNameW(WCHAR*, DWORD*);
+API DWORD RegOpenKeyExW(HANDLE, const WCHAR*, DWORD, DWORD, HANDLE*);
+API DWORD RegQueryValueExW(HANDLE, const WCHAR*, DWORD*, DWORD*, void*, DWORD*);
+API DWORD RegSetValueExW(HANDLE, const WCHAR*, DWORD, DWORD, const void*, DWORD);
+API DWORD RegCloseKey(HANDLE);
 API HANDLE GetModuleHandleW(const WCHAR*);
 API void* GetProcAddress(HANDLE, const char*);
 API HANDLE GetStdHandle(DWORD);
@@ -56,6 +60,26 @@ static DWORD query_flags(void) {
     return flags;
 }
 
+// No interactive Windows boot follows account setup. Bring the installed
+// automatic network services into SCM's early phase, before guest logon.
+// Keep the image's early services, start types and dependency graph intact.
+static void early_network(void) {
+    static const WCHAR names[] = L"nsi\0Dnscache\0Dhcp\0";
+    static WCHAR list[4096];
+    HANDLE key;
+    DWORD status = RegOpenKeyExW((HANDLE)0xffffffff80000002ULL, L"SYSTEM\\CurrentControlSet\\Control", 0, 3, &key);
+    if (status) finish(status);
+    DWORD type, size = sizeof(list) - sizeof(names);
+    status = RegQueryValueExW(key, L"EarlyStartServices", 0, &type, list, &size);
+    if (!status && type == 7 && size >= 4 && !(size & 1) && !list[size / 2 - 1] && !list[size / 2 - 2]) {
+        DWORD pos = size / 2 - 1;
+        for (DWORD i = 0; i < sizeof(names) / sizeof(WCHAR); ++i) list[pos++] = names[i];
+        status = RegSetValueExW(key, L"EarlyStartServices", 0, type, list, pos * sizeof(WCHAR));
+    }
+    RegCloseKey(key);
+    if (status && status != 2) finish(status);
+}
+
 static void setup(WCHAR* password, DWORD flags) {
     // MSV1_0 requires a nonempty primary domain name even on a standalone
     // workstation. Never replace an existing domain or join a network.
@@ -87,6 +111,17 @@ static void setup(WCHAR* password, DWORD flags) {
         if (status) finish(status);
         if (query_flags() != flags) finish(13);
     }
+    // The WIM is a pre-OOBE image. This instance now has a machine name and
+    // a local account: SCM must not wait for windeploy's OOBE completion.
+    HANDLE key;
+    DWORD done = 0;
+    status = RegOpenKeyExW((HANDLE)0xffffffff80000002ULL, L"SYSTEM\\Setup", 0, 2, &key);
+    if (status) finish(status);
+    status = RegSetValueExW(key, L"SystemSetupInProgress", 0, 4, &done, sizeof(done));
+    if (!status) status = RegSetValueExW(key, L"OOBEInProgress", 0, 4, &done, sizeof(done));
+    RegCloseKey(key);
+    if (status) finish(status);
+    early_network();
 }
 
 void mainCRTStartup(void) {

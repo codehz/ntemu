@@ -73,26 +73,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert status('RpcEptMapper') == rpc
         launcher = status('DcomLaunch')
         assert launcher != rpc
-        sc('start', 'nsi')
-        first = status('nsi')
+        assert status('SystemEventsBroker') == launcher
+        # Dnscache's service ACL denies STOP, so NSI must remain available.
+        # Exercise a stoppable LocalService worker without changing the ACL.
+        nsi = status('nsi')
+        dns = status('Dnscache')
+        first = status('Dhcp')
         worker = child(first)
-        sc('stop', 'nsi')
-        assert status('nsi', 1) == 0
+        sc('stop', 'Dhcp')
+        assert status('Dhcp', 1) == 0
         exited(worker)
-        sc('start', 'nsi')
-        second = status('nsi')
+        sc('start', 'Dhcp')
+        second = status('Dhcp')
+        assert status('nsi') == nsi and status('Dnscache') == dns
         assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
+        # Both TriggerInfo entries must activate KeyIso via EPM. The guest
+        # checks that an unlisted third interface cannot start the service.
+        subprocess.run([NTEMU, '--log', '0', fixture('schannel')], env=env, check=True, timeout=15)
         trace = log.read_bytes()
-        for pid, account in ((launcher, 18), (rpc, 20), (first, 19), (second, 19)):
+        for pid, account in ((launcher, 18), (rpc, 20), (nsi, 19), (dns, 20), (first, 19), (second, 19)):
             assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace
         scm = int(re.search(rb'kind=System generation=\d+ pid=(\d+)', trace)[1])
-        workers = [child(pid) for pid in (launcher, rpc, second)]
+        workers = [child(pid) for pid in (launcher, rpc, nsi, dns, second)]
         assert anchor.poll() is None
         signal.pidfd_send_signal(child(scm), signal.SIGKILL)
         for fd in workers:
             exited(fd)
         assert server.poll() is None and anchor.poll() is None
-        print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={first}->{second} reaped')
+        print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={nsi} DNS={dns} Dhcp={first}->{second} reaped')
     finally:
         for fd in fds:
             os.close(fd)

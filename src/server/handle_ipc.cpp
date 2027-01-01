@@ -965,6 +965,9 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
     if (dest == ports.end() || dest->second->closed) return disconnected;
     auto& peer = *dest->second;
     if (io.action == A::MapDemand) {
+        // Native EPM owns the original request, including trigger discovery
+        // and its asynchronous wait for the service to publish a tower.
+        if (native_scm) return st::NOT_SUPPORTED;
         auto req = lrpc::parse_request(io.data);
         if (!req || (req->opnum != 3 && req->opnum != 8) || !ep.map_context || ep.owner != c.pid ||
             !ep.fixed_service || std::u16string_view(ep.fixed_service->name) != u"RPCEPTMAPPER" ||
