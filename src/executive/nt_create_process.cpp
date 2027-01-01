@@ -174,10 +174,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
             if (package_policy || attr != 0x20015 || *gp<u64>(at + 8) != sizeof(u32) || *gp<u64>(at + 24))
                 return st::INVALID_PARAMETER;
             const auto value = *gp<u64>(at + 16);
+            if (value % alignof(u32)) return st::DATATYPE_MISALIGNMENT;
             if (!vm.readable(value, sizeof(u32))) return st::ACCESS_VIOLATION;
             u32 flags;
             std::memcpy(&flags, gp<const void>(value), sizeof(flags));
-            if (flags & ~1u) return st::INVALID_PARAMETER;
             package_policy = flags;
             continue;
         }
@@ -217,12 +217,10 @@ static NTSTATUS child_filter(u64 list, std::optional<ChildFilter>& filter, Servi
             filter->package_objects = *state.package_objects;
         }
     }
-    // Apply OPT_OUT only to the child's snapshot, regardless of attribute
-    // order. A zero policy never relaxes an existing LPAC token.
-    if (package_policy.value_or(0)) {
-        if (!filter || !filter->restrictions.package.active()) return st::INVALID_PARAMETER;
+    // Win11 captures the whole ULONG but tests only OPT_OUT (bit 0) on
+    // AppContainer tokens. Never relax an existing LPAC or change the source.
+    if ((package_policy.value_or(0) & 1u) && filter && filter->restrictions.package.active())
         filter->restrictions.package.lpac = true;
-    }
     return st::SUCCESS;
 }
 

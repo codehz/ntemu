@@ -328,7 +328,8 @@ static DWORD package_client(BOOL lpac) {
     InitializeProcThreadAttributeList(NULL, 1, 0, &size);
     startup.lpAttributeList = LocalAlloc(LPTR, size);
     CHECK(InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size));
-    DWORD opt_out = lpac;
+    // Verify the child's actual LPAC state with unrelated policy bits set.
+    DWORD opt_out = lpac ? 0xffffffffu : 2u;
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0,
         PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &opt_out, sizeof(opt_out), NULL, NULL));
     PROCESS_INFORMATION child;

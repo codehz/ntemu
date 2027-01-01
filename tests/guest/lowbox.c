@@ -40,13 +40,17 @@ static void check_policy(HANDLE token) {
     CHECK(LAUNCH() == 0xc0000034);
     CHECK(query32(token, 46) == 0);
     policy = 2;
-    CHECK(LAUNCH() == 0xc000000d);
+    CHECK(LAUNCH() == 0xc0000034);
+    policy = 0xffffffffu;
+    CHECK(LAUNCH() == 0xc0000034);
     policy = 0;
     CHECK(LAUNCH() == 0xc0000034);
     list[2] = 8;
     CHECK(LAUNCH() == 0xc000000d);
     list[2] = 4;
     list[3] = 1;
+    CHECK(LAUNCH() == 0x80000002);
+    list[3] = 0;
     CHECK(LAUNCH() == 0xc0000005);
     list[3] = (ULONG_PTR)&policy;
     list[5] = 0x20015;
@@ -55,7 +59,7 @@ static void check_policy(HANDLE token) {
     CHECK(LAUNCH() == 0xc000000d);
     list[0] = 5 * 8;
     policy = 1;
-    CHECK(LAUNCH() == 0xc000000d);
+    CHECK(LAUNCH() == 0xc0000034); // No AppContainer token: OPT_OUT has no effect.
 #undef LAUNCH
 }
 
