@@ -416,10 +416,21 @@ Tree::ViewPath Tree::view_path(const Request& req) const {
     const auto view = req.access & 0x300;
     if (view == 0x300) return {st::INVALID_PARAMETER, 0, {}};
     if (req.name.find(u'\0') != NameView::npos) return {st::OBJECT_NAME_INVALID, 0, {}};
-    if (req.name.find(u"\\\\") != NameView::npos) return {st::OBJECT_NAME_INVALID, 0, {}};
+    if (req.name.starts_with(u"\\\\")) return {st::OBJECT_NAME_INVALID, 0, {}};
     if (!req.key && !req.name.starts_with(u'\\')) return {st::OBJECT_PATH_SYNTAX_BAD, 0, {}};
     if (req.key && req.name.starts_with(u'\\')) return {st::OBJECT_PATH_SYNTAX_BAD, 0, {}};
-    if (!view || req.name.empty()) return {st::SUCCESS, req.key, req.name};
+    // DNS Client joins a trailing separator and a GUID suffix beginning
+    // with another separator. Collapse runs before applying WOW64 rules.
+    auto name = req.name;
+    auto first = name.find(u"\\\\");
+    if (first != name.npos) {
+        size_t next = first + 1;
+        for (size_t i = next; i < name.size(); ++i) {
+            if (name[i] != u'\\' || name[next - 1] != u'\\') name[next++] = name[i];
+        }
+        name.resize(next);
+    }
+    if (!view || name.empty()) return {st::SUCCESS, req.key, std::move(name)};
 
     // The parent may already be redirected. Undo only inherited Wow6432Node
     // components before consulting exceptions for the full logical path.
@@ -438,7 +449,7 @@ Tree::ViewPath Tree::view_path(const Request& req) const {
     }
     const size_t inherited = path.size();
     if (req.key) path += u'\\';
-    path += req.name;
+    path += name;
     auto upper = fold(path);
     static const auto userSoftware = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) + u"\\SOFTWARE";
     const bool machine = under(upper, machineSoftware);
@@ -446,7 +457,7 @@ Tree::ViewPath Tree::view_path(const Request& req) const {
     static const auto userClasses = std::u16string(u"\\REGISTRY\\USER\\") + sid_text(profile_sid()) + u"_CLASSES";
     bool classes = under(upper, userClasses);
     if (classes) pos = userClasses.size();
-    else if (!machine && !under(upper, userSoftware)) return {st::SUCCESS, req.key, req.name};
+    else if (!machine && !under(upper, userSoftware)) return {st::SUCCESS, req.key, std::move(name)};
     NameView suffix = NameView(upper).substr(pos);
     size_t removed = 0;
     if (machine && pos < inherited && under(suffix, wow)) {

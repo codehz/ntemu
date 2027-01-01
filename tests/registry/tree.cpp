@@ -122,7 +122,9 @@ int main() {
     open_view(tree, 0, u"Machine\\Software", 0, st::OBJECT_PATH_SYNTAX_BAD);
     open_view(tree, 0, u"\\Machine\\Software", 0, st::OBJECT_PATH_NOT_FOUND);
     open_view(tree, registry.id, u"\\Registry", 0, st::OBJECT_PATH_SYNTAX_BAD);
-    open_view(tree, registry.id, u"Machine\\\\Software", 0, st::OBJECT_NAME_INVALID);
+    CHECK(open_view(tree, registry.id, u"Machine\\\\Software", 0) == software.id);
+    CHECK(open_view(tree, 0, u"\\Registry\\Machine\\\\\\Software", 0x200) == software32);
+    open_view(tree, 0, u"\\\\Registry\\Machine", 0, st::OBJECT_NAME_INVALID);
     CHECK(open_view(tree, 0, u"\\Registry\\Machine\\Software\\Missing\\Child", 0x200,
                     st::OBJECT_PATH_NOT_FOUND) == 0);
     req.op = Command::QueryMultiple;
