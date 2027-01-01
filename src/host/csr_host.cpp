@@ -52,6 +52,7 @@ struct Peer {
 struct Registration {
     u32 modules = 0;
     u64 initial_tid = 0;
+    u32 shutdown_level = 0x280, shutdown_flags = 0;
 };
 
 struct SxsResult {
@@ -180,6 +181,23 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
         else if (capture.base && size && (!capture.slot(msg::Data + 8) || !capture.contains(address, size)))
             status = st::ACCESS_VIOLATION;
         else processes[peer.pid].modules |= 1u << index;
+    } else if (ok(status) && (api == 0x1000c || api == 0x1000d)) {
+        // BaseSrv Set/GetProcessShutdownParameters: two inline ULONGs.
+        if (io.data.size() != msg::Data + 8) status = st::INFO_LENGTH_MISMATCH;
+        else if (api == 0x1000c) {
+            auto level = csr::Capture::load<u32>(p + msg::Data);
+            auto flags = csr::Capture::load<u32>(p + msg::Data + 4);
+            if (flags & ~1u) status = st::INVALID_PARAMETER;
+            else {
+                auto& proc = processes[peer.pid];
+                proc.shutdown_level = level;
+                proc.shutdown_flags = flags;
+            }
+        } else {
+            const auto& proc = processes[peer.pid];
+            std::memcpy(p + msg::Data, &proc.shutdown_level, 4);
+            std::memcpy(p + msg::Data + 4, &proc.shutdown_flags, 4);
+        }
     } else if (ok(status) && api == 0x1001d && io.data.size() == msg::Data + 0x218) {
         // KernelBase!CreateProcessInternalW supplies CLIENT_ID after the two handles.
         u64 child, thread;

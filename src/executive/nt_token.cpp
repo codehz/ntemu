@@ -77,7 +77,7 @@ std::shared_ptr<Token> current_primary_token() {
         if (owner->account == 18 || (!owner->account && g_config.local_system)) {
             constexpr u32 service_privileges = (1u << 7) | (1u << 21); // SeTcb, SeAudit
             t->state.privileges |= service_privileges;
-            t->state.available_privileges |= service_privileges;
+            t->state.available_privileges |= service_privileges | (1u << 8); // SeSecurity, initially disabled
         }
         return t;
     }();

@@ -19,6 +19,13 @@ NT NtCreateFile(HANDLE*, DWORD, Attr*, ULONG_PTR*, void*, DWORD, DWORD, DWORD, D
 #define STR(s) {sizeof(s)-2, sizeof(s), s}
 #define OA(root, s) {sizeof(Attr), root, &(Unicode)STR(s), 0, 0, 0}
 
+static BOOL equals(Unicode name, const WORD* text) {
+    DWORD i = 0;
+    for (; text[i]; ++i)
+        if (i >= name.len / 2 || name.buf[i] != text[i]) return 0;
+    return name.len == 2 * i;
+}
+
 void mainCRTStartup(void) {
     Attr full = OA(0, BASE L"\\Item");
     HANDLE h;
@@ -43,6 +50,23 @@ void mainCRTStartup(void) {
         CHECK(NtCreateFile(&h, 2, &dir, io, 0, 0, 3, 1, 1, 0, 0) == 0xc0000022);
         CHECK(CloseHandle(second));
         CHECK(NtCreateFile(&h, 2, &dir, io, 0, 0, 3, 1, 1, 0, 0) == 0xc0000034);
+    }
+    {
+        Attr nodes = OA(0, L"\\DriverStore\\Nodes");
+        CHECK(!NtOpenDirectoryObject(&h, 1, &nodes) && CloseHandle(h));
+        Attr drivers = OA(0, L"\\Driver");
+        CHECK(NtOpenDirectoryObject(&h, 4, &drivers) == 0xc0000022);
+        CHECK(!NtOpenDirectoryObject(&h, 3, &drivers));
+        Unicode data[40];
+        DWORD cursor = 0, bytes, found = 0;
+        CHECK(!NtQueryDirectoryObject(h, data, sizeof(data), 0, 1, &cursor, &bytes));
+        for (DWORD i = 0; i < cursor; i++) {
+            Unicode name = data[i * 2], type = data[i * 2 + 1];
+            if (!equals(type, L"Driver")) continue;
+            if (equals(name, L"AFD")) found |= 1;
+            if (equals(name, L"nsiproxy")) found |= 2;
+        }
+        CHECK(found == 3 && CloseHandle(h));
     }
     Attr packages = OA(0, L"\\Sessions\\0\\AppContainerNamedObjects");
     CHECK(!NtOpenDirectoryObject(&h, 1, &packages) && CloseHandle(h));

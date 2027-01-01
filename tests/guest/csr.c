@@ -35,6 +35,8 @@ __declspec(dllimport) const WORD* GetCommandLineW(void);
 __declspec(dllimport) HANDLE OpenProcess(DWORD, BOOL, DWORD);
 __declspec(dllimport) DWORD GetProcessId(HANDLE);
 __declspec(dllimport) DWORD GetCurrentProcessId(void);
+__declspec(dllimport) BOOL SetProcessShutdownParameters(DWORD, DWORD);
+__declspec(dllimport) BOOL GetProcessShutdownParameters(DWORD*, DWORD*);
 
 static HANDLE port;
 static UserConnect user;
@@ -120,6 +122,16 @@ void mainCRTStartup(void) {
     request.info = (UserConnect*)1;
     check_reply(0xc0000005); // ACCESS_VIOLATION
     request.info = &user;
+    DWORD level, flags;
+    CHECK(GetProcessShutdownParameters(&level, &flags) && level == 0x280 && !flags);
+    CHECK(SetProcessShutdownParameters(0x1e0, 1));
+    request.api = 0x1000c;
+    check_reply(0xc0000004); // malformed setter must not overwrite process state
+    request.api = 0x1000d;
+    check_reply(0xc0000004);
+    CHECK(GetProcessShutdownParameters(&level, &flags) && level == 0x1e0 && flags == 1);
+    CHECK(SetProcessShutdownParameters(0x280, 0));
+    CHECK(GetProcessShutdownParameters(&level, &flags) && level == 0x280 && !flags);
     request.api = 0x7fff1234;
     check_reply(0xc00000bb); // NOT_SUPPORTED
     CHECK(CloseHandle(port));

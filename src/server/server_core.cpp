@@ -90,10 +90,10 @@ void Server::init_namespace() {
         std::shared_ptr<Object> existing;
         if (!k.ns().insert(path, obj, existing)) _exit(70);
     };
-    auto directory = [&](const std::u16string& path) {
+    auto directory = [&](const std::u16string& path, u32 access = 0x2000f) {
         auto dir = std::make_shared<ObjectDirectory>();
         if (path == u"\\KnownDlls") dir->security = cm::known_dll_directory_security();
-        else if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, 0x2000f)))
+        else if (!ok(cm::create_object_security(kLocalSystemSid, dir->security, cm::directory_mapping, {}, access)))
             _exit(70);
         publish(path, dir);
     };
@@ -101,6 +101,12 @@ void Server::init_namespace() {
                                   u"\\RPC Control", u"\\SECURITY", u"\\Sessions"}) {
         directory(path);
     }
+    // Query/traverse only for ordinary callers; no user-created driver entries.
+    for (auto path : {u"\\DriverStore", u"\\DriverStore\\Nodes", u"\\Driver", u"\\FileSystem",
+                      u"\\UMDFCommunicationPorts"}) directory(path, 0x20003);
+    // Permanently resident device backends handled by nt_file.cpp.
+    for (auto path : {u"\\Driver\\AFD", u"\\Driver\\nsiproxy"})
+        publish(path, std::make_shared<Object>(ObjType::Driver));
     publish(u"\\KnownDlls\\KnownDllPath", std::make_shared<SymbolicLink>(u"C:\\Windows\\System32"));
     auto monitor = std::make_shared<Port>();
     publish(u"\\SeRmCommandPort", monitor);
