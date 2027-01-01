@@ -327,16 +327,20 @@ void FileWorker::run() {
             pending.pop_front();
         }
         job->execute();
+        bool wake;
         {
             std::lock_guard lock(mutex);
+            wake = done.empty();
             done.push_back(job);
         }
-        while (::eventfd_write(ready, 1) < 0 && errno == EINTR) {
+        if (wake) {
+            while (::eventfd_write(ready, 1) < 0 && errno == EINTR) {}
         }
     }
 }
 
 void FileWorker::complete(Server& srv) {
+    // Read before draining: a later enqueue either joins this batch or wakes the next.
     eventfd_t count;
     while (::eventfd_read(ready, &count) < 0 && errno == EINTR) {
     }
@@ -346,6 +350,7 @@ void FileWorker::complete(Server& srv) {
             j->running = false;
         done.clear();
     }
+    // Deferred closes and alias retries also signal ready, even with no completions.
     schedule(srv);
 }
 

@@ -243,15 +243,20 @@ void RegistryWorker::run(cm::Manager& manager, NTSTATUS init_status) {
         job.status = ok(init_status) ? manager.execute(job.request, job.result, job.event) : init_status;
         if (job.event >= 0) ::close(job.event);
         if (job.client < 0) continue;
+        bool wake;
         {
             std::lock_guard guard(mutex);
+            wake = done.empty();
             done.push_back(std::move(job));
         }
-        while (::eventfd_write(ready, 1) < 0 && errno == EINTR) {}
+        if (wake) {
+            while (::eventfd_write(ready, 1) < 0 && errno == EINTR) {}
+        }
     }
 }
 
 void RegistryWorker::complete(Server& srv) {
+    // Read before swapping so we never consume the next batch's wakeup.
     eventfd_t count;
     while (::eventfd_read(ready, &count) < 0 && errno == EINTR) {}
     std::deque<Job> completed;
