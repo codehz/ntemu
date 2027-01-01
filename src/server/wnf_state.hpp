@@ -18,6 +18,7 @@ struct WnfState {
     };
     struct Name {
         u64 owner = 0;
+        bool projected = false;
         u32 maximum = 0, stamp = 0;
         std::vector<u8> security, data;
         std::map<u64, Subscription> subscribers; // pid -> one coalescing delivery slot

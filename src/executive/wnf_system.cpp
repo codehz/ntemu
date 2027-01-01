@@ -31,8 +31,9 @@ struct Request {
     }
 
     NTSTATUS send(int event_fd = -1) {
-        // The broker knows the process; also honor thread impersonation here.
-        if (!cm::effective_subject().system) return st::ACCESS_DENIED;
+        // The broker checks the primary token. Never substitute it for an
+        // impersonated principal when reading a cross-process state.
+        if (auto thread = thread_ref(); thread && thread->impersonation.load()) return st::ACCESS_DENIED;
         return client().wnf(out, reply, event_fd);
     }
 };

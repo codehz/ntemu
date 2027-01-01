@@ -53,9 +53,9 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
     if (!conn.pid || caller == ss.procs.end() || caller->second->exited || caller->second->identity.empty())
         return reply_status(conn, st::INVALID_CID);
     const auto& process = *caller->second;
-    if (!std::ranges::equal(process.identity, kLocalSystemSid)) return reply_status(conn, st::ACCESS_DENIED);
     BufOut out;
     if (op == WnfOp::Create) {
+        if (!std::ranges::equal(process.identity, kLocalSystemSid)) return reply_status(conn, st::ACCESS_DENIED);
         u32 maximum = in.r32();
         if (!in.ok || name || maximum > 4096 || in.n - in.at > 65536)
             return reply_status(conn, st::INVALID_PARAMETER);
@@ -63,7 +63,8 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
         std::vector<u8> security(in.p + in.at, in.p + in.n);
         // SCM projects the service's existing owner, group and DACL onto
         // status names. The publishing process still owns the name itself.
-        if (is_scm(conn) && !security.empty()) {
+        const bool projected = native_scm && !security.empty() && is_scm(conn);
+        if (projected) {
             if (!cm::valid_security(security)) return reply_status(conn, cm::invalid_sd);
         } else {
             auto s = cm::create_object_security(process.identity, security, mapping, process.default_dacl);
@@ -72,6 +73,7 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
         name = (u64{proto::kTemporaryWnfTag} << 32) | wnf.next++;
         auto& state = wnf.names[name];
         state.owner = conn.pid;
+        state.projected = projected;
         state.maximum = maximum;
         state.security = std::move(security);
         out.w32(st::SUCCESS);
@@ -109,8 +111,12 @@ void Server::handle_wnf(Conn& conn, BufIn& in, int in_fd) {
     auto& state = it->second;
     if (state.owner != conn.pid) {
         auto owner = ss.procs.find(state.owner);
+        // WaitServiceState queries and subscribes from the desktop. Only
+        // SCM's projected status descriptors may authorize other accounts.
+        auto scm = hosts.find(Identity::System);
+        bool projected = state.projected && scm != hosts.end() && scm->second.pid == state.owner && !scm->second.draining;
         if (op == WnfOp::Update || op == WnfOp::Delete || owner == ss.procs.end() || owner->second->exited ||
-            owner->second->identity != process.identity)
+            (!projected && owner->second->identity != process.identity))
             return reply_status(conn, st::ACCESS_DENIED);
     }
     if (op == WnfOp::Query || op == WnfOp::Subscribe || op == WnfOp::Info) {

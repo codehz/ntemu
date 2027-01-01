@@ -87,6 +87,9 @@ NTSTATUS Server::bootstrap(Conn& c, const std::u16string& name, u64 generation) 
     // Image extensions call their own listeners before publishing readiness.
     // The normal port lookup and owner/descriptor checks still apply.
     if (!logon && host.pid == c.pid) return authority || scm ? st::SUCCESS : st::OBJECT_NAME_NOT_FOUND;
+    // Session 0 participates in autostart and must be able to reach SCM
+    // before it finishes. Desktop callers wait for the real boot barrier.
+    if (scm && session != SessionManager::services && host.ready && host.event >= 0) return st::PENDING;
     if (host.pid) return host.ready ? st::SUCCESS : st::PENDING;
     if (!logon) {
         std::shared_ptr<Object> existing;
@@ -319,17 +322,29 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         return Clock::time_point::max();
     }
     if (lsa && !host.ready && !host.draining) publish_authority(host);
-    if (native_scm && !host.ready && !host.draining && reservation(host.pid) == &host &&
+    if (native_scm && host.event >= 0 && !host.draining && reservation(host.pid) == &host &&
         hosts.contains(Identity::System) && &host == &hosts.at(Identity::System)) {
         for (size_t i = 0; i < std::size(endpoints); ++i) {
             if (endpoints[i].identity != Identity::System) continue;
             std::u16string path = endpoints[i].name;
             std::shared_ptr<Object> obj;
             if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || !owns_listener(obj->server_obj, host.pid)) continue;
-            host.published = 1u << i;
-            host.mark_ready();
+            if (!host.published) {
+                int next = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+                if (next < 0) break;
+                host.published = 1u << i;
+                wake_host(host);
+                host.event = next;
+                host.mark_ready();
+                ss.invalidate_endpoints();
+            }
+            path = u"\\BaseNamedObjects\\SC_AutoStartPhase1Done";
+            bool manual, signaled;
+            if (!ok(k.ns().resolve(path, true, true, obj)) || !obj || obj->type != ObjType::Event ||
+                !ss.holds_ref(host.pid, obj->server_obj) || ntsync::event_read(obj->sync_fd, manual, signaled) || !signaled)
+                break;
+            LOG_TRACE("[host] SCM early services ready pid=%llu", (unsigned long long)host.pid);
             wake_host(host);
-            ss.invalidate_endpoints();
             break;
         }
     }

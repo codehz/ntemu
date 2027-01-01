@@ -58,7 +58,7 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 
 同一 server 内的端口支持连接、双向请求、乱序应答、超时和对端断开唤醒。LPC 连接可在两端映射偏移为零的读写数据节。[ALPC](../src/ipc/nt_ipc.cpp) 还支持取消、单句柄属性、共享 Section 视图和有限的[资源预留](../src/ipc/nt_ipc_attributes.cpp)，不支持多句柄传递。安全上下文只记录有限信息；对活动请求的客户端识别限同会话普通用户，不能借此取得任意调用方的模拟权限。
 
-常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 的普通状态仍为进程内状态。内置 SCM 的服务状态和 LocalSystem 创建的临时系统作用域通知支持同一 server 内跨进程投递，后者限 LocalSystem，按描述符检查读取和订阅权限，数据上限为 4096 字节。
+常用系统查询包括时间、性能计数器、定时器分辨率、区域和 NLS 信息。[Atom](../src/executive/nt_atom.cpp) 支持添加、查找、删除和查询。[WNF](../src/executive/nt_system.cpp) 的普通状态仍为进程内状态。内置 SCM 的服务状态和 LocalSystem 创建的临时系统作用域通知支持同一 server 内跨进程投递，后者数据上限为 4096 字节。原版 SCM 的状态允许其他账户按安全描述符查询和订阅（例如 `WaitServiceState`）；发布和删除仍限创建进程。
 
 [实时 ETW](../src/server/handle_trace.cpp) 支持 LocalSystem 创建会话，同进程消费，跨进程启用提供程序和接收清单事件。每个会话限一个实时消费者，不支持跟踪文件、扩展筛选器或完整的诊断跟踪。
 

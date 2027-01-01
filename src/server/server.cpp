@@ -832,8 +832,18 @@ int run_server(const InstancePaths& paths) {
             if (had_client) {
                 if (idle_since == Clock::time_point{}) idle_since = now2;
                 if (now2 - idle_since >= grace) {
-                    // Keep the dispatcher and its ALPC dependencies live until
-                    // all PE children exit. Once STOP is sent it cannot be undone.
+                    // The built-in dispatcher consumes our stop notification.
+                    // Windows SCM has no such channel. Retire its reservation
+                    // first; monitor_services reaps only that generation.
+                    if (srv->native_scm && !srv->services.empty()) {
+                        auto& scm = srv->hosts[Identity::System];
+                        if (scm.child && !scm.draining) {
+                            scm.draining = true;
+                            scm.ready = false;
+                            scm.deadline = now2 + std::chrono::milliseconds(500);
+                            scm.terminate(SIGTERM);
+                        }
+                    }
                     if (!srv->services.empty()) {
                         if (!srv->stopping_services()) {
                             srv->service_deadline = now2 + std::chrono::seconds(2);
