@@ -31,7 +31,9 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 `guest.com_local.surrogate` 将类登记为 `InprocServer32`，并把对应 AppID 的 `DllSurrogate` 设为空字符串。指定 `CLSCTX_LOCAL_SERVER` 时由原版 `System32\dllhost.exe` 承载 DLL；测试核对宿主路径、桌面登录和连续两次激活的进程。旧模板请重新提取并新建实例。
 
-`guest.com_local.service` 将 CLSID 关联到 AppID，在 AppID 的 `LocalService` 值中指定服务名。桌面客户端首次激活时由原版 SCM 按需启动 Session 0 的服务。测试核对 SCM 报告的 PID、两次调用的登录和序号，再通过 SCM 停止服务并检查类已撤销。当前验证的是启用服务 SID 的 LocalSystem 独立进程服务；`LocalService` 是注册表值名，不指定服务的运行账户。
+`guest.com_local.service` 将 CLSID 关联到 AppID，在 AppID 的 `LocalService` 值中指定服务名。桌面客户端首次激活时由原版 SCM 按需启动 Session 0 的服务。测试核对 SCM 报告的 PID、两次调用的账户 SID、登录 ID 和序号，再通过 SCM 停止服务并检查类已撤销。
+
+`LocalService` 是注册表值名，不指定服务的运行账户。启用服务 SID 的独立进程服务可以使用 LocalSystem、LocalService 或 NetworkService；后两种账户分别由 `guest.com_local.localservice` 和 `guest.com_local.networkservice` 验证。
 
 DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService 下的 `FontCache`，不是经 EPM 解析的 RPC 服务。安装根需要 `System32\FntCache.dll`。新实例初始化时会把桌面账户加入本地 `BUILTIN\Users`，以满足监听端口的访问权限。升级旧实例时重新提取模板并指定新的 `--instance`；仅重编译不会更新已有实例的 SAM、文件或自动启动配置。
 

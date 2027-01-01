@@ -206,10 +206,11 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
         constexpr u32 read_key = 0x20019, wow_views = 0x300;
         bool registration = false;
         if (conn.mapper_request && r.op == Command::Open && !(r.access & ~(read_key | wow_views)) &&
-            r.subject.system && r.subject.service_account == 18) {
+            r.subject.service_account) {
             if (auto source = srv.registration_client(conn.pid, conn.mapper_request)) {
                 const auto& token = *source->logon;
-                registration = r.subject.service_sid == token.service_sid && r.subject.extra_sids == token.extra_sids &&
+                registration = r.subject.service_account == source->account && r.subject.system == token.system_account() &&
+                    r.subject.service_sid == token.service_sid && r.subject.extra_sids == token.extra_sids &&
                     r.subject.groups == token.groups && r.subject.privileges == token.privileges &&
                     r.subject.integrity == token.integrity &&
                     restrictions_wire::sender_matches(&token.restrictions, r.subject.restrictions);

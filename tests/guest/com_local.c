@@ -9,7 +9,8 @@ static const CLSID clsid = {0xd730a683, 0xe8ed, 0x4dce, {0xb3, 0x30, 0x84, 0x74,
 static HANDLE ready, stop;
 static LONG serial;
 static DWORD apartment_thread;
-static BOOL service_host, service_client;
+static BOOL service_host;
+static DWORD service_logon;
 
 static void out(const char* text) {
     DWORD n;
@@ -44,6 +45,13 @@ static LUID process_logon(void) {
     CHECK(GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size));
     CHECK(session == (service_host ? 0 : 1));
     CHECK(GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &size));
+    if (service_host) {
+        union { TOKEN_USER user; BYTE storage[128]; } info;
+        CHECK(GetTokenInformation(token, TokenUser, &info, sizeof(info), &size));
+        WELL_KNOWN_SID_TYPE type = stats.AuthenticationId.LowPart == 0x3e5 ? WinLocalServiceSid :
+                                   stats.AuthenticationId.LowPart == 0x3e4 ? WinNetworkServiceSid : WinLocalSystemSid;
+        CHECK(IsWellKnownSid(info.user.User.Sid, type));
+    }
     CloseHandle(token);
     return stats.AuthenticationId;
 }
@@ -155,7 +163,7 @@ static DWORD activate(DWORD sequence) {
     } else HR(IStream_Read(stream, data, sizeof(data), &read));
     CHECK(read == sizeof(data) && data[0] && data[0] != GetCurrentProcessId() && data[1] == sequence);
     LUID logon = process_logon();
-    if (service_client) CHECK(data[2] == 0x3e7 && !data[3] && logon.LowPart != data[2]);
+    if (service_logon) CHECK(data[2] == service_logon && !data[3] && logon.LowPart != data[2]);
     else CHECK(data[2] == logon.LowPart && data[3] == (DWORD)logon.HighPart);
     IStream_Release(stream);
     return data[0];
@@ -288,7 +296,8 @@ static DWORD service_state(SC_HANDLE service, DWORD expected) {
     fail("service state", s.dwCurrentState);
 }
 
-static void local_service(void) {
+static void local_service(const WCHAR* account, DWORD logon) {
+    service_logon = logon;
     WCHAR image[MAX_PATH + 16] = L"\"";
     DWORD n = GetModuleFileNameW(NULL, image + 1, MAX_PATH);
     CHECK(n && n < MAX_PATH);
@@ -298,7 +307,7 @@ static void local_service(void) {
     // No SERVICE_START on the client handle: COM must go through SCM itself.
     SC_HANDLE service = CreateServiceW(scm, service_name, service_name,
         SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE, SERVICE_WIN32_OWN_PROCESS,
-        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, image, NULL, NULL, NULL, NULL, NULL);
+        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, image, NULL, NULL, NULL, account, NULL);
     CHECK(service);
     SERVICE_SID_INFO sid = {1 /* SERVICE_SID_TYPE_UNRESTRICTED */};
     CHECK(ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid));
@@ -344,9 +353,14 @@ void mainCRTStartup(void) {
     CHECK(ready && stop);
     if (server) serve();
     else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --service")) {
-        service_client = TRUE;
-        local_service();
+        local_service(NULL, 0x3e7);
         out("com service ok\n");
+    } else if (length >= 8 && !lstrcmpiW(args + length - 8, L" --local")) {
+        local_service(L"NT AUTHORITY\\LocalService", 0x3e5);
+        out("com localservice ok\n");
+    } else if (length >= 10 && !lstrcmpiW(args + length - 10, L" --network")) {
+        local_service(L"NT AUTHORITY\\NetworkService", 0x3e4);
+        out("com networkservice ok\n");
     } else if (length >= 12 && !lstrcmpiW(args + length - 12, L" --surrogate")) {
         surrogate();
         out("com surrogate ok\n");

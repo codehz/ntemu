@@ -553,6 +553,15 @@ const ProcState* Server::resolver_client(u64 resolver, u32 message) const {
     return caller->second.get();
 }
 
+// Account and enabled service SID must both come from the SCM worker's
+// primary token. Sharing a built-in account alone does not identify a host.
+static bool service_exporter(const ProcState* worker) {
+    if (!worker) return false;
+    const auto& token = *worker->logon;
+    return (token.system_account() || token.service_account()) &&
+           (token.groups & ~token.restrictions.deny_only & cm::service_groups);
+}
+
 const ProcState* Server::registration_client(u64 receiver, u32 message) const {
     if (!message) return nullptr;
     const ProcState* source;
@@ -561,9 +570,7 @@ const ProcState* Server::registration_client(u64 receiver, u32 message) const {
         if (!sender) return nullptr;
         source = resolver_client(sender->owner, sender->requests.at(message).origin);
     } else source = resolver_client(receiver, message);
-    if (!source || source != service_worker(source->proc->pid) || !source->logon->system_account() ||
-        !(source->logon->groups & ~source->logon->restrictions.deny_only & cm::service_groups)) return nullptr;
-    return source;
+    return source && service_exporter(service_worker(source->proc->pid)) ? source : nullptr;
 }
 
 const ProcState* Server::activation_client(u64 launcher, u32 message) const {
@@ -859,8 +866,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         auto listener = ports.find(ep.listener ? io.port : ep.parent);
         const bool service_port = !io.flags && sender.role == PortRole::Ordinary && sender.security_level == 1 &&
             listener != ports.end() && listener->second->listener && !listener->second->closed &&
-            listener->second->owner == c.pid && target.logon && target.logon->system_account() &&
-            (target.logon->groups & ~target.logon->restrictions.deny_only & cm::service_groups) && service_worker(c.pid);
+            listener->second->owner == c.pid && service_exporter(service_worker(c.pid));
         // Subsequent calls on the exported interface can identify that same
         // process, never impersonate it or acquire a process handle.
         if (service_port && level == 1 && std::ranges::any_of(listener->second->activation_callers,
@@ -938,8 +944,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             return st::SUCCESS;
         }
         c.mapper_request = sender.role == PortRole::Mapper && level == 2 ? io.id : 0;
-        if (c.mapper_request && !sender.service_origin && source.logon && source.logon->system_account() &&
-            service_worker(sender.owner)) peer->second->service_origin = io.id;
+        if (c.mapper_request && !sender.service_origin && service_exporter(service_worker(sender.owner)))
+            peer->second->service_origin = io.id;
         io.sid = source.identity;
         io.security_level = level;
         io.id = source.proc->session_id;

@@ -133,6 +133,10 @@ nt_scenario(guest.com_local.surrogate LABELS guest INPUTS guest_com_local guest_
     COMMAND ${assert_case} com_local "--expect=com surrogate ok" -- --surrogate)
 nt_scenario(guest.com_local.service LABELS guest INPUTS guest_com_local TIMEOUT 30
     COMMAND ${assert_case} com_local "--expect=com service ok" -- --service)
+foreach(account local network)
+    nt_scenario(guest.com_local.${account}service LABELS guest INPUTS guest_com_local TIMEOUT 30
+        COMMAND ${assert_case} com_local "--expect=com ${account}service ok" -- --${account})
+endforeach()
 nt_case(epm_resolve "ncalrpc:[NTSVCS] scm ok")
 nt_case(epm_dynamic "epm_dynamic ok")
 nt_case(lsa "lsa packages and logon status ok")
