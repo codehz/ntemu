@@ -130,7 +130,7 @@ NTSTATUS FileWorker::Job::prepare_open() {
     auto authorize = [&]() -> NTSTATUS {
         if (sd.empty()) sd = cm::default_file_security();
         u32 granted = 0;
-        auto status = cm::access_check(sd, access, granted, subject, cm::file_mapping);
+        auto status = cm::access_check(sd, access, granted, subject, cm::file_mapping, cm::subject_sid(subject));
         if (!ok(status)) return status;
         if ((options & kFileDeleteOnClose) && !requests_delete(granted)) return st::ACCESS_DENIED;
         access = granted;
@@ -151,7 +151,7 @@ NTSTATUS FileWorker::Job::prepare_open() {
             return st::OBJECT_NAME_NOT_FOUND;
         }
         std::vector<u8> parent;
-        s = disk::parent_security(host, parent);
+        s = disk::parent_security(host, parent, subject);
         if (ok(s)) {
             s = cm::create_file_security(parent, supplied, sd, subject, options & kFileDir);
         }
@@ -191,12 +191,13 @@ NTSTATUS FileWorker::Job::prepare_open() {
     key = {fsb.st_dev, fsb.st_ino};
     NTSTATUS cs;
     if (exists) {
-        cs = disk::load(fd, sd);
+        cs = disk::load(fd, sd, subject);
         if (ok(cs)) cs = authorize();
         // Overwrite and supersede require additional rights, not extra handle grants.
         if (ok(cs) && replaces) {
             u32 ignored;
-            cs = cm::access_check(sd, disposition == 0 ? 0x10000 : 2, ignored, subject, cm::file_mapping);
+            cs = cm::access_check(sd, disposition == 0 ? 0x10000 : 2, ignored, subject, cm::file_mapping,
+                                  cm::subject_sid(subject));
         }
     } else
         cs = disk::store(fd, sd);
@@ -207,9 +208,9 @@ NTSTATUS FileWorker::Job::prepare_open() {
 
 NTSTATUS FileWorker::Job::prepare_rename() {
     std::vector<u8> parent;
-    auto s = disk::parent_security(new_host, parent);
+    auto s = disk::parent_security(new_host, parent, subject);
     u32 granted;
-    if (ok(s)) s = cm::access_check(parent, dir ? 4 : 2, granted, subject, cm::file_mapping);
+    if (ok(s)) s = cm::access_check(parent, dir ? 4 : 2, granted, subject, cm::file_mapping, cm::subject_sid(subject));
     if (!ok(s)) return s;
     if (!matches(host, key)) return st::OBJECT_NAME_NOT_FOUND;
     struct stat sb{};
@@ -361,6 +362,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
         in.r32(); // file attributes
         j.subject = {in.r32(), in.r32()};
         j.subject.integrity = in.r32();
+        j.subject.service_account = in.r8();
         if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         j.subject.default_dacl = restrictions_wire::get_dacl(in);
         if (j.host.empty()) s = st::INVALID_PARAMETER;
@@ -373,6 +375,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
             j.replaces = in.r8();
             j.subject = {in.r32(), in.r32()};
             j.subject.integrity = in.r32();
+            j.subject.service_account = in.r8();
             if (!restrictions_wire::get(in, j.subject.restrictions)) s = st::INVALID_PARAMETER;
         } else if (op == Op::SetFileDelete)
             j.pending = in.r8();
@@ -392,6 +395,21 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
             !restrictions_wire::sender_matches(pit->second->logon ? &pit->second->logon->restrictions : nullptr,
                                                  j.subject.restrictions))
             s = st::ACCESS_DENIED;
+        else if (auto account = j.subject.service_account) {
+            // Only the account selector crosses the wire. Bind service SIDs
+            // and enabled groups to the server's authenticated logon token.
+            const auto& p = *pit->second;
+            const auto& token = p.logon;
+            if (account == 18) {
+                if (!std::ranges::equal(p.identity, kLocalSystemSid)) s = st::ACCESS_DENIED;
+                j.subject.system = true;
+            } else if (!token || account != token->service_account()) s = st::ACCESS_DENIED;
+            if (token) {
+                j.subject.service_sid = token->service_sid;
+                j.subject.extra_sids = token->extra_sids;
+                j.subject.groups &= ~cm::service_groups | token->groups;
+            }
+        }
     }
     if (!ok(s)) {
         jobs.pop_back();

@@ -636,7 +636,15 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             // PORT_CONNECT is an execute right, not a write to the port.
             constexpr cm::Mapping port_mapping{0x20001, 0x20000, 0x20001, 0x1f0001};
             u32 granted;
-            s = cm::access_check(io.server_security, 0x20001, granted, subject, port_mapping, owner->second->identity);
+            // RPCRT4's anonymous exporter ACE can be accompanied by inherited
+            // service ACEs. Apply the same attestation as for a single ACE,
+            // without bypassing denies or the restricted/package passes.
+            std::span<const u8> exporter;
+            if ((listener.local_exporter && owner->second->identity == ss.procs.at(c.pid)->identity) ||
+                (listener.service_exporter && services.contains(listener.owner)))
+                exporter = {reinterpret_cast<const u8*>(anonymous_logon), sizeof(anonymous_logon)};
+            s = cm::access_check(io.server_security, 0x20001, granted, subject, port_mapping,
+                                 owner->second->identity, exporter);
             if (!ok(s)) return s;
         }
         if (!io.sid.empty()) {

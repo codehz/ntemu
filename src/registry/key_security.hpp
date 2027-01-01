@@ -41,9 +41,9 @@ std::vector<u8> rpc_directory_security();
 u32 map_access(u32 mask, Mapping mapping);
 NTSTATUS create_object_security(std::span<const u8> owner, std::vector<u8>& sd, Mapping mapping,
                                 const DefaultDacl& fallback = {}, u32 public_access = 0);
-const std::vector<u8>& default_file_security();
+const std::vector<u8>& default_file_security(u8 account = 0);
 NTSTATUS access_check(const std::vector<u8>& sd, u32 desired, u32& granted, const Subject& subject, Mapping mapping,
-                      std::span<const u8> user = profile_sid());
+                      std::span<const u8> user = profile_sid(), std::span<const u8> additional_sid = {});
 NTSTATUS create_file_security(const std::vector<u8>& parent, const std::vector<u8>& supplied,
                               std::vector<u8>& out, const Subject& subject, bool directory);
 inline constexpr NTSTATUS invalid_sd = 0xc0000079;

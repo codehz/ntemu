@@ -252,7 +252,19 @@ Bytes service_profile_security(View owner) {
     return pack({present, owner, owner, {}, default_acl(owner, key_mapping.all, 0, container)});
 }
 
-const Bytes& default_file_security() {
+const Bytes& default_file_security(u8 account) {
+    // Unlabelled host files project the same owner rights for each guest
+    // account. A stored NT descriptor always takes precedence.
+    if (account == 19 || account == 20) {
+        auto descriptor = [](u8 account) {
+            Subject owner;
+            owner.service_account = account;
+            auto sid = subject_sid(owner);
+            return pack({present, sid, sid, {}, default_acl(sid, file_mapping.all)});
+        };
+        static const Bytes local = descriptor(19), network = descriptor(20);
+        return account == 19 ? local : network;
+    }
     const auto profile = profile_sid();
     static const Bytes descriptor = pack({present, profile, profile, {}, default_acl(profile, file_mapping.all)});
     return descriptor;
@@ -318,7 +330,8 @@ NTSTATUS key_access(const Bytes& v, u32 desired, u32& granted, const Subject& su
     return access_check(v, desired & ~0x300u, granted, subject, key_mapping, subject_sid(subject));
 }
 
-NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& subject, Mapping mapping, View user) {
+NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& subject, Mapping mapping,
+                      View user, View additional_sid) {
     granted = 0;
     SD sd;
     if (!load(v, sd)) return invalid_sd;
@@ -347,7 +360,8 @@ NTSTATUS access_check(const Bytes& v, u32 desired, u32& granted, const Subject& 
                 if (pass == Pass::Restricting && !subject.restrictions.contains(sd.owner)) return;
                 if (pass == Pass::Package && !subject.restrictions.package.contains(sd.owner)) return;
             }
-            else if (!member(sid, subject, user, ace[0] != 0, pass == Pass::Restricting, pass == Pass::Package)) return;
+            else if (!(pass == Pass::Ordinary && same(sid, additional_sid)) &&
+                     !member(sid, subject, user, ace[0] != 0, pass == Pass::Restricting, pass == Pass::Package)) return;
             // GenericAll expands GENERIC_ALL; it is not a valid-access mask.
             // COM supplies only GenericExecute and uses explicit local rights.
             u32 mask = map_access(get<u32>(ace, 4), mapping);
@@ -457,7 +471,7 @@ enum class Child { Key, Directory, File };
 static NTSTATUS inherit_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject, Child child) {
     u32 grant;
     auto status = child == Child::Key ? key_access(parent, 4, grant, subject) :
-        access_check(parent, child == Child::Directory ? 4 : 2, grant, subject, file_mapping);
+        access_check(parent, child == Child::Directory ? 4 : 2, grant, subject, file_mapping, subject_sid(subject));
     if (!ok(status)) return status;
     SD p, sd;
     if (!load(parent, p) || (!supplied.empty() && !parse(supplied, sd))) return invalid_sd;
@@ -531,7 +545,7 @@ NTSTATUS create_security(const Bytes& parent, const Bytes& supplied, Bytes& out,
 }
 
 NTSTATUS create_file_security(const Bytes& parent, const Bytes& supplied, Bytes& out, const Subject& subject, bool directory) {
-    return inherit_security(parent.empty() ? default_file_security() : parent, supplied, out, subject,
+    return inherit_security(parent.empty() ? default_file_security(subject.service_account) : parent, supplied, out, subject,
                             directory ? Child::Directory : Child::File);
 }
 }  // namespace nt::cm

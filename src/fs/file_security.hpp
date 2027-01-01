@@ -11,7 +11,7 @@
 namespace nt::disk {
 inline constexpr char security_attr[] = "user.ntemu.security";
 
-inline NTSTATUS load(int fd, std::vector<u8>& sd) {
+inline NTSTATUS load(int fd, std::vector<u8>& sd, const cm::Subject& subject = {}) {
     sd.resize(512);
     ssize_t n = ::fgetxattr(fd, security_attr, sd.data(), sd.size());
     if (n < 0 && errno == ERANGE) {
@@ -19,7 +19,7 @@ inline NTSTATUS load(int fd, std::vector<u8>& sd) {
         n = ::fgetxattr(fd, security_attr, sd.data(), sd.size());
     }
     if (n < 0 && errno != ENODATA && errno != ENOTSUP) return st::ACCESS_DENIED;
-    if (n <= 0) sd = cm::default_file_security();
+    if (n <= 0) sd = cm::default_file_security(subject.service_account);
     else {
         sd.resize(n);
         if (!cm::valid_security(sd)) return cm::invalid_sd;
@@ -45,24 +45,25 @@ inline NTSTATUS update(int fd, u32 info, const std::vector<u8>& supplied) {
     return s;
 }
 
-inline NTSTATUS load_path(const std::string& path, std::vector<u8>& sd, bool directory = false) {
+inline NTSTATUS load_path(const std::string& path, std::vector<u8>& sd, bool directory = false,
+                          const cm::Subject& subject = {}) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (directory ? O_DIRECTORY : 0));
     if (fd < 0) return errno == ENOENT ? st::OBJECT_NAME_NOT_FOUND : st::ACCESS_DENIED;
-    auto s = load(fd, sd);
+    auto s = load(fd, sd, subject);
     ::close(fd);
     return s;
 }
 
-inline NTSTATUS parent_security(const std::string& path, std::vector<u8>& sd) {
+inline NTSTATUS parent_security(const std::string& path, std::vector<u8>& sd, const cm::Subject& subject = {}) {
     auto slash = path.rfind('/');
-    return load_path(slash == std::string::npos ? "." : path.substr(0, slash ? slash : 1), sd, true);
+    return load_path(slash == std::string::npos ? "." : path.substr(0, slash ? slash : 1), sd, true, subject);
 }
 
 inline NTSTATUS check_path(const std::string& path, u32 desired, cm::Subject subject) {
     std::vector<u8> sd;
-    auto s = load_path(path, sd);
+    auto s = load_path(path, sd, false, subject);
     u32 granted;
-    return ok(s) ? cm::access_check(sd, desired, granted, subject, cm::file_mapping) : s;
+    return ok(s) ? cm::access_check(sd, desired, granted, subject, cm::file_mapping, cm::subject_sid(subject)) : s;
 }
 
 // The primary package, not an impersonated client, must be entitled to
