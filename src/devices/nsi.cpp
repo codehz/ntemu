@@ -79,6 +79,71 @@ struct InterfaceDynamic {
 };
 static_assert(sizeof(InterfaceStatic) == 0x238 && sizeof(InterfaceDynamic) == 0x290);
 
+InterfaceStatic interface_static(const ifaddrs* link, const sockaddr_ll* packet, u32 type) {
+    InterfaceStatic info{};
+    info.index = packet->sll_ifindex;
+    info.type = type;
+    info.access = type == 24 ? 1 : 2;
+    info.connection = 1;
+    info.guid[0] = info.index;
+    info.guid[1] = 0x454d4e54;
+    info.guid[2] = 0x80;
+    info.guid[3] = 0x01000000;
+    auto name = widen(link->ifa_name);
+    info.description.length = name.size() * 2;
+    std::copy(name.begin(), name.end(), info.description.text);
+    return info;
+}
+
+InterfaceDynamic interface_dynamic(const ifaddrs* link, const sockaddr_ll* packet, u32 type,
+                                   int fd, const InterfaceStatic& info) {
+    InterfaceDynamic state{};
+    state.compartment = 1;
+    std::copy_n(info.guid, 4, state.network_guid);
+    state.alias = info.description;
+    state.status = (link->ifa_flags & IFF_RUNNING) ? 1 : 2;
+    if (type != 24) {
+        state.mac_length = std::min<size_t>(packet->sll_halen, sizeof(packet->sll_addr));
+        std::memcpy(state.mac, packet->sll_addr, state.mac_length);
+    }
+    ifreq req{};
+    std::strncpy(req.ifr_name, link->ifa_name, IFNAMSIZ - 1);
+    if (!ioctl(fd, SIOCGIFMTU, &req)) state.mtu = req.ifr_mtu;
+    return state;
+}
+
+LinkConfig link_config(const ifaddrs* link, const InterfaceStatic& info,
+                       const InterfaceDynamic& state) {
+    LinkConfig config{};
+    std::copy_n(info.guid, 4, config.network_guid);
+    config.admin = link->ifa_flags & IFF_UP ? 1 : 2;
+    config.alias = config.name = info.description;
+    config.mac_length = state.mac_length;
+    std::copy_n(state.mac, state.mac_length, config.mac);
+    return config;
+}
+
+LinkState link_state(const InterfaceDynamic& state) {
+    LinkState dynamic{};
+    dynamic.compartment = state.compartment;
+    dynamic.status = dynamic.media = state.status;
+    dynamic.flags = state.status == 2 ? 2 : 0;
+    dynamic.mtu = state.mtu;
+    return dynamic;
+}
+
+LinkStatic link_static(const InterfaceStatic& info) {
+    LinkStatic fixed{};
+    fixed.index = info.index;
+    fixed.description = info.description;
+    fixed.type = info.type;
+    fixed.access = info.access;
+    fixed.connection = info.connection;
+    fixed.media = info.type == 24 ? 17 : 0;
+    std::copy_n(info.guid, 4, fixed.guid);
+    return fixed;
+}
+
 struct AddressKey {
     u64 luid;
     u8 address[16];
@@ -122,53 +187,12 @@ struct Enumeration {
     }
 
     void interface(const ifaddrs* link, const sockaddr_ll* packet, u32 type, int fd) {
-        InterfaceStatic info{};
-        InterfaceDynamic state{};
-        info.index = packet->sll_ifindex;
-        info.type = type;
-        info.access = type == 24 ? 1 : 2;
-        info.connection = 1;
-        info.guid[0] = info.index;
-        info.guid[1] = 0x454d4e54;
-        info.guid[2] = 0x80;
-        info.guid[3] = 0x01000000;
-        state.compartment = 1;
-        std::copy_n(info.guid, 4, state.network_guid);
-        auto name = widen(link->ifa_name);
-        info.description.length = name.size() * 2;
-        std::copy(name.begin(), name.end(), info.description.text);
-        state.alias = info.description;
-        state.status = (link->ifa_flags & IFF_RUNNING) ? 1 : 2;
-        if (type != 24) {
-            state.mac_length = std::min<size_t>(packet->sll_halen, sizeof(packet->sll_addr));
-            std::memcpy(state.mac, packet->sll_addr, state.mac_length);
-        }
-        ifreq req{};
-        std::strncpy(req.ifr_name, link->ifa_name, IFNAMSIZ - 1);
-        if (!ioctl(fd, SIOCGIFMTU, &req)) state.mtu = req.ifr_mtu;
+        auto info = interface_static(link, packet, type);
+        auto state = interface_dynamic(link, packet, type, fd, info);
         if (query.table == 0) {
-            LinkConfig config{};
-            std::copy_n(info.guid, 4, config.network_guid);
-            config.admin = link->ifa_flags & IFF_UP ? 1 : 2;
-            config.alias = config.name = info.description;
-            config.mac_length = state.mac_length;
-            std::copy_n(state.mac, state.mac_length, config.mac);
-            LinkState dynamic{};
-            dynamic.compartment = state.compartment;
-            dynamic.status = dynamic.media = state.status;
-            dynamic.flags = state.status == 2 ? 2 : 0;
-            dynamic.mtu = state.mtu;
-            LinkStatic fixed{};
-            fixed.index = info.index;
-            fixed.description = info.description;
-            fixed.type = type;
-            fixed.access = info.access;
-            fixed.connection = info.connection;
-            fixed.media = type == 24 ? 17 : 0;
-            std::copy_n(info.guid, 4, fixed.guid);
-            put(1, config);
-            put(2, dynamic);
-            put(3, fixed);
+            put(1, link_config(link, info, state));
+            put(2, link_state(state));
+            put(3, link_static(info));
             return;
         }
         put(2, state);
@@ -456,10 +480,12 @@ template<size_t N> NTSTATUS best_route(Enumeration& rows, int family) {
 NTSTATUS get_parameter(u64 input, u32 length) {
     struct Parameter {
         u64 reserved[2], module, table, store, key;
-        u32 key_size, padding, kind, offset;
+        u32 key_size, padding;
+        u32 kind, reserved2;
         u64 data;
-        u32 size, tail;
+        u32 size, offset;
     } p;
+    static_assert(sizeof(Parameter) == 80 && offsetof(Parameter, offset) == 76);
     auto& vm = AddressSpace::get();
     if (length != sizeof(p)) return st::INVALID_PARAMETER;
     if (!vm.readable(input, length)) return st::ACCESS_VIOLATION;
@@ -467,11 +493,32 @@ NTSTATUS get_parameter(u64 input, u32 length) {
     if (!vm.readable(p.module, 24)) return st::ACCESS_VIOLATION;
     u32 module;
     std::memcpy(&module, reinterpret_cast<void*>(p.module + 8), 4);
-    // NDIS static fields: table 0 maps LUID to index, table 2 the inverse.
-    if (module != ndis || (p.table != 0 && p.table != 2) || p.kind != 2 || p.offset)
-        return st::NOT_FOUND;
-    if (p.key_size != (p.table ? 4 : 8) || p.size != (p.table ? 8 : 4))
-        return st::INVALID_PARAMETER;
+    if (module != ndis) return st::NOT_FOUND;
+    auto read_field = [&](const auto& row) -> NTSTATUS {
+        if (!p.size || u64(p.offset) + p.size > sizeof(row)) return st::INVALID_PARAMETER;
+        if (!vm.writable(p.data, p.size)) return st::ACCESS_VIOLATION;
+        std::memcpy(reinterpret_cast<void*>(p.data), reinterpret_cast<const u8*>(&row) + p.offset, p.size);
+        return st::SUCCESS;
+    };
+    // A single network namespace. IP Helper obtains the current compartment
+    // from table 8, then maps compartment -> namespace -> default compartment.
+    constexpr u32 compartment = 1;
+    constexpr u32 network[4] = {};
+    if (p.table == 8 && !p.kind && !p.key_size) return read_field(compartment);
+    if (p.table == 7 && !p.kind && p.key_size == sizeof(compartment) && p.offset == 0x654) {
+        if (!vm.readable(p.key, p.key_size)) return st::ACCESS_VIOLATION;
+        if (std::memcmp(reinterpret_cast<void*>(p.key), &compartment, p.key_size)) return st::NOT_FOUND;
+        p.offset = 0;
+        return read_field(network);
+    }
+    if (p.table == 11 && p.kind == 2 && p.key_size == sizeof(network)) {
+        if (!vm.readable(p.key, p.key_size)) return st::ACCESS_VIOLATION;
+        if (std::memcmp(reinterpret_cast<void*>(p.key), network, p.key_size)) return st::NOT_FOUND;
+        return read_field(compartment);
+    }
+    if (p.table > 2 || p.kind > 2) return st::NOT_FOUND;
+    bool by_luid = p.table != 2;
+    if (p.key_size != (by_luid ? 8 : 4) || !p.size) return st::INVALID_PARAMETER;
     if (!vm.readable(p.key, p.key_size) || !vm.writable(p.data, p.size))
         return st::ACCESS_VIOLATION;
     u64 key = 0;
@@ -482,11 +529,20 @@ NTSTATUS get_parameter(u64 input, u32 length) {
     for (auto link = list; link; link = link->ifa_next) {
         if (!link->ifa_addr || link->ifa_addr->sa_family != AF_PACKET) continue;
         u32 index = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr)->sll_ifindex;
-        u64 luid = nsi_link_luid(index, link_type(link));
-        if (key != (p.table ? index : luid)) continue;
-        u64 value = p.table ? luid : index;
-        std::memcpy(reinterpret_cast<void*>(p.data), &value, p.size);
-        return st::SUCCESS;
+        u32 type = link_type(link);
+        u64 luid = nsi_link_luid(index, type);
+        if (key != (by_luid ? luid : index)) continue;
+        if (p.table == 2) return p.kind == 2 ? read_field(luid) : st::NOT_FOUND;
+        auto packet = reinterpret_cast<const sockaddr_ll*>(link->ifa_addr);
+        auto info = interface_static(link, packet, type);
+        if (p.kind == 2) return p.table ? read_field(info) : read_field(link_static(info));
+        if (!p.kind && p.table) return st::NOT_FOUND;
+        int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return st::UNSUCCESSFUL;
+        auto state = interface_dynamic(link, packet, type, fd, info);
+        close(fd);
+        if (!p.kind) return read_field(link_config(link, info, state));
+        return p.table ? read_field(state) : read_field(link_state(state));
     }
     return st::NOT_FOUND;
 }

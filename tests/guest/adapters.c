@@ -16,6 +16,7 @@ typedef DWORD (__stdcall *GetUnicast)(WORD, Table**);
 typedef void (__stdcall *FreeTable)(void*);
 typedef DWORD (__stdcall *ToIndex)(const ULONG_PTR*, DWORD*);
 typedef DWORD (__stdcall *ToLuid)(DWORD, ULONG_PTR*);
+typedef DWORD (__stdcall *ToGuid)(const ULONG_PTR*, void*);
 typedef struct {
     ULONG_PTR luid;
     DWORD index, guid[4];
@@ -117,6 +118,9 @@ void mainCRTStartup(void) {
         if (p[0] == 2 && p[4] == 127 && !p[5] && !p[6] && p[7] == 1 && row->prefix == 8)
             loopback = 1;
     }
+    DWORD (*current)(void) = GetProcAddress(dll, "GetCurrentThreadCompartmentId");
+    DWORD (*primary)(void) = GetProcAddress(dll, "GetDefaultCompartmentId");
+    if (!current || !primary || !primary() || current() != primary()) test_fail("network compartment", 35);
     GetInterfaces interfaces = (GetInterfaces)GetProcAddress(dll, "GetIfTable2");
     GetEntry entry = (GetEntry)GetProcAddress(dll, "GetIfEntry2");
     IfTable* links = 0;
@@ -124,6 +128,18 @@ void mainCRTStartup(void) {
     err = interfaces(&links);
     if (err) test_fail("interface table", err);
     if (!links || !links->count) test_fail("empty interface table", 9);
+    ToGuid to_guid = (ToGuid)GetProcAddress(dll, "ConvertInterfaceLuidToGuid");
+    if (!to_guid) test_fail("missing GUID conversion", 32);
+    for (DWORD i = 0; i < links->count; ++i) {
+        IfRow* link = links->rows + i;
+        DWORD guid[4] = {};
+        if (to_guid(&link->luid, guid) || guid[0] != link->guid[0] || guid[1] != link->guid[1] ||
+            guid[2] != link->guid[2] || guid[3] != link->guid[3])
+            test_fail("interface GUID", 33);
+    }
+    DWORD synthetic_guid[4] = {0xdeadbeef, 0x01020304, 0x05060708, 0x090a0b0c};
+    ULONG_PTR synthetic = 0;
+    if (!to_guid(&synthetic, synthetic_guid)) test_fail("synthetic GUID", 34);
     int found = 0;
     for (DWORD i = 0; i < links->count; ++i) {
         IfRow* link = links->rows + i;
