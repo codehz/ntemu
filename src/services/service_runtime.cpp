@@ -141,6 +141,27 @@ ServiceStatus ServiceRuntime::status(const std::u16string& name, u32 type) const
     return result;
 }
 
+bool ServiceRuntime::Instance::publish() {
+    if (!notification) return true;
+    // WaitServiceState consumes SERVICE_NOTIFY_* bits, not SERVICE_* values.
+    u32 mask = deleting ? 0x200 : 1u << (status[1] - 1);
+    if (mask == published) return true;
+    if (!ok(client().publish_service_state(notification, mask))) return false;
+    published = mask;
+    return true;
+}
+
+u32 ServiceRuntime::state_name(const std::u16string& name, u64& result) {
+    auto& instance = instances_.at(upcase(name));
+    if (!instance.notification) instance.notification = (u64(proto::kServiceStateTag) << 32) | u32(client().allocate_luid());
+    if (!instance.publish()) {
+        if (!instance.published) instance.notification = 0;
+        return 1722;
+    }
+    result = instance.notification;
+    return 0;
+}
+
 void ServiceRuntime::retain(const std::u16string& name) {
     ++instances_[upcase(name)].handles;
 }
@@ -150,7 +171,8 @@ void ServiceRuntime::release(const std::u16string& name) {
     auto& instance = instances_.at(key);
     if (--instance.handles) return;
     if (instance.deleting) finish_delete(key);
-    else if (instance.name.empty() && !instance.generation && !instance.activation) instances_.erase(key);
+    else if (instance.name.empty() && !instance.generation && !instance.activation && !instance.notification)
+        instances_.erase(key);
 }
 
 void ServiceRuntime::finish_delete(const std::u16string& key) {
@@ -174,6 +196,10 @@ u32 ServiceRuntime::mark_delete(const std::u16string& name) {
     auto& instance = instances_.at(upcase(name));
     if (instance.deleting) return 1072;
     instance.deleting = true;
+    if (!instance.publish()) {
+        instance.deleting = false;
+        return 1722;
+    }
     return 0;
 }
 
@@ -190,7 +216,7 @@ bool ServiceRuntime::Instance::request_stop() {
     return true;
 }
 
-bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
+bool ServiceRuntime::monitor(std::vector<pollfd>& waits, bool& busy) {
     bool completed = false;
     for (auto it = instances_.begin(); it != instances_.end();) {
         auto& [key, process] = *it++;
@@ -200,6 +226,7 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
                 else advance_dependencies(process);
                 if (!process.activation) completed = true;
             }
+            if (!process.publish()) return false;
             if (process.deleting) finish_delete(key);
             continue;
         }
@@ -211,6 +238,7 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
                 process.deadline = std::chrono::steady_clock::time_point::max();
                 if (process.status[1] != stopped) process.status[3] = 1053;
             }
+            if (!process.publish()) return false;
             waits.push_back(exit);
             continue;
         }
@@ -218,9 +246,11 @@ bool ServiceRuntime::monitor(std::vector<pollfd>& waits) {
         process.exit_fd = -1;
         if (process.status[1] != stopped)
             process.status = {0x10, stopped, 0, process.status[3] ? process.status[3] : terminated};
+        if (!process.publish()) return false;
         if (process.deleting) finish_delete(key);
     }
-    return completed;
+    busy |= completed;
+    return true;
 }
 
 // Each activation has one broker wait. RPC waiters retain its result even
@@ -293,6 +323,8 @@ u32 ServiceRuntime::launch_pe(Instance& instance, const ServiceConfig& config, c
                              const std::u16string& args, u32 account) {
     Instance process;
     process.handles = instance.handles;
+    process.notification = instance.notification;
+    process.published = instance.published;
     process.name = config.name;
     process.split_host = !args.empty(); // validated svchost -s, irrespective of configured Type
     auto s = client().launch_service(config.name, image, args, account, config.sid_type, process.pid, process.exit_fd);

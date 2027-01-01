@@ -205,8 +205,7 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         for (auto& [port, peer] : peers)
             for (auto& lookup : peer.lookups) pollset.push_back({lookup.fd, POLLIN, 0});
         if (runtime) {
-            if (!runtime->refresh()) return 70;
-            busy |= runtime->monitor(pollset);
+            if (!runtime->refresh() || !runtime->monitor(pollset, busy)) return 70;
             if (!demands.monitor(*runtime, pollset)) return 70;
             pollset.push_back({runtime->watch_fd(), POLLIN, 0});
         }
@@ -228,7 +227,8 @@ int run_host(Identity identity, u64 pid, u64 auth) {
         // final exits so a pending DeleteService survives instance shutdown.
         peers.clear();
         std::vector<pollfd> unused;
-        runtime->monitor(unused);
+        bool busy = false;
+        if (!runtime->monitor(unused, busy)) return 70;
     }
     return 0;
 }

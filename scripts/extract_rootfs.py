@@ -36,7 +36,7 @@ FILES = [
     "ws2_32.dll", "rpcrt4.dll", "shlwapi.dll", "version.dll", "advapi32.dll", "sechost.dll",
     "mswsock.dll", "WSHTCPIP.DLL", "nsi.dll", "winnsi.dll", "IPHLPAPI.DLL", "dnsapi.dll",
     "svchost.exe", "nsisvc.dll", "dnsrslvr.dll", "dnsext.dll",
-    "dhcpcsvc.dll", "dhcpcsvc6.dll",
+    "dhcpcsvc.dll", "dhcpcsvc6.dll", "dhcpcore.dll", "dhcpcore6.dll", "umpdc.dll",
     "wship6.dll", "winrnr.dll", "NapiNSP.dll", "dsparse.dll", "FWPUCLNT.DLL",
     "drivers/etc/hosts", "drivers/etc/services", "drivers/etc/protocol",
     "winhttp.dll", "websocket.dll", "wininet.dll", "urlmon.dll", "webio.dll", "winnlsres.dll",

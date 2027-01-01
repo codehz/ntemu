@@ -295,6 +295,9 @@ public:
     int service_channel(u32 slot, std::span<const u32> uuid = {});
     NTSTATUS nsi_watch(const struct NsiTable& table, int& fd);
     NTSTATUS publish_host(u32 mask);
+    NTSTATUS publish_service_state(u64 name, u32 mask);
+    NTSTATUS query_service_state(u64 name, u32& stamp, u32& mask, int event_fd = -1);
+    NTSTATUS unwatch_service_state(u64 name);
     NTSTATUS register_proxy(const ProxyConfig& cfg);
     u64 allocate_luid();
     NTSTATUS ensure_desktop();

@@ -76,7 +76,11 @@ namespace proto {
 constexpr size_t kMaxMessage = 60000;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 21; // Service identities in launch, token and CM requests.
+constexpr u32 kProtocolVersion = 22; // SCM service-state WNF broker.
+constexpr u32 kServiceStateTag = 0x53434d00u; // (name >> 32) of an SCM-generated service-state WNF name.
+constexpr size_t kMaxServiceStates = 256;
+constexpr size_t kMaxServiceStateSubscriptions = 1024;
+constexpr size_t kMaxServiceStateSubscriptionsPerProcess = 64;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxMessage - 16) / sizeof(CompletionPacket);
 
@@ -206,6 +210,9 @@ enum class Op : u32 {
     SetTokenPolicy = 131,
     ServiceDemand = 132, // slot 0: SCM listen; UINT32_MAX + UUID: EPM trigger; otherwise reserved slot
     NsiWatch = 133, // NSI device: module/table -> subscription lifetime fd
+    PublishServiceState = 134, // SCM only: u64 WNF name, u32 SERVICE_NOTIFY mask -> status
+    QueryServiceState = 135, // u64 WNF name (+ optional ntsync event fd via SCM_RIGHTS) -> status, u32 stamp, u32 mask
+    UnwatchServiceState = 136, // u64 WNF name -> status
 };
 
 enum class AtomOp : u32 { Add, Find, Delete, Query, List, RegisterMessage, Pin, AddClass, DeleteClass };

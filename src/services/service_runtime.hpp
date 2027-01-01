@@ -47,6 +47,7 @@ public:
     void release(const std::u16string& name);
     u32 check_delete(const std::u16string& name);
     u32 mark_delete(const std::u16string& name);
+    u32 state_name(const std::u16string& name, u64& result);
     struct Instance {
         std::u16string name;
         ServiceStatus status{0, 1};
@@ -54,6 +55,9 @@ public:
         bool deleting = false;
         bool planning = false;
         u64 generation = 0;
+        u64 notification = 0;
+        u32 published = 0;
+        bool publish();
         std::shared_ptr<Activation> activation;
         // Dispatcher state belongs only to an attached PE process.
         u32 pid = 0, command = 0;
@@ -65,7 +69,7 @@ public:
         std::chrono::steady_clock::time_point deadline;
     };
     Instance* find_process(u64 pid);
-    bool monitor(std::vector<pollfd>& waits);
+    bool monitor(std::vector<pollfd>& waits, bool& busy);
 
 private:
     void advance(Instance& instance, std::vector<pollfd>& waits);

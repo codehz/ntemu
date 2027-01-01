@@ -24,6 +24,7 @@ API BOOL ControlService(HANDLE, DWORD, Status*);
 API BOOL DeleteService(HANDLE);
 API HANDLE OpenServiceW(HANDLE, WORD*, DWORD);
 API BOOL CloseServiceHandle(HANDLE);
+API HANDLE LoadLibraryA(const char*);
 
 enum { STOPPED = 1, START_PENDING, STOP_PENDING, RUNNING };
 static ULONG_PTR buffer[1024];
@@ -115,6 +116,14 @@ static DWORD await_state(HANDLE service, DWORD target, DWORD expect_type) {
         Sleep(25);
     }
     fail(target == RUNNING ? "RUNNING timeout, last state" : "STOPPED timeout, last state", info.status.state);
+}
+
+typedef BOOL (__stdcall *WaitServiceStateFn)(HANDLE, DWORD, DWORD, HANDLE);
+static WaitServiceStateFn load_wait_service_state(void) {
+    HANDLE sechost = LoadLibraryA("sechost.dll");
+    WaitServiceStateFn wait = sechost ? (WaitServiceStateFn)GetProcAddress(sechost, "WaitServiceState") : 0;
+    if (!wait) fail("WaitServiceState unavailable", GetLastError());
+    return wait;
 }
 
 static WORD own_name[] = L"NtemuTestService";
@@ -229,6 +238,9 @@ void mainCRTStartup(void) {
     check_display(service, display);
 
     CHECK(StartServiceW(service, 0, 0));
+    WaitServiceStateFn wait_state = load_wait_service_state();
+    if (!wait_state(service, 8 /* SERVICE_RUNNING mask */, 5000, 0))
+        fail("WaitServiceState RUNNING", GetLastError());
     check_sessions(await_state(service, RUNNING, type));
     check_events();
     if (mode == 'L') {
@@ -244,6 +256,10 @@ void mainCRTStartup(void) {
     if (ControlService(observer, 1, &reply) || GetLastError() != 5) fail("unauthorized stop", GetLastError());
     CHECK(ControlService(service, 1, &reply));
     await_state(observer, STOPPED, type);
+    if (!wait_state(service, 1 /* SERVICE_STOPPED mask */, 0, 0))
+        fail("WaitServiceState STOPPED after stop", GetLastError());
+    if (wait_state(service, 8 /* SERVICE_RUNNING mask */, 0, 0) || GetLastError() != 1460)
+        fail("WaitServiceState RUNNING after stop should time out", GetLastError());
     CHECK(DeleteService(service));
     CHECK(CloseServiceHandle(service));
     if (OpenServiceW(scm, name, 4) || GetLastError() != 1072) fail("not marked for deletion", GetLastError());

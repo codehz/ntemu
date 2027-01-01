@@ -364,6 +364,7 @@ void Server::cleanup_process(ProcState& ps) {
         if (job->members.empty()) job->notify(4, 0);
     }
     ps.jobs.clear();
+    service_state_unwatch_pid(pid);
     close_all_pidfds(ps);
     close_fd(ps.ready_fd);
     ps.proxy_config.clear();

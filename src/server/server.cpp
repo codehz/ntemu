@@ -43,6 +43,10 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             std::memcpy(&table, in.p, sizeof(table));
             return nsi_watch(conn, table);
         }
+        case Op::PublishServiceState:
+        case Op::QueryServiceState:
+        case Op::UnwatchServiceState:
+            return handle_service_state(conn, op, in, in_fd);
         case Op::ServiceDemand: {
             if (in_fd >= 0) ::close(in_fd);
             auto slot = in.r32();

@@ -35,28 +35,36 @@ typedef DWORD (*Cancel)(HANDLE);
 
 __declspec(dllimport) HANDLE OpenSCManagerW(WORD*, WORD*, DWORD);
 __declspec(dllimport) HANDLE OpenServiceW(HANDLE, WORD*, DWORD);
+__declspec(dllimport) BOOL StartServiceW(HANDLE, DWORD, void*);
+__declspec(dllimport) DWORD GetLastError(void);
 __declspec(dllimport) BOOL QueryServiceStatusEx(HANDLE, DWORD, BYTE*, DWORD, DWORD*);
 __declspec(dllimport) BOOL CloseServiceHandle(HANDLE);
 __declspec(dllimport) BOOL ProcessIdToSessionId(DWORD, DWORD*);
 __declspec(dllimport) HANDLE OpenProcess(DWORD, BOOL, DWORD);
 __declspec(dllimport) BOOL QueryFullProcessImageNameW(HANDLE, DWORD, WORD*, DWORD*);
 
-static void check_nsi(void) {
+static void check_service(WORD* name, BOOL start) {
     HANDLE scm = OpenSCManagerW(0, 0, 1);
-    HANDLE service = scm ? OpenServiceW(scm, L"nsi", 4) : 0;
+    HANDLE service = scm ? OpenServiceW(scm, name, start ? 0x14 : 4) : 0;
+    if (start) {
+        BOOL (*wait_state)(HANDLE, DWORD, DWORD, HANDLE) =
+            GetProcAddress(GetModuleHandleA("sechost.dll"), "WaitServiceState");
+        if (!service || (!StartServiceW(service, 0, 0) && GetLastError() != 1056) ||
+            !wait_state || !wait_state(service, 8, 6000, 0)) test_fail("Dhcp startup", 28);
+    }
     DWORD status[9], needed, session;
     if (!service || !QueryServiceStatusEx(service, 0, (BYTE*)status, sizeof(status), &needed) ||
         status[1] != 4 || !status[7] || !ProcessIdToSessionId(status[7], &session) || session)
-        test_fail("NSI is not running in Session 0", 25);
+        test_fail("service is not running in Session 0", 25);
     HANDLE worker = OpenProcess(0x1000, 0, status[7]);
     WORD path[512], suffix[] = L"\\svchost.exe";
     DWORD length = 512, size = sizeof(suffix) / sizeof(WORD) - 1;
     if (!worker || !QueryFullProcessImageNameW(worker, 0, path, &length) || length < size)
-        test_fail("NSI process image", 26);
+        test_fail("service process image", 26);
     for (DWORD i = 0; i < size; ++i) {
         WORD ch = path[length - size + i];
         if (ch >= 'A' && ch <= 'Z') ch += 32;
-        if (ch != suffix[i]) test_fail("NSI not hosted by svchost", 27);
+        if (ch != suffix[i]) test_fail("service not hosted by svchost", 27);
     }
     CloseHandle(worker);
     CloseServiceHandle(service);
@@ -239,10 +247,14 @@ void mainCRTStartup(void) {
     DWORD initial = 0;
     if (!subscribe || !cancel || subscribe(2, changed, &initial, 1, &watch) || !watch || initial != 1)
         test_fail("initial interface notification", 23);
-    check_nsi();
+    check_service(L"nsi", 0);
     if (cancel(watch)) test_fail("cancel interface notification", 24);
     char* cmd = GetCommandLineA();
-    if (cmd[test_strlen(cmd) - 1] == 'W') watch_address(dll, cancel);
+    if (cmd[test_strlen(cmd) - 1] == 'W') {
+        // Both clients race to start the same service in the isolated network.
+        check_service(L"Dhcp", 1);
+        watch_address(dll, cancel);
+    }
     test_out("adapters ok\n");
     ExitProcess(0);
 }

@@ -606,6 +606,11 @@ struct KernelState : ObjectStore {
     Clock::time_point expire_timers(Clock::time_point now);
     struct FileCompletion { u64 port, key; };
     std::map<u64, FileCompletion> file_completions;
+    // SCM-published, read-only service-state WNF values (name -> mask/stamp).
+    // Subscriptions map name -> guest pid -> server-owned ntsync event fd.
+    struct ServiceStateEntry { u32 mask = 0, stamp = 0; };
+    std::map<u64, ServiceStateEntry> service_states;
+    std::map<u64, std::map<u64, int>> service_state_subs;
     std::map<u64, std::unique_ptr<ProcState>> procs;
     std::map<int, std::unique_ptr<Conn>> conns;
     FileWorker files;

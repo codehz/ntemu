@@ -298,6 +298,21 @@ NTSTATUS ScmState::invoke(u32 method, std::span<const u8> input, std::span<u8> o
         put(error);
         return st::SUCCESS;
     }
+    case 55: { // Local I_ScQueryServiceConfig: WNF name for WaitServiceState.
+        u32 level;
+        if (!req.take(key) || !req.take(level) || !req.bytes.empty()) return st::INVALID_PARAMETER;
+        if (level != 3) return st::NOT_SUPPORTED;
+        if (output.size() < 20) return st::BUFFER_TOO_SMALL;
+        error = lookup(true, 4); // SERVICE_QUERY_STATUS
+        u64 name = 0;
+        if (!error && !service_runtime().refresh()) error = 1722;
+        if (!error) error = service_runtime().state_name(handle->name, name);
+        put(level);
+        put(error ? 0u : 0x20000u); // unique pointer to a hyper
+        if (!error) put(name);
+        put(error);
+        return st::SUCCESS;
+    }
     case 6: // RQueryServiceStatus
     case 40: { // RQueryServiceStatusEx
         if (!req.take(key)) return st::INVALID_PARAMETER;

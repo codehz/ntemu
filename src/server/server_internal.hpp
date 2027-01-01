@@ -79,6 +79,7 @@ struct Server {
     bool stopping_services() const { return service_deadline != Clock::time_point{}; }
     bool is_scm(const Conn& conn);
     void monitor_services(Clock::time_point now);
+    void service_state_unwatch_pid(u64 pid);
     struct CsrHost : Reservation {
         u32 session_id = 0;
     };
@@ -115,6 +116,10 @@ struct Server {
     void sample_retention(u64 pid, const KernelState::ExitIo& io);
 
     ~Server() {
+        for (auto& [name, subs] : ss.service_state_subs)
+            for (auto& [pid, fd] : subs) if (fd >= 0) ::close(fd);
+        ss.service_state_subs.clear();
+        ss.service_states.clear();
         if (stats) std::fclose(stats);
         if (epoll_fd >= 0) ::close(epoll_fd);
         if (timer_fd >= 0) ::close(timer_fd);
@@ -170,6 +175,7 @@ struct Server {
     NTSTATUS bind_user(ProcState& child, ProcState* parent, Thread* creator, Thread& initial);
     void handle_user(Conn& conn, BufIn& in);
     void handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::shared_ptr<Object>& desktop);
+    void handle_service_state(Conn& conn, Op op, BufIn& in, int in_fd);
 
     void commit_thread_exit(ProcState& ps, Thread& thread, u32 status);
     void commit_process_exit(ProcState& ps, u32 status);

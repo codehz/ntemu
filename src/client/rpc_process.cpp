@@ -367,6 +367,41 @@ NTSTATUS KernelClient::publish_host(u32 mask) {
     return BufIn(rsp).r32();
 }
 
+NTSTATUS KernelClient::publish_service_state(u64 name, u32 mask) {
+    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull) || !mask || (mask & ~0x3ffu))
+        return st::INVALID_PARAMETER;
+    BufOut out;
+    out.w64(name);
+    out.w32(mask);
+    std::vector<u8> rsp;
+    call(Op::PublishServiceState, out.b, rsp);
+    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::query_service_state(u64 name, u32& stamp, u32& mask, int event_fd) {
+    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull)) return st::INVALID_PARAMETER;
+    BufOut out;
+    out.w64(name);
+    std::vector<u8> rsp;
+    call(Op::QueryServiceState, out.b, rsp, event_fd >= 0 ? event_fd : -1);
+    BufIn in(rsp);
+    auto status = in.r32();
+    if (!in.ok || !ok(status)) return in.ok && in.at == in.n ? status : st::UNSUCCESSFUL;
+    if (in.n - in.at != 2 * sizeof(u32)) return st::UNSUCCESSFUL;
+    stamp = in.r32();
+    mask = in.r32();
+    return in.ok ? status : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::unwatch_service_state(u64 name) {
+    if ((name >> 32) != proto::kServiceStateTag || !(name & 0xffffffffull)) return st::INVALID_PARAMETER;
+    BufOut out;
+    out.w64(name);
+    std::vector<u8> rsp;
+    call(Op::UnwatchServiceState, out.b, rsp);
+    return rsp.size() == sizeof(u32) ? BufIn(rsp).r32() : st::UNSUCCESSFUL;
+}
+
 AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::string& kind) {
     auto r = typed_call(wire::AttachProcess<true>{wire::Pid{pid}, auth, wire::HostPid{static_cast<u64>(::getpid())},
         wire::HostTid{static_cast<u64>(::syscall(SYS_gettid))}, kind});

@@ -118,6 +118,7 @@ add_executable(ntemu
     server/handle_process.cpp
     server/handle_queue.cpp
     server/handle_sync.cpp
+    server/handle_service_state.cpp
     server/handle_thread.cpp
     server/handle_user.cpp
     server/host_supervisor.cpp
