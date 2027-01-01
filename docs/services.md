@@ -27,7 +27,9 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 
 Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并新建实例，等 `sc.exe queryex EventLog` 报告 `RUNNING` 后，在同一实例执行 `wevtutil.exe el`、`wevtutil.exe gl Application` 或 `wevtutil.exe qe Application /rd:true /c:5 /f:xml`。日志保存在实例的 `C:\Windows\System32\winevt\Logs` 下。精简模板不包含所有提供程序的本地化消息资源。
 
-[事件日志测试](../tests/eventlog.py)（`extra.eventlog`）覆盖传统 `ReportEventW` 与 `ReadEventLogW`、WinHttp Operational 清单事件、XPath 查询、导出与冷启动读回。不涵盖完整 Security 审计、远程日志收集或事件查看器。
+本机应用可用原版 `EvtSubscribe` 订阅 Application 通道，按 XPath 只接收匹配的新事件。推送模式在回调内用 `EvtRender` 读取事件；拉取模式先用 `EvtNext` 读到 `ERROR_NO_MORE_ITEMS`，再重置并等待信号事件，每次收到通知后重复此流程。用 `EvtClose` 取消订阅，不影响其他订阅。
+
+[事件日志测试](../tests/eventlog.py)（`extra.eventlog`）覆盖传统 `ReportEventW` 与 `ReadEventLogW`、[实时推送与拉取](../tests/guest/event_subscribe.c)、WinHttp Operational 清单事件、XPath 查询、导出与冷启动读回。未覆盖完整 Security 审计、远程日志收集或事件查看器。
 
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
 

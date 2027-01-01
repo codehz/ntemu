@@ -58,6 +58,8 @@ with runtime(instance):
         assert name.encode() + b'.evtx' in config, config
     client(fixture('event_classic'))
     classic()
+    subscription = client(fixture('event_subscribe'))
+    assert subscription.strip() == b'event subscription ok', subscription
     output = client(fixture('event_write'))
     marker = re.search(rb'marker=(ntemu-eventwrite-test-[a-f0-9-]+\.invalid)', output)[1]
     modern(marker)
