@@ -74,6 +74,11 @@ void mainCRTStartup(void) {
     String resolver = {sizeof(dns) - 2, sizeof(dns), dns};
     Object fixed = {sizeof(Object), 0, &resolver, 0x40, 0, 0};
     CHECK(NtAlpcCreatePort(&listener, &fixed, &limits) == 0xc0000022);
+    WORD cache[] = L"\\BaseNamedObjects\\FontCachePort";
+    String cache_name = {sizeof(cache) - 2, sizeof(cache), cache};
+    Object font = {sizeof(Object), 0, &cache_name, 0x40, 0, 0};
+    DWORD status = NtAlpcCreatePort(&listener, &font, &limits);
+    CHECK(status == 0xc0000022 || status == 0xc0000035); // service may already be listening
     WORD policy[] = L"\\RPC Control\\LSARPC_ENDPOINT";
     String policy_name = {sizeof(policy) - 2, sizeof(policy), policy};
     Object policy_object = {sizeof(Object), 0, &policy_name, 0x40, 0, 0};

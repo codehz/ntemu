@@ -553,9 +553,12 @@ NTSTATUS control(u64 handle, IpcAction action, u32 id = 0) {
 }  // namespace
 
 NTSTATUS KernelClient::ensure_endpoint(const std::u16string& name) {
-    // Bootstrap services.exe; the broker verifies the actual listener at connect.
-    for (const auto& service : service_interfaces)
-        if (service.port && name == service.port) return ensure_endpoint(u"\\RPC CONTROL\\NTSVCS");
+    // Fixed RPC services depend on SCM startup. Direct ALPC clients probe
+    // their listener first and can ask SCM to start it on a miss.
+    if (name.starts_with(u"\\RPC CONTROL\\")) {
+        for (const auto& service : service_interfaces)
+            if (service.port && name == service.port) return ensure_endpoint(u"\\RPC CONTROL\\NTSVCS");
+    }
     u64 generation = 0;
     for (;;) {
         int fd = -1;

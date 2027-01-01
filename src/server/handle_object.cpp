@@ -424,7 +424,10 @@ void Server::handle_object(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }
-            if (!(options & 2) && !duplicate_access(type, it->second.access, access)) {
+            // Win11 callers can require a strict subset of the source grant,
+            // even for object types that otherwise permit a fresh access check.
+            if (!(options & 2) && (((options & 8) && (access & ~it->second.access)) ||
+                                   !duplicate_access(type, it->second.access, access))) {
                 reply_status(conn, st::ACCESS_DENIED);
                 break;
             }

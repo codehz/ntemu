@@ -89,13 +89,24 @@ with tempfile.TemporaryDirectory() as tmp:
         second = status('Dhcp')
         assert status('nsi') == nsi and status('Dnscache') == dns
         assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
+        font = status('FontCache')
+        # DWrite still renders locally if the server accepts a connection
+        # but cannot duplicate the cache section into the requesting process.
+        draw = subprocess.run([NTEMU, '--log', '3', fixture('dwrite')], env=env,
+                              capture_output=True, check=True, timeout=12)
+        calls = re.findall(rb'NtAlpcSendWaitReceivePort\([^\n]+ from dwrite\.dll[^\n]*\n'
+                           rb'(?:\[alpc\][^\n]*\n)*    -> ([0-9a-f]+)', draw.stderr, re.I)
+        assert calls and all(s == b'00000000' for s in calls), calls
+        assert re.search(rb'NtMapViewOfSection(?:Ex)?\(4[0-9a-f]{7},[^\n]*\n(?:\[[^\n]*\n)*?    -> 00000000',
+                         draw.stderr, re.I), 'no mapped remote cache section'
+        assert rb'\BaseNamedObjects\FontCachePort owner=' + str(font).encode() + b' ' in log.read_bytes()
         # Both TriggerInfo entries must activate KeyIso via EPM. The guest
         # checks that an unlisted third interface cannot start the service.
         subprocess.run([NTEMU, '--log', '0', fixture('schannel')], env=env, check=True, timeout=15)
         trace = log.read_bytes()
-        for pid, account in ((launcher, 18), (rpc, 20), (nsi, 19), (dns, 20), (first, 19), (second, 19)):
+        for pid, account in ((launcher, 18), (rpc, 20), (nsi, 19), (dns, 20), (font, 19), (first, 19), (second, 19)):
             assert b'[scm] service pid=%d account=%d ' % (pid, account) in trace
-        workers = [child(pid) for pid in (launcher, rpc, nsi, dns, second)]
+        workers = [child(pid) for pid in (launcher, rpc, nsi, dns, font, second)]
         assert anchor.poll() is None
         assert not select.select([manager], [], [], 0)[0], 'SCM exited before forced shutdown'
         signal.pidfd_send_signal(manager, signal.SIGKILL)

@@ -829,9 +829,9 @@ NTSYS(NtCreateLowBoxToken) {
 }
 
 NTSYS(NtFilterToken) {
-    constexpr u32 disable_max = 1, write_restricted = 8;
+    constexpr u32 disable_max = 1, lua_token = 4, write_restricted = 8;
     const auto flags = c.arg32(1);
-    if (flags & ~(disable_max | write_restricted)) return st::NOT_SUPPORTED;
+    if (flags & ~(disable_max | lua_token | write_restricted)) return st::NOT_SUPPORTED;
     NTSTATUS s;
     u32 source_access = 0;
     auto tok = token_of(c.arg(0), s, 2, &source_access); // TOKEN_DUPLICATE
@@ -884,6 +884,17 @@ NTSYS(NtFilterToken) {
             auto entry = gp<TokenPrivilege>(ptr + 4)[i];
             if (!entry.high && entry.low < 32) next.available_privileges &= ~(1u << entry.low);
         }
+    }
+    if (flags & lua_token) {
+        // Administrators is the privileged group in the desktop projection.
+        // Even a disabled membership must not be re-enabled after filtering.
+        constexpr u32 administrators = 1u << 3;
+        restrictions.deny_only |= next.available_groups & administrators;
+        next.groups &= ~administrators;
+        // Keep only existing standard-user privileges (Shutdown, ChangeNotify,
+        // Undock), without enabling any or undoing explicit deletions.
+        next.available_privileges &= (1u << 19) | (1u << 23) | (1u << 25);
+        next.integrity = std::min(next.integrity, 0x2000u); // at most Medium
     }
     if (flags & disable_max) next.available_privileges &= 1u << 23; // SeChangeNotifyPrivilege
     next.privileges &= next.available_privileges;

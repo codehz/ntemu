@@ -797,6 +797,11 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                     return st::SUCCESS;
                 }
                 if (io.flags != 1 || io.access != 0x1000) return st::ACCESS_DENIED;
+            } else if (sender.fixed_service && std::u16string_view(sender.fixed_service->name) == u"FONTCACHE") {
+                // The attested cache listener duplicates its shared sections into
+                // the requesting process. No query or VM access is needed.
+                if (io.flags != 1 || io.access != 0x40 || !source.logon || source.package_objects[0] ||
+                    source.proc->session_id == SessionManager::services) return st::ACCESS_DENIED;
             } else if (io.flags != 1 || !is_authority(c.pid) || (io.access & ~0x101478u)) return st::ACCESS_DENIED;
             io.context = sender.owner;
             return st::SUCCESS;

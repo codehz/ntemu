@@ -5,6 +5,7 @@ __declspec(dllimport) BOOL __stdcall SetWaitableTimer(HANDLE, long long*, long, 
 __declspec(dllimport) HANDLE __stdcall CreateFileMappingA(HANDLE, void*, DWORD, DWORD, DWORD, LPCSTR);
 __declspec(dllimport) void* __stdcall MapViewOfFile(HANDLE, DWORD, DWORD, DWORD, ULONG_PTR);
 __declspec(dllimport) BOOL __stdcall UnmapViewOfFile(void*);
+__declspec(dllimport) DWORD __stdcall GetLastError(void);
 
 enum { EVENT, MUTEX, TIMER, FILE_HANDLE, SECTION, COUNT };
 
@@ -67,8 +68,15 @@ void mainCRTStartup(void) {
     DWORD* view = MapViewOfFile(h[SECTION], 2, 0, 0, 4096);
     if (!view) test_fail("transfer: section\n", 13);
     *view = 42;
+    // Like a cache publisher, deliver only the granted section rights.
+    HANDLE reduced, denied;
+    if (!DuplicateHandle(self, h[SECTION], self, &reduced, 4, 0, 8) ||
+        DuplicateHandle(self, reduced, pi.hProcess, &denied, 2, 0, 8) || GetLastError() != 5)
+        test_fail("transfer: section rights\n", 18);
+    CloseHandle(reduced);
     for (int i = 0; i < COUNT; ++i)
-        if (!DuplicateHandle(self, h[i], pi.hProcess, &remote[i], 0, 0, 2)) test_fail("transfer: duplicate\n", 20 + i);
+        if (!DuplicateHandle(self, h[i], pi.hProcess, &remote[i], i == SECTION ? 6 : 0, 0, i == SECTION ? 8 : 2))
+            test_fail("transfer: duplicate\n", 20 + i);
     // The staged reference must keep the backing alive until the child imports it.
     if (!CloseHandle(h[SECTION]) || !WriteFile(wr, remote, sizeof(remote), &n, 0) || n != sizeof(remote))
         test_fail("transfer: send\n", 14);

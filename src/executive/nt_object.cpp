@@ -111,14 +111,14 @@ NTSYS(NtDuplicateObject) {
     u32 desired_access = c.arg32(4);
     u32 handle_attributes = c.arg32(5);
     u32 options = c.arg32(6);
-    constexpr u32 kCloseSource = 0x1, kSameAccess = 0x2;
+    constexpr u32 kCloseSource = 0x1, kSameAccess = 0x2, kSameAttributes = 0x4, kNoUpgrade = 0x8;
 
     u64 src, dst;
     auto status = duplicate_endpoint(source_process, src);
     if (!ok(status)) return status;
     status = duplicate_endpoint(target_process, dst);
     if (!ok(status)) return status;
-    if (options & ~7u) return st::NOT_SUPPORTED;
+    if (options & ~(kCloseSource | kSameAccess | kSameAttributes | kNoUpgrade)) return st::NOT_SUPPORTED;
     if (src != process().pid || dst != process().pid) {
         if (!target_out) return st::NOT_SUPPORTED;
         if (!AddressSpace::get().writable(target_out, 8)) return st::ACCESS_VIOLATION;
@@ -151,8 +151,9 @@ NTSYS(NtDuplicateObject) {
 
     bool close_source = (options & kCloseSource) != 0;
     if (close_source && (source.attributes & 1)) return 0xc0000235;
-    if (options & 4) handle_attributes = source.attributes;
+    if (options & kSameAttributes) handle_attributes = source.attributes;
     u32 access = (options & kSameAccess) ? (source_real_handle ? source.access : desired_access) : desired_access;
+    if ((options & kNoUpgrade) && (!source_real_handle || (access & ~source.access))) return st::ACCESS_DENIED;
     // A duplicate must not manufacture process query access for token opens.
     if (source_real_handle && obj->type == ObjType::Process && (access & 0x1400) && !(source.access & 0x1400))
         return st::ACCESS_DENIED;

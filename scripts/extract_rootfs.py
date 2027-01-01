@@ -77,7 +77,7 @@ FILES = [
     "twinapi.appcore.dll", "zh-CN/twinapi.appcore.dll.mui",
     "Windows.System.Launcher.dll", "zh-CN/Windows.System.Launcher.dll.mui",
     "oleacc.dll", "oleaccrc.dll", "zh-CN/oleaccrc.dll.mui",
-    "msctf.dll", "usp10.dll", "dwrite.dll", "windowscodecs.dll",
+    "msctf.dll", "usp10.dll", "dwrite.dll", "FntCache.dll", "windowscodecs.dll",
     "IconCodecService.dll", "WindowsCodecsExt.dll", "PhotoMetadataHandler.dll",
     "thumbcache.dll", "zh-CN/thumbcache.dll.mui",
     "fms.dll", "BCP47Langs.dll", "zh-CN/fms.dll.mui",

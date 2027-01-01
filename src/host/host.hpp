@@ -31,6 +31,7 @@ inline constexpr ServiceInterface winhttp_interface{
 inline constexpr ServiceInterface service_interfaces[] = {
     nsi_interface,
     winhttp_interface,
+    {{}, u"FONTCACHE", 19, u"\\BASENAMEDOBJECTS\\FONTCACHEPORT"},
     {{0x45776b01, 0x44855956, 0x28f4809f, 0x2901d6f7, 2}, u"DNSCACHE", 20,
      u"\\RPC CONTROL\\DNSRESOLVER", dns_sid},
     {{}, u"DCOMLAUNCH", 18, u"\\RPC CONTROL\\ACTKERNEL", anonymous_logon},

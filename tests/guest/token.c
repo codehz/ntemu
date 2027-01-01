@@ -225,6 +225,43 @@ static HANDLE impersonate(HANDLE src, DWORD code) {
     return out;
 }
 
+static DWORD privilege_mask(HANDLE token, DWORD* enabled) {
+    DWORD priv[1 + 3 * 32], len, mask = 0;
+    if (NtQueryInformationToken(token, 3, priv, sizeof(priv), &len) || priv[0] > 32 ||
+        len != (1 + 3 * priv[0]) * sizeof(DWORD)) test_fail("lua: privileges\n", 69);
+    *enabled = 0;
+    for (DWORD i = 0; i < priv[0]; ++i) {
+        DWORD* entry = priv + 1 + 3 * i;
+        if (entry[1] || entry[0] >= 32) test_fail("lua: privilege LUID\n", 70);
+        mask |= 1u << entry[0];
+        if (entry[2] & 2) *enabled |= 1u << entry[0];
+    }
+    return mask;
+}
+
+static void check_lua_token(FilterToken filter, HANDLE source, DWORD* sd_admin, DWORD* deny_world) {
+    DWORD enabled, after, available = privilege_mask(source, &enabled);
+    DWORD standard = (1u << 19) | (1u << 23) | (1u << 25);
+    HANDLE lua = 0;
+    if (filter(source, 4, 0, 0, 0, &lua) || !lua || query(lua, 8) != 2 ||
+        query(lua, 9) != query(source, 9) || !query(lua, 21))
+        test_fail("lua: impersonation token\n", 71);
+    if (privilege_mask(lua, &after) != (available & standard) || after != (enabled & standard))
+        test_fail("lua: privileged rights retained or added\n", 72);
+    restricted_sids(lua, 0, "lua: unexpected restricting SID\n", 73);
+    group_enabled(lua, admins_sid, 4, 0, "lua: Administrators not deny-only\n", 74);
+    if (NtAdjustGroupsToken(lua, 1, 0, 0, 0, 0)) test_fail("lua: reset groups\n", 75);
+    access(lua, sd_admin, 6, 0xc0000022, 0, "lua: Administrators granted\n", 76);
+    access(lua, deny_world, 6, 0xc0000022, 0, "lua: deny ACE ignored\n", 77);
+    DWORD sd_world[15];
+    build_sd_1ace(sd_world, world_sid, 6);
+    access(lua, sd_world, 6, 0, 6, "lua: World grant lost\n", 78);
+    CloseHandle(lua);
+    if (query(source, 21) || privilege_mask(source, &after) != available || after != enabled)
+        test_fail("lua: source changed\n", 79);
+    access(source, sd_admin, 6, 0, 6, "lua: source grant lost\n", 80);
+}
+
 static void check_filter_token(HANDLE primary) {
     FilterToken filter = (FilterToken)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtFilterToken");
     if (!filter) test_fail("NtFilterToken missing\n", 40);
@@ -256,6 +293,7 @@ static void check_filter_token(HANDLE primary) {
                           0x00140000, 6, 0x101, 0x01000000, 0,
                           0x101, 0x05000000, 18};
     access(denied_imp, deny_world, 6, 0xc0000022, 0, "filter: deny ACE ignored\n", 67);
+    check_lua_token(filter, primary_imp, sd_admin, deny_world);
     CloseHandle(denied_imp);
     // A duplicate of the filtered token retains the deny-only filtering.
     DWORD qos[3] = {12, 2, 0};
