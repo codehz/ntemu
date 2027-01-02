@@ -21,6 +21,7 @@ API DWORD GetCurrentThreadId(void);
 API DWORD GetCurrentProcessId(void);
 API DWORD GetTickCount(void);
 API BOOL PeekMessageW(MSG*, HANDLE, DWORD, DWORD, DWORD);
+API BOOL TranslateMessage(const MSG*);
 API DWORD MsgWaitForMultipleObjectsEx(DWORD, const HANDLE*, DWORD, DWORD, DWORD);
 API HANDLE SetFocus(HANDLE);
 API HANDLE GetNextDlgTabItem(HANDLE, HANDLE, BOOL);
@@ -156,6 +157,22 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
 
 API char* GetCommandLineA(void);
 
+static void translate_keys(HANDLE frame) {
+    BOOL (*translate)(const MSG*, DWORD) = GetProcAddress(GetModuleHandleA("user32.dll"), "TranslateMessageEx");
+    MSG msg = {frame, 0x100, 0x25, 1}; // VK_LEFT
+    CHECK(translate && TranslateMessage(&msg) && !translate(&msg, 2));
+    msg.message = 0x101;
+    CHECK(TranslateMessage(&msg) && !translate(&msg, 2));
+    msg.message = 0x104;
+    msg.wp = 0x79; // F10
+    CHECK(TranslateMessage(&msg) && !translate(&msg, 2));
+    msg.wp = ' ';
+    msg.lp = 0x20390001;
+    CHECK(translate(&msg, 2));
+    CHECK(PeekMessageW(&msg, frame, 0x106, 0x106, 1) && msg.wp == ' ' && msg.lp == 0x20390001);
+    CHECK(!PeekMessageW(&msg, frame, 0x106, 0x106, 1));
+}
+
 static void menu_shortcuts(HANDLE frame, HANDLE table, MSG* msg) {
     HANDLE user = LoadLibraryW(L"user32.dll");
     CreateMenuFn create = (CreateMenuFn)GetProcAddress(user, "CreateMenu");
@@ -214,6 +231,7 @@ void mainCRTStartup(void) {
     const WORD* cls = L"Shortcut";
     register_class(cls, proc);
     HANDLE frame = create_window(cls, L"frame", 0);
+    translate_keys(frame);
     DWORD style = WS_CHILD | 0x10010000;
     HANDLE a = CreateWindowExW(0, cls, L"a", style, 0, 0, 20, 20, frame, (HANDLE)1, instance, 0);
     HANDLE b = CreateWindowExW(0, cls, L"b", style, 20, 0, 20, 20, frame, (HANDLE)2, instance, 0);

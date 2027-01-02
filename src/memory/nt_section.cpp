@@ -170,7 +170,8 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
             if (size > static_cast<u64>(sb.st_size) && ftruncate(f->fd, static_cast<off_t>(size)) != 0)
                 return st::SECTION_NOT_EXTENDED;
             // A reduced duplicate may still hold an O_RDWR fd. Limit the section itself.
-            sec->fd = ::open(("/proc/self/fd/" + std::to_string(f->fd)).c_str(),
+            // The initial thread may already have exited while a worker loads resources.
+            sec->fd = ::open(("/proc/thread-self/fd/" + std::to_string(f->fd)).c_str(),
                              (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC);
             if (sec->fd < 0) return st::ACCESS_DENIED;
             sec->owns_fd = true;

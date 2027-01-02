@@ -43,6 +43,7 @@ __declspec(dllimport) BOOL ReleaseCapture(void);
 __declspec(dllimport) BOOL SetKeyboardState(BYTE*);
 __declspec(dllimport) DWORD GetTickCount(void);
 __declspec(dllimport) const WORD* GetCommandLineW(void);
+__declspec(dllimport) __declspec(noreturn) void ExitThread(DWORD);
 __declspec(dllimport) BOOL GetMessageW(void*, HANDLE, DWORD, DWORD);
 __declspec(dllimport) BOOL TranslateMessage(void*);
 __declspec(dllimport) void PostQuitMessage(int);
@@ -775,7 +776,30 @@ static void check_owner_draw(Create create, Create popup, Query destroy, Query c
     CHECK(DestroyWindow(hwnd));
 }
 
+// A GUI worker can be the first thread to map USER32's language resources
+// after the process entry thread has exited.
+static DWORD __stdcall worker_menu(void* initial) {
+    CHECK(WaitForSingleObject(initial, 5000) == WAIT_OBJECT_0 && CloseHandle(initial));
+    register_class(L"MenuWorker", proc);
+    HANDLE hwnd = CreateWindowExW(0, L"MenuWorker", L"", 0xcf0000, 0, 0, 400, 300, 0, 0, instance, 0);
+    CHECK(hwnd);
+    HANDLE menu = GetSystemMenu(hwnd, 0);
+    WORD label[128];
+    CHECK(menu && GetMenuStringW(menu, 0xf060, label, 128, 0) > 0);
+    CHECK(DestroyWindow(hwnd));
+    test_out("worker menu ok\n");
+    ExitProcess(0);
+}
+
 void mainCRTStartup(void) {
+    for (const WORD* p = GetCommandLineW(); *p; ++p) {
+        if (*p != ' ' || !same_text(p + 1, L"--worker")) continue;
+        HANDLE process = GetCurrentProcess(), initial;
+        CHECK(DuplicateHandle(process, (HANDLE)-2, process, &initial, 0x100000, 0, 0));
+        HANDLE worker = CreateThread(0, 0, worker_menu, initial, 0, 0);
+        CHECK(worker && CloseHandle(worker));
+        ExitThread(0);
+    }
     HANDLE user = LoadLibraryW(L"user32.dll");
     CHECK(user);
     Create create = (Create)GetProcAddress(user, "CreateMenu");

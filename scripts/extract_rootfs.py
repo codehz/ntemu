@@ -28,7 +28,7 @@ FILES = [
     "ucrtbase.dll", "msvcrt.dll", "kernel.appcore.dll",
     "C_936.NLS", "C_1252.NLS", "l_intl.nls", "locale.nls",
     "C_28591.NLS",  # WDigest converts HTTP credentials to ISO-8859-1.
-    "cmd.exe", "cmdext.dll", "conhost.exe",
+    "cmd.exe", "cmdext.dll", "conhost.exe", "zh-CN/Conhost.exe.mui",
     "findstr.exe", "where.exe", "sort.exe",
     "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
     "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",

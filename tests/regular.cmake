@@ -73,6 +73,8 @@ nt_case(user_callback "user_callback ok")
 nt_classic_case(user_menu "user_menu ok")
 nt_scenario(guest.user_menu.aero LABELS guest INPUTS guest_user_menu TIMEOUT 30
     COMMAND ${assert_case} user_menu "--expect=user_menu ok" -- --aero)
+nt_scenario(guest.user_menu.worker LABELS guest INPUTS guest_user_menu TIMEOUT 30
+    COMMAND ${assert_case} user_menu "--expect=worker menu ok" -- --worker)
 nt_scenario(guest.user_menu.breaks LABELS guest INPUTS guest_user_menu TIMEOUT 30
     COMMAND ${assert_case} user_menu --classic "--expect=user_menu breaks ok" -- --breaks)
 nt_scenario(guest.user_menu.breaks-aero LABELS guest INPUTS guest_user_menu TIMEOUT 30

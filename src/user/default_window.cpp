@@ -8,6 +8,7 @@
 #include "frame.hpp"
 #include "frame_geometry.hpp"
 #include "menu.hpp"
+#include "theme_paint.hpp"
 
 namespace nt {
 u32 accelerator_modifiers();
@@ -150,7 +151,12 @@ u64 default_proc(Call& c, const WindowInfo& window, u32 message, u64 wp, u64 lp)
                 return open_system_menu(c, window, i16(lp), i16(lp >> 16), false);
             return context_menu(c, window, lp);
         case 0x7b: // WM_CONTEXTMENU preserves the original target and screen point.
-            if ((window.style & 0xc0000000u) != 0x40000000u) return 0;
+            if ((window.style & 0xc0000000u) != 0x40000000u) {
+                if (wp != window.hwnd || lp == UINT64_MAX || !(window.style & 0x80000)) return 0;
+                int hit = frame_hit_test(window, i16(lp), i16(lp >> 16), frame_visual(window));
+                if (hit == 2 || hit == 3) return open_system_menu(c, window, i16(lp), i16(lp >> 16), false);
+                return 0;
+            }
             [[fallthrough]];
         case 0x20a: // WM_MOUSEWHEEL and WM_MOUSEHWHEEL retain screen coordinates.
         case 0x20e: {

@@ -131,6 +131,9 @@ u64 frame_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
             if (wp == 2 && (w.style & 0x10000))
                 return notify(c, w, 0x112, w.style & 0x1000000 ? 0xf120 : 0xf030, lp);
             break;
+        case 0xa4: // WM_NCRBUTTONDOWN
+            if ((wp == 2 || wp == 3) && (w.style & 0x80000)) return track_caption_context(c, w);
+            break;
         case 0x112:
             if (((wp & 0xfff0) == 0xf070 || (wp & 0xfff0) == 0xf080) && ((wp & 15) == 6 || (wp & 15) == 7))
                 return track_scrollbar(c, w, wp & 15, lp);

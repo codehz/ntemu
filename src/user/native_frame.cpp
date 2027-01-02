@@ -406,6 +406,30 @@ u64 track(u64 hwnd, u32, Track* p, u64) {
     return result;
 }
 
+// The release may already be queued as NC, or arrive as client input
+// under capture. MSG.pt is in screen coordinates in either case.
+__attribute__((ms_abi, no_stack_protector))
+u64 track_context(u64 hwnd, u32, Api* api, u64) {
+    api->capture(hwnd);
+    u64 point = 0;
+    while (api->owner() == hwnd) {
+        Message m;
+        int got = api->get(&m, 0, 0, 0);
+        if (got <= 0 || m.code == 0x1f || (m.code == 0x100 && m.wp == 27)) {
+            if (!got) api->quit(m.wp);
+            break;
+        }
+        if (m.code == 0xa5 || m.code == 0x205) {
+            if (m.hwnd == hwnd && api->owner() == hwnd)
+                point = (1ull << 32) | u16(m.x) | (u32(u16(m.y)) << 16);
+            break;
+        }
+        api->dispatch(&m);
+    }
+    if (api->owner() == hwnd) api->release();
+    return point;
+}
+
 bool caption_command_enabled(const WindowInfo& w, int i) {
     return i ? caption_enabled(w, i) : system_close_enabled(w);
 }
@@ -621,6 +645,29 @@ u64 track_caption_button(Call& c, const WindowInfo& w, int hit, u64 point) {
         if (current.error || !button_enabled(target, i) || i >= frame_metrics(target.style, target.exstyle).buttons) return 0;
         u32 command = !i ? 0xf060 : button_state(target, i) == 3 ? 0xf120 : i == 1 ? 0xf030 : 0xf020;
         return call_window_proc(next, target, 0x112, command, point, [](Call&, u64) { return 0; });
+    });
+}
+
+u64 track_caption_context(Call& c, const WindowInfo& w) {
+    const auto& api = frame_api();
+    u64 rsp = c.rsp(), ptr = align_down(rsp - sizeof(Api), 16);
+    if (!api.capture || !api.owner || !api.release || !api.get || !api.quit || !api.dispatch ||
+        !AddressSpace::get().writable(ptr, sizeof(Api))) return 0;
+    *gp<Api>(ptr) = api;
+    auto entry = w;
+    entry.proc = reinterpret_cast<u64>(track_context);
+    c.reg(REG_RSP) = ptr;
+    return call_window_proc(c, entry, 0, ptr, 0, [rsp, hwnd = w.hwnd](Call& next, u64 point) -> u64 {
+        next.reg(REG_RSP) = rsp;
+        if (!point) return 0;
+        WindowRequest request{WindowOp::Lookup};
+        request.window.hwnd = hwnd;
+        auto current = client().window(request);
+        if (current.error) return 0;
+        auto& target = current.window;
+        int hit = frame_hit_test(target, i16(point), i16(point >> 16), frame_visual(target));
+        if (hit != 2 && hit != 3) return 0;
+        return call_window_proc(next, target, 0x7b, hwnd, u32(point), [](Call&, u64) { return 0; });
     });
 }
 

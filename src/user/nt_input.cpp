@@ -242,7 +242,7 @@ NTSYS(NtUserTranslateMessage) {
     // Posted key messages lack the display's XKB translation.
     if (message == 0x104 && !modifiers) {
         u64 vk = *gp<u64>(c.arg(0) + 16), lp = *gp<u64>(c.arg(0) + 24);
-        if ((lp & (1u << 29)) && vk >= 'A' && vk <= 'Z') {
+        if ((lp & (1u << 29)) && (vk == ' ' || (vk >= 'A' && vk <= 'Z'))) {
             QueueRequest post{QueueOp::Post};
             post.msg = {0x106, 0, vk, lp, *gp<u64>(c.arg(0))};
             return ok(client().user_queue(post).status);
@@ -256,7 +256,9 @@ NTSYS(NtUserTranslateMessage) {
             return ok(client().user_queue(post).status);
         }
     }
-    return message == 0x100 || message == 0x101 || message == 0x104 || message == 0x105;
+    // TranslateMessageEx flag 2 asks whether a character was posted, not
+    // merely whether the input was a key. The caller dispatches other keys.
+    return !(c.arg32(1) & 2) && (message == 0x100 || message == 0x101 || message == 0x104 || message == 0x105);
 }
 
 }  // namespace
