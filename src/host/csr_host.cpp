@@ -181,6 +181,32 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
         else if (capture.base && size && (!capture.slot(msg::Data + 8) || !capture.contains(address, size)))
             status = st::ACCESS_VIOLATION;
         else processes[peer.pid].modules |= 1u << index;
+    } else if (ok(status) && api == 0x30401) {
+        // USER32!ConsoleControl(7) and conhost's direct CSR path both send
+        // this inline body. Only USER32 supplies the optional window.
+        struct EndTask {
+            u64 reserved, hwnd, target_pid;
+            u32 event, flags;
+            u64 reserved2;
+        };
+        static_assert(sizeof(EndTask) == 0x28 && offsetof(EndTask, event) == 0x18);
+        if (io.data.size() != msg::Data + sizeof(EndTask)) status = st::INFO_LENGTH_MISMATCH;
+        else if (capture.base || section.fd >= 0) status = st::INVALID_PARAMETER;
+        else {
+            auto task = csr::Capture::load<EndTask>(p + msg::Data);
+            proto::BufOut q;
+            q.w32(3);
+            q.wbytes("");
+            q.w64(task.target_pid);
+            q.w32(task.event);
+            q.w32(task.flags);
+            // Runtime authenticates this CSR connection and checks console
+            // ownership against the broker-stamped sender, not the payload.
+            q.w64(peer.pid);
+            auto reply = client().console_request(q);
+            status = reply.r32();
+            if (!reply.ok) status = st::UNSUCCESSFUL;
+        }
     } else if (ok(status) && (api == 0x1000c || api == 0x1000d)) {
         // BaseSrv Set/GetProcessShutdownParameters: two inline ULONGs.
         if (io.data.size() != msg::Data + 8) status = st::INFO_LENGTH_MISMATCH;

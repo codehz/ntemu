@@ -1,6 +1,7 @@
 #include "activation.hpp"
 #include "server.hpp"
 #include "control.hpp"
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include "memory_protector.hpp"
@@ -231,7 +232,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::UserObject:
             if (in_fd >= 0) ::close(in_fd);
             return handle_user(conn, in);
-        case Op::SetConsole:
         case Op::GetConsole: {
             if (in_fd >= 0) ::close(in_fd);
             auto caller = ss.procs.find(conn.pid);
@@ -239,13 +239,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::INVALID_CID);
             if (conn.host_socket || !caller->second->system_kind.empty())
                 return reply_status(conn, st::ACCESS_DENIED);
-            if (op == Op::SetConsole) {
-                auto sock = in.rbytes();
-                if (!in.ok || in.at != in.n || sock.size() > proto::kMaxMessage - 16)
-                    return reply_status(conn, st::INVALID_PARAMETER);
-                caller->second->live_console = std::move(sock);
-                return reply_status(conn, st::SUCCESS);
-            }
             u64 pid = in.r64();
             if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
             auto target = ss.procs.find(pid);
@@ -865,6 +858,24 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
 
     stop_event = -1;
     ::close(stop);
+    // Guests have closed their pipes. Allow bridges to drain and restore
+    // termios before HostSupervisor's unconditional kill on teardown.
+    auto drain_helpers = [&] {
+        auto deadline = Clock::now() + std::chrono::milliseconds(250);
+        for (auto& [fd, helper] : srv->consoles) {
+            while (!helper->reap()) {
+                auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+                if (left <= 0) return;
+                pollfd watch{fd, POLLIN, 0};
+                if (::poll(&watch, 1, left) < 0 && errno != EINTR) break;
+            }
+        }
+    };
+    drain_helpers();
+    // A blocked display may never drain. SIGTERM wakes the bridge's signalfd
+    // even then, allowing the same termios restoration as a normal EOF.
+    for (auto& [fd, helper] : srv->consoles) helper->terminate(SIGTERM);
+    drain_helpers();
     srv->consoles.clear();
     srv->stop_font();
     int reply = srv->shutdown_reply;

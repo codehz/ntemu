@@ -98,22 +98,20 @@ struct TemporaryFds {
 }  // namespace
 
 pid_t spawn_host(pid_t parent, uint64_t boot, uint64_t pid, uint64_t auth, const char* role,
-                 const std::string& root, int log, int input, int output, int error, int environment, int diagnostic,
-                 const std::string& console) {
+                 const std::string& root, int log, int input, int output, int error, int environment, int diagnostic) {
     HostBootstrap data{parent, boot, pid, auth, log, {}, {}, {}};
     if (!role) role = "";
     size_t length = strnlen(role, sizeof(data.role));
-    if (length == sizeof(data.role) || root.size() >= sizeof(data.root) || console.size() >= sizeof(data.console)) {
+    if (length == sizeof(data.role) || root.size() >= sizeof(data.root)) {
         errno = ENAMETOOLONG;
         return -1;
     }
-    if (root.find('\0') != std::string::npos || console.find('\0') != std::string::npos) {
+    if (root.find('\0') != std::string::npos) {
         errno = EINVAL;
         return -1;
     }
     std::memcpy(data.role, role, length);
     std::memcpy(data.root, root.data(), root.size());
-    std::memcpy(data.console, console.data(), console.size());
 
     int sources[] = {input, output, error, environment, -1, diagnostic};
     // Reject stale descriptors before memfd_create can reuse their numbers.
@@ -144,42 +142,15 @@ pid_t spawn_host(pid_t parent, uint64_t boot, uint64_t pid, uint64_t auth, const
     return spawn(exe, sources);
 }
 
-pid_t spawn_terminal(const std::string& sock, int log, std::string& error) {
-    auto setting = [](const char* key) {
-        auto value = std::getenv(key);
-        return value && *value ? value : nullptr;
-    };
-    const char* term = setting("NTEMU_TERMINAL");
-    if (!term) {
-        if (!setting("WAYLAND_DISPLAY") && !setting("DISPLAY")) {
-            error = "no graphical display available";
-            return -1;
-        }
-        auto available = [](const char* name) {
-            return name && (!::access(name, X_OK) || !::access((std::string("/usr/bin/") + name).c_str(), X_OK));
-        };
-        term = setting("TERMINAL");
-        if (!available(term)) {
-            term = nullptr;
-            for (auto name : {"foot", "alacritty", "kitty", "xterm", "gnome-terminal"}) {
-                if (available(name)) { term = name; break; }
-            }
-        }
-        if (!term) {
-            error = "no terminal emulator found";
-            return -1;
-        }
-    }
-    std::string program(term), path(sock), level = std::to_string(log);
+pid_t spawn_terminal(const char* program, const std::string& endpoint) {
+    std::string term(program), path(endpoint);
     auto exe = companion("ntemu-host");
-    auto base = program.substr(program.find_last_of('/') + 1);
-    char dash[] = "--", exec[] = "-e", role[] = "--terminal-console";
-    char* argv[] = {program.data(), base.find("gnome-terminal") != base.npos ? dash : exec,
-                    exe.data(), role, path.data(), level.data(), nullptr};
+    auto base = term.substr(term.find_last_of('/') + 1);
+    char dash[] = "--", exec[] = "-e", role[] = "--terminal-vt";
+    char* argv[] = {term.data(), base.find("gnome-terminal") != base.npos ? dash : exec,
+                    exe.data(), role, path.data(), nullptr};
     int sources[] = {-1, -1, -1, -1, -1, -1};
-    auto pid = spawn(exe, sources, argv);
-    if (pid < 0) error = std::strerror(errno);
-    return pid;
+    return spawn(exe, sources, argv);
 }
 
 }  // namespace nt::server

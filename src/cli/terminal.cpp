@@ -104,10 +104,11 @@ bool Terminal::resize() {
 bool Terminal::resume() {
     if (!resize()) return false;
     if (input_ < 0) return true;
-    // Match console_host::set_raw_terminal: in particular, pass CR and Ctrl-C as bytes.
+    // Forward CR and Ctrl-C as bytes; ConPTY already emits CR/LF pairs.
     termios mode = saved_;
     mode.c_lflag &= ~(ICANON | ECHO | IEXTEN | ISIG);
     mode.c_iflag &= ~(ICRNL | IXON | IXOFF);
+    mode.c_oflag &= ~OPOST;
     mode.c_cc[VMIN] = 1;
     mode.c_cc[VTIME] = 0;
     if (!set_mode(input_, mode)) return false;

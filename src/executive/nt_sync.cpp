@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "boot.hpp"
+#include "console.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
 #include "log.hpp"
@@ -98,6 +99,21 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
         NTSTATUS s = st::INVALID_HANDLE;
         auto o = wait_object(hs[i], s);
         if (!o) return s;
+        if (o->type == ObjType::File) {
+            auto& file = static_cast<File&>(*o);
+            if (file.dev == File::Dev::Console && (file.con == static_cast<u8>(ConKind::Input) ||
+                file.con == static_cast<u8>(ConKind::CurrentIn))) {
+                // The console input wait object belongs to conhost. Never set
+                // it on completion of a local file operation.
+                proto::BufOut q;
+                q.w32(6);
+                q.wbytes(file.con_sock);
+                auto event = std::make_shared<Event>();
+                auto status = client().console_request(q, -1, &event->sync_fd).r32();
+                if (!ok(status)) return status;
+                o = std::move(event);
+            }
+        }
         // A file's local completion event backs OVERLAPPED.hEvent == NULL.
         // Unlike server wait objects it cannot be used for a wait packet.
         if ((!is_waitable_type(o->type) && o->type != ObjType::File) || o->sync_fd < 0)

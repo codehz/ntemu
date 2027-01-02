@@ -230,6 +230,9 @@ static NTSTATUS open_process_handle(u64 handle_out, u32 access, u64 attrs, u64 p
         return st::ACCESS_VIOLATION;
     auto pi = client().open_process(pid);
     if (!nt::ok(pi.status)) return st::OBJECT_NAME_NOT_FOUND;
+    // Resolve MAXIMUM_ALLOWED before the resulting slot is consulted for
+    // PROCESS_QUERY_LIMITED_INFORMATION by NtOpenProcessToken.
+    if (access & 0x02000000) access = (access & ~0x02000000u) | 0x1000;
     if (pid == process().pid) {
         *gp<u64>(handle_out) = handles().insert(process_ref(), access, handle_attributes(attrs));
         return st::SUCCESS;

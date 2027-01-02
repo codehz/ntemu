@@ -80,7 +80,7 @@ constexpr size_t kHeaderSize = 2 * sizeof(u32);
 constexpr size_t kMaxPayload = kMaxMessage - kHeaderSize;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 51; // Service token queries include the requested access.
+constexpr u32 kProtocolVersion = 52; // SpawnConsole returns driver readiness, not a helper socket.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxPayload - 2 * sizeof(u32)) / sizeof(CompletionPacket);
@@ -168,8 +168,8 @@ enum class Op : u32 {
     HandleEpoch = 86,
     Bootstrap = 87,
     PublishHost = 88,
-    SetConsole = 95,        // caller's socket bytes (empty detaches) -> status
-    GetConsole = 96,        // guest pid -> status, socket bytes on success
+    // 95 reserved (formerly SetConsole)
+    GetConsole = 96,        // guest pid -> status, console key on success
     UserObject = 97,        // UserOp, server object, access, name, thread id
     UserQueue = 98,
     UserShared = 99,

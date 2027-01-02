@@ -1,6 +1,7 @@
 #include "kernel_client.hpp"
 #include "typed_call.hpp"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <cstring>
 #include "log.hpp"
@@ -54,12 +55,19 @@ bool KernelClient::spawn_console(const std::string& sock, proto::ConsoleMode mod
         transfer = pair[1];
     }
     std::span<const u8> response;
-    call(Op::SpawnConsole, out.b, response, transfer);
+    int ready = -1;
+    call(Op::SpawnConsole, out.b, response, transfer, &ready);
     if (mode == proto::ConsoleMode::Tty) ::close(transfer);
     BufIn in(response);
     auto status = in.r32();
     error = in.rbytes();
-    if (in.ok && in.at == in.n && ok(status)) return true;
+    if (ready >= 0) {
+        pollfd p{ready, POLLIN, 0};
+        int n;
+        do n = ::poll(&p, 1, 10000); while (n < 0 && errno == EINTR);
+        ::close(ready);
+        if (in.ok && in.at == in.n && ok(status) && n > 0 && (p.revents & POLLIN)) return true;
+    }
     if (error.empty()) error = "Runtime rejected console launch";
     return false;
 }

@@ -39,13 +39,6 @@ struct ConsoleDescriptors {
     }
 };
 
-bool console_path(const std::string& sock, pid_t pid) {
-    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-    std::string prefix = xdg && *xdg ? xdg : "/tmp";
-    prefix += "/ntemu-con-" + std::to_string(::getuid()) + "/c-" + std::to_string(pid) + "-";
-    return sock.size() < sizeof(sockaddr_un::sun_path) && sock.starts_with(prefix) && sock.ends_with(".sock") &&
-           sock.find_first_not_of("0123456789-", prefix.size()) == sock.size() - 5;
-}
 
 } // namespace
 
@@ -73,29 +66,20 @@ void Server::spawn_console(Conn& conn, BufIn& in, int in_fd) {
         return respond(st::ACCESS_DENIED, "invalid console caller");
     auto log = in.r32();
     auto sock = in.rbytes();
-    if (!in.ok || in.at != in.n || mode > ConsoleMode::Terminal || log > INT_MAX || in_fd < 0 ||
-        !console_path(sock, peer.pid)) return respond(st::INVALID_PARAMETER, "invalid console launch");
+    if (!in.ok || in.at != in.n || mode > ConsoleMode::Terminal || log > 3 || in_fd < 0 ||
+        !sock.starts_with("condrv:" + std::to_string(conn.pid) + ":") || sock.size() > 128)
+        return respond(st::INVALID_PARAMETER, "invalid console launch");
 
-    pid_t child;
-    if (mode == ConsoleMode::Terminal) {
-        if (!caller->second->proc->session_id) return respond(st::ACCESS_DENIED, "noninteractive session");
-        std::string error;
-        child = spawn_terminal(sock, log, error);
-        if (child < 0) return respond(st::UNSUCCESSFUL, error);
-    } else {
-        bool tty = mode == ConsoleMode::Tty;
-        if (tty && !descriptors.receive_tty()) return respond(st::INVALID_PARAMETER, "invalid console descriptors");
-        auto& fds = descriptors.fds;
-        child = spawn_host(getpid(), instance_id, 0, 0, tty ? "console-tty" : "console", system_root,
-                           log, fds[0], fds[1], fds[2], -1, tty ? fds[3] : in_fd, sock);
-        if (child < 0) return respond(st::UNSUCCESSFUL, std::strerror(errno));
-    }
-    auto helper = std::make_unique<HostSupervisor>();
-    helper->adopt(child);
-    if (!helper->watch(*this)) return respond(st::UNSUCCESSFUL, "cannot supervise console host");
-    int watch = helper->exit_watch;
-    consoles.emplace(watch, std::move(helper));
-    respond(st::SUCCESS, {});
+    bool tty = mode == ConsoleMode::Tty;
+    if (tty && !descriptors.receive_tty()) return respond(st::INVALID_PARAMETER, "invalid console descriptors");
+    int ready = -1;
+    auto s = create_console(conn, sock, log, tty ? descriptors.fds[3] : in_fd, mode,
+                            tty ? descriptors.fds : nullptr, ready);
+    if (!ok(s)) return respond(s, "cannot launch conhost.exe");
+    BufOut out;
+    out.w32(st::SUCCESS);
+    out.wbytes({});
+    reply(conn, out, ready);
 }
 
 bool Server::reap_console(int fd) {

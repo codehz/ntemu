@@ -375,19 +375,7 @@ NTSYS(NtCreateUserProcess) {
         std::string sock = console_alloc_socket_path();
         std::string err;
         bool want_window = child_console == kConsoleAlloc && process().session_id != 0;
-        bool started = false;
-        if (want_window) {
-            started = console_spawn_host(sock, false, true, err);
-            if (started) started = console_wait_host(sock, 5000);
-            if (!started)
-                LOG_INFO("[console] new terminal for child unavailable (%s), using hidden console", err.c_str());
-        }
-        if (!started) {
-            err.clear();
-            started = console_spawn_host(sock, false, false, err);
-            if (started) started = console_wait_host(sock, 3000);
-        }
-        if (started) {
+        if (console_spawn_host(sock, false, want_window, err)) {
             child_console_sock = sock;
             std_want[0] = 1;  // fresh unbound console input
             std_want[1] = 2;  // fresh unbound console output

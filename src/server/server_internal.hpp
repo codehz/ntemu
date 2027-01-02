@@ -59,9 +59,12 @@ struct Server {
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
     void spawn_console(Conn&, BufIn&, int);
     std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
-    NTSTATUS launch_conhost(Conn&, const std::string& key, int log, int trace, u64& pid);
+    NTSTATUS launch_conhost(Conn&, const std::string& key, int log, int trace, u64& pid,
+                            proto::ConsoleMode mode, const int* tty);
+    NTSTATUS create_console(Conn&, const std::string&, int log, int trace, proto::ConsoleMode, const int*, int& ready);
     void handle_condrv(Conn&, BufIn&, int);
     void disconnect_console(u64 pid);
+    bool console_client(u64 host, u64 pid) const;
     bool reap_console(int fd);
     struct Reservation : HostSupervisor {
         u64 pid = 0;

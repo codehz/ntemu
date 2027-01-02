@@ -551,6 +551,19 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             close_in_fd();
             if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
 
+            if (req.access == 0x20008 && ss.holds_ref(conn.pid, req.object.value)) {
+                auto object = ss.find_object(req.object.value);
+                if (object && object->type == ObjType::Process) {
+                    auto pid = static_cast<Process&>(*object).pid;
+                    auto target = ss.procs.find(pid);
+                    if (target != ss.procs.end() && !target->second->exited && target->second->logon &&
+                        target->second->proc == object && console_client(conn.pid, pid)) {
+                        auto result = wire::success(wire::ServiceTokenReply{*target->second->logon});
+                        return reply(conn, result);
+                    }
+                }
+            }
+
             // Account and session alone are inherited by descendants. Require
             // both endpoints to be live, attached SCM children of one generation.
             auto managed = [&](u64 pid) -> ServiceChild* {

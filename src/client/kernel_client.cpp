@@ -165,17 +165,6 @@ proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd
     return BufIn(bytes);
 }
 
-NTSTATUS KernelClient::set_console(const std::string& sock) {
-    if (sock.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
-    proto::BufOut out;
-    out.wbytes(sock);
-    std::span<const u8> response;
-    call(Op::SetConsole, out.b, response);
-    proto::BufIn in(response);
-    auto status = in.r32();
-    return in.ok ? status : st::UNSUCCESSFUL;
-}
-
 NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
     sock.clear();
     proto::BufOut out;

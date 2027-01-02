@@ -335,6 +335,19 @@ static std::vector<std::u16string> default_environment() {
 
 static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
     for (const auto& ih : inherited) {
+        if (ih.kind == 3) {
+            // Internal ConPTY launch: descriptor 2 carries the signal pipe, not stderr.
+            auto f = std::make_shared<File>();
+            f->dev = File::Dev::Pipe;
+            f->fd = ::fcntl(2, F_DUPFD_CLOEXEC, 6);
+            if (f->fd < 0) _exit(70);
+            ::close(2);
+            f->owns_fd = true;
+            f->access = ih.access;
+            f->options = 0x20;
+            handles().insert_at(ih.handle, f, ih.access, ih.attributes);
+            continue;
+        }
         if (ih.kind == 2) {
             auto f = std::make_shared<File>();
             f->fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -547,9 +560,11 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         bool console_tty = isatty(0) || isatty(1) || isatty(2);
         std::string csock = console_alloc_socket_path();
         std::string cerr;
-        bool started = console_spawn_host(csock, console_tty, false, cerr) && console_wait_host(csock, 3000);
-        if (started) console_attach(csock);
-        else LOG_INFO("[console] cannot start console host: %s", cerr.c_str());
+        if (!console_spawn_host(csock, console_tty, false, cerr)) {
+            logf("fatal: cannot start console host: %s", cerr.c_str());
+            _exit(70);
+        }
+        console_attach(csock);
     }
     // Inherited handles go in first so that inherited standard handles keep their numbers.
     insert_inherited_handles(inherited);

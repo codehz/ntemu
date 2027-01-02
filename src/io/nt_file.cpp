@@ -71,7 +71,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     {
         std::shared_ptr<File> cf;
         bool handled = false;
-        NTSTATUS cs = console_open(attrs, path, access, options, disposition, ea_buf, ea_len, cf, handled);
+        NTSTATUS cs = console_open(attrs, path, access, options, disposition, share, ea_buf, ea_len, cf, handled);
         if (handled) {
             if (!nt::ok(cs)) return cs;
             init_file_wait(*cf);

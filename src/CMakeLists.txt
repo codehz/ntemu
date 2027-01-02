@@ -21,10 +21,7 @@ add_library(nt_core STATIC
     console/console.cpp
     console/condrv_transport.cpp
     console/condrv_client.cpp
-    console/host.cpp
-    console/host_encoding.cpp
-    console/host_input.cpp
-    console/host_screen.cpp
+    console/terminal_bridge.cpp
     devices/afd.cpp
     devices/afd_poll.cpp
     devices/nsi.cpp
@@ -154,6 +151,7 @@ target_sources(nt_core PRIVATE
     services/csr_section.cpp
     services/csr_sxs.cpp
     net/proxy_adapter.cpp
+    user/nt_console.cpp
     user/caption_atlas.cpp
     user/default_window.cpp
     user/dpi.cpp

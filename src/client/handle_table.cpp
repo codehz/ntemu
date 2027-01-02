@@ -217,7 +217,7 @@ NTSTATUS HandleTable::close(u64 handle, u64& server_obj) {
             std::lock_guard lk(file.mu);
             file.locally_closed = true;
         }
-        if (file.dev == File::Dev::Console && file.con == static_cast<u8>(ConKind::Connect))
+        if (file.dev == File::Dev::Console)
             console_close_connection(file);
         file.close_io();
     }
