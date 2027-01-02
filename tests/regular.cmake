@@ -114,6 +114,8 @@ nt_classic_case(user_scroll "user_scroll ok")
 nt_case(user_control "user_control ok")
 nt_classic_case(user_common "user_common ok")
 nt_classic_case(user_common6 "user_common ok")
+nt_scenario(guest.user_common6.aero LABELS guest INPUTS guest_user_common6 TIMEOUT 30
+    COMMAND ${assert_case} user_common6 "--expect=user_common ok" -- --aero)
 nt_case(user_dialog "user_dialog ok")
 nt_case(user_dlu "user_dlu ok")
 nt_case(user_file_dialog "user_file_dialog ok (96 DPI)")

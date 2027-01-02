@@ -638,17 +638,16 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                     i64 x = i64(child->x) + frame.left, y = i64(child->y) + frame.top;
                     auto local = [](i64 delta, int extent) { return i32(std::clamp<i64>(delta, 0, std::max(0, extent))); };
                     int width = child->width - frame.left - frame.right, height = child->height - frame.top - frame.bottom;
-                    // Parent painting can overwrite a child's nonclient pixels
-                    // even when its client rectangle is outside the damage.
-                    if ((frame.left || frame.right || frame.bottom) &&
+                    // Claim nonclient damage with this child's BeginPaint. Posting
+                    // WM_NCPAINT ahead of earlier siblings lets them erase its edge.
+                    bool border = (frame.left || frame.top || frame.right || frame.bottom) &&
                         b.left < i64(child->x) + child->width && b.right > child->x &&
                         b.top < i64(child->y) + child->height && b.bottom > child->y &&
-                        (b.left < x || b.top < y || b.right > x + width || b.bottom > y + height))
-                        post_display_message(session, child->tid, {0x85, 0, 1, 0, id});
+                        (b.left < x || b.top < y || b.right > x + width || b.bottom > y + height);
                     DamageRect area{local(b.left - x, width), local(b.top - y, height),
                                     local(b.right - x, width), local(b.bottom - y, height)};
-                    if (area.empty()) continue;
-                    target->second->redraw(id, area, 5);
+                    if (area.empty() && !border) continue;
+                    target->second->redraw(id, area, border ? 0x405 : 5);
                     session.user_table->set_dirty(id, true);
                 }
             }

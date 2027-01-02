@@ -98,8 +98,9 @@ WindowStore::Order& WindowStore::siblings(u64 parent) {
     return nodes_.at(parent).children;
 }
 
-// Child windows share a backing store. Paint ancestors and lower siblings
-// first, independently of handle reuse and the order of invalidations.
+// Walk parents before children and siblings from the top of the Z order.
+// Unclipped dialog controls can overlap: a later Edit paints over the end
+// of an earlier Static. Only WS_EX_COMPOSITED reverses the traversal.
 bool WindowStore::paints_before(u64 hwnd, u64 other) const {
     auto depth = [&](u64 h) {
         unsigned n = 0;
@@ -118,9 +119,12 @@ bool WindowStore::paints_before(u64 hwnd, u64 other) const {
     while (a > 1) {
         auto parent = get(hwnd)->parent;
         if (parent == get(other)->parent) {
-            Order::const_iterator it = nodes_.at(other).position;
-            auto& order = nodes_.at(parent).children;
-            return std::find(it, order.end(), hwnd) != order.end();
+            const auto& p = nodes_.at(parent);
+            if (p.info.exstyle & 0x02000000) std::swap(hwnd, other);
+            else if ((get(hwnd)->exstyle ^ get(other)->exstyle) & 0x20)
+                return !(get(hwnd)->exstyle & 0x20); // WS_EX_TRANSPARENT paints last
+            Order::const_iterator it = nodes_.at(hwnd).position;
+            return std::find(it, p.children.end(), other) != p.children.end();
         }
         hwnd = parent;
         other = get(other)->parent;

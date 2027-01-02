@@ -1,4 +1,5 @@
 #include "abi/gdi_shared.hpp"
+#include "abi/user_shared.hpp"
 #include "abi/environment.hpp"
 #include <unordered_map>
 #include <utility>
@@ -456,6 +457,56 @@ u64 init_gdi() {
     return table;
 }
 
+void DC::intersect_system_region(FrameClip region) {
+    if (!region || clip.empty()) return;
+    if (region->empty()) clip = {};
+    else if (region->size() == 1) {
+        auto r = region->front();
+        clip = clip.intersect({r.left, r.top, r.right, r.bottom});
+    } else if (!system_region) system_region = std::move(region);
+    else {
+        auto both = std::make_shared<Region>();
+        if (!combine_regions(*both, *system_region, *region, 1)) clip = {};
+        system_region = std::move(both);
+    }
+}
+
+// WS_CLIPSIBLINGS excludes windows above this child, including when a
+// descendant obtains a DC. Keep this separate from the app's SelectClipRgn.
+static void exclude_siblings(const DC& d, const WindowInfo& w, Region& covered) {
+    auto view = user_view();
+    if (!view) return;
+    const auto& child = view->windows[u16(w.hwnd)];
+    if (child.handle != w.hwnd) return;
+    auto origin = child.window;
+    auto cover = [&](Box box) {
+        auto b = box.shift(-d.x - origin.left, -d.y - origin.top).intersect(d.clip);
+        if (!b.empty()) covered.push_back({i32(b.l), i32(b.t), i32(b.r), i32(b.b)});
+    };
+    // The shared links are desktop offsets. Bound the walk across concurrent
+    // reorders and only fetch a separate region for a shaped sibling.
+    auto link = child.previous;
+    for (u32 n = 0; link && n < UserShared::capacity; ++n) {
+        auto index = (link - offsetof(UserShared, windows)) / sizeof(UserWindow);
+        if (index >= UserShared::capacity) break;
+        const auto& sibling = view->windows[index];
+        if (sibling.self != link || sibling.parent != child.parent) break;
+        link = sibling.previous;
+        if (!(sibling.style & 0x10000000)) continue;
+        if (sibling.shape) {
+            WindowRequest req{WindowOp::Lookup};
+            req.window.hwnd = sibling.handle;
+            auto shape = client().window(req);
+            auto r = sibling.window;
+            for (auto part : shape.window.region)
+                cover(Box{part.left, part.top, part.right, part.bottom}.shift(r.left, r.top));
+        } else {
+            auto r = sibling.window;
+            cover({r.left, r.top, r.right, r.bottom});
+        }
+    }
+}
+
 u64 acquire_dc(u64 hwnd, bool window) {
     DC d{};
     d.dpi = current_dpi();
@@ -468,6 +519,8 @@ u64 acquire_dc(u64 hwnd, bool window) {
         return new_dc(std::move(d));
     }
     d.hwnd = hwnd;
+    Region covered;
+    bool hidden_child = false;
     // Window coordinates are relative to the parent's client origin. Intersect
     // each ancestor's client area before advancing into the next coordinate space.
     for (unsigned depth = 0; depth < 256; ++depth) {
@@ -482,6 +535,8 @@ u64 acquire_dc(u64 hwnd, bool window) {
         d.clip = depth ? d.clip.intersect(bounds.shift(-d.x,-d.y)) : bounds;
         d.x += f.left;
         d.y += f.top;
+        if (w.parent && !(w.style & 0x10000000)) hidden_child = true;
+        if (!hidden_child && w.parent && (w.style & 0x04000000)) exclude_siblings(d, w, covered);
         if (!w.parent) {
             // Hidden, zero-sized popup ancestors have no backing surface.
             // Their children still need a DC to consume WM_PAINT and query metrics.
@@ -498,6 +553,16 @@ u64 acquire_dc(u64 hwnd, bool window) {
             d.clip = d.clip.intersect(extent.shift(-d.x,-d.y));
             d.screen_x = d.x + w.x;
             d.screen_y = d.y + w.y;
+            // A hidden page's children still get DCs and consume pending
+            // paints, but cannot write into a visible top-level surface.
+            // Hidden roots retain their offscreen backing store.
+            if (hidden_child && (w.style & 0x10000000)) d.clip = {};
+            if (!covered.empty() && !d.clip.empty()) {
+                auto b = d.clip;
+                auto visible = std::make_shared<Region>();
+                if (!combine_regions(*visible, {{i32(b.l), i32(b.t), i32(b.r), i32(b.b)}}, covered, 4)) return 0;
+                d.intersect_system_region(std::move(visible));
+            }
             auto guard = lock_gdi();
             return new_dc(std::move(d));
         }
@@ -572,13 +637,7 @@ QueueReply begin_dc_paint(u64 h) {
 void clip_dc(u64 h, const FrameClip& clip) {
     if (!clip) return;
     auto guard = lock_gdi();
-    if (auto d = lookup_dc(h)) {
-        if (clip->empty()) d->clip = {};
-        else if (clip->size() == 1) {
-            auto r = clip->front();
-            d->clip = d->clip.intersect({r.left, r.top, r.right, r.bottom});
-        } else d->system_region = clip;
-    }
+    if (auto d = lookup_dc(h)) d->intersect_system_region(clip);
 }
 
 void clip_dc(u64 h, int l, int t, int r, int b) {

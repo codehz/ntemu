@@ -331,6 +331,49 @@ __declspec(dllimport) HANDLE CreateFontW(int, int, int, int, int, DWORD, DWORD, 
                                        DWORD, DWORD, DWORD, DWORD, const WORD*);
 __declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
 __declspec(dllimport) BOOL GetTextExtentPoint32W(HANDLE, const WORD*, int, int*);
+__declspec(dllimport) HWND CreateDialogIndirectParamW(HANDLE, const WORD*, HWND, WNDPROC, LONG_PTR);
+__declspec(dllimport) long EnableThemeDialogTexture(HWND, DWORD);
+__declspec(dllimport) HANDLE GetDC(HWND);
+__declspec(dllimport) BOOL InvalidateRect(HWND, const int*, BOOL);
+
+static LONG_PTR __stdcall page_proc(HWND hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
+    if (message == 0x110) CHECK(EnableThemeDialogTexture(hwnd, 6) == 0); // ETDT_ENABLETAB
+    return 0;
+}
+
+static void themed_page(void) {
+    HWND parent = CreateWindowExW(0, L"CommonParent", L"", WS_POPUP | 0x10000000, 0, 0,
+                                  160, 100, 0, 0, instance, 0);
+    CHECK(parent);
+    static const __declspec(align(4)) WORD page[] = {
+        0x400, 0x5000, 0, 0, 0, 0, 0, 40, 30, 0, 0, 0
+    };
+    HWND dlg = CreateDialogIndirectParamW(instance, page, parent, page_proc, 0);
+    CHECK(dlg);
+    HWND label = CreateWindowExW(0, L"Static", L"R", 0x50000000, 0, 6, 52, 18, dlg, 0, instance, 0);
+    HWND edit = CreateWindowExW(0x200, L"Edit", L"", 0x50000080, 24, 2, 48, 26, dlg, 0, instance, 0);
+    HANDLE font = CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, L"Segoe UI");
+    CHECK(label && edit && font);
+    SendMessageW(edit, 0x30, (ULONG_PTR)font, 0);
+    CHECK(SendMessageW(edit, 0xc, 0, (LONG_PTR)L"12"));
+    CHECK(InvalidateRect(dlg, 0, 1));
+    MSG msg;
+    for (int i = 0; PeekMessageW(&msg, dlg, 15, 15, 1); ++i) {
+        CHECK(i < 32);
+        DispatchMessageW(&msg);
+    }
+    HANDLE dc = GetDC(dlg);
+    DWORD body = GetPixel(dc, 4, 32);
+    CHECK(body != 0xffffffff && body != GetSysColor(15) && GetPixel(dc, 18, 14) == body);
+    // The label overlaps both the edit's left edge and its first digit.
+    CHECK(GetPixel(dc, 24, 12) != body);
+    unsigned ink = 0;
+    for (int y = 6; y < 22; ++y)
+        for (int x = 27; x < 47; ++x)
+            ink += GetPixel(dc, x, y) < 0x808080;
+    CHECK(ink);
+    CHECK(ReleaseDC(dlg, dc) && DestroyWindow(parent) && DeleteObject(font));
+}
 
 enum { EM_GETRECT = 0xb2, EM_SETSEL = 0xb1, EM_SETMARGINS = 0xd3, EM_GETMARGINS = 0xd4,
        EM_POSFROMCHAR = 0xd6, EM_CHARFROMPOS = 0xd7 };
@@ -457,6 +500,7 @@ void mainCRTStartup(void) {
         CHECK(IsThemeActive());
 #ifdef COMMON_V6
         edit_borders(parent);
+        themed_page();
 #endif
         HWND button = control(parent, L"Button", 0, 3);
         CHECK(GetWindowTheme(button));

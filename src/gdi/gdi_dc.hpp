@@ -75,6 +75,7 @@ struct DC {
     u32 dpi = 96;
     std::shared_ptr<const std::vector<WindowRect>> system_region{};
     u32 owned_region = 0;
+    void intersect_system_region(std::shared_ptr<const std::vector<WindowRect>> region);
     const std::vector<WindowRect>* mask() const {
         if (!mapping.clip) return system_region.get();
         return system_region ? &mapping.intersection : &*mapping.clip;

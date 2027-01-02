@@ -408,7 +408,7 @@ u64 acquire_region_dc(u64 hwnd, u32 region, u32 flags) {
     else if (local.size() == 1) {
         auto r = local.front();
         d->clip = {r.left, r.top, r.right, r.bottom};
-    } else d->system_region = std::make_shared<Region>(std::move(local));
+    } else d->intersect_system_region(std::make_shared<Region>(std::move(local)));
     if (!(flags & keep) && lookup_region(region)) d->owned_region = region;
     return h;
 }
