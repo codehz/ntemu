@@ -11,6 +11,7 @@ using Initialize = NTSTATUS (__attribute__((ms_abi)) *)(Driver*, UnicodeString*)
 using Dispatch = NTSTATUS (__attribute__((ms_abi)) *)(Device*, Irp*);
 using Unload = void (__attribute__((ms_abi)) *)(Driver*);
 using Cancel = void (__attribute__((ms_abi)) *)(Device*, Irp*);
+using Completion = NTSTATUS (__attribute__((ms_abi)) *)(Device*, Irp*, void*);
 using FastControl = u8 (__attribute__((ms_abi)) *)(FileObject*, u8, void*, u32, void*, u32,
                                                    u32, IoStatusBlock*, Device*);
 struct FastIo {
@@ -83,7 +84,7 @@ struct SecurityContext {
     u32 desired, options;
 };
 
-enum Major : u8 { Create = 0, Close = 2, DeviceControl = 14, Cleanup = 18 };
+enum Major : u8 { Create = 0, Close = 2, Read = 3, Write = 4, DeviceControl = 14, Cleanup = 18 };
 struct StackLocation {
     u8 major, minor, flags, control;
     union {
@@ -97,10 +98,12 @@ struct StackLocation {
             u32 output_size, pad, input_size, pad2, code, pad3;
             void* type3_input;
         } ioctl;
+        struct { u32 length; } stream;
     } parameters;
     Device* device;
     FileObject* file;
-    void *completion, *context;
+    Completion completion;
+    void* context;
 };
 static_assert(offsetof(StackLocation, parameters.ioctl.code) == 0x18 &&
               offsetof(StackLocation, file) == 0x30 && sizeof(StackLocation) == 0x48);

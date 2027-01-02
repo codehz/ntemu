@@ -42,6 +42,16 @@ if(NTEMU_CONDRV_IMAGE)
     add_dependencies(test-inputs ntemu-driver)
     add_test(NAME host.driver_condrv COMMAND ntemu-driver "${NTEMU_CONDRV_IMAGE}" --probe-condrv)
     set_tests_properties(host.driver_condrv PROPERTIES LABELS "host;driver" TIMEOUT 10)
+    foreach(case condrv console_buffers console_async console_ctrl console)
+        string(REPLACE "_" " " expected "${case}")
+        nt_scenario(driver.${case} LABELS driver INPUTS guest_${case} ntemu-driver TIMEOUT 60
+            ENVIRONMENT "NTEMU_NATIVE_CONDRV=${NTEMU_CONDRV_IMAGE}" DISPLAY= WAYLAND_DISPLAY= NTEMU_TERMINAL=
+            COMMAND "${Python3_EXECUTABLE}" tests/run_case.py "${case}" "--expect=${expected} ok")
+    endforeach()
+    nt_scenario(driver.console_tty LABELS driver INPUTS guest_console_tty guest_console_gui ntemu-driver
+        TIMEOUT 180 ENVIRONMENT "NTEMU_NATIVE_CONDRV=${NTEMU_CONDRV_IMAGE}" DISPLAY= WAYLAND_DISPLAY= NTEMU_TERMINAL=
+        COMMAND "${Python3_EXECUTABLE}" tests/console_tty.py "$<TARGET_FILE:ntemu>" "$<TARGET_FILE:ntemu-runtime>"
+        "${fixtures}/console_tty.exe" "${fixtures}/console_gui.exe")
 endif()
 
 set_property(TEST host.layers APPEND PROPERTY LABELS check-layers)

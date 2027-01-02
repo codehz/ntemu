@@ -22,6 +22,11 @@ public:
     NTSTATUS input(u64 id, u32 offset, std::span<u8> dst, u64& info);
     NTSTATUS output(u64 id, u32 offset, std::span<const u8> src, u64& info);
     NTSTATUS complete(const condrv::Complete& c, std::span<const u8> write);
+    // Borrow the head until the entire seqpacket (including its fd) is sent.
+    bool queued() const { return next_ != requests_.end(); }
+    bool prepare_native(condrv::Descriptor& descriptor, int& fd);
+    void issue_head();
+    bool complete_native(u64 id, NTSTATUS status, u64 info);
     bool take(u64 id, NTSTATUS& status, u64& info, std::vector<u8>& output);
     void cancel(u64 id);
     void disconnect();
@@ -35,6 +40,7 @@ private:
         State state = State::Queued;
         NTSTATUS status = st::PENDING;
         u64 information = 0;
+        int transfer = -1;
     };
     using Requests = std::map<u64, Request>;
     Request* issued(u64 id);

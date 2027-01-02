@@ -4,12 +4,15 @@
 #include "log.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "wire/native_condrv.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #ifndef MFD_NOEXEC_SEAL
@@ -33,12 +36,99 @@ struct Fd {
     ~Fd() { if (value >= 0) ::close(value); }
 };
 
+// One channel per conhost, shared by all its server handles and threads.
+std::mutex channel_mutex;
+Fd channel;
+
+NTSTATUS register_server(const proto::BufOut& q) {
+    std::lock_guard lock(channel_mutex);
+    Fd fd;
+    auto r = client().console_request(q, -1, &fd.value);
+    auto status = r.r32();
+    if (!r.ok || r.at != r.n) return st::UNSUCCESSFUL;
+    if (status != st::SUCCESS) return status;
+    if (fd.value >= 0) {
+        int type;
+        socklen_t len = sizeof(type);
+        if (::getsockopt(fd.value, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_SEQPACKET)
+            return st::UNSUCCESSFUL;
+    }
+    std::swap(channel.value, fd.value);
+    return status;
+}
+
+// Normalize the driver's reply to the runtime layout. Like console_request,
+// the returned view is valid until this thread's next request. Never hold
+// the channel lock across the wait for a pending ReadIo.
+proto::BufIn server_request(const proto::BufOut& q, NativeCommand cmd, int* notify = nullptr) {
+    std::unique_lock lock(channel_mutex);
+    if (channel.value < 0) {
+        lock.unlock();
+        return client().console_request(q, -1, notify);
+    }
+    static thread_local auto buffer = std::make_unique_for_overwrite<proto::RecvBuffer>();
+    auto failure = [](NTSTATUS status) {
+        std::memcpy(buffer->data(), &status, sizeof(status));
+        return proto::BufIn(std::span(*buffer).first(sizeof(status)));
+    };
+    // The runtime request already ends in the validated write bytes.
+    size_t payload = cmd.code == WriteOutput || cmd.code == CompleteIo ? cmd.length : 0;
+    iovec parts[] = {{&cmd, sizeof(cmd)}, {const_cast<u8*>(q.b.data()) + q.b.size() - payload, payload}};
+    msghdr msg{};
+    msg.msg_iov = parts;
+    msg.msg_iovlen = 2;
+    ssize_t n;
+    do n = ::sendmsg(channel.value, &msg, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n != ssize_t(sizeof(cmd) + payload)) return failure(st::PIPE_DISCONNECTED);
+
+    NativeReply reply{};
+    const size_t prefix = cmd.code == ReadInput || cmd.code == WriteOutput ? 8 : 4;
+    parts[0] = {&reply, sizeof(reply)};
+    parts[1] = {buffer->data() + prefix, buffer->size() - prefix};
+    alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+    msg.msg_control = control;
+    msg.msg_controllen = CMSG_LEN(sizeof(int)); // Room for exactly one fd, not alignment padding.
+    do n = ::recvmsg(channel.value, &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
+    if (n < 0) return failure(st::PIPE_DISCONNECTED);
+    Fd fd;
+    if (auto c = CMSG_FIRSTHDR(&msg)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len != CMSG_LEN(sizeof(int)))
+            return failure(st::UNSUCCESSFUL);
+        std::memcpy(&fd.value, CMSG_DATA(c), sizeof(int));
+    }
+    if (!n) return failure(st::PIPE_DISCONNECTED);
+    size_t bytes = cmd.code == ReadIo || cmd.code == ReadInput ? reply.length : 0;
+    bool pending = reply.status == st::PENDING;
+    if ((msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) || n != ssize_t(sizeof(reply) + bytes) ||
+        reply.length > cmd.length || (cmd.code == CompleteIo && reply.length) ||
+        pending != (fd.value >= 0) || (pending && (!notify || reply.length)))
+        return failure(st::UNSUCCESSFUL);
+    if (pending) std::swap(*notify, fd.value);
+    std::memcpy(buffer->data(), &reply, prefix);
+    return proto::BufIn(std::span(*buffer).first(prefix + bytes));
+}
+
 NTSTATUS wait_ready(int fd, int timeout) {
     if (fd < 0) return st::PIPE_DISCONNECTED;
     pollfd p{fd, POLLIN, 0};
     int n;
     do n = ::poll(&p, 1, timeout); while (n < 0 && errno == EINTR);
     return n > 0 && (p.revents & POLLIN) ? st::SUCCESS : st::PIPE_DISCONNECTED;
+}
+
+NTSTATUS wait_server(int fd) {
+    // A driver crash closes the channel but cannot close our eventfd copy.
+    // Wait for either completion or peer hangup without holding the RPC lock.
+    std::unique_lock lock(channel_mutex);
+    if (channel.value < 0) {
+        lock.unlock();
+        return wait_ready(fd, -1);
+    }
+    pollfd fds[]{{fd, POLLIN, 0}, {channel.value, 0, 0}};
+    lock.unlock();
+    int n;
+    do n = ::poll(fds, 2, -1); while (n < 0 && errno == EINTR);
+    return n > 0 && (fds[0].revents & POLLIN) ? st::SUCCESS : st::PIPE_DISCONNECTED;
 }
 
 NTSTATUS transfer(const File& f, u32 code, u64 id, Transfer t, u64& info) {
@@ -62,7 +152,7 @@ NTSTATUS transfer(const File& f, u32 code, u64 id, Transfer t, u64& info) {
         q.w32(t.offset + done);
         q.w32(chunk);
         if (write && chunk) q.raw(gp<void>(t.data + done), chunk);
-        auto r = client().console_request(q);
+        auto r = server_request(q, {code, chunk, id, t.offset + done, 0, 0});
         auto status = r.r32();
         if (!ok(status)) return status;
         u32 count = r.r32();
@@ -97,7 +187,7 @@ NTSTATUS complete(const File& f, Complete c) {
         if (!AddressSpace::get().readable(w.data, w.size)) return st::ACCESS_VIOLATION;
         q.raw(gp<void>(w.data), w.size);
     }
-    auto r = client().console_request(q);
+    auto r = server_request(q, {CompleteIo, w.size, c.id, w.size ? w.offset : 0, c.status, c.information});
     auto status = r.r32();
     return r.ok ? status : st::UNSUCCESSFUL;
 }
@@ -213,7 +303,7 @@ NTSTATUS server_io(File& f, u32 code, u64 in, u32 len, u64 out, u32 size, u64& i
         if (!obj || obj->type != ObjType::Event) return st::INVALID_HANDLE;
         auto q = request(f, code);
         q.w64(obj->server_obj);
-        return client().console_request(q).r32();
+        return register_server(q);
     }
     if (code == ReadInput || code == WriteOutput) {
         if (len != sizeof(Operation)) return st::INVALID_PARAMETER;
@@ -233,13 +323,14 @@ NTSTATUS server_io(File& f, u32 code, u64 in, u32 len, u64 out, u32 size, u64& i
         if (size < sizeof(Descriptor)) return st::BUFFER_TOO_SMALL;
         if (!vm.writable(out, size)) return st::ACCESS_VIOLATION;
         auto q = request(f, code);
-        q.w32(std::min<u32>(size, proto::kMaxPayload - 4));
+        u32 capacity = std::min<u32>(size, proto::kMaxPayload - 4);
+        q.w32(capacity);
         for (;;) {
             Fd fd;
-            auto r = client().console_request(q, -1, &fd.value);
+            auto r = server_request(q, {ReadIo, capacity, 0, 0, 0, 0}, &fd.value);
             auto status = r.r32();
             if (status == st::PENDING) {
-                auto s = wait_ready(fd.value, -1);
+                auto s = wait_server(fd.value);
                 if (!ok(s)) return s;
                 continue;
             }

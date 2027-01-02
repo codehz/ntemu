@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <cstdio>
 #include <filesystem>
+#include <charconv>
 
 namespace nt::driver {
 namespace {
@@ -14,7 +15,7 @@ struct Processor {
 };
 static_assert(offsetof(Processor, current) == 0x188);
 
-int run(const char* path, bool probe) {
+int run(const char* path, bool probe, u64 host_pid) {
     auto& k = kernel();
     auto& d = k.driver;
     k.image.load(path, resolve);
@@ -38,9 +39,10 @@ int run(const char* path, bool probe) {
     k.check_idle();
     for (auto* device = d.devices; device; device = device->next) device->flags &= ~0x80u;
     for (auto fn : d.major) if (fn) check_callback(reinterpret_cast<u64>(fn));
-    if (probe) {
+    if (probe || host_pid) {
         k.mode = 1;
-        probe_condrv();
+        if (probe) probe_condrv();
+        else serve_condrv(host_pid);
         k.mode = 0;
     }
     require(d.unload, "no driver unload routine");
@@ -55,12 +57,19 @@ int run(const char* path, bool probe) {
 } // namespace nt::driver
 
 int main(int argc, char** argv) try {
-    if (argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--probe-condrv")) {
-        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--probe-condrv]\n");
+    bool probe = argc == 3 && std::string_view(argv[2]) == "--probe-condrv";
+    nt::u64 pid = 0;
+    if (argc == 4 && std::string_view(argv[2]) == "--serve-condrv") {
+        auto end = argv[3] + std::strlen(argv[3]);
+        auto [p, ec] = std::from_chars(argv[3], end, pid);
+        if (p != end || ec != std::errc{}) pid = 0;
+    }
+    if (argc != 2 && !probe && !pid) {
+        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--probe-condrv | --serve-condrv PID]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    return nt::driver::run(argv[1], argc == 3);
+    return nt::driver::run(argv[1], probe, pid);
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
     return 1;

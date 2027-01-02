@@ -57,6 +57,9 @@ struct Server {
     void connect_font(Conn&);
     void stop_font();
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
+    std::vector<std::unique_ptr<HostSupervisor>> unwatched_helpers;
+    std::map<int, ConsoleDevice*> native_channels; // registered until NativeConDrv::stop
+    void dispatch_native(ConsoleDevice&, u32 events);
     void spawn_console(Conn&, BufIn&, int);
     std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
     u64 next_console_endpoint = 1;

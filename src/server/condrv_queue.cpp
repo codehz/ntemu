@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <new>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <utility>
 
@@ -83,9 +84,38 @@ NTSTATUS ConDrvQueue::read(std::span<u8> dst, u64& info) {
     size_t prefix = std::min(dst.size(), r.input.size());
     if (prefix) std::memcpy(dst.data(), r.input.data(), prefix);
     info = sizeof(r.descriptor) + prefix;
-    r.state = State::Issued;
-    advance();
+    issue_head();
     return st::SUCCESS;
+}
+
+bool ConDrvQueue::prepare_native(condrv::Descriptor& descriptor, int& fd) {
+    auto& r = next_->second;
+    descriptor = r.descriptor;
+    size_t size = r.input.size() + r.output.size();
+    if (size && r.transfer < 0) {
+        r.transfer = ::memfd_create("condrv-work", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        auto store = [&](const std::vector<u8>& data, off_t offset) {
+            return data.empty() || ::pwrite(r.transfer, data.data(), data.size(), offset) == ssize_t(data.size());
+        };
+        if (r.transfer < 0 || ::ftruncate(r.transfer, size) ||
+            ::fcntl(r.transfer, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) ||
+            !store(r.input, 0) || !store(r.output, r.input.size())) return false;
+    }
+    fd = r.transfer;
+    return true;
+}
+
+void ConDrvQueue::issue_head() {
+    next_->second.state = State::Issued;
+    advance();
+}
+
+bool ConDrvQueue::complete_native(u64 id, NTSTATUS status, u64 info) {
+    auto* r = issued(id);
+    if (!r || (!r->output.empty() && ::pread(r->transfer, r->output.data(), r->output.size(),
+                                             r->descriptor.input_size) != ssize_t(r->output.size()))) return false;
+    finish(*r, status, info);
+    return true;
 }
 
 ConDrvQueue::Request* ConDrvQueue::issued(u64 id) {
@@ -112,6 +142,7 @@ NTSTATUS ConDrvQueue::output(u64 id, u32 offset, std::span<const u8> src, u64& i
 }
 
 void ConDrvQueue::finish(Request& r, NTSTATUS status, u64 information) {
+    if (r.transfer >= 0) ::close(std::exchange(r.transfer, -1));
     r.state = State::Completed;
     r.status = status;
     r.information = information;
@@ -150,6 +181,7 @@ void ConDrvQueue::cancel(u64 id) {
     if (it == next_) advance();
     auto& r = it->second;
     bytes_ -= r.input.capacity() + r.output.capacity();
+    if (r.transfer >= 0) ::close(r.transfer);
     if (r.notify >= 0) ::close(r.notify);
     requests_.erase(it);
 }

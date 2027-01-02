@@ -4,12 +4,12 @@
 #include <span>
 
 namespace nt::driver {
-// One image, one issuing thread, one local system principal per process.
+// Single dispatch thread. Requests retain the issuing NT process and TID.
 struct Kernel {
     Image image;
     Driver driver{};
     struct Process { u64 pid; } system{4};
-    struct Thread { Process* process; } thread{&system};
+    struct Thread { Process* process; u64 tid; } thread{&system, 4};
     u32 critical_depth = 0, locks = 0;
     u8 mode = 0, irql = 0;
     Device* find(std::u16string_view name);
@@ -19,6 +19,16 @@ struct Kernel {
 Kernel& kernel();
 u64 resolve(std::string_view name);
 u64 resolve_io(std::string_view name);
+u64 resolve_objects(std::string_view name);
+u64 resolve_memory(std::string_view name);
+void check_objects();
+void check_io();
+void check_memory();
+void init_mdl(Mdl& mdl, void* data, u32 size);
+u64 add_file(FileObject& file, u32 access);
+u64 add_event(void* event, u32 access);
+void remove_handle(u64 handle);
+void set_console_handle(u64 handle);
 UnicodeString unicode(std::u16string_view value);
 void require(bool condition, const char* message);
 void check_callback(u64 address);
@@ -31,15 +41,22 @@ struct Request {
     ~Request();
     NTSTATUS dispatch();
     NTSTATUS control(u32 code, std::span<u8> input, std::span<u8> output);
+    NTSTATUS stream(std::span<u8> data);
+    NTSTATUS create(Device& d, std::u16string_view name, FileObject* related, u32 disposition,
+                    u32 access, u16 share, std::span<u8> ea);
     bool cancel();
     bool complete = false, fast = false;
     IoStatusBlock result{};
     alignas(16) Irp irp{};
     StackLocation stack[2]{};
     Mdl mdl{};
+    Kernel::Thread issuer{};
+    AccessState state{};
+    SecurityContext security{};
 };
 NTSTATUS open_file(Device& device, FileObject& file, std::u16string_view name,
                    FileObject* related, u32 disposition, u32 access, u16 share);
 void close_file(FileObject& file);
+void serve_condrv(u64 host_pid);
 void probe_condrv();
 } // namespace nt::driver

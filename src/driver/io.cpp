@@ -1,15 +1,54 @@
 #include "kernel.hpp"
 #include <cstdio>
 #include <utility>
+#include <map>
 
 namespace nt::driver {
 namespace {
-// All IRPs originate in this host. The ABI portion is contiguous with its
-// stack, but completion belongs to the caller, not to the driver.
+struct alignas(16) PrivateIrp {
+    Irp irp{};
+    StackLocation stack[2]{};
+};
+std::map<Irp*, std::unique_ptr<PrivateIrp>> allocated;
+Irp* __attribute__((ms_abi)) IoAllocateIrp(u8 count, u8 quota) {
+    if (!count || count > 2) return nullptr;
+    auto owner = std::make_unique<PrivateIrp>();
+    auto* irp = &owner->irp;
+    irp->type = 6;
+    irp->size = sizeof(Irp) + count * sizeof(StackLocation);
+    irp->stack_count = count;
+    irp->location = count + 1;
+    irp->current = owner->stack + count;
+    allocated.emplace(irp, std::move(owner));
+    return irp;
+}
+void __attribute__((ms_abi)) IoFreeIrp(Irp* irp) {
+    require(allocated.erase(irp), "unknown driver IRP");
+}
 void __attribute__((ms_abi)) IofCompleteRequest(Irp* irp, u8 boost) {
+    require(irp->status.Status != st::PENDING && !irp->cancel_routine && irp->location &&
+            irp->location <= irp->stack_count, "invalid IRP completion");
+    // The completion routine sees the *upper* location. It may take ownership
+    // and free the IRP before returning STATUS_MORE_PROCESSING_REQUIRED.
+    while (irp->location <= irp->stack_count) {
+        auto* lower = irp->current++;
+        ++irp->location;
+        irp->pending_returned = lower->control & 1;
+        auto invoke = ok(irp->status.Status) ? 0x40 : 0x80;
+        if (irp->cancel) invoke |= 0x20;
+        if (lower->completion && (lower->control & invoke)) {
+            check_callback(reinterpret_cast<u64>(lower->completion));
+            auto* d = irp->location <= irp->stack_count ? irp->current->device : nullptr;
+            if (lower->completion(d, irp, lower->context) == 0xc0000016) return;
+        }
+    }
+    require(!allocated.contains(irp), "unclaimed driver IRP");
     auto* request = reinterpret_cast<Request*>(reinterpret_cast<u8*>(irp) - offsetof(Request, irp));
-    require(!request->complete && irp->status.Status != st::PENDING && !irp->cancel_routine,
-            "invalid IRP completion");
+    require(!request->complete, "duplicate IRP completion");
+    if (request->stack[irp->stack_count - 1].major == Create) {
+        irp->original_file->related = nullptr;
+        if (ok(irp->status.Status)) ++irp->original_file->device->references;
+    }
     request->result = irp->status;
     request->complete = true;
 }
@@ -32,7 +71,10 @@ u8 __attribute__((ms_abi)) IoCancelIrp(Irp* irp) {
 }
 } // namespace
 
+void check_io() { require(allocated.empty(), "driver leaked internal IRPs"); }
 u64 resolve_io(std::string_view name) {
+    if (name == "IoAllocateIrp") return reinterpret_cast<u64>(&IoAllocateIrp);
+    if (name == "IoFreeIrp") return reinterpret_cast<u64>(&IoFreeIrp);
     if (name == "IofCompleteRequest") return reinterpret_cast<u64>(&IofCompleteRequest);
     if (name == "IoReleaseCancelSpinLock") return reinterpret_cast<u64>(&IoReleaseCancelSpinLock);
     if (name == "IoCancelIrp") return reinterpret_cast<u64>(&IoCancelIrp);
@@ -51,7 +93,8 @@ Request::Request(FileObject& file, Major major) {
     irp.current->device = d;
     irp.current->file = irp.original_file = &file;
     irp.mode = kernel().mode;
-    irp.thread = &kernel().thread;
+    issuer = kernel().thread;
+    irp.thread = &issuer;
     irp.user_status = &result;
 }
 Request::~Request() { require(complete, "releasing outstanding IRP"); }
@@ -104,55 +147,67 @@ NTSTATUS Request::control(u32 code, std::span<u8> input, std::span<u8> output) {
         // Direct I/O: local storage is retained by the caller through completion.
         irp.system_buffer = input.data();
         if (!output.empty()) {
-            auto va = reinterpret_cast<u64>(output.data());
-            mdl.size = sizeof(Mdl);
-            mdl.flags = 3; // MDL_MAPPED_TO_SYSTEM_VA | MDL_PAGES_LOCKED
-            mdl.process = kernel().thread.process;
-            mdl.mapped = output.data();
-            mdl.offset = va & 4095;
-            mdl.start = reinterpret_cast<void*>(va - mdl.offset);
-            mdl.bytes = output.size();
+            init_mdl(mdl, output.data(), output.size());
             irp.mdl = &mdl;
         }
     }
     return dispatch();
 }
 
-NTSTATUS open_file(Device& d, FileObject& file, std::u16string_view name,
-                   FileObject* related, u32 disposition, u32 access, u16 share) {
+NTSTATUS Request::stream(std::span<u8> data) {
+    require(data.size() <= UINT32_MAX, "oversized stream request");
+    irp.current->parameters.stream.length = data.size();
+    irp.user_buffer = data.data();
+    if (!data.empty()) {
+        init_mdl(mdl, data.data(), data.size());
+        irp.mdl = &mdl;
+    }
+    return dispatch();
+}
+
+NTSTATUS Request::create(Device& d, std::u16string_view name, FileObject* related,
+                         u32 disposition, u32 access, u16 share, std::span<u8> ea) {
+    auto& file = *irp.original_file;
     file = {};
     file.type = 5;
     file.size = sizeof(file);
     file.name = unicode(name);
     file.device = &d;
     file.related = related;
+    file.flags = 2; // FO_SYNCHRONOUS_IO
     file.read = access & 1;
     file.write = !!(access & 6);
     file.remove = !!(access & 0x10000);
     file.shared_read = share & 1;
     file.shared_write = !!(share & 2);
     file.shared_delete = !!(share & 4);
-    AccessState state{};
     state.original = state.remaining = access;
-    SecurityContext security{nullptr, &state, access, 0};
-    Request create(file, Create);
-    auto& p = create.irp.current->parameters.create;
+    security = {nullptr, &state, access, 0x20};
+    auto& p = irp.current->parameters.create;
     p.security = &security;
-    p.options = disposition << 24;
+    p.options = (disposition << 24) | security.options;
+    p.ea_length = ea.size();
+    irp.system_buffer = ea.data();
     p.share = share;
-    auto s = create.dispatch();
-    require(create.complete, "asynchronous CREATE requires a persistent access state");
-    file.related = nullptr;
-    if (ok(create.result.Status)) ++d.references;
+    return dispatch();
+}
+NTSTATUS open_file(Device& d, FileObject& file, std::u16string_view name,
+                   FileObject* related, u32 disposition, u32 access, u16 share) {
+    file.device = &d;
+    Request create(file, Create);
+    auto s = create.create(d, name, related, disposition, access, share, {});
+    require(create.complete, "expected synchronous CREATE");
     std::printf("CREATE %s status=%08x\n", narrow(std::u16string(name)).c_str(), s);
     return create.result.Status;
 }
 void close_file(FileObject& file) {
     auto* d = file.device;
     require(d && d->references, "closing unopened file");
-    Request cleanup(file, Cleanup);
-    require(cleanup.dispatch() == st::SUCCESS, "CLEANUP failed");
-    file.flags |= 0x4000; // FO_CLEANUP_COMPLETE
+    if (!(file.flags & 0x4000)) {
+        Request cleanup(file, Cleanup);
+        require(cleanup.dispatch() == st::SUCCESS, "CLEANUP failed");
+        file.flags |= 0x4000; // FO_CLEANUP_COMPLETE
+    }
     Request close(file, Close);
     require(close.dispatch() == st::SUCCESS, "CLOSE failed");
     --d->references;

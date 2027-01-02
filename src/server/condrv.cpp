@@ -2,6 +2,7 @@
 #include "console.hpp"
 #include "wire/condrv.hpp"
 #include "condrv_queue.hpp"
+#include "native_condrv.hpp"
 #include <deque>
 #include <optional>
 #include <sys/eventfd.h>
@@ -33,6 +34,7 @@ struct ConsoleDevice {
     bool hidden = true;
     std::shared_ptr<Object> input_event;
     ConDrvQueue queue;
+    std::optional<NativeConDrv> native;
     std::map<u64, Member> members;
     std::map<u64, Pending> pending;
     // Issued allocations can still return cookies after the client goes away.
@@ -53,9 +55,42 @@ struct ConsoleDevice {
     }
     ~ConsoleDevice() { signal(); }
 
+    void disconnect() {
+        if (native) native->stop();
+        queue.disconnect();
+        for (auto& [id, p] : pending) p.notify = -1;
+        signal();
+    }
+    void fail_native() {
+        std::fprintf(stderr, "[condrv] native driver channel failed for conhost %llu\n",
+                     static_cast<unsigned long long>(host));
+        disconnect();
+    }
+    void cancel_io(u64 id) {
+        cancelled_io.insert(id);
+        if (native) native->cancel(id);
+    }
+    void issued(u64 id) {
+        auto it = pending.find(id);
+        if (it != pending.end()) it->second.issued = true;
+    }
+    void completed(u64 id) {
+        auto p = pending.find(id);
+        if (p != pending.end()) p->second.notify = -1;
+        else if (auto job = abandoned.extract(id)) {
+            auto [fn, process] = job.mapped();
+            reap(id, fn, process);
+            if (fn == Function::Create && delayed_disconnect.erase(process))
+                retire(process, 0, Function::Disconnect);
+            stop_unconnected();
+        } else queue.cancel(id);
+        flush();
+    }
+
     // Keep Close before Disconnect even when the request queue is full.
     void flush() {
         while (!cleanup.empty() && queue.push(cleanup.front(), {}, {}, -1)) cleanup.pop_front();
+        if (native && native->active() && !native->arm(queue)) fail_native();
     }
     void retire(u64 process, u64 cookie, Function fn) {
         if (fn == Function::Disconnect) {
@@ -96,7 +131,7 @@ struct ConsoleDevice {
             } else {
                 // ReadIo may piggyback completion of an already issued read.
                 // Free its buffers now, but accept the host's late completion.
-                if (p.issued && p.notify >= 0) cancelled_io.insert(id);
+                if (p.issued && p.notify >= 0) cancel_io(id);
                 queue.cancel(id);
             }
             return true;
@@ -136,9 +171,39 @@ struct ConsoleDevice {
         finish_start(pid);
     }
     void stop_unconnected() {
-        if (!owner && !connected && starting.empty() && pending.empty() && abandoned.empty()) queue.disconnect();
+        if (owner || connected || !starting.empty() || !pending.empty() || !abandoned.empty()) return;
+        if (native) disconnect();
+        else queue.disconnect();
     }
 };
+
+void Server::dispatch_native(ConsoleDevice& device, u32 events) {
+    auto& driver = *device.native;
+    // One record per direction per turn. Level-triggered epoll drains a burst
+    // without starving other consoles or discarding final results on HUP.
+    if (events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
+        condrv::NativeResult result{};
+        if (!driver.receive(result)) return device.fail_native();
+        if (!result.id) {
+            if (result.status == st::PIPE_DISCONNECTED) return device.disconnect();
+            if (result.status == st::SUCCESS) {
+                LOG_INFO("[condrv] native driver ready: conhost=%llu", (unsigned long long)device.host);
+                device.signal();
+            }
+        } else if (!device.cancelled_io.erase(result.id)) {
+            LOG_TRACE("[condrv] native completion id=%llu status=%08x info=%llu",
+                      (unsigned long long)result.id, result.status, (unsigned long long)result.information);
+            if (!device.queue.complete_native(result.id, result.status, result.information))
+                return device.fail_native();
+            device.completed(result.id);
+        }
+    }
+    if (driver.active() && (events & EPOLLOUT) && !(events & (EPOLLHUP | EPOLLERR))) {
+        u64 issued = 0;
+        if (!driver.send(device.queue, issued)) return device.fail_native();
+        if (issued) device.issued(issued);
+    }
+}
 
 bool Server::inherit_console(u64 parent, const Process& child, const std::string& key,
                              const std::vector<InheritedHandle>& handles) {
@@ -178,7 +243,7 @@ void Server::disconnect_console(u64 pid) {
     for (auto it = console_devices.begin(); it != console_devices.end();) {
         auto& device = *it->second;
         if (device.host == pid) {
-            device.queue.disconnect();
+            device.disconnect();
             for (auto& [id, p] : ss.procs) {
                 if (p->live_console == it->first) p->live_console.clear();
                 if (p->attach_console_key == it->first) p->attach_console_key.clear();
@@ -216,6 +281,12 @@ bool load_transfer(BufIn& in, int fd, std::vector<u8>& input, std::vector<u8>& o
 NTSTATUS Server::create_console(Conn& conn, const std::string& key, int log, int trace,
                                 proto::ConsoleMode mode, const int* tty, int& ready) {
     if (console_devices.contains(key)) return st::INVALID_PARAMETER;
+    auto image = std::getenv("NTEMU_NATIVE_CONDRV");
+    if (image && !*image) image = nullptr;
+    if (image && *image != '/') {
+        std::fprintf(stderr, "[condrv] NTEMU_NATIVE_CONDRV requires an absolute path\n");
+        return st::INVALID_PARAMETER;
+    }
     auto device = std::make_shared<ConsoleDevice>();
     if (device->ready < 0 || device->queue.event_fd() < 0) return st::INSUFFICIENT_RESOURCES;
     device->owner = conn.pid;
@@ -227,6 +298,11 @@ NTSTATUS Server::create_console(Conn& conn, const std::string& key, int log, int
     device->hidden = mode == proto::ConsoleMode::Hidden;
     auto status = launch_conhost(conn, key, log, trace, device->host, mode, tty);
     if (!ok(status)) return status;
+    if (image && !device->native.emplace(*this).start(*device, image, device->host)) {
+        std::perror("[condrv] cannot launch ntemu-driver");
+        guests.at(device->host).terminate();
+        return st::UNSUCCESSFUL;
+    }
     ready = device->ready;
     console_devices.emplace(key, std::move(device));
     return st::SUCCESS;
@@ -281,6 +357,8 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
     if (it == console_devices.end()) return reply_status(conn, st::PIPE_DISCONNECTED);
     auto& device = *it->second;
     if (session != device.session) return reply_status(conn, st::ACCESS_DENIED);
+    if (device.native && !device.native->active() && code != Take && code != Cancel &&
+        code != Detach && code != ReleaseLaunch) return reply_status(conn, st::PIPE_DISCONNECTED);
     auto member = device.members.find(conn.pid);
     const bool attached = member != device.members.end();
     if (code == GetServerPid && valid() && (attached || device.owner == conn.pid || device.host == conn.pid)) {
@@ -364,6 +442,12 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (!id) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
         if (fn == Function::Connect) ps.attach_console_key.clear();
         device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn, endpoint, kind, event});
+        if (device.native && !device.native->arm(device.queue)) {
+            device.fail_native();
+            device.queue.cancel(id);
+            device.pending.erase(id);
+            return reply_status(conn, st::PIPE_DISCONNECTED);
+        }
         out.w32(st::SUCCESS);
         out.w64(id);
         return reply(conn, out, event);
@@ -375,7 +459,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
             (p->second.fn != Function::Read && p->second.fn != Function::Write))
             return reply_status(conn, st::NOT_FOUND);
         // The file completion consumer owns the final cancellation notification.
-        if (p->second.issued && p->second.notify >= 0) device.cancelled_io.insert(id);
+        if (p->second.issued && p->second.notify >= 0) device.cancel_io(id);
         device.queue.cancel(id);
         device.pending.erase(p);
         device.flush();
@@ -431,8 +515,16 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         auto event = lookup_held(conn, id, ObjType::Event, status);
         if (!event) return reply_status(conn, status);
         device.input_event = std::move(event);
+        if (device.native) {
+            int peer = device.native->take_peer();
+            out.w32(st::SUCCESS);
+            reply(conn, out, peer);
+            ::close(peer);
+            return;
+        }
         return reply_status(conn, st::SUCCESS);
     }
+    if (device.native) return reply_status(conn, st::INVALID_DEVICE_REQUEST);
     if (code == ReadIo) {
         auto size = in.r32();
         if (!valid() || size < sizeof(Descriptor) || size > proto::kMaxPayload - 4 || !device.input_event)
@@ -444,8 +536,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (count >= sizeof(Descriptor)) {
             Descriptor d;
             std::memcpy(&d, out.b.data() + sizeof(u32), sizeof(d));
-            auto p = device.pending.find(d.id);
-            if (p != device.pending.end()) p->second.issued = true;
+            device.issued(d.id);
         }
         std::memcpy(out.b.data(), &s, sizeof(s));
         out.b.resize(sizeof(u32) + count);
@@ -461,18 +552,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (!in.ok || in.n - in.at != c.write.size) return reply_status(conn, st::INVALID_PARAMETER);
         if (device.cancelled_io.erase(c.id)) return reply_status(conn, st::SUCCESS);
         auto status = device.queue.complete(c, {in.p + in.at, c.write.size});
-        if (ok(status)) {
-            auto p = device.pending.find(c.id);
-            if (p != device.pending.end()) p->second.notify = -1;
-            else if (auto job = device.abandoned.extract(c.id)) {
-                auto [fn, process] = job.mapped();
-                device.reap(c.id, fn, process);
-                if (fn == Function::Create && device.delayed_disconnect.erase(process))
-                    device.retire(process, 0, Function::Disconnect);
-                device.stop_unconnected();
-            } else device.queue.cancel(c.id);
-            device.flush();
-        }
+        if (ok(status)) device.completed(c.id);
         return reply_status(conn, status);
     }
     if (code == ReadInput || code == WriteOutput) {

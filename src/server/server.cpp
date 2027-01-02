@@ -707,6 +707,16 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             }
         }
         Clock::time_point next_wake = srv->ss.expire_timers(now);
+        std::erase_if(srv->unwatched_helpers, [](auto& helper) { return helper->reap(); });
+        if (!srv->unwatched_helpers.empty())
+            next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
+        for (auto& [fd, helper] : srv->consoles) {
+            if (now >= helper->deadline) {
+                helper->terminate();
+                helper->deadline = Clock::time_point::max();
+            }
+            next_wake = std::min(next_wake, helper->deadline);
+        }
         bool running = false;
         for (auto& [id, host] : srv->hosts) {
             next_wake = std::min(next_wake, srv->monitor_host(host, now));
@@ -771,6 +781,10 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             }
             if (srv->nsi_changes.dispatch(*srv, fd)) continue;
             if (srv->reap_console(fd)) continue;
+            if (auto it = srv->native_channels.find(fd); it != srv->native_channels.end()) {
+                srv->dispatch_native(*it->second, events[i].events);
+                continue;
+            }
             if (fd == srv->font.exit_watch) {
                 srv->stop_font();
                 continue;
@@ -871,6 +885,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
 
     stop_event = -1;
     ::close(stop);
+    srv->console_devices.clear();
     // Guests have closed their pipes. Allow bridges to drain and restore
     // termios before HostSupervisor's unconditional kill on teardown.
     auto drain_helpers = [&] {

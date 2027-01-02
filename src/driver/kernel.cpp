@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <strings.h>
 #include <utility>
 
 namespace nt::driver {
@@ -36,6 +37,12 @@ std::map<void*, std::vector<u8>> descriptors;
 Kernel::Process* PsInitialSystemProcess = &kernel().system;
 u64 MmUserProbeAddress = 0x7fffffff0000ull;
 
+NTSTATUS NTAPI ZwAllocateLocallyUniqueId(u64* id) {
+    static u64 next = 0x1000;
+    *id = next++;
+    return st::SUCCESS;
+}
+i32 NTAPI _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
 void NTAPI RtlRunOnceInitialize(u64* once) { *once = 0; }
 i32 NTAPI RtlCompareUnicodeString(const UnicodeString* left, const UnicodeString* right, u8 insensitive) {
     auto a = read_ustr(reinterpret_cast<u64>(left));
@@ -98,6 +105,16 @@ void NTAPI ExReleasePushLockExclusiveEx(u64* lock, u32 flags) {
     *lock = 0;
     --kernel().locks;
 }
+void NTAPI ExAcquirePushLockSharedEx(u64* lock, u32 flags) {
+    require(!flags && (!*lock || *lock > 1), "contended shared lock");
+    *lock = (*lock + 16) | 1;
+    ++kernel().locks;
+}
+void NTAPI ExReleasePushLockSharedEx(u64* lock, u32 flags) {
+    require(!flags && *lock >= 17 && kernel().locks, "unbalanced shared lock release");
+    *lock = *lock == 17 ? 0 : *lock - 16;
+    --kernel().locks;
+}
 void NTAPI KeEnterCriticalRegion() { ++kernel().critical_depth; }
 void NTAPI KeLeaveCriticalRegion() {
     require(kernel().critical_depth, "unbalanced KeLeaveCriticalRegion");
@@ -148,12 +165,19 @@ void Kernel::check_idle() const {
 }
 void Kernel::check_unloaded() const {
     check_idle();
+    check_io();
+    check_objects();
+    check_memory();
     require(!driver.devices && devices.empty(), "driver leaked devices");
     require(pool.empty() && descriptors.empty(), "driver leaked pool or security descriptors");
 }
 
 u64 resolve(std::string_view name) {
 #define EXPORT(symbol) if (name == #symbol) return reinterpret_cast<u64>(&symbol)
+    EXPORT(_stricmp);
+    EXPORT(ZwAllocateLocallyUniqueId);
+    EXPORT(ExAcquirePushLockSharedEx);
+    EXPORT(ExReleasePushLockSharedEx);
     EXPORT(RtlRunOnceInitialize);
     EXPORT(RtlCompareUnicodeString);
     EXPORT(IoCreateDevice);
@@ -174,6 +198,8 @@ u64 resolve(std::string_view name) {
     EXPORT(SeDeassignSecurity);
     EXPORT(ObDereferenceSecurityDescriptor);
 #undef EXPORT
+    if (auto address = resolve_objects(name)) return address;
+    if (auto address = resolve_memory(name)) return address;
     return resolve_io(name);
 }
 } // namespace nt::driver

@@ -36,11 +36,11 @@ ctest --test-dir build -R '^guest[.]process$' --no-tests=error --output-on-failu
 mkdir -p build/kdriver
 wimlib-imagex extract .work/sources/install.wim 3 Windows/System32/drivers/condrv.sys --dest-dir=build/kdriver --no-acls
 cmake -S . -B build -G Ninja -DNTEMU_CONDRV_IMAGE="$PWD/build/kdriver/condrv.sys"
-cmake --build build --target ntemu-driver
-ctest --test-dir build -R '^host[.]driver_condrv$' --no-tests=error --output-on-failure
+cmake --build build
+ctest --test-dir build -L '^driver$' --no-tests=error --output-on-failure
 ```
 
-按镜像选择索引。`build/ntemu-driver FILE.sys` 只检查初始化、设备登记和卸载；追加 `--probe-condrv` 验证 Server、Reference、Fast I/O、挂起读取及取消。当前只支持单线程、本地缓冲区和部分 `ntoskrnl.exe` 接口；未实现的函数在调用时终止实验。探针不启动 conhost，也不接受其他进程的请求。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
+按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`driver.*` 用例通过原版 `conhost.exe` 测试应用。手工运行可用 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。路径必须是绝对路径；仅在启动 Runtime 时显式启用，不会自动回退。实验仍由 Runtime 启动 conhost、管理进程和句柄继承；单线程驱动宿主只处理捕获后的本地缓冲区，不支持任意内核接口。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
 
 ## 选择专项
 
