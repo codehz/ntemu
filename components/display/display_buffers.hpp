@@ -32,8 +32,10 @@ struct DisplayBuffers {
         int alpha_side{};
         WindowRole role{};
         bool square{};
+        u32 opacity = 255, key = UINT32_MAX;
         bool operator==(const Visual&) const = default;
         bool composed() const { return mode == FrameMode::Composited; }
+        bool needs_output() const { return composed() || opacity != 255 || key != UINT32_MAX; }
         void setup(FrameMask& mask, int w, int h, int dpi) const {
             DisplayPacket p{};
             p.frame_mode = mode;
@@ -223,6 +225,13 @@ struct DisplayBuffers {
             if (exact) memcpy(row + d.left, front->storage.pixels + y * w + d.left,
                               (d.right - d.left) * sizeof(u32));
             if (mask.enabled()) mask.apply(row, y, d.left, d.right - d.left);
+            if (visual.opacity != 255 || visual.key != UINT32_MAX) {
+                for (int x = d.left; x < d.right; ++x) {
+                    auto pixel = row[x];
+                    if (!front || !front->argb) pixel |= 0xff000000u;
+                    row[x] = (pixel & 0xffffff) == visual.key ? 0 : fade_pixel(pixel, visual.opacity);
+                }
+            }
         }
         slot.visual = visual;
         slot.mask_dpi = dpi;
@@ -255,6 +264,13 @@ struct DisplayBuffers {
                      width == state.width && height == state.height;
         Visual visual = ready ? source_visual : front ? front->visual :
                         Visual{state.frame_mode, state.style, state.exstyle, 0, 0, state.role};
+        // Show may change only the opacity. Reuse the pristine front even
+        // without fresh guest damage; never multiply an earlier output again.
+        if (state.layer_flags & 2) visual.opacity = state.alpha;
+        if (state.layer_flags & 1) {
+            auto key = state.color_key;
+            visual.key = ((key & 255) << 16) | (key & 0xff00) | ((key >> 16) & 255);
+        }
         if (visual.composed()) {
             visual.square = role.tiled || role.maximized;
             if (role.maximized) visual.style |= 0x01000000;
@@ -284,13 +300,13 @@ struct DisplayBuffers {
         // Store an intermediate paint at its native resolution. It need not
         // be attached: use it as the unscaled source of the next preview.
         bool refreshed = false;
-        if (ready && (!exact || visual.composed())) {
+        if (ready && (!exact || visual.needs_output())) {
             for (auto& slot : slots) {
                 // A composited snapshot is never attached. Keep updating the
                 // same slot so the other two retain their damage history.
-                if (slot.busy || (visual.composed() && front && !front->busy && &slot != front) ||
-                    (!visual.composed() && &slot == front)) continue;
-                if (!slot.allocate(shm, nw, nh, visual.composed() || visual.alpha_side)) return false;
+                if (slot.busy || (visual.needs_output() && front && !front->busy && &slot != front) ||
+                    (!visual.needs_output() && &slot == front)) continue;
+                if (!slot.allocate(shm, nw, nh, visual.needs_output() || visual.alpha_side)) return false;
                 paint(slot, true);
                 front_dpi = int(units.dpi);
                 if (scale.viewport) dpi = front_dpi;
@@ -308,13 +324,13 @@ struct DisplayBuffers {
         } else if (ready) {
             w = nw;
             h = nh;
-        } else if (front || visual.composed()) {
+        } else if (front || visual.needs_output()) {
             if (!front) dpi = units.dpi;
             w = std::max(1, density_edge(lw, 96, dpi));
             h = std::max(1, density_edge(lh, 96, dpi));
         }
         PreviewGrid grid{};
-        bool attach = ready || !scale.viewport || !role.mapped || visual.composed() || presented.composed();
+        bool attach = ready || !scale.viewport || !role.mapped || visual.needs_output() || presented.needs_output();
         if (!ready && front) {
             grid = preview_grid(state, front->width, front->height, w, h, front_dpi);
             // A small target can cease to admit a partition. Don't stretch
@@ -336,14 +352,14 @@ struct DisplayBuffers {
                 if (refreshed) factor = 0;
                 return true;
             }
-            if (!slot->allocate(shm, w, h, visual.composed() || visual.alpha_side)) return false;
+            if (!slot->allocate(shm, w, h, visual.needs_output() || visual.alpha_side)) return false;
             if (ready) {
                 if (!geometry && !cpu_preview) {
                     damage = {int(int64_t(changed.left) * lw / nw), int(int64_t(changed.top) * lh / nh),
                               int((int64_t(changed.right) * lw + nw - 1) / nw),
                               int((int64_t(changed.bottom) * lh + nh - 1) / nh)};
                 }
-                if (!visual.composed()) {
+                if (!visual.needs_output()) {
                     paint(*slot, native);
                     front_dpi = scale.viewport ? int(units.dpi) : dpi;
                 } else if (w != front->width || h != front->height) {
@@ -356,7 +372,7 @@ struct DisplayBuffers {
                 if (front) preview_copy(grid, front->storage.pixels, slot->storage.pixels);
                 else std::fill_n(slot->storage.pixels, w * h, 0xfff0f0f0);
             }
-            if (visual.composed()) {
+            if (visual.needs_output()) {
                 compose(*slot, visual, dpi, ready && w == front->width && h == front->height);
             }
             presented = visual;

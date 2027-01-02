@@ -120,6 +120,31 @@ static void check_menu(int dpi) {
     assert(!mask.enabled());
 }
 
+static void check_layered(int dpi) {
+    WindowInfo w{};
+    DisplayPacket p{};
+    p.style = w.style = 0xcf0000;
+    p.exstyle = w.exstyle = 0x80000;
+    p.render_dpi = w.dpi = dpi;
+    p.width = w.width = frame_px(400, dpi);
+    p.height = w.height = frame_px(250, dpi);
+    p.flags = DisplayPacket::CaptionAlpha;
+    for (u32 flags : {0, 1, 2, 3}) {
+        p.layer_flags = w.layer_flags = flags;
+        bool uniform = flags == 2;
+        assert(window_frame(w, FrameMode::Composited) == (uniform ? FrameMode::Composited : FrameMode::Basic));
+        assert(alpha_extent(p, p) == (uniform ? padded_frame(dpi) : 0));
+        assert(preview_grid(p, w.width, w.height, w.width+10, w.height, dpi).partitioned == uniform);
+    }
+    p.layer_flags = w.layer_flags = 2;
+    p.shaped = w.shaped = true;
+    assert(window_frame(w, FrameMode::Composited) == FrameMode::Basic && !alpha_extent(p, p));
+    p.flags = DisplayPacket::LayeredAlpha;
+    assert(alpha_extent(p, p) == p.width);
+    assert(fade_pixel(0x80604020, 128) == 0x40302010);
+    assert(fade_pixel(0xff102030, 255) == 0xff102030 && !fade_pixel(0xff102030, 0));
+}
+
 static void check_buffer_edges() {
     // Regedit View at 200%: 265 guest rows occupy 133 logical units.
     BufferAxis menu{265, 266, true, 2};
@@ -184,6 +209,7 @@ int main() {
     // Distinct nonzero texels make skipped, displaced and transparent
     // pixels observable even at the seams of the caption/button strip.
     for (int dpi : {96, 120, 144, 168, 192, 288}) {
+        check_layered(dpi);
         check_mask(dpi);
         check_menu(dpi);
         WindowInfo window{};

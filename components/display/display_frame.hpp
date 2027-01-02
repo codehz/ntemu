@@ -13,6 +13,15 @@ inline int pixel_margin(const DisplayPacket& p, int dpi) {
     return std::max(0, int((i64(border) * dpi + p.render_dpi / 2) / p.render_dpi) - frame_px(1, dpi));
 }
 
+// Scale premultiplied channels after the caret and outline have been applied.
+constexpr u32 fade_pixel(u32 pixel, u32 alpha) {
+    auto pair = [alpha](u32 v) {
+        u32 x = (v & 0x00ff00ff) * alpha + 0x00800080;
+        return ((x + ((x >> 8) & 0x00ff00ff)) >> 8) & 0x00ff00ff;
+    };
+    return pair(pixel) | (pair(pixel >> 8) << 8);
+}
+
 // Final presentation only. Never write an outline into the shared XRGB
 // surface: a child, caret or GetDC painter can update even the last row.
 class FrameMask {

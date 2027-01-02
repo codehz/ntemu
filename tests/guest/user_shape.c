@@ -63,6 +63,10 @@ void mainCRTStartup(void) {
     CHECK(key == 0x332211 && alpha == 127 && flags == 3);
     CHECK(SetLayeredWindowAttributes(hwnd, 0, 0, 2));
     CHECK(GetLayeredWindowAttributes(hwnd, 0, &alpha, 0) && alpha == 0);
+    CHECK(SetLayeredWindowAttributes(hwnd, 0x332211, 127, 2));
+    CHECK(GetLayeredWindowAttributes(hwnd, 0, &alpha, &flags) && alpha == 127 && flags == 2);
+    CHECK(SetLayeredWindowAttributes(hwnd, 0, 255, 2));
+    CHECK(GetLayeredWindowAttributes(hwnd, 0, &alpha, &flags) && alpha == 255 && flags == 2);
     SetWindowLongW(hwnd, -20, 0);
     SetWindowLongW(hwnd, -20, 0x80000);
     CHECK(!GetLayeredWindowAttributes(hwnd, &key, &alpha, &flags));

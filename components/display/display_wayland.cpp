@@ -220,8 +220,12 @@ struct Host {
         // resize margins and clipped corners outside the visible frame.
         // An overflow label covers the pointer. Keep motion and clicks on
         // the underlying control without disabling interactive tooltips.
-        if (win.state.transparent_tooltip() != p.transparent_tooltip()) {
-            auto region = p.transparent_tooltip() ? wl_compositor_create_region(compositor) : nullptr;
+        auto transparent = [](const DisplayPacket& state) {
+            return state.transparent_tooltip() || ((state.layer_flags & 2) && !state.alpha) ||
+                   (state.exstyle & 0x80020) == 0x80020;
+        };
+        if (!overlay && transparent(win.state) != transparent(p)) {
+            auto region = transparent(p) ? wl_compositor_create_region(compositor) : nullptr;
             wl_surface_set_input_region(win.surface, region);
             if (region) wl_region_destroy(region);
         }

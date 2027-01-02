@@ -9,8 +9,8 @@ namespace nt {
 // corner squares of a themed frame. Ordinary GDI pixels are XRGB.
 inline int alpha_extent(const DisplayPacket& state, const DisplayPacket& pixels) {
     if (pixels.flags & DisplayPacket::LayeredAlpha) return std::max(pixels.width, pixels.height);
-    if (!(pixels.flags & DisplayPacket::CaptionAlpha) || state.shaped ||
-        (state.exstyle & 0x80000) || (state.style & 0x21000000)) return 0;
+    if (!(pixels.flags & DisplayPacket::CaptionAlpha) || (state.style & 0x21000000) ||
+        !standard_outline(state.exstyle, state.layer_flags, state.shaped)) return 0;
     auto m = frame_metrics(state.style, state.exstyle, pixels.render_dpi);
     return m.caption && pixels.width > 2*m.border && pixels.height >= m.border + m.caption ? m.border : 0;
 }
@@ -56,8 +56,8 @@ inline PreviewGrid preview_grid(const DisplayPacket& state, int sw, int sh, int 
     int caption = m.border + m.caption;
     int buttons = m.border + m.buttons * (state.frame_mode == FrameMode::Composited ?
                   caption_button_width(m, state.exstyle, dpi, state.frame_mode) : m.button);
-    bool standard = m.sizing && m.caption && !state.shaped && !state.layer_flags &&
-                    !(state.exstyle & 0x80000) && !temporary(state.role) &&
+    bool standard = m.sizing && m.caption && !temporary(state.role) &&
+                    standard_outline(state.exstyle, state.layer_flags, state.shaped) &&
                     std::min(sw, dw) > m.border + std::max(right, buttons) &&
                     std::min(sh, dh) > caption + bottom;
     // Extend the innermost edge texel on growth and crop on shrink.

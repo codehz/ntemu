@@ -61,11 +61,15 @@ constexpr FrameMetrics frame_metrics(u32 style, u32 exstyle, u32 dpi = 96) {
     return {border, caption ? caption_height(dpi) : 0, px(tool ? 26 : 42), buttons, sizing, maximized};
 }
 
-// Only system-decorated toplevels and standard menu popups own a composited
-// outline. Never replace an application's shape or its alpha policy.
+// LWA_ALPHA scales the entire decorated window. Color keys, application
+// regions and layered bitmaps instead supply their own outline.
+constexpr bool standard_outline(u32 exstyle, u32 layer_flags, bool shaped) {
+    return !shaped && ((exstyle & 0x80000) ? layer_flags == 2 : !layer_flags);
+}
+
 constexpr FrameMode window_frame(const WindowInfo& w, FrameMode mode) {
     if (mode != FrameMode::Composited) return mode;
-    if (w.parent || (w.style & 0x40000000) || w.shaped || w.layer_flags || (w.exstyle & 0x80000))
+    if (w.parent || (w.style & 0x40000000) || !standard_outline(w.exstyle, w.layer_flags, w.shaped))
         return FrameMode::Basic;
     if ((w.style & 0xc00000) != 0xc00000 && w.class_name != u"#32768") return FrameMode::Basic;
     return mode;
