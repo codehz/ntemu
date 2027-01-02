@@ -1095,12 +1095,21 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!io.flags && !source.exited && ((request->second.service_token && (level == 1 || level == 2)) ||
             (sender.role == PortRole::Activation && request->second.origin && level == 2))) {
             const IssuedToken* issued = nullptr;
-            // COM reuses an identification binding with per-call QoS. The
-            // worker may only see its own original service token on it.
-            if (introduced && target.service_owner) {
+            // A broker can obtain a fresh logon for a reused exporter.
+            // Revalidate the exact grant captured for this message, not
+            // the token ID of the earlier launch. Never lend a service SID.
+            if (introduced && target.service_owner && target.logon->service_account()) {
                 auto grant = service_logon(sender.owner, target.authentication_id);
+                const auto& primary = *target.logon;
                 if (grant && grant->server_obj == request->second.service_token &&
-                    grant->data.token_id == target.logon->token_id) issued = grant;
+                    grant->data.service_account() == primary.service_account() &&
+                    grant->data.session == primary.session && grant->data.integrity == primary.integrity &&
+                    grant->data.groups == primary.groups && grant->data.available_groups == primary.available_groups &&
+                    grant->data.privileges == primary.privileges &&
+                    grant->data.available_privileges == primary.available_privileges &&
+                    grant->data.mandatory_policy == primary.mandatory_policy &&
+                    grant->data.restrictions == primary.restrictions && grant->data.service_sid == primary.service_sid &&
+                    grant->data.extra_sids == primary.extra_sids) issued = grant;
             } else issued = activation_logon(c.pid, io.id);
             if (issued) {
                 if (sender.role != PortRole::Ordinary) c.mapper_request = io.id;
@@ -1231,9 +1240,13 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             peer->second->service_origin = io.id;
             peer->second->service_groups = source.logon->groups;
         }
-        if (service && sender.role == PortRole::Ordinary && request->second.origin && source.service_owner &&
-            service_worker(c.pid) && target.logon->system_account()) {
-            auto client = delegated_client(sender.owner, request->second.origin, c.pid);
+        // A delegated exporter may call back into its broker or contact
+        // the live SCM. The manager checks its own ACLs against the client,
+        // not the exporter's primary. This never grants a sender handle.
+        if (service && request->second.origin && source.service_owner &&
+            ((scm && sender.role == PortRole::Manager) ||
+             (sender.role == PortRole::Ordinary && service_worker(c.pid) && target.logon->system_account()))) {
+            auto client = delegated_client(sender.owner, request->second.origin, scm ? 0 : c.pid);
             if (!client) return st::ACCESS_DENIED;
             return identify(*client->logon, client->proc->session_id, level);
         }
