@@ -97,6 +97,7 @@ int Server::spawn_detached(const char* host_kind, u64 pid, u64 auth, int output,
 // The dispatcher brokers only connections. Never wait for DWrite startup or
 // a font request here: the guest itself uses this server during both.
 void Server::connect_font(Conn& conn) {
+    if (logging_off) return reply_status(conn, st::PROCESS_IS_TERMINATING);
     if (!font.child) {
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))

@@ -685,6 +685,10 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         if (stopping) return;
         stopping = true;
         srv->logging_off = true;
+        // The shared font worker uses the desktop token but isn't a guest
+        // child. EOF ends its request loop; let the normal process drain
+        // release its profile handles before signaling the login client.
+        srv->close_fd(srv->font_control);
         // Account verification never starts SCM or loads a profile.
         // Once admitted, a lost login client is a failed logoff, not a
         // successful account-only shutdown. Before SCM there is no profile.
