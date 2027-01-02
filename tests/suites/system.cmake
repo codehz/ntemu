@@ -25,4 +25,6 @@ nt_scenario(extra.themes-start LABELS system themes-start INPUTS ntemu guest_use
 nt_scenario(extra.eventlog LABELS system eventlog TIMEOUT 60
     INPUTS ntemu guest_event_classic guest_event_write guest_event_subscribe
     COMMAND "${Python3_EXECUTABLE}" tests/eventlog.py)
+nt_scenario(extra.wmi LABELS system wmi TIMEOUT 60 INPUTS ntemu guest_wmi
+    COMMAND "${Python3_EXECUTABLE}" tests/wmi.py)
 set_tests_properties(extra.server-orphan extra.host-lifecycle extra.native-scm PROPERTIES RUN_SERIAL TRUE)
