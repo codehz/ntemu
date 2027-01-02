@@ -11,7 +11,7 @@ struct Channel {
     bool open() { return !::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends); }
 };
 
-int spawn_driver(pid_t& pid, const char* image, const char* role, int work, int commands, int image_fd) {
+int spawn_driver(pid_t& pid, const char* image, const char* role, int work, int commands) {
     auto exe = companion("ntemu-driver");
     char* args[] = {exe.data(), const_cast<char*>(image), const_cast<char*>(role), nullptr};
     posix_spawn_file_actions_t actions;
@@ -22,8 +22,7 @@ int spawn_driver(pid_t& pid, const char* image, const char* role, int work, int 
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, commands, 4);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-    if (!error && image_fd >= 0) error = posix_spawn_file_actions_adddup2(&actions, image_fd, 5);
-    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, image_fd >= 0 ? 6 : 5);
+    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, 5);
     if (!error) error = ::posix_spawn(&pid, exe.c_str(), &actions, nullptr, args, environ);
     posix_spawn_file_actions_destroy(&actions);
     return error;
@@ -33,10 +32,9 @@ int spawn_driver(pid_t& pid, const char* image, const char* role, int work, int 
 
 DriverHost::~DriverHost() { stop(); }
 
-bool DriverHost::start_service(int image_fd, std::u16string_view service) {
-    // The trusted snapshot, not a path resolved from guest data, becomes
-    // fd 5. Send the UTF-16 service name before the first management call.
-    if (!start("/proc/self/fd/5", "--service", image_fd)) return false;
+bool DriverHost::start_service(const std::u16string& image, std::u16string_view service) {
+    // Resolve the Windows image path in the helper, never on the dispatcher.
+    if (!start(narrow(image).c_str(), "--service")) return false;
     ssize_t n;
     auto bytes = service.size() * sizeof(char16_t);
     do n = ::send(peer_, service.data(), bytes, MSG_DONTWAIT | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
@@ -58,13 +56,13 @@ NTSTATUS DriverHost::attach(std::u16string_view device, u64 pid, u64& local) {
     return st::SUCCESS;
 }
 
-bool DriverHost::start(const char* image, const char* role, int image_fd) {
+bool DriverHost::start(const char* image, const char* role) {
     if (active()) { errno = EBUSY; return false; }
     Channel work, commands;
     if (!work.open() || !commands.open() || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
         !server_.watch_fd(work.ends[0]) || !server_.watch_fd(commands.ends[0])) return false;
     pid_t pid;
-    int error = spawn_driver(pid, image, role, work.ends[1], commands.ends[1], image_fd);
+    int error = spawn_driver(pid, image, role, work.ends[1], commands.ends[1]);
     if (error) {
         errno = error;
         return false;

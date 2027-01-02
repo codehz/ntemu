@@ -74,13 +74,18 @@ void mainCRTStartup(void) {
     CHECK(observer);
     state(observer, SERVICE_STOPPED);
     CHECK(!StartServiceW(observer, 0, NULL) && GetLastError() == ERROR_ACCESS_DENIED);
-    // A valid SCM record does not itself authorize native code. Correct it
-    // through SCM and retry on the same service after the failed start.
-    CHECK(!StartServiceW(service, 0, NULL) && GetLastError() == ERROR_ACCESS_DENIED);
+    // Correct the missing image through SCM and retry on the same service.
+    CHECK(!StartServiceW(service, 0, NULL) && GetLastError() == ERROR_FILE_NOT_FOUND);
     state(observer, SERVICE_STOPPED);
     CHECK(open_device() == INVALID_HANDLE_VALUE);
+    WCHAR image[600];
+    DWORD length = GetModuleFileNameW(NULL, image, ARRAYSIZE(image));
+    CHECK(length && length < ARRAYSIZE(image));
+    while (length && image[length - 1] != L'\\') --length;
+    CHECK(length && length + ARRAYSIZE(L"driver_files.sys") <= ARRAYSIZE(image));
+    lstrcpyW(image + length, L"driver_files.sys");
     CHECK(ChangeServiceConfigW(service, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE,
-                               L"C:\\Windows\\System32\\drivers\\driver_files.sys",
+                               image,
                                NULL, NULL, NULL, NULL, NULL, NULL));
     exercise(service, observer, 0x12345678);
     exercise(service, observer, 0x87654321);

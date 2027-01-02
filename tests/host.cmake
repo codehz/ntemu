@@ -52,11 +52,9 @@ nt_scenario(driver.files LABELS guest driver TIMEOUT 30
     COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_files --stdout-only "--expect=driver files ok")
 nt_scenario(driver.service LABELS guest driver TIMEOUT 30
     INPUTS ntemu-driver guest_driver_sys guest_driver_service
-    ENVIRONMENT "NTEMU_DRIVER_ALLOWLIST=${fixtures}/driver_files.sys"
     COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_service --stdout-only "--expect=driver service ok")
 nt_scenario(driver.scm LABELS guest driver TIMEOUT 30
     INPUTS ntemu-driver guest_driver_sys guest_driver_scm
-    ENVIRONMENT "NTEMU_DRIVER_ALLOWLIST=${fixtures}/driver_files.sys"
     COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_scm --stdout-only "--expect=driver scm ok")
 nt_scenario(driver.manager LABELS guest driver TIMEOUT 30
     INPUTS ntemu-driver guest_driver_sys guest_driver_peer_sys guest_driver_manager

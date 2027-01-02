@@ -70,15 +70,13 @@ NTSTATUS driver_image(const RegValue& value, std::u16string& image) {
     if (path.back() == u'\0') path.pop_back();
     if (path.empty() || path.find(u'\0') != path.npos) return st::INVALID_PARAMETER;
 
-    const auto split = path.rfind(u'\\');
-    if (split == path.npos) return st::ACCESS_DENIED;
-    const auto dir = upcase(path.substr(0, split));
-    if (dir != u"SYSTEM32\\DRIVERS" && dir != u"\\SYSTEMROOT\\SYSTEM32\\DRIVERS" &&
-        dir != u"%SYSTEMROOT%\\SYSTEM32\\DRIVERS" && dir != u"C:\\WINDOWS\\SYSTEM32\\DRIVERS" &&
-        dir != u"\\??\\C:\\WINDOWS\\SYSTEM32\\DRIVERS") return st::ACCESS_DENIED;
-    path.erase(0, split + 1);
-    if (path.size() <= 4 || upcase(path.substr(path.size() - 4)) != u".SYS" ||
-        path.find_first_of(u"/:*?\"<>|") != path.npos) return st::ACCESS_DENIED;
+    std::replace(path.begin(), path.end(), u'/', u'\\');
+    constexpr std::u16string_view root = u"%SYSTEMROOT%";
+    if (path.size() > root.size() && path[root.size()] == u'\\' && upcase(path.substr(0, root.size())) == root)
+        path.replace(0, root.size(), u"\\SystemRoot");
+    else if (path.front() != u'\\' && (path.size() < 2 || path[1] != u':'))
+        path.insert(0, u"\\SystemRoot\\");
+    if (path.size() > 32767) return st::NAME_TOO_LONG;
     image = std::move(path);
     return st::SUCCESS;
 }
@@ -115,7 +113,7 @@ NTSTATUS read_driver(cm::Manager& manager, const std::u16string& service, std::u
     out.values.clear();
     status = manager.execute(req, out);
     if (status == st::OBJECT_NAME_NOT_FOUND) {
-        image = service + u".sys";
+        image = u"\\SystemRoot\\System32\\drivers\\" + service + u".sys";
         return st::SUCCESS;
     }
     return status == st::SUCCESS ? driver_image(out.values.front(), image) : status;

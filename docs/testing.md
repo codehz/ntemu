@@ -31,7 +31,7 @@ ctest --test-dir build -R '^guest[.]process$' --no-tests=error --output-on-failu
 
 ## 软件驱动
 
-`ntemu-driver` 始终构建，在 Linux 用户态执行原生 x64 代码，不需要 root，也不加载 Linux 内核模块。**这不是沙箱，只使用可信驱动。** 驱动测试默认注册，使用[只读安装模板中的原版 ConDrv](usage.md#补齐控制台驱动)。单独运行这一组：
+`ntemu-driver` 始终构建，在 Linux 用户态执行原生 x64 代码，不需要 root，也不加载 Linux 内核模块。**这不是沙箱，只使用可信驱动。** 驱动测试默认注册，需要[原版 ConDrv](usage.md#补齐控制台驱动)。单独运行这一组：
 
 ```bash
 ctest --test-dir build -L '^driver$' --no-tests=error --output-on-failure
@@ -49,16 +49,15 @@ NTEMU_NATIVE_DRIVERS="$PWD/build/tests/driver_files.sys:$PWD/build/tests/driver_
     build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_manager.exe
 ```
 
-`driver.service` 验证按需加载。`NTEMU_DRIVER_ALLOWLIST` 是由 Runtime 启动者指定的可信 `.sys` 绝对路径列表（冒号分隔），与预加载列表独立。Runtime 在启动时按文件名保存只读快照，不从 Guest 可写路径加载代码。仅使用普通文件（单个不超过 64 MiB），替换镜像后需重启 Runtime。
+`driver.service` 验证按需加载。每次加载都按服务的 `ImagePath` 查找实际文件，可以使用实例的 `C:` 或宿主的 `Z:`，无需宿主白名单。更换镜像后卸载再加载即可。
 
 ```bash
-NTEMU_DRIVER_ALLOWLIST="$PWD/build/tests/driver_files.sys" \
-    build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_service.exe
+build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_service.exe
 ```
 
-调用方须启用 `SeLoadDriverPrivilege`，向 `NtLoadDriver` 传入 `\Registry\Machine\System\CurrentControlSet\Services\服务名`。服务配置读取实例注册表的 `Type`（DWORD，1）、`Start`（DWORD，0–3 允许显式加载，4 禁用）及 `ImagePath`（SZ/EXPAND_SZ，例如 `\SystemRoot\System32\drivers\driver_files.sys`，省略时使用 `服务名.sys`）。不自动扫描或启动注册表中的驱动。关闭所有设备句柄后用同一服务路径调用 `NtUnloadDriver`；不允许 Guest 卸载宿主预加载的驱动。
+调用方须启用 `SeLoadDriverPrivilege`，向 `NtLoadDriver` 传入 `\Registry\Machine\System\CurrentControlSet\Services\服务名`。服务配置读取实例注册表的 `Type`（DWORD，1）、`Start`（DWORD，0–3 允许显式加载，4 禁用）及 `ImagePath`（SZ/EXPAND_SZ）。相对路径以 `\SystemRoot` 为基准，省略时使用 `\SystemRoot\System32\drivers\服务名.sys`。不自动扫描或启动注册表中的驱动。关闭所有设备句柄后用同一服务路径调用 `NtUnloadDriver`；不允许 Guest 卸载宿主预加载的驱动。
 
-`driver.scm` 通过原版 `services.exe` 创建和启动驱动服务，不直接修改注册表。测试先尝试未授权的镜像，再用 `ChangeServiceConfigW` 改为已授权路径，检查状态、设备读写、占用时拒绝停止、关闭后停止、重启和删除。上例中改用 `build/tests/driver_scm.exe` 即可运行。
+`driver.scm` 通过原版 `services.exe` 创建和启动驱动服务，不直接修改注册表。测试先尝试不存在的镜像，再用 `ChangeServiceConfigW` 改为 `Z:` 上的测试驱动，检查状态、设备读写、占用时拒绝停止、关闭后停止、重启和删除。上例中改用 `build/tests/driver_scm.exe` 即可运行。
 
 ## 选择专项
 

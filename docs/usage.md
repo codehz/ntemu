@@ -55,7 +55,7 @@ python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
 
 ### 补齐控制台驱动
 
-原版 Windows 11 x64 `condrv.sys` 是必需组件。运行时只从可信的只读安装模板加载它，不从实例的可写 `C:` 加载。无需设置环境变量或 CMake 选项，也不要把它加入额外驱动列表。
+原版 Windows 11 x64 `condrv.sys` 是必需组件。运行时从实例的 `C:\Windows\System32\drivers\condrv.sys` 加载它。无需设置环境变量或 CMake 选项，也不要把它加入额外驱动列表。
 
 新模板由提取脚本自动安装驱动。若旧模板只缺此文件，先关闭使用它的所有运行时，再从创建模板时使用的同一份 WIM 和索引提取。默认路径和索引的命令如下（自定义模板请替换 `rootfs`，不要指定实例目录）：
 
@@ -64,7 +64,7 @@ wimlib-imagex extract .work/sources/install.wim 3 Windows/System32/drivers/condr
     --dest-dir=rootfs --preserve-dir-structure --no-acls --no-attributes
 ```
 
-重新启动前确认文件位于 `rootfs/Windows/System32/drivers/condrv.sys`，大小写必须一致。
+确认文件位于 `rootfs/Windows/System32/drivers/condrv.sys`。更新模板不会更新已有实例。旧实例若也缺少该文件，请在关机后将同一版本的驱动复制到实例的 `rootfs/Windows/System32/drivers/`，或从补齐的模板创建新实例。
 
 ## 启动程序
 

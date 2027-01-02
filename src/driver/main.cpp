@@ -1,5 +1,7 @@
 // Standalone, trusted native software drivers only. Not a sandbox.
 #include "kernel.hpp"
+#include "fs.hpp"
+#include "log.hpp"
 #include "wire/driver_io.hpp"
 #include <cerrno>
 #include <poll.h>
@@ -8,6 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 
 namespace nt::driver {
@@ -22,7 +25,6 @@ int run(const char* path, bool probe, bool serve, bool demand) {
     // The manager services namespace calls even during DriverEntry.
     auto& k = kernel();
     auto& d = k.driver;
-    k.image.load(path, resolve);
     std::u16string service;
     if (demand) {
         char16_t name[256];
@@ -30,7 +32,26 @@ int run(const char* path, bool probe, bool serve, bool demand) {
         do n = ::recv(k.manager, name, sizeof(name), MSG_TRUNC); while (n < 0 && errno == EINTR);
         require(n > 0 && n <= ssize_t(sizeof(name)) && !(n % 2), "invalid driver service name");
         service.assign(name, n / 2);
-    } else service = std::filesystem::path(path).stem().u16string();
+        const char* instance = std::getenv("NTEMU_INSTANCE");
+        require(instance && *instance, "missing driver instance");
+        auto log = std::getenv("NTEMU_LOG");
+        g_verbose = log ? std::atoi(log) : 0;
+        fs_init(std::string(instance) + "/rootfs");
+        ResolvedPath file;
+        auto status = resolve_nt_path(host_filename(path), file);
+        if (ok(status) && !file.parent_exists) status = st::OBJECT_PATH_NOT_FOUND;
+        if (ok(status) && !file.exists) status = st::OBJECT_NAME_NOT_FOUND;
+        if (ok(status) && file.is_dir) status = st::FILE_IS_A_DIRECTORY;
+        if (!ok(status)) {
+            LOG_TRACE("[driver] cannot resolve %s: %08x", path, status);
+            driver_io::send_result(3, {0, status, 0, 0});
+            return 1;
+        }
+        k.image.load(file.host.c_str(), resolve);
+    } else {
+        service = std::filesystem::path(path).stem().u16string();
+        k.image.load(path, resolve);
+    }
     auto name = u"\\Driver\\" + service;
     auto key = std::u16string(driver_io::Services) + service;
     auto registry = unicode(key);

@@ -12,7 +12,6 @@ __declspec(dllimport) BYTE RtlEqualUnicodeString(const Name*, const Name*, BYTE)
 #define PRIVILEGE_NOT_HELD 0xc0000061u
 #define DRIVER_BLOCKED 0xc000036bu
 #define NOT_SUPPORTED 0xc00000bbu
-#define ACCESS_DENIED 0xc0000022u
 #define IMAGE_ALREADY_LOADED 0xc000010eu
 #define DEVICE_BUSY 0x80000011u
 #define ALIAS_PATH L"\\??\\" DOS_ALIAS
@@ -43,6 +42,22 @@ static void check_absent(void) {
     HANDLE file = 0;
     DWORD status = NtCreateFile(&file, ReadWrite, &attributes, &io, 0, 0, 7, Open, Sync, 0, 0);
     CHECK(status == NAME_NOT_FOUND || status == 0xc000003au); // Missing leaf or parent directory.
+}
+
+static void install_image(const char* target) {
+    char source[600];
+    test_sibling(source, sizeof(source), "driver_files.sys");
+    HANDLE in = CreateFileA(source, 0x80000000, 7, 0, 3, 0, 0);
+    HANDLE out = CreateFileA(target, 0x40000000, 0, 0, 1, 0, 0);
+    CHECK(in != INVALID_HANDLE_VALUE && out != INVALID_HANDLE_VALUE);
+    static BYTE data[16384];
+    DWORD n, written;
+    for (;;) {
+        CHECK(ReadFile(in, data, sizeof(data), &n, 0));
+        if (!n) break;
+        CHECK(WriteFile(out, data, n, &written, 0) && written == n);
+    }
+    CHECK(CloseHandle(out) && CloseHandle(in));
 }
 
 static void exercise(Name* service, DWORD value) {
@@ -92,15 +107,16 @@ void mainCRTStartup(void) {
     set_dword(key, L"Type", 0x10); // SERVICE_WIN32_OWN_PROCESS
     CHECK(NtLoadDriver(&service) == NOT_SUPPORTED);
     set_dword(key, L"Type", KernelDriver);
-    set_image(key, L"\\SystemRoot\\System32\\drivers\\driver_peer.sys");
-    CHECK(NtLoadDriver(&service) == ACCESS_DENIED);
-    set_image(key, L"\\SystemRoot\\Temp\\driver_files.sys");
-    CHECK(NtLoadDriver(&service) == ACCESS_DENIED);
+    CHECK(NtLoadDriver(&service) == NAME_NOT_FOUND);
     check_absent();
-
-    set_image(key, IMAGE_PATH);
+    const char* installed = "C:\\Windows\\System32\\drivers\\driver_files.sys";
+    install_image(installed);
     exercise(&service, 0x12345678);
+    CHECK(MoveFileExA(installed, "C:\\driver_files.sys", 0));
+    CHECK(NtLoadDriver(&service) == NAME_NOT_FOUND);
+    set_image(key, L"\\??\\C:\\DRIVER_FILES.SYS");
     exercise(&service, 0x87654321);
+    CHECK(DeleteFileA("C:\\driver_files.sys"));
     CHECK(RtlAdjustPrivilege(LoadDriverPrivilege, 0, 0, &previous) == 0 && previous);
     CHECK(NtDeleteKey(key) == 0);
     CHECK(NtClose(key) == 0);

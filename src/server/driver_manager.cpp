@@ -5,11 +5,6 @@
 #include "driver_host.hpp"
 #include <deque>
 #include <filesystem>
-#include <linux/openat2.h>
-#include <sys/syscall.h>
-#include <sys/mman.h>
-#include <sys/sendfile.h>
-#include <sys/stat.h>
 
 namespace nt::server {
 using DOp = driver_io::Op;
@@ -26,7 +21,6 @@ class DriverManager {
     };
     Server& server;
     std::deque<std::string> images;
-    std::map<std::u16string, driver_io::Fd> trusted;
     std::vector<std::unique_ptr<DriverFiles>> hosts;
     Clock::time_point deadline;
     bool started = false;
@@ -42,7 +36,7 @@ public:
     NTSTATUS boot();
     NTSTATUS attach(std::u16string_view device, u64 pid, int socket, int peer, int& channel, u64& local);
     void service(Conn& c, BufIn& in);
-    void load(Conn& c, const std::u16string& service, std::u16string image);
+    void load(Conn& c, const std::u16string& service, const std::u16string& image);
     void monitor(Clock::time_point now, Clock::time_point& wake);
     NTSTATUS update(DriverFiles& host, BufIn& in);
     void detach(DriverFiles& host);
@@ -185,7 +179,7 @@ public:
         return arm(true) ? st::SUCCESS : st::PIPE_DISCONNECTED;
     }
 
-    bool load(Conn& c, int image, const std::u16string& service) {
+    bool load(Conn& c, const std::u16string& image, const std::u16string& service) {
         if (!start_service(image, service)) return false;
         demand = true;
         wait_for_driver(c);
@@ -290,56 +284,17 @@ public:
     }
 };
 
-namespace {
-// Resolve authorization before any Guest can modify a path or its contents.
-// Do not follow redirections inside the trusted installation.
-driver_io::Fd snapshot(const std::string& path, int root = AT_FDCWD) {
-    driver_io::Fd input, image;
-    open_how how{};
-    how.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
-    if (root != AT_FDCWD) how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
-    input.value = ::syscall(SYS_openat2, root, path.c_str(), &how, sizeof(how));
-    struct stat file{};
-    if (input.value < 0 || ::fstat(input.value, &file) || !S_ISREG(file.st_mode) ||
-        file.st_size <= 0 || file.st_size > (64 << 20)) return {};
-    image.value = ::memfd_create("ntemu-sys", MFD_ALLOW_SEALING | MFD_CLOEXEC | MFD_NOEXEC_SEAL);
-    if (image.value < 0) return {};
-    off_t offset = 0;
-    while (offset < file.st_size) {
-        auto n = ::sendfile(image.value, input.value, &offset, file.st_size - offset);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return {};
-    }
-    if (::fcntl(image.value, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) return {};
-    return image;
-}
-} // namespace
-
 DriverManager::DriverManager(Server& s) : server(s) {
     if (auto single = std::getenv("NTEMU_NATIVE_DRIVER"); single && *single) images.emplace_back(single);
-    auto paths = [](const char* variable, auto consume) {
-        auto list = std::getenv(variable);
-        if (!list) return;
+    if (auto list = std::getenv("NTEMU_NATIVE_DRIVERS")) {
         std::string_view paths(list);
         while (!paths.empty()) {
             auto end = paths.find(':');
-            if (end) consume(std::string(paths.substr(0, end)));
+            if (end) images.emplace_back(paths.substr(0, end));
             if (end == paths.npos) break;
             paths.remove_prefix(end + 1);
         }
-    };
-    paths("NTEMU_NATIVE_DRIVERS", [&](std::string path) { images.push_back(std::move(path)); });
-    paths("NTEMU_DRIVER_ALLOWLIST", [&](const std::string& path) {
-        auto leaf = driver_io::name_key(std::filesystem::path(path).filename().u16string());
-        if (path.front() == '/' && leaf.ends_with(u".SYS") && !trusted.contains(leaf)) {
-            auto image = snapshot(path);
-            if (image.value >= 0) {
-                trusted.emplace(std::move(leaf), std::move(image));
-                return;
-            }
-        }
-        std::fprintf(stderr, "[driver] invalid or duplicate trusted image: %s\n", path.c_str());
-    });
+    }
 }
 
 DriverManager::~DriverManager() {
@@ -351,22 +306,10 @@ NTSTATUS DriverManager::boot() {
     // The dispatcher keeps pumping management calls until DriverEntry ends.
     if (started) return st::SUCCESS;
     if (hosts.empty()) {
-        // prepare_instance pins NTEMU_ROOT to the installation, never the
-        // writable C: copy. The system driver is not a demand-load grant.
-        driver_io::Fd root;
-        auto installation = std::getenv("NTEMU_ROOT");
-        if (installation) root.value = ::open(installation, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-        const char* path = "Windows/System32/drivers/condrv.sys";
-        auto image = snapshot(path, root.value);
-        if (image.value < 0) {
-            std::fprintf(stderr, "[driver] missing or invalid trusted installation image: %s/%s\n",
-                         installation ? installation : "", path);
-            return st::INVALID_IMAGE_FORMAT;
-        }
         auto host = std::make_unique<DriverFiles>(server, *this);
         auto status = publish(*host, 0, u"\\Driver\\ConDrv", std::make_shared<Object>(ObjType::Driver));
         if (!ok(status)) return status;
-        if (!host->start_service(image.value, u"ConDrv")) {
+        if (!host->start_service(u"\\SystemRoot\\System32\\drivers\\condrv.sys", u"ConDrv")) {
             std::perror("[driver] cannot launch ConDrv");
             detach(*host);
             return st::UNSUCCESSFUL;
@@ -386,7 +329,8 @@ NTSTATUS DriverManager::boot() {
     auto device = names.find(u"\\DEVICE\\CONDRV");
     if (device == names.end() || device->second.owner != hosts.front().get() ||
         device->second.object->type != ObjType::Device || !device->second.owner->accepting()) {
-        std::fprintf(stderr, "[driver] ConDrv failed to register its device\n");
+        std::fprintf(stderr, "[driver] ConDrv failed to register its device; check %s/Windows/System32/drivers/condrv.sys\n",
+                     server.system_root.c_str());
         return st::DEVICE_NOT_READY;
     }
     console_device = device->second.object->server_obj;
@@ -445,18 +389,15 @@ void DriverManager::service(Conn& c, BufIn& in) {
         return it->second.owner->unload(c);
     }
     if (it != names.end()) return server.reply_status(c, st::IMAGE_ALREADY_LOADED);
-    if (trusted.empty()) return server.reply_status(c, st::ACCESS_DENIED);
     server.registry.driver_service(c, std::move(path));
 }
 
-void DriverManager::load(Conn& c, const std::u16string& service, std::u16string image) {
-    auto source = trusted.find(driver_io::name_key(std::move(image)));
-    if (source == trusted.end()) return server.reply_status(c, st::ACCESS_DENIED);
+void DriverManager::load(Conn& c, const std::u16string& service, const std::u16string& image) {
     auto host = std::make_unique<DriverFiles>(server, *this);
     // Publishing the driver name serializes concurrent registry completions.
     auto status = publish(*host, 0, u"\\Driver\\" + service, std::make_shared<Object>(ObjType::Driver));
     if (!ok(status)) return server.reply_status(c, status == st::OBJECT_NAME_COLLISION ? st::IMAGE_ALREADY_LOADED : status);
-    if (!host->load(c, source->second.value, service)) {
+    if (!host->load(c, image, service)) {
         detach(*host);
         return server.reply_status(c, st::DEVICE_NOT_READY);
     }
@@ -617,7 +558,7 @@ void Server::driver_configured(Conn& c, std::u16string service, NTSTATUS status,
     if (!ok(status)) return reply_status(c, status);
     auto ps = ss.procs.find(c.pid);
     if (c.dead || ps == ss.procs.end() || ps->second->exited) return;
-    drivers->load(c, service, std::move(image));
+    drivers->load(c, service, image);
 }
 
 void Server::handle_driver(Conn& c, Op op, BufIn& in, int fd) {

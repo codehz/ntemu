@@ -4,6 +4,7 @@
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -206,8 +207,10 @@ Image::~Image() = default;
 
 void Image::load(const char* path, Resolver resolve) {
     if (!path || !resolve) throw std::runtime_error("driver: missing path or resolver");
-    File file{open(path, O_RDONLY | O_CLOEXEC)};
+    File file{open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
     if (file.fd < 0) throw std::runtime_error(std::string("driver: cannot open ") + path);
+    struct stat sb;
+    if (fstat(file.fd, &sb) || !S_ISREG(sb.st_mode)) throw std::runtime_error("driver: expected a regular file");
     auto next = std::make_unique<Mapping>();
     auto& img = next->img;
     if (!ok(read_image_info(file.fd, img))) throw std::runtime_error("driver: invalid PE32+ headers");

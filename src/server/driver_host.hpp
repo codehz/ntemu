@@ -20,9 +20,9 @@ public:
     void dispatch(int fd, u32 events);
 
 protected:
-    bool start(const char* image, const char* role = "--managed", int image_fd = -1);
+    bool start(const char* image, const char* role = "--managed");
     NTSTATUS attach(std::u16string_view device, u64 pid, u64& local);
-    bool start_service(int image_fd, std::u16string_view service);
+    bool start_service(const std::u16string& image, std::u16string_view service);
     NTSTATUS entry_status = st::INVALID_IMAGE_FORMAT;
     int take_peer() { return std::exchange(peer_, -1); }
     bool arm(bool queued);

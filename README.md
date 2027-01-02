@@ -10,7 +10,7 @@ ntemu 在 Linux x86_64 用户态运行未经修改的 Windows x64 PE 程序。�
 
 需要支持 Syscall User Dispatch 的 Linux x86_64、可读写的 `/dev/ntsync` 和自行准备的 Windows 11 x64 镜像。先按[构建依赖](docs/usage.md#构建依赖)安装工具和开发库。
 
-安装模板必须包含可信 Windows 11 x64 镜像中的原版 `Windows/System32/drivers/condrv.sys`。提取脚本默认安装它；已有模板请先[补齐控制台驱动](docs/usage.md#补齐控制台驱动)。运行时只从只读模板加载该驱动，不使用实例中的副本。
+安装模板必须包含可信 Windows 11 x64 镜像中的原版 `Windows/System32/drivers/condrv.sys`。提取脚本默认安装它；已有模板请先[补齐控制台驱动](docs/usage.md#补齐控制台驱动)。运行时从实例的 `C:` 加载该驱动。
 
 以下命令从仓库根目录执行：
 
