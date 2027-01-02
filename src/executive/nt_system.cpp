@@ -61,21 +61,13 @@ static SystemBasicInformation basic_info() {
     return b;
 }
 
-static const char* base_name_of(const std::u16string& path) {
-    static thread_local std::string out;
-    auto s = narrow(path);
-    auto p = s.find_last_of('\\');
-    out = p == std::string::npos ? s : s.substr(p + 1);
-    return out.c_str();
-}
-
 // SYSTEM_PROCESS_INFORMATION entries for all live processes known to the server.
 static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     const u32 per_thread = extended ? 0x88 : 0x50;
     auto procs = client().list_processes();
     struct Entry {
         const ProcessInfo* pi;
-        std::string name;
+        std::u16string_view name;
         u32 nthreads;
         u32 size;
     };
@@ -84,15 +76,20 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
     for (auto& pi : procs) {
         Entry e;
         e.pi = &pi;
-        e.name = base_name_of(pi.image_path);
+        e.name = std::u16string_view(pi.image_path).substr(pi.image_path.find_last_of(u"\\/") + 1);
         e.nthreads = pi.threads.empty() ? 1 : static_cast<u32>(pi.threads.size());
         u64 raw = 0x100 + u64(per_thread) * e.nthreads + (e.name.size() + 1) * 2;
+        if (e.name.size() >= UINT16_MAX / 2 || raw + 7 > UINT32_MAX - total)
+            return st::INFO_LENGTH_MISMATCH;
         e.size = static_cast<u32>((raw + 7) & ~7ull);
         total += e.size;
         entries.push_back(std::move(e));
     }
+    auto& vm = AddressSpace::get();
+    if (ret && !vm.writable(reinterpret_cast<u64>(ret), sizeof(*ret))) return st::ACCESS_VIOLATION;
     if (ret) *ret = total;
     if (len < total) return st::INFO_LENGTH_MISMATCH;
+    if (!vm.writable(buf, total)) return st::ACCESS_VIOLATION;
     std::memset(gp<void>(buf), 0, total);
     u64 p = buf;
     for (size_t idx = 0; idx < entries.size(); ++idx) {
@@ -104,7 +101,7 @@ static NTSTATUS process_list(u64 buf, u32 len, u32* ret, bool extended) {
         *gp<u32>(p + 0x14) = e.nthreads;      // NumberOfThreadsHighWatermark
         *gp<u64>(p + 0x20) = pi.create_time;  // CreateTime
         u64 text = p + 0x100 + u64(per_thread) * e.nthreads;
-        std::memcpy(gp<void>(text), e.name.data(), e.name.size());
+        std::memcpy(gp<void>(text), e.name.data(), e.name.size() * sizeof(char16_t));
         auto* us = gp<UnicodeString>(p + 0x38);
         us->Length = static_cast<u16>(e.name.size() * 2);
         us->MaximumLength = static_cast<u16>(e.name.size() * 2 + 2);

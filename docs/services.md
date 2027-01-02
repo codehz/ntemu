@@ -36,7 +36,9 @@ Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并
 
 [事件日志测试](../tests/eventlog.py)（`extra.eventlog`）覆盖传统 `ReportEventW` 与 `ReadEventLogW`、[实时推送与拉取](../tests/guest/event_subscribe.c)、WinHttp Operational 清单事件、XPath 查询、导出与冷启动读回。未覆盖完整 Security 审计、远程日志收集或事件查看器。
 
-本机 WMI 使用原版 `Winmgmt` 服务。重新提取安装模板并创建新实例，使用与系统注册表同一镜像的 `System32\wbem\Repository`，不要把运行中实例的仓库复制回模板。`sc.exe queryex Winmgmt` 查看宿主状态；[WMI 测试](../tests/wmi.py)（`extra.wmi`）在首次登录和冷重启后分别通过 `IWbemLocator` 连接 `ROOT`，用 WQL 枚举命名空间并读取 `ROOT\CIMV2` 的 `Win32_Process` 类定义。类定义可读不代表所有动态提供程序可用。
+本机 WMI 使用原版 `Winmgmt` 服务。重新提取安装模板并创建新实例，使用与系统注册表同一镜像的 `System32\wbem\Repository`，不要把运行中实例的仓库复制回模板。`sc.exe queryex Winmgmt` 查看宿主状态；[WMI 测试](../tests/wmi.py)（`extra.wmi`）在首次登录和冷重启后分别通过 `IWbemLocator` 连接 `ROOT`，用 WQL 枚举命名空间并读取 `ROOT\CIMV2` 的 `Win32_Process` 类定义。
+
+动态查询 `SELECT ProcessId,ParentProcessId,SessionId,Name FROM Win32_Process` 由 `WmiPrvSE.exe` 中的原版 `cimwin32.dll` 执行。返回当前实例的 NT 进程而非 Linux 进程。可在同一实例运行 `build/tests/wmi.exe` 与 `ntemu ps` 对照；每次查询重新枚举，已退出的客户端不会留在下一次结果中。
 
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
 
