@@ -32,6 +32,46 @@
 #include "gdi/font_wire.h"
 
 namespace nt {
+namespace {
+// Win11 cfgmgr32 uses the same METHOD_NEITHER packet for the size probe
+// and the list. The IOCTL succeeds even when the embedded result is short.
+NTSTATUS cm_service_devices(u64 input, u32 inlen, u64 output, u32 outlen, u32& written) {
+    struct Query {
+        u32 size, filter;
+        u64 name;
+        u32 name_bytes, reply_size;
+    } query;
+    struct Reply {
+        u32 size;
+        NTSTATUS status;
+        u32 bytes, reserved;
+        char16_t ids[2];
+    };
+    static_assert(sizeof(Query) == 24 && sizeof(Reply) == 20 && offsetof(Reply, ids) == 16);
+    if (inlen != sizeof(Query) || outlen < sizeof(Reply)) return st::INVALID_PARAMETER;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(input, inlen) || !vm.writable(output, sizeof(Reply))) return st::ACCESS_VIOLATION;
+    std::memcpy(&query, gp<void>(input), sizeof(query));
+    if (query.size != sizeof(Query) || query.reply_size != sizeof(Reply)) return st::INVALID_PARAMETER;
+    constexpr u32 service = 2, present = 0x10000;
+    if ((query.filter & ~present) != service) return st::INVALID_DEVICE_REQUEST;
+    if (query.name_bytes < 4 || query.name_bytes > 257 * sizeof(char16_t) || query.name_bytes % 2 ||
+        query.name % alignof(char16_t)) return st::INVALID_PARAMETER;
+    if (!vm.readable(query.name, query.name_bytes)) return st::ACCESS_VIOLATION;
+    auto name = gp<const char16_t>(query.name);
+    auto end = name + query.name_bytes / sizeof(char16_t) - 1;
+    if (*end || std::find(name, end, u'\0') != end) return st::INVALID_PARAMETER;
+
+    // Legacy software drivers publish named device objects, not PnP
+    // devnodes. There are no device instance IDs associated with a service.
+    Reply reply{sizeof(Reply), st::SUCCESS, sizeof(Reply::ids), 0, {}};
+    if (outlen - sizeof(Reply) < reply.bytes) reply.status = st::BUFFER_TOO_SMALL;
+    std::memcpy(gp<void>(output), &reply, sizeof(reply));
+    written = sizeof(reply);
+    return st::SUCCESS;
+}
+} // namespace
+
 
 NTSYS(NtDeviceIoControlFile) {
     // (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode,
@@ -67,7 +107,14 @@ NTSYS(NtDeviceIoControlFile) {
     }
     if (f->dev == File::Dev::CmApi) {
         auto notify = dynamic_cast<CmNotify*>(f.get());
-        if (!notify) return st::INVALID_DEVICE_REQUEST;
+        if (!notify) {
+            if (code != 0x470803) return st::INVALID_DEVICE_REQUEST;
+            if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
+            u32 written;
+            s = cm_service_devices(inbuf, inlen, outbuf, outlen, written);
+            if (ok(s)) complete_io(f, event, c.arg(2), c.arg(3), iosb, s, written, !file_is_sync(*f));
+            return s;
+        }
         if (code == 0x47080c) {
             if (inlen || outlen) return st::INVALID_PARAMETER;
             if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;

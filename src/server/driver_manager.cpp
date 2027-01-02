@@ -182,13 +182,20 @@ public:
     }
 
     void unload(Conn& c) {
-        if (!demand) return server.reply_status(c, st::ACCESS_DENIED);
-        if (!accepting()) return server.reply_status(c, st::DEVICE_BUSY);
+        // Native SCM treats other failures as an accepted asynchronous
+        // stop and waits for the driver name to vanish. Reject the control
+        // explicitly when we have not begun rundown; direct NT callers
+        // retain the distinction between ownership and outstanding opens.
+        auto reject = [&](NTSTATUS status) {
+            server.reply_status(c, server.is_scm(c) ? st::INVALID_DEVICE_REQUEST : status);
+        };
+        if (!demand) return reject(st::ACCESS_DENIED);
+        if (!accepting()) return reject(st::DEVICE_BUSY);
         // Last-close is queued asynchronously. Permit its rundown, but not
         // an outstanding CREATE or a file with any live guest handles.
-        for (const auto& [id, f] : files) if (!f.closing) return server.reply_status(c, st::DEVICE_BUSY);
+        for (const auto& [id, f] : files) if (!f.closing) return reject(st::DEVICE_BUSY);
         for (const auto& [id, j] : jobs)
-            if (j.work.op == DOp::Create) return server.reply_status(c, st::DEVICE_BUSY);
+            if (j.work.op == DOp::Create) return reject(st::DEVICE_BUSY);
         unloading = true;
         wait_for_driver(c);
         drain();

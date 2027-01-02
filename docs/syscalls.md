@@ -18,7 +18,7 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 - **打开和删除**：server 按规范化宿主路径维护共享打开规则。访问与共享标志冲突返回 `STATUS_SHARING_VIOLATION`；待删除文件可返回 `STATUS_DELETE_PENDING`，最后句柄关闭时才实际删除。支持重命名、每次打开独立的文件位置、共享或独占字节范围锁及冲突等待，不提供完整 oplock 语义。磁盘文件安全描述符的持久化依赖宿主扩展属性。
 - **异步 I/O**：文件和管道支持重叠请求，可通过事件、APC 和 IOCP 通知。提交取消不等于原请求结束，必须等完成后再复用缓冲区。与完成端口关联时，事件句柄低位可抑制投递；跳过即时成功通知的模式不抑制挂起请求的最终通知。见[完成策略](../src/io/file_completion.cpp)。
 - **目录**：支持枚举、名称与元数据变更过滤、递归通知及溢出后重枚举。跨批次移动可能表现为删除加新增，监听新建子目录前存在短暂窗口。
-- **配置管理器**：可打开 `\Device\DeviceApi\CMApi` 并查询设备类型。尚不提供 PnP 设备树；不支持的设备控制请求返回 `STATUS_INVALID_DEVICE_REQUEST`。
+- **配置管理器**：可打开 `\Device\DeviceApi\CMApi` 并查询设备类型。支持按服务名查询设备实例 ID 列表及所需长度。软件驱动的命名设备不是 PnP 节点，因此列表为空。尚不提供完整 PnP 设备树；不支持的设备控制请求返回 `STATUS_INVALID_DEVICE_REQUEST`。
 - **Section**：支持创建、打开、查询、映射和解除映射。[扩展操作](../src/memory/nt_section.cpp)限文件支持的非映像 Section，不适用于匿名或 PE 映像 Section。
 
 ## 地址空间、进程和线程

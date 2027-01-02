@@ -30,10 +30,11 @@ list(APPEND libs_schannel librpcrt4.a libadvapi32.a libsecur32.a)
 list(APPEND libs_lsa libsecur32.a)
 list(APPEND libs_scm_observe librpcrt4.a)
 list(APPEND compile_scm_restart ${nt_wine_headers})
+list(APPEND compile_driver_scm ${nt_wine_headers})
 list(APPEND compile_session ${nt_wine_headers})
 list(APPEND libs_session libwtsapi32.a libadvapi32.a)
 foreach(name IN ITEMS scm_query service_client service_pe shared_svchost shared_service adapters restricted_process lowbox
-                      event_write event_subscribe scm_restart)
+                      event_write event_subscribe scm_restart driver_scm)
     list(APPEND libs_${name} libadvapi32.a)
 endforeach()
 

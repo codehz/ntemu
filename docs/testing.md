@@ -61,6 +61,8 @@ NTEMU_DRIVER_ALLOWLIST="$PWD/build/tests/driver_files.sys" \
 
 调用方须启用 `SeLoadDriverPrivilege`，向 `NtLoadDriver` 传入 `\Registry\Machine\System\CurrentControlSet\Services\服务名`。服务配置读取实例注册表的 `Type`（DWORD，1）、`Start`（DWORD，0–3 允许显式加载，4 禁用）及 `ImagePath`（SZ/EXPAND_SZ，例如 `\SystemRoot\System32\drivers\driver_files.sys`，省略时使用 `服务名.sys`）。不自动扫描或启动注册表中的驱动。关闭所有设备句柄后用同一服务路径调用 `NtUnloadDriver`；不允许 Guest 卸载宿主预加载的驱动。
 
+`driver.scm` 通过原版 `services.exe` 创建和启动驱动服务，不直接修改注册表。测试先尝试未授权的镜像，再用 `ChangeServiceConfigW` 改为已授权路径，检查状态、设备读写、占用时拒绝停止、关闭后停止、重启和删除。上例中改用 `build/tests/driver_scm.exe` 即可运行。
+
 按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`NTEMU_NATIVE_CONDRV` 单独启用原装控制台驱动与 `conhost.exe` 的适配路径，例如 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。实验仍由 Runtime 启动 conhost、管理进程和句柄继承。清空 `NTEMU_CONDRV_IMAGE` 取消专项注册。
 
 ## 选择专项

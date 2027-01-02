@@ -34,6 +34,15 @@ void mainCRTStartup(void) {
     DWORD info[2];
     CHECK(!NtQueryVolumeInformationFile(h, iosb, info, sizeof(info), 4) && info[0] == 0x47);
     CHECK(NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0xffffffff, 0, 0, 0, 0) == 0xc0000010);
+    // CMApi list-by-service is METHOD_NEITHER: the filter string is a
+    // separate guest pointer, not inline storage after the request.
+    struct { DWORD size, flags; const WORD* name; DWORD bytes, reply; } query =
+        {24, 2, (const WORD*)2, 8, 20};
+    DWORD reply[6];
+    CHECK(NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x470803, &query, sizeof(query), reply, sizeof(reply)) == 0xc0000005);
+    query.name = L"abc";
+    query.bytes = 6; // Missing terminator within the declared span.
+    CHECK(NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x470803, &query, sizeof(query), reply, sizeof(reply)) == 0xc000000d);
     CHECK(CloseHandle(h));
     test_out("system_dlls ok\n");
     ExitProcess(0);
