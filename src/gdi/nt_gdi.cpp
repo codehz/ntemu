@@ -83,9 +83,12 @@ LogFont stock_font(u32 id, u32 dpi) {
     LogFont f{};
     f.height = -font_px(id == 17 ? 12 : 14, dpi);
     f.weight = 400;
-    f.charset = id == 10 ? 255 : 0;
+    f.charset = id == 10 ? 134 : 0;
     f.pitch = fixed ? 0x31 : 0x22;
-    std::char_traits<char16_t>::copy(f.face, fixed ? u"Courier New" : u"Segoe UI", fixed ? 11 : 8);
+    // The zh-CN installation needs an OEM face with double-width glyphs.
+    // Use installed fixed faces, not a missing family that maps to Segoe UI.
+    auto name = id == 10 ? u"NSimSun" : fixed ? u"Consolas" : u"Segoe UI";
+    std::char_traits<char16_t>::copy(f.face, name, std::char_traits<char16_t>::length(name));
     return f;
 }
 

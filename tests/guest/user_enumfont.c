@@ -16,6 +16,9 @@ typedef int (__stdcall *Callback)(const struct EnumFont*, const struct Metric*, 
 __declspec(dllimport) HANDLE CreateCompatibleDC(HANDLE);
 __declspec(dllimport) BOOL DeleteDC(HANDLE);
 __declspec(dllimport) int EnumFontFamiliesExW(HANDLE, const struct Font*, Callback, LONG_PTR, DWORD);
+__declspec(dllimport) HANDLE GetStockObject(int);
+__declspec(dllimport) HANDLE SelectObject(HANDLE, HANDLE);
+__declspec(dllimport) int GetTextFaceW(HANDLE, int, WORD*);
 
 static int calls, regular, bold;
 static int __stdcall collect(const struct EnumFont* e, const struct Metric* m, DWORD type, LONG_PTR data) {
@@ -42,6 +45,13 @@ static int __stdcall stop(const struct EnumFont* e, const struct Metric* m, DWOR
     return 0;
 }
 
+static int __stdcall fixed_face(const struct EnumFont* e, const struct Metric* m, DWORD type, LONG_PTR data) {
+    CHECK(type == 4 && (e->font.pitch & 0xf1) == 0x31 && !(m->pitch & 1));
+    CHECK(m->charset == data && e->font.charset == data);
+    ++calls;
+    return 1;
+}
+
 void mainCRTStartup(void) {
     HANDLE dc = CreateCompatibleDC(0);
     CHECK(dc);
@@ -55,6 +65,14 @@ void mainCRTStartup(void) {
     query.face[0] = 0;
     query.charset = 1;
     CHECK(!EnumFontFamiliesExW(dc, &query, stop, 42, 0) && calls == 1);
+    for (int id = 10; id <= 11; ++id) {
+        CHECK(SelectObject(dc, GetStockObject(id)));
+        query.charset = id == 10 ? 134 : 0;
+        CHECK(GetTextFaceW(dc, 32, query.face));
+        calls = 0;
+        EnumFontFamiliesExW(dc, &query, fixed_face, query.charset, 0);
+        CHECK(calls);
+    }
     CHECK(DeleteDC(dc));
     test_out("user_enumfont ok\n");
     ExitProcess(0);
