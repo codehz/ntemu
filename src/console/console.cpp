@@ -9,6 +9,7 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 #include <atomic>
+#include <map>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -18,6 +19,9 @@ namespace {
 std::recursive_mutex console_mu;
 std::weak_ptr<File> connection;
 std::string console_key;
+// Explicit Server and its References keep an unconnected launch alive.
+// Handle aliases share a File, so only last-slot close decrements this count.
+std::map<std::string, size_t> launch_files;
 u64 generation = 0;
 std::atomic<u64> ctrl_routine{0};
 std::atomic<u32> sequence{0};
@@ -92,7 +96,7 @@ NTSTATUS connect_client(u64 attrs, u64 ea, u32 length, std::shared_ptr<File>& fi
         auto& ref = static_cast<File&>(*obj);
         if (ref.dev != File::Dev::Console || ref.con != static_cast<u8>(ConKind::Reference))
             return st::INVALID_HANDLE;
-        key = ref.con_sock;
+        key = ref.con_key;
     } else {
         if (next < 0x54b || next % 4 || next > length - 15) return st::INVALID_PARAMETER;
         u64 entry = ea + next;
@@ -106,7 +110,7 @@ NTSTATUS connect_client(u64 attrs, u64 ea, u32 length, std::shared_ptr<File>& fi
             auto status = client().get_console(pid, key);
             if (!ok(status)) return status;
         } else if (!std::memcmp(gp<void>(entry + 8), "broker", 7) && size == 0x208) {
-            key = console_alloc_socket_path();
+            key = allocate_console_key();
             std::string error;
             if (!console_spawn_host(key, false, process().session_id != 0, error)) return st::INSUFFICIENT_RESOURCES;
         } else return st::NOT_SUPPORTED;
@@ -134,7 +138,7 @@ void console_watch_shutdown(int fd) {
         LOG_WARN("[console] cannot start shutdown receiver");
     }
 }
-std::string console_socket() {
+std::string attached_console_key() {
     std::lock_guard guard(console_mu);
     return console_key;
 }
@@ -153,7 +157,7 @@ void console_detach() {
     if (auto f = connection.lock()) {
         proto::BufOut q;
         q.w32(condrv::Detach);
-        q.wbytes(f->con_sock);
+        q.wbytes(f->con_key);
         client().console_request(q);
     }
     connection.reset();
@@ -166,10 +170,20 @@ void console_close_connection(File& file) {
     }
     std::lock_guard guard(console_mu);
     if (connection.lock().get() == &file) console_detach();
+    if (file.con == static_cast<u8>(ConKind::Server) || file.con == static_cast<u8>(ConKind::Reference)) {
+        auto it = launch_files.find(file.con_key);
+        if (it != launch_files.end() && !--it->second) {
+            launch_files.erase(it);
+            proto::BufOut q;
+            q.w32(condrv::ReleaseLaunch);
+            q.wbytes(file.con_key);
+            client().console_request(q);
+        }
+    }
 }
 void console_shutdown_process() { console_detach(); }
 
-std::string console_alloc_socket_path() {
+std::string allocate_console_key() {
     return "condrv:" + std::to_string(process().pid) + ":" + std::to_string(sequence.fetch_add(1));
 }
 bool console_spawn_host(const std::string& key, bool tty, bool new_terminal, std::string& err) {
@@ -188,7 +202,7 @@ std::shared_ptr<File> console_make_file(ConKind kind, const std::string& key, in
     auto f = std::make_shared<File>();
     f->dev = File::Dev::Console;
     f->con = static_cast<u8>(kind);
-    f->con_sock = key;
+    f->con_key = key;
     f->fd = fd;
     f->owns_fd = false;
     static const char16_t* names[] = {u"", u"\\Reference", u"\\Connect", u"\\Input", u"\\Output",
@@ -218,7 +232,8 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
     LOG_TRACE("[condrv] open %s ea=%u", narrow(path).c_str(), ea_len);
     auto root = gp<ObjectAttributes>(attrs)->RootDirectory;
     if (name == u"SERVER" && !root && disposition == 2) {
-        out = console_make_file(ConKind::Server, console_alloc_socket_path());
+        out = console_make_file(ConKind::Server, allocate_console_key());
+        launch_files.emplace(out->con_key, 1);
     } else if (name == u"REFERENCE" && root) {
         auto obj = handles().get(root);
         if (!obj || obj->type != ObjType::File) return st::INVALID_HANDLE;
@@ -226,7 +241,9 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
         if (server.dev != File::Dev::Console || (server.con != static_cast<u8>(ConKind::Server) &&
             server.con != static_cast<u8>(ConKind::Connect)))
             return st::INVALID_HANDLE;
-        out = console_make_file(ConKind::Reference, server.con_sock);
+        out = console_make_file(ConKind::Reference, server.con_key);
+        auto launch = launch_files.find(server.con_key);
+        if (launch != launch_files.end()) ++launch->second;
     } else if (name == u"CONNECT") {
         auto s = connect_client(attrs, ea, ea_len, out);
         if (!ok(s)) return s;

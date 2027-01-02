@@ -324,7 +324,7 @@ NTSYS(NtCreateUserProcess) {
                     ih.kind = 1;
                     ih.objid = f->con_object;
                     ih.con_kind = f->con;
-                    ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
+                    ih.console_key = f->con_key.empty() ? attached_console_key() : f->con_key;
                 } else continue;
             } else {
                 continue;
@@ -369,15 +369,15 @@ NTSYS(NtCreateUserProcess) {
     constexpr u64 kConsoleAllocNoWindow = ~0ull - 2;
     bool inherit_console = cui && child_console != 0 && child_console != kConsoleDetached &&
                            child_console != kConsoleAlloc && child_console != kConsoleAllocNoWindow;
-    std::string child_console_sock;
+    std::string child_console_key;
     u64 std_want[3] = {0, 0, 0};
     if (cui && (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow)) {
         // Session 0 children get hidden consoles even for CREATE_NEW_CONSOLE.
-        std::string sock = console_alloc_socket_path();
+        std::string key = allocate_console_key();
         std::string err;
         bool want_window = child_console == kConsoleAlloc && process().session_id != 0;
-        if (console_spawn_host(sock, false, want_window, err)) {
-            child_console_sock = sock;
+        if (console_spawn_host(key, false, want_window, err)) {
+            child_console_key = key;
             std_want[0] = 1;  // fresh unbound console input
             std_want[1] = 2;  // fresh unbound console output
             std_want[2] = 2;
@@ -387,11 +387,11 @@ NTSYS(NtCreateUserProcess) {
         }
     } else if (inherit_console && console_attached()) {
         // Inherit the parent's console.
-        child_console_sock = console_socket();
+        child_console_key = attached_console_key();
     }
     // A console file cannot be rebound to another console's stream cookies.
     std::erase_if(inherited, [&](const InheritedHandle& h) {
-        return h.kind == 1 && (child_console_sock.empty() || h.console_sock != child_console_sock);
+        return h.kind == 1 && (child_console_key.empty() || h.console_key != child_console_key);
     });
     // GUI and detached children have no implicit console streams.
     // STARTF_USESTDHANDLES may redirect any subset, leaving other streams NULL.
@@ -400,7 +400,7 @@ NTSYS(NtCreateUserProcess) {
         if (child_std[i] && child_std[i] != ~0ull) std_want[i] = child_std[i];
         else if (!cui || child_console == kConsoleDetached || explicit_std) std_want[i] = ~0ull;
     }
-    if (!explicit_std && inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_sock.empty()) {
+    if (!explicit_std && inherit_console && !child_std[0] && !child_std[1] && !child_std[2] && !child_console_key.empty()) {
         u64 parent_pp = process().peb ? *gp<u64>(process().peb + peb::ProcessParameters) : 0;
         if (parent_pp && AddressSpace::get().readable(parent_pp, 0x40)) {
             constexpr u32 kStdOff[3] = {0x20, 0x28, 0x30};
@@ -423,9 +423,9 @@ NTSYS(NtCreateUserProcess) {
             }
         }
     }
-    LOG_TRACE("[process] child console=%llx ConsoleFlags=%x ProcessGroupId=%u -> sock='%s' std %llx/%llx/%llx",
+    LOG_TRACE("[process] child console=%llx ConsoleFlags=%x ProcessGroupId=%u -> key='%s' std %llx/%llx/%llx",
               (unsigned long long)child_console, console_flags, console_group,
-              child_console_sock.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
+              child_console_key.c_str(), (unsigned long long)std_want[0], (unsigned long long)std_want[1],
               (unsigned long long)std_want[2]);
 
     int env_fd = -1;
@@ -433,7 +433,7 @@ NTSYS(NtCreateUserProcess) {
         env_fd = child_environment_fd(env, env_bytes);
         if (env_fd < 0) return st::INSUFFICIENT_RESOURCES;
     }
-    auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_sock,
+    auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_key,
                                       std_want[0], std_want[1], std_want[2], console_flags, console_group,
                                       filter ? &*filter : nullptr, service, env_fd);
     if (env_fd >= 0) ::close(env_fd);

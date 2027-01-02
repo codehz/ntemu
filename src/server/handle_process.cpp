@@ -998,7 +998,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             // Reserve before launch. From here on, even a failed spawn goes
             // through cleanup_process, including children that never Connect.
-            if (!inherit_console(conn.pid, *p, console.socket, inh)) {
+            if (!inherit_console(conn.pid, *p, console.key, inh)) {
                 ::close(notification);
                 return reply_status(conn, st::INVALID_HANDLE);
             }
@@ -1012,7 +1012,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->auth = make_token();
             ps->initial_tid = tid;
             ps->boot_cwd = cwd;
-            ps->boot_console = std::move(console.socket);
+            ps->boot_console = std::move(console.key);
             ps->boot_console_flags = console.flags;
             ps->boot_console_group = console.group;
             ps->boot_std[0] = console.input.value;

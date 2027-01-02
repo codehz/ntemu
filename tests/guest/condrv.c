@@ -35,9 +35,15 @@ void mainCRTStartup(void) {
     HANDLE host = OpenProcess(0x100000, 0, (DWORD)pid);
     CHECK(host && WaitForSingleObject(host, 0) == WAIT_TIMEOUT);
     CHECK(control(server, 0, 0, 0, &io, 0x500006, 0, 0, &io, sizeof(io)) != 0);
-    CloseHandle(host);
+    HANDLE copy;
+    CHECK(DuplicateHandle(GetCurrentProcess(), ref, GetCurrentProcess(), &copy, 0, 0, 2));
     CloseHandle(ref);
     CloseHandle(server);
+    CHECK(WaitForSingleObject(host, 0) == WAIT_TIMEOUT);
+    CHECK(!control(copy, 0, 0, 0, &io, 0x500023, 0, 0, &pid, sizeof(pid)));
+    CloseHandle(copy);
+    CHECK(WaitForSingleObject(host, 3000) == WAIT_OBJECT_0);
+    CloseHandle(host);
     test_out("condrv ok\n");
     ExitProcess(0);
 }

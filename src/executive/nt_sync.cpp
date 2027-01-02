@@ -108,7 +108,7 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
                 // it on completion of a local file operation.
                 proto::BufOut q;
                 q.w32(condrv::InputEvent);
-                q.wbytes(file.con_sock);
+                q.wbytes(file.con_key);
                 auto event = std::make_shared<Event>();
                 auto status = client().console_request(q, -1, &event->sync_fd).r32();
                 if (!ok(status)) return status;

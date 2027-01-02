@@ -2,6 +2,7 @@
 #include "typed_call.hpp"
 
 #include <poll.h>
+#include "abi/condrv.hpp"
 #include <sys/socket.h>
 #include <cstring>
 #include "log.hpp"
@@ -16,11 +17,11 @@ using proto::BufIn;
 using proto::BufOut;
 using proto::Op;
 
-bool KernelClient::spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error) {
+bool KernelClient::spawn_console(const std::string& key, proto::ConsoleMode mode, std::string& error) {
     BufOut out;
     out.w32(static_cast<u32>(mode));
     out.w32(g_verbose);
-    out.wbytes(sock);
+    out.wbytes(key);
     // Kernel RPC carries one descriptor. Queue the launcher's exact stdio
     // and trace descriptors before dispatch; Runtime must never wait on us.
     int transfer = diagnostic_fd;
@@ -66,7 +67,15 @@ bool KernelClient::spawn_console(const std::string& sock, proto::ConsoleMode mod
         int n;
         do n = ::poll(&p, 1, 10000); while (n < 0 && errno == EINTR);
         ::close(ready);
-        if (in.ok && in.at == in.n && ok(status) && n > 0 && (p.revents & POLLIN)) return true;
+        if (in.ok && in.at == in.n && ok(status) && n > 0 && (p.revents & POLLIN)) {
+            // Teardown wakes the same event if the PE dies before READ_IO.
+            BufOut query;
+            query.w32(condrv::GetServerPid);
+            query.wbytes(key);
+            auto result = console_request(query);
+            if (ok(result.r32()) && result.r64() && result.ok) return true;
+            error = "conhost.exe exited before accepting requests";
+        }
     }
     if (error.empty()) error = "Runtime rejected console launch";
     return false;
@@ -315,11 +324,11 @@ NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 s
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                                const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
-                                               const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
+                                               const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
                                                u32 console_flags, u32 console_group, const ChildFilter* filter,
                                                ServicePrimary primary, int env_fd) {
     wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, flags, inherited,
-        {console_sock, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
+        {console_key, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
     if (filter) request.filter = *filter;
     request.primary = primary;
     request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
@@ -386,7 +395,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.desktop = std::move(b.desktop);
     out.suspended = b.suspended;
     out.inherited = std::move(b.inherited);
-    out.console_sock = std::move(b.console.socket);
+    out.console_key = std::move(b.console.key);
     out.std_handle[0] = b.console.input.value;
     out.std_handle[1] = b.console.output.value;
     out.std_handle[2] = b.console.error.value;

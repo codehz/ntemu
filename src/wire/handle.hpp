@@ -85,7 +85,7 @@ inline void encode(BufOut& o, const std::vector<InheritedHandle>& handles) {
         encode(o, LookupReply{ObjectId{h.objid}, h.access, h.attributes});
         o.w8(h.kind);
         o.w8(h.con_kind);
-        o.wbytes(h.console_sock);
+        o.wbytes(h.console_key);
     }
 }
 inline void decode(BufIn& i, std::vector<InheritedHandle>& handles) {

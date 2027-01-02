@@ -65,15 +65,15 @@ void Server::spawn_console(Conn& conn, BufIn& in, int in_fd) {
         static_cast<u64>(peer.pid) != caller->second->host_pid)
         return respond(st::ACCESS_DENIED, "invalid console caller");
     auto log = in.r32();
-    auto sock = in.rbytes();
+    auto key = in.rbytes();
     if (!in.ok || in.at != in.n || mode > ConsoleMode::Terminal || log > 3 || in_fd < 0 ||
-        !sock.starts_with("condrv:" + std::to_string(conn.pid) + ":") || sock.size() > 128)
+        !key.starts_with("condrv:" + std::to_string(conn.pid) + ":") || key.size() > 128)
         return respond(st::INVALID_PARAMETER, "invalid console launch");
 
     bool tty = mode == ConsoleMode::Tty;
     if (tty && !descriptors.receive_tty()) return respond(st::INVALID_PARAMETER, "invalid console descriptors");
     int ready = -1;
-    auto s = create_console(conn, sock, log, tty ? descriptors.fds[3] : in_fd, mode,
+    auto s = create_console(conn, key, log, tty ? descriptors.fds[3] : in_fd, mode,
                             tty ? descriptors.fds : nullptr, ready);
     if (!ok(s)) return respond(s, "cannot launch conhost.exe");
     BufOut out;

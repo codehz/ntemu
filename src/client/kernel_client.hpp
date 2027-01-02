@@ -66,7 +66,7 @@ struct AttachProcessInfo {
     bool managed_service = false;
     u32 account = 0; // Builtin service account RID (18/19/20), or 0 for a logon-backed process.
     std::vector<InheritedHandle> inherited;
-    std::string console_sock;
+    std::string console_key;
     u32 console_flags = 0;
     u32 console_group = 0;
     u64 std_handle[3] = {};
@@ -195,9 +195,9 @@ public:
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
     NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data);
-    bool spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error);
+    bool spawn_console(const std::string& key, proto::ConsoleMode mode, std::string& error);
     proto::BufIn console_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr);
-    NTSTATUS get_console(u64 pid, std::string& sock);
+    NTSTATUS get_console(u64 pid, std::string& key);
     NTSTATUS console_host_pid(u64 object, u64& pid);
     ThreadInfo open_thread(u64 pid, u64 tid);
     // Returns true if this was the last live thread of its process.
@@ -289,7 +289,7 @@ public:
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
                                      const std::u16string& cwd, const std::u16string& desktop, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
-                                     const std::string& console_sock, u64 std_in, u64 std_out, u64 std_err,
+                                     const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
                                      u32 console_flags, u32 console_group, const ChildFilter* filter,
                                      ServicePrimary primary, int env_fd);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);

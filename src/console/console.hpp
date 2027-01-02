@@ -15,16 +15,16 @@ enum class ConKind : u8 { None, Reference, Connect, Input, Output, Server, Curre
 void console_bind_kernelbase(u64 base);
 void console_watch_shutdown(int fd);
 bool console_attached();
-std::string console_socket();
-void console_attach(const std::string& sock);
+std::string attached_console_key();
+void console_attach(const std::string& key);
 void console_detach();
 void console_close_connection(File& file);
 void console_shutdown_process();
 
-std::string console_alloc_socket_path();
-bool console_spawn_host(const std::string& sock, bool tty, bool new_terminal, std::string& err);
+std::string allocate_console_key();
+bool console_spawn_host(const std::string& key, bool tty, bool new_terminal, std::string& err);
 
-std::shared_ptr<File> console_make_file(ConKind kind, const std::string& sock, int fd = -1);
+std::shared_ptr<File> console_make_file(ConKind kind, const std::string& key, int fd = -1);
 bool console_is_condrv_path(const std::u16string& nt_path);
 
 // \Device\ConDrv open and I/O. handled is set when the path belongs to the console namespace.

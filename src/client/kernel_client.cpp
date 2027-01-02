@@ -176,15 +176,15 @@ NTSTATUS KernelClient::console_host_pid(u64 object, u64& pid) {
     return in.ok ? s : st::UNSUCCESSFUL;
 }
 
-NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
-    sock.clear();
+NTSTATUS KernelClient::get_console(u64 pid, std::string& key) {
+    key.clear();
     proto::BufOut out;
     out.w64(pid);
     std::span<const u8> response;
     call(Op::GetConsole, out.b, response);
     proto::BufIn in(response);
     auto status = in.r32();
-    if (in.ok && ok(status)) sock = in.rbytes();
+    if (in.ok && ok(status)) key = in.rbytes();
     return in.ok ? status : st::UNSUCCESSFUL;
 }
 

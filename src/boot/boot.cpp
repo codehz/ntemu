@@ -365,7 +365,7 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
         if (ih.kind == 1) {
             auto f = ih.objid ? endpoints[ih.objid] : nullptr;
             if (!f) {
-                f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_sock);
+                f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_key);
                 f->con_object = ih.objid;
                 f->access = ih.access;
                 if (ih.objid) endpoints[ih.objid] = f;
@@ -558,8 +558,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     // Only a top-level CUI image uses the host terminal or a hidden console.
     // Child console requests have already been resolved by the parent.
     if (spec.console_decided) {
-        if (!spec.console_sock.empty()) {
-            console_attach(spec.console_sock);
+        if (!spec.console_key.empty()) {
+            console_attach(spec.console_key);
             if (!console_attached()) {
                 logf("fatal: cannot attach child console");
                 _exit(70);
@@ -567,13 +567,13 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         }
     } else if (g_exe->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI && !console_attached()) {
         bool console_tty = isatty(0) || isatty(1) || isatty(2);
-        std::string csock = console_alloc_socket_path();
+        std::string key = allocate_console_key();
         std::string cerr;
-        if (!console_spawn_host(csock, console_tty, false, cerr)) {
+        if (!console_spawn_host(key, console_tty, false, cerr)) {
             logf("fatal: cannot start console host: %s", cerr.c_str());
             _exit(70);
         }
-        console_attach(csock);
+        console_attach(key);
     }
     // Inherited handles go in first so that inherited standard handles keep their numbers.
     insert_inherited_handles(inherited);
@@ -587,7 +587,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     };
     auto std_file = [&](int fd, bool force_console, bool input) {
         if (force_console || (console_attached() && isatty(fd))) {
-            auto f = console_make_file(input ? ConKind::Input : ConKind::Output, console_socket(), fd);
+            auto f = console_make_file(input ? ConKind::Input : ConKind::Output, attached_console_key(), fd);
             f->options = 0x20;
             return f;
         }
@@ -678,7 +678,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     std::memset(gp<void>(pp), 0, upp::Size);
     *gp<u32>(pp + upp::Flags) = 0x1;  // RTL_USER_PROC_PARAMS_NORMALIZED
     u64 hcon = ~0ull;
-    if (console_attached()) hcon = handles().insert(console_make_file(ConKind::Reference, console_socket()), 0x12019F, 0);
+    if (console_attached()) hcon = handles().insert(console_make_file(ConKind::Reference, attached_console_key()), 0x12019F, 0);
     *gp<u64>(pp + upp::ConsoleHandle) = hcon;
     *gp<u32>(pp + upp::ConsoleFlags) = spec.console_flags;
     *gp<u32>(pp + upp::ProcessGroupId) = proc.console_group;
@@ -814,7 +814,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.cmdline = ap.cmdline;
     spec.cwd = ap.cwd;
     ids.desktop = std::move(ap.desktop);
-    spec.console_sock = ap.console_sock;
+    spec.console_key = ap.console_key;
     spec.console_flags = ap.console_flags;
     spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];

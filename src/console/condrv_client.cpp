@@ -61,7 +61,7 @@ NTSTATUS user_io(File& file, u64 in, u32 in_len, u64& info) try {
     if (io.handle) {
         if (!handles().entry(io.handle, entry) || entry.obj->type != ObjType::File) return st::INVALID_HANDLE;
         target = static_cast<const File*>(entry.obj.get());
-        if (target->dev != File::Dev::Console || target->con_sock != file.con_sock) return st::INVALID_HANDLE;
+        if (target->dev != File::Dev::Console || target->con_key != file.con_key) return st::INVALID_HANDLE;
     }
 
     // KernelBase x64 uses a DWORD byte count, four padding bytes, then a

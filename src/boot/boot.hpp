@@ -27,11 +27,11 @@ struct BootSpec {
     std::u16string image;    // DOS path (C:\...) or NT path
     std::u16string cmdline;
     std::u16string cwd;
-    std::string console_sock;  // attach to an existing console host
+    std::string console_key;  // attach to an existing console host
     u32 console_flags = 0;
     u32 console_group = 0;
     u64 std_handle[3] = {};    // 0: host fd, 1/2: console in/out, ~0: absent, else inherited handle
-    bool console_decided = false;  // child process: console_sock empty means detached
+    bool console_decided = false;  // child process: console_key empty means detached
     bool application = false; // FD 3 carries explicit launch overrides, not an inherited block.
     bool managed_service = false; // SCM constructs the initial environment; descendants inherit normally.
     int image_fd = -1;  // optional embedded PE; boot takes ownership

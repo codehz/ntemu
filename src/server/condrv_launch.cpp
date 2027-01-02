@@ -104,7 +104,7 @@ NTSTATUS Server::launch_conhost(Conn& conn, const std::string& key, int log, int
     server.access = 0x12019F;
     server.kind = 1;
     server.con_kind = static_cast<u8>(ConKind::Server);
-    server.console_sock = key;
+    server.console_key = key;
     if (vt) {
         // fd 0 and 1 become ordinary boot stdio Pipes. Reserve fd 2 solely
         // for the synchronous ConPTY signal reader, not a second std handle.

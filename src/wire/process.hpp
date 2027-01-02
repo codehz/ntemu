@@ -33,7 +33,7 @@ inline void decode(BufIn& i, ProcessIds& r) {
 }
 
 template<bool B = false> struct Console {
-    Field<B, std::string> socket;
+    Field<B, std::string> key;
     Handle input;
     Handle output;
     Handle error;
@@ -41,7 +41,7 @@ template<bool B = false> struct Console {
     u32 group;
 };
 template<bool B> inline void encode(BufOut& o, const Console<B>& r) {
-    o.wbytes(r.socket);
+    o.wbytes(r.key);
     o.w64(r.input.value);
     o.w64(r.output.value);
     o.w64(r.error.value);
@@ -49,7 +49,7 @@ template<bool B> inline void encode(BufOut& o, const Console<B>& r) {
     o.w32(r.group);
 }
 inline void decode(BufIn& i, Console<>& r) {
-    r.socket = i.rbytes();
+    r.key = i.rbytes();
     r.input = Handle{i.r64()};
     r.output = Handle{i.r64()};
     r.error = Handle{i.r64()};

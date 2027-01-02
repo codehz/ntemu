@@ -21,7 +21,7 @@ namespace {
 proto::BufOut request(const File& f, u32 code) {
     proto::BufOut out;
     out.w32(code);
-    out.wbytes(f.con_sock);
+    out.wbytes(f.con_key);
     return out;
 }
 

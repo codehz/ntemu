@@ -151,7 +151,7 @@ bool Server::inherit_console(u64 parent, const Process& child, const std::string
     for (const auto& h : handles) {
         if (h.kind != 1) continue;
         auto kind = static_cast<ConKind>(h.con_kind);
-        if (!attached || h.console_sock != key || kind == ConKind::None || kind == ConKind::Server ||
+        if (!attached || h.console_key != key || kind == ConKind::None || kind == ConKind::Server ||
             kind > ConKind::CurrentOut) return false;
         if (!h.objid) {
             if (kind == ConKind::CurrentIn || kind == ConKind::CurrentOut) return false;
@@ -287,6 +287,11 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         out.w32(st::SUCCESS);
         out.w64(device.host);
         return reply(conn, out);
+    }
+    if (code == ReleaseLaunch && valid() && device.owner == conn.pid) {
+        device.owner = 0;
+        device.stop_unconnected();
+        return reply_status(conn, st::SUCCESS);
     }
     if (code == RegisterControl && valid() && attached && fd >= 0 && member->second.control < 0) {
         member->second.control = fd;
