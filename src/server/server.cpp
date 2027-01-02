@@ -262,6 +262,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         }
         case Op::Registry:
             return registry.dispatch(*this, conn, in, in_fd);
+        case Op::ConDrv:
+            return handle_condrv(conn, in, in_fd);
         case Op::SpawnConsole:
             return spawn_console(conn, in, in_fd);
         case Op::BindPackage: {

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "abi/condrv.hpp"
+#include "condrv_transport.hpp"
 #include "boot.hpp"
 #include "conproto.hpp"
 #include "fs.hpp"
@@ -339,6 +340,24 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
         if (dev.empty()) return st::SUCCESS;
     }
     handled = true;
+    if (up == u"\\DEVICE\\CONDRV\\SERVER" || up == u"\\DEVICE\\CONDRV\\SERVER\\REFERENCE") {
+        auto root = gp<ObjectAttributes>(attrs)->RootDirectory;
+        if (up.ends_with(u"\\SERVER")) {
+            if (root || disposition != 2) return st::INVALID_PARAMETER;
+            auto key = "condrv:" + std::to_string(process().pid) + ":" + std::to_string(g_sock_seq.fetch_add(1));
+            out = console_make_file(ConKind::Server, key);
+        } else {
+            auto obj = handles().get(root);
+            if (!obj || obj->type != ObjType::File) return st::INVALID_HANDLE;
+            auto& server = static_cast<File&>(*obj);
+            if (server.dev != File::Dev::Console || server.con != static_cast<u8>(ConKind::Server))
+                return st::INVALID_HANDLE;
+            out = console_make_file(ConKind::Reference, server.con_sock);
+        }
+        out->access = access;
+        out->options = options;
+        return st::SUCCESS;
+    }
     std::lock_guard guard(console_mu);
     if (up == u"\\DEVICE\\CONDRV\\CONNECT") {
         if (console_attached()) return st::ACCESS_DENIED;
@@ -404,6 +423,8 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
 
 NTSTATUS console_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 outp, u32 out_len, u64& info) {
     info = 0;
+    if (f.con_sock.starts_with("condrv:"))
+        return condrv::server_io(f, code, in, in_len, outp, out_len, info);
     proto::BufOut o;
     o.w32(code);
     if (code == condrv::GetServerPid) {

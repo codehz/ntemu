@@ -19,6 +19,7 @@ add_library(nt_core STATIC
     common/protocol.cpp
     common/util.cpp
     console/console.cpp
+    console/condrv_transport.cpp
     console/host.cpp
     console/host_encoding.cpp
     console/host_input.cpp
@@ -108,6 +109,9 @@ add_executable(ntemu-runtime server/main.cpp
     server/activation.cpp
     devices/nsi_changes.cpp
     server/atom_table.cpp
+    server/condrv.cpp
+    server/condrv_launch.cpp
+    server/condrv_queue.cpp
     server/caret.cpp
     server/clipboard.cpp
     server/display_events.cpp

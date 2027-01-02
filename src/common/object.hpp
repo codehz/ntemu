@@ -202,6 +202,7 @@ struct File : Object {
     Dev dev = Dev::Disk;
     u8 con = 0;                  // ConKind for console file objects
     std::string con_sock;        // console host socket for this process
+    u64 con_object = 0;          // driver endpoint ID, never a conhost cookie
     std::string host_path;
     std::u16string nt_path;
     u32 access = 0, options = 0;

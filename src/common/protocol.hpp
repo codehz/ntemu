@@ -214,6 +214,7 @@ enum class Op : u32 {
     SessionChange = 143, // session, sequence, event, new state, previous state -> status
     DuplicateSessionToken = 144, // pending login request or held primary HANDLE -> token object and LUID
     SpawnConsole = 145, // mode, log, socket bytes + descriptor bundle -> status, diagnostic bytes
+    ConDrv = 146, // driver operation, console key, operation-specific fields
 };
 
 enum class ConsoleMode : u32 { Hidden, Tty, Terminal };

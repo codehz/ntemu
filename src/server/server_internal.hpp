@@ -32,6 +32,7 @@ struct IssuedToken : Object {
 };
 
 struct LaunchReply { int fd; bool detach; };
+struct ConsoleDevice;
 struct Server {
     std::map<u64, LaunchReply> launches;
     std::set<int> controls;
@@ -57,6 +58,10 @@ struct Server {
     void stop_font();
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
     void spawn_console(Conn&, BufIn&, int);
+    std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
+    NTSTATUS launch_conhost(Conn&, const std::string& key, int log, int trace, u64& pid);
+    void handle_condrv(Conn&, BufIn&, int);
+    void disconnect_console(u64 pid);
     bool reap_console(int fd);
     struct Reservation : HostSupervisor {
         u64 pid = 0;

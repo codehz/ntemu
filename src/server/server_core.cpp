@@ -392,6 +392,7 @@ void Server::cleanup_process(ProcState& ps) {
     ps.finalized = true;
     u64 pid = ps.proc->pid;
     commit_process_exit(ps, st::ACCESS_VIOLATION);
+    disconnect_console(pid);
     for (auto& job : ps.jobs) {
         job->members.erase(pid);
         job->notify(7, pid);

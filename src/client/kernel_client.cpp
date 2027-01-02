@@ -159,6 +159,12 @@ NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
     return st::UNSUCCESSFUL;
 }
 
+proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd, int* recv_fd) {
+    std::span<const u8> bytes;
+    call(Op::ConDrv, out.b, bytes, send_fd, recv_fd);
+    return BufIn(bytes);
+}
+
 NTSTATUS KernelClient::set_console(const std::string& sock) {
     if (sock.size() > proto::kMaxMessage - 16) return st::INVALID_PARAMETER;
     proto::BufOut out;

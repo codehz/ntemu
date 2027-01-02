@@ -196,6 +196,7 @@ public:
     ProcessInfo open_process(u64 pid);
     NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data);
     bool spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error);
+    proto::BufIn console_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr);
     NTSTATUS set_console(const std::string& sock);
     NTSTATUS get_console(u64 pid, std::string& sock);
     ThreadInfo open_thread(u64 pid, u64 tid);
