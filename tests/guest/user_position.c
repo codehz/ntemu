@@ -131,6 +131,14 @@ void mainCRTStartup(void) {
     CHECK(GetWindowRect(child, &r) && r.left == -2 && r.top == 29 && r.right == 38 && r.bottom == 51);
     CHECK(WindowFromPoint((Point){-1, 30}) == child);
     CHECK(WindowFromPoint((Point){38, 30}) == parent);
+    // A dialog group box precedes the controls it encloses in Z order.
+    HANDLE group = CreateWindowExW(0, L"Button", L"Group", 0x50000007, 52, 5, 70, 70, parent, 0, instance, 0);
+    HANDLE edit = CreateWindowExW(0, L"Edit", L"", 0x50000000, 60, 26, 45, 22, parent, 0, instance, 0);
+    CHECK(group && edit && GetWindowRect(edit, &r));
+    Point inside = {r.left + 5, r.top + 5};
+    CHECK(WindowFromPoint(inside) == edit);
+    CHECK(DestroyWindow(edit) && WindowFromPoint(inside) == parent);
+    CHECK(DestroyWindow(group));
     CHECK(GetClientRect(parent, &r) && !r.left && !r.top && r.right == 130 && r.bottom == 90);
     CHECK(SetWindowPos(parent, 0, 31, 17, 0, 0, 0x415));
     CHECK(changing == 1 && changed == 2 && moves == 2 && sizes == 1);

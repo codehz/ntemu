@@ -55,6 +55,9 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
         for (auto hwnd : children.handles) {
             auto* child = session.windows.get(hwnd);
             if ((child->style & 0x18000000) != 0x10000000 || (child->exstyle & 0x20)) continue;
+            // Button's BS_GROUPBOX returns HTTRANSPARENT. Its contents are
+            // later siblings in dialog order, not children of the frame.
+            if (child->atom == 0xc000 && (child->style & 0xf) == 7) continue;
             auto rect = session.user_table->screen_rect(hwnd);
             if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
             target = child;
