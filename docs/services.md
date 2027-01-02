@@ -40,6 +40,8 @@ Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并
 
 动态查询 `SELECT ProcessId,ParentProcessId,SessionId,Name FROM Win32_Process` 由 `WmiPrvSE.exe` 中的原版 `cimwin32.dll` 执行。返回当前实例的 NT 进程而非 Linux 进程。可在同一实例运行 `build/tests/wmi.exe` 与 `ntemu ps` 对照；每次查询重新枚举，已退出的客户端不会留在下一次结果中。
 
+`extra.wmi` 还通过 `IWbemServices::ExecMethod` 调用 `Win32_Process.Create` 启动测试子进程，用返回的 `ProcessId` 构造 `Win32_Process.Handle` 实例路径，调用 `GetOwner` 核对本机域和调用者账户，再调用 `Terminate`，检查指定的退出码以及后续枚举中该 PID 已消失。
+
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
 
 同一桌面登录中的进程可以用 `CLSCTX_LOCAL_SERVER` 激活已注册的类。[进程外 COM 测试](../tests/guest/com_local.c)使用原版 `CoRegisterClassObject`、`CoResumeClassObjects` 和 `CoCreateInstance`，通过 `IStream` 读回服务端 PID 和对象序号，并检查撤销后返回 `REGDB_E_CLASSNOTREG`。

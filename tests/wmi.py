@@ -22,18 +22,22 @@ def processes():
     assert output[0] == 'wmi repository ok', output
     current, label = output[1].split('\t')
     assert label == 'client', output
+    child, label = output[2].split('\t')
+    assert label == 'created' and output[3].endswith('\towner'), output
+    assert output[-1] == '73\tterminated', output
     rows = {}
-    for line in output[2:]:
+    for line in output[4:-1]:
         pid, parent, session, image = line.split('\t', 3)
         assert int(pid) not in rows, line
         rows[int(pid)] = int(parent), int(session), image.lower()
     assert rows[int(current)][1:] == (1, 'wmi.exe'), rows
-    return int(current), rows
+    assert rows[int(child)][1:] == (1, 'wmi.exe'), rows
+    return int(current), int(child), rows
 
 
 for _ in range(2):
     with runtime(instance):
-        first, rows = processes()
+        first, child, rows = processes()
         status = client('sc.exe', 'queryex', 'Winmgmt')
         assert re.search(rb'STATE\s*:\s*4\b', status), status
         pid = int(re.search(rb'PID\s*:\s*(\d+)', status)[1])
@@ -41,11 +45,12 @@ for _ in range(2):
         assert live[pid][2].lower().endswith('svchost.exe'), status
         assert rows[pid] == (live[pid][0], 0, 'svchost.exe'), rows
         providers = [p for p, (_, _, image) in live.items() if image.lower().endswith('\\wmiprvse.exe')]
-        assert providers, live
+        assert rows[child][0] in providers and child not in live, (rows, live)
         for provider in providers:
             assert rows[provider] == (live[provider][0], 0, 'wmiprvse.exe'), rows
-        second, updated = processes()
-        assert second != first and first not in updated and pid in updated, updated
+        second, other, updated = processes()
+        assert second != first and first not in updated and child not in updated, updated
+        assert updated[other][0] in providers and other not in ps(instance), updated
         assert updated[pid] == rows[pid], updated
         for provider in providers:
             assert updated[provider] == rows[provider], updated

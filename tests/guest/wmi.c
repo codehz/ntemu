@@ -1,4 +1,4 @@
-// Query the repository through the stock WMI client, not just the SCM status.
+// Exercise repository queries and the native CIMWin32 provider via COM.
 #define COBJMACROS
 #define INITGUID
 #include <windows.h>
@@ -85,7 +85,99 @@ static void processes(IWbemServices* cim) {
     IEnumWbemClassObject_Release(rows);
 }
 
+static IWbemClassObject* invoke(IWbemServices* cim, IWbemClassObject* cls, const WCHAR* path,
+                                const WCHAR* method, const WCHAR* property, VARIANT* value, const char* step) {
+    IWbemClassObject *input = NULL, *result = NULL;
+    if (property) {
+        IWbemClassObject* signature;
+        HR(IWbemClassObject_GetMethod(cls, method, 0, &signature, NULL));
+        HR(IWbemClassObject_SpawnInstance(signature, 0, &input));
+        IWbemClassObject_Release(signature);
+        HR(IWbemClassObject_Put(input, property, 0, value, 0));
+    }
+    BSTR object = SysAllocString(path), name = SysAllocString(method);
+    HRESULT hr = IWbemServices_ExecMethod(cim, object, name, 0, NULL, input, &result, NULL);
+    SysFreeString(name);
+    SysFreeString(object);
+    if (input) IWbemClassObject_Release(input);
+    if (FAILED(hr)) fail(step, hr);
+    DWORD status = uint_property(result, L"ReturnValue");
+    if (status) fail(step, status);
+    return result;
+}
+
+static void check_owner(IWbemClassObject* result, const WCHAR* property, const WCHAR* expected) {
+    VARIANT v;
+    VariantInit(&v);
+    HR(IWbemClassObject_Get(result, property, 0, &v, NULL, NULL));
+    if (V_VT(&v) != VT_BSTR || !V_BSTR(&v) || lstrcmpiW(V_BSTR(&v), expected)) fail("owner mismatch", E_FAIL);
+    char text[1024];
+    if (!WideCharToMultiByte(CP_UTF8, 0, V_BSTR(&v), -1, text, sizeof(text), NULL, NULL)) fail("owner", E_FAIL);
+    out(text);
+    VariantClear(&v);
+}
+
+static void methods(IWbemServices* cim, IWbemClassObject* cls) {
+    WCHAR command[MAX_PATH + 32];
+    command[0] = '"';
+    DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+    if (!n || n >= MAX_PATH) fail("module path", GetLastError());
+    lstrcatW(command, L"\" --wmi-child");
+    VARIANT value;
+    VariantInit(&value);
+    V_VT(&value) = VT_BSTR;
+    V_BSTR(&value) = SysAllocString(command);
+    IWbemClassObject* result = invoke(cim, cls, L"Win32_Process", L"Create", L"CommandLine", &value, "Create");
+    VariantClear(&value);
+    DWORD pid = uint_property(result, L"ProcessId");
+    IWbemClassObject_Release(result);
+    if (!pid || pid == GetCurrentProcessId()) fail("Create PID", E_FAIL);
+    number(pid);
+    out("created\n");
+    HANDLE child = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    DWORD session;
+    if (!child || !ProcessIdToSessionId(pid, &session) || session != WTSGetActiveConsoleSessionId())
+        fail("child session", GetLastError());
+
+    WCHAR path[64], digits[12];
+    lstrcpyW(path, L"Win32_Process.Handle=\"");
+    digits[11] = 0;
+    int pos = 10;
+    digits[pos] = '"';
+    for (DWORD p = pid; p; p /= 10) digits[--pos] = '0' + p % 10;
+    lstrcatW(path, digits + pos);
+    result = invoke(cim, cls, path, L"GetOwner", NULL, NULL, "GetOwner");
+    WCHAR user[257], domain[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD size = ARRAYSIZE(user);
+    if (!GetUserNameW(user, &size)) fail("GetUserName", GetLastError());
+    size = ARRAYSIZE(domain);
+    if (!GetComputerNameW(domain, &size)) fail("GetComputerName", GetLastError());
+    check_owner(result, L"Domain", domain);
+    out("\\");
+    check_owner(result, L"User", user);
+    out("\towner\n");
+    IWbemClassObject_Release(result);
+    processes(cim);
+
+    V_VT(&value) = VT_I4;
+    V_I4(&value) = 73;
+    result = invoke(cim, cls, path, L"Terminate", L"Reason", &value, "Terminate");
+    IWbemClassObject_Release(result);
+    DWORD code;
+    if (WaitForSingleObject(child, 5000) != WAIT_OBJECT_0 || !GetExitCodeProcess(child, &code) || code != 73)
+        fail("Terminate exit", E_FAIL);
+    CloseHandle(child);
+    number(code);
+    out("terminated\n");
+}
+
 void mainCRTStartup(void) {
+    const WCHAR* args = GetCommandLineW();
+    int len = lstrlenW(args);
+    if (len >= 12 && !lstrcmpW(args + len - 12, L" --wmi-child")) {
+        Sleep(20000);
+        ExitProcess(2);
+    }
     HR(CoInitializeEx(NULL, COINIT_MULTITHREADED));
     HR(CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_DEFAULT,
                             RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL));
@@ -114,11 +206,11 @@ void mainCRTStartup(void) {
     CIMTYPE type;
     HR(IWbemClassObject_Get(row, L"ProcessId", 0, NULL, &type, NULL));
     if (type != CIM_UINT32) fail("ProcessId type", E_FAIL);
-    IWbemClassObject_Release(row);
     out("wmi repository ok\n");
     number(GetCurrentProcessId());
     out("client\n");
-    processes(cim);
+    methods(cim, row);
+    IWbemClassObject_Release(row);
     IWbemServices_Release(cim);
     IWbemLocator_Release(locator);
     CoUninitialize();
