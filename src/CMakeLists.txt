@@ -196,6 +196,13 @@ add_executable(ntemu-host host/main.cpp)
 # Guest handlers register through global constructors, not linker references.
 target_link_libraries(ntemu-host PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,nt_core>")
 target_link_libraries(ntemu-runtime PRIVATE nt_core)
+
+# Standalone native-code experiment. Never load a .sys in the instance server.
+add_executable(ntemu-driver EXCLUDE_FROM_ALL driver/main.cpp driver/image_loader.cpp
+    driver/kernel.cpp driver/io.cpp driver/condrv_probe.cpp)
+target_link_libraries(ntemu-driver PRIVATE nt_core)
+target_link_options(ntemu-driver PRIVATE -Wl,--gc-sections)
+
 add_library(nt_control STATIC common/control.cpp common/profile.cpp)
 target_link_libraries(nt_control PUBLIC nt_host nt_core_headers)
 target_link_libraries(ntemu-runtime PRIVATE nt_control)

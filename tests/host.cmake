@@ -37,6 +37,13 @@ nt_host_test(resize_preview resize_preview.cpp)
 add_test(NAME host.layers COMMAND "${Python3_EXECUTABLE}" tests/check_layers.py WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 set_tests_properties(host.layers PROPERTIES LABELS host ENVIRONMENT "${test_environment}")
 
+set(NTEMU_CONDRV_IMAGE "" CACHE FILEPATH "Trusted Windows x64 condrv.sys for the native driver experiment")
+if(NTEMU_CONDRV_IMAGE)
+    add_dependencies(test-inputs ntemu-driver)
+    add_test(NAME host.driver_condrv COMMAND ntemu-driver "${NTEMU_CONDRV_IMAGE}" --probe-condrv)
+    set_tests_properties(host.driver_condrv PROPERTIES LABELS "host;driver" TIMEOUT 10)
+endif()
+
 set_property(TEST host.layers APPEND PROPERTY LABELS check-layers)
 set_property(TEST host.kernel_wire APPEND PROPERTY LABELS architecture-baseline)
 set_property(TEST host.lrpc_codec APPEND PROPERTY LABELS lrpc-codec)

@@ -44,7 +44,7 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     ssize_t n = pread(fd, hdr, sizeof(hdr), 0);
     if (n < 0x40 || hdr[0] != 'M' || hdr[1] != 'Z') return 0xC000012F;
     u32 lfanew = rd<u32>(hdr + 0x3C);
-    if (lfanew + 0x18 + 0x70 > static_cast<u64>(n) || rd<u32>(hdr + lfanew) != 0x4550) return st::INVALID_IMAGE_FORMAT;
+    if (u64{lfanew} + 0x88 > static_cast<u64>(n) || rd<u32>(hdr + lfanew) != 0x4550) return st::INVALID_IMAGE_FORMAT;
     const u8* fh = hdr + lfanew + 4;
     const u8* oh = fh + 20;
     out.machine = rd<u16>(fh + 0);
@@ -55,6 +55,8 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     if (magic != 0x20B) return st::INVALID_IMAGE_FORMAT;  // x64 only
     out.entry_rva = rd<u32>(oh + 0x10);
     out.image_base = rd<u64>(oh + 0x18);
+    out.base_offset = lfanew + 24 + 0x18;
+    out.section_alignment = rd<u32>(oh + 0x20);
     out.os_major = rd<u16>(oh + 0x28);
     out.os_minor = rd<u16>(oh + 0x2A);
     out.subsystem_major = rd<u16>(oh + 0x30);
@@ -69,13 +71,20 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     out.loader_flags = rd<u32>(oh + 0x68);
     const u8* dirs = oh + 0x70;
     const u32 ndirs = rd<u32>(dirs - 4);
-    auto dir = [&](u32 i) { return i < ndirs && dirs + 8 * i + 8 <= hdr + n ? rd<u32>(dirs + 8 * i) : 0u; };
+    const u32 table_end = lfanew + 24 + opt_size + nsec * 40;
+    if (opt_size < 0x70 || ndirs > (opt_size - 0x70u) / 8 || table_end > n || table_end > out.size_of_headers)
+        return st::INVALID_IMAGE_FORMAT;
+    auto dir = [&](u32 i, u32 offset = 0) { return i < ndirs ? rd<u32>(dirs + 8 * i + offset) : 0u; };
+    out.import_rva = dir(1);
+    out.import_size = dir(1, 4);
+    out.config_rva = dir(10);
+    out.config_size = dir(10, 4);
+    out.delay_import_rva = dir(13);
     out.resource_rva = dir(2);
     out.resource_size = out.resource_rva ? rd<u32>(dirs + 2 * 8 + 4) : 0;
     out.reloc_rva = dir(5);
-    out.reloc_size = out.reloc_rva ? rd<u32>(dirs + 5 * 8 + 4) : 0;
+    out.reloc_size = dir(5, 4);
     const u8* sh = oh + opt_size;
-    if (sh + nsec * 40 > hdr + n) return st::INVALID_IMAGE_FORMAT;
     out.sections.clear();
     out.contains_code = false;
     for (u16 i = 0; i < nsec; ++i, sh += 40) {
@@ -91,7 +100,8 @@ NTSTATUS read_image_info(int fd, ImageInfo& out) {
     }
     if (!out.size_of_image || out.size_of_headers > out.size_of_image) return st::INVALID_IMAGE_FORMAT;
     struct stat sb;
-    out.file_size = fstat(fd, &sb) == 0 ? static_cast<u32>(sb.st_size) : 0;
+    if (fstat(fd, &sb) || sb.st_size < out.size_of_headers || sb.st_size > UINT32_MAX) return st::INVALID_IMAGE_FORMAT;
+    out.file_size = static_cast<u32>(sb.st_size);
     return st::SUCCESS;
 }
 
@@ -102,21 +112,23 @@ static u32 section_protection(u32 chars) {
     return PAGE_READONLY;
 }
 
-template <class F>
-static void relocate(u8* image, const ImageInfo& img, u64 delta, F&& before) {
-    if (!img.reloc_rva || !img.reloc_size || u64{img.reloc_rva} + img.reloc_size > img.size_of_image) return;
+static bool relocate(u8* image, const ImageInfo& img, u64 delta, bool strict) {
+    if (!img.reloc_rva || !img.reloc_size || u64{img.reloc_rva} + img.reloc_size > img.size_of_image) return !strict;
     const u8 *p = image + img.reloc_rva, *end = p + img.reloc_size;
-    while (p + 8 <= end) {
+    while (end - p >= 8) {
         const u32 page = rd<u32>(p), block = rd<u32>(p + 4);
-        if (block < 8 || p + block > end) break;
-        if (page < img.size_of_image) before(page);
-        for (const u8* e = p + 8; e + 2 <= p + block; e += 2) {
+        if (block < 8 || block > end - p || block % 2) return !strict;
+        if (strict && (page % kPage || page >= img.size_of_image)) return false;
+        for (const u8* e = p + 8; e < p + block; e += 2) {
             const u16 v = rd<u16>(e);
-            const u32 rva = page + (v & 0xFFF);
-            if (u64{rva} + 8 > img.size_of_image) continue;
+            if (!(v >> 12)) continue;  // ABSOLUTE padding
+            const u64 rva = u64{page} + (v & 0xFFF);
+            if (rva + ((v >> 12) == 3 ? 4 : 8) > img.size_of_image) {
+                if (strict) return false;
+                continue;
+            }
             u8* at = image + rva;
             switch (v >> 12) {
-                case 0: break;
                 case 3: {
                     u32 x = rd<u32>(at) + static_cast<u32>(delta);
                     std::memcpy(at, &x, 4);
@@ -127,29 +139,27 @@ static void relocate(u8* image, const ImageInfo& img, u64 delta, F&& before) {
                     std::memcpy(at, &x, 8);
                     break;
                 }
-                default: LOG_WARN("[image] unsupported relocation type %u", v >> 12);
+                default:
+                    if (strict) return false;
+                    LOG_WARN("[image] unsupported relocation type %u", v >> 12);
             }
         }
         p += block;
     }
+    return !strict || p == end;
 }
 
-static void write_base(u8* image, u64 base) {
-    u8* oh = image + rd<u32>(image + 0x3C) + 24;
-    std::memcpy(oh + 0x18, &base, 8);
-}
-
-static bool lay_out(const SectionImage& sec, u8* image, u64 base) {
-    const ImageInfo& img = sec.img;
-    if (!full_pread(sec.fd, image, std::min<u32>(img.size_of_headers, img.file_size), 0)) return false;
+bool layout_image(int fd, const ImageInfo& img, u8* image, bool strict) {
+    const u64 base = reinterpret_cast<u64>(image);
+    if (!full_pread(fd, image, img.size_of_headers, 0)) return false;
     for (auto& sc : img.sections) {
         u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, 0x200)) : sc.raw_size);
         raw = std::min<u32>(raw, img.size_of_image - std::min(sc.va, img.size_of_image));
-        if (raw && sc.raw_off && !full_pread(sec.fd, image + sc.va, raw, sc.raw_off)) return false;
+        if (raw && sc.raw_off && !full_pread(fd, image + sc.va, raw, sc.raw_off)) return false;
     }
     if (base != img.image_base) {
-        relocate(image, img, base - img.image_base, [](u32) {});
-        write_base(image, base);
+        if (!relocate(image, img, base - img.image_base, strict)) return false;
+        std::memcpy(image + img.base_offset, &base, sizeof(base));
     }
     return true;
 }
@@ -174,7 +184,7 @@ NTSTATUS map_image(const std::shared_ptr<SectionImage>& sec, u64& base) {
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec);
         if (!nt::ok(s)) return s;
     }
-    if (!lay_out(*sec, gp<u8>(at), at)) {
+    if (!layout_image(sec->fd, img, gp<u8>(at), false)) {
         as.unmap_view(at);
         return st::INVALID_IMAGE_FORMAT;
     }

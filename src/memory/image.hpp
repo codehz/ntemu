@@ -30,6 +30,10 @@ struct ImageInfo {
     u32 checksum = 0;
     u32 file_size = 0;
     bool contains_code = false;
+    u32 base_offset = 0, section_alignment = 0;
+    u32 import_rva = 0, import_size = 0;
+    u32 config_rva = 0, config_size = 0;
+    u32 delay_import_rva = 0;
     u32 reloc_rva = 0, reloc_size = 0;
     u32 resource_rva = 0, resource_size = 0;
     struct Sec {
@@ -79,6 +83,9 @@ struct SectionImage : Object {
 };
 
 NTSTATUS read_image_info(int fd, ImageInfo& out);
+// Caller supplies a zeroed writable SizeOfImage mapping. Strict mode requires
+// valid, supported relocations when not at the preferred address.
+bool layout_image(int fd, const ImageInfo& img, u8* image, bool strict);
 // Maps an image section. base is in-out (0 = preferred base, then anywhere).
 NTSTATUS map_image(const std::shared_ptr<SectionImage>& sec, u64& base);
 SectionImageInformation image_information(const ImageInfo& img);

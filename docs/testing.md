@@ -28,6 +28,20 @@ ctest --test-dir build -R '^guest[.]process$' --no-tests=error --output-on-failu
 
 原版简体中文记事本的经典视图菜单延迟可用 `python3 tests/worker_factory_popup.py --restarts 3 --repeats 10 --smoke` 测量。需 Xvfb、xcompmgr、xdotool、python-xlib 和 Pillow。每轮使用独立实例和 192 DPI 显示，只在临时实例中移除 `System32/shellstyle.dll` 以选择经典对话框，不修改安装模板。分别统计首次及重复点击到弹窗映射、菜单文字可见的耗时；`--smoke` 还检查目录切换和两张 BMP 的缩略图。结果不代表现代文件对话框或实体屏幕扫描延迟。
 
+## 原装软件驱动实验
+
+`ntemu-driver` 在独立 Linux 用户进程执行原生 x64 代码，**不是沙箱，只使用可信安装镜像**。不需要 root，不加载 Linux 内核模块，也不改变实例的控制台实现。默认不构建；指定驱动文件后可用 CTest 验证：
+
+```bash
+mkdir -p build/kdriver
+wimlib-imagex extract .work/sources/install.wim 3 Windows/System32/drivers/condrv.sys --dest-dir=build/kdriver --no-acls
+cmake -S . -B build -G Ninja -DNTEMU_CONDRV_IMAGE="$PWD/build/kdriver/condrv.sys"
+cmake --build build --target ntemu-driver
+ctest --test-dir build -R '^host[.]driver_condrv$' --no-tests=error --output-on-failure
+```
+
+按镜像选择索引。`build/ntemu-driver FILE.sys` 只检查初始化、设备登记和卸载；追加 `--probe-condrv` 验证 Server、Reference、Fast I/O、挂起读取及取消。当前只支持单线程、本地缓冲区和部分 `ntoskrnl.exe` 接口；未实现的函数在调用时终止实验。探针不启动 conhost，也不接受其他进程的请求。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
+
 ## 选择专项
 
 `NTEMU_SUITES` 是分号分隔的 CMake 缓存选项，默认空。下面只启用三个专项，先查看清单，再单独跑 CMD 兼容性测试：
