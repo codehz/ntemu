@@ -76,6 +76,8 @@ void mainCRTStartup(void) {
     HANDLE w = create_window(name, name, 0);
     RECT r;
     MSG m;
+    CHECK(InvalidateRect(w, 0, 1) && UpdateWindow(w) && !paints && !GetUpdateRect(w, 0, 0));
+    ShowWindow(w, 5);
     CHECK(ValidateRect(w, 0));
     CHECK(InvalidateRect(w, &first, 1));
     CHECK(InvalidateRect(w, &second, 0));
@@ -125,11 +127,14 @@ void mainCRTStartup(void) {
     CHECK(RedrawWindow(w, 0, 0, 0x501) && frames == 3 && paints == before + 4);
     HANDLE front = create_window(name, L"front", w);
     HANDLE back = create_window(name, L"back", w);
+    ShowWindow(front, 5);
+    ShowWindow(back, 5);
     CHECK(InvalidateRect(back, 0, 1) && InvalidateRect(front, 0, 1));
     CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.hwnd == front);
     DispatchMessageW(&m);
     CHECK(PeekMessageW(&m, w, 15, 15, 1) && m.hwnd == back);
     DispatchMessageW(&m);
+    CHECK(DestroyWindow(front) && DestroyWindow(back));
     // The tab behind a page must still paint its exposed strip, not the page.
     HANDLE page = CreateWindowExW(0, name, L"page", 0x50000000, 4, 12, 60, 40, w, 0, instance, 0);
     HANDLE tab = CreateWindowExW(0, name, L"tab", 0x54000000, 2, 2, 70, 56, w, 0, instance, 0);
@@ -139,12 +144,22 @@ void mainCRTStartup(void) {
     CHECK(ReleaseDC(tab, dc));
     HANDLE field = CreateWindowExW(0, name, L"field", 0x50000000, 0, 0, 20, 16, page, 0, instance, 0);
     CHECK(field);
-    ShowWindow(w, 5);
+    CHECK(InvalidateRect(field, 0, 1) && GetUpdateRect(field, 0, 0));
     CHECK(ShowWindow(page, 0));
+    before = paints;
+    CHECK(!GetUpdateRect(field, 0, 0) && InvalidateRect(field, 0, 1) && UpdateWindow(field));
+    CHECK(paints == before && !PeekMessageW(&m, field, 15, 15, 1));
     dc = GetDC(field);
     CHECK(dc && !PtVisible(dc, 1, 1) && ReleaseDC(field, dc));
     dc = GetDC(tab);
     CHECK(dc && PtVisible(dc, 3, 10) && ReleaseDC(tab, dc));
+    ShowWindow(page, 5);
+    CHECK(UpdateWindow(page) && GetUpdateRect(field, 0, 0));
+    CHECK(UpdateWindow(field) && paints == before + 2);
+    ShowWindow(w, 6);
+    CHECK(InvalidateRect(field, 0, 1) && !GetUpdateRect(field, 0, 0));
+    ShowWindow(w, 9);
+    CHECK(UpdateWindow(w) && UpdateWindow(page) && GetUpdateRect(field, 0, 0));
     CHECK(DestroyWindow(tab) && DestroyWindow(page));
     HANDLE empty = CreateWindowExW(0, name, L"hidden", WS_POPUP, 0, 0, 0, 0, 0, 0, instance, 0);
     CHECK(empty);

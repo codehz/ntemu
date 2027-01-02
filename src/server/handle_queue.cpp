@@ -405,7 +405,7 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
 
 void expose_parent(NtSession& session, const WindowInfo& child, const WindowInfo& next) {
     auto parent = session.windows.get(child.parent);
-    if (!parent || !(parent->style & 0x10000000)) return;
+    if (!parent || !session.windows.paint_root(*parent)) return;
     auto it = session.queues.find(parent->tid);
     if (it == session.queues.end()) return;
     auto f = frame_insets(*parent);
@@ -427,6 +427,10 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     auto it = session.queues.find(tid);
     if (it == session.queues.end()) return;
     auto& queue = *it->second;
+    if (msg.message == paint || msg.message == 0x85) {
+        auto w = session.windows.get(msg.hwnd);
+        if (!w || !session.windows.paint_root(*w)) return;
+    }
     if (msg.message == 0x47 || msg.message == 0x2e0 || msg.message == 0x2e2 || msg.message == 0x2e3) {
         // These are synchronous window notifications, never guest MSGs (even PM_NOREMOVE).
         auto& changes = queue.window_changes;
@@ -580,6 +584,9 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             DamageRect client{0, 0, std::max(0, w.width) - f.left - f.right,
                                     std::max(0, w.height) - f.top - f.bottom};
             if (r.op == QueueOp::Invalidate || r.op == QueueOp::Validate) {
+                // An empty DC clip is too late: buffered controls can paint
+                // into a private bitmap and reuse it when first shown.
+                if (r.op == QueueOp::Invalidate && !session.windows.paint_root(w)) break;
                 // Whole-client validation also removes any stale damage
                 // beyond the new client boundary after a resize.
                 if (r.op == QueueOp::Validate && !r.first && !(r.flags & 1))
@@ -625,6 +632,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             result = 1;
             if (r.op == QueueOp::BeginPaint) {
                 clear_window_paint(session, w.tid, w.hwnd);
+                if (w.style & (1u << 29)) break; // minimized: no child paints
                 // Children share the parent's backing store. Repaint covered
                 // areas after the parent, including on a fresh resize surface.
                 WindowRequest children{WindowOp::Children};

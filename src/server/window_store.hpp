@@ -12,8 +12,8 @@ namespace server {
 class UserTable;
 
 struct WindowChanges {
-    struct Removed { u64 hwnd, tid; };
-    std::vector<Removed> destroyed;
+    struct Target { u64 hwnd, tid; };
+    std::vector<Target> destroyed, cancel_paint;
     bool created = false, position = false, style = false, parent = false, visibility = false;
     bool appearance = false, stack = false, was_disabled = false;
     WindowInfo exposed{}; // Old child bounds only, never title or region data.
@@ -32,6 +32,7 @@ public:
     u64 queue_drop(u64 hwnd, std::u16string uris);
     std::vector<u64> set_dpi(UserTable&, u64 hwnd, u32 dpi, u32 monitor);
     bool paints_before(u64 hwnd, u64 other) const;
+    u64 paint_root(const WindowInfo& w) const;
     bool on_desktop(u64 hwnd, const std::shared_ptr<Object>& desktop) const;
     bool dirty_tree(const UserTable&, u64 hwnd) const;
     void refresh_menu_rows(UserTable&, u64 menu);
@@ -63,7 +64,7 @@ private:
     u64 next_drop_ = 0;
     Order roots_, messages_;
     Order& siblings(u64 parent);
-    void update_descendants(UserTable&, const Node&);
+    void update_descendants(UserTable&, const Node&, WindowChanges* hiding = nullptr);
     void destroy(UserTable&, u64 hwnd, WindowChanges* changes = nullptr);
 };
 

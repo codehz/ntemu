@@ -69,13 +69,15 @@ WindowPlacement WindowStore::placement(const WindowInfo& w) const {
     return nodes_.at(w.hwnd).placement.snapshot(w);
 }
 
-void WindowStore::update_descendants(UserTable& table, const Node& node) {
+void WindowStore::update_descendants(UserTable& table, const Node& node, WindowChanges* hiding) {
     // Shared WND rectangles are screen-relative. Update ancestors first.
     std::vector<u64> pending(node.children.begin(), node.children.end());
     while (!pending.empty()) {
         auto& descendant = nodes_.at(pending.back());
         pending.pop_back();
         table.update_window(descendant.info);
+        if (hiding && table.dirty(descendant.info.hwnd))
+            hiding->cancel_paint.push_back({descendant.info.hwnd, descendant.info.tid});
         pending.insert(pending.end(), descendant.children.begin(), descendant.children.end());
     }
 }
@@ -214,6 +216,18 @@ std::vector<u64> WindowStore::set_dpi(UserTable& table, u64 hwnd, u32 dpi, u32 m
         order.insert(order.end(), node.children.begin(), node.children.end());
     }
     return order;
+}
+
+// Win11 InvalidateRect accepts the request but creates no update region
+// below a hidden or minimized ancestor. An owned popup is a separate root.
+u64 WindowStore::paint_root(const WindowInfo& w) const {
+    auto current = &w;
+    while (current && (current->style & 0x10000000)) {
+        if (!current->parent) return current->hwnd;
+        current = get(current->parent);
+        if (current && (current->style & minimized)) break;
+    }
+    return 0;
 }
 
 bool WindowStore::dirty_tree(const UserTable& table, u64 hwnd) const {
@@ -582,7 +596,12 @@ WindowReply WindowStore::request(const WindowRequest& req, UserTable& table, u64
     if (req.op != Lookup) table.update_window(w);
     if (position || req.op == SetParent ||
         (req.op == SetLong && (req.index == -16 || req.index == -20 || req.index == -12))) {
-        update_descendants(table, *node);
+        // Hiding a subtree discards outstanding damage on every owning
+        // thread. Showing it again repaints from the exposed ancestor.
+        bool hidden = (old_parent != w.parent || ((old_style ^ w.style) & 0x10000000)) && !paint_root(w);
+        bool iconic = !(old_style & minimized) && (w.style & minimized);
+        if (hidden && changes && table.dirty(w.hwnd)) changes->cancel_paint.push_back({w.hwnd, w.tid});
+        update_descendants(table, *node, hidden || iconic ? changes : nullptr);
     }
     if (changes) {
         auto& c = *changes;

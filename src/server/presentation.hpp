@@ -45,7 +45,7 @@ private:
         int fd = -1;
         i32 width = 0, height = 0;
         u32 render_dpi = 96;
-        bool resizing = false, maximized = false;
+        bool resizing = false, maximized = false, minimized = false;
         bool caption_alpha = false, layered_alpha = false;
         WindowRole role{};
         FrameMode requested{}, painted_mode{};

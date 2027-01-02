@@ -337,7 +337,15 @@ __declspec(dllimport) HANDLE GetDC(HWND);
 __declspec(dllimport) BOOL InvalidateRect(HWND, const int*, BOOL);
 
 static LONG_PTR __stdcall page_proc(HWND hwnd, unsigned message, ULONG_PTR wp, LONG_PTR lp) {
-    if (message == 0x110) CHECK(EnableThemeDialogTexture(hwnd, 6) == 0); // ETDT_ENABLETAB
+    if (message == 0x110) {
+        // A property page initializes its buffered controls before COMCTL32
+        // enables the tab texture and shows the page.
+        HWND slider = CreateWindowExW(0, L"msctls_trackbar32", L"", 0x50000010,
+                                     4, 36, 72, 32, hwnd, (HANDLE)3, instance, 0);
+        CHECK(slider);
+        SendMessageW(slider, 0x405, 1, 70); // TBM_SETPOS with redraw
+        CHECK(EnableThemeDialogTexture(hwnd, 6) == 0); // ETDT_ENABLETAB
+    }
     return 0;
 }
 
@@ -346,7 +354,7 @@ static void themed_page(void) {
                                   160, 100, 0, 0, instance, 0);
     CHECK(parent);
     static const __declspec(align(4)) WORD page[] = {
-        0x400, 0x5000, 0, 0, 0, 0, 0, 40, 30, 0, 0, 0
+        0x400, 0x4000, 0, 0, 0, 0, 0, 60, 50, 0, 0, 0
     };
     HWND dlg = CreateDialogIndirectParamW(instance, page, parent, page_proc, 0);
     CHECK(dlg);
@@ -356,6 +364,7 @@ static void themed_page(void) {
     CHECK(label && edit && font);
     SendMessageW(edit, 0x30, (ULONG_PTR)font, 0);
     CHECK(SendMessageW(edit, 0xc, 0, (LONG_PTR)L"12"));
+    ShowWindow(dlg, 5);
     CHECK(InvalidateRect(dlg, 0, 1));
     MSG msg;
     for (int i = 0; PeekMessageW(&msg, dlg, 15, 15, 1); ++i) {
@@ -365,6 +374,8 @@ static void themed_page(void) {
     HANDLE dc = GetDC(dlg);
     DWORD body = GetPixel(dc, 4, 32);
     CHECK(body != 0xffffffff && body != GetSysColor(15) && GetPixel(dc, 18, 14) == body);
+    CHECK(GetPixel(dc, 40, 64) == body); // below the channel, inside the trackbar
+    CHECK(GetPixel(dc, 40, 46) != body); // the channel still painted
     // The label overlaps both the edit's left edge and its first digit.
     CHECK(GetPixel(dc, 24, 12) != body);
     unsigned ink = 0;

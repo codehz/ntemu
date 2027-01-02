@@ -3,14 +3,6 @@
 #include "surface.hpp"
 
 namespace nt::server {
-namespace {
-bool visible_on(const WindowStore& windows, u64 hwnd, u64 root) {
-    for (auto w = windows.get(hwnd); w && (w->style & 0x10000000); w = windows.get(w->parent)) {
-        if (w->hwnd == root) return true;
-    }
-    return false;
-}
-}
 
 // Register before consuming damage, in the same queue request. The DC may
 // have been acquired before a configure or a reparent; never validate a
@@ -23,7 +15,7 @@ bool Presentation::begin_paint(NtSession& s, const WindowInfo& w, const PostedMe
     if (!root || root->hwnd != request.wparam || it == views.end()) return false;
     auto& v = it->second;
     if (v.fd < 0 || v.generation != request.lparam) return false;
-    if (v.resizing && visible_on(s.windows, w.hwnd, root->hwnd)) {
+    if (v.resizing && s.windows.paint_root(w) == root->hwnd) {
         cookie = next_generation++;
         v.paints.emplace(cookie, View::Paint{w.hwnd, damage});
         // A previous ValidateRect may have removed part or all of the
@@ -37,7 +29,8 @@ bool Presentation::begin_paint(NtSession& s, const WindowInfo& w, const PostedMe
 // destruction and hiding can remove the last blocker without any DC flush.
 void Presentation::collect_resize(Server& srv, NtSession& s, const WindowInfo& w, View& v) {
     std::erase_if(v.paints, [&](const auto& item) {
-        return !visible_on(s.windows, item.second.hwnd, w.hwnd);
+        auto target = s.windows.get(item.second.hwnd);
+        return !target || s.windows.paint_root(*target) != w.hwnd;
     });
     if (v.fd < 0 || !v.paints.empty() || !v.client_ready || !v.frame_ready || !v.painted ||
         s.windows.dirty_tree(*s.user_table, w.hwnd)) return;

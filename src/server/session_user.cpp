@@ -20,6 +20,7 @@ WindowReply SessionUser::request(Conn& conn, const WindowRequest& r) {
         display.remove_view(srv, s, hwnd);
     }
     const auto& w = result.window;
+    for (auto [hwnd, tid] : changes.cancel_paint) clear_window_paint(s, tid, hwnd);
     if (r.op == SetDarkCaption && (w.style & 0x10000000))
         display.post(s, w.hwnd, 0x85, 1); // WM_NCPAINT only on a change
     bool input = changes.position || changes.parent || changes.visibility || changes.style;
@@ -27,6 +28,9 @@ WindowReply SessionUser::request(Conn& conn, const WindowRequest& r) {
     if (input || changes.appearance) {
         auto it = display.views.find(w.hwnd);
         if (it == display.views.end() || !it->second.ready) return result;
+        // Moving a visible child out of a hidden subtree exposes it even
+        // if its own WS_VISIBLE bit and dimensions never changed.
+        if (r.op == SetParent && changes.parent && s.windows.paint_root(w)) it->second.visible = false;
         display.update(srv, s, w, it->second);
         if (changes.stack && it->second.mapped) {
             DisplayPacket p{};

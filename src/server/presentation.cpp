@@ -60,7 +60,9 @@ void Presentation::update(Server& srv, NtSession& s, const WindowInfo& w, View& 
     bool maximized = maximized_frame(w.style);
     bool resized = w.width != v.width || w.height != v.height || maximized != v.maximized;
     if (resized || !(w.exstyle & 0x80000) || w.layer_flags) v.layered_alpha = false;
-    bool repaint = visible && (!v.visible || resized || v.render_dpi != w.dpi);
+    bool minimized = w.style & (1u << 29);
+    bool repaint = visible && (!v.visible || resized || v.render_dpi != w.dpi || (v.minimized && !minimized));
+    v.minimized = minimized;
     auto mode = window_frame(w, s.user_table->frame_mode());
     bool switched = mode != v.requested &&
                     (mode == FrameMode::Composited || v.requested == FrameMode::Composited);
