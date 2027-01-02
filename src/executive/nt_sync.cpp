@@ -103,7 +103,7 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
         if (o->type == ObjType::File) {
             auto& file = static_cast<File&>(*o);
             if (file.dev == File::Dev::Console && (file.con == static_cast<u8>(ConKind::Input) ||
-                file.con == static_cast<u8>(ConKind::CurrentIn))) {
+                (file.con == static_cast<u8>(ConKind::CurrentIn) && file.sync_fd < 0))) {
                 // The console input wait object belongs to conhost. Never set
                 // it on completion of a local file operation.
                 proto::BufOut q;

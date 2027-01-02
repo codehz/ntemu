@@ -105,6 +105,7 @@ NTSTATUS complete(const File& f, Complete c) {
 bool store(int fd, std::span<const u8> bytes, off_t offset) {
     return bytes.empty() || ::pwrite(fd, bytes.data(), bytes.size(), offset) == ssize_t(bytes.size());
 }
+} // namespace
 
 NTSTATUS enqueue(const File& target, Function fn, std::span<const u8> input,
                  std::span<const u8> output, u64& id, int& notify) {
@@ -131,7 +132,14 @@ NTSTATUS enqueue(const File& target, Function fn, std::span<const u8> input,
     id = r.r64();
     return r.ok ? status : st::UNSUCCESSFUL;
 }
-} // namespace
+
+void cancel(const File& target, u64 id) try {
+    auto q = request(target, Cancel);
+    q.w64(id);
+    client().console_request(q);
+} catch (const std::bad_alloc&) {
+    // Best effort: allocation failure must not suppress local completion.
+}
 
 NTSTATUS submit(const File& target, Function fn, std::span<const u8> input, std::span<u8> output, u64& info) {
     info = 0;
@@ -144,6 +152,10 @@ NTSTATUS submit(const File& target, Function fn, std::span<const u8> input, std:
         s = wait_ready(notify.value, -1);
         if (!ok(s)) return s;
     }
+    return take(target, id, output, info);
+}
+
+NTSTATUS take(const File& target, u64 id, std::span<u8> output, u64& info) {
     auto q = request(target, Take);
     q.w64(id);
     Fd data;

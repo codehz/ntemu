@@ -363,6 +363,19 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         out.w64(id);
         return reply(conn, out, event);
     }
+    if (code == Cancel) {
+        auto id = in.r64();
+        auto p = device.pending.find(id);
+        if (!valid() || p == device.pending.end() || p->second.pid != conn.pid ||
+            (p->second.fn != Function::Read && p->second.fn != Function::Write))
+            return reply_status(conn, st::NOT_FOUND);
+        // The file completion consumer owns the final cancellation notification.
+        if (p->second.issued && p->second.notify >= 0) device.cancelled_io.insert(id);
+        device.queue.cancel(id);
+        device.pending.erase(p);
+        device.flush();
+        return reply_status(conn, st::SUCCESS);
+    }
     if (code == Take) {
         auto id = in.r64();
         auto p = device.pending.find(id);

@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "afd.hpp"
+#include "condrv_transport.hpp"
 #include "dir_notify.hpp"
 #include "file_completion.hpp"
 #include "fs.hpp"
@@ -26,6 +27,7 @@
 #include "object.hpp"
 #include "pipe_message.hpp"
 #include "syscall.hpp"
+#include "vm.hpp"
 
 namespace nt {
 
@@ -55,6 +57,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     bool in_ring = false; // protected by IoRing::sq
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
+    std::unique_ptr<condrv::RawRequest> console;
     int range_fd = -1;
     std::shared_ptr<DirectoryWatch> watch;
 
@@ -170,6 +173,25 @@ class IoRing {
         return submit(op) ? st::PENDING : st::INSUFFICIENT_RESOURCES;
     }
 
+    NTSTATUS collect_console(PendingOp& op, int result) {
+        // Claim the result before Take: a cancellation that won the race
+        // with POLLIN must discard it without touching guest memory.
+        bool cancelled;
+        {
+            std::lock_guard lk(op.mu);
+            cancelled = op.phase == PendingOp::Phase::Cancelling;
+            op.phase = PendingOp::Phase::Completing;
+        }
+        if (!attach_pending_io(op.pid, op.auth)) return st::UNSUCCESSFUL;
+        NTSTATUS status;
+        if (cancelled || result == -ECANCELED) status = st::CANCELLED;
+        else if (result < 0) status = errno_status(-result);
+        else if (!(result & POLLIN)) status = st::PIPE_DISCONNECTED;
+        else status = op.console->finish(*op.file, op.writing, op.buf, op.len, op.transferred);
+        if (op.console->id) condrv::cancel(*op.file, op.console->id);
+        return status;
+    }
+
     void consume() {
         for (;;) {
             io_uring_cqe* cqe;
@@ -193,7 +215,10 @@ class IoRing {
             lk.unlock();
             auto op = p->shared_from_this();
             NTSTATUS status = st::SUCCESS;
-            if (result < 0) {
+            if (op->console) {
+                status = collect_console(*op, result);
+                op->console.reset();
+            } else if (result < 0) {
                 if (op->message) status = socket_error(-result);
                 else status = result == -ECANCELED ? st::CANCELLED : errno_status(-result);
                 if (op->range_fd >= 0 && attach_pending_io(op->pid, op->auth))
@@ -292,7 +317,9 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.watch) {
+        if (op.console) {
+            io_uring_prep_poll_add(entry, op.console->notify, POLLIN);
+        } else if (op.watch) {
             io_uring_prep_poll_add(entry, op.watch->fd, POLLIN);
         } else if (op.range_fd >= 0) {
             io_uring_prep_poll_add(entry, op.range_fd, POLLIN);
@@ -413,11 +440,13 @@ NTSTATUS cancel_file_ops(File& f, u64 request, u64 issuer, bool closing) {
 static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing, u32 sent,
                                u64 offset, std::unique_ptr<SocketMessage> message, int range_fd,
-                               std::shared_ptr<DirectoryWatch> watch) {
+                               std::shared_ptr<DirectoryWatch> watch,
+                               std::unique_ptr<condrv::RawRequest> console = {}) {
     auto op = std::make_shared<PendingOp>();
     op->range_fd = range_fd;
     op->watch = std::move(watch);
     op->message = std::move(message);
+    op->console = std::move(console);
     op->file = f;
     op->event_raw = event_raw;
     op->issuer = t_self->tid;
@@ -459,22 +488,34 @@ static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u6
     // either a rejected submission or a fully published ring operation.
     std::lock_guard lk(st->mu);
     file_lock.unlock();
-    put_iosb(iosb, st::PENDING, 0);
-    if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
-    if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
     st->pending.push_back(op);
     std::lock_guard issuer_lock(t_self->io_mu);
     t_self->issued_io.push_back(op.get());
-    if (!io_ring().submit(*op)) {
-        st->pending.remove(op);
-        t_self->issued_io.pop_back();
-        op->unpin_io();
-        if (op->iocp_port) client().release_object(op->iocp_port);
-        put_iosb(iosb, st::INSUFFICIENT_RESOURCES, 0);
-        if (f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
-        return st::INSUFFICIENT_RESOURCES;
+    auto status = op->console ? op->console->start(*f, writing, buf, len) : st::SUCCESS;
+    bool reset = ok(status);
+    if (reset) {
+        put_iosb(iosb, st::PENDING, 0);
+        if (op->event_obj) ntsync::event_reset(op->event_obj->sync_fd);
+        if (f->sync_fd >= 0) ntsync::event_reset(f->sync_fd);
+        if (io_ring().submit(*op)) return st::PENDING;
+        status = st::INSUFFICIENT_RESOURCES;
     }
-    return st::PENDING;
+    if (op->console && op->console->id) condrv::cancel(*f, op->console->id);
+    st->pending.remove(op);
+    t_self->issued_io.pop_back();
+    op->unpin_io();
+    if (op->iocp_port) client().release_object(op->iocp_port);
+    put_iosb(iosb, status, 0);
+    if (reset && op->console && op->event_obj) ntsync::event_set(op->event_obj->sync_fd);
+    if (reset && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
+    return status;
+}
+
+NTSTATUS submit_console(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,
+                        u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing) {
+    if (!AddressSpace::get().writable(iosb, sizeof(IoStatusBlock))) return st::ACCESS_VIOLATION;
+    return submit_request(f, event_raw, apc_routine, apc_context, iosb, buf, len, writing, 0,
+                          0, {}, -1, {}, std::make_unique<condrv::RawRequest>());
 }
 
 NTSTATUS submit_pending(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,

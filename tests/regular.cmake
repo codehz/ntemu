@@ -32,6 +32,7 @@ nt_case(process_shutdown "process shutdown ok")
 nt_case(console "console ok")
 nt_case(condrv "condrv ok")
 nt_case(console_buffers "console buffers ok")
+nt_case(console_async "console async ok")
 nt_case(console_ctrl "console ctrl ok")
 nt_scenario(guest.console_tty LABELS guest INPUTS guest_console_tty guest_console_gui
     TIMEOUT 180 ENVIRONMENT ${console_env} COMMAND "${Python3_EXECUTABLE}" tests/console_tty.py

@@ -130,7 +130,8 @@ static NTSTATUS check_range(const File& f, RangeOp op, u64 at, u32 len, u64 key,
 
 NTSYS(NtReadFile) {
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s, nullptr, 1);
+    u32 granted;
+    auto f = file_of(c.arg(0), s, &granted, 1);
     if (!f) return s;
     u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
@@ -143,6 +144,10 @@ NTSYS(NtReadFile) {
         return submit_pending(f, event_raw, apc_routine, apc_context, iosb, buf, len, false, 0, *gp<u64>(off_ptr));
     }
     if (f->dev == File::Dev::Console) {
+        duplicate_access(ObjType::File, 0x1f01ff, granted);
+        if (!(granted & 1)) return st::ACCESS_DENIED;
+        if (async_handle && static_cast<ConKind>(f->con) == ConKind::CurrentIn)
+            return submit_console(f, event_raw, apc_routine, apc_context, iosb, buf, len, false);
         u64 done = 0;
         NTSTATUS cs = console_read(*f, buf, len, done);
         complete_plain(event_raw, iosb, cs, done);
@@ -287,6 +292,10 @@ NTSYS(NtWriteFile) {
     }
     ssize_t n;
     if (f->dev == File::Dev::Console) {
+        duplicate_access(ObjType::File, 0x1f01ff, granted);
+        if (!(granted & 6)) return st::ACCESS_DENIED;
+        if (async_handle && static_cast<ConKind>(f->con) == ConKind::CurrentOut)
+            return submit_console(f, event_raw, apc_routine, apc_context, iosb, buf, len, true);
         u64 done = 0;
         NTSTATUS cs = console_write(*f, buf, len, done);
         complete_plain(event_raw, iosb, cs, done);
