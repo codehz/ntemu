@@ -16,20 +16,19 @@ u32 accelerator_modifiers();
 namespace messages {
 namespace {
 
-u64 control_color(Call& c, u64 owner, u64 hwnd, u64 dc, u32 message) {
+u64 control_color(Call& c, u64 owner, u64 hwnd, u64 dc, u32 message,
+                  WindowCompletion done = [](Call&, u64 brush) { return brush; }) {
     if (message < 0x132 || message > 0x138) return 0;
-    auto child = lookup(hwnd);
-    if (child.error) return 0;
-    if (!owner) owner = child.window.parent;
-    if (owner) {
-        auto parent = lookup(owner);
-        if (!parent.error && parent.window.tid == t_self->tid)
-            return call_window_proc(c, parent.window, message, dc, hwnd,
-                [dc, message](Call&, u64 brush) {
-                    return brush ? brush : default_control_brush(dc, message);
-                });
-    }
-    return default_control_brush(dc, message);
+    auto target = lookup(hwnd);
+    if (target.error) return 0;
+    if (!owner) owner = target.window.parent;
+    if (owner && owner != target.window.hwnd) target = lookup(owner);
+    if (owner && !target.error && target.window.tid == t_self->tid)
+        return call_window_proc(c, target.window, message, dc, hwnd,
+            [dc, message, done = std::move(done)](Call& next, u64 brush) {
+                return done(next, brush ? brush : default_control_brush(dc, message));
+            });
+    return done(c, default_control_brush(dc, message));
 }
 
 NTSYS(NtUserGetControlBrush) {
@@ -38,6 +37,16 @@ NTSYS(NtUserGetControlBrush) {
 
 NTSYS(NtUserGetControlColor) {
     return control_color(c, c.arg(0), c.arg(1), c.arg(2), c.arg32(3));
+}
+
+NTSYS(NtUserFillWindow) {
+    auto owner = c.arg(0), hwnd = c.arg(1), dc = c.arg(2), brush = c.arg(3);
+    if (!dc) return 0;
+    // A CTLCOLOR index asks the owner for a brush, even when a dialog
+    // erases itself. USER32/UxTheme can supply a tab texture here.
+    if (brush >= 7) return erase_background(dc, brush);
+    return control_color(c, owner ? owner : hwnd, hwnd, dc, 0x132 + brush,
+        [dc](Call&, u64 result) -> u64 { return erase_background(dc, result); });
 }
 
 // A bare Alt or F10 activates on release. A chord must disarm it even if

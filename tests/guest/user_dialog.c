@@ -17,6 +17,7 @@ __declspec(dllimport) int ReleaseDC(HANDLE, HANDLE);
 __declspec(dllimport) DWORD GetBkColor(HANDLE);
 __declspec(dllimport) DWORD GetSysColor(int);
 __declspec(dllimport) HANDLE GetSysColorBrush(int);
+__declspec(dllimport) DWORD GetPixel(HANDLE, int, int);
 
 __declspec(dllimport) LONG_PTR GetWindowLongPtrW(HANDLE, int);
 __declspec(dllimport) LONG_PTR SetWindowLongPtrW(HANDLE, int, LONG_PTR);
@@ -99,6 +100,21 @@ static LONG_PTR __stdcall nested(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_P
     return 1;
 }
 
+static LONG_PTR __stdcall background(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR lp) {
+    if (msg != 0x136) return 0;
+    CHECK(wp && (HANDLE)lp == hwnd);
+    return (LONG_PTR)GetSysColorBrush(13); // COLOR_HIGHLIGHT, not COLOR_BTNFACE
+}
+
+static void dialog_erase(void) {
+    HANDLE dlg = CreateDialogIndirectParamW(instance, layout, 0, background, 0);
+    CHECK(dlg);
+    HANDLE dc = GetDC(dlg);
+    CHECK(dc && SendMessageW(dlg, 0x14, (ULONG_PTR)dc, 0));
+    CHECK(GetPixel(dc, 1, 1) == GetSysColor(13));
+    CHECK(ReleaseDC(dlg, dc) && DestroyWindow(dlg));
+}
+
 static void navigation(void) {
     HANDLE dlg = CreateDialogIndirectParamW(instance, layout, 0, 0, 0);
     CHECK(dlg);
@@ -171,6 +187,7 @@ void mainCRTStartup(void) {
     CHECK(IsWindowEnabled(owner));
     CHECK(commands == 2 && !IsWindow(dialog));
     navigation();
+    dialog_erase();
     owner_child = create_window(L"Button", L"Owner child", owner);
     SetActiveWindow(owner);
     SetFocus(owner_child);

@@ -121,14 +121,6 @@ u32 control_brush(DC& d, u32 message) {
     a.text = a.raw_text = system_colors[text];
     return ((brush | 128) << 16) | (32 + index);
 }
-NTSYS(NtUserFillWindow) {
-    auto guard = lock_gdi();
-    auto d = lookup_dc(c.arg(2));
-    if (!d) return 0;
-    auto b = c.arg(3);
-    if (b < 7) b = control_brush(*d, 0x132 + b);
-    return fill_background(*d, b);
-}
 
 NTSYS(NtGdiPatBlt) {
     auto guard = lock_gdi();
