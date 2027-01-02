@@ -3,6 +3,46 @@
 #include <windows.h>
 #include <rpc.h>
 #include <rpcdcep.h>
+#include <userenv.h>
+
+static HANDLE profile;
+
+DWORD unload_profile(HANDLE user) {
+    if (!profile) return ERROR_SUCCESS;
+    HANDLE key = profile;
+    profile = NULL;
+    return UnloadUserProfile(user, key) ? ERROR_SUCCESS : GetLastError();
+}
+
+DWORD load_profile(HANDLE user, const WCHAR* name) {
+    // Phase 1 alone does not guarantee that the userenv endpoint is ready.
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager) return GetLastError();
+    SC_HANDLE service = OpenServiceW(manager, L"ProfSvc", SERVICE_QUERY_STATUS | SERVICE_START);
+    DWORD error = service ? ERROR_SUCCESS : GetLastError();
+    CloseServiceHandle(manager);
+    if (!service) return error;
+    SERVICE_STATUS state;
+    if (!StartServiceW(service, 0, NULL)) {
+        error = GetLastError();
+        if (error == ERROR_SERVICE_ALREADY_RUNNING) error = ERROR_SUCCESS;
+    }
+    while (!error) {
+        if (!QueryServiceStatus(service, &state)) { error = GetLastError(); break; }
+        if (state.dwCurrentState == SERVICE_RUNNING) break;
+        if (state.dwCurrentState != SERVICE_START_PENDING) {
+            error = state.dwWin32ExitCode ? state.dwWin32ExitCode : ERROR_SERVICE_NOT_ACTIVE;
+            break;
+        }
+        Sleep(25);
+    }
+    CloseServiceHandle(service);
+    if (error) return error;
+    PROFILEINFOW info = {.dwSize = sizeof(info), .dwFlags = 1 /* PI_NOUI */, .lpUserName = (WCHAR*)name};
+    if (!LoadUserProfileW(user, &info)) return GetLastError();
+    profile = info.hProfile;
+    return ERROR_SUCCESS;
+}
 
 static RPC_CLIENT_INTERFACE subscriber = {
     sizeof(RPC_CLIENT_INTERFACE),

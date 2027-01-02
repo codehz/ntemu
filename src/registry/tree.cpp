@@ -17,13 +17,6 @@ constexpr u64 kNamespace = 3ull << 62;
 constexpr u64 kRegistry = kNamespace | 1;
 constexpr u64 kMachine = kNamespace | 2;
 constexpr u64 kUser = kNamespace | 3;
-constexpr u64 kDefault = kNamespace | 4;
-constexpr u64 kSid = kNamespace | 5;
-constexpr u64 kUserSoftware = kNamespace | 6;
-constexpr u64 kClasses = kNamespace | 7;
-constexpr u64 kClassesLink = kNamespace | 8;
-constexpr u64 kClassesWow = kNamespace | 9;
-constexpr u64 kProfile = kNamespace | 10;
 constexpr u64 kLocalService = kNamespace | 11;
 constexpr u64 kNetworkService = kNamespace | 13;
 
@@ -123,9 +116,7 @@ HiveView* Tree::hive(u64 id) const {
 }
 
 bool Tree::matches_identity(std::span<const u8> saved) const {
-    // V1: compare the hive slot, file metadata and header fingerprint.
-    // Re-extraction may change device/inode. For the two profile hives the
-    // mount label used to be a SID; it is not part of their storage identity.
+    // Compare slot, label, metadata and header; ignore device/inode on re-extraction.
     if (saved.size() < 4 || std::memcmp(saved.data(), identity.data(), 4)) return false;
     size_t start = 4;
     saved = saved.subspan(4);
@@ -136,8 +127,7 @@ bool Tree::matches_identity(std::span<const u8> saved) const {
         std::memcpy(&chars, saved.data() + 4, 4);
         const size_t label_end = 8 + size_t(chars) * 2;
         if (saved.size() < label_end + 48) return false;
-        if (slot != u32(HiveId::User) && slot != u32(HiveId::UserClasses) &&
-            (start + label_end + 24 != offset || std::memcmp(saved.data(), identity.data() + start, label_end)))
+        if (start + label_end + 24 != offset || std::memcmp(saved.data(), identity.data() + start, label_end))
             return false;
         if (std::memcmp(saved.data() + label_end, identity.data() + offset - 24, 24) ||
             std::memcmp(saved.data() + label_end + 40, identity.data() + offset + 16, 8)) return false;
@@ -288,10 +278,7 @@ NTSTATUS Tree::init(const std::string& root) {
 
         // Fingerprint the source file without eagerly reading its data cells.
         append32(identity, static_cast<u32>(hive_id));
-        // Keep the persistent slot independent of the transient mount name.
-        if (hive_id == HiveId::User) append_string(identity, u"NTUSER.DAT");
-        else if (hive_id == HiveId::UserClasses) append_string(identity, u"UsrClass.dat");
-        else append_string(identity, name);
+        append_string(identity, name);
         append64(identity, static_cast<u64>(stbuf.st_size));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_sec));
         append64(identity, static_cast<u64>(stbuf.st_mtim.tv_nsec));
@@ -332,27 +319,6 @@ NTSTATUS Tree::init(const std::string& root) {
     };
     service_profile(kLocalService, 19);
     service_profile(kNetworkService, 20);
-    const std::u16string profile_sid_text = sid_text(profile_sid());
-    status = mount(HiveId::User, "/Users/Default/NTUSER.DAT", kUser, profile_sid_text);
-    if (!ok(status)) return status;
-
-    // Offline images have a default hive but no ProfileList entry for the
-    // interactive SID. ProfAPI expands per-user folders through this key.
-    u64 profiles, existing_profile;
-    if (profile_sid().size() == 28 &&
-        ok(resolve(kMachine, u"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", 0, profiles)) &&
-        child(profiles, profile_sid_text, existing_profile) == st::OBJECT_NAME_NOT_FOUND) {
-        auto& profile = add_synthetic(kProfile, profiles, profile_sid_text);
-        auto& parent = baseline_.at(profiles);
-        profile.security = parent.security;
-        parent.children[fold(profile_sid_text)] = kProfile;
-        constexpr char16_t path[] = u"C:\\Users\\Administrator";
-        auto& image = profile.values.emplace_back();
-        image.name = u"ProfileImagePath";
-        image.type = 2; // REG_EXPAND_SZ
-        image.data.resize(sizeof(path));
-        std::memcpy(image.data.data(), path, sizeof(path));
-    }
 
     const auto& children = baseline_.at(kMachine).children;
     auto system_it = children.find(fold(u"SYSTEM"));
@@ -382,59 +348,14 @@ NTSTATUS Tree::init(const std::string& root) {
     }
 
     project_brokers(root);
-
-    // If the image has no user profile hive, expose a minimal empty Software key.
-    if (!hives_.contains(static_cast<u32>(HiveId::User))) {
-        auto& sid = add_synthetic(kSid, kUser, profile_sid_text);
-        sid.children.emplace(fold(u"Software"), kUserSoftware);
-        add_synthetic(kUserSoftware, kSid, u"Software");
-        baseline_.at(kUser).children[fold(profile_sid_text)] = kSid;
+    // ProfSvc owns interactive mounts. LocalSystem uses the machine DEFAULT hive.
+    if (hives_.contains(static_cast<u32>(HiveId::Default))) {
+        constexpr u64 system_link = kNamespace | 17;
+        auto& link = add_synthetic(system_link, kUser, u"S-1-5-18");
+        link.link = true;
+        link.target = u"\\REGISTRY\\USER\\.DEFAULT";
+        baseline_.at(kUser).children[fold(link.name)] = system_link;
     }
-    const auto classesName = profile_sid_text + u"_Classes";
-    status = mount(HiveId::UserClasses, "/Users/Default/AppData/Local/Microsoft/Windows/UsrClass.dat",
-                   kUser, classesName);
-    if (!ok(status)) return status;
-    u64 sid = baseline_.at(kUser).children.at(fold(profile_sid_text));
-    u64 software;
-    status = child(sid, u"Software", software);
-    if (status == st::OBJECT_NAME_NOT_FOUND) {
-        software = kUserSoftware;
-        add_synthetic(software, sid, u"Software");
-        baseline_.at(sid).children[fold(u"Software")] = software;
-    } else if (!ok(status)) return status;
-    // find_child returns an NK offset, not a materialized baseline descriptor.
-    const Delta* softwareKey;
-    status = node(software, softwareKey);
-    if (!ok(status)) return status;
-    if (!hives_.contains(static_cast<u32>(HiveId::UserClasses))) {
-        // Profiles without a separate classes hive can have real registrations
-        // in NTUSER.DAT. Keep them visible through both NT spellings.
-        u64 existing;
-        status = child(software, u"Classes", existing);
-        if (status == st::SUCCESS) {
-            const Delta* cls;
-            status = node(existing, cls);
-            if (!ok(status)) return status;
-            if (!cls->link) {
-                auto& alias = add_synthetic(kClassesLink, kUser, classesName);
-                alias.link = true;
-                alias.target = std::u16string(u"\\REGISTRY\\USER\\") + profile_sid_text + u"\\Software\\Classes";
-                baseline_.at(kUser).children[fold(classesName)] = kClassesLink;
-                return st::SUCCESS;
-            }
-        } else if (status != st::OBJECT_NAME_NOT_FOUND) return status;
-        auto& classes = add_synthetic(kClasses, kUser, classesName);
-        // RpcSs opens this namespace under the caller's identity. A
-        // package can enumerate the root, not inherit access to its keys.
-        classes.security = namespace_key_security();
-        baseline_.at(kUser).children[fold(classesName)] = kClasses;
-        add_synthetic(kClassesWow, kClasses, u"Wow6432Node");
-        classes.children[fold(u"Wow6432Node")] = kClassesWow;
-    }
-    auto& alias = add_synthetic(kClassesLink, software, u"Classes");
-    alias.link = true;
-    alias.target = u"\\REGISTRY\\USER\\" + classesName;
-    baseline_.at(software).children[fold(alias.name)] = kClassesLink;
     return st::SUCCESS;
 }
 
@@ -632,19 +553,26 @@ NTSTATUS Tree::resolve(u64 root, NameView path, u32 options, u64& id, unsigned d
 
 RegValue Tree::base_value(u64 id, HiveValue&& native) const {
     RegValue result{0, std::move(native.name), native.type, {native.data.begin(), native.data.end()}};
-    // Offline SOFTWARE embeds the image drive. Only adjust the returned UTF-16 copy.
+    // Setup relocates these system directories from the WIM's staging
+    // drive. Only adjust the returned UTF-16 copy, never user values.
     constexpr u32 regSz = 1, regExpandSz = 2;
-    constexpr NameView root = u"X:\\Windows";
     auto& data = result.data;
-    if ((id >> 32) != static_cast<u32>(HiveId::Software) ||
-        (result.type != regSz && result.type != regExpandSz) ||
-        data.size() % 2 || data.size() < root.size() * 2) return result;
-
+    const auto slot = static_cast<HiveId>(id >> 32);
+    if ((slot != HiveId::Software && slot != HiveId::System) ||
+        (result.type != regSz && result.type != regExpandSz) || data.size() % 2 || data.size() < 6)
+        return result;
     auto unit = [&](size_t i) { return char16_t(data[2 * i] | (data[2 * i + 1] << 8)); };
-    for (size_t i = 0; i < root.size(); ++i)
-        if (names_.upper(unit(i)) != names_.upper(root[i])) return result;
-    if (data.size() == root.size() * 2 || unit(root.size()) == 0 || unit(root.size()) == u'\\')
-        data[0] = 'C';
+    if (names_.upper(unit(0)) != u'X') return result;
+    constexpr NameView roots[] = {u"X:\\WINDOWS", u"X:\\PROGRAM FILES", u"X:\\PROGRAM FILES (X86)"};
+    for (auto root : roots) {
+        if (data.size() < root.size() * 2) continue;
+        size_t i = 1;
+        while (i < root.size() && names_.upper(unit(i)) == root[i]) ++i;
+        if (i == root.size() && (data.size() == i * 2 || !unit(i) || unit(i) == u'\\')) {
+            data[0] = 'C';
+            break;
+        }
+    }
     return result;
 }
 

@@ -10,14 +10,14 @@ import tempfile
 from paths import NTEMU, fixture
 from runtime import runtime
 
-source = Path(os.environ.get('NTEMU_ROOT') or 'rootfs').resolve() / 'Windows/System32'
+source = Path(os.environ.get('NTEMU_ROOT') or 'rootfs').resolve()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     template = root / 'template'
     instance = root / 'shared'
     system = template / 'Windows/System32'
-    # Login requires the image's LSASS, policy resources and private hives.
-    shutil.copytree(source, system, copy_function=os.symlink)
+    # The native login needs the Default user tree and NLS data outside System32.
+    shutil.copytree(source, template, copy_function=os.symlink)
     baseline = system / 'config/SYSTEM'
     assert baseline.is_symlink()
     legacy = template / '.ntemu/registry/registry.log'

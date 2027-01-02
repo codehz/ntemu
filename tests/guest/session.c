@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <userenv.h>
 #include <wtsapi32.h>
 
 static WCHAR service[] = L"NtemuSessionQuery";
@@ -48,6 +49,18 @@ static void inspect(DWORD argc, WCHAR** argv) {
     CHECK(*name && !lstrcmpiW(argv[1], name));
     WTSFreeMemory(name);
     CHECK(!WTSQuerySessionInformationW(NULL, current + 1000, WTSUserName, &name, &size));
+
+    // A SYSTEM service can take a second reference to the console profile.
+    // Its key must belong to the interactive user, not systemprofile.
+    HANDLE token;
+    CHECK(WTSQueryUserToken(current, &token));
+    PROFILEINFOW profile = {.dwSize = sizeof(profile), .dwFlags = 1 /* PI_NOUI */, .lpUserName = argv[1]};
+    CHECK(LoadUserProfileW(token, &profile));
+    HKEY software;
+    CHECK(RegOpenKeyExW(profile.hProfile, L"Software", 0, KEY_READ, &software) == ERROR_SUCCESS);
+    CHECK(RegCloseKey(software) == ERROR_SUCCESS);
+    CHECK(UnloadUserProfile(token, profile.hProfile));
+    CHECK(CloseHandle(token));
     state.dwCurrentState = SERVICE_STOPPED;
     CHECK(SetServiceStatus(registration, &state));
 }
@@ -83,7 +96,13 @@ void mainCRTStartup(void) {
         Sleep(10);
     }
     CHECK(CloseServiceHandle(worker) && CloseServiceHandle(manager));
-    if (status.dwServiceSpecificExitCode) ExitProcess(status.dwServiceSpecificExitCode);
+    if (status.dwServiceSpecificExitCode) {
+        char message[64];
+        int length = wsprintfA(message, "session failure line %u error %u\n",
+            status.dwServiceSpecificExitCode >> 16, status.dwServiceSpecificExitCode & 0xffff);
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), message, length, &size, NULL);
+        ExitProcess(1);
+    }
     CHECK(status.dwCurrentState == SERVICE_STOPPED && !status.dwWin32ExitCode);
     CHECK(WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "session ok\n", 11, &size, NULL));
     ExitProcess(0);

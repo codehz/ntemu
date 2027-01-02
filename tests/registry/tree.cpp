@@ -106,17 +106,16 @@ int main() {
     CHECK(classes == open_key(tree, software.id, u"Classes").id);
     CHECK(open_view(tree, classes, u"CLSID", 0x200) == open_key(tree, classes, u"Wow6432Node\\CLSID").id);
     CHECK(open_view(tree, classes, u"CLSID", 0x100) != open_view(tree, classes, u"CLSID", 0x200));
-    const auto profile = std::u16string(u"\\Registry\\User\\") + sid_text(profile_sid());
-    auto user = open_key(tree, 0, profile + u"_Classes");
-    CHECK(user.id != classes);
-    CHECK(open_view(tree, 0, profile + u"\\Software\\Classes", 0x200) == user.id);
+    // Before logon the only interactive names are those mounted by clients.
+    CHECK(open_key(tree, 0, u"\\Registry\\User\\S-1-5-18").id == open_key(tree, 0, u"\\Registry\\User\\.DEFAULT").id);
+    open_view(tree, 0, u"\\Registry\\User\\S-1-5-18_Classes", 0, st::OBJECT_NAME_NOT_FOUND);
+    const auto user = std::u16string(u"\\Registry\\User\\") + sid_text(profile_sid()) + u"_Classes";
     Request relative;
-    relative.key = user.id;
-    relative.name = u"Interface\\Example";
+    relative.name = user + u"\\Interface\\Example";
     relative.access = 0x200;
-    CHECK(tree.view_path(relative).name == user.path + u"\\Wow6432Node\\Interface\\Example");
-    relative.name = u"InterfaceExtra";
-    CHECK(tree.view_path(relative).name == user.path + u"\\InterfaceExtra");
+    CHECK(tree.view_path(relative).name == user + u"\\Wow6432Node\\Interface\\Example");
+    relative.name = user + u"\\InterfaceExtra";
+    CHECK(tree.view_path(relative).name == relative.name);
     auto registry = open_key(tree, 0, u"\\Registry");
     CHECK(open_key(tree, registry.id, u"Machine\\Software").id == software.id);
     open_view(tree, 0, u"Machine\\Software", 0, st::OBJECT_PATH_SYNTAX_BAD);

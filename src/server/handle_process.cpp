@@ -105,6 +105,10 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
         auto token = std::make_shared<LogonToken>();
         system_service_token(*token);
         token->session = p->session_id;
+        if (logon && !provisioning) {
+            // userenv enables Backup and Restore on the calling thread.
+            token->available_privileges |= (1u << 17) | (1u << 18);
+        }
         if (scm) {
             // LSASS derives LocalSystem service logons from the SCM token.
             // CreatePermanent is required by SystemEventsBroker in the shared
@@ -211,6 +215,9 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         if (hosts.contains(Identity::Logon) && &hosts.at(Identity::Logon) == &host) {
             if (provisioning && account_result >= 0) finish_account();
             else {
+                u32 error;
+                if (account_result >= 0 && ::pread(account_result, &error, sizeof(error), sizeof(AccountResult)) == sizeof(error))
+                    LOG_TRACE("[logon] session setup failed: Win32 error %u", error);
                 close_fd(account_result);
                 candidate.reset();
                 desktop_logon.reset();
@@ -245,12 +252,19 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
         struct stat info{};
         if (!::fstat(account_result, &info) && info.st_size) {
             finish_account();
-            if (ok(account_status)) host.mark_ready();
-            else host.terminate();
+            if (ok(account_status)) {
+                host.mark_ready();
+                login_deadline = now + std::chrono::seconds(20);
+            } else host.terminate();
             wake_host(host);
         }
     }
     if (lsa && !host.ready && !host.draining) publish_authority(host);
+    if (is_logon(host.pid) && host.ready && account_result >= 0 && now >= login_deadline) {
+        LOG_TRACE("[logon] profile or session initialization timed out");
+        account_status = st::UNSUCCESSFUL;
+        host.terminate();
+    }
     if (host.event >= 0 && !host.draining && reservation(host.pid) == &host &&
         hosts.contains(Identity::System) && &host == &hosts.at(Identity::System)) {
         // Session 0 can use the real SCM listener immediately. Desktop
@@ -268,6 +282,11 @@ Clock::time_point Server::monitor_host(Reservation& host, Clock::time_point now)
                 desktop_logon && console.state == 6 && hosts_service(console.notifier, u"LSM", 18) &&
                 ::pread(account_result, &completed, sizeof(completed), sizeof(AccountResult)) == sizeof(completed) &&
                 completed == desktop_logon->authentication_id) {
+                if (!read_environment(account_result, desktop_environment)) {
+                    account_status = st::INVALID_PARAMETER;
+                    close_fd(account_result);
+                    return now;
+                }
                 close_fd(account_result);
                 LOG_TRACE("[host] SCM early services ready pid=%llu", (unsigned long long)host.pid);
                 wake_host(host);
@@ -444,7 +463,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             // Only the embedded font helper uses this operation. Applications
             // attach to an NT process reserved before posix_spawn instead.
-            if (!conn.host_socket || !desktop_logon || host_tid != host_pid ||
+            if (!conn.host_socket || logging_off || !desktop_logon || host_tid != host_pid ||
                 font.child <= 0 || host_pid != static_cast<u64>(font.child) ||
                 !peer_is(conn, static_cast<pid_t>(host_pid)))
                 return reply_status(conn, st::ACCESS_DENIED);
@@ -958,6 +977,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             auto p = std::make_shared<Process>();
             p->session_id = service_token ? service_token->session : principal.proc->session_id;
+            if (logging_off && p->session_id == ss.sessions.active_console_id) {
+                reply_status(conn, st::PROCESS_IS_TERMINATING);
+                break;
+            }
             p->pid = k.alloc_process_id();
             p->parent_pid = conn.pid;
             p->image_path = image;
@@ -1124,7 +1147,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 break;
             }
             ProcState& ps = *pit->second;
-            if (ps.draining || ps.exited) {
+            if (ps.draining || ps.exited || (logging_off && ps.proc->session_id == ss.sessions.active_console_id)) {
                 reply_status(conn, st::PROCESS_IS_TERMINATING);
                 break;
             }

@@ -624,6 +624,22 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         return 1;
     }
     srv->init_namespace();
+    // Publish before login: even a shutdown racing the guest's first wait
+    // remains visible. Only SYSTEM needs access to this manual-reset event.
+    std::shared_ptr<Event> logoff;
+    if (!account_only) {
+        logoff = std::make_shared<Event>();
+        logoff->permanent = true;
+        logoff->sync_fd = srv->make_wait_fd();
+        srv->ss.add_object(logoff);
+        std::shared_ptr<Object> existing;
+        if (logoff->sync_fd < 0 ||
+            !ok(cm::create_object_security(kLocalSystemSid, logoff->security, cm::event_mapping)) ||
+            !srv->k.ns().insert(u"\\BaseNamedObjects\\NtemuLogoff", logoff, existing)) {
+            delete srv;
+            return 1;
+        }
+    }
     // UXInit can connect to the display while logging in. Set policy before
     // its first capability report, rather than overwriting it at readiness.
     if (!account_only) srv->configure_frame();
@@ -661,12 +677,29 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
 
     Conn boot{};
     bool ready = false, stopping = false;
+    Clock::time_point logoff_deadline{};
+    std::shared_ptr<Process> login;
     int result = 0;
     auto shutdown = [&] {
         if (!stopping && !account_only && private_fd < 0) activation::stopping();
         if (stopping) return;
         stopping = true;
-        srv->begin_service_shutdown(Clock::now());
+        srv->logging_off = true;
+        // Account verification never starts SCM or loads a profile.
+        // Once admitted, a lost login client is a failed logoff, not a
+        // successful account-only shutdown. Before SCM there is no profile.
+        if (ready || (!account_only && srv->desktop_logon && srv->hosts.contains(Identity::System)))
+            logoff_deadline = Clock::now() + std::chrono::seconds(2);
+        else srv->begin_service_shutdown(Clock::now());
+    };
+    auto finish_logoff = [&](Clock::time_point now, u32 status) {
+        if (status) {
+            std::fprintf(stderr, "Runtime logoff failed: %08x\n", status);
+            if (!result) result = 1;
+        } else LOG_TRACE("[logon] profile unloaded");
+        logoff_deadline = {};
+        login.reset();
+        srv->begin_service_shutdown(now);
     };
     auto advance_boot = [&]() -> NTSTATUS {
         if (!account_only) {
@@ -737,18 +770,59 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         }
         srv->monitor_services(now);
         srv->monitor_drivers(now, next_wake);
+        bool draining = logoff_deadline != Clock::time_point{} && !login;
+        bool desktop_busy = false;
         for (auto it = srv->guests.begin(); it != srv->guests.end();) {
             auto& host = it->second;
-            if (now >= host.deadline || (stopping && srv->services.empty())) host.terminate();
+            // This includes detached and service-activated desktop processes,
+            // but not Session 0 helpers, CSR or the supervised login client.
+            bool desktop = false;
+            if (draining) {
+                auto p = srv->ss.procs.find(it->first);
+                desktop = p == srv->ss.procs.end() ||
+                          p->second->proc->session_id == srv->ss.sessions.active_console_id;
+            }
+            if (desktop || now >= host.deadline || (stopping && srv->services.empty())) host.terminate();
             if (host.reap()) {
                 auto p = srv->ss.procs.find(it->first);
                 if (p != srv->ss.procs.end() && !p->second->host_pid && !p->second->exited)
                     srv->cleanup_process(*p->second);
                 it = srv->guests.erase(it);
             } else {
+                desktop_busy |= desktop;
                 running = true;
                 next_wake = std::min(next_wake, now + std::chrono::milliseconds(50));
                 ++it;
+            }
+        }
+        // A private run can reap the last child before entering shutdown.
+        // Let EPOLLHUP finish releasing its registry handles as well.
+        if (draining && !desktop_busy) {
+            for (const auto& [pid, ps] : srv->ss.procs) {
+                if (!ps->finalized && ps->proc->session_id == srv->ss.sessions.active_console_id &&
+                    !srv->reservation(pid) && !srv->csr_reservation(pid)) {
+                    desktop_busy = true;
+                    break;
+                }
+            }
+        }
+        if (logoff_deadline != Clock::time_point{}) {
+            auto& host = srv->hosts.at(Identity::Logon);
+            if (login && !host.child) {
+                finish_logoff(now, login->exit_status.load());
+            } else if (now >= logoff_deadline) {
+                host.terminate();
+                finish_logoff(now, st::TIMEOUT);
+            } else if (draining && !desktop_busy) {
+                auto p = srv->ss.procs.find(host.pid);
+                if (p == srv->ss.procs.end() || p->second->exited || ntsync::event_set(logoff->sync_fd)) {
+                    finish_logoff(now, st::UNSUCCESSFUL);
+                } else {
+                    // Keep the NT exit status independent of ProcState cleanup.
+                    login = p->second->proc;
+                    logoff_deadline = now + std::chrono::seconds(5);
+                    LOG_TRACE("[logon] requested profile unload");
+                }
             }
         }
         // A private Runtime accepts one launch. Its lifetime includes detached
@@ -921,7 +995,8 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
     delete srv;
     publication.release();
     if (reply >= 0) {
-        control::send(reply, control::Op::Ready);
+        if (result) control::send(reply, control::Op::Error, result, 0, 0, "runtime logoff failed");
+        else control::send(reply, control::Op::Ready);
         ::close(reply);
     }
     return result;

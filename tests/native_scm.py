@@ -70,7 +70,9 @@ with tempfile.TemporaryDirectory() as tmp:
             status('ProfSvc')
             server.terminate()
             server.wait(timeout=15)
-            assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
+            trace = os.pread(server.log.fileno(), server.log.tell(), 0)
+            unload = trace.index(b'[logon] profile unloaded')
+            assert unload < trace.index(b'[host] SCM shutdown pid=')
         exited(old_lsm)
         with runtime(instance, env=env):
             status('ProfSvc')
@@ -81,7 +83,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not any(image.lower().endswith('themehost.exe') for _, _, image in ps(instance).values())
             sc('config', 'Themes', 'start=', 'disabled')
         # Keep the full image: system services may have active dependents.
-        server = boots.enter_context(runtime(instance, env=env))
+        # This boot deliberately loses the SCM and ProfSvc. Userenv cannot
+        # release its reference; Runtime must report the failed logoff.
+        server = boots.enter_context(runtime(instance, env=env, expected_exit=1))
+        boots.callback(server.terminate)
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)
         rpc = status('RpcSs')
         nsi = status('nsi')
@@ -92,10 +97,11 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(client, env=env, check=True, timeout=10)
         first = status(name)
         worker = child(first)
-        stopped = sc('stop', name)
-        assert re.search(rb'STATE\s*:\s*[13]\b', stopped), stopped
-        exited(worker)
+        # The control handler signals the worker. The status returned by
+        # ControlService can predate the worker's SetServiceStatus call.
+        sc('stop', name)
         status(name, 1)
+        exited(worker)
         # Two clients race to restart the same worker. Both wait for RUNNING.
         with ExitStack() as clients:
             peers = [clients.enter_context(subprocess.Popen([*client, 'R'], env=env, stdout=subprocess.PIPE))
@@ -155,6 +161,9 @@ with tempfile.TemporaryDirectory() as tmp:
         for fd in workers:
             exited(fd)
         assert server.poll() is None and anchor.poll() is None
+        server.terminate()
+        assert server.wait(timeout=15) == 1
+        assert b'Runtime logoff failed:' in os.pread(server.log.fileno(), server.log.tell(), 0)
         print(f'SCM={scm} DcomLaunch={launcher} RpcSs/RpcEptMapper={rpc} NSI={nsi} DNS={dns} {name}={first}->{second} reaped')
     finally:
         for fd in fds:

@@ -43,9 +43,6 @@ void nt::provision_administrator(const std::string& source, const std::string& s
     if (::close(fd) || !saved) throw std::runtime_error("cannot initialize instance login material");
     start_account_server(source, stage);
     if (::unlink(pending.c_str())) throw std::runtime_error("cannot finish account setup");
-    const auto profile = std::filesystem::path(stage) / "rootfs/Users/Administrator";
-    for (auto name : {"Desktop", "Documents", "Downloads", "AppData/Local/Temp", "AppData/Roaming"})
-        std::filesystem::create_directories(profile / name);
     for (auto dir : {"ServiceProfiles/LocalService", "ServiceProfiles/NetworkService", "System32/config/systemprofile"}) {
         auto service = std::filesystem::path(stage) / "rootfs/Windows" / dir;
         std::filesystem::create_directories(service / "AppData/Local/Temp");

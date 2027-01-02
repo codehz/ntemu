@@ -16,6 +16,7 @@
 #include "wnf_state.hpp"
 
 namespace nt::server {
+bool read_environment(int fd, std::vector<std::u16string>& out);
 
 struct ObjectDirectory : Object {
     ObjectDirectory() : Object(ObjType::Directory) {}
@@ -88,6 +89,9 @@ struct Server {
     };
     std::map<Identity, Reservation> hosts;
     std::shared_ptr<const LogonToken> desktop_logon;
+    std::vector<std::u16string> desktop_environment;
+    bool logging_off = false;
+    Clock::time_point login_deadline = Clock::time_point::max();
     std::shared_ptr<const LogonToken> candidate;
     std::weak_ptr<IssuedToken> login_token;
     bool provisioning = false;

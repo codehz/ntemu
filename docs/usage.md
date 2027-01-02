@@ -35,7 +35,9 @@ cmake --build build-headless
 
 ## 准备 Windows 安装根
 
-[提取脚本](../scripts/extract_rootfs.py)从安装镜像中提取系统 DLL、注册表 hive、命令行和桌面程序、字体、清单及语言资源，并创建用户目录。这是供多种程序共用的文件子集，不是完整安装，也不包含 Windows Python 等第三方程序。
+[提取脚本](../scripts/extract_rootfs.py)从安装镜像中提取系统 DLL、注册表 hive、命令行和桌面程序、字体、清单、语言资源和 `Users\Default`。首次完整登录时由原版 ProfSvc 创建交互用户目录。这是供多种程序共用的文件子集，不是完整安装，也不包含 Windows Python 等第三方程序。
+
+从预挂载 Default 用户 hive 的旧版本升级时，重新提取模板并新建实例。旧实例的注册表日志与新挂载布局不兼容，不会自动迁移。保留整个旧实例目录作为备份；只复制用户目录中的 `.dat` 文件不包含注册表修改。
 
 - 从 ISO 提取需要镜像内有 `sources/install.wim`。脚本只在指定的 WIM 不存在时才读取 `--iso`，默认 WIM 路径为 `.work/sources/install.wim`。
 - 默认 `--index 3` 对应[参考镜像](reference.md)的 Pro 版。其他镜像的编号可能不同，先用 `wimlib-imagex info` 确认。换镜像时注意 `.work/wim3.list` 等文件清单只按索引缓存；移走对应的旧清单，并使用新安装根，避免混用系统文件和持久状态。

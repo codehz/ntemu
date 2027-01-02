@@ -21,12 +21,12 @@ SystemEventsBroker 与 DcomLaunch 共用宿主。`dab.dll` 维护端点触发器
 | `EPMAPPER` | RpcSs 与 RpcEptMapper 的共享宿主 | 本地 RPC 登记、解析和 COM 对象解析 |
 | `actkernel` | DcomLaunch | 按 `LocalServer32` 启动桌面用户的进程外 COM 服务端 |
 | `LSMApi` | LSM（Local Session Manager） | 本地会话管理；协议 47，需重新提取包含 `lsm.dll`、`sysntfy.dll` 和 `wmsgapi.dll` 的安装根并使用新实例 |
-| `IUserProfile2` | ProfSvc | 原版 `userenv.dll` 的本地配置文件请求；服务启动不等于交互配置文件已由它加载 |
+| `IUserProfile2` | ProfSvc | 原版 `userenv.dll` 加载和卸载交互用户配置文件 |
 | `DNSRESOLVER` | Dnscache | DNS 查询和缓存 |
 | `EVENTLOG` | EventLog（LocalService） | 本机传统事件日志与 Windows Event Log 查询 |
 | 动态 `LRPC-*` | NSI、WinHttpAutoProxySvc 等 | 由服务向 EPM 登记；代理策略和 PAC 见[网络](network.md) |
 
-原版 ProfSvc 由 SCM 按镜像配置自动启动，依赖 RpcSs。安装模板需包含完整的 `Users\Default`、`profsvc.dll` 和 `profsvcext.dll`。可用 `sc.exe qc ProfSvc` 和 `sc.exe queryex ProfSvc` 核对配置与状态。
+原版 ProfSvc 由 SCM 按镜像配置自动启动，依赖 RpcSs。安装模板需包含完整的 `Users\Default`、`profsvc.dll` 和 `profsvcext.dll`。可用 `sc.exe qc ProfSvc` 和 `sc.exe queryex ProfSvc` 核对配置与状态。登录客户端通过 `LoadUserProfileW` 加载用户配置文件，再用 `CreateEnvironmentBlock` 生成桌面环境。多个 `exec` 共享一次登录；关机时先注销用户，再通知 SCM 关闭服务。
 
 Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并新建实例，等 `sc.exe queryex EventLog` 报告 `RUNNING` 后，在同一实例执行 `wevtutil.exe el`、`wevtutil.exe gl Application` 或 `wevtutil.exe qe Application /rd:true /c:5 /f:xml`。日志保存在实例的 `C:\Windows\System32\winevt\Logs` 下。精简模板不包含所有提供程序的本地化消息资源。
 

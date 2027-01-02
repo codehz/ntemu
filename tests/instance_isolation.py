@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     # Keep original image components available for the login boot. Ordinary
     # file symlinks must become independent files in each instance.
     system = template / 'Windows/System32'
-    shutil.copytree(source / 'Windows/System32', system, copy_function=os.symlink)
+    shutil.copytree(source, template, copy_function=os.symlink)
     seed = template / 'seed.txt'
     seed.write_bytes(b'original\r\n')
     os.link(seed, template / 'second.txt')

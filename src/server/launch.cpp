@@ -2,8 +2,49 @@
 #include "control.hpp"
 #include "host_spawn.hpp"
 #include "launch_spec.hpp"
+#include "process_start.hpp"
 
 namespace nt::server {
+
+bool read_environment(int fd, std::vector<std::u16string>& out) {
+    // After the 40-byte authentication record and 8-byte completion LUID:
+    // byte count, then CreateEnvironmentBlock's double-NUL terminated UTF-16.
+    constexpr off_t offset = 48;
+    u32 bytes;
+    if (::pread(fd, &bytes, sizeof(bytes), offset) != sizeof(bytes) ||
+        bytes < 4 || bytes % 2 || bytes > kMaxEnvironmentBytes) return false;
+    std::u16string block(bytes / 2, 0);
+    if (::pread(fd, block.data(), bytes, offset + sizeof(bytes)) != bytes || block.back()) return false;
+    std::vector<std::u16string> entries;
+    for (size_t i = 0; i < block.size() - 1;) {
+        const auto end = block.find(u'\0', i);
+        if (end == i || end == block.size() - 1) return false;
+        // A drive's current directory has a leading '=' (e.g. =C:=C:\\dir).
+        auto& entry = entries.emplace_back(block, i, end - i);
+        if (entry.find(u'=', 1) == entry.npos) return false;
+        i = end + 1;
+    }
+    out = std::move(entries);
+    return true;
+}
+
+// Application fd 3: UTF-16 logon block followed by per-launch assignments.
+// Keep the boundary so host policy can be applied before explicit --env.
+static int launch_environment(const std::vector<std::u16string>& desktop, const std::string& overrides) {
+    std::u16string data;
+    for (const auto& entry : desktop) data.append(entry).push_back(0);
+    data.push_back(0);
+    data.append(widen(overrides));
+    const size_t bytes = data.size() * sizeof(char16_t);
+    if (desktop.empty() || bytes > kMaxEnvironmentBytes) return -1;
+    int fd = ::memfd_create("ntemu-environment", MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (::write(fd, data.data(), bytes) != static_cast<ssize_t>(bytes)) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
 
 // Control clients never own NT handles. Keep only the reply channel until
 // the NT exit is committed, independently of Linux child reaping.
@@ -25,14 +66,10 @@ void Server::launch_event(ProcState& ps) {
 
 bool Server::launch(int fd, const control::Packet& request) {
     LaunchSpec spec;
-    if (!desktop_logon || !parse_launch(request, spec) ||
+    if (logging_off || !desktop_logon || !parse_launch(request, spec) ||
         (spec.image.size() + spec.cmdline.size() + spec.cwd.size()) * 2 > proto::kMaxMessage - 4096) return false;
-    int env = ::memfd_create("ntemu-overrides", MFD_CLOEXEC);
+    int env = launch_environment(desktop_environment, spec.overrides);
     if (env < 0) return false;
-    if (::write(env, spec.overrides.data(), spec.overrides.size()) != static_cast<ssize_t>(spec.overrides.size())) {
-        ::close(env);
-        return false;
-    }
     auto ps = std::make_unique<ProcState>();
     auto p = ps->proc = std::make_shared<Process>();
     auto t = std::make_shared<Thread>();

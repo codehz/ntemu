@@ -237,8 +237,8 @@ nt_pe(font_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/font_host.pe"
     COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libdwrite.a libmsvcrt.a)
 nt_pe(administrator OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/administrator.pe"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/boot/administrator.c" "${CMAKE_CURRENT_SOURCE_DIR}/boot/session.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/boot/appearance.c"
-    COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libnetapi32.a libadvapi32.a librpcrt4.a libntdll.a
+            "${CMAKE_CURRENT_SOURCE_DIR}/boot/appearance.c" "${CMAKE_CURRENT_SOURCE_DIR}/boot/environment.c"
+    COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libnetapi32.a libadvapi32.a librpcrt4.a libntdll.a libuserenv.a
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/common/theme_image.hpp")
 
 # objcopy derives the ELF symbol names from the literal input basename.

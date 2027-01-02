@@ -39,6 +39,10 @@ void mainCRTStartup(void) {
     check_name(name, L"Administrator");
     if (!GetEnvironmentVariableW(L"USERPROFILE", name, 64)) test_fail("no profile\n", 10);
     check_name(name, L"C:\\Users\\Administrator");
+    if (!GetEnvironmentVariableW(L"APPDATA", name, 64)) test_fail("no roaming directory\n", 11);
+    check_name(name, L"C:\\Users\\Administrator\\AppData\\Roaming");
+    if (!GetEnvironmentVariableW(L"ProgramFiles", name, 64)) test_fail("no program files directory\n", 12);
+    check_name(name, L"C:\\Program Files");
     test_out("enabled\n");
     ExitProcess(0);
 }

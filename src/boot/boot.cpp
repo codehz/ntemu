@@ -273,62 +273,65 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
 
 // ---- the process --------------------------------------------------------------------------
 
-static void desktop_environment(std::vector<std::u16string>& env) {
-    if (auto mode = std::getenv("NTEMU_COLOR_MODE")) env.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
-    if (auto frame = std::getenv("NTEMU_FRAME")) env.push_back(u"NTEMU_FRAME=" + widen(frame));
+static void desktop_environment(auto&& set) {
+    if (auto mode = std::getenv("NTEMU_COLOR_MODE")) set(u"NTEMU_COLOR_MODE=" + widen(mode));
+    if (auto frame = std::getenv("NTEMU_FRAME")) set(u"NTEMU_FRAME=" + widen(frame));
 }
 
-static std::vector<std::u16string> default_environment() {
-    std::string cpus = std::to_string(g_config.cpus);
-    const std::string user_name = "Administrator";
-    const std::string user_dir = "C:\\Users\\Administrator";
-    std::vector<std::string> e = {
-        "ALLUSERSPROFILE=C:\\ProgramData",
-        "APPDATA=" + user_dir + "\\AppData\\Roaming",
-        "COMPUTERNAME=NTEMU",
-        "ComSpec=C:\\Windows\\system32\\cmd.exe",
-        "HOMEDRIVE=C:",
-        "HOMEPATH=\\Users\\" + user_name,
-        "LOCALAPPDATA=" + user_dir + "\\AppData\\Local",
-        "NUMBER_OF_PROCESSORS=" + cpus,
-        "OS=Windows_NT",
-        "Path=C:\\Windows\\system32;C:\\Windows;C:\\Windows\\System32\\Wbem",
-        "PATHEXT=.COM;.EXE;.BAT;.CMD",
-        "PROCESSOR_ARCHITECTURE=AMD64",
-        "ProgramData=C:\\ProgramData",
-        "ProgramFiles=C:\\Program Files",
-        "ProgramFiles(x86)=C:\\Program Files (x86)",
-        "PUBLIC=C:\\Users\\Public",
-        "SystemDrive=C:",
-        "SystemRoot=C:\\Windows",
-        "TEMP=C:\\Temp",
-        "TMP=C:\\Temp",
-        "USERDOMAIN=NTEMU",
-        "USERNAME=" + user_name,
-        "USERPROFILE=" + user_dir,
-        "windir=C:\\Windows",
+static std::vector<std::u16string> application_environment() {
+    auto bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
+    if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
+    std::u16string data(bytes / 2, 0);
+    if (::pread(kChildEnvironmentFd, data.data(), bytes, 0) != bytes || data.back()) _exit(70);
+    ::close(kChildEnvironmentFd);
+
+    std::map<std::u16string, std::u16string> vars;
+    auto set = [&](std::u16string entry) {
+        auto equal = entry.find(u'=', 1); // skip the leading '=' in drive entries
+        if (equal == entry.npos) _exit(70);
+        auto key = upcase(entry.substr(0, equal));
+        vars.insert_or_assign(std::move(key), std::move(entry));
     };
+    // Machine defaults for volatile values absent from the offline hives.
+    set(u"NUMBER_OF_PROCESSORS=" + widen(std::to_string(g_config.cpus)));
+    set(u"PROCESSOR_ARCHITECTURE=AMD64");
+    set(u"OS=Windows_NT");
+    set(u"TEMP=C:\\Temp");
+    set(u"TMP=C:\\Temp");
+    size_t pos = 0;
+    auto consume = [&] {
+        while (pos < data.size() && data[pos]) {
+            auto end = data.find(u'\0', pos);
+            set(data.substr(pos, end - pos));
+            pos = end + 1;
+        }
+    };
+    consume(); // CreateEnvironmentBlock, not the SYSTEM environment of ntlogon
+    if (!pos || pos == data.size()) _exit(70);
+    ++pos;
     const auto& proxy = proxy_config();
-    if (!proxy.http.empty()) e.push_back("http_proxy=" + proxy.http);
-    if (!proxy.https.empty()) e.push_back("https_proxy=" + proxy.https);
-    if (!proxy.all.empty()) e.push_back("all_proxy=" + proxy.all);
-    if (!proxy.bypass.empty()) e.push_back("no_proxy=" + proxy.bypass);
-    std::vector<std::u16string> out;
-    for (auto& s : e) out.push_back(widen(s));
-    desktop_environment(out);
+    if (!proxy.http.empty()) set(u"http_proxy=" + widen(proxy.http));
+    if (!proxy.https.empty()) set(u"https_proxy=" + widen(proxy.https));
+    if (!proxy.all.empty()) set(u"all_proxy=" + widen(proxy.all));
+    if (!proxy.bypass.empty()) set(u"no_proxy=" + widen(proxy.bypass));
+    desktop_environment(set);
     // OpenSSL-based guests need a DOS path. Leave explicit child environment
     // blocks and the Windows certificate store untouched.
     char resolved[PATH_MAX];
     if (const char* bundle = std::getenv("SSL_CERT_FILE")) {
-        if (*bundle && realpath(bundle, resolved)) out.push_back(u"SSL_CERT_FILE=" + host_to_dos(resolved));
+        if (*bundle && realpath(bundle, resolved)) set(u"SSL_CERT_FILE=" + host_to_dos(resolved));
     } else {
         for (auto path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"}) {
             if (!realpath(path, resolved) || access(resolved, R_OK) != 0) continue;
-            out.push_back(u"SSL_CERT_FILE=" + host_to_dos(resolved));
+            set(u"SSL_CERT_FILE=" + host_to_dos(resolved));
             break;
         }
     }
-    std::sort(out.begin(), out.end(), [](const std::u16string& a, const std::u16string& b) { return upcase(a) < upcase(b); });
+    consume(); // explicit --env wins, including repeated keys
+    if (pos != data.size()) _exit(70);
+    std::vector<std::u16string> out;
+    out.reserve(vars.size());
+    for (auto& [key, entry] : vars) out.push_back(std::move(entry));
     return out;
 }
 
@@ -641,7 +644,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         off_t bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
         if (bytes < 4 || bytes % 2 || static_cast<size_t>(bytes) > kMaxEnvironmentBytes) _exit(70);
         env_chars = bytes / 2;
-    } else if (g_config.account || g_config.local_system) {
+    } else if (!spec.application) {
         const char* name = g_config.account == 19 ? "LocalService" : g_config.account == 20 ? "NetworkService" : "SYSTEM";
         const auto profile = g_config.account == 19 || g_config.account == 20
             ? u"C:\\Windows\\ServiceProfiles\\" + widen(name) : u"C:\\Windows\\System32\\config\\systemprofile";
@@ -650,25 +653,10 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
                u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
                u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"USERPROFILE=" + profile, u"windir=C:\\Windows"};
         // Include desktop settings for the embedded login, not services.
-        if (spec.image_fd >= 0) desktop_environment(env);
+        if (spec.image_fd >= 0) desktop_environment([&](auto entry) { env.push_back(std::move(entry)); });
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
-        env = default_environment();
-        if (spec.application) {
-            auto bytes = ::lseek(kChildEnvironmentFd, 0, SEEK_END);
-            if (bytes < 0 || bytes > 128 * 1024) _exit(70);
-            std::string overrides(bytes, '\0');
-            if (::pread(kChildEnvironmentFd, overrides.data(), bytes, 0) != bytes) _exit(70);
-            ::close(kChildEnvironmentFd);
-            for (size_t i = 0; i < overrides.size();) {
-                auto entry = widen(overrides.c_str() + i);
-                auto key = upcase(entry.substr(0, entry.find(u'=') + 1));
-                std::erase_if(env, [&](const auto& e) { return upcase(e).starts_with(key); });
-                env.push_back(std::move(entry));
-                i = overrides.find('\0', i) + 1;
-            }
-            std::sort(env.begin(), env.end(), [](const auto& a, const auto& b) { return upcase(a) < upcase(b); });
-        }
+        env = application_environment();
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);

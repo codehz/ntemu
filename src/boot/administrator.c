@@ -39,7 +39,10 @@ API HANDLE LoadLibraryW(const WCHAR*);
 API DWORD CloseHandle(HANDLE);
 API __declspec(noreturn) void ExitProcess(DWORD);
 DWORD notify_session(HANDLE user);
-void watch_appearance(HANDLE user);
+DWORD load_profile(HANDLE user, const WCHAR* name);
+DWORD unload_profile(HANDLE user);
+DWORD publish_environment(HANDLE user, const WCHAR* account);
+DWORD wait_for_logoff(HANDLE user);
 static HANDLE interactive;
 
 enum { ACCOUNT_DISABLED = 2 };
@@ -66,15 +69,20 @@ static __declspec(noreturn) void finish(DWORD error) {
         ready = OpenEventW(0x100000, 0, L"Global\\SC_AutoStartPhase1Done");
         if (!ready || WaitForSingleObject(ready, 0xffffffff)) ExitProcess(1);
         CloseHandle(ready);
-        DWORD status = notify_session(interactive);
-        if (status) ExitProcess(status);
+        DWORD status = load_profile(interactive, account);
+        if (!status) status = publish_environment(interactive, account);
+        if (!status) status = notify_session(interactive);
         Connect complete = (Connect)GetProcAddress(winsta, "WinStationReportLoggedOnCompleted");
-        if (!complete || !complete()) ExitProcess(1);
+        if (!status && (!complete || !complete())) status = GetLastError() ? GetLastError() : 1;
+        if (status) {
+            WriteFile(GetStdHandle(-11), &status, sizeof(status), &written, 0);
+            unload_profile(interactive);
+            ExitProcess(status);
+        }
         // A second record confirms completion, not just authentication.
         if (!WriteFile(GetStdHandle(-11), &result.authentication_id, sizeof(QWORD), &written, 0) ||
             written != sizeof(QWORD)) ExitProcess(1);
-        watch_appearance(interactive);
-        WaitForSingleObject((HANDLE)-1, 0xffffffff);
+        ExitProcess(wait_for_logoff(interactive));
     }
     ExitProcess(error != 0);
 }

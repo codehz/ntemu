@@ -16,7 +16,9 @@ API BOOL ImpersonateLoggedOnUser(HANDLE);
 API BOOL RevertToSelf(void);
 API __declspec(noreturn) void ExitProcess(DWORD);
 API DWORD GetEnvironmentVariableW(const WORD*, WORD*, DWORD);
-API DWORD WaitForSingleObject(HANDLE, DWORD);
+API DWORD WaitForMultipleObjects(DWORD, const HANDLE*, BOOL, DWORD);
+API HANDLE OpenEventW(DWORD, BOOL, const WORD*);
+API DWORD GetLastError(void);
 API HANDLE CreateEventA(void*, BOOL, BOOL, const char*);
 API BOOL CloseHandle(HANDLE);
 API HANDLE GetModuleHandleA(const char*);
@@ -29,6 +31,7 @@ API long RegOpenKeyExW(HANDLE, const WORD*, DWORD, DWORD, HANDLE*);
 API long RegQueryValueExW(HANDLE, const WORD*, DWORD*, DWORD*, BYTE*, DWORD*);
 API long RegNotifyChangeKeyValue(HANDLE, BOOL, DWORD, HANDLE, BOOL);
 API long RegCloseKey(HANDLE);
+DWORD unload_profile(HANDLE user);
 
 static HANDLE root, changed;
 static DWORD observed, mode, accent;
@@ -203,9 +206,23 @@ void init_appearance(void) {
     if (mode != CONTRAST) publish_frame();
 }
 
-void watch_appearance(HANDLE user) {
-    while (changed && !WaitForSingleObject(changed, INFINITE)) {
-        if (!ImpersonateLoggedOnUser(user)) break;
+// The login process returns this status to the Runtime via ExitProcess.
+// Keep waiting for logoff even if appearance notifications are unavailable.
+DWORD wait_for_logoff(HANDLE user) {
+    HANDLE events[] = {OpenEventW(0x100000, 0, L"Global\\NtemuLogoff"), changed};
+    DWORD error = events[0] ? 0 : GetLastError();
+    DWORD count = changed ? 2 : 1;
+    while (events[0]) {
+        DWORD index = WaitForMultipleObjects(count, events, 0, INFINITE);
+        if (!index) break;
+        if (index != 1) {
+            error = GetLastError();
+            break;
+        }
+        if (!ImpersonateLoggedOnUser(user)) {
+            count = 1;
+            continue;
+        }
         BOOL watching = watch(root, changed);
         DWORD profile = registry_mode();
         if (profile != observed) mode = observed = profile;
@@ -217,8 +234,13 @@ void watch_appearance(HANDLE user) {
         set_mode(0x10000, mode, 0, 0);
         if (mode != CONTRAST) publish_frame();
         if (!RevertToSelf()) ExitProcess(1);
-        if (!watching) break;
+        if (!watching) count = 1;
     }
+    if (events[0]) CloseHandle(events[0]);
+    DWORD closed = root ? RegCloseKey(root) : 0;
     if (changed) CloseHandle(changed);
-    if (root) RegCloseKey(root);
+    // A broken wait is not permission to unload under active clients.
+    if (error) return error;
+    DWORD status = unload_profile(user);
+    return status ? status : closed;
 }

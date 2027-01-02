@@ -41,7 +41,11 @@ with tempfile.TemporaryDirectory() as work:
         query(first, child=True, live=True)
         for instance in (first, second):
             assert (instance / 'login.key').stat().st_mode & 0o777 == 0o600
-            assert (instance / 'rootfs/Users/Administrator/Documents').is_dir()
+            profile = instance / 'rootfs/Users/Administrator'
+            assert (profile / 'Documents').is_dir()
+            hive = profile / 'NTUSER.DAT'
+            assert hive.is_file() and not hive.samefile(instance / 'rootfs/Users/Default/NTUSER.DAT')
+            assert not (profile.parent / 'Administrator.WORKGROUP').exists()
             assert not (instance / 'login.pending').exists()
 
         # A competing boot must still validate account metadata. Exec uses
