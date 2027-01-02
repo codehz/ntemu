@@ -1,0 +1,8 @@
+#pragma once
+#include "nt.hpp"
+
+namespace nt::condrv {
+inline constexpr u32 Submit = 1, Take = 2;
+inline constexpr u32 InlineLimit = 48 * 1024;
+inline constexpr u32 max_transfer = 16u << 20;
+} // namespace nt::condrv
