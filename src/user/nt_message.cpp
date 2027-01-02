@@ -2,6 +2,7 @@
 #include "abi/user_shared.hpp"
 #include "user/user_view.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include "callback.hpp"
@@ -77,34 +78,90 @@ bool reply_sent(u64 result, bool returning = false) {
 
 NTSYS(NtUserReplyMessage) { return reply_sent(c.arg(0)); }
 
-u64 poll_send(Call& c, u64 cookie, bool status_only, WindowCompletion done) {
+using SendClock = std::chrono::steady_clock;
+struct SendWait {
+    u32 flags = 0;
+    SendClock::time_point deadline = SendClock::time_point::max();
+};
+
+u64 poll_send(Call& c, u64 cookie, bool status_only, WindowCompletion done, SendWait wait) {
     QueueRequest poll{QueueOp::PollSend};
     poll.msg.cookie = cookie;
     for (;;) {
+        using namespace std::chrono;
+        auto now = SendClock::now();
+        poll.flags = wait.flags;
+        if (now >= wait.deadline) poll.flags |= QueueRequest::expired;
         int fd = -1;
         auto reply = client().user_queue(poll, &fd);
+        if (reply.status == st::IO_TIMEOUT) return fail(1460); // ERROR_TIMEOUT
         if (!ok(reply.status)) return fail(reply.status == st::THREAD_IS_TERMINATING ? 1400 : 8);
         if (reply.result == 1) {
             if (done) return done(c, reply.msg.wparam);
             return status_only ? 1 : reply.msg.wparam;
         }
         if (reply.result)
-            return dispatch_sent_message(c, reply, [cookie, status_only, done = std::move(done)](Call& next, u64) mutable {
-                return poll_send(next, cookie, status_only, std::move(done));
+            return dispatch_sent_message(c, reply, [cookie, status_only, wait, done = std::move(done)](Call& next, u64) mutable {
+                return poll_send(next, cookie, status_only, std::move(done), wait);
             });
-        if (wait_user_messages(c, 0, 0, UINT32_MAX, 0, fd)) return 0;
+        // A responsive receiver may extend the deadline. Only poll for hung
+        // transitions when requested; normal sends sleep until an actual event.
+        u32 timeout = UINT32_MAX;
+        if (poll.flags & QueueRequest::expired) timeout = 1000;
+        else if (wait.deadline != SendClock::time_point::max())
+            timeout = std::max<i64>(0, ceil<milliseconds>(wait.deadline - SendClock::now()).count());
+        if (wait.flags & QueueRequest::abort_hung) timeout = std::min(timeout, 1000u);
+        auto status = wait_user_messages(c, 0, 0, timeout, 0, fd);
+        if (status && status != st::TIMEOUT) {
+            poll.flags = QueueRequest::cancel;
+            client().user_queue(poll);
+            return 0;
+        }
     }
 }
 
-}  // namespace
-
-u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only, WindowCompletion done) {
+u64 send_wait(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only, WindowCompletion done, SendWait wait) {
     QueueRequest send{QueueOp::Send};
     send.msg = {message, 0, wp, lp, hwnd};
     auto reply = client().user_queue(send);
     if (reply.status == st::NOT_SUPPORTED) return fail(50);
     if (!ok(reply.status)) return fail(reply.status == st::INSUFFICIENT_RESOURCES ? 8 : 1400);
-    return poll_send(c, reply.msg.cookie, status_only, std::move(done));
+    return poll_send(c, reply.msg.cookie, status_only, std::move(done), wait);
+}
+
+// USER32!SendMessageTimeoutA/W reads the success flag independently of
+// the pointer-sized WndProc result. Same-thread sends never time out.
+struct TimeoutParams {
+    u32 flags, milliseconds;
+    u64 success, result;
+};
+static_assert(sizeof(TimeoutParams) == 24 && offsetof(TimeoutParams, success) == 8);
+
+u64 send_timeout(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp) {
+    auto address = c.arg(4);
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(address, sizeof(TimeoutParams)) || !vm.writable(address, sizeof(TimeoutParams))) return fail(998);
+    TimeoutParams params;
+    std::memcpy(&params, gp<void>(address), sizeof(params));
+    if (params.flags & ~0x7fu) return fail(87);
+    auto finish = [address, hwnd = w.hwnd, flags = params.flags](Call&, u64 value) -> u64 {
+        if ((flags & QueueRequest::error_on_exit) && lookup(hwnd).error) return fail(1400);
+        if (!AddressSpace::get().writable(address, sizeof(TimeoutParams))) return fail(998);
+        const u64 output[] = {1, value};
+        std::memcpy(gp<void>(address + offsetof(TimeoutParams, success)), output, sizeof(output));
+        return value;
+    };
+    if (w.tid == t_self->tid) return call_window_proc(c, w, message, wp, lp, finish);
+    SendWait wait{params.flags};
+    if (params.milliseconds != UINT32_MAX)
+        wait.deadline = SendClock::now() + std::chrono::milliseconds(params.milliseconds);
+    return send_wait(c, w.hwnd, message, wp, lp, false, finish, wait);
+}
+
+}  // namespace
+
+u64 send_remote(Call& c, u64 hwnd, u32 message, u64 wp, u64 lp, bool status_only, WindowCompletion done) {
+    return send_wait(c, hwnd, message, wp, lp, status_only, std::move(done), {});
 }
 
 NTSYS(NtUserMessageCall) {
@@ -185,6 +242,7 @@ NTSYS(NtUserMessageCall) {
     if (fn == 0x29e) return default_proc(c, target.window, message, wp, lp);
     if (call_proc) return call_window_proc(c, w, message, wp, lp, [](Call&, u64 result) { return result; });
     if (fn == 0x2b7 || fn == 0x2b8) return send_async(c, w, message, wp, lp, fn == 0x2b8);
+    if (fn == 0x2b3) return send_timeout(c, w, message, wp, lp);
     if (fn != 0x2b1 && fn != 0x2b2) return fail(87);
     // Common controls send WM_CTLCOLOR* directly. An unhandled dialog
     // message needs the same default colors as a native control query.

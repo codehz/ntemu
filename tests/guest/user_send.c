@@ -7,7 +7,7 @@
 #define LP (-0x123456789abcdefLL)
 #define RESULT 0x12345678deadbeefLL
 
-enum { LOCAL = 0x8001, POSTED, REMOTE, OUTER, BACK, INNER, STOP, NOTIFY, CALLBACK };
+enum { LOCAL = 0x8001, POSTED, REMOTE, OUTER, BACK, INNER, STOP, NOTIFY, CALLBACK, BLOCKED, NESTED };
 enum { ISMEX_SEND = 1, ISMEX_REPLIED = 8 };
 
 typedef long long LRESULT;
@@ -38,6 +38,9 @@ __declspec(dllimport) HANDLE CreateWindowExW(DWORD, const WORD*, const WORD*, DW
 __declspec(dllimport) BOOL DestroyWindow(HANDLE);
 __declspec(dllimport) LRESULT DefWindowProcW(HANDLE, DWORD, ULONG_PTR, long long);
 __declspec(dllimport) LRESULT SendMessageW(HANDLE, DWORD, ULONG_PTR, long long);
+__declspec(dllimport) LRESULT SendMessageTimeoutW(HANDLE, DWORD, ULONG_PTR, long long, DWORD, DWORD, ULONG_PTR*);
+__declspec(dllimport) LRESULT SendMessageTimeoutA(HANDLE, DWORD, ULONG_PTR, long long, DWORD, DWORD, ULONG_PTR*);
+__declspec(dllimport) DWORD GetLastError(void);
 typedef void (__stdcall *SendCallback)(HANDLE, DWORD, ULONG_PTR, LRESULT);
 __declspec(dllimport) BOOL SendMessageCallbackW(HANDLE, DWORD, ULONG_PTR, long long, SendCallback, ULONG_PTR);
 __declspec(dllimport) BOOL SendNotifyMessageW(HANDLE, DWORD, ULONG_PTR, long long);
@@ -68,6 +71,17 @@ static LRESULT __stdcall window_proc(HANDLE hwnd, DWORD msg, ULONG_PTR wp, long 
     switch (msg) {
     case WM_NCCREATE:
         return 1;
+    case 0x112: // WM_SYSCOMMAND: the system-message thunk must also deliver zero results.
+        CHECK(wp == 0xf012 && lp == LP);
+        ++local_calls;
+        return 0;
+    case NESTED:
+        CHECK(InSendMessageEx(0) == ISMEX_SEND);
+        ++local_calls;
+        return RESULT;
+    case BLOCKED: // The sender must not service a nested send under SMTO_BLOCK.
+        CHECK(SendMessageW(caller, NESTED, WP, LP) == RESULT);
+        return RESULT;
     case NOTIFY:
     case CALLBACK:
         CHECK(wp == WP && lp == LP);
@@ -157,6 +171,12 @@ void mainCRTStartup(void) {
     caller = create_window();
     CHECK(SendMessageW(caller, LOCAL, WP, LP) == RESULT);
     CHECK(local_calls == 1);
+    ULONG_PTR reply = 42;
+    CHECK(SendMessageTimeoutW(caller, 0x112, 0xf012, LP, 0, INFINITE, &reply));
+    CHECK(reply == 0 && local_calls == 2);
+    CHECK(SendMessageTimeoutW(caller, 0x112, 0xf012, LP, 0, INFINITE, 0));
+    CHECK(SendMessageTimeoutA(caller, LOCAL, WP, LP, 0, 0, &reply));
+    CHECK(reply == RESULT && local_calls == 4);
     CHECK(SendNotifyMessageW(caller, NOTIFY, WP, LP) && notifications == 1);
     CHECK(SendMessageCallbackW(caller, CALLBACK, WP, LP, complete, WP) && completions == 1);
 
@@ -177,6 +197,8 @@ void mainCRTStartup(void) {
     CHECK(thread);
     CHECK(WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0);
     CHECK(receiver_id != caller_id && receiver != caller);
+    CHECK(!SendMessageTimeoutW(receiver, REMOTE, WP, LP, 1, 20, &reply));
+    CHECK(GetLastError() == 1460 && !reply);
     // The receiver cannot pump until both async calls have returned.
     CHECK(SendNotifyMessageW(receiver, NOTIFY, WP, LP));
     CHECK(SendMessageCallbackW(receiver, CALLBACK, WP, LP, complete, WP));
@@ -189,11 +211,17 @@ void mainCRTStartup(void) {
     CHECK(completions == 2 && notifications == 2);
     CHECK(SendMessageW(receiver, REMOTE, WP, LP) == -RESULT);
 
-    // Only the blocked SendMessageW can service BACK; the caller never pumps here.
+    CHECK(!SendMessageTimeoutW(receiver, BLOCKED, WP, LP, 1, 250, &reply));
+    CHECK(GetLastError() == 1460 && !reply && local_calls == 4);
+    CHECK(PostMessageW(caller, POSTED, WP, LP));
+    CHECK(GetMessageW(&msg, caller, POSTED, POSTED) > 0 && msg.message == POSTED);
+    CHECK(local_calls == 5);
+
+    // Only the blocked sender can service BACK; the caller never pumps here.
     sending = 1;
-    LRESULT result = SendMessageW(receiver, OUTER, WP, LP);
+    CHECK(SendMessageTimeoutW(receiver, OUTER, WP, LP, 0, 5000, &reply));
     sending = 0;
-    CHECK(result == RESULT + 1 && back_calls == 1);
+    CHECK(reply == RESULT + 1 && back_calls == 1);
     CHECK(!InSendMessage() && !InSendMessageEx(0));
     CHECK(!ReplyMessage(42));
 

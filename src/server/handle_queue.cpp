@@ -119,6 +119,7 @@ struct MessageQueue {
     std::map<u64, Incoming> pending, active;
     std::map<u64, Outgoing> outgoing;
     u64 waiting = 0;
+    Clock::time_point last_pump = Clock::now();
     std::deque<PostedMessage> messages;
     std::deque<PostedMessage> dpi_changes;
     std::deque<WinEvent> events;
@@ -155,14 +156,16 @@ struct MessageQueue {
         if (sender->waiting == call.msg.cookie) sender->wake();
     }
 
-    ~MessageQueue() {
-        for (auto& [id, call] : outgoing) {
-            if (auto target = call.receiver.lock()) {
-                target->pending.erase(id);
-                target->active.erase(id);
-                if (!target->has_sent()) target->changed &= ~sent;
-            }
+    static void detach(u64 id, const Outgoing& call) {
+        if (auto target = call.receiver.lock()) {
+            target->pending.erase(id);
+            target->active.erase(id);
+            if (!target->has_sent()) target->changed &= ~sent;
         }
+    }
+
+    ~MessageQueue() {
+        for (auto& [id, call] : outgoing) detach(id, call);
         for (auto calls : {&pending, &active}) {
             for (auto& [id, call] : *calls) complete(call, {});
         }
@@ -675,6 +678,8 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
                     queue.outgoing.emplace(msg.cookie, MessageQueue::Outgoing{it->second, {}});
                 } else return reply_status(conn, st::INVALID_PARAMETER);
                 target.pending.emplace(msg.cookie, std::move(call));
+                // A thread asleep in GetMessage was responsive until this wakeup.
+                if (target.mask & sent) target.last_pump = Clock::now();
                 target.changed |= sent;
                 if (target.mask & sent) target.wake();
                 result = 1;
@@ -696,8 +701,26 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             } else if (call->second.receiver.expired()) {
                 queue.outgoing.erase(call);
                 return reply_status(conn, st::THREAD_IS_TERMINATING);
-            } else if (!(result = queue.take_sent(msg, event))) {
-                if (!queue.arm(ntsync_device(), sent, false)) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+            } else {
+                bool hung = (r.flags & (QueueRequest::abort_hung | QueueRequest::extend_responsive)) &&
+                            Clock::now() - call->second.receiver.lock()->last_pump >= std::chrono::seconds(5);
+                bool expired = (r.flags & QueueRequest::expired) &&
+                               (!(r.flags & QueueRequest::extend_responsive) || hung);
+                if (expired || (r.flags & QueueRequest::cancel) || (hung && (r.flags & QueueRequest::abort_hung))) {
+                    // Withdraw a queued call, or detach an already running WndProc.
+                    // Its eventual ReplySend can no longer complete this transaction.
+                    queue.detach(call->first, call->second);
+                    queue.outgoing.erase(call);
+                    if (queue.waiting == r.msg.cookie) queue.waiting = queue.mask = 0;
+                    return reply_status(conn, st::IO_TIMEOUT);
+                }
+                bool block = r.flags & QueueRequest::block;
+                if (!block && (result = queue.take_sent(msg, event))) break;
+                if (!queue.arm(ntsync_device(), block ? 0 : sent, false)) {
+                    queue.detach(call->first, call->second);
+                    queue.outgoing.erase(call);
+                    return reply_status(conn, st::INSUFFICIENT_RESOURCES);
+                }
                 queue.waiting = r.msg.cookie;
                 waiting = true;
             }
@@ -715,6 +738,7 @@ void Server::handle_queue(Conn& conn, BufIn& in, NtSession& session, const std::
             break;
         case QueueOp::Peek:
         case QueueOp::Get:
+            queue.last_pump = Clock::now();
             if (!(r.flags >> 16) || ((r.flags >> 16) & sent)) result = queue.take_sent(msg, event);
             if (!result) result = queue.take(r, msg, session.windows, [&](PostedMessage& generated) {
                 if (auto display = displays.find(session.id); display != displays.end())

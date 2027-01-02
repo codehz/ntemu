@@ -41,6 +41,9 @@ struct QueueRequest {
     static constexpr u32 menu_loop = 2; // Get: leave already targeted outside presses for the caller.
     // Send: async requests don't wait in PollSend. Values match ISMEX_*.
     static constexpr u32 notify = 2, callback = 4;
+    // PollSend: low bits are SMTO_*; resolve expiry atomically with a racing reply.
+    static constexpr u32 block = 1, abort_hung = 2, extend_responsive = 8, error_on_exit = 0x20;
+    static constexpr u32 expired = 0x100, cancel = 0x200;
     QueueOp op;
     u32 tid = 0, first = 0, last = 0, flags = 0;
     PostedMessage msg{};
