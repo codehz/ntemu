@@ -99,7 +99,7 @@ struct TemporaryFds {
 
 pid_t spawn_host(pid_t parent, uint64_t boot, uint64_t pid, uint64_t auth, const char* role,
                  const std::string& root, int log, int input, int output, int error, int environment, int diagnostic) {
-    HostBootstrap data{parent, boot, pid, auth, log, {}, {}, {}};
+    HostBootstrap data{parent, boot, pid, auth, log, {}, {}};
     if (!role) role = "";
     size_t length = strnlen(role, sizeof(data.role));
     if (length == sizeof(data.role) || root.size() >= sizeof(data.root)) {

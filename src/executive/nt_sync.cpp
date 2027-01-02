@@ -19,6 +19,7 @@
 #include "console.hpp"
 #include "fs.hpp"
 #include "kernel_client.hpp"
+#include "wire/condrv.hpp"
 #include "log.hpp"
 #include "key_security.hpp"
 #include "ntsync.hpp"
@@ -106,7 +107,7 @@ static NTSTATUS wait_handles(Call& c, const u64* hs, u32 count, bool all, bool a
                 // The console input wait object belongs to conhost. Never set
                 // it on completion of a local file operation.
                 proto::BufOut q;
-                q.w32(6);
+                q.w32(condrv::InputEvent);
                 q.wbytes(file.con_sock);
                 auto event = std::make_shared<Event>();
                 auto status = client().console_request(q, -1, &event->sync_fd).r32();

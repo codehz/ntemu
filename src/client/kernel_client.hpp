@@ -198,6 +198,7 @@ public:
     bool spawn_console(const std::string& sock, proto::ConsoleMode mode, std::string& error);
     proto::BufIn console_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr);
     NTSTATUS get_console(u64 pid, std::string& sock);
+    NTSTATUS console_host_pid(u64 object, u64& pid);
     ThreadInfo open_thread(u64 pid, u64 tid);
     // Returns true if this was the last live thread of its process.
     bool terminate_thread(u64 thread_objid, NTSTATUS status);

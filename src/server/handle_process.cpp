@@ -888,18 +888,18 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 default_dacl = issued.default_dacl;
             }
             bool refs_ok = true;
+            std::set<u64> slots;
             for (auto& h : inh) {
+                if (!h.handle || (h.handle & 3) || h.handle >= 0x80000000 || !slots.insert(h.handle).second) {
+                    refs_ok = false;
+                    break;
+                }
                 if (h.kind == 0) {
                     if (!h.objid || !ss.holds_ref(conn.pid, h.objid) || !ss.find_object(h.objid)) {
                         refs_ok = false;
                         break;
                     }
-                } else if (h.kind == 1) {
-                    if (h.con_kind == 0 || h.console_sock.empty()) {
-                        refs_ok = false;
-                        break;
-                    }
-                } else if (h.kind != 2) {
+                } else if (h.kind != 1 && (h.kind != 2 || h.objid)) {
                     refs_ok = false;
                     break;
                 }
@@ -996,6 +996,12 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, sync_status(-errno));
                 break;
             }
+            // Reserve before launch. From here on, even a failed spawn goes
+            // through cleanup_process, including children that never Connect.
+            if (!inherit_console(conn.pid, *p, console.socket, inh)) {
+                ::close(notification);
+                return reply_status(conn, st::INVALID_HANDLE);
+            }
             u64 proc_obj = ss.add_object(p);
             u64 thread_obj = ss.add_object(t);
             ps->proc_obj = proc_obj;
@@ -1035,6 +1041,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             ps->inherited = inh;
             for (const auto& h : inh) {
+                if (h.kind != 0) continue;
                 auto obj = ss.find_object(h.objid);
                 if (obj && transferable_type(obj->type))
                     ps->transfers.inherit(h.handle, {h.objid, h.access, h.attributes});

@@ -356,6 +356,7 @@ struct ProcState {
     u32 boot_console_flags = 0;
     u32 boot_console_group = 0;
     std::string live_console;
+    std::string attach_console_key; // Session-checked target of an explicit AttachConsole
     u64 boot_std[3] = {};
     bool ready = false;
     int ready_fd = -1;

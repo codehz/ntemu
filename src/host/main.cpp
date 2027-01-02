@@ -93,7 +93,6 @@ int main(int argc, char** argv) {
         HostBootstrap info;
         if (!read_bootstrap(info)) return 70;
         host_boot_id = info.boot;
-        if (info.console[0]) return 70;
         // VT-only roles reuse the guest error, environment and diagnostic
         // slots for input, output and resize. Never log into those pipes.
         if (!std::strcmp(info.role, "vt-tty") || !std::strcmp(info.role, "vt-handoff")) {

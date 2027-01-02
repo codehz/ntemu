@@ -126,7 +126,8 @@ NTSTATUS enqueue(const File& target, Function fn, std::span<const u8> input,
     }
     auto r = client().console_request(q, data.value, &notify);
     auto status = r.r32();
-    if (!ok(status)) return status;
+    if (!r.ok) return st::UNSUCCESSFUL;
+    if (!ok(status) || fn == Function::Close) return status;
     id = r.r64();
     return r.ok ? status : st::UNSUCCESSFUL;
 }
@@ -139,7 +140,7 @@ NTSTATUS submit(const File& target, Function fn, std::span<const u8> input, std:
     {
         Fd notify;
         auto s = enqueue(target, fn, input, output, id, notify.value);
-        if (!ok(s)) return s;
+        if (!ok(s) || fn == Function::Close) return s;
         s = wait_ready(notify.value, -1);
         if (!ok(s)) return s;
     }

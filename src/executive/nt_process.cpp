@@ -20,6 +20,12 @@
 
 namespace nt {
 
+static NTSTATUS console_host(const Process& p, u64 buf, u32 len, u32* ret) {
+    u64 pid = 0;
+    auto status = client().console_host_pid(p.server_obj, pid);
+    return ok(status) ? put_fixed(buf, len, ret, pid) : status;
+}
+
 NTSYS(NtQueryInformationProcess) {
     if (!is_self_process(c.arg(0))) {
         std::shared_ptr<Object> o = c.arg(0) == kCurrentProcess ? process_ref() : handles().get(c.arg(0));
@@ -53,6 +59,7 @@ NTSYS(NtQueryInformationProcess) {
                 if (dos.rfind(u"\\??\\", 0) == 0) dos = dos.substr(4);
                 return put_ustring_info(buf, len, ret, dos);
             }
+            case 0x31: return console_host(*p, buf, len, ret);
             case 0x3C: return put_ustring_info(buf, len, ret, p->command_line);  // ProcessCommandLineInformation
             case 0x3D: return put_fixed<u8>(buf, len, ret, 0); // ProcessProtectionInformation: unprotected
             default: return st::INVALID_INFO_CLASS;
@@ -126,7 +133,7 @@ NTSYS(NtQueryInformationProcess) {
             return put_ustring_info(buf, len, ret, dos);
         }
         case 0x2D: return put_fixed<u32>(buf, len, ret, 0);
-        case 0x31: return put_fixed<u64>(buf, len, ret, 0);  // ProcessConsoleHostProcess
+        case 0x31: return console_host(p, buf, len, ret);
         case 0x33: {  // ProcessHandleInformation
             auto all = handles().snapshot();
             u64 need = 16 + 40 * all.size();

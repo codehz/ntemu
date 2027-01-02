@@ -59,6 +59,10 @@ struct Server {
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
     void spawn_console(Conn&, BufIn&, int);
     std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
+    u64 next_console_endpoint = 1;
+    bool inherit_console(u64 parent, const Process& child, const std::string& key,
+                         const std::vector<InheritedHandle>& handles);
+    u64 console_host_pid(u64 pid) const;
     NTSTATUS launch_conhost(Conn&, const std::string& key, int log, int trace, u64& pid,
                             proto::ConsoleMode mode, const int* tty);
     NTSTATUS create_console(Conn&, const std::string&, int log, int trace, proto::ConsoleMode, const int*, int& ready);

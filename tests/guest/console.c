@@ -12,6 +12,9 @@ __declspec(dllimport) DWORD GetConsoleProcessList(DWORD*, DWORD);
 __declspec(dllimport) BOOL FreeConsole(void);
 __declspec(dllimport) BOOL AllocConsole(void);
 __declspec(dllimport) BOOL AttachConsole(DWORD);
+__declspec(dllimport) HANDLE CreateConsoleScreenBuffer(DWORD, DWORD, void*, DWORD, void*);
+__declspec(dllimport) BOOL WriteConsoleOutputCharacterW(HANDLE, const WORD*, DWORD, DWORD, DWORD*);
+__declspec(dllimport) BOOL ReadConsoleOutputCharacterW(HANDLE, WORD*, DWORD, DWORD, DWORD*);
 
 static void members(DWORD count) {
     DWORD ids[3] = {0, 0, 0x76543210};
@@ -133,12 +136,18 @@ void mainCRTStartup(void) {
             CHECK(WriteFile(out, "o", 1, &n, 0) && n == 1);
             CHECK(WriteFile(GetStdHandle((DWORD)-12), "e", 1, &n, 0) && n == 1);
             break;
-        case 'p':
+        case 'p': {
             CHECK(SetConsoleOutputCP(65001));
-            CloseHandle(start(L"g", 0));
+            struct { DWORD size; void* sd; BOOL inherit; } sa = {sizeof(sa), 0, 1};
+            HANDLE buffer = CreateConsoleScreenBuffer(0xc0000000u, 3, &sa, 1, 0);
+            CHECK(buffer != INVALID_HANDLE_VALUE);
+            CHECK(WriteConsoleOutputCharacterW(buffer, L"X", 1, 0, &n) && n == 1);
+            CloseHandle(start_image("console.exe", L"g", 0, buffer));
+            CloseHandle(buffer);
             CHECK(WaitForSingleObject(gate('R', 0), 3000) == WAIT_OBJECT_0);
             break;
-        case 'g':
+        }
+        case 'g': {
             CHECK(GetConsoleOutputCP() == 65001);
             members(2);
             CHECK(SetEvent(gate('R', 0)));
@@ -146,8 +155,23 @@ void mainCRTStartup(void) {
             CHECK(GetConsoleOutputCP() == 65001);
             members(1);
             CHECK(SetConsoleOutputCP(936) && GetConsoleOutputCP() == 936);
+            // The non-active buffer must survive both local alias and parent close.
+            WORD cell, tag[9];
+            HANDLE alias;
+            CHECK(DuplicateHandle(GetCurrentProcess(), out, GetCurrentProcess(), &alias, 0, 0, 2));
+            CloseHandle(out);
+            CHECK(ReadConsoleOutputCharacterW(alias, &cell, 1, 0, &n) && n == 1 && cell == 'X');
+            CloseHandle(alias);
+            CHECK(GetEnvironmentVariableW(L"CONSOLE_TAG", tag, 9) == 8);
+            DWORD supervisor = 0;
+            for (int i = 7; i >= 0; --i)
+                supervisor = supervisor * 16 + (tag[i] <= '9' ? tag[i] - '0' : tag[i] - 'a' + 10);
+            CHECK(FreeConsole() && AttachConsole(supervisor));
+            members(2);
+            CHECK(FreeConsole());
             CHECK(SetEvent(gate('D', 0)));
             break;
+        }
         default: ExitProcess(99);
         }
         ExitProcess(0);

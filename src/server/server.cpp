@@ -232,6 +232,18 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::UserObject:
             if (in_fd >= 0) ::close(in_fd);
             return handle_user(conn, in);
+        case Op::ConsoleHostPid: {
+            if (in_fd >= 0) ::close(in_fd);
+            auto object = in.r64();
+            if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
+            NTSTATUS status;
+            auto proc = lookup_held(conn, object, ObjType::Process, status);
+            if (!proc) return reply_status(conn, status);
+            BufOut out;
+            out.w32(st::SUCCESS);
+            out.w64(console_host_pid(static_cast<Process&>(*proc).pid));
+            return reply(conn, out);
+        }
         case Op::GetConsole: {
             if (in_fd >= 0) ::close(in_fd);
             auto caller = ss.procs.find(conn.pid);
@@ -248,6 +260,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             if (!ps.system_kind.empty() || services.contains(pid)) return reply_status(conn, st::ACCESS_DENIED);
             if (ps.proc->session_id != caller->second->proc->session_id) return reply_status(conn, st::ACCESS_DENIED);
             if (ps.live_console.empty()) return reply_status(conn, st::INVALID_HANDLE);
+            caller->second->attach_console_key = ps.live_console;
             BufOut out;
             out.w32(st::SUCCESS);
             out.wbytes(ps.live_console);

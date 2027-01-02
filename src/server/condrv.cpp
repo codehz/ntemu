@@ -2,6 +2,8 @@
 #include "console.hpp"
 #include "wire/condrv.hpp"
 #include "condrv_queue.hpp"
+#include <deque>
+#include <optional>
 #include <sys/eventfd.h>
 
 namespace nt::server {
@@ -16,6 +18,15 @@ struct ConsoleDevice {
     struct Pending {
         u64 pid;
         Function fn;
+        u64 endpoint;
+        ConKind kind;
+        int notify; // borrowed from queue until completion or cancellation
+        bool issued = false;
+    };
+    struct Endpoint {
+        u64 cookie;
+        ConKind kind;
+        std::set<u64> holders; // aliases share a File and one last-slot Close
     };
     u64 host = 0, owner = 0;
     u32 session = 0;
@@ -24,8 +35,15 @@ struct ConsoleDevice {
     ConDrvQueue queue;
     std::map<u64, Member> members;
     std::map<u64, Pending> pending;
-    std::map<u64, std::pair<u64, u64>> endpoints; // endpoint -> owning client and opaque cookie
-    u64 next_endpoint = 1;
+    // Issued allocations can still return cookies after the client goes away.
+    std::map<u64, std::pair<Function, u64>> abandoned;
+    std::set<u64> cancelled_io;
+    std::set<u64> delayed_disconnect;
+    std::map<u64, Endpoint> endpoints;
+    std::set<u64> starting;
+    std::optional<u64> last_process;
+    bool connected = false;
+    std::deque<condrv::Descriptor> cleanup;
     int ready = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     void signal() {
         if (ready < 0) return;
@@ -35,39 +53,142 @@ struct ConsoleDevice {
     }
     ~ConsoleDevice() { signal(); }
 
-    void release(u64 pid) {
-        auto m = members.find(pid);
-        if (m == members.end()) return;
-        auto process = m->second.cookies.process;
-        for (auto it = endpoints.begin(); it != endpoints.end();) {
-            if (it->second.first != pid) { ++it; continue; }
-            queue.push({0, process, it->second.second, Function::Close, 0, 0, 0}, {}, {}, -1);
-            it = endpoints.erase(it);
+    // Keep Close before Disconnect even when the request queue is full.
+    void flush() {
+        while (!cleanup.empty() && queue.push(cleanup.front(), {}, {}, -1)) cleanup.pop_front();
+    }
+    void retire(u64 process, u64 cookie, Function fn) {
+        if (fn == Function::Disconnect) {
+            for (auto& [id, job] : abandoned) {
+                if (job.first == Function::Create && job.second == process) {
+                    delayed_disconnect.insert(process);
+                    return;
+                }
+            }
         }
-        members.erase(m);
-        queue.push({0, process, 0, Function::Disconnect, 0, 0, 0}, {}, {}, -1);
+        cleanup.push_back({0, process, cookie, fn, 0, 0, 0});
+        flush();
+    }
+    void reap(u64 id, Function fn, u64 process) {
+        NTSTATUS status;
+        u64 info;
+        std::vector<u8> data;
+        if (!queue.take(id, status, info, data) || !ok(status)) return;
+        if (fn == Function::Create) retire(process, info, Function::Close);
+        if (fn == Function::Connect && info == sizeof(condrv::Connection)) {
+            condrv::Connection c;
+            std::memcpy(&c, data.data(), sizeof(c));
+            retire(c.process, 0, Function::Disconnect);
+        }
+    }
+    void cancel(u64 pid, u64 endpoint = 0) {
+        std::erase_if(pending, [&](auto& item) {
+            auto& [id, p] = item;
+            if (p.pid != pid || (endpoint && p.endpoint != endpoint)) return false;
+            // Closing the queue's eventfd alone doesn't wake SCM_RIGHTS copies.
+            if (p.notify >= 0) {
+                while (::eventfd_write(p.notify, 1) < 0 && errno == EINTR) {}
+            }
+            if (p.issued && (p.fn == Function::Create || p.fn == Function::Connect)) {
+                u64 process = p.fn == Function::Create ? members.at(pid).cookies.process : 0;
+                if (p.notify < 0) reap(id, p.fn, process);
+                else abandoned.emplace(id, std::pair{p.fn, process});
+            } else {
+                // ReadIo may piggyback completion of an already issued read.
+                // Free its buffers now, but accept the host's late completion.
+                if (p.issued && p.notify >= 0) cancelled_io.insert(id);
+                queue.cancel(id);
+            }
+            return true;
+        });
+        flush();
+    }
+    void drop(u64 pid, u64 id) {
+        auto& e = endpoints.at(id);
+        if (!e.holders.erase(pid) || !e.holders.empty()) return;
+        auto m = members.find(pid);
+        auto process = m != members.end() ? m->second.cookies.process :
+                       last_process.value_or(members.empty() ? 0 : members.begin()->second.cookies.process);
+        retire(process, e.cookie, Function::Close);
+        endpoints.erase(id);
+    }
+    void finish_start(u64 pid) {
+        starting.erase(pid);
+        // The real host exits on its last Disconnect. Keep that cookie alive
+        // across the gap between launch and the child's KernelBase Connect.
+        if (last_process && (!members.empty() || starting.empty())) {
+            retire(*last_process, 0, Function::Disconnect);
+            last_process.reset();
+        }
+    }
+    void release(u64 pid) {
+        cancel(pid);
+        if (!members.contains(pid) && !starting.contains(pid)) return;
+        for (auto it = endpoints.begin(); it != endpoints.end();) {
+            auto id = (it++)->first;
+            drop(pid, id);
+        }
+        auto m = members.find(pid);
+        if (m != members.end()) {
+            last_process = m->second.cookies.process;
+            members.erase(m);
+        }
+        finish_start(pid);
+    }
+    void stop_unconnected() {
+        if (!owner && !connected && starting.empty() && pending.empty() && abandoned.empty()) queue.disconnect();
     }
 };
+
+bool Server::inherit_console(u64 parent, const Process& child, const std::string& key,
+                             const std::vector<InheritedHandle>& handles) {
+    if (key.empty()) return std::none_of(handles.begin(), handles.end(), [](auto& h) { return h.kind == 1; });
+    auto it = console_devices.find(key);
+    if (it == console_devices.end()) return false;
+    auto& device = *it->second;
+    bool attached = device.members.contains(parent);
+    if (device.session != child.session_id || (!attached && device.owner != parent)) return false;
+    for (const auto& h : handles) {
+        if (h.kind != 1) continue;
+        auto kind = static_cast<ConKind>(h.con_kind);
+        if (!attached || h.console_sock != key || kind == ConKind::None || kind == ConKind::Server ||
+            kind > ConKind::CurrentOut) return false;
+        if (!h.objid) {
+            if (kind == ConKind::CurrentIn || kind == ConKind::CurrentOut) return false;
+            continue;
+        }
+        auto e = device.endpoints.find(h.objid);
+        if (e == device.endpoints.end() || e->second.kind != kind || !e->second.holders.contains(parent))
+            return false;
+    }
+    device.starting.insert(child.pid);
+    if (!attached) device.owner = 0; // hand off a newly allocated child console
+    for (const auto& h : handles)
+        if (h.kind == 1 && h.objid) device.endpoints.at(h.objid).holders.insert(child.pid);
+    return true;
+}
+
+u64 Server::console_host_pid(u64 pid) const {
+    for (const auto& [key, device] : console_devices)
+        if (device->members.contains(pid)) return device->host;
+    return 0;
+}
 
 void Server::disconnect_console(u64 pid) {
     for (auto it = console_devices.begin(); it != console_devices.end();) {
         auto& device = *it->second;
         if (device.host == pid) {
             device.queue.disconnect();
-            for (auto& [member, entry] : device.members) {
-                auto p = ss.procs.find(member);
-                if (p != ss.procs.end() && p->second->live_console == it->first) p->second->live_console.clear();
+            for (auto& [id, p] : ss.procs) {
+                if (p->live_console == it->first) p->live_console.clear();
+                if (p->attach_console_key == it->first) p->attach_console_key.clear();
             }
             it = console_devices.erase(it);
             continue;
         }
-        std::erase_if(device.pending, [&](auto& item) {
-            if (item.second.pid != pid) return false;
-            device.queue.cancel(item.first);
-            return true;
-        });
-        if (device.owner == pid && device.members.empty()) device.queue.disconnect();
         device.release(pid);
+        if (device.owner == pid) device.owner = 0;
+        device.stop_unconnected();
         ++it;
     }
 }
@@ -126,7 +247,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
     auto& ps = *caller->second;
     auto session = ps.proc->session_id;
     BufOut out;
-    if (code == 3) {
+    if (code == EndTask) {
         auto target = in.r64();
         auto event = in.r32(), flags = in.r32();
         auto source = in.r64();
@@ -167,48 +288,66 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         out.w64(device.host);
         return reply(conn, out);
     }
-    if (code == 4 && valid() && attached && fd >= 0 && member->second.control < 0) {
+    if (code == RegisterControl && valid() && attached && fd >= 0 && member->second.control < 0) {
         member->second.control = fd;
         received.fd = -1;
         return reply_status(conn, st::SUCCESS);
     }
-    if (code == 5 && valid() && attached) {
+    if (code == Detach && valid() && (attached || device.starting.contains(conn.pid))) {
         device.release(conn.pid);
-        ps.live_console.clear();
+        device.stop_unconnected();
+        if (ps.live_console == key) ps.live_console.clear();
+        ps.attach_console_key.clear();
         return reply_status(conn, st::SUCCESS);
     }
-    if (code == 6 && valid() && attached && device.input_event) {
+    if (code == InputEvent && valid() && attached && device.input_event) {
         out.w32(st::SUCCESS);
         return reply(conn, out, device.input_event->sync_fd);
     }
     if (code == Submit) {
         auto fn = static_cast<Function>(in.r32());
-        auto kind = static_cast<ConKind>(in.r32());
+        auto raw_kind = in.r32();
+        if (raw_kind > static_cast<u32>(ConKind::CurrentOut)) return reply_status(conn, st::INVALID_HANDLE);
+        auto kind = static_cast<ConKind>(raw_kind);
         auto endpoint = in.r64();
         Descriptor d{};
         d.function = fn;
         if (fn == Function::Connect) {
-            if (attached || !ps.live_console.empty() || conn.pid == device.host ||
-                (device.owner != conn.pid && ps.boot_console != key && ps.parent_pid != device.owner &&
-                 !device.members.contains(ps.parent_pid))) return reply_status(conn, st::ACCESS_DENIED);
+            if (endpoint || kind != ConKind::Connect || attached || !ps.live_console.empty() || conn.pid == device.host ||
+                (device.owner != conn.pid && !device.starting.contains(conn.pid) && ps.attach_console_key != key))
+                return reply_status(conn, st::ACCESS_DENIED);
+            if (!ps.boot_console.empty() && ps.boot_console != key &&
+                console_devices.contains(ps.boot_console) && console_devices.at(ps.boot_console)->starting.contains(conn.pid))
+                return reply_status(conn, st::ACCESS_DENIED);
+            for (auto& [name, other] : console_devices)
+                for (auto& [id, p] : other->pending)
+                    if (p.pid == conn.pid && p.fn == Function::Connect) return reply_status(conn, st::ACCESS_DENIED);
             d.process = conn.pid;
             d.object = conn.tid;
         } else {
-            if (!attached || fn < Function::Disconnect || fn > Function::User)
+            if ((!attached && !(fn == Function::Close && device.starting.contains(conn.pid))) ||
+                fn < Function::Create || fn > Function::User || (fn == Function::Create && endpoint))
                 return reply_status(conn, st::INVALID_HANDLE);
-            const auto& c = member->second.cookies;
+            Connection c = attached ? member->second.cookies : Connection{};
             d.process = c.process;
             if (endpoint) {
                 auto e = device.endpoints.find(endpoint);
-                if (e == device.endpoints.end() || e->second.first != conn.pid)
+                if (e == device.endpoints.end() || !e->second.holders.contains(conn.pid) || e->second.kind != kind)
                     return reply_status(conn, st::INVALID_HANDLE);
-                d.object = e->second.second;
-            } else if (kind == ConKind::Input || kind == ConKind::CurrentIn) d.object = c.input;
-            else if (kind == ConKind::Output || kind == ConKind::CurrentOut) d.object = c.output;
+                d.object = e->second.cookie;
+            } else if (fn != Function::Create && (kind == ConKind::Input || kind == ConKind::CurrentIn)) d.object = c.input;
+            else if (fn != Function::Create && (kind == ConKind::Output || kind == ConKind::CurrentOut)) d.object = c.output;
             if (fn == Function::Close && !endpoint) return reply_status(conn, st::INVALID_HANDLE);
         }
         std::vector<u8> input, output;
         if (!load_transfer(in, fd, input, output)) return reply_status(conn, st::INVALID_PARAMETER);
+        if (fn == Function::Close) {
+            if (!input.empty() || !output.empty()) return reply_status(conn, st::INVALID_PARAMETER);
+            device.cancel(conn.pid, endpoint);
+            device.drop(conn.pid, endpoint);
+            // Local reference release is synchronous; host teardown is not.
+            return reply_status(conn, st::SUCCESS);
+        }
         if (fn == Function::Connect) {
             if (input.size() != 0x53c || !output.empty()) return reply_status(conn, st::INVALID_PARAMETER);
             if (device.hidden && device.members.empty()) input[0x21] = 0;
@@ -218,8 +357,8 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
         auto id = device.queue.push(d, std::move(input), std::move(output), event);
         if (!id) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-        if (fn == Function::Close) device.endpoints.erase(endpoint);
-        device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn});
+        if (fn == Function::Connect) ps.attach_console_key.clear();
+        device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn, endpoint, kind, event});
         out.w32(st::SUCCESS);
         out.w64(id);
         return reply(conn, out, event);
@@ -234,18 +373,23 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         std::vector<u8> data;
         if (!device.queue.take(id, status, info, data)) return reply_status(conn, st::INVALID_PARAMETER);
         auto fn = p->second.fn;
+        auto kind = p->second.kind;
+        device.flush();
         device.pending.erase(p);
         if (fn == Function::Connect) {
             if (ok(status)) {
                 if (info != sizeof(Connection)) return reply_status(conn, st::INVALID_PARAMETER);
                 std::memcpy(&device.members[conn.pid].cookies, data.data(), sizeof(Connection));
                 ps.live_console = key;
+                device.connected = true;
+                if (device.owner == conn.pid) device.owner = 0;
+                device.finish_start(conn.pid);
             }
             data.clear();
             info = 0;
         } else if (fn == Function::Create && ok(status)) {
-            auto endpoint = device.next_endpoint++;
-            device.endpoints.emplace(endpoint, std::pair{conn.pid, info});
+            auto endpoint = next_console_endpoint++;
+            device.endpoints.emplace(endpoint, ConsoleDevice::Endpoint{info, kind, {conn.pid}});
             info = endpoint;
         }
         out.w32(status);
@@ -279,6 +423,12 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         out.b.resize(sizeof(u32) + size);
         u64 count = 0;
         auto s = device.queue.read(std::span(out.b).subspan(sizeof(u32)), count);
+        if (count >= sizeof(Descriptor)) {
+            Descriptor d;
+            std::memcpy(&d, out.b.data() + sizeof(u32), sizeof(d));
+            auto p = device.pending.find(d.id);
+            if (p != device.pending.end()) p->second.issued = true;
+        }
         std::memcpy(out.b.data(), &s, sizeof(s));
         out.b.resize(sizeof(u32) + count);
         return reply(conn, out, s == st::PENDING ? device.queue.event_fd() : -1);
@@ -291,8 +441,20 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         c.write.offset = in.r32();
         c.write.size = in.r32();
         if (!in.ok || in.n - in.at != c.write.size) return reply_status(conn, st::INVALID_PARAMETER);
+        if (device.cancelled_io.erase(c.id)) return reply_status(conn, st::SUCCESS);
         auto status = device.queue.complete(c, {in.p + in.at, c.write.size});
-        if (ok(status) && !device.pending.contains(c.id)) device.queue.cancel(c.id);
+        if (ok(status)) {
+            auto p = device.pending.find(c.id);
+            if (p != device.pending.end()) p->second.notify = -1;
+            else if (auto job = device.abandoned.extract(c.id)) {
+                auto [fn, process] = job.mapped();
+                device.reap(c.id, fn, process);
+                if (fn == Function::Create && device.delayed_disconnect.erase(process))
+                    device.retire(process, 0, Function::Disconnect);
+                device.stop_unconnected();
+            } else device.queue.cancel(c.id);
+            device.flush();
+        }
         return reply_status(conn, status);
     }
     if (code == ReadInput || code == WriteOutput) {

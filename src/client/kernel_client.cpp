@@ -165,6 +165,17 @@ proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd
     return BufIn(bytes);
 }
 
+NTSTATUS KernelClient::console_host_pid(u64 object, u64& pid) {
+    BufOut q;
+    q.w64(object);
+    std::span<const u8> bytes;
+    call(Op::ConsoleHostPid, q.b, bytes);
+    BufIn in(bytes);
+    auto s = in.r32();
+    if (ok(s)) pid = in.r64();
+    return in.ok ? s : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::get_console(u64 pid, std::string& sock) {
     sock.clear();
     proto::BufOut out;

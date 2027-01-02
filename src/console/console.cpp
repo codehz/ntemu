@@ -64,7 +64,7 @@ NTSTATUS watch_controls() {
     int pair[2];
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return st::INSUFFICIENT_RESOURCES;
     proto::BufOut q;
-    q.w32(4);
+    q.w32(condrv::RegisterControl);
     q.wbytes(console_key);
     auto s = client().console_request(q, pair[0]).r32();
     ::close(pair[0]);
@@ -152,7 +152,7 @@ void console_detach() {
     ++generation;
     if (auto f = connection.lock()) {
         proto::BufOut q;
-        q.w32(5);
+        q.w32(condrv::Detach);
         q.wbytes(f->con_sock);
         client().console_request(q);
     }
@@ -237,15 +237,36 @@ NTSTATUS console_open(u64 attrs, const std::u16string& path, u32 access, u32 opt
         else if (name == u"OUTPUT") kind = ConKind::Output;
         else if (name == u"CURRENTIN" || name == u"CONIN$") kind = ConKind::CurrentIn;
         else if (name == u"CURRENTOUT" || name == u"CONOUT$" || name == u"CONERR$") kind = ConKind::CurrentOut;
+        else if (name == u"SCREENBUFFER") kind = ConKind::CurrentOut;
         else if (name == u"CONSOLE" || name == u"CON")
             kind = access & 0x40000002u ? ConKind::CurrentOut : ConKind::CurrentIn;
         else return st::OBJECT_NAME_NOT_FOUND;
         out = console_make_file(kind, console_key);
         if (kind == ConKind::CurrentIn || kind == ConKind::CurrentOut) {
             auto type = kind == ConKind::CurrentIn ? condrv::ObjectType::CurrentInput : condrv::ObjectType::CurrentOutput;
-            condrv::CreateObject create{type, share, access};
+            struct Packet {
+                condrv::CreateObject create;
+                u32 flags, bitmap_length, extra;
+            } packet{{type, share, access}, 0, 0, 0};
+            static_assert(sizeof(Packet) == 24);
+            size_t length = sizeof(packet.create);
+            if (name == u"SCREENBUFFER") {
+                // KernelBase passes an unnamed EA. Padding after the value is not input.
+                if (root || disposition != 2 || ea_len < 21) return st::INVALID_PARAMETER;
+                if (!AddressSpace::get().readable(ea, ea_len)) return st::ACCESS_VIOLATION;
+                auto size = *gp<u16>(ea + 6);
+                if (*gp<u32>(ea) || *gp<u16>(ea + 4) || *gp<u8>(ea + 8) || size < 12 || size > ea_len - 9)
+                    return st::INVALID_PARAMETER;
+                std::memcpy(&packet.flags, gp<void>(ea + 9), 12);
+                if (packet.bitmap_length != size - 12u) return st::INVALID_PARAMETER;
+                if (packet.flags == 2) return st::NOT_SUPPORTED; // graphics buffer mappings
+                if (packet.flags != 1 || packet.bitmap_length) return st::INVALID_PARAMETER;
+                packet.create.type = condrv::ObjectType::NewOutput;
+                length = sizeof(packet);
+                out->nt_path = u"\\Device\\ConDrv\\ScreenBuffer";
+            }
             auto s = condrv::submit(*out, condrv::Function::Create,
-                                    {reinterpret_cast<const u8*>(&create), sizeof(create)}, {}, out->con_object);
+                                    {reinterpret_cast<const u8*>(&packet), length}, {}, out->con_object);
             if (!ok(s)) return s;
         }
     }

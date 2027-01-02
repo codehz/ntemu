@@ -15,6 +15,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -334,6 +335,8 @@ static std::vector<std::u16string> default_environment() {
 
 
 static void insert_inherited_handles(const std::vector<InheritedHandle>& inherited) {
+    // HandleTable closes a File only when its last local slot disappears.
+    std::map<u64, std::shared_ptr<File>> endpoints;
     for (const auto& ih : inherited) {
         if (ih.kind == 3) {
             // Internal ConPTY launch: descriptor 2 carries the signal pipe, not stderr.
@@ -360,10 +363,16 @@ static void insert_inherited_handles(const std::vector<InheritedHandle>& inherit
             continue;
         }
         if (ih.kind == 1) {
-            auto f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_sock);
+            auto f = ih.objid ? endpoints[ih.objid] : nullptr;
+            if (!f) {
+                f = console_make_file(static_cast<ConKind>(ih.con_kind), ih.console_sock);
+                f->con_object = ih.objid;
+                f->access = ih.access;
+                if (ih.objid) endpoints[ih.objid] = f;
+            }
             if (!handles().insert_at(ih.handle, f, ih.access, ih.attributes)) {
-                LOG_TRACE("[boot] inherited console handle %llu slot occupied",
-                          (unsigned long long)ih.handle);
+                logf("fatal: inherited console slot %llu occupied", (unsigned long long)ih.handle);
+                _exit(70);
             }
             continue;
         }

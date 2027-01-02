@@ -8,6 +8,7 @@
 #include "host.hpp"
 #include "ipc.hpp"
 #include "kernel_client.hpp"
+#include "wire/condrv.hpp"
 #include "log.hpp"
 
 #include <cerrno>
@@ -195,7 +196,7 @@ void Runtime::dispatch(Peer& peer, Ipc& io) {
         else {
             auto task = csr::Capture::load<EndTask>(p + msg::Data);
             proto::BufOut q;
-            q.w32(3);
+            q.w32(condrv::EndTask);
             q.wbytes("");
             q.w64(task.target_pid);
             q.w32(task.event);

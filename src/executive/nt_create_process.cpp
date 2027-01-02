@@ -322,6 +322,7 @@ NTSYS(NtCreateUserProcess) {
                     ih.kind = 2;
                 } else if (f->dev == File::Dev::Console) {
                     ih.kind = 1;
+                    ih.objid = f->con_object;
                     ih.con_kind = f->con;
                     ih.console_sock = f->con_sock.empty() ? console_socket() : f->con_sock;
                 } else continue;
@@ -388,6 +389,10 @@ NTSYS(NtCreateUserProcess) {
         // Inherit the parent's console.
         child_console_sock = console_socket();
     }
+    // A console file cannot be rebound to another console's stream cookies.
+    std::erase_if(inherited, [&](const InheritedHandle& h) {
+        return h.kind == 1 && (child_console_sock.empty() || h.console_sock != child_console_sock);
+    });
     // GUI and detached children have no implicit console streams.
     // STARTF_USESTDHANDLES may redirect any subset, leaving other streams NULL.
     bool explicit_std = AddressSpace::get().readable(pp, 0xA8) && (*gp<u32>(pp + 0xA4) & 0x100);
@@ -407,7 +412,10 @@ NTSYS(NtCreateUserProcess) {
                 if (pe.obj->type == ObjType::File) {
                     auto pf = std::static_pointer_cast<File>(pe.obj);
                     if (pf->dev == File::Dev::Console) {
-                        std_want[i] = i == 0 ? 1 : 2;
+                        bool passed = std::any_of(inherited.begin(), inherited.end(), [&](const auto& h) {
+                            return h.kind == 1 && h.handle == ph;
+                        });
+                        std_want[i] = passed ? ph : (i == 0 ? 1 : 2);
                         continue;
                     }
                 }
