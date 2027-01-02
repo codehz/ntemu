@@ -58,6 +58,9 @@ int mouse_target(NtSession& session, const WindowInfo*& target, i32 x, i32 y) {
             // Button's BS_GROUPBOX returns HTTRANSPARENT. Its contents are
             // later siblings in dialog order, not children of the frame.
             if (child->atom == 0xc000 && (child->style & 0xf) == 7) continue;
+            // Plain Static labels also return HTTRANSPARENT. A label can
+            // extend into an Edit's text area; SS_NOTIFY opts into clicks.
+            if (child->atom == 0xc002 && !(child->style & 0x100)) continue;
             auto rect = session.user_table->screen_rect(hwnd);
             if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) continue;
             target = child;
