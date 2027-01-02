@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "abi/condrv.hpp"
 #include "boot.hpp"
 #include "conproto.hpp"
 #include "fs.hpp"
@@ -405,7 +406,7 @@ NTSTATUS console_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 outp, u32 out_
     info = 0;
     proto::BufOut o;
     o.w32(code);
-    if (code == 0x500023) {  // IOCTL_CONDRV_GET_SERVER_PID
+    if (code == condrv::GetServerPid) {
         o.w64(0);
         o.wbytes(std::string());
         o.w32(0);
@@ -420,14 +421,23 @@ NTSTATUS console_ioctl(File& f, u32 code, u64 in, u32 in_len, u64 outp, u32 out_
         }
         return st::PIPE_DISCONNECTED;
     }
-    if (code == 0x500016) {  // IOCTL_CONDRV_ISSUE_USER_IO: CD_USER_DEFINED_IO buffers
-        if (in_len < 16) return st::INVALID_PARAMETER;
-        u64 client = *gp<u64>(in);
-        u32 nin = *gp<u32>(in + 8), nout = *gp<u32>(in + 12);
-        if (!nin || 16 + 16ull * (u64{nin} + nout) > in_len) return st::INVALID_PARAMETER;
-        auto buf = [&](u32 i) { return std::pair<u64, u64>(*gp<u64>(in + 24 + 16ull * i), *gp<u64>(in + 16 + 16ull * i)); };
+    if (code == condrv::IssueUserIo) {
+        if (in_len < sizeof(condrv::UserIo)) return st::INVALID_PARAMETER;
+        if (!AddressSpace::get().readable(in, in_len)) return st::ACCESS_VIOLATION;
+        condrv::UserIo io;
+        std::memcpy(&io, gp<void>(in), sizeof(io));
+        const u64 client = io.handle;
+        const u32 nin = io.inputs, nout = io.outputs;
+        if (!nin || u64{nin} + nout > (in_len - sizeof(io)) / sizeof(condrv::Buffer))
+            return st::INVALID_PARAMETER;
+        auto buf = [&](u32 i) {
+            condrv::Buffer b;
+            std::memcpy(&b, gp<void>(in + sizeof(io) + i * sizeof(b)), sizeof(b));
+            return std::pair{b.data, b.size};
+        };
         auto [hdr, hdr_len] = buf(0);
         if (hdr_len < 8) return st::INVALID_PARAMETER;
+        if (!AddressSpace::get().readable(hdr, hdr_len)) return st::ACCESS_VIOLATION;
         File* target = &f;
         HandleEntry entry;
         const u32 api = *gp<u32>(hdr);
