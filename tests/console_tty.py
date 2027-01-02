@@ -1,30 +1,109 @@
 import errno
 import os
 from pathlib import Path
+import re
 import select
+import signal
 import subprocess
 import sys
+import termios
 import time
 
 
-def exercise(proc, master):
+class Screen:
+    """Only ASCII cells and cursor operations used by this non-wrapping probe."""
+
+    def __init__(self, master):
+        self.master = master
+        self.rows = []
+        self.x = self.y = 0
+        self.visible = True
+        self.pending = b''
+        self.resize(84, 24)
+
+    def resize(self, width, height):
+        termios.tcsetwinsize(self.master, (height, width))
+        self.width = width
+        self.rows = [row.ljust(width) for row in self.rows] + [' ' * width] * (height - len(self.rows))
+
+    def feed(self, chunk, send):
+        # Keep incomplete CSI and OSC (title) sequences across PTY reads.
+        data = self.pending + chunk
+        i = 0
+        while i < len(data):
+            c = data[i]
+            if c == 27:
+                match = re.match(rb'\x1b(?:\] .*? (?:\x07|\x1b\\)|\[ ([0-?]*) [ -/]* ([@-~])|[^\[\]])',
+                                 data[i:], re.X | re.S)
+                if not match:
+                    break
+                if match[1] is not None:
+                    self.csi(match[1], match[2], send)
+                i += match.end()
+                continue
+            if c == 13:
+                self.x = 0
+            elif c == 10:
+                self.y = min(self.y + 1, len(self.rows) - 1)
+            elif c == 8:
+                self.x = max(0, self.x - 1)
+            elif 32 <= c < 127:
+                row = self.rows[self.y]
+                self.rows[self.y] = row[:self.x] + chr(c) + row[self.x + 1:]
+                self.x = min(self.x + 1, self.width - 1)
+            i += 1
+        self.pending = data[i:]
+
+    def csi(self, args, op, send):
+        if args == b'?25' and op in (b'h', b'l'):
+            self.visible = op == b'h'
+        elif args == b'6' and op == b'n':
+            send(f'\x1b[{self.y + 1};{self.x + 1}R'.encode())
+        elif op in b'HfABCDGXKJ' and re.fullmatch(rb'[0-9;]*', args):
+            params = [int(p or 0) for p in args.split(b';')] + [0]
+            n = params[0] or 1
+            if op in b'Hf':
+                self.y, self.x = n - 1, (params[1] or 1) - 1
+            elif op == b'G':
+                self.x = n - 1
+            elif op in b'AB':
+                self.y += n if op == b'B' else -n
+            elif op in b'CD':
+                self.x += n if op == b'C' else -n
+            elif op == b'X':
+                row = self.rows[self.y]
+                end = min(self.width, self.x + n)
+                self.rows[self.y] = row[:self.x].ljust(end) + row[end:]
+            elif op == b'K' or (op == b'J' and params[0] <= 2):
+                start, end = (self.x if not params[0] else 0), (self.x + 1 if params[0] == 1 else self.width)
+                row = self.rows[self.y]
+                self.rows[self.y] = row[:start].ljust(end) + row[end:]
+                if op == b'J':
+                    for y in range(len(self.rows)):
+                        if (y < self.y and params[0] != 0) or (y > self.y and params[0] != 1):
+                            self.rows[y] = ' ' * self.width
+            self.x = max(0, min(self.x, self.width - 1))
+            self.y = max(0, min(self.y, len(self.rows) - 1))
+
+
+def exercise(proc, master, screen):
     stderr = proc.stderr.fileno()
     streams = [master, stderr]
     data = {master: bytearray(), stderr: bytearray()}
     deadline = time.monotonic() + 20
-    query = b'\x1b[6n'
-    echo = b'z'
 
     def send(keys):
         if os.write(master, keys) != len(keys):
             raise RuntimeError('short PTY write')
 
-    def expect(fd, token):
-        while token not in data[fd]:
+    def wait(fd, description, ready_state):
+        while not ready_state():
             remaining = deadline - time.monotonic()
             ready = select.select(streams, [], [], remaining)[0] if remaining > 0 and fd in streams else []
             if not ready:
-                raise RuntimeError(f'expected {token!r}, PTY={data[master][-512:]!r}, '
+                rows = {y: row.rstrip() for y, row in enumerate(screen.rows) if row.strip()}
+                raise RuntimeError(f'expected {description}, cursor=({screen.x},{screen.y}), '
+                                   f'visible={screen.visible}, rows={rows!r}, PTY={data[master][-512:]!r}, '
                                    f'stderr={data[stderr][-512:]!r}')
             for source in ready:
                 try:
@@ -38,35 +117,55 @@ def exercise(proc, master):
                     continue
                 data[source].extend(chunk)
                 if source == master:
-                    while query in data[master]:
-                        pos = data[master].index(query)
-                        del data[master][pos:pos + len(query)]
-                        send(b'\x1b[1;1R')
-        del data[fd][:data[fd].index(token) + len(token)]
+                    del data[master][:-512]
+                    screen.feed(chunk, send)
 
-    expect(master, b'\x1b[1;1HVIEW\x1b[K')  # Both adjacent buffer cells are off screen.
-    expect(master, b'\x1b[?25l')  # Panning left the cursor outside the viewport.
-    expect(master, b'\x1b[2;2H\x1b[?25h')
-    expect(stderr, b'tty:idle\n')
+    def marker(token):
+        wait(stderr, token, lambda: token in data[stderr])
+        del data[stderr][:data[stderr].index(token) + len(token)]
+
+    def expect(rows, cursor):
+        wait(master, f'{rows!r} and visible cursor at {cursor}',
+             lambda: screen.visible and (screen.x, screen.y) == cursor and
+             all(screen.rows[y].rstrip() == text for y, text in rows.items()))
+
+    marker(b'tty:resize\n')
+    expect({1: '  VIEW', 3: '    TTY'}, (7, 3))
+    screen.resize(100, 30)
+    # start_new_session leaves the test PTY without a foreground group.
+    proc.send_signal(signal.SIGWINCH)
+    marker(b'tty:idle\n')
+    expect({26: ' ' * 90 + 'NEW'}, (93, 26))
     send(b'\x03')
-    expect(stderr, b'tty:line\n')
-    data[master][:] = data[master].replace(echo, b'')
-    send(echo)
-    expect(master, echo)  # The line editor has consumed a nonempty prefix.
+    marker(b'tty:line\n')
+    send(b'z')
+    expect({6: '  z'}, (3, 6))  # Cancel only after the editor consumed the prefix.
     send(b'\x03')
-    expect(stderr, b'tty:clean\n')
-    send(b'ok\r')
-    expect(stderr, b'tty:raw\n')
+    marker(b'tty:clean\n')
+    send(b'ox')
+    expect({8: '  ox'}, (4, 8))
+    send(b'\x7fk\x1b[D')  # Backspace, replace, move left; guest checks the committed line.
+    expect({8: '  ok'}, (3, 8))
+    send(b'\r')
+    marker(b'tty:raw\n')
     send(b'\x03')
-    expect(stderr, b'tty:done\n')
+    marker(b'tty:done\n')
     if proc.wait(timeout=3):
         raise RuntimeError(f'exit {proc.returncode}')
 
 
 def run_clients(command, fixture, gui):
+    result = subprocess.run([*command, '--env', 'CONSOLE_VIEWPORT=1', fixture],
+                            stdin=subprocess.DEVNULL, capture_output=True,
+                            start_new_session=True, timeout=15)
+    if result.returncode or b'viewport:done\n' not in result.stderr:
+        raise RuntimeError(f'viewport: exit {result.returncode}, stdout={result.stdout!r}, '
+                           f'stderr={result.stderr!r}')
+
     master, slave = os.openpty()
     try:
         try:
+            screen = Screen(master)
             result = subprocess.run([*command, gui], stdin=slave, stdout=slave,
                                     start_new_session=True, timeout=10)
             if result.returncode:
@@ -76,7 +175,7 @@ def run_clients(command, fixture, gui):
         finally:
             os.close(slave)
         try:
-            exercise(proc, master)
+            exercise(proc, master, screen)
         finally:
             if proc.poll() is None:
                 proc.kill()
