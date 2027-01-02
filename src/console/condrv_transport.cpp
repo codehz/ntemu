@@ -60,10 +60,12 @@ NTSTATUS register_server(const proto::BufOut& q) {
 // Normalize the driver's reply to the runtime layout. Like console_request,
 // the returned view is valid until this thread's next request. Never hold
 // the channel lock across the wait for a pending ReadIo.
-proto::BufIn server_request(const proto::BufOut& q, NativeCommand cmd, int* notify = nullptr) {
+proto::BufIn server_request(proto::BufOut& q, NativeCommand cmd, int* notify = nullptr, u64 source = 0) {
+    size_t payload = cmd.code == WriteOutput || cmd.code == CompleteIo ? cmd.length : 0;
     std::unique_lock lock(channel_mutex);
     if (channel.value < 0) {
         lock.unlock();
+        if (payload) q.raw(gp<void>(source), payload);
         return client().console_request(q, -1, notify);
     }
     static thread_local auto buffer = std::make_unique_for_overwrite<proto::RecvBuffer>();
@@ -71,14 +73,14 @@ proto::BufIn server_request(const proto::BufOut& q, NativeCommand cmd, int* noti
         std::memcpy(buffer->data(), &status, sizeof(status));
         return proto::BufIn(std::span(*buffer).first(sizeof(status)));
     };
-    // The runtime request already ends in the validated write bytes.
-    size_t payload = cmd.code == WriteOutput || cmd.code == CompleteIo ? cmd.length : 0;
-    iovec parts[] = {{&cmd, sizeof(cmd)}, {const_cast<u8*>(q.b.data()) + q.b.size() - payload, payload}};
+    // The kernel gathers validated conhost bytes directly into the packet.
+    iovec parts[] = {{&cmd, sizeof(cmd)}, {gp<void>(source), payload}};
     msghdr msg{};
     msg.msg_iov = parts;
     msg.msg_iovlen = 2;
     ssize_t n;
     do n = ::sendmsg(channel.value, &msg, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n < 0 && errno == EFAULT) return failure(st::ACCESS_VIOLATION);
     if (n != ssize_t(sizeof(cmd) + payload)) return failure(st::PIPE_DISCONNECTED);
 
     NativeReply reply{};
@@ -151,8 +153,7 @@ NTSTATUS transfer(const File& f, u32 code, u64 id, Transfer t, u64& info) {
         q.b.resize(prefix);
         q.w32(t.offset + done);
         q.w32(chunk);
-        if (write && chunk) q.raw(gp<void>(t.data + done), chunk);
-        auto r = server_request(q, {code, chunk, id, t.offset + done, 0, 0});
+        auto r = server_request(q, {code, chunk, id, t.offset + done, 0, 0}, nullptr, t.data + done);
         auto status = r.r32();
         if (!ok(status)) return status;
         u32 count = r.r32();
@@ -183,11 +184,9 @@ NTSTATUS complete(const File& f, Complete c) {
     }
     q.w32(w.size ? w.offset : 0);
     q.w32(w.size);
-    if (w.size) {
-        if (!AddressSpace::get().readable(w.data, w.size)) return st::ACCESS_VIOLATION;
-        q.raw(gp<void>(w.data), w.size);
-    }
-    auto r = server_request(q, {CompleteIo, w.size, c.id, w.size ? w.offset : 0, c.status, c.information});
+    if (w.size && !AddressSpace::get().readable(w.data, w.size)) return st::ACCESS_VIOLATION;
+    auto r = server_request(q, {CompleteIo, w.size, c.id, w.size ? w.offset : 0, c.status, c.information},
+                            nullptr, w.data);
     auto status = r.r32();
     return r.ok ? status : st::UNSUCCESSFUL;
 }

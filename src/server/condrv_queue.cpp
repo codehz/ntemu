@@ -38,27 +38,38 @@ ConDrvQueue::~ConDrvQueue() {
     if (ready_ >= 0) ::close(ready_);
 }
 
-u64 ConDrvQueue::push(condrv::Descriptor d, std::vector<u8> input, std::vector<u8> output, int notify) {
+u64 ConDrvQueue::push(condrv::Descriptor d, std::vector<u8> input, std::vector<u8> output, int notify,
+                      driver_io::Fd snapshot) {
     auto fail = [notify]() -> u64 {
         if (notify >= 0) ::close(notify);
         return 0;
     };
-    // Charge retained allocations, including spare capacity and untaken results.
+    // A sealed snapshot costs the same quota as resident input and output.
+    size_t charge = snapshot.value >= 0 ? size_t(d.input_size) + d.output_size : input.capacity() + output.capacity();
     if (disconnected_ || ready_ < 0 || !next_id_ || requests_.size() >= MaxRequests ||
-        input.capacity() > MaxBytes - bytes_ || output.capacity() > MaxBytes - bytes_ - input.capacity() ||
+        charge > MaxBytes - bytes_ ||
         notify < -1 || (notify >= 0 && !nonblocking(notify))) return fail();
 
     d.id = next_id_;
-    d.input_size = static_cast<u32>(input.size());
-    d.output_size = static_cast<u32>(output.size());
+    if (snapshot.value < 0) {
+        d.input_size = input.size();
+        d.output_size = output.size();
+    }
     Requests::iterator it;
     try {
-        it = requests_.emplace(d.id, Request{d, std::move(input), std::move(output), notify}).first;
+        it = requests_.try_emplace(d.id).first;
+        auto& r = it->second;
+        r.descriptor = d;
+        r.input = std::move(input);
+        r.output = std::move(output);
+        r.notify = notify;
+        r.bulk = std::move(snapshot);
+        r.charge = charge;
     } catch (const std::bad_alloc&) {
         return fail();
     }
     ++next_id_;
-    bytes_ += it->second.input.capacity() + it->second.output.capacity();
+    bytes_ += charge;
     if (next_ == requests_.end()) {
         next_ = it;
         signal_event(ready_);
@@ -88,21 +99,17 @@ NTSTATUS ConDrvQueue::read(std::span<u8> dst, u64& info) {
     return st::SUCCESS;
 }
 
-bool ConDrvQueue::prepare_native(condrv::Descriptor& descriptor, int& fd) {
+driver_io::Progress ConDrvQueue::send_head(int socket, const driver_io::Work& work) {
     auto& r = next_->second;
-    descriptor = r.descriptor;
-    size_t size = r.input.size() + r.output.size();
-    if (size && r.transfer < 0) {
-        r.transfer = ::memfd_create("condrv-work", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        auto store = [&](const std::vector<u8>& data, off_t offset) {
-            return data.empty() || ::pwrite(r.transfer, data.data(), data.size(), offset) == ssize_t(data.size());
-        };
-        if (r.transfer < 0 || ::ftruncate(r.transfer, size) ||
-            ::fcntl(r.transfer, F_ADD_SEALS, F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) ||
-            !store(r.input, 0) || !store(r.output, r.input.size())) return false;
+    auto progress = driver_io::send_work(socket, work, r.input, r.output, r.bulk.value);
+    if (progress == driver_io::Progress::Done) {
+        // Keep the logical charge through completion, not a second payload.
+        r.bulk = {};
+        std::vector<u8>().swap(r.input);
+        std::vector<u8>().swap(r.output);
+        issue_head();
     }
-    fd = r.transfer;
-    return true;
+    return progress;
 }
 
 void ConDrvQueue::issue_head() {
@@ -110,11 +117,13 @@ void ConDrvQueue::issue_head() {
     advance();
 }
 
-bool ConDrvQueue::complete_native(u64 id, NTSTATUS status, u64 info) {
-    auto* r = issued(id);
-    if (!r || (!r->output.empty() && ::pread(r->transfer, r->output.data(), r->output.size(),
-                                             r->descriptor.input_size) != ssize_t(r->output.size()))) return false;
-    finish(*r, status, info);
+bool ConDrvQueue::complete_native(driver_io::Completion completion) {
+    auto& result = completion.result;
+    auto* r = issued(result.id);
+    if (!r || result.output_size != r->descriptor.output_size) return false;
+    r->output = std::move(completion.output.bytes);
+    r->bulk = std::move(completion.output.fd);
+    finish(*r, result.status, result.information);
     return true;
 }
 
@@ -142,11 +151,12 @@ NTSTATUS ConDrvQueue::output(u64 id, u32 offset, std::span<const u8> src, u64& i
 }
 
 void ConDrvQueue::finish(Request& r, NTSTATUS status, u64 information) {
-    if (r.transfer >= 0) ::close(std::exchange(r.transfer, -1));
     r.state = State::Completed;
     r.status = status;
     r.information = information;
-    bytes_ -= r.input.capacity();
+    bytes_ -= r.charge;
+    r.charge = r.bulk.value >= 0 ? r.descriptor.output_size : r.output.capacity();
+    bytes_ += r.charge;
     std::vector<u8>().swap(r.input);
     if (r.notify >= 0) {
         signal_event(r.notify);
@@ -163,14 +173,15 @@ NTSTATUS ConDrvQueue::complete(const condrv::Complete& c, std::span<const u8> wr
     return st::SUCCESS;
 }
 
-bool ConDrvQueue::take(u64 id, NTSTATUS& status, u64& info, std::vector<u8>& output) {
+bool ConDrvQueue::take(u64 id, NTSTATUS& status, u64& info, driver_io::Payload& output) {
     auto it = requests_.find(id);
     if (it == requests_.end() || it->second.state != State::Completed) return false;
     auto& r = it->second;
     status = r.status;
     info = r.information;
-    bytes_ -= r.output.capacity();
-    output = std::move(r.output);
+    bytes_ -= r.charge;
+    output.bytes = std::move(r.output);
+    output.fd = std::move(r.bulk);
     requests_.erase(it);
     return true;
 }
@@ -180,8 +191,7 @@ void ConDrvQueue::cancel(u64 id) {
     if (it == requests_.end()) return;
     if (it == next_) advance();
     auto& r = it->second;
-    bytes_ -= r.input.capacity() + r.output.capacity();
-    if (r.transfer >= 0) ::close(r.transfer);
+    bytes_ -= r.charge;
     if (r.notify >= 0) ::close(r.notify);
     requests_.erase(it);
 }
@@ -191,7 +201,9 @@ void ConDrvQueue::disconnect() {
     disconnected_ = true;
     next_ = requests_.end();
     for (auto& [id, r] : requests_) {
-        if (r.state != State::Completed) finish(r, st::PIPE_DISCONNECTED, 0);
+        if (r.state == State::Completed) continue;
+        r.bulk = {}; // Never return the input snapshot as an output on failure.
+        finish(r, st::PIPE_DISCONNECTED, 0);
     }
     if (ready_ >= 0) signal_event(ready_);
 }

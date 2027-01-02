@@ -1,4 +1,5 @@
 add_library(nt_core STATIC
+    common/driver_io.cpp
     fs/provision.cpp
     boot/boot.cpp
     client/csr_client.cpp

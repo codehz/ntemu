@@ -1,9 +1,8 @@
 // One isolated process per console. Runtime requests contain only captured
 // bytes and object identities. All pointers passed to ConDrv are local.
-#include <set>
+#include "file_io.hpp"
 #include "condrv_files.hpp"
 #include "protocol.hpp"
-#include "wire/condrv.hpp"
 #include "wire/native_condrv.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -12,21 +11,20 @@
 #include <map>
 #include <optional>
 #include <poll.h>
+#include <set>
 #include <sys/eventfd.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace nt::driver {
 namespace {
 using namespace condrv;
+using driver_io::Op;
 constexpr u64 input_key = UINT64_MAX, output_key = UINT64_MAX - 1;
 constexpr int runtime_fd = 3, host_fd = 4;
 
 bool send_result(u64 id, NTSTATUS status, u64 info) {
-    NativeResult result{id, status, 0, info};
-    return send(runtime_fd, &result, sizeof(result), MSG_NOSIGNAL) == sizeof(result);
+    return driver_io::send_result(runtime_fd, {id, status, 0, info});
 }
 
 bool reply(NTSTATUS status, u32 count = 0, void* data = nullptr, int fd = -1) {
@@ -70,28 +68,11 @@ struct Endpoint {
 };
 
 struct Job {
-    Descriptor d;
-    std::span<u8> storage;
-    std::optional<Request> request;
+    Function expected{};
     std::vector<u8> ea;
     struct Packet { UserIo io; Buffer buffers[2]; } packet{};
     u64 native_id = 0;
-    ~Job() {
-        request.reset();
-        if (!storage.empty()) munmap(storage.data(), storage.size());
-    }
-    void map(int fd) {
-        size_t size = size_t(d.input_size) + d.output_size;
-        if (!size) return;
-        struct stat st;
-        require(d.input_size <= max_transfer && d.output_size <= max_transfer &&
-                !fstat(fd, &st) && size_t(st.st_size) == size, "invalid console transfer");
-        auto p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        require(p != MAP_FAILED, "cannot map console transfer");
-        storage = {static_cast<u8*>(p), size};
-    }
-    std::span<u8> input() { return storage.first(d.input_size); }
-    std::span<u8> output() { return storage.subspan(d.input_size); }
+    FileIo io;
 };
 
 struct Console {
@@ -129,18 +110,19 @@ struct Console {
     }
 
     NTSTATUS submit(Job& job) {
-        auto& d = job.d;
+        auto& io = job.io;
+        const auto& d = io.work;
         auto& dev = files.device;
-        if (d.function == Function::Connect) {
-            auto& client = clients.try_emplace(d.id, d.process, d.object).first->second;
+        if (d.op == Op::Create && !d.file) {
+            job.expected = Function::Connect;
+            auto& client = clients.try_emplace(d.id, d.process, d.tid).first->second;
             client.enter();
-            client.connection.device = &dev;
-            job.ea = server_ea(job.input());
-            return job.request.emplace(client.connection, Create).create(dev, u"\\Connect", &files.ref,
-                    1, console_access, 7, job.ea);
+            job.ea = server_ea(io.buffers.input);
+            return io.create(dev, client.connection, u"\\Connect", &files.ref, 1, console_access, 7, job.ea);
         }
-        if (d.function == Function::Close) {
-            auto ep = endpoints.extract(d.object);
+        if (d.op == Op::Close && d.file) {
+            job.expected = Function::Close;
+            auto ep = endpoints.extract(d.file);
             if (!ep) return st::INVALID_HANDLE;
             ep.mapped().close();
             return st::PENDING;
@@ -149,16 +131,18 @@ struct Console {
         if (it == clients.end()) return st::INVALID_HANDLE;
         auto& client = it->second;
         client.enter();
-        if (d.function == Function::Disconnect) {
+        if (d.op == Op::Close) {
+            job.expected = Function::Disconnect;
             detach(client);
             clients.erase(it);
             return st::PENDING;
         }
-        if (d.function == Function::Create) {
+        if (d.op == Op::Create) {
+            job.expected = Function::Create;
             CreateObject params{};
             if (d.input_size < sizeof(params)) return st::INVALID_PARAMETER;
-            std::memcpy(&params, job.input().data(), sizeof(params));
-            auto extra = job.input().subspan(sizeof(params));
+            std::memcpy(&params, io.buffers.input.data(), sizeof(params));
+            auto extra = io.buffers.input.subspan(sizeof(params));
             std::u16string_view name;
             switch (params.type) {
             case ObjectType::CurrentInput: name = u"\\CurrentIn"; break;
@@ -178,75 +162,68 @@ struct Console {
             if (params.access & 0x40000000u) access |= 0x120116;
             if (params.access & (1u << 29)) access |= 0x1200a0;
             auto& file = endpoints[d.id].file;
-            file.device = &dev;
-            return job.request.emplace(file, Create).create(dev, name, &client.connection,
+            return io.create(dev, file, name, &client.connection,
                 params.type == ObjectType::NewOutput ? 2 : 1, access, params.share, job.ea);
         }
         FileObject* target = nullptr;
         u64 handle = 0;
-        if (d.object == input_key) {
+        if (d.file == input_key) {
             target = &client.input;
             handle = client.in;
-        } else if (d.object == output_key) {
+        } else if (d.file == output_key) {
             target = &client.output;
             handle = client.out;
-        } else if (d.object) {
-            auto ep = endpoints.find(d.object);
+        } else if (d.file) {
+            auto ep = endpoints.find(d.file);
             if (ep == endpoints.end()) return st::INVALID_HANDLE;
             target = &ep->second.file;
             handle = ep->second.handle(client);
         }
-        if (d.function == Function::User) {
+        if (d.op == Op::Control && d.code == IssueUserIo) {
+            job.expected = Function::User;
             auto& p = job.packet;
             p.io = {handle, 1, d.output_size ? 1u : 0u};
-            p.buffers[0] = {d.input_size, 0, reinterpret_cast<u64>(job.input().data())};
-            p.buffers[1] = {d.output_size, 0, reinterpret_cast<u64>(job.output().data())};
-            return job.request.emplace(client.connection, DeviceControl).control(IssueUserIo, bytes(p), {});
+            p.buffers[0] = {d.input_size, 0, reinterpret_cast<u64>(io.buffers.input.data())};
+            p.buffers[1] = {d.output_size, 0, reinterpret_cast<u64>(io.buffers.output.data())};
+            return io.dispatch(client.connection, bytes(p), {});
         }
         if (!target) return st::INVALID_HANDLE;
-        if (d.function == Function::Read) return job.request.emplace(*target, Read).stream(job.output());
-        if (d.function == Function::Write) return job.request.emplace(*target, Write).stream(job.input());
-        return st::INVALID_PARAMETER;
+        if (d.op != Op::Read && d.op != Op::Write) return st::INVALID_PARAMETER;
+        job.expected = d.op == Op::Read ? Function::Read : Function::Write;
+        return io.dispatch(*target);
     }
 
     bool finish(u64 id, NTSTATUS status, u64 information) {
         auto& job = jobs.at(id);
-        if (job.d.function == Function::Connect) {
+        if (job.expected == Function::Connect) {
             if (ok(status)) {
                 auto& client = clients.at(id);
                 client.attach();
                 // Keep the actual conhost cookies inside the driver. The Runtime
                 // needs only stable keys for routing and inheritance.
                 Connection result{id, input_key, output_key};
-                require(job.output().size() == sizeof(result), "missing Connect result");
-                std::memcpy(job.output().data(), &result, sizeof(result));
+                require(job.io.buffers.output.size() == sizeof(result), "missing Connect result");
+                std::memcpy(job.io.buffers.output.data(), &result, sizeof(result));
                 information = sizeof(result);
             } else clients.erase(id);
-        } else if (job.d.function == Function::Create) {
+        } else if (job.expected == Function::Create) {
             if (ok(status)) information = id;
             else endpoints.erase(id);
         }
+        bool sent = job.io.finish(runtime_fd, status, information);
         jobs.erase(id);
-        return send_result(id, status, information);
+        return sent;
     }
 
     bool work() {
-        NativeWork work{};
-        iovec iov{&work, sizeof(work)};
-        msghdr msg{};
-        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))]{};
-        msg.msg_control = control;
-        msg.msg_controllen = CMSG_LEN(sizeof(int));
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-        if (recvmsg(runtime_fd, &msg, MSG_CMSG_CLOEXEC) != sizeof(work)) return false;
-        auto d = work.descriptor;
-        if (!d.id) return false;
-        if (d.function == Function{}) {
+        driver_io::Work d{};
+        driver_io::Payload payload;
+        if (!driver_io::receive_work(runtime_fd, d, payload) || d.op == Op::Stop) return false;
+        if (d.op == Op::Cancel) {
             auto it = jobs.find(d.id);
             if (it != jobs.end()) {
                 auto& j = it->second;
-                if (j.request && j.request->cancel()) {
+                if (j.io.cancel()) {
                     if (j.native_id) {
                         issued.erase(j.native_id);
                         cancelled.insert(j.native_id);
@@ -257,16 +234,15 @@ struct Console {
             }
             return true;
         }
-        int fd = -1;
-        if (auto* c = CMSG_FIRSTHDR(&msg); c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
-            std::memcpy(&fd, CMSG_DATA(c), sizeof(fd));
-        auto& job = jobs[d.id];
-        job.d = d;
-        job.map(fd);
-        if (fd >= 0) ::close(fd);
+        auto [it, inserted] = jobs.try_emplace(d.id);
+        if (!inserted) return false;
+        auto& job = it->second;
+        job.io.work = d;
+        if (!job.io.buffers.bind(d, std::move(payload))) return false;
         bool waiting = reader && !reader->complete;
         auto s = submit(job);
-        if (s != st::PENDING) return finish(d.id, s, job.request ? job.request->result.Information : 0);
+        auto& request = job.io.request;
+        if (s != st::PENDING) return finish(d.id, s, request ? request->result.Information : 0);
         queued.push_back(d.id);
         if (waiting && reader->complete) {
             record_read();
@@ -281,7 +257,7 @@ struct Console {
         require(reader->result.Information >= sizeof(d) && !queued.empty(), "unexpected driver descriptor");
         std::memcpy(&d, read_buffer.data(), sizeof(d));
         auto& job = jobs.at(queued.front());
-        require(d.function == job.d.function, "driver request order mismatch");
+        require(d.function == job.expected, "driver request order mismatch");
         job.native_id = d.id;
         issued.emplace(d.id, queued.front());
         queued.pop_front();
@@ -330,7 +306,7 @@ struct Console {
             auto s = io.control(c.code, bytes(packet), {});
             if (ok(s)) {
                 issued.erase(it);
-                auto& r = jobs.at(id).request;
+                auto& r = jobs.at(id).io.request;
                 require(!r || r->complete, "COMPLETE_IO left client pending");
                 if (!finish(id, r ? r->result.Status : c.status, r ? r->result.Information : c.information)) return false;
             }
@@ -359,7 +335,7 @@ void serve_condrv(u64 host_pid) {
             // Keep the work socket open until the dispatcher acknowledges by
             // closing its end, so queued sends cannot race a connection reset.
             if (send_result(0, st::PIPE_DISCONNECTED, 0)) {
-                NativeWork discarded;
+                driver_io::Work discarded;
                 while (recv(runtime_fd, &discarded, sizeof(discarded), 0) > 0) {}
             }
             break;

@@ -107,12 +107,12 @@ struct ConsoleDevice {
     void reap(u64 id, Function fn, u64 process) {
         NTSTATUS status;
         u64 info;
-        std::vector<u8> data;
+        driver_io::Payload data;
         if (!queue.take(id, status, info, data) || !ok(status)) return;
         if (fn == Function::Create) retire(process, info, Function::Close);
         if (fn == Function::Connect && info == sizeof(condrv::Connection)) {
             condrv::Connection c;
-            std::memcpy(&c, data.data(), sizeof(c));
+            std::memcpy(&c, data.bytes.data(), sizeof(c));
             retire(c.process, 0, Function::Disconnect);
         }
     }
@@ -182,18 +182,20 @@ void Server::dispatch_native(ConsoleDevice& device, u32 events) {
     // One record per direction per turn. Level-triggered epoll drains a burst
     // without starving other consoles or discarding final results on HUP.
     if (events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        condrv::NativeResult result{};
-        if (!driver.receive(result)) return device.fail_native();
-        if (!result.id) {
+        driver_io::Completion completion;
+        auto progress = driver_io::receive_result(driver.channel(), completion);
+        if (progress == driver_io::Progress::Failed) return device.fail_native();
+        auto result = completion.result;
+        if (progress == driver_io::Progress::Done && !result.id) {
             if (result.status == st::PIPE_DISCONNECTED) return device.disconnect();
             if (result.status == st::SUCCESS) {
                 LOG_INFO("[condrv] native driver ready: conhost=%llu", (unsigned long long)device.host);
                 device.signal();
-            }
-        } else if (!device.cancelled_io.erase(result.id)) {
+            } else return device.fail_native();
+        } else if (progress == driver_io::Progress::Done && !device.cancelled_io.erase(result.id)) {
             LOG_TRACE("[condrv] native completion id=%llu status=%08x info=%llu",
                       (unsigned long long)result.id, result.status, (unsigned long long)result.information);
-            if (!device.queue.complete_native(result.id, result.status, result.information))
+            if (!device.queue.complete_native(std::move(completion)))
                 return device.fail_native();
             device.completed(result.id);
         }
@@ -259,9 +261,13 @@ void Server::disconnect_console(u64 pid) {
 }
 
 namespace {
-bool load_transfer(BufIn& in, int fd, std::vector<u8>& input, std::vector<u8>& output) {
+bool load_transfer(BufIn& in, int& fd, condrv::Descriptor& d, std::vector<u8>& input,
+                   std::vector<u8>& output, driver_io::Fd* snapshot) {
+    static_assert(condrv::InlineLimit == driver_io::InlineLimit && condrv::max_transfer == driver_io::MaxTransfer);
     auto ni = in.r32(), no = in.r32();
     if (!in.ok || ni > condrv::max_transfer || no > condrv::max_transfer) return false;
+    d.input_size = ni;
+    d.output_size = no;
     if (ni + no <= condrv::InlineLimit) {
         if (fd >= 0 || in.n - in.at != ni + no) return false;
         input.assign(in.p + in.at, in.p + in.at + ni);
@@ -269,12 +275,16 @@ bool load_transfer(BufIn& in, int fd, std::vector<u8>& input, std::vector<u8>& o
         return true;
     }
     if (fd < 0 || in.n != in.at) return false;
-    int seals = ::fcntl(fd, F_GET_SEALS);
-    constexpr int required = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW;
-    if (seals < 0 || (seals & required) != required) return false;
+    driver_io::Payload bulk;
+    bulk.fd.value = std::exchange(fd, -1);
+    if (!bulk.valid(ni + no)) return false;
+    if (snapshot) {
+        *snapshot = std::move(bulk.fd);
+        return true;
+    }
     input.resize(ni);
     output.resize(no);
-    return ::pread(fd, input.data(), ni, 0) == ni && ::pread(fd, output.data(), no, ni) == no;
+    return ::pread(bulk.fd.value, input.data(), ni, 0) == ni && ::pread(bulk.fd.value, output.data(), no, ni) == no;
 }
 } // namespace
 
@@ -423,22 +433,24 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
             if (fn == Function::Close && !endpoint) return reply_status(conn, st::INVALID_HANDLE);
         }
         std::vector<u8> input, output;
-        if (!load_transfer(in, fd, input, output)) return reply_status(conn, st::INVALID_PARAMETER);
+        driver_io::Fd snapshot;
+        if (!load_transfer(in, received.fd, d, input, output, device.native ? &snapshot : nullptr))
+            return reply_status(conn, st::INVALID_PARAMETER);
         if (fn == Function::Close) {
-            if (!input.empty() || !output.empty()) return reply_status(conn, st::INVALID_PARAMETER);
+            if (d.input_size || d.output_size) return reply_status(conn, st::INVALID_PARAMETER);
             device.cancel(conn.pid, endpoint);
             device.drop(conn.pid, endpoint);
             // Local reference release is synchronous; host teardown is not.
             return reply_status(conn, st::SUCCESS);
         }
         if (fn == Function::Connect) {
-            if (input.size() != 0x53c || !output.empty()) return reply_status(conn, st::INVALID_PARAMETER);
+            if (d.input_size != 0x53c || d.output_size) return reply_status(conn, st::INVALID_PARAMETER);
             if (device.hidden && device.members.empty()) input[0x21] = 0;
             output.resize(sizeof(Connection));
         }
         int event = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         if (event < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-        auto id = device.queue.push(d, std::move(input), std::move(output), event);
+        auto id = device.queue.push(d, std::move(input), std::move(output), event, std::move(snapshot));
         if (!id) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
         if (fn == Function::Connect) ps.attach_console_key.clear();
         device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn, endpoint, kind, event});
@@ -472,8 +484,9 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
             return reply_status(conn, st::INVALID_PARAMETER);
         NTSTATUS status;
         u64 info;
-        std::vector<u8> data;
-        if (!device.queue.take(id, status, info, data)) return reply_status(conn, st::INVALID_PARAMETER);
+        driver_io::Payload result;
+        if (!device.queue.take(id, status, info, result)) return reply_status(conn, st::INVALID_PARAMETER);
+        auto& data = result.bytes;
         auto fn = p->second.fn;
         auto kind = p->second.kind;
         device.flush();
@@ -494,8 +507,10 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
             device.endpoints.emplace(endpoint, ConsoleDevice::Endpoint{info, kind, {conn.pid}});
             info = endpoint;
         }
+        if (!ok(status)) return reply_status(conn, status);
         out.w32(status);
         out.w64(info);
+        if (result.fd.value >= 0) return reply(conn, out, result.fd.value);
         if (data.size() > InlineLimit) {
             int bulk = ::memfd_create("condrv-result", MFD_CLOEXEC);
             if (bulk < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);

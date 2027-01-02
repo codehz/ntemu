@@ -67,8 +67,7 @@ int NativeConDrv::take_peer() { return std::exchange(peer_, -1); }
 
 void NativeConDrv::stop() {
     if (!active()) return;
-    condrv::NativeWork stop{};
-    ::send(socket_, &stop, sizeof(stop), MSG_DONTWAIT | MSG_NOSIGNAL);
+    driver_io::send_work(socket_, {}, {}, {}, -1);
     server_.native_channels.erase(socket_);
     server_.close_fd(socket_);
     if (peer_ >= 0) ::close(take_peer());
@@ -90,44 +89,35 @@ bool NativeConDrv::arm(const ConDrvQueue& queue) {
 }
 
 bool NativeConDrv::send(ConDrvQueue& queue, u64& issued) {
-    condrv::NativeWork work{};
-    int fd = -1;
-    if (!cancellations_.empty()) work.descriptor.id = cancellations_.front();
-    else if (!queue.queued()) return arm(queue);
-    else if (!queue.prepare_native(work.descriptor, fd)) return false;
-
-    iovec data{&work, sizeof(work)};
-    msghdr msg{};
-    msg.msg_iov = &data;
-    msg.msg_iovlen = 1;
-    alignas(cmsghdr) char rights[CMSG_SPACE(sizeof(fd))]{};
-    if (fd >= 0) {
-        msg.msg_control = rights;
-        msg.msg_controllen = sizeof(rights);
-        auto* c = CMSG_FIRSTHDR(&msg);
-        c->cmsg_level = SOL_SOCKET;
-        c->cmsg_type = SCM_RIGHTS;
-        c->cmsg_len = CMSG_LEN(sizeof(fd));
-        std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
-    }
-    auto n = ::sendmsg(socket_, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
-    if (n < 0) return errno == EAGAIN || errno == EINTR;
-    if (n != sizeof(work)) return false;
-    if (!cancellations_.empty()) cancellations_.pop_front();
-    else {
-        issued = work.descriptor.id;
-        queue.issue_head();
+    using driver_io::Op;
+    using driver_io::Progress;
+    driver_io::Work work{};
+    if (!cancellations_.empty()) {
+        work.id = cancellations_.front();
+        work.op = Op::Cancel;
+        auto p = driver_io::send_work(socket_, work, {}, {}, -1);
+        if (p != Progress::Done) return p == Progress::Retry;
+        cancellations_.pop_front();
+    } else if (queue.queued()) {
+        const auto& d = queue.head();
+        work.id = d.id;
+        work.process = d.process;
+        work.file = d.object;
+        work.input_size = d.input_size;
+        work.output_size = d.output_size;
+        using enum condrv::Function;
+        switch (d.function) {
+        case Connect: work.op = Op::Create; work.tid = d.object; work.file = 0; break;
+        case Create: work.op = Op::Create; work.file = d.process; break;
+        case Disconnect: case Close: work.op = Op::Close; break;
+        case Read: work.op = Op::Read; break;
+        case Write: work.op = Op::Write; break;
+        case User: work.op = Op::Control; work.code = condrv::IssueUserIo; break;
+        }
+        auto p = queue.send_head(socket_, work);
+        if (p != Progress::Done) return p == Progress::Retry;
+        issued = work.id;
     }
     return arm(queue);
-}
-
-bool NativeConDrv::receive(condrv::NativeResult& result) {
-    auto n = ::recv(socket_, &result, sizeof(result), MSG_DONTWAIT | MSG_TRUNC);
-    if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
-        result.status = st::PENDING;
-        return true;
-    }
-    return n == sizeof(result) && !result.reserved &&
-           (result.id || result.status == st::SUCCESS || result.status == st::PIPE_DISCONNECTED);
 }
 } // namespace nt::server

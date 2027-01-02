@@ -1,5 +1,5 @@
 #pragma once
-#include "wire/native_condrv.hpp"
+#include "wire/driver_io.hpp"
 #include <deque>
 
 namespace nt::server {
@@ -17,10 +17,10 @@ public:
     void stop();
     bool active() const { return socket_ >= 0; }
     int take_peer();
+    int channel() const { return socket_; }
     void cancel(u64 id) { cancellations_.push_back(id); }
     bool arm(const ConDrvQueue& queue);
     bool send(ConDrvQueue& queue, u64& issued);
-    bool receive(condrv::NativeResult& result);
 
 private:
     Server& server_;
