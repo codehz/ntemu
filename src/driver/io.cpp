@@ -121,6 +121,10 @@ bool Request::cancel() {
 }
 
 NTSTATUS Request::control(u32 code, std::span<u8> input, std::span<u8> output) {
+    // A zero-length slice of a captured packet can still have a non-null
+    // data pointer. Drivers distinguish absent arguments from short ones.
+    if (input.empty()) input = {};
+    if (output.empty()) output = {};
     auto* loc = irp.current;
     auto* table = loc->device->driver->fast;
     require(input.size() <= UINT32_MAX && output.size() <= UINT32_MAX, "oversized IOCTL");
@@ -187,7 +191,7 @@ NTSTATUS Request::create(Device& d, std::u16string_view name, FileObject* relate
     p.security = &security;
     p.options = (disposition << 24) | security.options;
     p.ea_length = ea.size();
-    irp.system_buffer = ea.data();
+    irp.system_buffer = ea.empty() ? nullptr : ea.data();
     p.share = share;
     return dispatch();
 }

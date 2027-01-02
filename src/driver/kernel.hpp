@@ -13,6 +13,8 @@ struct Kernel {
     u32 critical_depth = 0, locks = 0;
     u8 mode = 0, irql = 0;
     Device* find(std::u16string_view name);
+    Device* device(u64 id) const;
+    bool publish_devices(int socket) const;
     void check_idle() const;
     void check_unloaded() const;
 };
@@ -58,5 +60,6 @@ NTSTATUS open_file(Device& device, FileObject& file, std::u16string_view name,
                    FileObject* related, u32 disposition, u32 access, u16 share);
 void close_file(FileObject& file);
 void serve_condrv(u64 host_pid);
+void serve_files(int socket);
 void probe_condrv();
 } // namespace nt::driver

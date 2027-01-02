@@ -111,6 +111,7 @@ add_executable(ntemu-runtime server/main.cpp
     server/condrv.cpp
     server/condrv_launch.cpp
     server/condrv_queue.cpp
+    server/driver_host.cpp
     server/native_condrv.cpp
     server/caret.cpp
     server/clipboard.cpp
@@ -202,6 +203,7 @@ target_link_libraries(ntemu-runtime PRIVATE nt_core)
 # Standalone native-code experiment. Never load a .sys in the instance server.
 add_executable(ntemu-driver EXCLUDE_FROM_ALL driver/main.cpp driver/image_loader.cpp
     driver/kernel.cpp driver/io.cpp driver/mdl.cpp driver/objects.cpp
+    driver/file_routes.cpp
     driver/condrv_probe.cpp driver/condrv_host.cpp)
 target_link_libraries(ntemu-driver PRIVATE nt_core)
 target_link_options(ntemu-driver PRIVATE -Wl,--gc-sections)

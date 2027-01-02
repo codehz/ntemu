@@ -1,6 +1,6 @@
 // One isolated process per console. Runtime requests contain only captured
 // bytes and object identities. All pointers passed to ConDrv are local.
-#include "file_io.hpp"
+#include "file_routes.hpp"
 #include "condrv_files.hpp"
 #include "protocol.hpp"
 #include "wire/native_condrv.hpp"
@@ -46,27 +46,6 @@ bool reply(NTSTATUS status, u32 count = 0, void* data = nullptr, int fd = -1) {
     return sendmsg(host_fd, &msg, MSG_NOSIGNAL) >= 0;
 }
 
-struct Endpoint {
-    FileObject file{};
-    // Each inheriting process opens its own handle to the same file object.
-    std::map<ClientFiles*, u64> handles;
-    u64 handle(ClientFiles& client) {
-        auto& h = handles[&client];
-        if (!h) h = add_file(file, console_access);
-        return h;
-    }
-    void release(ClientFiles& client) {
-        if (auto h = handles.extract(&client)) {
-            client.enter();
-            remove_handle(h.mapped());
-        }
-    }
-    void close() {
-        while (!handles.empty()) release(*handles.begin()->first);
-        close_file(file);
-    }
-};
-
 struct Job {
     Function expected{};
     std::vector<u8> ea;
@@ -78,7 +57,7 @@ struct Job {
 struct Console {
     ServerFiles files;
     std::map<u64, ClientFiles> clients;
-    std::map<u64, Endpoint> endpoints;
+    FileRoutes endpoints;
     std::map<u64, Job> jobs;
     // The native FIFO gives each request its own LUID at READ_IO. Keep that
     // namespace separate from the Runtime's monotonic transport IDs.
@@ -100,12 +79,12 @@ struct Console {
         Request stop(files.server, Cleanup);
         require(stop.dispatch() == st::SUCCESS, "server cleanup failed");
         files.server.flags |= 0x4000; // FO_CLEANUP_COMPLETE
-        for (auto& [id, ep] : endpoints) if (ep.file.context) ep.close();
+        endpoints.clear();
         for (auto& [id, client] : clients) if (client.console) client.detach();
     }
 
     void detach(ClientFiles& client) {
-        for (auto& [id, ep] : endpoints) ep.release(client);
+        endpoints.release_process();
         client.detach();
     }
 
@@ -113,6 +92,7 @@ struct Console {
         auto& io = job.io;
         const auto& d = io.work;
         auto& dev = files.device;
+        if (kernel().device(d.device) != &dev) return st::INVALID_HANDLE;
         if (d.op == Op::Create && !d.file) {
             job.expected = Function::Connect;
             auto& client = clients.try_emplace(d.id, d.process, d.tid).first->second;
@@ -122,9 +102,8 @@ struct Console {
         }
         if (d.op == Op::Close && d.file) {
             job.expected = Function::Close;
-            auto ep = endpoints.extract(d.file);
-            if (!ep) return st::INVALID_HANDLE;
-            ep.mapped().close();
+            auto s = endpoints.close(dev, d.file);
+            if (!ok(s)) return s;
             return st::PENDING;
         }
         auto it = clients.find(d.process);
@@ -161,8 +140,7 @@ struct Console {
             if (params.access & 0x80000000u) access |= 0x120089;
             if (params.access & 0x40000000u) access |= 0x120116;
             if (params.access & (1u << 29)) access |= 0x1200a0;
-            auto& file = endpoints[d.id].file;
-            return io.create(dev, file, name, &client.connection,
+            return endpoints.create(io, dev, std::u16string(name), &client.connection,
                 params.type == ObjectType::NewOutput ? 2 : 1, access, params.share, job.ea);
         }
         FileObject* target = nullptr;
@@ -174,10 +152,10 @@ struct Console {
             target = &client.output;
             handle = client.out;
         } else if (d.file) {
-            auto ep = endpoints.find(d.file);
-            if (ep == endpoints.end()) return st::INVALID_HANDLE;
-            target = &ep->second.file;
-            handle = ep->second.handle(client);
+            auto* ep = endpoints.find(dev, d.file);
+            if (!ep) return st::INVALID_HANDLE;
+            target = &ep->file;
+            handle = ep->handle(console_access);
         }
         if (d.op == Op::Control && d.code == IssueUserIo) {
             job.expected = Function::User;
@@ -207,8 +185,8 @@ struct Console {
                 information = sizeof(result);
             } else clients.erase(id);
         } else if (job.expected == Function::Create) {
+            endpoints.created(id, status);
             if (ok(status)) information = id;
-            else endpoints.erase(id);
         }
         bool sent = job.io.finish(runtime_fd, status, information);
         jobs.erase(id);

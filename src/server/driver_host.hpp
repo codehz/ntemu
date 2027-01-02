@@ -1,0 +1,54 @@
+#pragma once
+#include "wire/driver_io.hpp"
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace nt::server {
+struct Server;
+
+// One dispatcher-owned child, with its own NT device namespace. Device
+// references are borrowed from the sealed catalog and expire on stop/loss.
+class DriverHost {
+public:
+    struct DeviceObject {
+        u64 id;
+        driver_io::Work work() const {
+            driver_io::Work w{};
+            w.device = id;
+            return w;
+        }
+    };
+
+    explicit DriverHost(Server& server) : server_(server) {}
+    DriverHost(const DriverHost&) = delete;
+    virtual ~DriverHost();
+    bool active() const { return socket_ >= 0; }
+    void stop();
+    const DeviceObject* resolve(std::u16string_view name) const;
+    void dispatch(int fd, u32 events);
+
+protected:
+    // A role with a peer gets an extra seqpacket endpoint on child fd 4.
+    bool start(const char* image, const char* role = "--serve", u64 peer = 0);
+    int take_peer() { return std::exchange(peer_, -1); }
+    bool arm(bool queued);
+
+private:
+    // Callbacks run on the dispatcher. False rejects the record/aborts the
+    // channel. Send at most one record and re-arm for the remaining queue.
+    virtual bool registered() = 0;
+    virtual bool send_one(int socket) = 0;
+    virtual bool receive(driver_io::Completion completion) = 0;
+    virtual void lost() = 0;
+    bool accept(driver_io::Completion completion);
+    void fail();
+
+    Server& server_;
+    int socket_ = -1, peer_ = -1, watch_ = -1;
+    bool sealed_ = false, queued_ = false, writable_ = false;
+    std::map<std::u16string, DeviceObject> devices_;
+    std::set<u64> ids_;
+};
+} // namespace nt::server

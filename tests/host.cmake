@@ -44,6 +44,9 @@ if(NTEMU_CONDRV_IMAGE)
     add_dependencies(test-inputs ntemu-driver)
     add_test(NAME host.driver_condrv COMMAND ntemu-driver "${NTEMU_CONDRV_IMAGE}" --probe-condrv)
     set_tests_properties(host.driver_condrv PROPERTIES LABELS "host;driver" TIMEOUT 10)
+    add_test(NAME host.driver_routes COMMAND "${Python3_EXECUTABLE}" tests/driver_routes.py
+        "$<TARGET_FILE:ntemu-driver>" "${NTEMU_CONDRV_IMAGE}" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(host.driver_routes PROPERTIES LABELS "host;driver" TIMEOUT 10)
     foreach(case condrv console_buffers console_async console_ctrl console)
         string(REPLACE "_" " " expected "${case}")
         nt_scenario(driver.${case} LABELS driver INPUTS guest_${case} ntemu-driver TIMEOUT 60

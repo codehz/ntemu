@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "wire/driver_io.hpp"
 #include "key_security.hpp"
 #include "process_start.hpp"
 #include <cstdio>
@@ -31,7 +32,12 @@ UnicodeString unicode(std::u16string_view value) {
 
 namespace {
 #define NTAPI __attribute__((ms_abi))
-std::map<Device*, std::u16string> devices;
+struct DeviceName {
+    u64 id;
+    std::u16string path;
+};
+std::map<Device*, DeviceName> devices;
+u64 next_device = 1;
 std::map<void*, u32> pool;
 std::map<void*, std::vector<u8>> descriptors;
 Kernel::Process* PsInitialSystemProcess = &kernel().system;
@@ -68,7 +74,7 @@ NTSTATUS NTAPI IoCreateDevice(Driver* driver, u32 extra, UnicodeString* name, u3
     d->stack_size = 1;
     driver->devices = *out = d;
     std::printf("IoCreateDevice %s type=%#x\n", narrow(path).c_str(), type);
-    devices.emplace(d, upcase(std::move(path)));
+    devices.emplace(d, DeviceName{next_device++, upcase(std::move(path))});
     return st::SUCCESS;
 }
 void NTAPI IoDeleteDevice(Device* d) {
@@ -157,8 +163,22 @@ NTSTATUS NTAPI SeDeassignSecurity(void** sd) {
 
 Device* Kernel::find(std::u16string_view name) {
     auto key = upcase(std::u16string(name));
-    for (auto& [d, path] : devices) if (path == key) return d;
+    for (auto& [d, name] : devices) if (name.path == key) return d;
     return nullptr;
+}
+Device* Kernel::device(u64 id) const {
+    for (auto& [d, name] : devices)
+        if (name.id == id && !name.path.empty() && !(d->flags & 0x80)) return d;
+    return nullptr;
+}
+bool Kernel::publish_devices(int socket) const {
+    for (const auto& [d, name] : devices) {
+        if (name.path.empty() || (d->flags & 0x80)) continue;
+        auto size = static_cast<u32>(name.path.size() * sizeof(char16_t));
+        if (size > driver_io::InlineLimit || !driver_io::send_result(socket, {0, st::SUCCESS, size, name.id},
+                {reinterpret_cast<const u8*>(name.path.data()), size})) return false;
+    }
+    return driver_io::send_result(socket, {});
 }
 void Kernel::check_idle() const {
     require(!critical_depth && !locks && !irql, "driver returned holding a lock or raised IRQL");

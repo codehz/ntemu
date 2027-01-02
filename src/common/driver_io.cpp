@@ -87,7 +87,7 @@ Progress receive_result(int socket, Completion& completion) {
     auto& r = completion.result;
     auto progress = receive_packet(socket, &r, sizeof(r), completion.output);
     if (progress != Progress::Done) return progress;
-    if (r.status == st::PENDING || r.output_size > MaxTransfer || (!r.id && r.output_size) ||
+    if (r.status == st::PENDING || r.output_size > MaxTransfer || (!r.id && r.output_size > InlineLimit) ||
         !completion.output.valid(r.output_size)) return Progress::Failed;
     return Progress::Done;
 }

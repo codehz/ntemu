@@ -15,7 +15,7 @@ struct Processor {
 };
 static_assert(offsetof(Processor, current) == 0x188);
 
-int run(const char* path, bool probe, u64 host_pid) {
+int run(const char* path, bool probe, bool serve, u64 host_pid) {
     auto& k = kernel();
     auto& d = k.driver;
     k.image.load(path, resolve);
@@ -39,10 +39,13 @@ int run(const char* path, bool probe, u64 host_pid) {
     k.check_idle();
     for (auto* device = d.devices; device; device = device->next) device->flags &= ~0x80u;
     for (auto fn : d.major) if (fn) check_callback(reinterpret_cast<u64>(fn));
-    if (probe || host_pid) {
+    if (probe || serve) {
         k.mode = 1;
         if (probe) probe_condrv();
-        else serve_condrv(host_pid);
+        else if (k.publish_devices(3)) {
+            if (host_pid) serve_condrv(host_pid);
+            else serve_files(3);
+        }
         k.mode = 0;
     }
     require(d.unload, "no driver unload routine");
@@ -64,12 +67,13 @@ int main(int argc, char** argv) try {
         auto [p, ec] = std::from_chars(argv[3], end, pid);
         if (p != end || ec != std::errc{}) pid = 0;
     }
-    if (argc != 2 && !probe && !pid) {
-        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--probe-condrv | --serve-condrv PID]\n");
+    bool serve = pid || (argc == 3 && std::string_view(argv[2]) == "--serve");
+    if (argc != 2 && !probe && !serve) {
+        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--serve | --probe-condrv | --serve-condrv PID]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    return nt::driver::run(argv[1], probe, pid);
+    return nt::driver::run(argv[1], probe, serve, pid);
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
     return 1;

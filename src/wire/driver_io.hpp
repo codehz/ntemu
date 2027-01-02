@@ -15,14 +15,26 @@ struct Work {
     u64 id, process, file, tid;
     Op op;
     u32 code, input_size, output_size;
+    u64 device = 0; // Host-local, never a DEVICE_OBJECT address.
 };
+// Plain Create input: header, UTF-16 relative name, then EA bytes. Work.file
+// is the optional related file. Successful creates return their ID as the
+// file identity in Result.information; IDs are unique for the host lifetime.
+struct Open {
+    u32 access, disposition;
+    u16 share, name_bytes;
+};
+static_assert(sizeof(Open) == 12);
+
+// Before accepting work the host sends id-zero successes with device ID in
+// information and its NT name in output. An empty success ends the catalog.
 struct Result {
     u64 id;
     NTSTATUS status;
     u32 output_size;
     u64 information;
 };
-static_assert(sizeof(Work) == 48 && sizeof(Result) == 24);
+static_assert(sizeof(Work) == 56 && sizeof(Result) == 24);
 
 struct Fd {
     int value = -1;

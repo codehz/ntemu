@@ -49,22 +49,20 @@ struct ConsoleDevice {
     int ready = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     void signal() {
         if (ready < 0) return;
-        ::eventfd_write(ready, 1);
+        while (::eventfd_write(ready, 1) < 0 && errno == EINTR) {}
         ::close(ready);
         ready = -1;
     }
     ~ConsoleDevice() { signal(); }
 
     void disconnect() {
-        if (native) native->stop();
+        if (native) {
+            native->stop();
+            if (input_event) ntsync::event_set(input_event->sync_fd);
+        }
         queue.disconnect();
         for (auto& [id, p] : pending) p.notify = -1;
         signal();
-    }
-    void fail_native() {
-        std::fprintf(stderr, "[condrv] native driver channel failed for conhost %llu\n",
-                     static_cast<unsigned long long>(host));
-        disconnect();
     }
     void cancel_io(u64 id) {
         cancelled_io.insert(id);
@@ -90,7 +88,7 @@ struct ConsoleDevice {
     // Keep Close before Disconnect even when the request queue is full.
     void flush() {
         while (!cleanup.empty() && queue.push(cleanup.front(), {}, {}, -1)) cleanup.pop_front();
-        if (native && native->active() && !native->arm(queue)) fail_native();
+        if (native && native->active()) native->arm();
     }
     void retire(u64 process, u64 cookie, Function fn) {
         if (fn == Function::Disconnect) {
@@ -177,34 +175,31 @@ struct ConsoleDevice {
     }
 };
 
-void Server::dispatch_native(ConsoleDevice& device, u32 events) {
-    auto& driver = *device.native;
-    // One record per direction per turn. Level-triggered epoll drains a burst
-    // without starving other consoles or discarding final results on HUP.
-    if (events & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
-        driver_io::Completion completion;
-        auto progress = driver_io::receive_result(driver.channel(), completion);
-        if (progress == driver_io::Progress::Failed) return device.fail_native();
-        auto result = completion.result;
-        if (progress == driver_io::Progress::Done && !result.id) {
-            if (result.status == st::PIPE_DISCONNECTED) return device.disconnect();
-            if (result.status == st::SUCCESS) {
-                LOG_INFO("[condrv] native driver ready: conhost=%llu", (unsigned long long)device.host);
-                device.signal();
-            } else return device.fail_native();
-        } else if (progress == driver_io::Progress::Done && !device.cancelled_io.erase(result.id)) {
-            LOG_TRACE("[condrv] native completion id=%llu status=%08x info=%llu",
-                      (unsigned long long)result.id, result.status, (unsigned long long)result.information);
-            if (!device.queue.complete_native(std::move(completion)))
-                return device.fail_native();
-            device.completed(result.id);
+void NativeConDrv::issued(u64 id) { device_.issued(id); }
+
+void NativeConDrv::lost() {
+    std::fprintf(stderr, "[condrv] native driver channel failed for conhost %llu\n",
+                 static_cast<unsigned long long>(device_.host));
+    device_.disconnect();
+}
+
+bool NativeConDrv::receive(driver_io::Completion completion) {
+    auto result = completion.result;
+    if (!result.id) {
+        if (result.status == st::PIPE_DISCONNECTED) {
+            device_.disconnect();
+            return true;
         }
+        if (result.status != st::SUCCESS || device_.ready < 0) return false;
+        LOG_INFO("[condrv] native driver ready: conhost=%llu", (unsigned long long)device_.host);
+        device_.signal();
+    } else if (!device_.cancelled_io.erase(result.id)) {
+        LOG_TRACE("[condrv] native completion id=%llu status=%08x info=%llu",
+                  (unsigned long long)result.id, result.status, (unsigned long long)result.information);
+        if (!queue_.complete_native(std::move(completion))) return false;
+        device_.completed(result.id);
     }
-    if (driver.active() && (events & EPOLLOUT) && !(events & (EPOLLHUP | EPOLLERR))) {
-        u64 issued = 0;
-        if (!driver.send(device.queue, issued)) return device.fail_native();
-        if (issued) device.issued(issued);
-    }
+    return true;
 }
 
 bool Server::inherit_console(u64 parent, const Process& child, const std::string& key,
@@ -214,7 +209,8 @@ bool Server::inherit_console(u64 parent, const Process& child, const std::string
     if (it == console_devices.end()) return false;
     auto& device = *it->second;
     bool attached = device.members.contains(parent);
-    if (device.session != child.session_id || (!attached && device.owner != parent)) return false;
+    if (device.session != child.session_id || (!attached && device.owner != parent) ||
+        (device.native && !device.native->active())) return false;
     for (const auto& h : handles) {
         if (h.kind != 1) continue;
         auto kind = static_cast<ConKind>(h.con_kind);
@@ -308,7 +304,7 @@ NTSTATUS Server::create_console(Conn& conn, const std::string& key, int log, int
     device->hidden = mode == proto::ConsoleMode::Hidden;
     auto status = launch_conhost(conn, key, log, trace, device->host, mode, tty);
     if (!ok(status)) return status;
-    if (image && !device->native.emplace(*this).start(*device, image, device->host)) {
+    if (image && !device->native.emplace(*this, *device, device->queue).start(image, device->host)) {
         std::perror("[condrv] cannot launch ntemu-driver");
         guests.at(device->host).terminate();
         return st::UNSUCCESSFUL;
@@ -454,8 +450,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (!id) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
         if (fn == Function::Connect) ps.attach_console_key.clear();
         device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn, endpoint, kind, event});
-        if (device.native && !device.native->arm(device.queue)) {
-            device.fail_native();
+        if (device.native && !device.native->arm()) {
             device.queue.cancel(id);
             device.pending.erase(id);
             return reply_status(conn, st::PIPE_DISCONNECTED);

@@ -9,6 +9,7 @@
 #include "process_start.hpp"
 #include "registry_roots.hpp"
 #include "server_internal.hpp"
+#include "driver_host.hpp"
 #include "window_wire.hpp"
 
 namespace nt::server {
@@ -780,11 +781,11 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
                 continue;
             }
             if (srv->nsi_changes.dispatch(*srv, fd)) continue;
-            if (srv->reap_console(fd)) continue;
-            if (auto it = srv->native_channels.find(fd); it != srv->native_channels.end()) {
-                srv->dispatch_native(*it->second, events[i].events);
+            if (auto it = srv->driver_channels.find(fd); it != srv->driver_channels.end()) {
+                it->second->dispatch(fd, events[i].events);
                 continue;
             }
+            if (srv->reap_console(fd)) continue;
             if (fd == srv->font.exit_watch) {
                 srv->stop_font();
                 continue;

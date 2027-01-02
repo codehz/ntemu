@@ -33,6 +33,7 @@ struct IssuedToken : Object {
 
 struct LaunchReply { int fd; bool detach; };
 struct ConsoleDevice;
+class DriverHost;
 struct Server {
     std::map<u64, LaunchReply> launches;
     std::set<int> controls;
@@ -58,8 +59,7 @@ struct Server {
     void stop_font();
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
     std::vector<std::unique_ptr<HostSupervisor>> unwatched_helpers;
-    std::map<int, ConsoleDevice*> native_channels; // registered until NativeConDrv::stop
-    void dispatch_native(ConsoleDevice&, u32 events);
+    std::map<int, DriverHost*> driver_channels; // work socket and active child pidfd
     void spawn_console(Conn&, BufIn&, int);
     std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
     u64 next_console_endpoint = 1;

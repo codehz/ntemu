@@ -40,6 +40,8 @@ cmake --build build
 ctest --test-dir build -L '^driver$' --no-tests=error --output-on-failure
 ```
 
+`host.driver_routes` 不启动 conhost，通过独立宿主打开原装驱动注册的设备，检查相对打开、文件归属、挂起请求取消和最后一个引用关闭时的断开。`--serve` 供 Runtime 或该测试使用，需要提供私有通信通道；不是面向应用的命令行入口。
+
 按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`driver.*` 用例通过原版 `conhost.exe` 测试应用。手工运行可用 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。路径必须是绝对路径；仅在启动 Runtime 时显式启用，不会自动回退。实验仍由 Runtime 启动 conhost、管理进程和句柄继承；单线程驱动宿主只处理捕获后的本地缓冲区，不支持任意内核接口。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
 
 ## 选择专项
