@@ -12,6 +12,7 @@
 
 #include "afd.hpp"
 #include "file_handle.hpp"
+#include "driver_file.hpp"
 #include "file_pending.hpp"
 #include "ksec_device.hpp"
 #include "key_security.hpp"
@@ -62,6 +63,14 @@ static std::u16string canonical_pipe_path(std::u16string p) {
 static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 iosb, u32 disposition, u32 options,
                           u32 share, u32 file_attributes, u64 ea_buf = 0, u32 ea_len = 0) {
     if (attrs && !AddressSpace::get().readable(attrs, sizeof(ObjectAttributes))) return st::ACCESS_VIOLATION;
+    if (attrs && gp<ObjectAttributes>(attrs)->ObjectName) {
+        auto name = gp<ObjectAttributes>(attrs)->ObjectName;
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(name, sizeof(UnicodeString))) return st::ACCESS_VIOLATION;
+        auto us = *gp<UnicodeString>(name);
+        if (us.Length % 2) return st::OBJECT_NAME_INVALID;
+        if (us.Length && !vm.readable(us.Buffer, us.Length)) return st::ACCESS_VIOLATION;
+    }
     std::u16string path;
     NTSTATUS s = object_path(attrs, path);
     if (!nt::ok(s)) return s;
@@ -94,6 +103,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         if (process().logon && process().logon->restrictions.package.active() &&
             d != u"NULL" && d != u"NUL" && d != u"CNG" && d != u"KSECDD") return st::ACCESS_DENIED;
         std::shared_ptr<File> f;
+        u64 info = FILE_OPENED;
         // Without an open packet, a single component is a caller-selected
         // name for an AFD control handle, not a transport endpoint.
         if (d == u"AFD" || d == u"AFD\\ENDPOINT" ||
@@ -206,14 +216,20 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             put_iosb(iosb, st::SUCCESS, FILE_OPENED);
             return st::SUCCESS;
         } else {
-            LOG_TRACE("[file] device %s not available (%s)", narrow(rp.device).c_str(), narrow(path).c_str());
-            return st::OBJECT_NAME_NOT_FOUND;
+            auto& vm = AddressSpace::get();
+            if (!vm.writable(handle_out, sizeof(u64)) || !vm.writable(iosb, sizeof(IoStatusBlock)))
+                return st::ACCESS_VIOLATION;
+            // resolve_nt_path folds device names; the driver owns the suffix
+            // and should see it with the caller's original capitalization.
+            auto device = u"\\Device\\" + path.substr(path.size() - rp.device.size());
+            s = open_driver_file(attrs, device, access, options, disposition, share, ea_buf, ea_len, f, info);
+            if (!ok(s)) return s;
         }
         f->nt_path = path;
         f->options = options;
         init_file_wait(*f);
         *gp<u64>(handle_out) = handles().insert(f, access, handle_attributes(attrs));
-        put_iosb(iosb, st::SUCCESS, FILE_OPENED);
+        put_iosb(iosb, st::SUCCESS, info);
         return st::SUCCESS;
     }
     if (!rp.parent_exists) return st::OBJECT_PATH_NOT_FOUND;
@@ -284,6 +300,7 @@ void File::close_io() {
         }
     }
     cancel_file_ops(*this, 0, 0, true);
+    if (dev == Dev::Driver) close_driver_file(*this);
     std::shared_ptr<Object> port;
     {
         std::lock_guard lk(mu);

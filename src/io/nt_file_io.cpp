@@ -10,6 +10,7 @@
 
 #include "file_completion.hpp"
 #include "file_handle.hpp"
+#include "driver_file.hpp"
 #include "file_pending.hpp"
 #include "pipe_message.hpp"
 #include "fs.hpp"
@@ -133,6 +134,7 @@ NTSYS(NtReadFile) {
     u32 granted;
     auto f = file_of(c.arg(0), s, &granted, 1);
     if (!f) return s;
+    if (f->dev == File::Dev::Driver) return driver_io_call(c, f, granted, driver_io::Op::Read);
     u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
     u32 len = c.arg32(6);
@@ -279,6 +281,7 @@ NTSYS(NtWriteFile) {
     u32 granted;
     auto f = file_of(c.arg(0), s, &granted, 6);
     if (!f) return s;
+    if (f->dev == File::Dev::Driver) return driver_io_call(c, f, granted, driver_io::Op::Write);
     u64 event_raw = c.arg(1), apc_routine = c.arg(2), apc_context = c.arg(3), iosb = c.arg(4);
     u64 buf = c.arg(5);
     u32 len = c.arg32(6);

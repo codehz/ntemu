@@ -195,7 +195,7 @@ struct FileIoState;
 struct File : Object {
     File() : Object(ObjType::File) {}
     ~File() override;
-    enum class Dev { Disk, Pipe, Null, Console, Other, Afd, Ksec, Cng, MountMgr, Nsi, CmApi };
+    enum class Dev { Disk, Pipe, Null, Console, Other, Afd, Ksec, Cng, MountMgr, Nsi, CmApi, Driver };
     int fd = -1;
     bool owns_fd = false;
     bool directory = false;

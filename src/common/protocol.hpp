@@ -80,7 +80,7 @@ constexpr size_t kHeaderSize = 2 * sizeof(u32);
 constexpr size_t kMaxPayload = kMaxMessage - kHeaderSize;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 53; // Inherited console endpoints and ConsoleHostPid.
+constexpr u32 kProtocolVersion = 54; // Native software device lookup and file I/O.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxPayload - 2 * sizeof(u32)) / sizeof(CompletionPacket);
@@ -216,6 +216,8 @@ enum class Op : u32 {
     SpawnConsole = 145, // mode, log, key + descriptor bundle -> status, diagnostic bytes, ready event
     ConDrv = 146, // driver operation, console key, operation-specific fields
     ConsoleHostPid = 147, // held process object -> attached server NT PID or zero
+    DriverResolve = 148, // NT path -> device, matched UTF-16 units
+    DriverIo = 149, // op, device, file/request, code, buffer sizes, capture -> id + completion socket
 };
 
 enum class ConsoleMode : u32 { Hidden, Tty, Terminal };

@@ -14,6 +14,7 @@
 #include "ntsync.hpp"
 #include "file_completion.hpp"
 #include "file_handle.hpp"
+#include "driver_file.hpp"
 #include "file_pending.hpp"
 #include "ksec_device.hpp"
 #include "key_security.hpp"
@@ -36,8 +37,10 @@ NTSYS(NtDeviceIoControlFile) {
     // (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode,
     //  InputBuffer, InputBufferLength, OutputBuffer, OutputBufferLength)
     NTSTATUS s;
-    auto f = file_of(c.arg(0), s);
+    u32 granted;
+    auto f = file_of(c.arg(0), s, &granted);
     if (!f) return s;
+    if (f->dev == File::Dev::Driver) return driver_io_call(c, f, granted, driver_io::Op::Control);
     u64 iosb = c.arg(4), event = c.arg(1);
     u32 code = c.arg32(5);
     u64 inbuf = c.arg(6);

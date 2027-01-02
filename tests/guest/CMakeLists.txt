@@ -1,6 +1,16 @@
 include(imports.cmake)
 add_custom_target(guest-fixtures)
 
+# Generate only the kernel imports used by the trusted software device, without a WDK.
+set(kernel_imports "${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl.lib")
+set(kernel_def "${CMAKE_CURRENT_SOURCE_DIR}/driver/ntoskrnl.def")
+add_custom_command(OUTPUT "${kernel_imports}"
+    COMMAND "${NTEMU_LLD_LINK}" /lib /machine:x64 "/def:${kernel_def}" "/out:${kernel_imports}"
+    DEPENDS "${kernel_def}" "${NTEMU_LLD_LINK}" VERBATIM)
+nt_pe(guest_driver_sys OUTPUT "${fixtures}/driver_files.sys" ENTRY DriverEntry SUBSYSTEM native
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/driver/device.c" LIBS "${kernel_imports}"
+    COMPILE_OPTIONS -ffreestanding -fno-stack-protector LINK_OPTIONS /driver)
+
 function(nt_guest name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "SOURCE" "LIBS;COMPILE_OPTIONS;LINK_OPTIONS;DEPENDS")
     if(arg_UNPARSED_ARGUMENTS OR arg_KEYWORDS_MISSING_VALUES)

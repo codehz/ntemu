@@ -5,6 +5,7 @@
 #include "syscall.hpp"
 #include "vm.hpp"
 #include "wire/native_condrv.hpp"
+#include "wire/driver_io.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -14,10 +15,6 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
-#ifndef MFD_NOEXEC_SEAL
-#define MFD_NOEXEC_SEAL 0x0008U
-#endif
 
 namespace nt::condrv {
 namespace {
@@ -191,9 +188,6 @@ NTSTATUS complete(const File& f, Complete c) {
     return r.ok ? status : st::UNSUCCESSFUL;
 }
 
-bool store(int fd, std::span<const u8> bytes, off_t offset) {
-    return bytes.empty() || ::pwrite(fd, bytes.data(), bytes.size(), offset) == ssize_t(bytes.size());
-}
 } // namespace
 
 NTSTATUS enqueue(const File& target, Function fn, std::span<const u8> input,
@@ -204,16 +198,8 @@ NTSTATUS enqueue(const File& target, Function fn, std::span<const u8> input,
     q.w64(target.con_object);
     q.w32(input.size());
     q.w32(output.size());
-    Fd data;
-    if (input.size() + output.size() > InlineLimit) {
-        data.value = ::memfd_create("ntemu-condrv", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
-        constexpr int seals = F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
-        if (data.value < 0 || !store(data.value, input, 0) || !store(data.value, output, input.size()) ||
-            ::fcntl(data.value, F_ADD_SEALS, seals) < 0) return st::INSUFFICIENT_RESOURCES;
-    } else {
-        if (!input.empty()) q.raw(input.data(), input.size());
-        if (!output.empty()) q.raw(output.data(), output.size());
-    }
+    driver_io::Fd data;
+    if (!driver_io::capture(q.b, data, input, output)) return st::INSUFFICIENT_RESOURCES;
     auto r = client().console_request(q, data.value, &notify);
     auto status = r.r32();
     if (!r.ok) return st::UNSUCCESSFUL;

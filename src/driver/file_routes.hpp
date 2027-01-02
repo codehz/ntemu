@@ -20,7 +20,8 @@ public:
     };
 
     NTSTATUS create(FileIo& io, Device& device, std::u16string name, FileObject* related,
-                    u32 disposition, u32 access, u16 share, std::span<u8> ea);
+                    u32 disposition, u32 access, u16 share, std::span<u8> ea,
+                    u32 options = synchronous_nonalert);
     void created(u64 id, NTSTATUS status);
     Entry* find(Device& device, u64 id);
     NTSTATUS close(Device& device, u64 id);

@@ -18,8 +18,8 @@ struct Work {
     u64 device = 0; // Host-local, never a DEVICE_OBJECT address.
 };
 // Plain Create input: header, UTF-16 relative name, then EA bytes. Work.file
-// is the optional related file. Successful creates return their ID as the
-// file identity in Result.information; IDs are unique for the host lifetime.
+// is the optional related file, Work.code carries create options. On success
+// Work.id names the new file; Result.information is the driver's create result.
 struct Open {
     u32 access, disposition;
     u16 share, name_bytes;
@@ -43,6 +43,8 @@ struct Fd {
     Fd& operator=(Fd&& other) noexcept { std::swap(value, other.value); return *this; }
     ~Fd() { if (value >= 0) ::close(value); }
 };
+// Append small captures inline; large buffers go straight to a sealed file.
+bool capture(std::vector<u8>& packet, Fd& data, std::span<const u8> input, std::span<const u8> output);
 
 // The payload is either inline or a size- and write-sealed memfd. Work
 // carries input followed by the original output, Result only the output.

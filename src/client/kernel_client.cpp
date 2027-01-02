@@ -165,6 +165,34 @@ proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd
     return BufIn(bytes);
 }
 
+NTSTATUS KernelClient::driver_resolve(const std::u16string& path, u64& device, u32& prefix) {
+    BufOut q;
+    q.wstr(path);
+    if (q.b.size() > proto::kMaxPayload) return st::NAME_TOO_LONG;
+    std::span<const u8> bytes;
+    call(Op::DriverResolve, q.b, bytes);
+    BufIn in(bytes);
+    auto s = in.r32();
+    if (ok(s)) {
+        device = in.r64();
+        prefix = in.r32();
+        if (!device || prefix > path.size()) return st::UNSUCCESSFUL;
+    }
+    return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
+}
+
+NTSTATUS KernelClient::driver_request(const BufOut& out, int send_fd, int* recv_fd, u64* id) {
+    std::span<const u8> bytes;
+    call(Op::DriverIo, out.b, bytes, send_fd, recv_fd);
+    BufIn in(bytes);
+    auto s = in.r32();
+    if (ok(s) && id) {
+        *id = in.r64();
+        if (!*id || *recv_fd < 0) return st::UNSUCCESSFUL;
+    }
+    return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::console_host_pid(u64 object, u64& pid) {
     BufOut q;
     q.w64(object);

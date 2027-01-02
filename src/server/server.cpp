@@ -271,6 +271,9 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             return registry.dispatch(*this, conn, in, in_fd);
         case Op::ConDrv:
             return handle_condrv(conn, in, in_fd);
+        case Op::DriverResolve:
+        case Op::DriverIo:
+            return handle_driver(conn, op, in, in_fd);
         case Op::SpawnConsole:
             return spawn_console(conn, in, in_fd);
         case Op::BindPackage: {
@@ -887,6 +890,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
     stop_event = -1;
     ::close(stop);
     srv->console_devices.clear();
+    srv->driver_files.reset();
     // Guests have closed their pipes. Allow bridges to drain and restore
     // termios before HostSupervisor's unconditional kill on teardown.
     auto drain_helpers = [&] {

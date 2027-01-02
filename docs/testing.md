@@ -42,6 +42,12 @@ ctest --test-dir build -L '^driver$' --no-tests=error --output-on-failure
 
 `host.driver_routes` 不启动 conhost，通过独立宿主打开原装驱动注册的设备，检查相对打开、文件归属、挂起请求取消和最后一个引用关闭时的断开。`--serve` 供 Runtime 或该测试使用，需要提供私有通信通道；不是面向应用的命令行入口。
 
+要让 Guest 直接打开一个可信软件驱动注册的设备，在启动 Runtime 时设置 `NTEMU_NATIVE_DRIVER` 为 `.sys` 的绝对路径。每个 Runtime 按需启动一个通用驱动宿主，默认关闭。`driver.files` 使用随测试构建的独立驱动，验证 `NtCreateFile`、`NtOpenFile`、相对打开、读写和缓冲 IOCTL。`driver.raw_condrv` 通过 `\??\GLOBALROOT\Device\ConDrv\Server` 直接向原装驱动提交异步请求，检查取消和断开；常规 `\Device\ConDrv` 仍走控制台适配层。通用路径仅适用于平坦缓冲区，不转换内嵌指针或句柄，不支持跨进程继承。手动复现：
+
+```bash
+NTEMU_NATIVE_DRIVER="$PWD/build/tests/driver_files.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_files.exe
+```
+
 按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`driver.*` 用例通过原版 `conhost.exe` 测试应用。手工运行可用 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。路径必须是绝对路径；仅在启动 Runtime 时显式启用，不会自动回退。实验仍由 Runtime 启动 conhost、管理进程和句柄继承；单线程驱动宿主只处理捕获后的本地缓冲区，不支持任意内核接口。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
 
 ## 选择专项

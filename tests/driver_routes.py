@@ -31,7 +31,9 @@ def exercise(channel):
 
     def expect(request, status=0, info=0):
         result = receive()
-        assert result[:3] == (request, status, info), (request, hex(result[1]), result[2])
+        assert result[:2] == (request, status), (request, hex(result[1]), result[2])
+        if info is not None:
+            assert result[2] == info, result[2]
 
     def create(request, name, related=0, **kwargs):
         path = name.encode('utf-16-le')
@@ -41,11 +43,11 @@ def exercise(channel):
     create(1, r'\Reference')
     expect(1, INVALID_HANDLE)
     create(2, r'\Server')
-    expect(2, info=2)
+    expect(2, info=None)  # native create result, not the file identity
     create(3, r'\Reference', 2, pid=200)
     expect(3, INVALID_HANDLE)
     create(4, r'\Reference', 2)
-    expect(4, info=4)
+    expect(4, info=None)
     send(5, CLOSE, 4, device=condrv + 100)
     expect(5, INVALID_HANDLE)
     send(6, CLOSE, 4, pid=200)

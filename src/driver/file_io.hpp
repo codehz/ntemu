@@ -13,9 +13,10 @@ struct FileIo {
     std::optional<Request> request;
 
     NTSTATUS create(Device& device, FileObject& file, std::u16string_view name,
-                    FileObject* related, u32 disposition, u32 access, u16 share, std::span<u8> ea) {
+                    FileObject* related, u32 disposition, u32 access, u16 share, std::span<u8> ea,
+                    u32 options = synchronous_nonalert) {
         file.device = &device;
-        return request.emplace(file, Create).create(device, name, related, disposition, access, share, ea);
+        return request.emplace(file, Create).create(device, name, related, disposition, access, share, ea, options);
     }
     NTSTATUS dispatch(FileObject& file, std::span<u8> input, std::span<u8> output) {
         using driver_io::Op;

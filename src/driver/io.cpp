@@ -1,10 +1,15 @@
 #include "kernel.hpp"
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <new>
 #include <utility>
 #include <map>
 
 namespace nt::driver {
 namespace {
+constexpr u32 do_buffered_io = 4, do_direct_io = 0x10;
+constexpr u32 irp_buffered_io = 0x10, irp_deallocate_buffer = 0x20, irp_input_operation = 0x40;
 struct alignas(16) PrivateIrp {
     Irp irp{};
     StackLocation stack[2]{};
@@ -50,6 +55,13 @@ void __attribute__((ms_abi)) IofCompleteRequest(Irp* irp, u8 boost) {
         if (ok(irp->status.Status)) ++irp->original_file->device->references;
     }
     request->result = irp->status;
+    // Buffered reads and controls return only the completed prefix. Warnings
+    // can carry data; errors can carry a required size but no valid bytes.
+    auto out = request->copy_back;
+    if (!out.empty() && irp->status.Status < 0xc0000000u) {
+        auto bytes = std::min<u64>(irp->status.Information, out.size());
+        if (bytes) std::memcpy(out.data(), request->system.get(), bytes);
+    }
     request->complete = true;
 }
 void __attribute__((ms_abi)) IoReleaseCancelSpinLock(u8 previous) {
@@ -120,6 +132,28 @@ bool Request::cancel() {
     return cancelled;
 }
 
+NTSTATUS Request::buffered(std::span<const u8> input, std::span<u8> output) {
+    auto size = std::max(input.size(), output.size());
+    if (!size) return dispatch();
+    // Keep SystemBuffer separate from the captured UserBuffer, including
+    // across pending dispatch, cancellation and completion callbacks.
+    system.reset(new (std::nothrow) u8[size]);
+    if (!system) {
+        irp.status.Status = st::INSUFFICIENT_RESOURCES;
+        IofCompleteRequest(&irp, 0);
+        return st::INSUFFICIENT_RESOURCES;
+    }
+    if (!input.empty()) std::memcpy(system.get(), input.data(), input.size());
+    if (size > input.size()) std::memset(system.get() + input.size(), 0, size - input.size());
+    irp.system_buffer = system.get();
+    irp.flags |= irp_buffered_io | irp_deallocate_buffer;
+    if (!output.empty()) {
+        irp.flags |= irp_input_operation;
+        copy_back = output;
+    }
+    return dispatch();
+}
+
 NTSTATUS Request::control(u32 code, std::span<u8> input, std::span<u8> output) {
     // A zero-length slice of a captured packet can still have a non-null
     // data pointer. Drivers distinguish absent arguments from short ones.
@@ -144,14 +178,14 @@ NTSTATUS Request::control(u32 code, std::span<u8> input, std::span<u8> output) {
     p.input_size = input.size();
     p.output_size = output.size();
     irp.user_buffer = output.data();
+    if (!(code & 3)) return buffered(input, output);
     if ((code & 3) == 3) {
         p.type3_input = input.data();
     } else {
-        require((code & 3) != 0, "buffered IOCTL not supported");
         // Direct I/O: local storage is retained by the caller through completion.
         irp.system_buffer = input.data();
         if (!output.empty()) {
-            init_mdl(mdl, output.data(), output.size());
+            init_mdl(mdl, output.data(), output.size(), (code & 3) == 2);
             irp.mdl = &mdl;
         }
     }
@@ -161,16 +195,20 @@ NTSTATUS Request::control(u32 code, std::span<u8> input, std::span<u8> output) {
 NTSTATUS Request::stream(std::span<u8> data) {
     require(data.size() <= UINT32_MAX, "oversized stream request");
     irp.current->parameters.stream.length = data.size();
-    irp.user_buffer = data.data();
-    if (!data.empty()) {
-        init_mdl(mdl, data.data(), data.size());
+    bool read = irp.current->major == Read;
+    irp.flags |= read ? 0x100 : 0x200; // IRP_READ_OPERATION / IRP_WRITE_OPERATION
+    irp.user_buffer = data.empty() ? nullptr : data.data();
+    auto flags = irp.current->device->flags;
+    if (flags & do_buffered_io) return read ? buffered({}, data) : buffered(data, {});
+    if ((flags & do_direct_io) && !data.empty()) {
+        init_mdl(mdl, data.data(), data.size(), read);
         irp.mdl = &mdl;
     }
     return dispatch();
 }
 
 NTSTATUS Request::create(Device& d, std::u16string_view name, FileObject* related,
-                         u32 disposition, u32 access, u16 share, std::span<u8> ea) {
+                         u32 disposition, u32 access, u16 share, std::span<u8> ea, u32 options) {
     auto& file = *irp.original_file;
     file = {};
     file.type = 5;
@@ -178,7 +216,8 @@ NTSTATUS Request::create(Device& d, std::u16string_view name, FileObject* relate
     file.name = unicode(name);
     file.device = &d;
     file.related = related;
-    file.flags = 2; // FO_SYNCHRONOUS_IO
+    if (options & (0x10 | synchronous_nonalert)) file.flags |= 2; // FO_SYNCHRONOUS_IO
+    if (options & 0x10) file.flags |= 4; // FO_ALERTABLE_IO
     file.read = access & 1;
     file.write = !!(access & 6);
     file.remove = !!(access & 0x10000);
@@ -186,7 +225,7 @@ NTSTATUS Request::create(Device& d, std::u16string_view name, FileObject* relate
     file.shared_write = !!(share & 2);
     file.shared_delete = !!(share & 4);
     state.original = state.remaining = access;
-    security = {nullptr, &state, access, 0x20};
+    security = {nullptr, &state, access, options};
     auto& p = irp.current->parameters.create;
     p.security = &security;
     p.options = (disposition << 24) | security.options;

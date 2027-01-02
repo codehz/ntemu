@@ -66,6 +66,7 @@ add_library(nt_core STATIC
     io/ksec_device.cpp
     io/nt_directory.cpp
     io/nt_file.cpp
+    io/driver_file.cpp
     io/nt_file_control.cpp
     io/nt_file_info.cpp
     io/nt_file_io.cpp
@@ -112,6 +113,7 @@ add_executable(ntemu-runtime server/main.cpp
     server/condrv_launch.cpp
     server/condrv_queue.cpp
     server/driver_host.cpp
+    server/driver_files.cpp
     server/native_condrv.cpp
     server/caret.cpp
     server/clipboard.cpp

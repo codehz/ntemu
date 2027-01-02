@@ -34,6 +34,9 @@ protected:
     bool start(const char* image, const char* role = "--serve", u64 peer = 0);
     int take_peer() { return std::exchange(peer_, -1); }
     bool arm(bool queued);
+    bool ready() const { return sealed_; }
+    bool has_device(u64 id) const { return sealed_ && ids_.contains(id); }
+    const DeviceObject* match(std::u16string path, u32& prefix) const;
 
 private:
     // Callbacks run on the dispatcher. False rejects the record/aborts the

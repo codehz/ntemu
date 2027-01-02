@@ -128,6 +128,19 @@ const DriverHost::DeviceObject* DriverHost::resolve(std::u16string_view name) co
     return it == devices_.end() ? nullptr : &it->second;
 }
 
+const DriverHost::DeviceObject* DriverHost::match(std::u16string path, u32& prefix) const {
+    path = folded(std::move(path));
+    const DeviceObject* best = nullptr;
+    prefix = 0;
+    for (auto& [name, device] : devices_) {
+        if (name.size() <= prefix || !path.starts_with(name)) continue;
+        if (path.size() != name.size() && path[name.size()] != u'\\') continue;
+        best = &device;
+        prefix = name.size();
+    }
+    return best;
+}
+
 bool DriverHost::accept(driver_io::Completion completion) {
     auto& r = completion.result;
     if (sealed_) {
@@ -138,7 +151,6 @@ bool DriverHost::accept(driver_io::Completion completion) {
     if (r.id || r.status != st::SUCCESS) return false;
     if (!r.information) {
         if (r.output_size) return false;
-        ids_.clear();
         sealed_ = true;
         return registered() && arm(queued_);
     }

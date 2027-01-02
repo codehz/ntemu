@@ -5,6 +5,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
+
 namespace nt::driver_io {
 namespace {
 constexpr int seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK;
@@ -65,6 +69,24 @@ bool Payload::valid(size_t size) const {
     int flags = ::fcntl(fd.value, F_GET_SEALS);
     struct stat file;
     return flags >= 0 && (flags & seals) == seals && !::fstat(fd.value, &file) && file.st_size == off_t(size);
+}
+
+bool capture(std::vector<u8>& packet, Fd& data, std::span<const u8> input, std::span<const u8> output) {
+    if (input.size() + output.size() <= InlineLimit) {
+        packet.reserve(packet.size() + input.size() + output.size());
+        for (auto bytes : {input, output})
+            if (!bytes.empty()) packet.insert(packet.end(), bytes.begin(), bytes.end());
+        return true;
+    }
+    data.value = ::memfd_create("ntemu-driver", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+    if (data.value < 0) return false;
+    off_t offset = 0;
+    for (auto bytes : {input, output}) {
+        if (!bytes.empty() && ::pwrite(data.value, bytes.data(), bytes.size(), offset) != ssize_t(bytes.size()))
+            return false;
+        offset += bytes.size();
+    }
+    return !::fcntl(data.value, F_ADD_SEALS, seals | F_SEAL_SEAL);
 }
 
 Progress send_work(int socket, const Work& work, std::span<const u8> in, std::span<const u8> out, int fd) {

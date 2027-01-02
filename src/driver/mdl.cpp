@@ -126,9 +126,9 @@ void NTAPI MmUnlockPages(Mdl* mdl) {
 #undef NTAPI
 } // namespace
 
-void init_mdl(Mdl& mdl, void* data, u32 size) {
+void init_mdl(Mdl& mdl, void* data, u32 size, bool writable) {
     describe(mdl, data, size);
-    mdl.flags = locked | mapped;
+    mdl.flags = locked | mapped | (writable ? write_operation : 0);
     mdl.process = kernel().thread.process;
     mdl.mapped = data;
 }

@@ -18,6 +18,7 @@
 
 #include "afd.hpp"
 #include "condrv_transport.hpp"
+#include "driver_file.hpp"
 #include "dir_notify.hpp"
 #include "file_completion.hpp"
 #include "fs.hpp"
@@ -58,6 +59,7 @@ struct PendingOp : std::enable_shared_from_this<PendingOp> {
     u64 offset = 0;
     std::unique_ptr<SocketMessage> message;
     std::unique_ptr<condrv::RawRequest> console;
+    std::unique_ptr<DriverRequest> driver;
     int range_fd = -1;
     std::shared_ptr<DirectoryWatch> watch;
 
@@ -215,6 +217,22 @@ class IoRing {
             lk.unlock();
             auto op = p->shared_from_this();
             NTSTATUS status = st::SUCCESS;
+            if (op->driver) {
+                bool cancelled;
+                {
+                    std::lock_guard guard(op->mu);
+                    cancelled = op->phase == PendingOp::Phase::Cancelling;
+                    op->phase = PendingOp::Phase::Completing;
+                }
+                u64 info = 0;
+                if (cancelled || result < 0) {
+                    if (attach_pending_io(op->pid, op->auth)) op->driver->cancel();
+                    status = cancelled || result == -ECANCELED ? st::CANCELLED : errno_status(-result);
+                } else status = op->driver->finish(info);
+                op->driver.reset();
+                finish_pending(op, status, info);
+                continue;
+            }
             if (op->console) {
                 status = collect_console(*op, result);
                 op->console.reset();
@@ -317,7 +335,9 @@ public:
         auto fd = op.file->fd;
         auto* buf = gp<void>(op.buf + op.transferred);
         auto len = op.len - op.transferred;
-        if (op.console) {
+        if (op.driver) {
+            io_uring_prep_poll_add(entry, op.driver->notify.value, POLLIN);
+        } else if (op.console) {
             io_uring_prep_poll_add(entry, op.console->notify, POLLIN);
         } else if (op.watch) {
             io_uring_prep_poll_add(entry, op.watch->fd, POLLIN);
@@ -441,12 +461,14 @@ static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u6
                                u64 apc_context, u64 iosb, u64 buf, u32 len, bool writing, u32 sent,
                                u64 offset, std::unique_ptr<SocketMessage> message, int range_fd,
                                std::shared_ptr<DirectoryWatch> watch,
-                               std::unique_ptr<condrv::RawRequest> console = {}) {
+                               std::unique_ptr<condrv::RawRequest> console = {},
+                               std::unique_ptr<DriverRequest> driver = {}) {
     auto op = std::make_shared<PendingOp>();
     op->range_fd = range_fd;
     op->watch = std::move(watch);
     op->message = std::move(message);
     op->console = std::move(console);
+    op->driver = std::move(driver);
     op->file = f;
     op->event_raw = event_raw;
     op->issuer = t_self->tid;
@@ -492,6 +514,7 @@ static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u6
     std::lock_guard issuer_lock(t_self->io_mu);
     t_self->issued_io.push_back(op.get());
     auto status = op->console ? op->console->start(*f, writing, buf, len) : st::SUCCESS;
+    if (op->driver) status = op->driver->start(*f);
     bool reset = ok(status);
     if (reset) {
         put_iosb(iosb, st::PENDING, 0);
@@ -501,14 +524,20 @@ static NTSTATUS submit_request(const std::shared_ptr<File>& f, u64 event_raw, u6
         status = st::INSUFFICIENT_RESOURCES;
     }
     if (op->console && op->console->id) condrv::cancel(*f, op->console->id);
+    if (op->driver) op->driver->cancel();
     st->pending.remove(op);
     t_self->issued_io.pop_back();
     op->unpin_io();
     if (op->iocp_port) client().release_object(op->iocp_port);
     put_iosb(iosb, status, 0);
-    if (reset && op->console && op->event_obj) ntsync::event_set(op->event_obj->sync_fd);
+    if (reset && (op->console || op->driver) && op->event_obj) ntsync::event_set(op->event_obj->sync_fd);
     if (reset && f->sync_fd >= 0) ntsync::event_set(f->sync_fd);
     return status;
+}
+
+NTSTATUS submit_driver(Call& c, const std::shared_ptr<File>& f, DriverRequest request) {
+    return submit_request(f, c.arg(1), c.arg(2), c.arg(3), c.arg(4), 0, 0, false, 0, 0, {}, -1, {}, {},
+                          std::make_unique<DriverRequest>(std::move(request)));
 }
 
 NTSTATUS submit_console(const std::shared_ptr<File>& f, u64 event_raw, u64 apc_routine,

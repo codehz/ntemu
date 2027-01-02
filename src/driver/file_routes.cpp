@@ -14,7 +14,7 @@ void FileRoutes::Entry::release() {
 }
 
 NTSTATUS FileRoutes::create(FileIo& io, Device& device, std::u16string name, FileObject* related,
-                            u32 disposition, u32 access, u16 share, std::span<u8> ea) {
+                            u32 disposition, u32 access, u16 share, std::span<u8> ea, u32 options) {
     if (related && related->device != &device) return st::INVALID_HANDLE;
     auto [it, inserted] = files_.try_emplace(io.work.id);
     if (!inserted) return st::OBJECT_NAME_COLLISION;
@@ -22,7 +22,7 @@ NTSTATUS FileRoutes::create(FileIo& io, Device& device, std::u16string name, Fil
     entry.name = std::move(name);
     entry.owner = kernel().thread.process->pid;
     entry.access = access;
-    return io.create(device, entry.file, entry.name, related, disposition, access, share, ea);
+    return io.create(device, entry.file, entry.name, related, disposition, access, share, ea, options);
 }
 
 void FileRoutes::created(u64 id, NTSTATUS status) {
@@ -96,8 +96,9 @@ struct FileService {
             if (open.name_bytes) std::memcpy(name.data(), in.data(), open.name_bytes);
             if (name.find(u'\0') != name.npos) return st::OBJECT_NAME_INVALID;
             if ((device->flags & 8) && device->references) return st::ACCESS_DENIED;
+            if (w.code & 0xff000000u) return st::INVALID_PARAMETER; // reserved for disposition
             return routes.create(io, *device, std::move(name), entry ? &entry->file : nullptr,
-                                 open.disposition, open.access, open.share, in.subspan(open.name_bytes));
+                                 open.disposition, open.access, open.share, in.subspan(open.name_bytes), w.code);
         }
         if (w.op == Op::Close) {
             // No outstanding IRP may retain this FILE_OBJECT or a related open.
@@ -107,7 +108,6 @@ struct FileService {
         }
         u32 required = w.op == Op::Read ? 1 : w.op == Op::Write ? 2 : (w.code >> 14) & 3;
         if (required & ~entry->access) return st::ACCESS_DENIED;
-        if (w.op == Op::Control && !(w.code & 3)) return st::NOT_SUPPORTED; // No buffered IOCTLs yet.
         return io.dispatch(entry->file);
     }
 
@@ -117,10 +117,7 @@ struct FileService {
             auto& io = it->second;
             if (!io.request->complete) { ++it; continue; }
             auto result = io.request->result;
-            if (io.work.op == Op::Create) {
-                routes.created(io.work.id, result.Status);
-                if (ok(result.Status)) result.Information = io.work.id;
-            }
+            if (io.work.op == Op::Create) routes.created(io.work.id, result.Status);
             bool sent = socket < 0 || io.finish(socket, result.Status, result.Information);
             it = pending.erase(it);
             if (!sent) return false;
