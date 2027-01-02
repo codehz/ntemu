@@ -65,6 +65,7 @@ struct Console {
     std::vector<u8> read_buffer;
     int runtime_fd, host_fd, ready;
     bool started = false;
+    bool connected = false;
 
     Console(Device& d, u64 pid, int runtime, int host, int event)
         : files(d, pid), runtime_fd(runtime), host_fd(host), ready(event) {}
@@ -100,6 +101,7 @@ struct Console {
         auto& dev = files.device;
         if (kernel().device(d.device) != &dev) return st::INVALID_HANDLE;
         if (d.op == Op::Create && !d.file) {
+            if (!files.ref.device) return st::PIPE_DISCONNECTED;
             job.expected = Function::Connect;
             auto& client = clients.try_emplace(d.id, d.process, d.tid).first->second;
             client.enter();
@@ -119,7 +121,8 @@ struct Console {
         if (d.op == Op::Close) {
             job.expected = Function::Disconnect;
             detach(client);
-            clients.erase(it);
+            // Retain the entry until the server acknowledges Disconnect.
+            client.console = 0;
             return st::PENDING;
         }
         if (d.op == Op::Create) {
@@ -183,6 +186,7 @@ struct Console {
             if (ok(status)) {
                 auto& client = clients.at(id);
                 client.attach();
+                connected = true;
                 // Keep the actual conhost cookies inside the driver. The Runtime
                 // needs only stable keys for routing and inheritance.
                 Connection result{id, input_key, output_key};
@@ -190,9 +194,18 @@ struct Console {
                 std::memcpy(job.io.buffers.output.data(), &result, sizeof(result));
                 information = sizeof(result);
             } else clients.erase(id);
+        } else if (job.expected == Function::Disconnect) {
+            clients.erase(job.io.work.process);
         } else if (job.expected == Function::Create) {
             endpoints.created(id, status);
             if (ok(status)) information = id;
+        }
+        // The runtime pins the final connection across child startup. Once
+        // all disconnects have completed, drop our synthetic launch reference
+        // so ConDrv itself returns STATUS_PIPE_DISCONNECTED on the next READ_IO.
+        if (connected && clients.empty() && files.ref.device) {
+            files.enter();
+            close_file(files.ref);
         }
         bool sent = job.io.finish(runtime_fd, status, information);
         jobs.erase(id);

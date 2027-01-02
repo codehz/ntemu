@@ -199,6 +199,16 @@ def main(ntemu, runtime, fixture, gui):
                 raise TimeoutError('Runtime did not become ready')
             time.sleep(.05)
         run_clients([ntemu, 'exec', '--instance', instance, '--log', '0'], fixture, gui)
+        # The runtime stays alive, but each console host must exit when its
+        # last client disconnects, without a second close or runtime shutdown.
+        deadline = time.monotonic() + 5
+        while True:
+            listing = subprocess.check_output([ntemu, 'ps', '--instance', instance], timeout=5)
+            if b'conhost.exe' not in listing.lower():
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'console host survived final disconnect: {listing!r}')
+            time.sleep(.05)
         result = subprocess.run([ntemu, 'shutdown', '--instance', instance], timeout=10)
         if result.returncode:
             raise RuntimeError(f'shutdown: exit {result.returncode}')
