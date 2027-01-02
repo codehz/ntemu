@@ -20,6 +20,7 @@ add_library(nt_core STATIC
     common/util.cpp
     console/console.cpp
     console/condrv_transport.cpp
+    console/condrv_client.cpp
     console/host.cpp
     console/host_encoding.cpp
     console/host_input.cpp
