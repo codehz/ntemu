@@ -95,9 +95,7 @@ void setting(std::map<std::string, std::string>& env, const std::string& key, Te
             const char* enabled = value == "bidirectional" ? "1" : "0";
             env["NTEMU_X11_CLIPBOARD"] = enabled;
             env["NTEMU_WAYLAND_CLIPBOARD"] = enabled;
-        } else if (key == "desktop.theme" && one_of(value, {"classic", "aero"}))
-            env["NTEMU_THEME"] = value == "aero" ? "1" : "0";
-        else if (key == "desktop.frame" && one_of(value, {"basic", "composited"}))
+        } else if (key == "desktop.frame" && one_of(value, {"basic", "composited"}))
             env["NTEMU_FRAME"] = value;
         else if (key == "desktop.color_mode" && one_of(value, {"light", "dark", "high-contrast"}))
             env["NTEMU_COLOR_MODE"] = value;

@@ -122,10 +122,6 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
         ps->boot_cwd = u"C:\\Windows\\System32\\";
         p->image_path = ps->boot_cwd + (logon ? u"ntlogon.exe" : scm ? u"services.exe" : u"lsass.exe");
         p->command_line = logon ? (provisioning ? u"setup" : u"login") : p->image_path;
-        if (logon && !provisioning) {
-            const char* theme = std::getenv("NTEMU_THEME");
-            if (theme && !std::strcmp(theme, "1")) p->command_line = u"login themes";
-        }
     }
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
     ps->threads[tid] = t;

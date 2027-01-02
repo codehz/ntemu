@@ -59,4 +59,7 @@ with tempfile.TemporaryDirectory(prefix='ntemu-profile-') as tmp:
             runtime.wait(timeout=10)
     default.write_text('[instance]\ndirectory="/tmp"\ndirectory="/tmp"\n')
     assert sp.run([NTEMU, 'status'], env=env, capture_output=True).returncode == 70
-    print('PASS profile policy independent of caller display, proxy, CA and theme')
+    default.write_text(f'[instance]\ndirectory="{instance}"\n[desktop]\ntheme="classic"\n')
+    rejected = sp.run([NTEMU, 'status'], env=env, capture_output=True)
+    assert rejected.returncode == 70 and b'unknown setting' in rejected.stderr, rejected
+    print('PASS profile policy independent of caller display, proxy, CA and color mode')

@@ -25,13 +25,13 @@ def until(probe, timeout=6):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     instance = root / 'instance'
-    env = dict(os.environ, NTEMU_LOG='3', NTEMU_THEME='0')
+    env = dict(os.environ, NTEMU_LOG='3')
     command = [NTEMU, 'exec', '--instance', instance]
     anchor = None
     fds = []
 
-    def sc(action, name):
-        result = subprocess.run([*command, '--log', '0', r'C:\Windows\System32\sc.exe', action, name],
+    def sc(action, name, *args):
+        result = subprocess.run([*command, '--log', '0', r'C:\Windows\System32\sc.exe', action, name, *args],
                                 env=env, stdout=subprocess.PIPE, timeout=8)
         assert result.returncode == 0, (action, name, result.returncode, result.stdout)
         return result.stdout
@@ -71,12 +71,13 @@ with tempfile.TemporaryDirectory() as tmp:
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
-        with runtime(instance, env=dict(env, NTEMU_THEME='1')):
+        with runtime(instance, env=env):
             status('Themes')
             subprocess.run([*command, '--log', '0', fixture('user_theme'), '--registered'],
                            env=env, check=True, timeout=10)
             subprocess.run([*command, '--log', '0', fixture('user_theme')], env=env, check=True, timeout=10)
             assert not any(image.lower().endswith('themehost.exe') for _, _, image in ps(instance).values())
+            sc('config', 'Themes', 'start=', 'disabled')
         # Keep the full image: system services may have active dependents.
         server = boots.enter_context(runtime(instance, env=env))
         anchor = subprocess.Popen([*command, '--log', '0', fixture('sleep')], env=env)
@@ -113,6 +114,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert status('SystemEventsBroker') == launcher
         assert status('nsi') == nsi and status('Dnscache') == dns
         assert first != second and status('RpcSs') == rpc and status('RpcEptMapper') == rpc
+        # Start the service after a classic login: no UXInit subscriber has
+        # registered the console, so the first request must reach the service.
+        status('Themes', 1)
+        sc('config', 'Themes', 'start=', 'auto')
+        sc('start', 'Themes')
         themes = status('Themes')
         theme_trace = root / 'theme.log'
         subprocess.run([*command, '--log', '3', '--trace', theme_trace, fixture('user_theme'), '--service'],

@@ -272,6 +272,11 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
 
 // ---- the process --------------------------------------------------------------------------
 
+static void desktop_environment(std::vector<std::u16string>& env) {
+    if (auto mode = std::getenv("NTEMU_COLOR_MODE")) env.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
+    if (auto frame = std::getenv("NTEMU_FRAME")) env.push_back(u"NTEMU_FRAME=" + widen(frame));
+}
+
 static std::vector<std::u16string> default_environment() {
     std::string cpus = std::to_string(g_config.cpus);
     const std::string user_name = "Administrator";
@@ -309,6 +314,7 @@ static std::vector<std::u16string> default_environment() {
     if (!proxy.bypass.empty()) e.push_back("no_proxy=" + proxy.bypass);
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
+    desktop_environment(out);
     // OpenSSL-based guests need a DOS path. Leave explicit child environment
     // blocks and the Windows certificate store untouched.
     char resolved[PATH_MAX];
@@ -619,12 +625,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
                u"LOCALAPPDATA=" + profile + u"\\AppData\\Local", u"Path=C:\\Windows\\System32;C:\\Windows",
                u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
                u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"USERPROFILE=" + profile, u"windir=C:\\Windows"};
-        // Only the embedded console login consumes desktop policy. Service
-        // processes keep their normal account-specific environment.
-        if (spec.image_fd >= 0) {
-            if (auto mode = std::getenv("NTEMU_COLOR_MODE")) env.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
-            if (auto frame = std::getenv("NTEMU_FRAME")) env.push_back(u"NTEMU_FRAME=" + widen(frame));
-        }
+        // Include desktop settings for the embedded login, not services.
+        if (spec.image_fd >= 0) desktop_environment(env);
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
         env = default_environment();

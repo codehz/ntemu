@@ -46,10 +46,33 @@ static DWORD notify(RPC_BINDING_HANDLE binding, DWORD method, DWORD session) {
 
 void init_appearance(void);
 
+// UXInit can load styles locally even without a running Themes service.
+// Only an explicit SCM disable opts the console out of visual styles.
+static BOOL themes_disabled(void) {
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager) return FALSE;
+    SC_HANDLE service = OpenServiceW(manager, L"Themes", SERVICE_QUERY_CONFIG);
+    CloseServiceHandle(manager);
+    if (!service) return FALSE;
+
+    DWORD size = 0;
+    BOOL disabled = FALSE;
+    QueryServiceConfigW(service, NULL, 0, &size);
+    if (size) {
+        QUERY_SERVICE_CONFIGW* config = LocalAlloc(LMEM_FIXED, size);
+        if (config) {
+            disabled = QueryServiceConfigW(service, config, size, &size) && config->dwStartType == SERVICE_DISABLED;
+            LocalFree(config);
+        }
+    }
+    CloseServiceHandle(service);
+    return disabled;
+}
+
 // UXInit owns the console's ThemeSection and watches ThemesStartEvent for
 // the lifetime of the login process. The create callbacks run as SYSTEM.
 static HMODULE create_themes(void) {
-    if (lstrcmpW(GetCommandLineW(), L"login themes")) return NULL;
+    if (themes_disabled()) return NULL;
     HMODULE module = LoadLibraryExW(L"UXInit.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) return NULL;
     typedef void (WINAPI *Create)(void);

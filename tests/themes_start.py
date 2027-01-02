@@ -30,6 +30,13 @@ for start, change in [(2, 'demand'), (3, 'disabled'), (4, 'auto'), (2, None)]:
             result = 'registered, Aero'
         else:
             result = run(probe, '--offline').decode().strip()
+            if start == 4:
+                assert result == 'style inactive', result
+                run(probe, '--classic')
+            else:
+                # Manual start: UXInit can load Aero without the service.
+                assert result == 'style active', result
+                run(probe)
         print(f'Start={start} state={expected} {result} ready={elapsed:.3f}s', flush=True)
         if change:
             run('sc.exe', 'config', 'Themes', 'start=', change)

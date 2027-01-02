@@ -18,7 +18,6 @@ static void start_account_server(const std::string& source, const std::string& s
     if (child < 0) throw std::runtime_error("cannot start setup");
     if (!child) {
         ::unsetenv("NTEMU_SERVER_STATS");
-        ::unsetenv("NTEMU_THEME"); // Staging has no desktop or theme clients.
         ::unsetenv("SSL_CERT_FILE");
         ::execl(runtime.c_str(), "ntemu-runtime", "--verify-account", "--instance", stage.c_str(),
                 "--root", source.c_str(), static_cast<char*>(nullptr));
