@@ -11,7 +11,7 @@ constexpr u32 anonymous_logon[] = {0x101, 0x05000000, 7};
 // Directory ACLs cannot reserve an individual name before its first create.
 // These names also convey protocol-specific rights; ordinary service ports
 // require no declaration here. Never use a reservation to start a service.
-enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper, Session, Station, EventLog, Themes };
+enum class PortRole { Ordinary, Authority, Manager, Cache, Resolver, Activation, Mapper, Session, Station, EventLog, Themes, Profile };
 PortRole port_role(std::u16string_view name) {
     if (name == u"\\RPC CONTROL\\NTSVCS") return PortRole::Manager;
     if (name == u"\\RPC CONTROL\\EVENTLOG") return PortRole::EventLog;
@@ -24,6 +24,7 @@ PortRole port_role(std::u16string_view name) {
     if (name == u"\\RPC CONTROL\\LSMAPI") return PortRole::Session;
     if (name == u"\\SMSSWINSTATIONAPIPORT") return PortRole::Station;
     if (name == u"\\THEMEAPIPORT") return PortRole::Themes;
+    if (name == u"\\RPC CONTROL\\IUSERPROFILE2") return PortRole::Profile;
     return PortRole::Ordinary;
 }
 
@@ -753,6 +754,7 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 case PortRole::Cache: return hosts_service(pid, u"FONTCACHE", 19);
                 case PortRole::EventLog: return hosts_service(pid, u"EVENTLOG", 19);
                 case PortRole::Themes: return hosts_service(pid, u"THEMES", 18);
+                case PortRole::Profile: return hosts_service(pid, u"PROFSVC", 18);
                 case PortRole::Resolver: return hosts_service(pid, u"DNSCACHE", 20);
                 case PortRole::Activation: return hosts_service(pid, u"DCOMLAUNCH", 18);
                 case PortRole::Mapper: return hosts_service(pid, u"RPCEPTMAPPER", 20);
@@ -1002,8 +1004,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         // LSM resolves the account through LSASS while servicing OnLogon.
         // Only the still-pending login call can authorize the nested lookup.
         u64 login = request->second.interactive_logon;
-        if (login && (!is_logon(sender.owner) || !hosts_service(c.pid, u"LSM", 18) ||
-                      source.proc->session_id != ss.sessions.active_console_id)) return st::ACCESS_DENIED;
+        if (login && sender.role == PortRole::Profile) {
+            if (!hosts_service(c.pid, u"PROFSVC", 18)) return st::ACCESS_DENIED;
+        } else if (login && (!is_logon(sender.owner) || !hosts_service(c.pid, u"LSM", 18) ||
+                            source.proc->session_id != ss.sessions.active_console_id)) return st::ACCESS_DENIED;
         if (request->second.origin && sender.role == PortRole::Authority && is_authority(c.pid) &&
             hosts_service(sender.owner, u"LSM", 18)) {
             auto origin = pending_sender(ss, sender.owner, request->second.origin, PortRole::Ordinary);
@@ -1014,7 +1018,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             if (io.flags || level != 2 || sender.security_level != 2 || source.exited ||
                 !desktop_logon || desktop_logon->authentication_id != login) return st::ACCESS_DENIED;
             io.sid.assign(std::begin(desktop_logon->sid), std::end(desktop_logon->sid));
-            io.flags = request->second.interactive_logon != 0;
+            // Only LSM may turn the pending login into a WTS primary.
+            io.flags = sender.role != PortRole::Profile && request->second.interactive_logon != 0;
             io.security_level = level;
             io.id = ss.sessions.active_console_id;
             io.context = desktop_logon->authentication_id;
@@ -1432,9 +1437,37 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!ok(s)) return s;
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
-            if (ep.owner == c.pid && is_logon(c.pid) && desktop_logon &&
-                io.context == (desktop_logon->authentication_id | (1ull << 63)) && hosts_service(peer.owner, u"LSM", 18))
-                t.interactive_logon = desktop_logon->authentication_id;
+            if (ep.owner == c.pid && desktop_logon && io.context == (desktop_logon->authentication_id | (1ull << 63))) {
+                if (ep.role == PortRole::Profile) {
+                    // Dynamic impersonation on a reused binding must follow the
+                    // issued user token, not the caller's SYSTEM primary.
+                    const auto& source = *ss.procs.at(c.pid);
+                    const auto& console = ss.sessions.entries.at(ss.sessions.active_console_id);
+                    const auto login = login_token.lock();
+                    bool held = is_logon(c.pid) && login && ss.holds_ref(c.pid, login->server_obj);
+                    if (!held && service_worker(c.pid) && source.logon->system_account() && console.state == 6) {
+                        for (const auto& [handle, entry] : source.transfers.all()) {
+                            if (!(entry.access & 2)) continue;
+                            auto obj = ss.find_object(entry.objid);
+                            if (!obj || obj->type != ObjType::Token) continue;
+                            const auto& token = static_cast<const IssuedToken&>(*obj);
+                            if (token.session_owner == console.notifier && token.session_owner &&
+                                token.data.authentication_id == desktop_logon->authentication_id &&
+                                token.data.session == console.id && ss.holds_ref(c.pid, entry.objid)) {
+                                held = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!held || !hosts_service(peer.owner, u"PROFSVC", 18)) {
+                        ep.requests.erase(io.id);
+                        return st::ACCESS_DENIED;
+                    }
+                    t.interactive_logon = desktop_logon->authentication_id;
+                } else if (is_logon(c.pid) && hosts_service(peer.owner, u"LSM", 18)) {
+                    t.interactive_logon = desktop_logon->authentication_id;
+                }
+            }
             t.sender_tid = c.tid;
             t.impersonating = io.context != 0;
             if (ep.owner == c.pid && io.context <= UINT32_MAX) t.origin = io.context;
