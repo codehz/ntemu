@@ -668,6 +668,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         srv->begin_service_shutdown(Clock::now());
     };
     auto advance_boot = [&]() -> NTSTATUS {
+        if (!account_only && !srv->boot_drivers()) return st::PENDING;
         auto start = [&](Identity role, u64& generation) {
             auto status = srv->bootstrap(boot, role, generation);
             if (status == st::PENDING) generation = srv->hosts.at(role).generation;
@@ -890,7 +891,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
     stop_event = -1;
     ::close(stop);
     srv->console_devices.clear();
-    srv->driver_files.reset();
+    srv->drivers.reset();
     // Guests have closed their pipes. Allow bridges to drain and restore
     // termios before HostSupervisor's unconditional kill on teardown.
     auto drain_helpers = [&] {

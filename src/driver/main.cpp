@@ -16,6 +16,7 @@ struct Processor {
 static_assert(offsetof(Processor, current) == 0x188);
 
 int run(const char* path, bool probe, bool serve, u64 host_pid) {
+    // The manager services namespace calls even during DriverEntry.
     auto& k = kernel();
     auto& d = k.driver;
     k.image.load(path, resolve);
@@ -47,6 +48,7 @@ int run(const char* path, bool probe, bool serve, u64 host_pid) {
             else serve_files(3);
         }
         k.mode = 0;
+        k.manager = -1; // Runtime retires the host's names on stop or loss.
     }
     require(d.unload, "no driver unload routine");
     check_callback(reinterpret_cast<u64>(d.unload));
@@ -67,12 +69,14 @@ int main(int argc, char** argv) try {
         auto [p, ec] = std::from_chars(argv[3], end, pid);
         if (p != end || ec != std::errc{}) pid = 0;
     }
-    bool serve = pid || (argc == 3 && std::string_view(argv[2]) == "--serve");
+    bool managed = argc == 3 && std::string_view(argv[2]) == "--managed";
+    bool serve = pid || managed || (argc == 3 && std::string_view(argv[2]) == "--serve");
     if (argc != 2 && !probe && !serve) {
-        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--serve | --probe-condrv | --serve-condrv PID]\n");
+        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--serve | --managed | --probe-condrv | --serve-condrv PID]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (managed) nt::driver::kernel().manager = 4;
     return nt::driver::run(argv[1], probe, serve, pid);
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());

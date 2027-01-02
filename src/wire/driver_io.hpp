@@ -10,6 +10,16 @@ namespace nt::driver_io {
 // cross the process boundary. The device adapter resolves files and embedded
 // handles; no guest pointers are meaningful in the driver process.
 constexpr u32 InlineLimit = 48 * 1024, MaxTransfer = 16u << 20;
+
+// Managed hosts perform synchronous namespace operations on fd 4, separate
+// from the IRP queue on fd 3. Request: operation, local ID, path, target;
+// reply: NTSTATUS. Only device operations carry a nonzero local ID.
+enum class NameOp : u32 { CreateDevice, DeleteDevice, CreateLink, DeleteLink };
+size_t dos_prefix(std::u16string_view path);
+std::u16string normalize_name(std::u16string path);
+std::u16string name_key(std::u16string path);
+bool valid_name(std::u16string_view path);
+
 enum class Op : u32 { Stop, Cancel, Create, Close, Read, Write, Control };
 struct Work {
     u64 id, process, file, tid;

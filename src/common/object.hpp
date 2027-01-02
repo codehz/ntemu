@@ -17,7 +17,7 @@ namespace nt {
 enum class ObjType : u32 {
     File = 0, Directory, SymbolicLink, Section, Event, Mutant, Semaphore, Timer, Key,
     Process, Thread, Token, IoCompletion, Port, Pipe, Other, WaitCompletionPacket, WorkerFactory,
-    RegistryTransaction, Job, WindowStation, Desktop, PipeDirectory, Driver, Session
+    RegistryTransaction, Job, WindowStation, Desktop, PipeDirectory, Driver, Session, Device
 };
 
 const char* type_name(ObjType t);

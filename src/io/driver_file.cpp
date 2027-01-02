@@ -22,6 +22,7 @@ proto::BufOut header(DOp op, u64 device, u64 file) {
 
 NTSTATUS DriverRequest::start(const File& file) {
     auto& f = static_cast<const DriverFile&>(file);
+    device = f.device;
     auto q = header(op, f.device, f.id);
     q.w32(code);
     q.w32(input_size);
@@ -56,7 +57,7 @@ NTSTATUS DriverRequest::finish(u64& info) {
 }
 
 void DriverRequest::cancel() {
-    if (id) client().driver_request(header(DOp::Cancel, 0, id));
+    if (id) client().driver_request(header(DOp::Cancel, device, id));
 }
 
 NTSTATUS DriverRequest::wait(u64& info) {
@@ -83,12 +84,8 @@ NTSTATUS open_driver_file(u64 attrs, const std::u16string& device, u32& access, 
         f->id = parent.id;
         name = read_ustr(oa.ObjectName);
     } else {
-        // DOS GLOBALROOT and direct NT names resolve to the same device.
-        // Preserve the original case of everything below the matched prefix.
-        u32 prefix;
-        auto s = client().driver_resolve(device, f->device, prefix);
+        auto s = client().driver_resolve(device, f->device, name);
         if (!ok(s)) return s;
-        name = device.substr(prefix);
     }
     if (share > 7 || disposition > 5 || options >> 24 || name.size() > 0x7fff ||
         ea_size > driver_io::MaxTransfer - sizeof(driver_io::Open) - name.size() * 2) return st::INVALID_PARAMETER;

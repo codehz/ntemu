@@ -165,7 +165,7 @@ proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd
     return BufIn(bytes);
 }
 
-NTSTATUS KernelClient::driver_resolve(const std::u16string& path, u64& device, u32& prefix) {
+NTSTATUS KernelClient::driver_resolve(const std::u16string& path, u64& device, std::u16string& suffix) {
     BufOut q;
     q.wstr(path);
     if (q.b.size() > proto::kMaxPayload) return st::NAME_TOO_LONG;
@@ -175,8 +175,8 @@ NTSTATUS KernelClient::driver_resolve(const std::u16string& path, u64& device, u
     auto s = in.r32();
     if (ok(s)) {
         device = in.r64();
-        prefix = in.r32();
-        if (!device || prefix > path.size()) return st::UNSUCCESSFUL;
+        suffix = in.rstr();
+        if (!device) return st::UNSUCCESSFUL;
     }
     return in.ok && in.at == in.n ? s : st::UNSUCCESSFUL;
 }

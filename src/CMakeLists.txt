@@ -113,7 +113,7 @@ add_executable(ntemu-runtime server/main.cpp
     server/condrv_launch.cpp
     server/condrv_queue.cpp
     server/driver_host.cpp
-    server/driver_files.cpp
+    server/driver_manager.cpp
     server/native_condrv.cpp
     server/caret.cpp
     server/clipboard.cpp

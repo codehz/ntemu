@@ -1,9 +1,7 @@
 #include "server_internal.hpp"
 #include "driver_host.hpp"
 #include "companion.hpp"
-#include <locale.h>
 #include <spawn.h>
-#include <wctype.h>
 
 namespace nt::server {
 namespace {
@@ -22,33 +20,15 @@ int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int 
     if (error) return error;
     // The work pair was opened first, so the second child endpoint is above 3.
     error = posix_spawn_file_actions_adddup2(&actions, work, 3);
-    if (!error && peer) error = posix_spawn_file_actions_adddup2(&actions, commands, 4);
+    if (!error) error = posix_spawn_file_actions_adddup2(&actions, commands, 4);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, peer ? 5 : 4);
+    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, 5);
     if (!error) error = ::posix_spawn(&pid, exe.c_str(), &actions, nullptr, args, environ);
     posix_spawn_file_actions_destroy(&actions);
     return error;
 }
 
-std::u16string folded(std::u16string name) {
-    static locale_t unicode = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
-    if (!unicode) return upcase(std::move(name));
-    for (auto& ch : name) ch = towupper_l(ch, unicode);
-    return name;
-}
-
-bool valid_path(std::u16string_view path) {
-    if (path.empty() || path.front() != u'\\' || path.back() == u'\\') return false;
-    for (size_t i = 0; i < path.size(); ++i) {
-        auto ch = path[i];
-        if (!ch || (ch == u'\\' && i && path[i - 1] == ch)) return false;
-        if (ch >= 0xd800 && ch <= 0xdfff) {
-            if (ch >= 0xdc00 || ++i == path.size() || path[i] < 0xdc00 || path[i] > 0xdfff) return false;
-        }
-    }
-    return true;
-}
 } // namespace
 
 DriverHost::~DriverHost() { stop(); }
@@ -56,8 +36,8 @@ DriverHost::~DriverHost() { stop(); }
 bool DriverHost::start(const char* image, const char* role, u64 peer) {
     if (active()) { errno = EBUSY; return false; }
     Channel work, commands;
-    if (!work.open() || (peer && !commands.open()) || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
-        !server_.watch_fd(work.ends[0])) return false;
+    if (!work.open() || !commands.open() || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
+        !server_.watch_fd(work.ends[0]) || (!peer && !server_.watch_fd(commands.ends[0]))) return false;
     pid_t pid;
     int error = spawn_driver(pid, image, role, peer, work.ends[1], commands.ends[1]);
     if (error) {
@@ -81,6 +61,7 @@ bool DriverHost::start(const char* image, const char* role, u64 peer) {
     peer_ = std::exchange(commands.ends[0], -1);
     server_.driver_channels.emplace(socket_, this);
     server_.driver_channels.emplace(watch_, this);
+    if (!peer) server_.driver_channels.emplace(peer_, this);
     return true;
 }
 
@@ -96,7 +77,10 @@ void DriverHost::stop() {
     }
     server_.driver_channels.erase(socket_);
     server_.close_fd(socket_);
-    if (peer_ >= 0) ::close(take_peer());
+    if (peer_ >= 0) {
+        server_.driver_channels.erase(peer_);
+        server_.close_fd(peer_);
+    }
     devices_.clear();
     ids_.clear();
     sealed_ = queued_ = writable_ = false;
@@ -124,21 +108,8 @@ bool DriverHost::arm(bool queued) {
 
 const DriverHost::DeviceObject* DriverHost::resolve(std::u16string_view name) const {
     if (!sealed_) return nullptr;
-    auto it = devices_.find(folded(std::u16string(name)));
+    auto it = devices_.find(driver_io::name_key(std::u16string(name)));
     return it == devices_.end() ? nullptr : &it->second;
-}
-
-const DriverHost::DeviceObject* DriverHost::match(std::u16string path, u32& prefix) const {
-    path = folded(std::move(path));
-    const DeviceObject* best = nullptr;
-    prefix = 0;
-    for (auto& [name, device] : devices_) {
-        if (name.size() <= prefix || !path.starts_with(name)) continue;
-        if (path.size() != name.size() && path[name.size()] != u'\\') continue;
-        best = &device;
-        prefix = name.size();
-    }
-    return best;
 }
 
 bool DriverHost::accept(driver_io::Completion completion) {
@@ -157,11 +128,19 @@ bool DriverHost::accept(driver_io::Completion completion) {
     if (!r.output_size || r.output_size > driver_io::InlineLimit || r.output_size % sizeof(char16_t)) return false;
     std::u16string name(r.output_size / sizeof(char16_t), 0);
     std::memcpy(name.data(), completion.output.bytes.data(), r.output_size);
-    return valid_path(name) && ids_.insert(r.information).second &&
-           devices_.emplace(folded(std::move(name)), DeviceObject{r.information}).second;
+    return driver_io::valid_name(name) && ids_.insert(r.information).second &&
+           devices_.emplace(driver_io::name_key(std::move(name)), DeviceObject{r.information}).second;
 }
 
 void DriverHost::dispatch(int fd, u32 events) {
+    if (fd == peer_) {
+        if ((events & EPOLLIN) && management(fd)) return;
+        // The work socket may still hold the last completed IRPs. Leave it
+        // to dispatch those records before reporting loss of the host.
+        server_.driver_channels.erase(fd);
+        server_.close_fd(peer_);
+        return;
+    }
     if (fd == watch_) {
         server_.driver_channels.erase(watch_);
         server_.reap_console(watch_);

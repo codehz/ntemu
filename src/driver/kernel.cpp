@@ -2,9 +2,13 @@
 #include "wire/driver_io.hpp"
 #include "key_security.hpp"
 #include "process_start.hpp"
+#include "protocol.hpp"
+#include <cerrno>
+#include <sys/socket.h>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <strings.h>
 #include <utility>
 
@@ -37,6 +41,7 @@ struct DeviceName {
     std::u16string path;
 };
 std::map<Device*, DeviceName> devices;
+std::set<std::u16string> links;
 u64 next_device = 1;
 std::map<void*, u32> pool;
 std::map<void*, std::vector<u8>> descriptors;
@@ -56,13 +61,65 @@ i32 NTAPI RtlCompareUnicodeString(const UnicodeString* left, const UnicodeString
     return insensitive ? upcase(std::move(a)).compare(upcase(std::move(b))) : a.compare(b);
 }
 
+using driver_io::NameOp;
+
+NTSTATUS update_name(NameOp op, u64 id, const std::u16string& path, const std::u16string& target = {}) {
+    int socket = kernel().manager;
+    if (socket < 0) return st::SUCCESS;
+    proto::BufOut q;
+    q.w32(static_cast<u32>(op));
+    q.w64(id);
+    q.wstr(path);
+    q.wstr(target);
+    if (q.b.size() > proto::kMaxPayload) return st::NAME_TOO_LONG;
+    ssize_t n;
+    do n = ::send(socket, q.b.data(), q.b.size(), MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n != ssize_t(q.b.size())) return st::PIPE_DISCONNECTED;
+    NTSTATUS status;
+    do n = ::recv(socket, &status, sizeof(status), MSG_TRUNC); while (n < 0 && errno == EINTR);
+    return n == sizeof(status) ? status : st::PIPE_DISCONNECTED;
+}
+
+bool valid_string(const UnicodeString* s) {
+    return s && s->Buffer && s->Length && !(s->Length & 1) && s->Length <= s->MaximumLength;
+}
+
+NTSTATUS NTAPI IoCreateSymbolicLink(const UnicodeString* name, const UnicodeString* target) {
+    if (!valid_string(name) || !valid_string(target)) return st::INVALID_PARAMETER;
+    auto path = read_ustr(reinterpret_cast<u64>(name));
+    auto dest = read_ustr(reinterpret_cast<u64>(target));
+    if (!driver_io::valid_name(path) || !driver_io::valid_name(dest)) return st::OBJECT_NAME_INVALID;
+    auto key = driver_io::name_key(path);
+    if (links.contains(key) || kernel().find(path)) return st::OBJECT_NAME_COLLISION;
+    auto status = update_name(NameOp::CreateLink, 0, path, dest);
+    if (ok(status)) links.insert(std::move(key));
+    return status;
+}
+
+NTSTATUS NTAPI IoDeleteSymbolicLink(const UnicodeString* name) {
+    if (!valid_string(name)) return st::INVALID_PARAMETER;
+    auto path = read_ustr(reinterpret_cast<u64>(name));
+    auto it = links.find(driver_io::name_key(path));
+    if (it == links.end()) return st::OBJECT_NAME_NOT_FOUND;
+    auto status = update_name(NameOp::DeleteLink, 0, path);
+    if (ok(status)) links.erase(it);
+    return status;
+}
+
 NTSTATUS NTAPI IoCreateDevice(Driver* driver, u32 extra, UnicodeString* name, u32 type,
                               u32 characteristics, u8 exclusive, Device** out) {
     auto path = read_ustr(reinterpret_cast<u64>(name));
     if (extra > UINT16_MAX - sizeof(Device)) return st::INVALID_PARAMETER;
-    if (!path.empty() && kernel().find(path)) return st::OBJECT_NAME_COLLISION;
+    if (!path.empty() && !driver_io::valid_name(path)) return st::OBJECT_NAME_INVALID;
+    if (!path.empty() && (kernel().find(path) || links.contains(driver_io::name_key(path))))
+        return st::OBJECT_NAME_COLLISION;
     auto* d = static_cast<Device*>(std::calloc(1, sizeof(Device) + extra));
     if (!d) return st::INSUFFICIENT_RESOURCES;
+    u64 id = next_device++;
+    if (!path.empty()) {
+        auto s = update_name(NameOp::CreateDevice, id, path);
+        if (!ok(s)) { std::free(d); return s; }
+    }
     d->type = 3;
     d->size = sizeof(Device) + extra;
     d->driver = driver;
@@ -74,11 +131,14 @@ NTSTATUS NTAPI IoCreateDevice(Driver* driver, u32 extra, UnicodeString* name, u3
     d->stack_size = 1;
     driver->devices = *out = d;
     std::printf("IoCreateDevice %s type=%#x\n", narrow(path).c_str(), type);
-    devices.emplace(d, DeviceName{next_device++, upcase(std::move(path))});
+    devices.emplace(d, DeviceName{id, driver_io::name_key(std::move(path))});
     return st::SUCCESS;
 }
 void NTAPI IoDeleteDevice(Device* d) {
-    require(devices.erase(d) && !d->references, "deleting unknown or busy device");
+    auto node = devices.extract(d);
+    require(node && !d->references, "deleting unknown or busy device");
+    auto& name = node.mapped();
+    if (!name.path.empty()) update_name(NameOp::DeleteDevice, name.id, name.path);
     auto** link = &d->driver->devices;
     while (*link && *link != d) link = &(*link)->next;
     require(*link == d, "device not linked");
@@ -162,7 +222,7 @@ NTSTATUS NTAPI SeDeassignSecurity(void** sd) {
 } // namespace
 
 Device* Kernel::find(std::u16string_view name) {
-    auto key = upcase(std::u16string(name));
+    auto key = driver_io::name_key(std::u16string(name));
     for (auto& [d, name] : devices) if (name.path == key) return d;
     return nullptr;
 }
@@ -172,6 +232,8 @@ Device* Kernel::device(u64 id) const {
     return nullptr;
 }
 bool Kernel::publish_devices(int socket) const {
+    // Managed devices are registered synchronously. Only signal readiness.
+    if (manager >= 0) return driver_io::send_result(socket, {});
     for (const auto& [d, name] : devices) {
         if (name.path.empty() || (d->flags & 0x80)) continue;
         auto size = static_cast<u32>(name.path.size() * sizeof(char16_t));
@@ -189,6 +251,7 @@ void Kernel::check_unloaded() const {
     check_objects();
     check_memory();
     require(!driver.devices && devices.empty(), "driver leaked devices");
+    require(links.empty(), "driver leaked symbolic links");
     require(pool.empty() && descriptors.empty(), "driver leaked pool or security descriptors");
 }
 
@@ -202,6 +265,8 @@ u64 resolve(std::string_view name) {
     EXPORT(RtlCompareUnicodeString);
     EXPORT(IoCreateDevice);
     EXPORT(IoDeleteDevice);
+    EXPORT(IoCreateSymbolicLink);
+    EXPORT(IoDeleteSymbolicLink);
     EXPORT(ExAllocatePool2);
     EXPORT(ExFreePoolWithTag);
     EXPORT(KeEnterCriticalRegion);

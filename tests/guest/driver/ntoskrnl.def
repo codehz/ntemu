@@ -2,4 +2,7 @@ LIBRARY ntoskrnl.exe
 EXPORTS
     IoCreateDevice
     IoDeleteDevice
+    IoCreateSymbolicLink
+    IoDeleteSymbolicLink
+    ObfReferenceObject
     IofCompleteRequest

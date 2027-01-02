@@ -1,6 +1,8 @@
 #include "wire/driver_io.hpp"
 #include <cerrno>
 #include <fcntl.h>
+#include <locale.h>
+#include <wctype.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -10,6 +12,48 @@
 #endif
 
 namespace nt::driver_io {
+size_t dos_prefix(std::u16string_view path) {
+    auto starts = [](std::u16string_view s, std::u16string_view prefix) {
+        if (s.size() < prefix.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            char16_t ch = s[i];
+            if (ch >= u'a' && ch <= u'z') ch -= u'a' - u'A';
+            if (ch != prefix[i]) return false;
+        }
+        return true;
+    };
+    for (std::u16string_view dos : {u"\\??\\", u"\\\\.\\", u"\\\\?\\", u"\\DOSDEVICES\\", u"\\GLOBAL??\\"}) {
+        if (starts(path, dos)) return dos.size() + (starts(path.substr(dos.size()), u"GLOBAL\\") ? 7 : 0);
+    }
+    return 0;
+}
+
+std::u16string normalize_name(std::u16string path) {
+    if (auto n = dos_prefix(path); n && (n != 4 || !path.starts_with(u"\\??\\")))
+        path.replace(0, n, u"\\??\\");
+    return path;
+}
+
+std::u16string name_key(std::u16string path) {
+    path = normalize_name(std::move(path));
+    static locale_t unicode = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    if (!unicode) return upcase(std::move(path));
+    for (auto& ch : path) ch = towupper_l(ch, unicode);
+    return path;
+}
+
+bool valid_name(std::u16string_view path) {
+    if (path.empty() || path.front() != u'\\' || path.back() == u'\\') return false;
+    for (size_t i = 0; i < path.size(); ++i) {
+        auto ch = path[i];
+        if (!ch || (ch == u'\\' && i && path[i - 1] == ch)) return false;
+        if (ch >= 0xd800 && ch <= 0xdfff) {
+            if (ch >= 0xdc00 || ++i == path.size() || path[i] < 0xdc00 || path[i] > 0xdfff) return false;
+        }
+    }
+    return true;
+}
+
 namespace {
 constexpr int seals = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK;
 

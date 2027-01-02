@@ -40,15 +40,19 @@ cmake --build build
 ctest --test-dir build -L '^driver$' --no-tests=error --output-on-failure
 ```
 
-`host.driver_routes` 不启动 conhost，通过独立宿主打开原装驱动注册的设备，检查相对打开、文件归属、挂起请求取消和最后一个引用关闭时的断开。`--serve` 供 Runtime 或该测试使用，需要提供私有通信通道；不是面向应用的命令行入口。
+`host.driver_routes` 通过独立宿主检查相对打开、文件归属、取消与断开。`--serve`、`--managed` 需要私有通信通道，不是应用入口。
 
-要让 Guest 直接打开一个可信软件驱动注册的设备，在启动 Runtime 时设置 `NTEMU_NATIVE_DRIVER` 为 `.sys` 的绝对路径。每个 Runtime 按需启动一个通用驱动宿主，默认关闭。`driver.files` 使用随测试构建的独立驱动，验证 `NtCreateFile`、`NtOpenFile`、相对打开、读写和缓冲 IOCTL。`driver.raw_condrv` 通过 `\??\GLOBALROOT\Device\ConDrv\Server` 直接向原装驱动提交异步请求，检查取消和断开；常规 `\Device\ConDrv` 仍走控制台适配层。通用路径仅适用于平坦缓冲区，不转换内嵌指针或句柄，不支持跨进程继承。手动复现：
+启动 Runtime 时，`NTEMU_NATIVE_DRIVER` 指定一个可信 `.sys` 的绝对路径；`NTEMU_NATIVE_DRIVERS` 用冒号分隔多个绝对路径。两者同时设置时先加载单个驱动。默认不加载。每个镜像独占一个用户态宿主，按配置顺序初始化，名称冲突时保留先注册者。改配置需启动新的 Runtime。通用路径仅适用于平坦缓冲区，不转换内嵌指针或句柄，不支持跨进程继承。
+
+`driver.manager` 在同一 Guest 中通过 `CreateFileW(\\.\名称)`、NT 设备路径和相对路径读写两个软件驱动，检查动态符号链接的创建、查询、冲突和删除。测试会故意让第二个宿主退出，再验证第一个仍可用。`driver.manager_condrv` 将测试驱动和原装 ConDrv 一起加载，通过 `\??\GLOBALROOT\Device\ConDrv\Server` 验证挂起、取消与断开；常规 `\Device\ConDrv` 仍走控制台适配层。
 
 ```bash
 NTEMU_NATIVE_DRIVER="$PWD/build/tests/driver_files.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_files.exe
+NTEMU_NATIVE_DRIVERS="$PWD/build/tests/driver_files.sys:$PWD/build/tests/driver_peer.sys" \
+    build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_manager.exe
 ```
 
-按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`driver.*` 用例通过原版 `conhost.exe` 测试应用。手工运行可用 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。路径必须是绝对路径；仅在启动 Runtime 时显式启用，不会自动回退。实验仍由 Runtime 启动 conhost、管理进程和句柄继承；单线程驱动宿主只处理捕获后的本地缓冲区，不支持任意内核接口。清空 `NTEMU_CONDRV_IMAGE` 取消测试注册。
+按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`NTEMU_NATIVE_CONDRV` 单独启用原装控制台驱动与 `conhost.exe` 的适配路径，例如 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。实验仍由 Runtime 启动 conhost、管理进程和句柄继承。清空 `NTEMU_CONDRV_IMAGE` 取消专项注册。
 
 ## 选择专项
 

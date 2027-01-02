@@ -103,7 +103,7 @@ void Server::init_namespace() {
         directory(path);
     }
     // Query/traverse only for ordinary callers; no user-created driver entries.
-    for (auto path : {u"\\DriverStore", u"\\DriverStore\\Nodes", u"\\Driver", u"\\FileSystem",
+    for (auto path : {u"\\DriverStore", u"\\DriverStore\\Nodes", u"\\Driver", u"\\Device", u"\\FileSystem",
                       u"\\UMDFCommunicationPorts"}) directory(path, 0x20003);
     // Permanently resident device backends handled by nt_file.cpp.
     for (auto path : {u"\\Driver\\AFD", u"\\Driver\\nsiproxy"})

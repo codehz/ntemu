@@ -7,9 +7,14 @@ set(kernel_def "${CMAKE_CURRENT_SOURCE_DIR}/driver/ntoskrnl.def")
 add_custom_command(OUTPUT "${kernel_imports}"
     COMMAND "${NTEMU_LLD_LINK}" /lib /machine:x64 "/def:${kernel_def}" "/out:${kernel_imports}"
     DEPENDS "${kernel_def}" "${NTEMU_LLD_LINK}" VERBATIM)
-nt_pe(guest_driver_sys OUTPUT "${fixtures}/driver_files.sys" ENTRY DriverEntry SUBSYSTEM native
-    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/driver/device.c" LIBS "${kernel_imports}"
-    COMPILE_OPTIONS -ffreestanding -fno-stack-protector LINK_OPTIONS /driver)
+function(nt_test_driver target image)
+    nt_pe(${target} OUTPUT "${fixtures}/${image}.sys" ENTRY DriverEntry SUBSYSTEM native
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/driver/device.c" LIBS "${kernel_imports}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/driver/protocol.h"
+        COMPILE_OPTIONS -ffreestanding -fno-stack-protector ${ARGN} LINK_OPTIONS /driver)
+endfunction()
+nt_test_driver(guest_driver_sys driver_files)
+nt_test_driver(guest_driver_peer_sys driver_peer -DSECOND_DRIVER)
 
 function(nt_guest name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "" "SOURCE" "LIBS;COMPILE_OPTIONS;LINK_OPTIONS;DEPENDS")
@@ -47,6 +52,7 @@ set(compile_user_dpi_pmv2 -DDPI_PMV2)
 set(link_user_dpi_pmv2 /manifest:embed "/manifestinput:${manifest}")
 set(dep_user_dpi_pmv2 "${manifest}")
 set(dep_user_icons "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
+set(dep_driver_manager "${CMAKE_CURRENT_SOURCE_DIR}/driver/protocol.h" "${CMAKE_CURRENT_SOURCE_DIR}/driver_nt.h")
 set(dep_user_seamless "${CMAKE_CURRENT_SOURCE_DIR}/animated_cursor.h")
 set(dep_shared_svchost "${CMAKE_CURRENT_SOURCE_DIR}/shared/classes.h")
 foreach(name IN ITEMS alpc_sid registry registry_read registry_security security)

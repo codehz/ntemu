@@ -17,6 +17,7 @@ struct DriverRequest {
     u32 input_size, output_size;
     u64 id = 0;
     driver_io::Fd notify;
+    u64 device = 0; // cancellation is scoped to this Runtime device
 
     NTSTATUS start(const File& file);
     NTSTATUS finish(u64& info);

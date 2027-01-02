@@ -67,6 +67,20 @@ _Static_assert(sizeof(Irp) == 0xd0 && sizeof(Stack) == 0x48, "x64 IRP layout");
 __declspec(dllimport) Dword IoCreateDevice(Driver*, Dword, UnicodeString*, Dword, Dword, Byte, Device**);
 __declspec(dllimport) void IoDeleteDevice(Device*);
 __declspec(dllimport) void IofCompleteRequest(Irp*, signed char);
+__declspec(dllimport) Dword IoCreateSymbolicLink(UnicodeString*, UnicodeString*);
+__declspec(dllimport) Dword IoDeleteSymbolicLink(UnicodeString*);
+__declspec(dllimport) long long ObfReferenceObject(void*);
+
+#define STRING(s) {sizeof(s) - 2, sizeof(s), s}
+#ifdef SECOND_DRIVER
+static UnicodeString name = STRING(SECOND_DEVICE_NAME);
+static UnicodeString link = STRING(L"\\DosDevices\\" SECOND_DOS_ALIAS);
+#else
+static UnicodeString name = STRING(DEVICE_NAME);
+static UnicodeString link = STRING(L"\\DosDevices\\" DOS_ALIAS);
+#endif
+static UnicodeString dynamic_link = STRING(L"\\GLOBAL??\\" DYNAMIC_ALIAS);
+static UnicodeString dynamic_target = STRING(L"\\??\\" DOS_ALIAS);
 
 enum { Create = 0, Close = 2, Read = 3, Write = 4, Control = 14, Cleanup = 18 };
 enum { DO_BUFFERED_IO = 4, DO_DEVICE_INITIALIZING = 0x80 };
@@ -106,6 +120,18 @@ static Dword dispatch(Device* device, Irp* irp) {
         for (Dword i = 0; i < count; ++i) buffer[i] = data[i];
         break;
     case Control:
+        if (stack->parameters.ioctl.code == IOCTL_ALIAS_ADD) {
+            status = IoCreateSymbolicLink(&dynamic_link, &dynamic_target);
+            break;
+        }
+        if (stack->parameters.ioctl.code == IOCTL_ALIAS_REMOVE) {
+            status = IoDeleteSymbolicLink(&dynamic_link);
+            break;
+        }
+#ifdef SECOND_DRIVER
+        // The host checks this argument and exits cleanly without a core dump.
+        if (stack->parameters.ioctl.code == IOCTL_FAIL_HOST) ObfReferenceObject(0);
+#endif
         if (stack->parameters.ioctl.code != IOCTL_TRANSFORM) {
             status = 0xc0000010; // STATUS_INVALID_DEVICE_REQUEST
             break;
@@ -122,15 +148,29 @@ static Dword dispatch(Device* device, Irp* irp) {
 }
 
 static void unload(Driver* driver) {
+    IoDeleteSymbolicLink(&link);
     IoDeleteDevice(driver->devices);
 }
 
 Dword DriverEntry(Driver* driver, UnicodeString* registry) {
     (void)registry;
-    static UnicodeString name = {sizeof(DEVICE_NAME) - 2, sizeof(DEVICE_NAME), DEVICE_NAME};
     Device* device;
     Dword status = IoCreateDevice(driver, 0, &name, 0x22, 0, 0, &device);
     if (status) return status;
+    status = IoCreateSymbolicLink(&link, &name);
+    if (status) {
+        IoDeleteDevice(device);
+        return status;
+    }
+#ifdef SECOND_DRIVER
+    static UnicodeString temporary = STRING(L"\\DosDevices\\" DELETED_ALIAS);
+    status = IoCreateSymbolicLink(&temporary, &name);
+    if (!status) status = IoDeleteSymbolicLink(&temporary);
+    if (status) {
+        unload(driver);
+        return status;
+    }
+#endif
     driver->unload = unload;
     driver->major[Create] = driver->major[Cleanup] = driver->major[Close] = dispatch;
     driver->major[Read] = driver->major[Write] = driver->major[Control] = dispatch;

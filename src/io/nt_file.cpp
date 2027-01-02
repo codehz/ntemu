@@ -93,7 +93,18 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
     }
     ResolvedPath rp;
-    s = resolve_nt_path(path, rp);
+    // DOS device aliases are not relative files under C:\Windows. Route
+    // them before filesystem resolution, but leave drives, built-in DOS
+    // devices and GLOBALROOT's NT paths to their usual handlers.
+    std::u16string alias;
+    if (auto n = driver_io::dos_prefix(path); n && path.size() > n &&
+        (path.size() == n + 1 || path[n + 1] != u':')) {
+        auto head = upcase(path.substr(n, 19));
+        if (!head.starts_with(u"GLOBALROOT\\") && !head.starts_with(u"UNC\\") && head != u"NUL" &&
+            head != u"MOUNTPOINTMANAGER") alias = driver_io::normalize_name(path);
+    }
+    if (alias.empty()) s = resolve_nt_path(path, rp);
+    else rp.device = alias;
     if (!nt::ok(s)) {
         LOG_TRACE("[file] open %s: bad path 0x%x", narrow(path).c_str(), s);
         return s;
@@ -221,7 +232,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
                 return st::ACCESS_VIOLATION;
             // resolve_nt_path folds device names; the driver owns the suffix
             // and should see it with the caller's original capitalization.
-            auto device = u"\\Device\\" + path.substr(path.size() - rp.device.size());
+            auto device = alias.empty() ? u"\\Device\\" + path.substr(path.size() - rp.device.size()) : std::move(alias);
             s = open_driver_file(attrs, device, access, options, disposition, share, ea_buf, ea_len, f, info);
             if (!ok(s)) return s;
         }

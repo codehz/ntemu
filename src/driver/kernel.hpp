@@ -13,6 +13,7 @@ struct Kernel {
     struct Thread { Process* process; u64 tid; } thread{&system, 4};
     u32 critical_depth = 0, locks = 0;
     u8 mode = 0, irql = 0;
+    int manager = -1;
     Device* find(std::u16string_view name);
     Device* device(u64 id) const;
     bool publish_devices(int socket) const;

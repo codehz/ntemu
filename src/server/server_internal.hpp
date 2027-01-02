@@ -34,7 +34,7 @@ struct IssuedToken : Object {
 struct LaunchReply { int fd; bool detach; };
 struct ConsoleDevice;
 class DriverHost;
-class DriverFiles;
+class DriverManager;
 struct Server {
     std::map<u64, LaunchReply> launches;
     std::set<int> controls;
@@ -61,7 +61,8 @@ struct Server {
     std::map<int, std::unique_ptr<HostSupervisor>> consoles; // keyed by exit pidfd
     std::vector<std::unique_ptr<HostSupervisor>> unwatched_helpers;
     std::map<int, DriverHost*> driver_channels; // work socket and active child pidfd
-    std::shared_ptr<DriverFiles> driver_files;
+    std::shared_ptr<DriverManager> drivers;
+    bool boot_drivers();
     void handle_driver(Conn&, Op, BufIn&, int);
     void disconnect_driver(u64 pid);
     void spawn_console(Conn&, BufIn&, int);

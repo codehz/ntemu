@@ -21,7 +21,7 @@ set(mutation ${tree} "${reg}/mutation.cpp")
 set(hive_io ${mutation} "${reg}/hive_io.cpp" "${src}/common/util.cpp")
 set(store "${reg}/store.cpp" "${reg}/journal.cpp" "${reg}/snapshot.cpp")
 nt_host_test(kernel_wire kernel_wire.cpp "${src}/common/protocol.cpp")
-nt_host_test(driver_io driver_io.cpp "${src}/common/driver_io.cpp" "${src}/server/condrv_queue.cpp")
+nt_host_test(driver_io driver_io.cpp "${src}/common/driver_io.cpp" "${src}/common/util.cpp" "${src}/server/condrv_queue.cpp")
 set_property(TEST host.driver_io APPEND PROPERTY LABELS driver)
 nt_host_test(lrpc_codec rpc/codec.cpp "${src}/rpc/lrpc.cpp")
 nt_host_test(cm_names registry/names.cpp "${reg}/registry_name.cpp")
@@ -52,9 +52,17 @@ if(NTEMU_CONDRV_IMAGE)
         INPUTS ntemu-driver guest_driver_sys guest_driver_files
         ENVIRONMENT "NTEMU_NATIVE_DRIVER=${fixtures}/driver_files.sys"
         COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_files --stdout-only "--expect=driver files ok")
+    nt_scenario(driver.manager LABELS guest driver TIMEOUT 30
+        INPUTS ntemu-driver guest_driver_sys guest_driver_peer_sys guest_driver_manager
+        ENVIRONMENT "NTEMU_NATIVE_DRIVERS=${fixtures}/driver_files.sys:${fixtures}/driver_peer.sys"
+        COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_manager --stdout-only "--expect=driver manager ok")
     nt_scenario(driver.raw_condrv LABELS guest driver TIMEOUT 30
         INPUTS ntemu-driver guest_driver_raw_condrv
         ENVIRONMENT "NTEMU_NATIVE_DRIVER=${NTEMU_CONDRV_IMAGE}"
+        COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_raw_condrv --stdout-only "--expect=raw condrv ok")
+    nt_scenario(driver.manager_condrv LABELS guest driver TIMEOUT 30
+        INPUTS ntemu-driver guest_driver_sys guest_driver_raw_condrv
+        ENVIRONMENT "NTEMU_NATIVE_DRIVERS=${fixtures}/driver_files.sys:${NTEMU_CONDRV_IMAGE}"
         COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_raw_condrv --stdout-only "--expect=raw condrv ok")
     foreach(case condrv console_buffers console_async console_ctrl console)
         string(REPLACE "_" " " expected "${case}")
