@@ -1,16 +1,16 @@
-// One isolated process per console. Runtime requests contain only captured
+// One private channel pair per console. Runtime requests contain only captured
 // bytes and object identities. All pointers passed to ConDrv are local.
+#include "condrv_host.hpp"
 #include "file_routes.hpp"
 #include "condrv_files.hpp"
 #include "protocol.hpp"
 #include "wire/native_condrv.hpp"
 #include <algorithm>
 #include <cerrno>
-#include <cstdio>
 #include <deque>
+#include <fcntl.h>
 #include <map>
 #include <optional>
-#include <poll.h>
 #include <set>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
@@ -21,13 +21,8 @@ namespace {
 using namespace condrv;
 using driver_io::Op;
 constexpr u64 input_key = UINT64_MAX, output_key = UINT64_MAX - 1;
-constexpr int runtime_fd = 3, host_fd = 4;
 
-bool send_result(u64 id, NTSTATUS status, u64 info) {
-    return driver_io::send_result(runtime_fd, {id, status, 0, info});
-}
-
-bool reply(NTSTATUS status, u32 count = 0, void* data = nullptr, int fd = -1) {
+bool send_reply(int host_fd, NTSTATUS status, u32 count, void* data, int fd) {
     NativeReply header{status, count};
     iovec parts[]{{&header, sizeof(header)}, {data, data ? count : 0}};
     msghdr msg{};
@@ -43,7 +38,9 @@ bool reply(NTSTATUS status, u32 count = 0, void* data = nullptr, int fd = -1) {
         c->cmsg_len = CMSG_LEN(sizeof(int));
         std::memcpy(CMSG_DATA(c), &fd, sizeof(fd));
     }
-    return sendmsg(host_fd, &msg, MSG_NOSIGNAL) >= 0;
+    ssize_t n;
+    do n = sendmsg(host_fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+    return n >= 0;
 }
 
 struct Job {
@@ -66,10 +63,18 @@ struct Console {
     std::set<u64> cancelled;
     std::optional<Request> reader;
     std::vector<u8> read_buffer;
-    int ready = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int runtime_fd, host_fd, ready;
     bool started = false;
 
-    Console(Device& d, u64 pid) : files(d, pid) { require(ready >= 0, "eventfd failed"); }
+    Console(Device& d, u64 pid, int runtime, int host, int event)
+        : files(d, pid), runtime_fd(runtime), host_fd(host), ready(event) {}
+
+    bool send_result(u64 id, NTSTATUS status, u64 info) {
+        return driver_io::send_result(runtime_fd, {id, status, 0, info});
+    }
+    bool reply(NTSTATUS status, u32 count = 0, void* data = nullptr, int fd = -1) {
+        return send_reply(host_fd, status, count, data, fd);
+    }
     ~Console() {
         files.enter();
         if (reader && !reader->complete) reader->cancel();
@@ -79,6 +84,7 @@ struct Console {
         Request stop(files.server, Cleanup);
         require(stop.dispatch() == st::SUCCESS, "server cleanup failed");
         files.server.flags |= 0x4000; // FO_CLEANUP_COMPLETE
+        jobs.clear();
         endpoints.clear();
         for (auto& [id, client] : clients) if (client.console) client.detach();
     }
@@ -196,7 +202,9 @@ struct Console {
     bool work() {
         driver_io::Work d{};
         driver_io::Payload payload;
-        if (!driver_io::receive_work(runtime_fd, d, payload) || d.op == Op::Stop) return false;
+        if (!driver_io::receive_work(runtime_fd, d, payload) || d.op == Op::Stop || d.op == Op::Attach)
+            return false;
+        files.enter();
         if (d.op == Op::Cancel) {
             auto it = jobs.find(d.id);
             if (it != jobs.end()) {
@@ -206,6 +214,8 @@ struct Console {
                         issued.erase(j.native_id);
                         cancelled.insert(j.native_id);
                     } else std::erase(queued, d.id);
+                    if (j.expected == Function::Create) endpoints.created(d.id, st::CANCELLED);
+                    if (j.expected == Function::Connect) clients.erase(d.id);
                     jobs.erase(it);
                     return send_result(d.id, st::CANCELLED, 0);
                 }
@@ -265,7 +275,8 @@ struct Console {
         msghdr msg{};
         msg.msg_iov = parts;
         msg.msg_iovlen = 2;
-        auto n = recvmsg(host_fd, &msg, 0);
+        ssize_t n;
+        do n = recvmsg(host_fd, &msg, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
         bool write = c.code == WriteOutput || c.code == CompleteIo;
         if (c.length > data.size() || (msg.msg_flags & MSG_TRUNC) ||
             n != ssize_t(sizeof(c) + (write ? c.length : 0))) return false;
@@ -299,25 +310,65 @@ struct Console {
 };
 } // namespace
 
-void serve_condrv(u64 host_pid) {
-    auto* device = kernel().find(u"\\Device\\ConDrv");
-    require(device, "ConDrv device missing");
-    Console console(*device, host_pid);
-    pollfd fds[]{{runtime_fd, POLLIN, 0}, {host_fd, POLLIN, 0}};
-    for (;;) {
-        int n = poll(fds, 2, -1);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0 || (fds[0].revents && !console.work())) break;
-        if (fds[1].revents && !console.command()) {
-            // The conhost channel can reach EOF before Runtime sees its pidfd.
-            // Keep the work socket open until the dispatcher acknowledges by
-            // closing its end, so queued sends cannot race a connection reset.
-            if (send_result(0, st::PIPE_DISCONNECTED, 0)) {
-                driver_io::Work discarded;
-                while (recv(runtime_fd, &discarded, sizeof(discarded), 0) > 0) {}
-            }
-            break;
+struct ConsoleChannels::Channel {
+    driver_io::Fd runtime, host;
+    std::optional<Console> console;
+
+    bool dispatch(short work, short command) {
+        if (!console) {
+            // Discard at most one queued record per turn until Runtime closes.
+            // recv without a control buffer drops any attached descriptors.
+            if (!work) return true;
+            char byte;
+            ssize_t n;
+            do n = recv(runtime.value, &byte, 1, MSG_DONTWAIT); while (n < 0 && errno == EINTR);
+            return n > 0;
         }
+        if (work && !console->work()) return false;
+        if (command && !console->command()) {
+            // Conhost EOF may precede its pidfd notification. Release the driver
+            // files now but allow in-flight Runtime sends to finish without reset.
+            if (!console->send_result(0, st::PIPE_DISCONNECTED, 0)) return false;
+            console.reset();
+            host = {};
+        }
+        return true;
+    }
+};
+
+ConsoleChannels::ConsoleChannels() = default;
+ConsoleChannels::~ConsoleChannels() = default;
+
+void ConsoleChannels::attach(const driver_io::Work& work, driver_io::Fd runtime) {
+    auto* device = kernel().device(work.device);
+    if (!device || device != kernel().find(u"\\Device\\ConDrv") ||
+        !work.process || work.file || work.tid || work.code) return;
+    // Runtime queues the matching Attach before transferring this endpoint.
+    // receive_work never waits; a bad handoff only loses this private channel.
+    driver_io::Work first{};
+    driver_io::Payload host;
+    if (!driver_io::receive_work(runtime.value, first, host) || std::memcmp(&first, &work, sizeof(work))) return;
+    int flags = fcntl(runtime.value, F_GETFL);
+    if (flags < 0 || fcntl(runtime.value, F_SETFL, flags | O_NONBLOCK) < 0) return;
+    int ready = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (ready < 0) return;
+    auto& channel = channels_.emplace_back();
+    channel.runtime = std::move(runtime);
+    channel.host = std::move(host.fd);
+    channel.console.emplace(*device, work.process, channel.runtime.value, channel.host.value, ready);
+}
+
+void ConsoleChannels::append(std::vector<pollfd>& fds) const {
+    for (auto& channel : channels_) {
+        fds.push_back({channel.runtime.value, POLLIN, 0});
+        fds.push_back({channel.host.value, POLLIN, 0}); // -1 while draining
+    }
+}
+
+void ConsoleChannels::dispatch(std::span<const pollfd> events) {
+    for (auto it = channels_.begin(); it != channels_.end(); events = events.subspan(2)) {
+        if (it->dispatch(events[0].revents, events[1].revents)) ++it;
+        else it = channels_.erase(it);
     }
 }
 } // namespace nt::driver

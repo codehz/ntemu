@@ -669,7 +669,10 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         srv->begin_service_shutdown(Clock::now());
     };
     auto advance_boot = [&]() -> NTSTATUS {
-        if (!account_only && !srv->boot_drivers()) return st::PENDING;
+        if (!account_only) {
+            auto status = srv->boot_drivers();
+            if (status != st::SUCCESS) return status;
+        }
         auto start = [&](Identity role, u64& generation) {
             auto status = srv->bootstrap(boot, role, generation);
             if (status == st::PENDING) generation = srv->hosts.at(role).generation;

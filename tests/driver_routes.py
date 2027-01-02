@@ -84,4 +84,7 @@ def main(exe, image):
 
 
 if __name__ == '__main__':
-    main(*sys.argv[1:])
+    image = os.path.join(os.environ.get('NTEMU_ROOT') or 'rootfs', 'Windows/System32/drivers/condrv.sys')
+    if sys.argv[2:] == ['--probe-condrv']:
+        os.execl(sys.argv[1], sys.argv[1], image, '--probe-condrv')
+    main(sys.argv[1], image)

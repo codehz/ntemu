@@ -31,7 +31,7 @@ cmake --build build-headless
 ./build-headless/ntemu run --ephemeral --root rootfs cmd.exe /c ver
 ```
 
-已有图形构建只想临时无显示运行，可在 `ntemu run` 前设置 `NTEMU_DISPLAY=headless`。移动构建产物时，把同一构建的 `ntemu`、`ntemu-runtime`、`ntemu-host`、`ntpac`（桌面代理查询）及启用显示时的 `ntdisplay` 放在一起。LSASS、Schannel、WDigest 和 WinHTTP 自动代理使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
+已有图形构建只想临时无显示运行，可在 `ntemu run` 前设置 `NTEMU_DISPLAY=headless`。移动构建产物时，把同一构建的 `ntemu`、`ntemu-runtime`、`ntemu-host`、`ntemu-driver`、`ntpac`（桌面代理查询）及启用显示时的 `ntdisplay` 放在一起。`ntemu-driver` 始终构建并安装，即使禁用测试和显示也不可省略。LSASS、Schannel、WDigest 和 WinHTTP 自动代理使用 Windows 镜像中的系统文件，升级旧安装后需重新提取模板并使用新实例。
 
 ## 准备 Windows 安装根
 
@@ -52,6 +52,19 @@ python3 scripts/extract_rootfs.py --wim "$wim" --index 3 --dest "$NTEMU_ROOT"
 ```
 
 `NTEMU_ROOT` 不改变提取目标，提取脚本需显式传 `--dest`。
+
+### 补齐控制台驱动
+
+原版 Windows 11 x64 `condrv.sys` 是必需组件。运行时只从可信的只读安装模板加载它，不从实例的可写 `C:` 加载。无需设置环境变量或 CMake 选项，也不要把它加入额外驱动列表。
+
+新模板由提取脚本自动安装驱动。若旧模板只缺此文件，先关闭使用它的所有运行时，再从创建模板时使用的同一份 WIM 和索引提取。默认路径和索引的命令如下（自定义模板请替换 `rootfs`，不要指定实例目录）：
+
+```bash
+wimlib-imagex extract .work/sources/install.wim 3 Windows/System32/drivers/condrv.sys \
+    --dest-dir=rootfs --preserve-dir-structure --no-acls --no-attributes
+```
+
+重新启动前确认文件位于 `rootfs/Windows/System32/drivers/condrv.sys`，大小写必须一致。
 
 ## 启动程序
 

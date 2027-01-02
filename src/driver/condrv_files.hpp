@@ -33,7 +33,7 @@ struct ServerFiles {
         enter();
         if (ref.device) close_file(ref);
         close_file(server);
-        kernel().thread = {&kernel().system, 4};
+        forget_process(host);
     }
 };
 
@@ -43,6 +43,7 @@ struct ClientFiles {
     FileObject connection{}, input{}, output{};
     u64 console = 0, in = 0, out = 0;
     ClientFiles(u64 pid, u64 tid) : process{pid}, tid(tid) {}
+    ~ClientFiles() { forget_process(process); }
     void enter() { kernel().thread = {&process, tid}; }
     void attach() {
         enter();

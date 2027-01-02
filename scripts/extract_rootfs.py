@@ -16,9 +16,12 @@ import shutil
 import subprocess
 import sys
 
+CONDRV = "Windows/System32/drivers/condrv.sys"
+
 FILES = [
     "Users/Default/NTUSER.DAT",
     "Windows/Globalization/Sorting/SortDefault.nls",
+    CONDRV,
 ] + [f"Windows/System32/{name}" for name in (
     "config/SYSTEM", "config/SOFTWARE", "config/SAM", "config/SECURITY", "config/DEFAULT",
     "ntdll.dll", "kernel32.dll", "KernelBase.dll", "apisetschema.dll",
@@ -242,14 +245,21 @@ def main():
     cache = os.path.join(root, ".work", f"wim{args.index}.list")
     all_paths = image_paths(wim, args.index, cache)
     wanted, missing = select_paths(all_paths, FILES + args.add)
+    if CONDRV in missing:
+        sys.exit(f"fatal: required driver {CONDRV} not found in {wim} image {args.index}")
     if missing:
         print("warning: not in the image:", ", ".join(missing), file=sys.stderr)
 
-    if wanted:
-        run(["wimlib-imagex", "extract", wim, str(args.index), *wanted, f"--dest-dir={args.dest}",
-             "--preserve-dir-structure", "--no-acls", "--no-attributes"])
-        install_control_resources(args.dest, wanted)
-        install_image_security(wim, args.index, args.dest, wanted)
+    run(["wimlib-imagex", "extract", wim, str(args.index), *wanted, f"--dest-dir={args.dest}",
+         "--preserve-dir-structure", "--no-acls", "--no-attributes"])
+    # The runtime opens the trusted installation path directly on Linux.
+    driver = next(p for p in wanted if p.lower() == CONDRV.lower())
+    if driver != CONDRV:
+        target = Path(args.dest) / CONDRV
+        target.parent.mkdir(parents=True, exist_ok=True)
+        (Path(args.dest) / driver).replace(target)
+    install_control_resources(args.dest, wanted)
+    install_image_security(wim, args.index, args.dest, wanted)
     for d in DIRS:
         os.makedirs(os.path.join(args.dest, d), exist_ok=True)
     print(f"root ready at {args.dest}")

@@ -15,7 +15,7 @@ function(nt_case name expected)
     if(ARGC GREATER 2)
         list(APPEND options --stdout-only --exit "${ARGV2}")
     endif()
-    if(name STREQUAL "console")
+    if(name STREQUAL "console" OR name STREQUAL "console_isolation")
         list(APPEND options ENVIRONMENT ${console_env})
     endif()
     nt_scenario(guest.${name} LABELS guest INPUTS guest_${name} TIMEOUT 30
@@ -32,12 +32,15 @@ nt_case(process_shutdown "process shutdown ok")
 nt_case(console "console ok")
 nt_case(condrv "condrv ok")
 nt_case(console_buffers "console buffers ok")
+nt_case(console_isolation "console isolation ok")
 nt_case(console_async "console async ok")
 nt_case(console_ctrl "console ctrl ok")
 nt_scenario(guest.console_tty LABELS guest INPUTS guest_console_tty guest_console_gui
     TIMEOUT 180 ENVIRONMENT ${console_env} COMMAND "${Python3_EXECUTABLE}" tests/console_tty.py
     "$<TARGET_FILE:ntemu>" "$<TARGET_FILE:ntemu-runtime>"
     "${fixtures}/console_tty.exe" "${fixtures}/console_gui.exe")
+set_property(TEST guest.console guest.condrv guest.console_buffers guest.console_isolation
+    guest.console_async guest.console_ctrl guest.console_tty APPEND PROPERTY LABELS driver)
 nt_case(wnf "wnf ok")
 nt_case(registry "registry ok")
 nt_case(registry_abi "registry_abi ok")

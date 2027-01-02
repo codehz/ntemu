@@ -1,4 +1,5 @@
 #include "file_routes.hpp"
+#include "condrv_host.hpp"
 #include <cerrno>
 #include <poll.h>
 
@@ -74,6 +75,7 @@ struct FileService {
     std::map<u64, Kernel::Process> processes;
     FileRoutes routes;
     std::map<u64, FileIo> pending;
+    ConsoleChannels consoles;
     u64 last_id = 0;
 
     NTSTATUS submit(FileIo& io) {
@@ -129,6 +131,10 @@ struct FileService {
         driver_io::Work w{};
         driver_io::Payload payload;
         if (!driver_io::receive_work(socket, w, payload) || w.op == Op::Stop) return false;
+        if (w.op == Op::Attach) {
+            consoles.attach(w, std::move(payload.fd));
+            return true;
+        }
         if (w.op == Op::Cancel) {
             auto it = pending.find(w.id);
             if (it != pending.end()) {
@@ -169,11 +175,18 @@ struct FileService {
 
 void serve_files(int socket) {
     FileService service;
-    pollfd fd{socket, POLLIN, 0};
+    std::vector<pollfd> fds;
     for (;;) {
-        int n = ::poll(&fd, 1, -1);
+        fds.clear();
+        fds.push_back({socket, POLLIN, 0});
+        service.consoles.append(fds);
+        int n = ::poll(fds.data(), fds.size(), -1);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0 || !service.receive(socket)) break;
+        if (n <= 0) break;
+        // Consume the snapshot before Attach can add a channel or reuse a closed fd.
+        service.consoles.dispatch(std::span(fds).subspan(1));
+        if (fds.front().revents && !service.receive(socket)) break;
+        kernel().thread = {&kernel().system, 4};
     }
 }
 } // namespace nt::driver

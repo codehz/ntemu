@@ -203,13 +203,14 @@ add_executable(ntemu-host host/main.cpp)
 target_link_libraries(ntemu-host PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,nt_core>")
 target_link_libraries(ntemu-runtime PRIVATE nt_core)
 
-# Standalone native-code experiment. Never load a .sys in the instance server.
-add_executable(ntemu-driver EXCLUDE_FROM_ALL driver/main.cpp driver/image_loader.cpp
+# The instance server supervises drivers but never maps a .sys itself.
+add_executable(ntemu-driver driver/main.cpp driver/image_loader.cpp
     driver/kernel.cpp driver/io.cpp driver/mdl.cpp driver/objects.cpp
     driver/file_routes.cpp
     driver/condrv_probe.cpp driver/condrv_host.cpp)
 target_link_libraries(ntemu-driver PRIVATE nt_core)
 target_link_options(ntemu-driver PRIVATE -Wl,--gc-sections)
+add_dependencies(ntemu-runtime ntemu-driver)
 
 add_library(nt_control STATIC common/control.cpp common/profile.cpp)
 target_link_libraries(nt_control PUBLIC nt_host nt_core_headers)
@@ -253,7 +254,7 @@ foreach(host font_host administrator)
 endforeach()
 
 include(GNUInstallDirs)
-install(TARGETS ntemu ntemu-host ntemu-runtime ntpac)
+install(TARGETS ntemu ntemu-host ntemu-runtime ntemu-driver ntpac)
 set(NTEMU_SYSTEMD AUTO CACHE STRING "Enable systemd user socket activation")
 set_property(CACHE NTEMU_SYSTEMD PROPERTY STRINGS AUTO ON OFF)
 find_package(PkgConfig QUIET)

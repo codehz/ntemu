@@ -3,7 +3,7 @@
 #include <map>
 
 namespace nt::driver {
-// One table per driver host. Nodes own both the FILE_OBJECT and the storage
+// One table per routing namespace. Nodes own both the FILE_OBJECT and the storage
 // for its UNICODE_STRING. A pending CREATE isn't addressable by other work.
 class FileRoutes {
 public:

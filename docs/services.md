@@ -81,7 +81,7 @@ LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户
 
 `svchost.exe` 根据服务组、账户和 `Parameters\ServiceDll` 加载 DLL，允许符合条件的服务共享进程。停止一个服务不意味着整个宿主退出。`WaitServiceState` 使用 Windows 发布的 WNF 状态。`DeleteService` 标记删除；服务停止且最后的引用释放后才能重新使用名称。
 
-对于[已授权的软件驱动](testing.md#原装软件驱动实验)，用 `CreateServiceW` 指定 `SERVICE_KERNEL_DRIVER`、`SERVICE_DEMAND_START` 和 Windows 路径（如 `C:\Windows\System32\drivers\driver_files.sys`）。`StartServiceW` 由原版 SCM 代为加载，客户端需要服务的 `SERVICE_START` 权限，无需自行启用 `SeLoadDriverPrivilege`。创建服务不授予镜像执行权限。用 `QueryServiceStatusEx` 查询驱动状态，不要等待用户态服务 PID。关闭设备句柄后通过 `ControlService(SERVICE_CONTROL_STOP)` 卸载，再用 `DeleteService` 删除注册。
+对于[已授权的软件驱动](testing.md#软件驱动)，用 `CreateServiceW` 指定 `SERVICE_KERNEL_DRIVER`、`SERVICE_DEMAND_START` 和 Windows 路径（如 `C:\Windows\System32\drivers\driver_files.sys`）。`StartServiceW` 由原版 SCM 代为加载，客户端需要服务的 `SERVICE_START` 权限，无需自行启用 `SeLoadDriverPrivilege`。创建服务不授予镜像执行权限。用 `QueryServiceStatusEx` 查询驱动状态，不要等待用户态服务 PID。关闭设备句柄后通过 `ControlService(SERVICE_CONTROL_STOP)` 卸载，再用 `DeleteService` 删除注册。
 
 [进程监管](../src/server/handle_process.cpp)区分进程附着、监听端口、早期自动启动完成和单个服务的就绪状态。SCM 异常退出时回收该代 worker，不重放旧 RPC 请求。应用应重新打开失效的句柄。
 

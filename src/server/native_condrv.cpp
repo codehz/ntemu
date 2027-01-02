@@ -1,11 +1,6 @@
 #include "native_condrv.hpp"
 #include "condrv_queue.hpp"
 namespace nt::server {
-bool NativeConDrv::registered() {
-    target_ = resolve(u"\\Device\\ConDrv");
-    return target_ != nullptr;
-}
-
 bool NativeConDrv::arm() {
     return DriverHost::arm(queue_.queued() || !cancellations_.empty());
 }
@@ -21,7 +16,7 @@ bool NativeConDrv::send_one(int socket) {
         if (p != Progress::Done) return p == Progress::Retry;
         cancellations_.pop_front();
     } else if (queue_.queued()) {
-        work = target_->work();
+        work.device = target_;
         const auto& d = queue_.head();
         work.id = d.id;
         work.process = d.process;

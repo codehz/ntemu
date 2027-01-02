@@ -11,10 +11,9 @@ struct Channel {
     bool open() { return !::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends); }
 };
 
-int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int work, int commands, int image_fd) {
+int spawn_driver(pid_t& pid, const char* image, const char* role, int work, int commands, int image_fd) {
     auto exe = companion("ntemu-driver");
-    auto id = std::to_string(peer);
-    char* args[] = {exe.data(), const_cast<char*>(image), const_cast<char*>(role), peer ? id.data() : nullptr, nullptr};
+    char* args[] = {exe.data(), const_cast<char*>(image), const_cast<char*>(role), nullptr};
     posix_spawn_file_actions_t actions;
     int error = posix_spawn_file_actions_init(&actions);
     if (error) return error;
@@ -37,7 +36,7 @@ DriverHost::~DriverHost() { stop(); }
 bool DriverHost::start_service(int image_fd, std::u16string_view service) {
     // The trusted snapshot, not a path resolved from guest data, becomes
     // fd 5. Send the UTF-16 service name before the first management call.
-    if (!start("/proc/self/fd/5", "--service", 0, image_fd)) return false;
+    if (!start("/proc/self/fd/5", "--service", image_fd)) return false;
     ssize_t n;
     auto bytes = service.size() * sizeof(char16_t);
     do n = ::send(peer_, service.data(), bytes, MSG_DONTWAIT | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
@@ -46,13 +45,26 @@ bool DriverHost::start_service(int image_fd, std::u16string_view service) {
     return false;
 }
 
-bool DriverHost::start(const char* image, const char* role, u64 peer, int image_fd) {
+NTSTATUS DriverHost::attach(std::u16string_view device, u64 pid, u64& local) {
+    Channel work, peer;
+    if (!work.open() || !peer.open() || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
+        !server_.watch_fd(work.ends[0])) return st::INSUFFICIENT_RESOURCES;
+    auto status = server_.attach_driver(device, pid, work.ends[0], peer.ends[1], work.ends[1], local);
+    if (!ok(status)) return status;
+    socket_ = std::exchange(work.ends[0], -1);
+    peer_ = std::exchange(peer.ends[0], -1);
+    session_ = sealed_ = true;
+    server_.driver_channels.emplace(socket_, this);
+    return st::SUCCESS;
+}
+
+bool DriverHost::start(const char* image, const char* role, int image_fd) {
     if (active()) { errno = EBUSY; return false; }
     Channel work, commands;
     if (!work.open() || !commands.open() || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
-        !server_.watch_fd(work.ends[0]) || (!peer && !server_.watch_fd(commands.ends[0]))) return false;
+        !server_.watch_fd(work.ends[0]) || !server_.watch_fd(commands.ends[0])) return false;
     pid_t pid;
-    int error = spawn_driver(pid, image, role, peer, work.ends[1], commands.ends[1], image_fd);
+    int error = spawn_driver(pid, image, role, work.ends[1], commands.ends[1], image_fd);
     if (error) {
         errno = error;
         return false;
@@ -74,7 +86,7 @@ bool DriverHost::start(const char* image, const char* role, u64 peer, int image_
     peer_ = std::exchange(commands.ends[0], -1);
     server_.driver_channels.emplace(socket_, this);
     server_.driver_channels.emplace(watch_, this);
-    if (!peer) server_.driver_channels.emplace(peer_, this);
+    server_.driver_channels.emplace(peer_, this);
     return true;
 }
 
@@ -106,7 +118,7 @@ void DriverHost::fail() {
 
 bool DriverHost::arm(bool queued) {
     queued_ = queued;
-    bool need = sealed_ && watch_ >= 0 && queued;
+    bool need = sealed_ && (session_ || watch_ >= 0) && queued;
     if (need == writable_) return true;
     epoll_event event{};
     event.data.fd = socket_;
@@ -117,12 +129,6 @@ bool DriverHost::arm(bool queued) {
     }
     writable_ = need;
     return true;
-}
-
-const DriverHost::DeviceObject* DriverHost::resolve(std::u16string_view name) const {
-    if (!sealed_) return nullptr;
-    auto it = devices_.find(driver_io::name_key(std::u16string(name)));
-    return it == devices_.end() ? nullptr : &it->second;
 }
 
 bool DriverHost::accept(driver_io::Completion completion) {
@@ -146,7 +152,7 @@ bool DriverHost::accept(driver_io::Completion completion) {
     std::u16string name(r.output_size / sizeof(char16_t), 0);
     std::memcpy(name.data(), completion.output.bytes.data(), r.output_size);
     return driver_io::valid_name(name) && ids_.insert(r.information).second &&
-           devices_.emplace(driver_io::name_key(std::move(name)), DeviceObject{r.information}).second;
+           devices_.insert(driver_io::name_key(std::move(name))).second;
 }
 
 void DriverHost::dispatch(int fd, u32 events) {
@@ -176,7 +182,7 @@ void DriverHost::dispatch(int fd, u32 events) {
             if (active()) fail();
             return;
         }
-        if (active() && watch_ < 0) {
+        if (active() && !session_ && watch_ < 0) {
             char byte;
             if (::recv(socket_, &byte, 1, MSG_PEEK | MSG_DONTWAIT) <= 0) fail();
             return;

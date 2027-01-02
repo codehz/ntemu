@@ -34,7 +34,8 @@ struct ConsoleDevice {
     bool hidden = true;
     std::shared_ptr<Object> input_event;
     ConDrvQueue queue;
-    std::optional<NativeConDrv> native;
+    NativeConDrv native;
+    explicit ConsoleDevice(Server& server) : native(server, *this, queue) {}
     std::map<u64, Member> members;
     std::map<u64, Pending> pending;
     // Issued allocations can still return cookies after the client goes away.
@@ -56,17 +57,15 @@ struct ConsoleDevice {
     ~ConsoleDevice() { signal(); }
 
     void disconnect() {
-        if (native) {
-            native->stop();
-            if (input_event) ntsync::event_set(input_event->sync_fd);
-        }
+        native.stop();
+        if (input_event) ntsync::event_set(input_event->sync_fd);
         queue.disconnect();
         for (auto& [id, p] : pending) p.notify = -1;
         signal();
     }
     void cancel_io(u64 id) {
         cancelled_io.insert(id);
-        if (native) native->cancel(id);
+        native.cancel(id);
     }
     void issued(u64 id) {
         auto it = pending.find(id);
@@ -88,7 +87,7 @@ struct ConsoleDevice {
     // Keep Close before Disconnect even when the request queue is full.
     void flush() {
         while (!cleanup.empty() && queue.push(cleanup.front(), {}, {}, -1)) cleanup.pop_front();
-        if (native && native->active()) native->arm();
+        if (native.active()) native.arm();
     }
     void retire(u64 process, u64 cookie, Function fn) {
         if (fn == Function::Disconnect) {
@@ -170,8 +169,7 @@ struct ConsoleDevice {
     }
     void stop_unconnected() {
         if (owner || connected || !starting.empty() || !pending.empty() || !abandoned.empty()) return;
-        if (native) disconnect();
-        else queue.disconnect();
+        disconnect();
     }
 };
 
@@ -210,7 +208,7 @@ bool Server::inherit_console(u64 parent, const Process& child, const std::string
     auto& device = *it->second;
     bool attached = device.members.contains(parent);
     if (device.session != child.session_id || (!attached && device.owner != parent) ||
-        (device.native && !device.native->active())) return false;
+        !device.native.active()) return false;
     for (const auto& h : handles) {
         if (h.kind != 1) continue;
         auto kind = static_cast<ConKind>(h.con_kind);
@@ -258,7 +256,7 @@ void Server::disconnect_console(u64 pid) {
 
 namespace {
 bool load_transfer(BufIn& in, int& fd, condrv::Descriptor& d, std::vector<u8>& input,
-                   std::vector<u8>& output, driver_io::Fd* snapshot) {
+                   std::vector<u8>& output, driver_io::Fd& snapshot) {
     static_assert(condrv::InlineLimit == driver_io::InlineLimit && condrv::max_transfer == driver_io::MaxTransfer);
     auto ni = in.r32(), no = in.r32();
     if (!in.ok || ni > condrv::max_transfer || no > condrv::max_transfer) return false;
@@ -274,27 +272,16 @@ bool load_transfer(BufIn& in, int& fd, condrv::Descriptor& d, std::vector<u8>& i
     driver_io::Payload bulk;
     bulk.fd.value = std::exchange(fd, -1);
     if (!bulk.valid(ni + no)) return false;
-    if (snapshot) {
-        *snapshot = std::move(bulk.fd);
-        return true;
-    }
-    input.resize(ni);
-    output.resize(no);
-    return ::pread(bulk.fd.value, input.data(), ni, 0) == ni && ::pread(bulk.fd.value, output.data(), no, ni) == no;
+    snapshot = std::move(bulk.fd);
+    return true;
 }
 } // namespace
 
 NTSTATUS Server::create_console(Conn& conn, const std::string& key, int log, int trace,
                                 proto::ConsoleMode mode, const int* tty, int& ready) {
     if (console_devices.contains(key)) return st::INVALID_PARAMETER;
-    auto image = std::getenv("NTEMU_NATIVE_CONDRV");
-    if (image && !*image) image = nullptr;
-    if (image && *image != '/') {
-        std::fprintf(stderr, "[condrv] NTEMU_NATIVE_CONDRV requires an absolute path\n");
-        return st::INVALID_PARAMETER;
-    }
-    auto device = std::make_shared<ConsoleDevice>();
-    if (device->ready < 0 || device->queue.event_fd() < 0) return st::INSUFFICIENT_RESOURCES;
+    auto device = std::make_shared<ConsoleDevice>(*this);
+    if (device->ready < 0) return st::INSUFFICIENT_RESOURCES;
     device->owner = conn.pid;
     device->session = ss.procs.at(conn.pid)->proc->session_id;
     auto backend = std::getenv("NTEMU_DISPLAY");
@@ -304,10 +291,10 @@ NTSTATUS Server::create_console(Conn& conn, const std::string& key, int log, int
     device->hidden = mode == proto::ConsoleMode::Hidden;
     auto status = launch_conhost(conn, key, log, trace, device->host, mode, tty);
     if (!ok(status)) return status;
-    if (image && !device->native.emplace(*this, *device, device->queue).start(image, device->host)) {
-        std::perror("[condrv] cannot launch ntemu-driver");
+    status = device->native.attach(device->host);
+    if (!ok(status)) {
         guests.at(device->host).terminate();
-        return st::UNSUCCESSFUL;
+        return status;
     }
     ready = device->ready;
     console_devices.emplace(key, std::move(device));
@@ -363,7 +350,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
     if (it == console_devices.end()) return reply_status(conn, st::PIPE_DISCONNECTED);
     auto& device = *it->second;
     if (session != device.session) return reply_status(conn, st::ACCESS_DENIED);
-    if (device.native && !device.native->active() && code != Take && code != Cancel &&
+    if (!device.native.active() && code != Take && code != Cancel &&
         code != Detach && code != ReleaseLaunch) return reply_status(conn, st::PIPE_DISCONNECTED);
     auto member = device.members.find(conn.pid);
     const bool attached = member != device.members.end();
@@ -430,7 +417,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         }
         std::vector<u8> input, output;
         driver_io::Fd snapshot;
-        if (!load_transfer(in, received.fd, d, input, output, device.native ? &snapshot : nullptr))
+        if (!load_transfer(in, received.fd, d, input, output, snapshot))
             return reply_status(conn, st::INVALID_PARAMETER);
         if (fn == Function::Close) {
             if (d.input_size || d.output_size) return reply_status(conn, st::INVALID_PARAMETER);
@@ -450,7 +437,7 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         if (!id) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
         if (fn == Function::Connect) ps.attach_console_key.clear();
         device.pending.emplace(id, ConsoleDevice::Pending{conn.pid, fn, endpoint, kind, event});
-        if (device.native && !device.native->arm()) {
+        if (!device.native.arm()) {
             device.queue.cancel(id);
             device.pending.erase(id);
             return reply_status(conn, st::PIPE_DISCONNECTED);
@@ -506,14 +493,6 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         out.w32(status);
         out.w64(info);
         if (result.fd.value >= 0) return reply(conn, out, result.fd.value);
-        if (data.size() > InlineLimit) {
-            int bulk = ::memfd_create("condrv-result", MFD_CLOEXEC);
-            if (bulk < 0) return reply_status(conn, st::INSUFFICIENT_RESOURCES);
-            if (::write(bulk, data.data(), data.size()) == static_cast<ssize_t>(data.size())) reply(conn, out, bulk);
-            else reply_status(conn, st::INSUFFICIENT_RESOURCES);
-            ::close(bulk);
-            return;
-        }
         if (!data.empty()) out.raw(data.data(), data.size());
         return reply(conn, out);
     }
@@ -525,59 +504,10 @@ void Server::handle_condrv(Conn& conn, BufIn& in, int fd) {
         auto event = lookup_held(conn, id, ObjType::Event, status);
         if (!event) return reply_status(conn, status);
         device.input_event = std::move(event);
-        if (device.native) {
-            int peer = device.native->take_peer();
-            out.w32(st::SUCCESS);
-            reply(conn, out, peer);
-            ::close(peer);
-            return;
-        }
-        return reply_status(conn, st::SUCCESS);
-    }
-    if (device.native) return reply_status(conn, st::INVALID_DEVICE_REQUEST);
-    if (code == ReadIo) {
-        auto size = in.r32();
-        if (!valid() || size < sizeof(Descriptor) || size > proto::kMaxPayload - 4 || !device.input_event)
-            return reply_status(conn, st::INVALID_PARAMETER);
-        device.signal();
-        out.b.resize(sizeof(u32) + size);
-        u64 count = 0;
-        auto s = device.queue.read(std::span(out.b).subspan(sizeof(u32)), count);
-        if (count >= sizeof(Descriptor)) {
-            Descriptor d;
-            std::memcpy(&d, out.b.data() + sizeof(u32), sizeof(d));
-            device.issued(d.id);
-        }
-        std::memcpy(out.b.data(), &s, sizeof(s));
-        out.b.resize(sizeof(u32) + count);
-        return reply(conn, out, s == st::PENDING ? device.queue.event_fd() : -1);
-    }
-    if (code == CompleteIo) {
-        Complete c{};
-        c.id = in.r64();
-        c.status = in.r32();
-        c.information = in.r64();
-        c.write.offset = in.r32();
-        c.write.size = in.r32();
-        if (!in.ok || in.n - in.at != c.write.size) return reply_status(conn, st::INVALID_PARAMETER);
-        if (device.cancelled_io.erase(c.id)) return reply_status(conn, st::SUCCESS);
-        auto status = device.queue.complete(c, {in.p + in.at, c.write.size});
-        if (ok(status)) device.completed(c.id);
-        return reply_status(conn, status);
-    }
-    if (code == ReadInput || code == WriteOutput) {
-        auto id = in.r64();
-        auto offset = in.r32(), size = in.r32();
-        if (!in.ok || size > proto::kMaxPayload - 8 || in.n - in.at != (code == WriteOutput ? size : 0))
-            return reply_status(conn, st::INVALID_PARAMETER);
-        u64 count = 0;
-        std::vector<u8> data(code == ReadInput ? size : 0);
-        auto status = code == ReadInput ? device.queue.input(id, offset, data, count)
-                                        : device.queue.output(id, offset, {in.p + in.at, size}, count);
-        out.w32(status);
-        out.w32(count);
-        if (code == ReadInput && count) out.raw(data.data(), count);
-        return reply(conn, out);
+        driver_io::Fd peer;
+        peer.value = device.native.take_peer();
+        out.w32(st::SUCCESS);
+        return reply(conn, out, peer.value);
     }
     reply_status(conn, st::INVALID_DEVICE_REQUEST);
 }

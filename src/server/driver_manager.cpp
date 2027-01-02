@@ -5,6 +5,8 @@
 #include "driver_host.hpp"
 #include <deque>
 #include <filesystem>
+#include <linux/openat2.h>
+#include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
@@ -28,6 +30,7 @@ class DriverManager {
     std::vector<std::unique_ptr<DriverFiles>> hosts;
     Clock::time_point deadline;
     bool started = false;
+    u64 console_device = 0;
     std::map<std::u16string, Entry, std::less<>> names;
     std::map<u64, Entry*> devices;
 
@@ -36,7 +39,8 @@ class DriverManager {
 public:
     explicit DriverManager(Server& s);
     ~DriverManager();
-    bool boot();
+    NTSTATUS boot();
+    NTSTATUS attach(std::u16string_view device, u64 pid, int socket, int peer, int& channel, u64& local);
     void service(Conn& c, BufIn& in);
     void load(Conn& c, const std::u16string& service, std::u16string image);
     void monitor(Clock::time_point now, Clock::time_point& wake);
@@ -171,8 +175,15 @@ class DriverFiles final : public DriverHost {
 public:
     DriverFiles(Server& s, DriverManager& m) : DriverHost(s), server(s), manager(m) {}
     using DriverHost::start;
+    using DriverHost::start_service;
     using DriverHost::ready;
     bool accepting() const { return ready() && !unloading; }
+    NTSTATUS attach(const Work& work, int& channel) {
+        driver_io::Payload payload;
+        payload.fd.value = std::exchange(channel, -1);
+        queue.push_back({work, std::move(payload)});
+        return arm(true) ? st::SUCCESS : st::PIPE_DISCONNECTED;
+    }
 
     bool load(Conn& c, int image, const std::u16string& service) {
         if (!start_service(image, service)) return false;
@@ -280,11 +291,14 @@ public:
 };
 
 namespace {
-// Resolve host authorization once, before any Guest can modify a path or
-// its contents. Demand starts always use these immutable image bytes.
-driver_io::Fd snapshot(const std::string& path) {
+// Resolve authorization before any Guest can modify a path or its contents.
+// Do not follow redirections inside the trusted installation.
+driver_io::Fd snapshot(const std::string& path, int root = AT_FDCWD) {
     driver_io::Fd input, image;
-    input.value = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    open_how how{};
+    how.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
+    if (root != AT_FDCWD) how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS;
+    input.value = ::syscall(SYS_openat2, root, path.c_str(), &how, sizeof(how));
     struct stat file{};
     if (input.value < 0 || ::fstat(input.value, &file) || !S_ISREG(file.st_mode) ||
         file.st_size <= 0 || file.st_size > (64 << 20)) return {};
@@ -332,19 +346,50 @@ DriverManager::~DriverManager() {
     for (auto& [name, entry] : names) remove(entry);
 }
 
-bool DriverManager::boot() {
+NTSTATUS DriverManager::boot() {
     // Start in configuration order, so name collisions are deterministic.
     // The dispatcher keeps pumping management calls until DriverEntry ends.
-    if (started) return true;
-    if (!hosts.empty()) {
+    if (started) return st::SUCCESS;
+    if (hosts.empty()) {
+        // prepare_instance pins NTEMU_ROOT to the installation, never the
+        // writable C: copy. The system driver is not a demand-load grant.
+        driver_io::Fd root;
+        auto installation = std::getenv("NTEMU_ROOT");
+        if (installation) root.value = ::open(installation, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        const char* path = "Windows/System32/drivers/condrv.sys";
+        auto image = snapshot(path, root.value);
+        if (image.value < 0) {
+            std::fprintf(stderr, "[driver] missing or invalid trusted installation image: %s/%s\n",
+                         installation ? installation : "", path);
+            return st::INVALID_IMAGE_FORMAT;
+        }
+        auto host = std::make_unique<DriverFiles>(server, *this);
+        auto status = publish(*host, 0, u"\\Driver\\ConDrv", std::make_shared<Object>(ObjType::Driver));
+        if (!ok(status)) return status;
+        if (!host->start_service(image.value, u"ConDrv")) {
+            std::perror("[driver] cannot launch ConDrv");
+            detach(*host);
+            return st::UNSUCCESSFUL;
+        }
+        hosts.push_back(std::move(host));
+        deadline = Clock::now() + std::chrono::seconds(5);
+        return st::PENDING;
+    } else {
         auto& host = *hosts.back();
         if (host.active() && !host.ready()) {
-            if (Clock::now() < deadline) return false;
+            if (Clock::now() < deadline) return st::PENDING;
             std::fprintf(stderr, "[driver] initialization timed out\n");
             host.stop();
             detach(host);
         }
     }
+    auto device = names.find(u"\\DEVICE\\CONDRV");
+    if (device == names.end() || device->second.owner != hosts.front().get() ||
+        device->second.object->type != ObjType::Device || !device->second.owner->accepting()) {
+        std::fprintf(stderr, "[driver] ConDrv failed to register its device\n");
+        return st::DEVICE_NOT_READY;
+    }
+    console_device = device->second.object->server_obj;
     while (!images.empty()) {
         auto image = std::move(images.front());
         images.pop_front();
@@ -363,10 +408,24 @@ bool DriverManager::boot() {
         }
         hosts.push_back(std::move(host));
         deadline = Clock::now() + std::chrono::seconds(5);
-        return false;
+        return st::PENDING;
     }
     started = true;
-    return true;
+    return st::SUCCESS;
+}
+
+NTSTATUS DriverManager::attach(std::u16string_view device, u64 pid, int socket, int peer, int& channel, u64& local) {
+    auto it = names.find(driver_io::name_key(std::u16string(device)));
+    if (it == names.end() || it->second.object->type != ObjType::Device) return st::OBJECT_NAME_NOT_FOUND;
+    auto& entry = it->second;
+    if (!entry.owner->accepting() || entry.object->server_obj != console_device) return st::DEVICE_NOT_READY;
+    local = entry.local;
+    // Seed the private channel before publishing its other end. The shared
+    // file dispatcher can consume both descriptors without waiting on us.
+    Work work{0, pid, 0, 0, DOp::Attach, 0, 0, 0, local};
+    if (driver_io::send_work(socket, work, {}, {}, peer) != driver_io::Progress::Done)
+        return st::INSUFFICIENT_RESOURCES;
+    return entry.owner->attach(work, channel);
 }
 
 void DriverManager::service(Conn& c, BufIn& in) {
@@ -405,7 +464,10 @@ void DriverManager::load(Conn& c, const std::u16string& service, std::u16string 
 }
 
 void DriverManager::monitor(Clock::time_point now, Clock::time_point& wake) {
-    if (!started) return;
+    if (!started) {
+        if (!hosts.empty()) wake = std::min(wake, deadline);
+        return;
+    }
     // Never destroy a host from inside its own dispatch callback.
     std::erase_if(hosts, [&](auto& host) {
         host->monitor(now, wake);
@@ -537,7 +599,12 @@ void DriverManager::request(Conn& c, BufIn& in, driver_io::Fd fd) {
     route.owner->request(c, op, route.local, in, std::move(fd));
 }
 
-bool Server::boot_drivers() {
+NTSTATUS Server::attach_driver(std::u16string_view device, u64 pid, int socket, int peer, int& channel, u64& local) {
+    if (!drivers) return st::DEVICE_NOT_READY;
+    return drivers->attach(device, pid, socket, peer, channel, local);
+}
+
+NTSTATUS Server::boot_drivers() {
     if (!drivers) drivers = std::make_shared<DriverManager>(*this);
     return drivers->boot();
 }

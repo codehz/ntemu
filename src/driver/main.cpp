@@ -2,13 +2,13 @@
 #include "kernel.hpp"
 #include "wire/driver_io.hpp"
 #include <cerrno>
+#include <poll.h>
 #include <sys/socket.h>
 #include <asm/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <cstdio>
 #include <filesystem>
-#include <charconv>
 
 namespace nt::driver {
 namespace {
@@ -18,7 +18,7 @@ struct Processor {
 };
 static_assert(offsetof(Processor, current) == 0x188);
 
-int run(const char* path, bool probe, bool serve, u64 host_pid, bool demand) {
+int run(const char* path, bool probe, bool serve, bool demand) {
     // The manager services namespace calls even during DriverEntry.
     auto& k = kernel();
     auto& d = k.driver;
@@ -58,12 +58,12 @@ int run(const char* path, bool probe, bool serve, u64 host_pid, bool demand) {
     if (probe || serve) {
         k.mode = 1;
         if (probe) probe_condrv();
-        else if (k.publish_devices(3)) {
-            if (host_pid) serve_condrv(host_pid);
-            else serve_files(3);
-        }
+        else if (k.publish_devices(3)) serve_files(3);
         k.mode = 0;
-        k.manager = -1; // Runtime retires all names atomically at detach.
+        // Explicit service unload still has a namespace manager. On Runtime
+        // shutdown it has already retired all names and closed its endpoint.
+        pollfd manager{k.manager, POLLRDHUP, 0};
+        if (!demand || ::poll(&manager, 1, 0) != 0) k.manager = -1;
     }
     require(d.unload, "no driver unload routine");
     check_callback(reinterpret_cast<u64>(d.unload));
@@ -80,22 +80,16 @@ int run(const char* path, bool probe, bool serve, u64 host_pid, bool demand) {
 
 int main(int argc, char** argv) try {
     bool probe = argc == 3 && std::string_view(argv[2]) == "--probe-condrv";
-    nt::u64 pid = 0;
-    if (argc == 4 && std::string_view(argv[2]) == "--serve-condrv") {
-        auto end = argv[3] + std::strlen(argv[3]);
-        auto [p, ec] = std::from_chars(argv[3], end, pid);
-        if (p != end || ec != std::errc{}) pid = 0;
-    }
     bool demand = argc == 3 && std::string_view(argv[2]) == "--service";
     bool managed = demand || (argc == 3 && std::string_view(argv[2]) == "--managed");
-    bool serve = pid || managed || (argc == 3 && std::string_view(argv[2]) == "--serve");
+    bool serve = managed || (argc == 3 && std::string_view(argv[2]) == "--serve");
     if (argc != 2 && !probe && !serve) {
-        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--serve | --managed | --service | --probe-condrv | --serve-condrv PID]\n");
+        std::fprintf(stderr, "usage: ntemu-driver trusted-image.sys [--serve | --managed | --service | --probe-condrv]\n");
         return 2;
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (managed) nt::driver::kernel().manager = 4;
-    return nt::driver::run(argv[1], probe, serve, pid, demand);
+    return nt::driver::run(argv[1], probe, serve, demand);
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s\n", e.what());
     return 1;

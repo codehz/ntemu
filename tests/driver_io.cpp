@@ -1,7 +1,6 @@
 #include "server/condrv_queue.hpp"
 #include <cassert>
 #include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/socket.h>
 
 using namespace nt;
@@ -9,10 +8,9 @@ using namespace nt::driver_io;
 
 namespace {
 Fd snapshot(std::span<const u8> bytes) {
+    std::vector<u8> packet;
     Fd fd;
-    fd.value = ::memfd_create("captured", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    assert(fd.value >= 0 && ::write(fd.value, bytes.data(), bytes.size()) == ssize_t(bytes.size()));
-    assert(!::fcntl(fd.value, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK));
+    assert(capture(packet, fd, bytes, {}) && fd.value >= 0);
     return fd;
 }
 
@@ -27,7 +25,8 @@ void partial_write(int runtime, int driver, u32 ni, u32 no) {
     if (original.size() > InlineLimit) id = queue.push(d, {}, {}, -1, snapshot(original));
     else id = queue.push(d, {original.begin(), original.begin() + ni}, {original.begin() + ni, original.end()}, -1);
     assert(id);
-    Work sent{id, 12, 34, 56, Op::Control, 0x123, ni, no};
+    const auto& head = queue.head();
+    Work sent{head.id, 12, 34, 56, Op::Control, 0x123, head.input_size, head.output_size};
     assert(queue.send_head(runtime, sent) == Progress::Done);
     Work work{};
     Payload payload;
@@ -45,6 +44,7 @@ void partial_write(int runtime, int driver, u32 ni, u32 no) {
     Completion completion;
     assert(receive_result(runtime, completion) == Progress::Done);
     assert(queue.complete_native(std::move(completion)));
+    queue.disconnect(); // Already completed results remain available after peer loss.
     Payload result;
     NTSTATUS status;
     u64 info;

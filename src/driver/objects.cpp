@@ -59,7 +59,7 @@ Peb* NTAPI PsGetProcessPeb(Process* process) {
 }
 void* NTAPI PsGetProcessWow64Process(Process*) { return nullptr; } // Native x64 only.
 NTSTATUS NTAPI PsAcquireProcessExitSynchronization(Process* process) {
-    // All local processes live until unload; no concurrent exit is possible.
+    // Dispatch is single-threaded; no concurrent exit is possible.
     ++processes[process].exit_holds;
     return st::SUCCESS;
 }
@@ -127,6 +127,12 @@ void remove_handle(u64 handle) {
 }
 void set_console_handle(u64 handle) {
     processes[PsGetCurrentProcess()].parameters.console = handle;
+}
+void forget_process(Kernel::Process& process) {
+    if (kernel().thread.process == &process) kernel().thread = {&kernel().system, 4};
+    if (auto state = processes.extract(&process)) {
+        require(state.mapped().handles.empty() && !state.mapped().exit_holds, "process still in use");
+    }
 }
 void check_objects() {
     require(attachments.empty(), "driver leaked process attachment");

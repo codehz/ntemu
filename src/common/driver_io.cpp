@@ -139,7 +139,10 @@ Progress send_work(int socket, const Work& work, std::span<const u8> in, std::sp
 
 bool receive_work(int socket, Work& work, Payload& payload) {
     if (receive_packet(socket, &work, sizeof(work), payload) != Progress::Done ||
-        work.input_size > MaxTransfer || work.output_size > MaxTransfer || work.op > Op::Control) return false;
+        work.input_size > MaxTransfer || work.output_size > MaxTransfer || work.op > Op::Attach) return false;
+    if (work.op == Op::Attach)
+        return !work.id && work.process && work.device && !work.file && !work.tid && !work.code &&
+               !work.input_size && !work.output_size && payload.bytes.empty() && payload.fd.value >= 0;
     if ((work.op == Op::Stop) != !work.id) return false;
     if (work.op <= Op::Cancel && (work.input_size || work.output_size)) return false;
     return payload.valid(work.input_size + work.output_size);

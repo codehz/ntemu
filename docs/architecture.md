@@ -14,6 +14,7 @@ flowchart TB
     S --> K[对象、进程、文件共享、ALPC]
     S --> U[Session USER]
     S --> W[文件和注册表 worker]
+    S --> M[DriverManager] --> HDriver[ntemu-driver]
     W --> R[实例的注册表快照和日志]
     K <-->|ALPC| A[原生服务宿主与 PE 服务]
     U <-->|窗口、像素与输入| D[ntdisplay]
@@ -31,7 +32,9 @@ flowchart TB
 
 `NtCreateUserProcess` 创建的子进程附着到同一运行时，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。
 
-每个控制台由镜像里的 `Windows\System32\conhost.exe` 处理屏幕、输入编辑、代码页和控制事件。它是同一 Session 中有独立 NT PID 的 PE 进程，不是用户工作负载。运行时实现 [ConDrv 设备](../src/server/condrv.cpp)，在[客户端](../src/console/)和原版宿主之间传递请求、完成状态和缓冲区。控制台文件可随子进程继承；切换活动屏幕不会把先前打开的输出句柄重定向到新屏幕。
+每个实例只有一个 `DriverManager`，由运行时统一管理原版 ConDrv 和其他[软件驱动](testing.md#软件驱动)，每个驱动在独立的 `ntemu-driver` 用户态进程中执行。实例内所有控制台共享同一个 ConDrv 驱动，各有独立的服务器文件和通信通道。`\Device\ConDrv` 由可信只读安装模板中的 `Windows/System32/drivers/condrv.sys` 提供，不从可写实例加载。
+
+运行时启动镜像里的 `Windows\System32\conhost.exe`，由它为每个控制台处理屏幕、输入编辑、代码页和控制事件。它是同一 Session 中有独立 NT PID 的 PE 进程，不是用户工作负载。[客户端](../src/console/)和控制台宿主通过原版 ConDrv 交换请求和数据。控制台文件可随子进程继承；切换活动屏幕不会把先前打开的输出句柄重定向到新屏幕。
 
 ## 状态由谁维护
 

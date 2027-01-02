@@ -62,7 +62,8 @@ struct Server {
     std::vector<std::unique_ptr<HostSupervisor>> unwatched_helpers;
     std::map<int, DriverHost*> driver_channels; // work socket and active child pidfd
     std::shared_ptr<DriverManager> drivers;
-    bool boot_drivers();
+    NTSTATUS boot_drivers();
+    NTSTATUS attach_driver(std::u16string_view device, u64 pid, int socket, int peer, int& channel, u64& local);
     void handle_driver(Conn&, Op, BufIn&, int);
     void disconnect_driver(u64 pid);
     void driver_configured(Conn&, std::u16string service, NTSTATUS status, std::u16string image);

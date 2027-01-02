@@ -33,6 +33,7 @@ u64 add_file(FileObject& file, u32 access);
 u64 add_event(void* event, u32 access);
 void remove_handle(u64 handle);
 void set_console_handle(u64 handle);
+void forget_process(Kernel::Process& process);
 UnicodeString unicode(std::u16string_view value);
 void require(bool condition, const char* message);
 void check_callback(u64 address);
@@ -66,7 +67,6 @@ struct Request {
 NTSTATUS open_file(Device& device, FileObject& file, std::u16string_view name,
                    FileObject* related, u32 disposition, u32 access, u16 share);
 void close_file(FileObject& file);
-void serve_condrv(u64 host_pid);
 void serve_files(int socket);
 void probe_condrv();
 } // namespace nt::driver

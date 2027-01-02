@@ -22,7 +22,9 @@ std::u16string normalize_name(std::u16string path);
 std::u16string name_key(std::u16string path);
 bool valid_name(std::u16string_view path);
 
-enum class Op : u32 { Stop, Cancel, Create, Close, Read, Write, Control };
+// Attach is manager-only: pass a private work channel for one adapter
+// session. Its first packet supplies the peer channel with the same header.
+enum class Op : u32 { Stop, Cancel, Create, Close, Read, Write, Control, Attach };
 struct Work {
     u64 id, process, file, tid;
     Op op;
