@@ -1,6 +1,8 @@
 foreach(name IN ITEMS seh stack_guard iocp token security namespace lowbox lpc csr alpc alpc_async lrpc_host process_shutdown)
     list(APPEND libs_${name} libntdll.a)
 endforeach()
+list(APPEND libs_driver_files libntdll.a)
+list(APPEND libs_driver_raw_condrv libntdll.a)
 list(APPEND libs_system_dlls libntdll.a)
 list(APPEND libs_worker_factory_starvation libntdll.a)
 list(APPEND libs_worker_factory_order libntdll.a)
