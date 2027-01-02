@@ -399,6 +399,7 @@ NTSTATUS ipc_capture(Port* port, u64 attrs, Ipc& io, AsyncSend* async) {
     if (dynamic && io.action == IpcAction::Request) {
         if (auto token = thread_ref()->impersonation.load()) {
             io.context = token->alpc_request;
+            if (token->alpc_context && token->level >= 2) io.impersonation = *token->alpc_context;
             if (!io.context && token->level >= 2) {
                 std::lock_guard lock(token->mu);
                 if (token->logon_reference && !token->state.restrictions.filtered)

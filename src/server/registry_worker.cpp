@@ -234,7 +234,8 @@ void RegistryWorker::dispatch(Server& srv, Conn& conn, BufIn& in, int fd) {
                        !(r.subject.groups & cm::service_groups & ~sender.logon->groups);
             };
             const auto& sender = *srv.ss.procs.at(conn.pid);
-            if (!matches(sender)) {
+            if (!matches(sender) && !(r.op == Command::Open && !(r.access & ~(read_key | wow_views)) &&
+                                      srv.service_logon_read(conn, r.subject, false))) {
                 // KernelBase probes the registry while completing CreateProcessAsUser.
                 // DcomLaunch may only read under its own live RunAs child's token.
                 bool scm = srv.is_scm(conn);

@@ -12,7 +12,7 @@ inline constexpr u32 kMaxExtraServiceSids = 25;
 using ServiceSid = std::array<u8, 32>;
 using ExtraServiceSids = std::array<ServiceSid, kMaxExtraServiceSids>;
 
-// A brokered launch names a live token handle in SCM or DcomLaunch, never a caller-supplied SID.
+// A brokered launch names a held primary or a pending activation, never a caller-supplied SID.
 struct ServicePrimary {
     u64 handle = 0;
     u32 privileges = 0, available_privileges = 0;

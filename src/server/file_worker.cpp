@@ -407,7 +407,7 @@ void FileWorker::dispatch(Server& srv, Conn& conn, Op op, BufIn& in) {
             ((primary && j.subject.integrity > primary->integrity) ||
              !restrictions_wire::sender_matches(primary ? &primary->restrictions : nullptr, j.subject.restrictions))))
             s = st::ACCESS_DENIED;
-        else if (auto account = j.subject.service_account) {
+        else if (auto account = j.subject.service_account; account && !(probe && srv.service_logon_read(conn, j.subject, true))) {
             // Only the account selector crosses the wire. Bind service SIDs
             // and enabled groups to the server's authenticated logon token.
             const auto* principal = sender;

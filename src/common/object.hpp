@@ -273,6 +273,7 @@ struct Token : Object {
     u8 logon_sid[20] = {};
     u32 session_id = 0;
     u32 alpc_request = 0;  // Origin of a temporary impersonation context, not an authority.
+    std::shared_ptr<const u64> alpc_context; // Shared by full impersonation duplicates only.
     bool session_source = false; // supervised login impersonation or its LSM primary
     // Dropping the reference does not change the token's AuthenticationId.
     u64 authentication_id = 0;

@@ -34,6 +34,7 @@ struct Ipc {
     u64 client_view_base = 0;
     u64 client_view_size = 0, server_view_size = 0;
     u64 msg_context = 0;
+    u64 impersonation = 0; // Retained sender context, not a transferable handle.
 
     std::string sid_text() const {
         u64 authority = 0;
@@ -76,6 +77,7 @@ struct Ipc {
         out.w64(client_view_size);
         out.w64(server_view_size);
         out.w64(msg_context);
+        out.w64(impersonation);
     }
 
     bool decode(proto::BufIn& in) {
@@ -119,6 +121,7 @@ struct Ipc {
         client_view_size = in.r64();
         server_view_size = in.r64();
         msg_context = in.r64();
+        impersonation = in.r64();
         if (!in.ok || in.at != in.n) return false;
         if (security_level != ~0u && security_level > 3) return false;
         return !len || (len >= 8 && sid[0] == 1 && len == 8u + 4u * sid[1]);

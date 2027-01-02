@@ -467,6 +467,7 @@ NTSTATUS KernelClient::ipc(Ipc& io, int& wait_fd) {
         wait_fd = -1;
         return st::UNSUCCESSFUL;
     }
+    if (io.action != IpcAction::IdentifySender) io.impersonation = 0;
     return status;
 }
 

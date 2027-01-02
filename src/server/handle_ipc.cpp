@@ -140,6 +140,16 @@ struct Packet {
         return st::SUCCESS;
     }
 };
+// A service can duplicate a caller token and use it after replying. Keep
+// provenance only: this object is neither transferable nor a primary token.
+struct CallerContext final : Object {
+    u64 service, client;
+    u32 message;
+    std::weak_ptr<Process> process;
+    CallerContext(u64 owner, u64 pid, u32 id, const std::shared_ptr<Process>& sender)
+        : service(owner), client(pid), message(id), process(sender) {}
+};
+
 struct Transaction {
     Signal signal;
     NTSTATUS status = st::PENDING;
@@ -148,6 +158,9 @@ struct Transaction {
     u64 sender_tid = 0;
     u32 origin = 0;
     u64 interactive_logon = 0;
+    u64 service_token = 0;
+    u64 impersonation = 0;
+    bool system_context = false;
     bool impersonating = false;
     u64 message_context = 0;
     u64 exporter = 0;
@@ -650,11 +663,31 @@ const ProcState* Server::registration_client(u64 receiver, u32 message, u32* cac
     }
     if (!hosts_service(receiver, u"RPCSS", 20)) return nullptr;
     auto sender = pending_sender(ss, receiver, message, PortRole::Mapper);
-    if (!sender) return nullptr;
+    if (!sender || sender->requests.at(message).service_token) return nullptr;
     auto worker = com_exporter(*this, sender->owner);
     if (!worker) return nullptr;
     if (cached_groups) *cached_groups = sender->service_groups;
     return worker;
+}
+
+// Only RpcSs and the corresponding nested DcomLaunch call can consume the
+// service impersonation. A cached message ID or a shared account is not proof.
+const IssuedToken* Server::activation_logon(u64 receiver, u32 message) const {
+    if (hosts_service(receiver, u"DCOMLAUNCH", 18)) {
+        auto sender = pending_sender(ss, receiver, message, PortRole::Activation);
+        if (!sender) return nullptr;
+        message = sender->requests.at(message).origin;
+        receiver = sender->owner;
+    }
+    if (!hosts_service(receiver, u"RPCSS", 20)) return nullptr;
+    auto sender = pending_sender(ss, receiver, message, PortRole::Mapper);
+    if (!sender) return nullptr;
+    auto id = sender->requests.at(message).service_token;
+    if (!id) return nullptr;
+    auto obj = ss.find_object(id);
+    if (!obj || obj->type != ObjType::Token) return nullptr;
+    const auto& issued = static_cast<const IssuedToken&>(*obj);
+    return service_logon(sender->owner, issued.data.authentication_id) == &issued ? &issued : nullptr;
 }
 
 static const ProcState* activation_origin(const Server& srv, u64 launcher, u32 message) {
@@ -999,6 +1032,38 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             source.logon && target.logon && source.authentication_id == target.authentication_id &&
             sender.security_level == 2 && level == 2) level = 1;
         if (!io.flags) c.mapper_request = 0;
+        auto listener = ports.find(ep.listener ? io.port : ep.parent);
+        const bool service_port = !io.flags && sender.role == PortRole::Ordinary && sender.security_level == 1 &&
+            listener != ports.end() && listener->second->listener && !listener->second->closed &&
+            listener->second->owner == c.pid && com_exporter(*this, c.pid);
+        const bool introduced = service_port && std::ranges::any_of(listener->second->activation_callers,
+            [&](const auto& caller) { return caller.lock() == source.proc; });
+        auto identify = [&](const LogonToken& token, u32 session, u32 qos) {
+            const auto size = token.service_account() || token.system_account() ? sizeof(kLocalSystemSid) : sizeof(token.sid);
+            io.sid.assign(token.sid, token.sid + size);
+            io.security_level = qos;
+            io.id = session;
+            io.context = token.authentication_id;
+            io.data.resize(sizeof(token));
+            std::memcpy(io.data.data(), &token, sizeof(token));
+            return st::SUCCESS;
+        };
+        if (!io.flags && !source.exited && ((request->second.service_token && (level == 1 || level == 2)) ||
+            (sender.role == PortRole::Activation && request->second.origin && level == 2))) {
+            const IssuedToken* issued = nullptr;
+            // COM reuses an identification binding with per-call QoS. The
+            // worker may only see its own original service token on it.
+            if (introduced && target.service_owner) {
+                auto grant = service_logon(sender.owner, target.authentication_id);
+                if (grant && grant->server_obj == request->second.service_token &&
+                    grant->data.token_id == target.logon->token_id) issued = grant;
+            } else issued = activation_logon(c.pid, io.id);
+            if (issued) {
+                if (sender.role != PortRole::Ordinary) c.mapper_request = io.id;
+                return identify(issued->data, issued->data.session, level);
+            }
+            if (request->second.service_token) return st::ACCESS_DENIED;
+        }
         bool local = level == 1 && source.identity == target.identity &&
                      source.proc->session_id == target.proc->session_id;
         // LSM resolves the account through LSASS while servicing OnLogon.
@@ -1027,25 +1092,42 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             std::memcpy(io.data.data(), desktop_logon.get(), sizeof(LogonToken));
             return st::SUCCESS;
         }
-        // Only the real RpcSs may identify a desktop caller to the service
-        // it selected. Bind the relationship to the listener, not its name.
-        auto listener = ports.find(ep.listener ? io.port : ep.parent);
-        const bool service_port = !io.flags && sender.role == PortRole::Ordinary && sender.security_level == 1 &&
-            listener != ports.end() && listener->second->listener && !listener->second->closed &&
-            listener->second->owner == c.pid && com_exporter(*this, c.pid);
+        // Only RpcSs may introduce a caller to a service listener. A service
+        // logon must match the exact primary used to launch this exporter.
         // Subsequent calls on the exported interface can identify that same
         // process, never impersonate it or acquire a process handle.
-        if (service_port && level == 1 && std::ranges::any_of(listener->second->activation_callers,
-            [&](const auto& caller) { return caller.lock() == source.proc; })) local = true;
+        if (introduced && level == 1) local = true;
+        if (introduced && level == 2 && target.service_owner && target.logon->service_account() &&
+            service_worker(sender.owner) && !source.draining && source.logon->system_account()) {
+            // An introduction cannot lend SYSTEM to the worker. Impersonation
+            // requires a retained client token and this new pending call.
+            const auto& call = request->second;
+            if (call.impersonation) {
+                auto ctx = std::dynamic_pointer_cast<CallerContext>(ss.find_object(call.impersonation));
+                if (!ctx || ctx->service != sender.owner || ctx->message != call.origin ||
+                    !ss.holds_ref(sender.owner, call.impersonation)) return st::ACCESS_DENIED;
+                auto client = ss.procs.find(ctx->client);
+                if (client == ss.procs.end() || client->second->exited || client->second->proc != ctx->process.lock() ||
+                    !desktop_logon || client->second->authentication_id != desktop_logon->authentication_id ||
+                    client->second->proc->session_id != ss.sessions.active_console_id) return st::ACCESS_DENIED;
+                return identify(*client->second->logon, client->second->proc->session_id, level);
+            }
+            if (call.impersonating && !call.system_context) return st::ACCESS_DENIED;
+            level = 1;
+            local = true;
+        }
         if (request->second.origin && !io.flags && level == 2 && !source.exited &&
             (sender.role == PortRole::Activation || (sender.security_level == 1 && target.logon &&
              !target.package_objects[0] && (service_port || target.proc->session_id != SessionManager::services)))) {
             bool launch = sender.role == PortRole::Activation;
             auto user = launch ? activation_origin(*this, c.pid, io.id) : resolver_client(sender.owner, request->second.origin);
+            auto delegated = service_port ? activation_logon(sender.owner, request->second.origin) : nullptr;
             if (launch && !user) user = registration_client(c.pid, io.id);
             if (!user) return st::ACCESS_DENIED;
             if (service_port) {
-                if (user->proc->session_id != ss.sessions.active_console_id) return st::ACCESS_DENIED;
+                if (user->proc->session_id != ss.sessions.active_console_id &&
+                    (!delegated || target.logon->token_id != delegated->data.token_id ||
+                     target.authentication_id != delegated->data.authentication_id)) return st::ACCESS_DENIED;
                 auto& callers = listener->second->activation_callers;
                 std::erase_if(callers, [](const auto& caller) { return caller.expired(); });
                 if (std::ranges::none_of(callers, [&](const auto& caller) { return caller.lock() == user->proc; }))
@@ -1054,13 +1136,8 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
                 user->proc->session_id != target.proc->session_id || user->identity != target.identity))
                 return st::ACCESS_DENIED;
             if (launch) c.mapper_request = io.id;
-            io.sid = user->identity;
-            io.security_level = launch ? 2 : 1;
-            io.id = user->proc->session_id;
-            io.context = user->authentication_id;
-            io.data.resize(sizeof(LogonToken));
-            std::memcpy(io.data.data(), user->logon.get(), sizeof(LogonToken));
-            return st::SUCCESS;
+            return delegated ? identify(delegated->data, delegated->data.session, 1)
+                             : identify(*user->logon, user->proc->session_id, launch ? 2 : 1);
         }
         // Identification is limited to a live request on the verified
         // service listener. It never conveys a handle or impersonation rights.
@@ -1114,6 +1191,13 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             // service SID in its primary. Record the exact initial group mask.
             peer->second->service_origin = io.id;
             peer->second->service_groups = source.logon->groups;
+        }
+        if (service && sender.role == PortRole::Ordinary && !request->second.impersonating &&
+            source.logon && !source.account && desktop_logon && source.authentication_id == desktop_logon->authentication_id &&
+            source.proc->session_id == ss.sessions.active_console_id && !source.logon->restrictions.filtered &&
+            !source.logon->restrictions.package.active() && service_worker(c.pid) && target.logon->system_account()) {
+            io.impersonation = ss.add_object(std::make_shared<CallerContext>(c.pid, sender.owner, io.id, source.proc));
+            ss.acquire(c.pid, io.impersonation);
         }
         io.sid = source.identity;
         io.security_level = level;
@@ -1437,6 +1521,20 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
         if (!ok(s)) return s;
         if (io.action == A::Request) {
             auto& t = ep.requests[io.id];
+            if (ep.owner == c.pid && ep.role == PortRole::Ordinary) {
+                t.impersonation = io.impersonation;
+                t.system_context = io.context == ((1ull << 63) | 0x3e7);
+            }
+            if (ep.owner == c.pid && (ep.role == PortRole::Mapper ||
+                (ep.role == PortRole::Ordinary && ss.procs.contains(peer.owner) && ss.procs.at(peer.owner)->service_owner)) &&
+                (io.context == ((1ull << 63) | 0x3e4) || io.context == ((1ull << 63) | 0x3e5))) {
+                if (auto token = service_logon(c.pid, io.context & ~(1ull << 63)))
+                    t.service_token = token->server_obj;
+                else if (auto worker = service_worker(c.pid); worker && worker->logon->system_account()) {
+                    ep.requests.erase(io.id);
+                    return st::ACCESS_DENIED;
+                }
+            }
             if (ep.owner == c.pid && desktop_logon && io.context == (desktop_logon->authentication_id | (1ull << 63))) {
                 if (ep.role == PortRole::Profile) {
                     // Dynamic impersonation on a reused binding must follow the

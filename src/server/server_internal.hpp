@@ -112,6 +112,9 @@ struct Server {
     std::map<u64, ServiceChild> services;
     std::map<u64, HostSupervisor> guests;
     const ProcState* service_worker(u64 pid) const;
+    const IssuedToken* service_logon(u64 pid, u64 luid) const;
+    const IssuedToken* activation_logon(u64 receiver, u32 message) const;
+    bool service_logon_read(const Conn& conn, const cm::Subject& subject, bool file) const;
     bool hosts_service(u64 pid, std::u16string_view name, u32 account) const;
     bool theme_request(u64 service, u64 sender, u64 tid = 0, bool* impersonating = nullptr) const;
     const ProcState* resolver_client(u64 resolver, u32 message) const;

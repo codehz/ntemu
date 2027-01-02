@@ -4,6 +4,7 @@
 #include "host.hpp"
 #include "csr.hpp"
 #include "key_security.hpp"
+#include "restrictions_wire.hpp"
 #include <sys/mman.h>
 #include <openssl/evp.h>
 
@@ -306,6 +307,45 @@ const ProcState* Server::service_worker(u64 pid) const {
     if (proc == ss.procs.end() || proc->second->exited || !proc->second->logon ||
         proc->second->proc->session_id != SessionManager::services) return nullptr;
     return proc->second.get();
+}
+
+// A dynamic RPC binding names a logon, not a transferable primary. Require
+// an unambiguous live LSASS grant in the sending SCM worker's handle table.
+const IssuedToken* Server::service_logon(u64 pid, u64 luid) const {
+    auto owner = service_worker(pid);
+    if (!owner || owner->draining || !owner->logon->system_account() || owner->logon->restrictions.filtered ||
+        !(owner->logon->groups & ~owner->logon->restrictions.deny_only & cm::service_groups)) return nullptr;
+    const IssuedToken* result = nullptr;
+    for (const auto& [handle, slot] : owner->transfers.all()) {
+        if (slot.staged || (slot.access & 3) != 3 || !ss.holds_ref(pid, slot.objid)) continue;
+        auto obj = ss.find_object(slot.objid);
+        if (!obj || obj->type != ObjType::Token) continue;
+        const auto& issued = static_cast<const IssuedToken&>(*obj);
+        const auto& token = issued.data;
+        if (!issued.default_dacl || issued.session_owner || token.session || token.restrictions.filtered ||
+            token.authentication_id != luid || !token.service_account() || (token.available_groups & cm::service_groups))
+            continue;
+        if (result && result != &issued) return nullptr;
+        result = &issued;
+    }
+    return result;
+}
+
+// CreateProcessAsUser probes the registry and image while impersonating the
+// new account. Authenticate that subject before applying the normal ACL.
+bool Server::service_logon_read(const Conn& conn, const cm::Subject& subject, bool file) const {
+    if (subject.system || (subject.service_account != 19 && subject.service_account != 20)) return false;
+    auto issued = conn.mapper_request ? activation_logon(conn.pid, conn.mapper_request) : nullptr;
+    if (!issued && !file) issued = service_logon(conn.pid, subject.service_account == 19 ? 0x3e5 : 0x3e4);
+    if (!issued) return false;
+    const auto& token = issued->data;
+    u32 parts[2];
+    std::memcpy(parts, token.logon_sid + 12, sizeof(parts));
+    return subject.service_account == token.service_account() &&
+        (file || subject.logon_id == ((u64(parts[0]) << 32) | parts[1])) && subject.groups == token.groups &&
+        subject.service_sid == token.service_sid && subject.extra_sids == token.extra_sids &&
+        subject.privileges == token.privileges && subject.integrity == token.integrity &&
+        restrictions_wire::sender_matches(&token.restrictions, subject.restrictions);
 }
 
 // A shared host can have several enabled service groups. Never infer them
@@ -856,7 +896,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     !S_ISREG(block.st_mode) || block.st_size < 4 || block.st_size % 2 ||
                     static_cast<size_t>(block.st_size) > kMaxEnvironmentBytes))
                 return reply_status(conn, st::INVALID_PARAMETER);
-            const bool run_as = primary.handle && !service;
+            bool run_as = primary.handle && !service;
             u32 account = 0;
             std::shared_ptr<const LogonToken> service_token;
             const ProcState* activation = nullptr;
@@ -865,11 +905,19 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     !service_image(std::u16string_view(image).substr(4))) return reply_status(conn, st::ACCESS_DENIED);
                 if (primary.activation) {
                     activation = activation_client(conn.pid, primary.activation);
-                    if (!activation || service) return reply_status(conn, st::ACCESS_DENIED);
-                    default_dacl = activation->default_dacl;
+                    if (service) return reply_status(conn, st::ACCESS_DENIED);
+                    if (activation) {
+                        default_dacl = activation->default_dacl;
+                    } else {
+                        if (!hosts_service(conn.pid, u"DCOMLAUNCH", 18)) return reply_status(conn, st::ACCESS_DENIED);
+                        auto issued = activation_logon(conn.pid, primary.activation);
+                        if (!issued) return reply_status(conn, st::ACCESS_DENIED);
+                        service_token = std::make_shared<LogonToken>(issued->data);
+                        account = service_token->service_account();
+                        default_dacl = issued->default_dacl;
+                        run_as = true;
+                    }
                 } else if (run_as) {
-                    // Only a live desktop activation delegated by RpcSs to
-                    // DcomLaunch may consume an issued non-SCM primary here.
                     if (!activation_client(conn.pid, conn.mapper_request)) return reply_status(conn, st::ACCESS_DENIED);
                 } else {
                     if (!service || !is_scm(conn)) return reply_status(conn, st::ACCESS_DENIED);

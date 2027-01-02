@@ -206,8 +206,24 @@ static void restricted_sids(HANDLE token, DWORD want, const char* msg, DWORD cod
     Groups list;
     query_groups(token, 11, &list);
     if (list.count != want) test_fail(msg, code);
+    // AuthZ consumes the same user, groups and restrictions in a single
+    // TokenGroupsAndPrivileges query. In particular keep deny-only flags.
+    struct Array { DWORD count, length; Group* data; };
+    struct { struct Array sids, restricted, privileges; ULONG_PTR auth; BYTE storage[1024]; } info;
+    DWORD need, len;
+    Groups groups;
+    query_groups(token, 2, &groups);
+    if (NtQueryInformationToken(token, 13, 0, 0, &need) != 0xc0000023 || need > sizeof(info) ||
+        NtQueryInformationToken(token, 13, &info, need, &len) || len != need || !info.auth ||
+        info.sids.count != groups.count + 1 || !info.sids.data[0].sid || info.restricted.count != want ||
+        info.privileges.length != info.privileges.count * 12 ||
+        (want ? !info.restricted.data : info.restricted.data != 0)) test_fail(msg, code);
+    for (DWORD i = 0; i < groups.count; ++i)
+        if (info.sids.data[i + 1].attributes != groups.groups[i].attributes) test_fail(msg, code);
     if (want == 1) {
         DWORD* sid = list.groups[0].sid;
+        for (DWORD i = 0; i < 3; ++i)
+            if (info.restricted.data[0].sid[i] != restricting_sid[i]) test_fail(msg, code);
         if (!sid || sid[0] != restricting_sid[0] || sid[1] != restricting_sid[1] ||
             sid[2] != restricting_sid[2])
             test_fail(msg, code);
