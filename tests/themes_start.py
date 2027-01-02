@@ -37,6 +37,10 @@ for start, change in [(2, 'demand'), (3, 'disabled'), (4, 'auto'), (2, None)]:
                 # Manual start: UXInit can load Aero without the service.
                 assert result == 'style active', result
                 run(probe)
-        print(f'Start={start} state={expected} {result} ready={elapsed:.3f}s', flush=True)
         if change:
             run('sc.exe', 'config', 'Themes', 'start=', change)
+        # Private runs also wait for SCM rundown. Measure that separately
+        # from the cold login so a shutdown delay isn't charged to UXInit.
+        stopping = monotonic()
+    print(f'Start={start} state={expected} {result} ready={elapsed:.3f}s '
+          f'shutdown={monotonic() - stopping:.3f}s', flush=True)
