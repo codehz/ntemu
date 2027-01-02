@@ -9,6 +9,14 @@ import time
 from paths import NTEMU
 
 
+def disable_themes(instance):
+    """Prepare an isolated classic desktop before its next cold login."""
+    env = dict(os.environ, NTEMU_DISPLAY='headless')
+    subprocess.run([NTEMU, 'run', '--instance', instance, '--log', '0', 'sc.exe',
+                    'config', 'Themes', 'start=', 'disabled'], env=env, check=True,
+                   stdout=subprocess.PIPE, timeout=20)
+
+
 def ps(instance, ntemu=NTEMU) -> dict[int, tuple[int, int, str]]:
     """Map each live NT PID to (parent NT PID, Linux host PID, image)."""
     result = subprocess.run([ntemu, 'ps', '--instance', instance], check=True,

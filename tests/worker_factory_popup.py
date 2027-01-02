@@ -178,7 +178,7 @@ def session(args, dialog, shortcut, restart, samples):
     with tempfile.TemporaryDirectory(prefix='wf-', dir='/tmp') as tmp, ExitStack() as stack:
         instance = Path(tmp) / 'instance'
         env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='x11',
-                   NTEMU_X11_DPI='192', NTEMU_THEME='1', NTEMU_FRAME='composited',
+                   NTEMU_X11_DPI='192', NTEMU_FRAME='composited',
                    NTEMU_COLOR_MODE='light')
         for key in ('NTEMU_X11_OBSERVER', 'WAYLAND_DISPLAY', 'DISPLAY'):
             env.pop(key, None)

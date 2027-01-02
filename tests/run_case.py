@@ -1,11 +1,13 @@
 """Run one guest and compare its status and optional byte output."""
 import argparse
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 
 from paths import FIXTURES, NTEMU, fixture
+from runtime import disable_themes
 
 
 def cleanup():
@@ -22,12 +24,15 @@ def main(argv):
     parser.add_argument('--exit', type=int, default=0)
     parser.add_argument('--stdout-only', action='store_true')
     parser.add_argument('--cmd', action='store_true')
+    parser.add_argument('--classic', action='store_true')
     extra = []
     if '--' in argv:
         index = argv.index('--')
         extra = argv[index + 1:]
         argv = argv[:index]
     args = parser.parse_args(argv)
+    if args.classic:
+        disable_themes(os.environ['NTEMU_INSTANCE'])
     command = ['timeout', '-k', '2', '20', str(NTEMU), 'run', '--log', '0']
     if args.cmd:
         if not Path('rootfs/Windows/System32/cmd.exe').is_file():

@@ -63,7 +63,15 @@ DirectWrite 通过 `\BaseNamedObjects\FontCachePort` 直接连接 LocalService �
 
 原版 `Themes` 服务在 LocalSystem 下监听 `\ThemeApiPort`。安装模板需要 `System32\themeservice.dll`，更新模板后使用新实例。`sc.exe queryex Themes` 显示运行只表示服务已启动，不表示交互桌面已启用 Aero。桌面主题选择见[桌面指南](desktop.md)。
 
-`NTEMU_THEME=1` 在控制台登录时使用同版本的 `UXInit.dll` 登记主题会话。需更新安装模板并重建实例，协议 51 需重新启动运行时。经典模式不登记主题会话。
+新实例沿用镜像的自动启动配置，控制台登录时由同版本的 `UXInit.dll` 登记主题会话。只有明确禁用 Themes 才跳过主题初始化。手动启动（`demand`）即使服务尚未运行也可以加载 Aero，单独停止服务不会卸载已发布的样式。
+
+在同一持久实例中选择启动类型，**下次冷启动生效**。以下命令用于已停止的实例；若运行时正在运行，改用 `exec`，然后关闭并重启该实例。
+
+```bash
+ntemu run --instance DIR sc.exe qc Themes
+ntemu run --instance DIR sc.exe config Themes start= disabled  # 下次登录使用经典模式
+ntemu run --instance DIR sc.exe config Themes start= auto      # 下次登录恢复默认
+```
 
 LSASS 独立启动。登录客户端通过 `LogonUserW` 完成内建服务账户和桌面 Administrator 登录。SCM 启动 PE 服务时使用其真实主令牌或 LSASS 签发的服务令牌。KeyIso 由已运行的 `lsass.exe` 加载，停止 KeyIso 不会退出 LSASS。同登录内存保护限同一个 server。
 

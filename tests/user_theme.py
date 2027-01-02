@@ -13,17 +13,14 @@ from runtime import runtime
 instances = tempfile.TemporaryDirectory(dir='/tmp')
 
 
-def session(mode='light', themed=False, persistent=False):
+def session(mode='light', persistent=False):
     env = dict(os.environ, NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96', NTEMU_COLOR_MODE=mode)
     # Keep writable installation copies only for cross-boot scenarios.
     env.pop('NTEMU_INSTANCE', None)
     if persistent:
         env['NTEMU_INSTANCE'] = str(Path(instances.name) / f'theme-{uuid.uuid4().hex}')
     env.setdefault('NTEMU_DISPLAY', 'headless')
-    env.pop('NTEMU_THEME', None)
     env.pop('NTEMU_FRAME', None)
-    if themed:
-        env['NTEMU_THEME'] = '1'
     return env
 
 
@@ -68,17 +65,16 @@ reference = ('f2b02d1334062792', '6eeb8c7d5a460269', 'c27d4a0a9b891470',
              '4f5d993016142ba6', '446d1f9054dcd901')
 expected = ''.join(f'state={i} fnv1a64={h}\n' for i, h in enumerate(reference, 1)) + 'user_theme ok\n'
 
-if run(session(), consumer + ['--classic']) != 'user_theme classic ok\n':
-    raise RuntimeError('expected classic initial state')
+if run(session(), consumer) != expected:
+    raise RuntimeError('expected Aero on a fresh instance')
 
 seamless = base + [fixture('user_seamless')]
-for themed, frame, arg in [(False, 'composited', []), (True, 'basic', ['--aero']),
-                            (True, 'unknown', ['--aero']), (True, 'composited', ['--composited'])]:
-    env = dict(session(themed=themed), NTEMU_DISPLAY='headless', NTEMU_FRAME=frame)
-    print(frame, run(env, seamless + arg), end='')
+for frame, arg in [('basic', '--aero'), ('unknown', '--aero'), ('composited', '--composited')]:
+    env = dict(session(), NTEMU_DISPLAY='headless', NTEMU_FRAME=frame)
+    print(frame, run(env, seamless + [arg]), end='')
 
 for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
-    arrows = dict(session(themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+    arrows = dict(session(), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
     if run(arrows, consumer + ['--arrows']) != f'arrow pixels ok ({dpi} DPI)\n':
         raise RuntimeError(f'offscreen scrollbar arrow pixels failed at {dpi} DPI')
     print(f'light/dark scrollbar arrow pixels ok ({dpi} DPI)')
@@ -87,28 +83,28 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
             raise RuntimeError(f'native glyph pixels failed at {dpi} DPI')
         print(f'native glyph pixels ok ({dpi} DPI)')
     for mode, arg in [('light', '--caption'), ('dark', '--caption-dark')]:
-        env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi),
+        env = dict(session(mode), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi),
                    NTEMU_FRAME='composited')
         if run(env, consumer + [arg]) != 'caption pixels ok\n':
             raise RuntimeError(f'{mode} caption pixels failed at {dpi} DPI')
     print(f'light/dark caption pixels ok ({dpi} DPI)')
     if dpi in (96, 144, 192):
         for mode in ('light', 'dark'):
-            env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+            env = dict(session(mode), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
             output = run(env, base + [fixture('user_common6'), '--edit'])
             if output != f'Edit {dpi} DPI ok\n':
                 raise RuntimeError(f'{mode} Edit {dpi} geometry and borders: {output!r}')
         print(f'light/dark Edit borders ok ({dpi} DPI)')
     if dpi in (96, 192):
         for mode in ('light', 'dark'):
-            env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
+            env = dict(session(mode), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI=str(dpi))
             for exe in ('user_scroll', 'user_scroll6'):
                 output = run(env, base + [fixture(exe), '--arrow-size'])
                 if output != f'arrow-size {dpi} DPI\nuser_scroll ok\n':
                     raise RuntimeError(f'{exe} {mode} {dpi} arrow bounds: {output!r}')
         print(f'light/dark window arrows ok ({dpi} DPI, default and v6 manifests)')
 
-light = session(themed=True, persistent=True)
+light = session(persistent=True)
 with watch(light, '--watch', 'watching') as (watcher, base, consumer):
     print(run(light, consumer + ['--immersive']), end='')
     with sp.Popen(consumer + ['--first'], env=light, text=True, stdout=sp.PIPE) as first:
@@ -143,18 +139,22 @@ with watch(light, '--watch', 'watching') as (watcher, base, consumer):
     print(run(light, consumer + ['--high-contrast']), end='')
     run(light, consumer + ['--registered'])
     run(light, consumer + ['--finish'])
+    # sc.exe writes localized bytes, unlike the ASCII guest probes.
+    sp.run(base + ['sc.exe', 'config', 'Themes', 'start=', 'disabled'], env=light,
+           stdout=sp.PIPE, check=True, timeout=10)
 
 # A classic restart no longer has a session registration or a visual style.
-classic = dict(light, NTEMU_THEME='0')
+classic = dict(light, NTEMU_FRAME='composited')
 with runtime(classic['NTEMU_INSTANCE'], env=classic):
     if run(classic, consumer + ['--classic']) != 'user_theme classic ok\n':
         raise RuntimeError('classic restart failed')
+    print(run(classic, base + [fixture('user_seamless')]), end='')
     for control in ('user_common', 'user_common6'):
         print(run(classic, base + [fixture(control)]), end='')
 
 base = [NTEMU, 'run', '--ephemeral', '--log', '0']
 consumer = base + [fixture('user_theme')]
-preference = session(themed=True)
+preference = session()
 print(run(preference, consumer + ['--app-preference']), end='')
 
 for mode in ('dark', 'high-contrast'):
@@ -164,12 +164,12 @@ for mode in ('dark', 'high-contrast'):
 
 for mode, arg in [('light', '--pixels'), ('dark', '--pixels'), ('dark', '--pixels-dark')]:
     for frame in ('basic', 'composited'):
-        env = dict(session(mode, themed=True), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192', NTEMU_FRAME=frame)
+        env = dict(session(mode), NTEMU_DISPLAY='headless', NTEMU_HEADLESS_DPI='192', NTEMU_FRAME=frame)
         if run(env, base + [fixture('user_menu'), arg]) != 'menu pixels ok\n':
             raise RuntimeError(f'{mode} {frame} {arg} popup pixels failed')
         print(mode, frame, arg, 'menu pixels ok')
 
-dark = dict(session('dark', themed=True, persistent=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
+dark = dict(session('dark', persistent=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
 socket = Path(dark['NTEMU_INSTANCE']) / 'control.sock'
 # Start with a real dark preference, so writing light is an actual change.
 run(dark, [NTEMU, 'run', '--log', '0', fixture('user_theme'), '--set-dark'])

@@ -10,7 +10,7 @@ import tempfile
 import time
 from paths import NTEMU, fixture
 from resize_wayland import suspended
-from runtime import runtime
+from runtime import disable_themes, runtime
 
 
 class Message(c.Structure):
@@ -122,10 +122,8 @@ def run(dpi, tmp, mode):
     env.pop('NTEMU_FRAME', None)
     if mode in ('composited', 'fallback'):
         env['NTEMU_FRAME'] = 'composited'
-    if mode:
-        env['NTEMU_THEME'] = '1'
-    else:
-        env.pop('NTEMU_THEME', None)
+    if not mode:
+        disable_themes(instance)
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events, ExitStack() as stack:
         events.bind(env['NTEMU_X11_OBSERVER'])
         events.settimeout(4)

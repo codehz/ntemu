@@ -123,7 +123,6 @@ clipboard = "disabled"
 host_drag = false
 
 [desktop]
-theme = "aero"
 frame = "composited"
 color_mode = "light"
 
@@ -143,10 +142,12 @@ log_level = 1
 | 表 | 可选项与取值 |
 | --- | --- |
 | `display` | `backend`：`auto`、`headless`、`x11`、`wayland`；`headless_dpi`：96–480；`clipboard`：`disabled` 或 `bidirectional`（同时设置 X11 和 Wayland）；`host_drag`：`true` 或 `false` |
-| `desktop` | `theme`：`classic` 或 `aero`；`frame`：`basic` 或 `composited`；`color_mode`：`light`、`dark` 或 `high-contrast` |
+| `desktop` | `frame`：`basic` 或 `composited`；`color_mode`：`light`、`dark` 或 `high-contrast` |
 | `network` | `proxy`：`desktop`（GIO）、`direct` 或 `http://` 代理地址；`trust`：`system` 或 CA 包绝对路径 |
 | `console` | `terminal`：非空终端命令字符串 |
 | `diagnostics` | `log_level`：0–3 |
+
+旧配置请删除 `[desktop]` 下的 `theme` 键。视觉样式默认启用；经典模式通过实例内的 [Themes 服务](services.md)设置，不再由宿主环境变量或配置文件控制。
 
 应用配置前会清除继承的所有 `NTEMU_*`、大小写两套 `http_proxy`、`https_proxy`、`all_proxy`、`no_proxy`，以及 `GIO_USE_PROXY_RESOLVER`、`SSL_CERT_FILE`、`SSL_CERT_DIR`，即使省略相应表也不会继承这些覆盖值。要使用表外的环境开关，用手动 `--instance` 模式。修改配置后重启运行时。
 

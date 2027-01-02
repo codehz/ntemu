@@ -9,7 +9,7 @@ ntemu 把 Windows 顶层窗口分别显示在 Linux 桌面上，不创建容纳�
 ```bash
 build/ntemu run --ephemeral --root rootfs notepad.exe
 NTEMU_DISPLAY=x11 NTEMU_X11_DPI=192 build/ntemu run --ephemeral --root rootfs notepad.exe
-NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited build/ntemu run --ephemeral --root rootfs notepad.exe
+NTEMU_DISPLAY=wayland NTEMU_FRAME=composited build/ntemu run --ephemeral --root rootfs notepad.exe
 ```
 
 共享桌面时，在手动启动 `ntemu-runtime --instance DIR` 前设置下文的环境变量，再用 `ntemu exec --instance DIR notepad.exe`。换构建、后端、DPI、主题或宿主集成开关时，先 `ntemu shutdown --instance DIR` 并等运行时退出。`exec --env` 不能重配显示宿主。
@@ -33,9 +33,9 @@ NTEMU_DISPLAY=wayland NTEMU_THEME=1 NTEMU_FRAME=composited build/ntemu run --eph
 - **目录自动刷新**：现代“打开”对话框会跟踪当前本地目录的文件新增、重命名和删除，包括宿主对同一实例目录的操作。通知异步到达，无需按 F5；新文件仍须符合当前文件类型筛选条件。修改安装模板不会更新已创建的实例。
 - **搜索与筛选**：现代对话框默认按文件类型筛选。要查看图片，请先选“所有文件”。右上角搜索框支持当前目录的文件名搜索；未运行索引服务时会提示搜索较慢，首次查询还需生成用户的查询缓存。
 - **重开窗口**：保存尺寸由应用负责。按 96 DPI 逻辑坐标保存的窗口，在 192 DPI 下重开时宽高像素数会翻倍；按设备像素原样保存的窗口则可能保持相同像素数。比较时固定 `run --instance DIR`，正常关闭程序，等命令返回再用目标 DPI 启动。不要把这种跨进程恢复与同一个窗口最大化后的还原混淆。
-- **主题**：默认经典。`NTEMU_THEME=1` 启用原版 Themes 和 UXInit 管理的 Aero 控件及 `NTEMU_FRAME=basic` 装饰。旧安装需重新提取 Windows 文件并创建新实例。再设 `NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。X11 缺少合成器时回退 Basic；高对比度或主题失效时窗口装饰回退经典。高对比度不卸载视觉样式，客户端是否使用主题由原版 UxTheme 决定。应用可用 `DWMWA_USE_IMMERSIVE_DARK_MODE` 为单个窗口启用跟随配色的标题栏，不代表完整 DWM 支持。
+- **主题**：新实例默认使用原版 Themes 和 UXInit 管理的 Aero 控件及 Basic 窗口装饰。旧安装需重新提取 Windows 文件并创建新实例。需要经典模式时[禁用 Themes 服务](services.md)并重启实例。`NTEMU_FRAME=composited` 可用 Win11 风格细边框、圆角和标题栏，透明边缘仍可拖动缩放。X11 缺少合成器时回退 Basic；高对比度或主题失效时窗口装饰回退经典。高对比度不卸载视觉样式，客户端是否使用主题由原版 UxTheme 决定。应用可用 `DWMWA_USE_IMMERSIVE_DARK_MODE` 为单个窗口启用跟随配色的标题栏，不代表完整 DWM 支持。
 - **配色**：`NTEMU_COLOR_MODE=light|dark|high-contrast` 覆盖会话启动时的配色，不写回注册表。普通深色偏好不反转传统系统颜色，也不强制应用、菜单或标题栏变暗。原版 UxTheme 仍从当前用户的 `AppsUseLightTheme` 读取应用偏好。单设配色或边框不会启用主题。
-- **公共控件版本**：由应用或 DLL 的程序集清单选择，与 `NTEMU_THEME` 无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
+- **公共控件版本**：由应用或 DLL 的程序集清单选择，与 Themes 的启动类型无关。同一进程可以同时使用传统控件和 v6 控件。需要匹配的 amd64 程序集及其清单；只复制 `System32` 下的 DLL 不够。
 
 ## 输入与宿主数据共享
 

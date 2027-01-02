@@ -20,7 +20,7 @@ def run(name, expected, directory):
     stats = directory / f'{name}.tsv'
     with private_instance() as instance:
         env = dict(os.environ, NTEMU_INSTANCE=instance, NTEMU_DISPLAY='headless',
-                   NTEMU_THEME='0', NTEMU_SERVER_STATS=str(stats))
+                   NTEMU_SERVER_STATS=str(stats))
         result = subprocess.run([NTEMU, 'run', '--log', '0', fixture(name)], env=env,
                                 capture_output=True, text=True, timeout=30)
     if result.returncode or result.stdout.rstrip('\n') != expected:

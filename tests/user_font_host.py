@@ -182,7 +182,7 @@ def benchmark(hosts, start, identify):
 def run(binary, directory, bench):
     instance = Path(directory) / 'instance'
     env = dict(os.environ, NTEMU_ROOT=ROOT, NTEMU_INSTANCE=str(instance), NTEMU_DISPLAY='headless')
-    for key in ('NTEMU_THEME', 'NTEMU_FRAME', 'NTEMU_SERVER_STATS'):
+    for key in ('NTEMU_FRAME', 'NTEMU_SERVER_STATS'):
         env.pop(key, None)
 
     def processes(image):

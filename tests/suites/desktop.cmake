@@ -7,7 +7,6 @@ nt_scenario(extra.user-theme LABELS desktop user-theme
         guest_user_scroll guest_user_scroll6 guest_user_seamless
     COMMAND "${Python3_EXECUTABLE}" tests/user_theme.py)
 nt_scenario(extra.menu-audit LABELS desktop menu-audit INPUTS ntemu guest_user_theme
-    ENVIRONMENT NTEMU_THEME=1
     COMMAND "${Python3_EXECUTABLE}" tests/run_case.py user_theme -- --menu-audit)
 foreach(dpi IN ITEMS 96 120 144 168 192)
     nt_scenario(extra.user-dlu.${dpi} LABELS desktop user-dlu INPUTS ntemu guest_user_dlu

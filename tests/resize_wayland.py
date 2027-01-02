@@ -13,7 +13,7 @@ import tempfile
 import time
 from wayland_dpi import virtual_pointer
 from paths import NTEMU, fixture
-from runtime import runtime
+from runtime import disable_themes, runtime
 
 
 ROOT = Path(os.environ.get('NTEMU_ROOT', 'rootfs')).resolve()
@@ -231,10 +231,8 @@ def run(tmp, app, scale, mode):
     env.pop('NTEMU_FRAME', None)
     if mode == 'composited':
         env['NTEMU_FRAME'] = mode
-    if mode:
-        env['NTEMU_THEME'] = '1'
-    else:
-        env.pop('NTEMU_THEME', None)
+    if not mode:
+        disable_themes(instance)
     for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'SWAYSOCK', 'I3SOCK'):
         env.pop(key, None)
     config = tmp / 'config'
