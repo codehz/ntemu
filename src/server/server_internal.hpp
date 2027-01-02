@@ -157,6 +157,7 @@ struct Server {
     Kernel& k = kernel();
     proto::RecvBuffer recv_buffer;
     void handle_job(Conn& conn, BufIn& in);
+    void handle_job_memory(Conn& conn, BufIn& in);
     NTSTATUS ipc(Conn& conn, Ipc& io, int& wait_fd);
     std::shared_ptr<Object> lookup_held(Conn& conn, u64 id, ObjType kind, NTSTATUS& s);
     int epoll_fd = -1;

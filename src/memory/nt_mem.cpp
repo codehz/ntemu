@@ -36,6 +36,10 @@ static std::shared_ptr<Process> target_process(u64 h, bool& self) {
     return std::static_pointer_cast<Process>(o);
 }
 
+static bool in_job() {
+    return t_self && t_self->suspend_gate && __atomic_load_n(&t_self->suspend_gate->in_job, __ATOMIC_ACQUIRE);
+}
+
 NTSYS(NtAllocateVirtualMemory) {
     bool self = false;
     auto p = target_process(c.arg(0), self);
@@ -47,7 +51,7 @@ NTSYS(NtAllocateVirtualMemory) {
     if (self) {
         VmPlacement where;
         where.zero_bits = c.arg(2);
-        NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(4), c.arg32(5), where);
+        NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(4), c.arg32(5), where, in_job());
         if (nt::ok(r)) {
             *base = b;
             *size = s;
@@ -89,7 +93,7 @@ NTSYS(NtAllocateVirtualMemoryEx) {
                 where.alignment = *gp<u64>(val + 16);
             }
         }
-        NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(3), c.arg32(4), where);
+        NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(3), c.arg32(4), where, in_job());
         if (nt::ok(r)) {
             *base = b;
             *size = s;

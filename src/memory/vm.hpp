@@ -49,7 +49,9 @@ public:
     u64 highest_user_address() const { return kHighestUserAddress; }
 
     using Placement = VmPlacement;
-    NTSTATUS allocate(u64& base, u64& size, u32 type, u32 prot, const VmPlacement& where = VmPlacement());
+    // Explicit guest private commits participate in the calling process's jobs.
+    NTSTATUS allocate(u64& base, u64& size, u32 type, u32 prot, const VmPlacement& where = VmPlacement(),
+                      bool charge_job = false);
     NTSTATUS free(u64& base, u64& size, u32 type);
     NTSTATUS protect(u64& base, u64& size, u32 prot, u32& old_prot);
     bool query(u64 addr, MemInfo& out);
@@ -72,6 +74,7 @@ private:
         u32 state;
         u32 prot;
         u32 type;
+        bool job_charged = false;
     };
     struct Alloc {
         u64 size;
@@ -81,6 +84,7 @@ private:
         bool placeholder = false;
     };
 
+    void release_charge(u64 start, u64 end);
     Alloc* placeholder_at(u64 base, u64 size);
     void to_placeholder(u64 start, u64 size);
     NTSTATUS cut_placeholder(u64 start, u64 size);

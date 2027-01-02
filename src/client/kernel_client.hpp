@@ -185,6 +185,7 @@ public:
     ~KernelClient() { disconnect(); }
     static KernelClient& get();
     void job_control(const proto::BufOut& request, std::vector<u8>& response);
+    NTSTATUS job_memory(u64 bytes, bool release);
     NTSTATUS ipc(Ipc& io, int& wait_fd);
 
     void registry(std::span<const u8> body, std::span<const u8>& response, int send_fd, int& recv_fd) {

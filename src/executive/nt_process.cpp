@@ -81,7 +81,15 @@ NTSYS(NtQueryInformationProcess) {
             } pbi{static_cast<u32>(p.exit_status.load()), 0, p.peb, (1ull << g_config.cpus) - 1, 8, 0, p.pid, p.parent_pid};
             return put_fixed(buf, len, ret, pbi);
         }
-        case 1: {  // ProcessIoCounters
+        case 1: {  // ProcessQuotaLimits (QUOTA_LIMITS)
+            // GlobalMemoryStatusEx caps the system commit limit at PagefileLimit
+            // in pages. No per-process pagefile quota is configured.
+            struct {
+                u64 paged_pool, nonpaged_pool, minimum_ws, maximum_ws, pagefile, time;
+            } limits{UINT64_MAX, UINT64_MAX, 0, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+            return put_fixed(buf, len, ret, limits);
+        }
+        case 2: {  // ProcessIoCounters
             u64 v[6] = {};
             return put_fixed(buf, len, ret, v);
         }

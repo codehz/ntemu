@@ -9,6 +9,9 @@ __declspec(dllimport) BOOL QueryInformationJobObject(HANDLE, DWORD, void*, DWORD
 __declspec(dllimport) HANDLE CreateIoCompletionPort(HANDLE, HANDLE, ULONG_PTR, DWORD);
 __declspec(dllimport) BOOL GetQueuedCompletionStatus(HANDLE, DWORD*, ULONG_PTR*, void**, DWORD);
 __declspec(dllimport) DWORD GetLastError(void);
+__declspec(dllimport) void* VirtualAlloc(void*, ULONG_PTR, DWORD, DWORD);
+__declspec(dllimport) BOOL VirtualFree(void*, ULONG_PTR, DWORD);
+__declspec(dllimport) BOOL GlobalMemoryStatusEx(void*);
 
 static const char name[] = "ntemu-job-limits";
 static HANDLE job, port;
@@ -26,6 +29,34 @@ static void packet(DWORD expected, DWORD pid) {
     void* ctx;
     if (!GetQueuedCompletionStatus(port, &msg, &key, &ctx, 5000) || msg != expected || key != 85 ||
         (ULONG_PTR)ctx != pid) test_fail("limit packet\n", 2);
+}
+
+static void memory_limits(DWORD pid) {
+    struct {
+        DWORD length, load;
+        ULONG_PTR physical, available, commit_limit, commit_available, address_space, unused, extended;
+    } memory = {sizeof(memory)};
+    if (!GlobalMemoryStatusEx(&memory) || !memory.commit_available || memory.commit_available > memory.commit_limit)
+        test_fail("commit availability\n", 22);
+    DWORD info[36];
+    test_zero(info, sizeof(info));
+    info[4] = 0x300;
+    info[28] = 0x400000;
+    info[30] = 0x800000;
+    if (!SetInformationJobObject(job, 9, info, sizeof(info))) test_fail("set quota\n", 17);
+    void* p = VirtualAlloc(0, 0x1000000, 0x2000, 4);
+    if (!p || !VirtualAlloc(p, 0x300000, 0x1000, 4) || !VirtualAlloc(p, 0x300000, 0x1000, 4) ||
+        VirtualAlloc(0, 0x200000, 0x3000, 4)) test_fail("process quota\n", 18);
+    packet(9, pid);
+    if (!VirtualFree(p, 0x200000, 0x4000) || !VirtualAlloc(p, 0x200000, 0x1000, 4) ||
+        !VirtualFree(p, 0, 0x8000)) test_fail("return quota\n", 19);
+    info[28] = 0x1000000;
+    if (!SetInformationJobObject(job, 9, info, sizeof(info)) || VirtualAlloc(0, 0x900000, 0x3000, 4))
+        test_fail("job quota\n", 20);
+    packet(10, pid);
+    if (!QueryInformationJobObject(job, 9, info, sizeof(info), 0) || info[28] != 0x1000000 ||
+        info[30] != 0x800000 || info[32] < 0x300000 || info[34] < info[32]) test_fail("query quota\n", 21);
+    limits(8, 2);
 }
 
 static BOOL spawn(DWORD flags, struct PROCESS_INFORMATION* pi) {
@@ -78,6 +109,7 @@ void mainCRTStartup(void) {
         test_fail("self assign\n", 8);
     __declspec(dllimport) DWORD GetCurrentProcessId(void);
     packet(6, GetCurrentProcessId());
+    memory_limits(GetCurrentProcessId());
     struct PROCESS_INFORMATION children[2];
     test_zero(children, sizeof(children));
     start = CreateEventA(0, 1, 0, 0);

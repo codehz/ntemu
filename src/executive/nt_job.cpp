@@ -9,7 +9,7 @@
 namespace nt {
 namespace {
 NTSTATUS invoke(JobAction action, u64 id, u64 arg, u64 value, const std::u16string& name,
-                std::vector<u8>& response, u32 flags = 0) {
+                std::vector<u8>& response, u32 flags = 0, u64 extended = 0) {
     proto::BufOut out;
     out.w32(static_cast<u32>(action));
     out.w64(id);
@@ -17,6 +17,10 @@ NTSTATUS invoke(JobAction action, u64 id, u64 arg, u64 value, const std::u16stri
     out.w64(value);
     out.wstr(name);
     if (action == JobAction::Create || action == JobAction::Open) out.w32(flags);
+    if (action == JobAction::Limits) {
+        out.w64(extended ? *gp<u64>(extended + 112) : 0);
+        out.w64(extended ? *gp<u64>(extended + 120) : 0);
+    }
     client().job_control(out, response);
     return proto::BufIn(response).r32();
 }
@@ -39,7 +43,8 @@ NTSTATUS open_job(Call& c, JobAction action) {
     return s;
 }
 
-NTSTATUS control(u64 h, u32 access, JobAction action, u64 arg, u64 value = 0, std::vector<u8>* result = nullptr) {
+NTSTATUS control(u64 h, u32 access, JobAction action, u64 arg, u64 value = 0,
+                 std::vector<u8>* result = nullptr, u64 extended = 0) {
     HandleEntry e;
     u64 id = 0;
     if (h || action != JobAction::Contains) {
@@ -49,7 +54,7 @@ NTSTATUS control(u64 h, u32 access, JobAction action, u64 arg, u64 value = 0, st
         id = e.obj->server_obj;
     }
     std::vector<u8> response;
-    return invoke(action, id, arg, value, {}, result ? *result : response);
+    return invoke(action, id, arg, value, {}, result ? *result : response, 0, extended);
 }
 
 NTSTATUS membership(u64 h, u64 process_handle, JobAction action) {
@@ -88,7 +93,8 @@ NTSYS(NtSetInformationJobObject) {
         if (!port) return s;
         return control(c.arg(0), 2, JobAction::Associate, port->server_obj, *gp<u64>(buf));
     }
-    return control(c.arg(0), 2, JobAction::Limits, *gp<u32>(buf + 16), *gp<u32>(buf + 40));
+    return control(c.arg(0), 2, JobAction::Limits, *gp<u32>(buf + 16), *gp<u32>(buf + 40),
+                   nullptr, cls == 9 ? buf : 0);
 }
 
 NTSYS(NtQueryInformationJobObject) {
@@ -120,6 +126,9 @@ NTSYS(NtQueryInformationJobObject) {
     } else {
         *gp<u32>(buf + 16) = flags;
         *gp<u32>(buf + 40) = limit;
+        if (cls == 9) {
+            for (u32 offset = 112; offset < 144; offset += 8) *gp<u64>(buf + offset) = in.r64();
+        }
     }
     if (ret) *gp<u32>(ret) = size;
     return s;

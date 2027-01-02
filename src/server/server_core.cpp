@@ -396,6 +396,7 @@ void Server::cleanup_process(ProcState& ps) {
     disconnect_driver(pid);
     for (auto& job : ps.jobs) {
         job->members.erase(pid);
+        job->committed -= ps.job_commit;
         job->notify(7, pid);
         if (job->members.empty()) job->notify(4, 0);
     }

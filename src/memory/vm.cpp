@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "image.hpp"
+#include "kernel_client.hpp"
 #include "log.hpp"
 
 namespace nt {
@@ -197,8 +198,21 @@ AddressSpace::Alloc* AddressSpace::placeholder_at(u64 base, u64 size) {
     return a != allocs_.end() && a->second.placeholder && a->second.size == size ? &a->second : nullptr;
 }
 
+// Split regions retain their charge bit. Releasing an uncharged allocation
+// (for example one made before assignment) must not return another VAD's quota.
+void AddressSpace::release_charge(u64 start, u64 end) {
+    u64 bytes = 0;
+    for (auto it = regions_.lower_bound(start); it != regions_.end() && it->first < end; ++it) {
+        if (!it->second.job_charged) continue;
+        bytes += it->second.end - it->first;
+        it->second.job_charged = false;
+    }
+    if (bytes) client().job_memory(bytes, true);
+}
+
 void AddressSpace::to_placeholder(u64 start, u64 size) {
     mmap(reinterpret_cast<void*>(start), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+    release_charge(start, start + size);
     regions_.erase(regions_.lower_bound(start), regions_.lower_bound(start + size));
     regions_[start] = Region{start + size, start, PAGE_NOACCESS, MEM_RESERVE, 0, MEM_PRIVATE};
     allocs_[start] = Alloc{size, MEM_PRIVATE, nullptr, 0, true};
@@ -242,7 +256,7 @@ NTSTATUS AddressSpace::join_placeholders(u64 start, u64 size) {
     return st::SUCCESS;
 }
 
-NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const VmPlacement& where) {
+NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const VmPlacement& where, bool charge_job) {
     if (!size) return invalid_param(4);
     if (!(type & (MEM_COMMIT | MEM_RESERVE | MEM_RESET))) return invalid_param(5);
     prot = page_access(prot);
@@ -250,15 +264,28 @@ NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const 
     if (type & MEM_RESET) return st::SUCCESS;
     std::lock_guard lk(mu_);
     if ((type & MEM_COMMIT) && !base) type |= MEM_RESERVE;
+    auto commit_pages = [&](u64 start, u64 length, u64 charge) -> NTSTATUS {
+        if (charge) {
+            auto status = client().job_memory(charge, false);
+            if (!ok(status)) return status;
+        }
+        if (!mprotect(reinterpret_cast<void*>(start), length, host_prot(prot))) return st::SUCCESS;
+        if (charge) client().job_memory(charge, true);
+        return st::NO_MEMORY;
+    };
 
     if (type & MEM_REPLACE_PLACEHOLDER) {
         Alloc* there = placeholder_at(base, align_up(size, kPage));
         if (!(type & MEM_RESERVE) || !there) return st::CONFLICTING_ADDRESSES;
         size = there->size;
-        if (type & MEM_COMMIT && mprotect(reinterpret_cast<void*>(base), size, host_prot(prot)) != 0) return st::NO_MEMORY;
+        if (type & MEM_COMMIT) {
+            auto status = commit_pages(base, size, charge_job ? size : 0);
+            if (!ok(status)) return status;
+        }
         there->placeholder = false;
         bool commit = type & MEM_COMMIT;
-        regions_[base] = Region{base + size, base, prot, commit ? MEM_COMMIT : MEM_RESERVE, commit ? prot : 0, MEM_PRIVATE};
+        regions_[base] = Region{base + size, base, prot, commit ? MEM_COMMIT : MEM_RESERVE,
+                                commit ? prot : 0, MEM_PRIVATE, commit && charge_job};
         return st::SUCCESS;
     }
     if (type & MEM_RESERVE_PLACEHOLDER && (type & MEM_COMMIT || !(type & MEM_RESERVE) || prot != PAGE_NOACCESS))
@@ -284,13 +311,17 @@ NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const 
                 avoid(start, len);
             }
         }
-        regions_[start] = Region{start + len, start, prot, MEM_RESERVE, 0, MEM_PRIVATE};
-        allocs_[start] = Alloc{len, MEM_PRIVATE, nullptr, 0, (type & MEM_RESERVE_PLACEHOLDER) != 0};
-        if (type & MEM_COMMIT) {
-            if (mprotect(reinterpret_cast<void*>(start), len, host_prot(prot)) != 0) return st::NO_MEMORY;
-            regions_[start].state = MEM_COMMIT;
-            regions_[start].prot = prot;
+        bool commit = type & MEM_COMMIT;
+        if (commit) {
+            auto status = commit_pages(start, len, charge_job ? len : 0);
+            if (!ok(status)) {
+                munmap(reinterpret_cast<void*>(start), len);
+                return status;
+            }
         }
+        regions_[start] = Region{start + len, start, prot, commit ? MEM_COMMIT : MEM_RESERVE,
+                                 commit ? prot : 0, MEM_PRIVATE, commit && charge_job};
+        allocs_[start] = Alloc{len, MEM_PRIVATE, nullptr, 0, (type & MEM_RESERVE_PLACEHOLDER) != 0};
         base = start;
         size = len;
         return st::SUCCESS;
@@ -305,11 +336,22 @@ NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const 
     --it;
     if (it->second.end <= start) return st::CONFLICTING_ADDRESSES;
     u64 ab = it->second.alloc_base;
+    if (end <= start || end > ab + allocs_.at(ab).size) return st::CONFLICTING_ADDRESSES;
+    u64 charge = 0;
     for (auto j = it; j != regions_.end() && j->first < end; ++j) {
         if (j->second.alloc_base != ab) return st::CONFLICTING_ADDRESSES;
+        if (charge_job && j->second.type == MEM_PRIVATE && j->second.state == MEM_RESERVE)
+            charge += std::min(end, j->second.end) - std::max(start, j->first);
     }
     if (allocs_.at(ab).placeholder) return st::CONFLICTING_ADDRESSES;
-    if (mprotect(reinterpret_cast<void*>(start), end - start, host_prot(prot)) != 0) return st::NO_MEMORY;
+    auto status = commit_pages(start, end - start, charge);
+    if (!ok(status)) return status;
+    if (charge) {
+        split_at(start);
+        split_at(end);
+        for (auto j = regions_.lower_bound(start); j != regions_.end() && j->first < end; ++j)
+            if (j->second.state == MEM_RESERVE) j->second.job_charged = true;
+    }
     apply(start, end, MEM_COMMIT, prot);
     base = start;
     size = end - start;
@@ -334,6 +376,7 @@ NTSTATUS AddressSpace::free(u64& base, u64& size, u32 type) {
         }
         munmap(reinterpret_cast<void*>(ab), alloc.size);
         size = alloc.size;
+        release_charge(ab, ab + alloc.size);
         regions_.erase(regions_.lower_bound(ab), regions_.lower_bound(ab + alloc.size));
         allocs_.erase(ab);
         return st::SUCCESS;
@@ -346,6 +389,7 @@ NTSTATUS AddressSpace::free(u64& base, u64& size, u32 type) {
         madvise(p, end - start, MADV_DONTNEED);
         mprotect(p, end - start, PROT_NONE);
         apply(start, end, MEM_RESERVE, 0);
+        release_charge(start, end);
         base = start;
         size = end - start;
         return st::SUCCESS;

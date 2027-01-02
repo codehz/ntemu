@@ -439,6 +439,8 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
         case Op::PublishCaptionGlyphs:
         case Op::ExtendSection:
             return handle_memory(conn, op, in, in_fd);
+        case Op::JobMemory:
+            return handle_job_memory(conn, in);
         case Op::DescribeObject:
         case Op::GetNtsyncDevice:
         case Op::GetSyncFd:

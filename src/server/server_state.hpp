@@ -302,6 +302,8 @@ struct ServerJob : Object {
     std::shared_ptr<ServerJob> parent;
     std::set<u64> members;
     u32 flags = 0, limit = 0, total = 0;
+    u64 process_limit = 0, memory_limit = 0, committed = 0;
+    u64 peak_process = 0, peak_job = 0;
     std::shared_ptr<ServerCompletion> port;
     u64 key = 0;
     bool full() const { return (flags & 8) && members.size() >= limit; }
@@ -329,6 +331,7 @@ struct ProcState {
     int epoch_fd = -1;
     u64* handle_epoch = nullptr;
     std::vector<std::shared_ptr<ServerJob>> jobs;
+    u64 job_commit = 0;
     ~ProcState() {
         if (handle_epoch) ::munmap(handle_epoch, 4096);
         if (epoch_fd >= 0) ::close(epoch_fd);

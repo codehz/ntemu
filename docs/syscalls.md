@@ -30,7 +30,7 @@ rg -n 'NTSYS\(NtCreateFile\)' src
 | [跨进程 VM](../src/server/handle_memory.cpp) | 读写使用 `process_vm_readv` / `process_vm_writev`。远程分配限目标预映射的 64 MiB 区域；释放和保护只改元数据，不撤销宿主映射或改变实际页权限。查询限信息类 0、8，结合元数据和宿主映射近似回答，不支持远程 Section 映射 |
 | 进程与线程 | 支持 `NtCreateUserProcess`、挂起创建、恢复、等待和退出码。`NtCreateThreadEx` 限当前进程。每个线程有独立 TEB、栈和 server 连接；支持上下文读写、异常分发、栈增长和保护页异常 |
 
-普通用户 APC、可警报等待和定时器 APC 限于同进程；不支持特殊或跨进程 APC。线程优先级和亲和性不控制宿主实际调度。Job 支持活动进程数、嵌套继承、脱离、最后句柄关闭时终止和完成端口通知；不实施 CPU 或内存配额。
+普通用户 APC、可警报等待和定时器 APC 限于同进程；不支持特殊或跨进程 APC。线程优先级和亲和性不控制宿主实际调度。Job 支持活动进程数、嵌套继承、脱离、最后句柄关闭时终止和完成端口通知。进程与 Job 内存限额统计加入后通过 `NtAllocateVirtualMemory[Ex]` 显式提交的本进程私有页，不含映射节、宿主开销、自动栈增长或加入前的提交；不实施 CPU 配额。
 
 令牌支持本地 Administrator 及内建服务登录、组/特权调整、线程模拟、复制、普通 ACE、通用权限映射、`MAXIMUM_ALLOWED` 和 DACL 继承。`NtCreateTokenEx` 仅支持原版 LSASS 的本地登录路径。控制台用户进程共享一个登录会话，LocalSystem 服务不属于该登录组。
 

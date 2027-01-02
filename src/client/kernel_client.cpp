@@ -147,6 +147,15 @@ void KernelClient::job_control(const proto::BufOut& request, std::vector<u8>& re
     response.assign(bytes.begin(), bytes.end());
 }
 
+NTSTATUS KernelClient::job_memory(u64 bytes, bool release) {
+    BufOut out;
+    out.w64(bytes);
+    out.w32(release);
+    std::span<const u8> response;
+    call(proto::Op::JobMemory, out.b, response);
+    return BufIn(response).r32();
+}
+
 NTSTATUS KernelClient::nsi_watch(const NsiTable& table, int& fd) {
     BufOut out;
     out.raw(&table, sizeof(table));
