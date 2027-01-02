@@ -34,6 +34,41 @@ static void await_stage(HANDLE key, DWORD stage) {
     test_fail("registry_cold: stage timeout\n", 90);
 }
 
+// The logon environment must come from the remounted user hive. Check the
+// per-user classes hive separately, without relying on HKCR's machine merge.
+static void profile(HANDLE lib, Open open, WORD role) {
+    typedef DWORD (*CurrentUser)(DWORD, HANDLE*);
+    CurrentUser current = (CurrentUser)GetProcAddress(lib, "RtlOpenCurrentUser");
+    HANDLE user, key;
+    CHECK(current && !current(1, &user));
+    USTR environment = STR(L"Environment");
+    USTR variable = STR(L"NtemuColdProfile");
+    USTR classes = STR(L"Software\\Classes");
+    USTR marker = STR(L"NtemuColdClass");
+    OA oa = {sizeof(OA), 0, user, &classes, 0x40, 0, 0, 0};
+    WORD value[8];
+    DWORD length = GetEnvironmentVariableW(variable.Buffer, value, 8);
+    CHECK(!open(&key, 3, &oa));
+    DWORD data = 73;
+    if (role == 'D' || role == 'I') {
+        DWORD info[4], bytes;
+        DWORD status = query(key, &marker, 2, info, sizeof(info), &bytes);
+        if (role == 'D') {
+            CHECK(!status && bytes == sizeof(info) && info[1] == 4 && info[3] == data);
+            CHECK(length == 2 && value[0] == 'o' && value[1] == 'k');
+        } else {
+            CHECK(status == 0xc0000034u && !length);
+        }
+    } else {
+        CHECK(!length && !set(key, &marker, 0, 4, &data, sizeof(data)));
+        CHECK(CloseHandle(key));
+        oa.Name = &environment;
+        CHECK(!open(&key, 2, &oa));
+        CHECK(!set(key, &variable, 0, 1, L"ok", sizeof(L"ok")));
+    }
+    CHECK(CloseHandle(key) && CloseHandle(user));
+}
+
 void mainCRTStartup(void) {
     HANDLE lib = GetModuleHandleA("ntdll.dll");
     Create create = (Create)GetProcAddress(lib, "NtCreateKey");
@@ -46,6 +81,7 @@ void mainCRTStartup(void) {
     while (*arg) ++arg;
     if (arg[-1] == '"') --arg;
     WORD role = arg[-1];
+    if (role == 'A' || role == 'W' || role == 'D' || role == 'I') profile(lib, open, role);
     USTR path = STR(L"\\Registry\\Machine\\System\\NtEmuCold");
     USTR child = STR(L"Session");
     OA oa = {sizeof(OA), 0, 0, &path, 0x40, 0, 0, 0};

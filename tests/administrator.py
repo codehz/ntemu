@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as work:
             assert (profile / 'Documents').is_dir()
             hive = profile / 'NTUSER.DAT'
             assert hive.is_file() and not hive.samefile(instance / 'rootfs/Users/Default/NTUSER.DAT')
+            assert (profile / 'AppData/Local/Microsoft/Windows/UsrClass.dat').is_file()
             assert not (profile.parent / 'Administrator.WORKGROUP').exists()
             assert not (instance / 'login.pending').exists()
 
@@ -84,3 +85,10 @@ with tempfile.TemporaryDirectory() as work:
     assert not key.exists() and not (second / 'account.sid').exists()
     query(first)
     assert not key.exists() and not (second / 'account.sid').exists()
+
+    # Without ProfSvc the next boot must fail before publishing a desktop,
+    # even though a previously created profile and login key are available.
+    subprocess.run([NTEMU, 'run', '--instance', default, '--log', '0', 'sc.exe',
+                    'config', 'ProfSvc', 'start=', 'disabled'], env=env, check=True, timeout=45)
+    query(default, reject=True)
+    assert not (default / 'control.sock').exists()
