@@ -35,6 +35,23 @@ def processes():
     return int(current), int(child), rows
 
 
+def services(winmgmt):
+    output = client(fixture('wmi'), '--services').decode('utf-8').splitlines()
+    rows = {}
+    for line in output[:-3]:
+        name, pid, started, state = line.split('\t')
+        key = name.casefold()
+        assert key not in rows, line
+        rows[key] = int(pid), int(started), state
+    assert rows['winmgmt'] == (winmgmt, 1, 'Running'), rows
+    assert rows['ntemurestart'] == (0, 0, 'Stopped'), rows
+    pid, label = output[-3].split('\t')
+    assert int(pid) and label == 'started', output[-3:]
+    assert output[-2:] == [f'NtemuRestart\t{pid}\t1\tRunning', 'NtemuRestart\t0\t0\tStopped'], output[-3:]
+    assert int(pid) not in ps(instance), pid
+    print(f'Win32_Service: {len(rows)} services; NtemuRestart stopped -> running ({pid}) -> stopped')
+
+
 for _ in range(2):
     with runtime(instance):
         first, child, rows = processes()
@@ -48,6 +65,7 @@ for _ in range(2):
         assert rows[child][0] in providers and child not in live, (rows, live)
         for provider in providers:
             assert rows[provider] == (live[provider][0], 0, 'wmiprvse.exe'), rows
+        services(pid)
         second, other, updated = processes()
         assert second != first and first not in updated and child not in updated, updated
         assert updated[other][0] in providers and other not in ps(instance), updated

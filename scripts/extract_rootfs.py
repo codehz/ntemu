@@ -64,6 +64,7 @@ FILES = [
     "kerberos.dll", "Kerb3961.dll", "KerbClientShared.dll",  # EventLog RPC authentication registration
     # Winmgmt, its COM proxies and the matching precompiled CIM repository.
     "wbemcomn.dll", "ncobjapi.dll", "framedynos.dll", "wmidcom.dll",
+    "tscfgwmi.dll", "cfgbkend.dll", "regapi.dll",  # Win32_Service subclass provider
     "wbem/WMIsvc.dll", "wbem/wbemcore.dll", "wbem/wbemsvc.dll", "wbem/repdrvfs.dll",
     "wbem/wbemprox.dll", "wbem/fastprox.dll", "wbem/wmiutils.dll", "wbem/wbemdisp.dll",
     "wbem/esscli.dll", "wbem/wbemess.dll", "wbem/wmiprov.dll", "wbem/WmiPrvSE.exe",

@@ -171,6 +171,99 @@ static void methods(IWbemServices* cim, IWbemClassObject* cls) {
     out("terminated\n");
 }
 
+static void service_rows(IWbemServices* cim, BOOL enumerate) {
+    IEnumWbemClassObject* rows = select_rows(cim, enumerate ?
+        L"SELECT Name,State,ProcessId,Started FROM Win32_Service" :
+        L"SELECT Name,State,ProcessId,Started FROM Win32_Service WHERE Name='NtemuRestart'");
+    for (;;) {
+        IWbemClassObject* row;
+        ULONG count;
+        HRESULT hr = IEnumWbemClassObject_Next(rows, 10000, 1, &row, &count);
+        if (hr == WBEM_S_FALSE && !count) break;
+        if (hr != S_OK || count != 1) fail("Win32_Service Next", hr);
+        VARIANT name, state, started;
+        VariantInit(&name);
+        VariantInit(&state);
+        VariantInit(&started);
+        HR(IWbemClassObject_Get(row, L"Name", 0, &name, NULL, NULL));
+        HR(IWbemClassObject_Get(row, L"State", 0, &state, NULL, NULL));
+        HR(IWbemClassObject_Get(row, L"Started", 0, &started, NULL, NULL));
+        if (V_VT(&name) != VT_BSTR || V_VT(&state) != VT_BSTR || V_VT(&started) != VT_BOOL)
+            fail("service properties", E_FAIL);
+        char text[1024];
+        if (!WideCharToMultiByte(CP_UTF8, 0, V_BSTR(&name), -1, text, sizeof(text), NULL, NULL))
+            fail("service name", GetLastError());
+        out(text);
+        out("\t");
+        number(uint_property(row, L"ProcessId"));
+        number(V_BOOL(&started) == VARIANT_TRUE);
+        if (!WideCharToMultiByte(CP_UTF8, 0, V_BSTR(&state), -1, text, sizeof(text), NULL, NULL))
+            fail("service state", GetLastError());
+        out(text);
+        out("\n");
+        VariantClear(&name);
+        VariantClear(&state);
+        IWbemClassObject_Release(row);
+    }
+    IEnumWbemClassObject_Release(rows);
+}
+
+static DWORD service_status(SC_HANDLE service, DWORD state) {
+    typedef BOOL (WINAPI *WaitState)(SC_HANDLE, DWORD, DWORD, HANDLE);
+    WaitState wait = (WaitState)GetProcAddress(GetModuleHandleW(L"sechost.dll"), "WaitServiceState");
+    if (!wait || !wait(service, 1u << (state - 1), 5000, NULL)) fail("WaitServiceState", GetLastError());
+    SERVICE_STATUS_PROCESS status;
+    DWORD size;
+    if (!QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE*)&status, sizeof(status), &size))
+        fail("QueryServiceStatusEx", GetLastError());
+    if (status.dwCurrentState != state || status.dwWin32ExitCode ||
+        !!status.dwProcessId != (state == SERVICE_RUNNING)) fail("SCM state", status.dwCurrentState);
+    return status.dwProcessId;
+}
+
+static void services(IWbemServices* cim) {
+    static const WCHAR path[] = L"Win32_Service.Name=\"NtemuRestart\"";
+    WCHAR command[MAX_PATH + 32];
+    command[0] = '"';
+    DWORD n = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+    if (!n || n >= MAX_PATH) fail("module path", GetLastError());
+    while (n && command[n] != '\\') --n;
+    if (!n) fail("service directory", E_FAIL);
+    lstrcpyW(command + n + 1, L"scm_restart.exe\"");
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE);
+    if (!scm) fail("OpenSCManager", GetLastError());
+    // Never operate on a pre-existing service. The observer cannot start or stop it.
+    SC_HANDLE service = CreateServiceW(scm, L"NtemuRestart", NULL, SERVICE_QUERY_STATUS | SERVICE_CHANGE_CONFIG | DELETE,
+        SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, command,
+        NULL, NULL, NULL, L"NT AUTHORITY\\LocalService", NULL);
+    if (!service) fail("CreateService", GetLastError());
+    SERVICE_SID_INFO sid = {1 /* SERVICE_SID_TYPE_UNRESTRICTED */};
+    if (!ChangeServiceConfig2W(service, SERVICE_CONFIG_SERVICE_SID_INFO, &sid))
+        fail("service SID", GetLastError());
+    service_rows(cim, TRUE);
+
+    IWbemClassObject* result = invoke(cim, NULL, path, L"StartService", NULL, NULL, "StartService");
+    IWbemClassObject_Release(result);
+    DWORD pid = service_status(service, SERVICE_RUNNING), session;
+    HANDLE worker = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!worker || !ProcessIdToSessionId(pid, &session) || session) fail("service session", GetLastError());
+    number(pid);
+    out("started\n");
+    service_rows(cim, FALSE);
+
+    result = invoke(cim, NULL, path, L"StopService", NULL, NULL, "StopService");
+    IWbemClassObject_Release(result);
+    service_status(service, SERVICE_STOPPED);
+    DWORD code;
+    if (WaitForSingleObject(worker, 5000) != WAIT_OBJECT_0 || !GetExitCodeProcess(worker, &code) || code)
+        fail("service exit", E_FAIL);
+    CloseHandle(worker);
+    service_rows(cim, FALSE);
+    if (!DeleteService(service)) fail("DeleteService", GetLastError());
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+}
+
 void mainCRTStartup(void) {
     const WCHAR* args = GetCommandLineW();
     int len = lstrlenW(args);
@@ -200,17 +293,21 @@ void mainCRTStartup(void) {
     IWbemServices_Release(root);
 
     IWbemServices* cim = connect_namespace(locator, L"ROOT\\CIMV2");
-    BSTR path = SysAllocString(L"Win32_Process");
-    HR(IWbemServices_GetObject(cim, path, 0, NULL, &row, NULL));
-    SysFreeString(path);
-    CIMTYPE type;
-    HR(IWbemClassObject_Get(row, L"ProcessId", 0, NULL, &type, NULL));
-    if (type != CIM_UINT32) fail("ProcessId type", E_FAIL);
-    out("wmi repository ok\n");
-    number(GetCurrentProcessId());
-    out("client\n");
-    methods(cim, row);
-    IWbemClassObject_Release(row);
+    if (len >= 11 && !lstrcmpW(args + len - 11, L" --services")) {
+        services(cim);
+    } else {
+        BSTR path = SysAllocString(L"Win32_Process");
+        HR(IWbemServices_GetObject(cim, path, 0, NULL, &row, NULL));
+        SysFreeString(path);
+        CIMTYPE type;
+        HR(IWbemClassObject_Get(row, L"ProcessId", 0, NULL, &type, NULL));
+        if (type != CIM_UINT32) fail("ProcessId type", E_FAIL);
+        out("wmi repository ok\n");
+        number(GetCurrentProcessId());
+        out("client\n");
+        methods(cim, row);
+        IWbemClassObject_Release(row);
+    }
     IWbemServices_Release(cim);
     IWbemLocator_Release(locator);
     CoUninitialize();

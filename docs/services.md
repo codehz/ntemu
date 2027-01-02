@@ -42,6 +42,10 @@ Windows 事件日志由原版 `wevtsvc.dll` 管理。重新提取安装模板并
 
 `extra.wmi` 还通过 `IWbemServices::ExecMethod` 调用 `Win32_Process.Create` 启动测试子进程，用返回的 `ProcessId` 构造 `Win32_Process.Handle` 实例路径，调用 `GetOwner` 核对本机域和调用者账户，再调用 `Terminate`，检查指定的退出码以及后续枚举中该 PID 已消失。
 
+`build/tests/wmi.exe --services` 用 WQL 枚举 `Win32_Service` 的 `Name`、`State`、`ProcessId` 和 `Started`，并通过 `Win32_Service.Name="NtemuRestart"` 调用 `StartService` 和 `StopService`。枚举会加载 `System32\tscfgwmi.dll` 及其依赖；旧模板需重新提取并创建新实例。
+
+在独立测试实例中运行，需同目录的 `scm_restart.exe`。客户端只操作本次新建的按需启动服务，停止后删除注册。`extra.wmi` 对照原版 SCM 的状态和 PID，检查 Session 0 服务进程正常退出，并在冷重启后重复验证。
+
 桌面启动等待控制台登录登记完成。内嵌登录客户端保留原版 LSASS 签发的交互令牌，连接控制台后通过系统通知向原版 LSM 登记。`guest.session` 从 LocalSystem 服务调用 `WTSEnumerateSessionsW` 和 `WTSQuerySessionInformationW`，核对 `Services`、活动 `Console`、桌面登录用户名和无效会话。仅覆盖本机控制台，不包含远程桌面或完整 Winlogon。
 
 同一桌面登录中的进程可以用 `CLSCTX_LOCAL_SERVER` 激活已注册的类。[进程外 COM 测试](../tests/guest/com_local.c)使用原版 `CoRegisterClassObject`、`CoResumeClassObjects` 和 `CoCreateInstance`，通过 `IStream` 读回服务端 PID 和对象序号，并检查撤销后返回 `REGDB_E_CLASSNOTREG`。
