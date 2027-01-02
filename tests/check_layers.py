@@ -1,4 +1,4 @@
-"""Check transitive layer boundaries using the core target's compiler flags."""
+"""Check transitive layer boundaries using each production target's compiler flags."""
 import json
 from pathlib import Path
 import shlex
@@ -13,6 +13,7 @@ PUBLIC = ('common', 'abi', 'wire')
 
 def core_commands():
     database = BUILD / 'compile_commands.json'
+    production = BUILD / 'src'
     missing = {'common', 'client', 'server'}
     for entry in json.loads(database.read_text()):
         directory = Path(entry['directory'])
@@ -33,12 +34,14 @@ def core_commands():
                 continue
             elif arg != entry['file']:
                 flags.append(arg)
-        if not output or '/CMakeFiles/ntemu.dir/' not in '/' + output:
+        # src/CMakeLists.txt splits these layers across several targets.
+        # Exclude test targets that compile the same sources with other flags.
+        if not output or not (directory / output).resolve().is_relative_to(production):
             continue
         missing.discard(layer)
         yield directory, source, flags
     if missing:
-        raise SystemExit(f'{database}: missing ntemu compile commands for {sorted(missing)}')
+        raise SystemExit(f'{database}: missing production compile commands for {sorted(missing)}')
 
 
 def check(directory, source, flags, inputs):
