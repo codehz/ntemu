@@ -11,6 +11,7 @@
 #include "logon.hpp"
 #include "window.hpp"
 #include "vm.hpp"
+#include "process_start.hpp"
 #include "protocol.hpp"
 #include "wire/inherited.hpp"
 #include "paint_surface.hpp"
@@ -68,6 +69,7 @@ struct AttachProcessInfo {
     u32 account = 0; // Builtin service account RID (18/19/20), or 0 for a logon-backed process.
     std::vector<InheritedHandle> inherited;
     std::string console_key;
+    NewConsole new_console = NewConsole::None;
     u32 console_flags = 0;
     u32 console_group = 0;
     u64 std_handle[3] = {};
@@ -296,7 +298,7 @@ public:
                                      const std::u16string& window_title, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
-                                     u32 console_flags, u32 console_group, const ChildFilter* filter,
+                                     u32 console_flags, u32 console_group, NewConsole new_console, const ChildFilter* filter,
                                      ServicePrimary primary, int env_fd);
     NTSTATUS bootstrap(const std::u16string& name, u64& generation, int& fd);
     NTSTATUS ensure_csr(const std::u16string& name);

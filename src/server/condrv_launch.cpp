@@ -141,8 +141,7 @@ NTSTATUS Server::launch_conhost(Conn& conn, const std::string& key, int log, int
     ss.acquire(child_pid, ps->thread_objs[tid] = ss.add_object(t));
     ss.procs[child_pid] = std::move(ps);
     create_gate(*ss.procs.at(child_pid), tid, false);
-    // The child role with an empty boot_console is detached. The application role
-    // would allocate another console for a CUI image and recurse into this launch.
+    // A detached child, not an application: conhost must not allocate a console of its own.
     auto child = spawn_host(getpid(), instance_id, child_pid, auth, nullptr, system_root, log,
                             pipes.input[0], pipes.output[1], pipes.resize[0], env, trace);
     ::close(env);

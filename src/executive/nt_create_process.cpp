@@ -376,21 +376,15 @@ NTSYS(NtCreateUserProcess) {
     bool inherit_console = cui && child_console != 0 && child_console != kConsoleDetached &&
                            child_console != kConsoleAlloc && child_console != kConsoleAllocNoWindow;
     std::string child_console_key;
+    auto new_console = NewConsole::None;
     u64 std_want[3] = {0, 0, 0};
     if (cui && (child_console == kConsoleAlloc || child_console == kConsoleAllocNoWindow)) {
-        // Session 0 children get hidden consoles even for CREATE_NEW_CONSOLE.
-        std::string key = allocate_console_key();
-        std::string err;
-        bool want_window = child_console == kConsoleAlloc && process().session_id != 0;
-        if (console_spawn_host(key, false, want_window, err)) {
-            child_console_key = key;
-            std_want[0] = 1;  // fresh unbound console input
-            std_want[1] = 2;  // fresh unbound console output
-            std_want[2] = 2;
-        } else {
-            LOG_INFO("[console] cannot start console host for child: %s", err.c_str());
-            return st::INSUFFICIENT_RESOURCES;
-        }
+        // The creator can be a service in another session. Don't allocate a
+        // console under its identity or hand a new host across sessions.
+        new_console = child_console == kConsoleAlloc && process().session_id
+            ? NewConsole::Windowed : NewConsole::Hidden;
+        std_want[0] = 1;
+        std_want[1] = std_want[2] = 2;
     } else if (inherit_console && console_attached()) {
         // Inherit the parent's console.
         child_console_key = attached_console_key();
@@ -441,7 +435,7 @@ NTSYS(NtCreateUserProcess) {
     }
     auto ci = client().create_process(image, cmdline, cwd, desktop, window_title, create_flags, inherited,
                                       child_console_key, std_want[0], std_want[1], std_want[2], console_flags, console_group,
-                                      filter ? &*filter : nullptr, service, env_fd);
+                                      new_console, filter ? &*filter : nullptr, service, env_fd);
     if (env_fd >= 0) ::close(env_fd);
     if (!nt::ok(ci.status)) {
         LOG_TRACE("[process] create_process failed 0x%x", ci.status);

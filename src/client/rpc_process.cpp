@@ -326,10 +326,11 @@ CreateProcessInfo KernelClient::create_process(const std::u16string& image_path,
                                                const std::u16string& window_title, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
-                                               u32 console_flags, u32 console_group, const ChildFilter* filter,
+                                               u32 console_flags, u32 console_group, NewConsole new_console, const ChildFilter* filter,
                                                ServicePrimary primary, int env_fd) {
     wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, window_title, flags, inherited,
-        {console_key, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
+        {console_key, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err},
+         console_flags, console_group, new_console}, {}};
     if (filter) request.filter = *filter;
     request.primary = primary;
     request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
@@ -399,6 +400,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.suspended = b.suspended;
     out.inherited = std::move(b.inherited);
     out.console_key = std::move(b.console.key);
+    out.new_console = b.console.allocation;
     out.std_handle[0] = b.console.input.value;
     out.std_handle[1] = b.console.output.value;
     out.std_handle[2] = b.console.error.value;

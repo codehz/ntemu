@@ -4,6 +4,7 @@
 #include <type_traits>
 #include "handle.hpp"
 #include "logon.hpp"
+#include "process_start.hpp"
 #include "restrictions_wire.hpp"
 
 namespace nt::wire {
@@ -39,6 +40,7 @@ template<bool B = false> struct Console {
     Handle error;
     u32 flags;
     u32 group;
+    NewConsole allocation = NewConsole::None;
 };
 template<bool B> inline void encode(BufOut& o, const Console<B>& r) {
     o.wbytes(r.key);
@@ -47,6 +49,7 @@ template<bool B> inline void encode(BufOut& o, const Console<B>& r) {
     o.w64(r.error.value);
     o.w32(r.flags);
     o.w32(r.group);
+    o.w8(static_cast<u8>(r.allocation));
 }
 inline void decode(BufIn& i, Console<>& r) {
     r.key = i.rbytes();
@@ -55,6 +58,8 @@ inline void decode(BufIn& i, Console<>& r) {
     r.error = Handle{i.r64()};
     r.flags = i.r32();
     r.group = i.r32();
+    r.allocation = static_cast<NewConsole>(i.r8());
+    if (r.allocation > NewConsole::Windowed || (r.allocation != NewConsole::None && !r.key.empty())) i.ok = false;
 }
 
 inline void encode(BufOut& o, const LogonToken& r) { o.raw(&r, sizeof(r)); }

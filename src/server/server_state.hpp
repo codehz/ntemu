@@ -357,6 +357,7 @@ struct ProcState {
     std::u16string window_title;
     std::shared_ptr<Object> window_station, default_desktop;
     std::string boot_console;
+    NewConsole new_console = NewConsole::None;
     u32 boot_console_flags = 0;
     u32 boot_console_group = 0;
     std::string live_console;

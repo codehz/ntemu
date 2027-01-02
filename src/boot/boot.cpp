@@ -558,21 +558,17 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     LOG_TRACE("[boot] pid=%llu ConsoleFlags=%x ProcessGroupId=%u", (unsigned long long)proc.pid,
               spec.console_flags, proc.console_group);
 
-    // Only a top-level CUI image uses the host terminal or a hidden console.
-    // Child console requests have already been resolved by the parent.
-    if (spec.console_decided) {
-        if (!spec.console_key.empty()) {
-            console_attach(spec.console_key);
-            if (!console_attached()) {
-                logf("fatal: cannot attach child console");
-                _exit(70);
-            }
-        }
-    } else if (g_exe->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI && !console_attached()) {
-        bool console_tty = isatty(0) || isatty(1) || isatty(2);
+    // Existing consoles have already passed the broker's inheritance checks.
+    // Start a fresh conhost as the authenticated child, before reporting ready.
+    if (!spec.console_key.empty()) {
+        console_attach(spec.console_key);
+    } else if (g_exe->img.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CUI && !console_attached() &&
+               (!spec.console_decided || spec.new_console != NewConsole::None)) {
+        bool console_tty = !spec.console_decided && (isatty(0) || isatty(1) || isatty(2));
+        bool window = spec.new_console == NewConsole::Windowed && proc.session_id != 0;
         std::string key = allocate_console_key();
         std::string cerr;
-        if (!console_spawn_host(key, console_tty, false, cerr)) {
+        if (!console_spawn_host(key, console_tty, window, cerr)) {
             logf("fatal: cannot start console host: %s", cerr.c_str());
             _exit(70);
         }
@@ -805,7 +801,8 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.cwd = ap.cwd;
     spec.window_title = std::move(ap.window_title);
     ids.desktop = std::move(ap.desktop);
-    spec.console_key = ap.console_key;
+    spec.console_key = std::move(ap.console_key);
+    spec.new_console = ap.new_console;
     spec.console_flags = ap.console_flags;
     spec.console_group = ap.console_group;
     for (int i = 0; i < 3; ++i) spec.std_handle[i] = ap.std_handle[i];

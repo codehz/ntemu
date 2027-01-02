@@ -206,13 +206,11 @@ bool Server::inherit_console(u64 parent, const Process& child, const std::string
     auto it = console_devices.find(key);
     if (it == console_devices.end()) return false;
     auto& device = *it->second;
-    bool attached = device.members.contains(parent);
-    if (device.session != child.session_id || (!attached && device.owner != parent) ||
-        !device.native.active()) return false;
+    if (device.session != child.session_id || !device.members.contains(parent) || !device.native.active()) return false;
     for (const auto& h : handles) {
         if (h.kind != 1) continue;
         auto kind = static_cast<ConKind>(h.con_kind);
-        if (!attached || h.console_key != key || kind == ConKind::None || kind == ConKind::Server ||
+        if (h.console_key != key || kind == ConKind::None || kind == ConKind::Server ||
             kind > ConKind::CurrentOut) return false;
         if (!h.objid) {
             if (kind == ConKind::CurrentIn || kind == ConKind::CurrentOut) return false;
@@ -223,7 +221,6 @@ bool Server::inherit_console(u64 parent, const Process& child, const std::string
             return false;
     }
     device.starting.insert(child.pid);
-    if (!attached) device.owner = 0; // hand off a newly allocated child console
     for (const auto& h : handles)
         if (h.kind == 1 && h.objid) device.endpoints.at(h.objid).holders.insert(child.pid);
     return true;

@@ -100,6 +100,11 @@ int main() {
     request.primary = {};
     request.primary.activation = 17;
     assert(decode_primary());
+    request.console.allocation = NewConsole::Hidden;
+    assert(decode_primary());
+    request.console.key = "condrv:1:0";
+    assert(!decode_primary()); // A new console cannot also inherit an existing binding.
+    request.console.key.clear();
     proto::BufOut activation;
     wire::encode(activation, request);
     activation.b.pop_back();

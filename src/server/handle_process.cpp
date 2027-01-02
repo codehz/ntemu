@@ -1088,6 +1088,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             ps->initial_tid = tid;
             ps->boot_cwd = cwd;
             ps->boot_console = std::move(console.key);
+            ps->new_console = console.allocation;
             ps->boot_console_flags = console.flags;
             ps->boot_console_group = console.group;
             ps->boot_std[0] = console.input.value;
@@ -1263,7 +1264,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 ps.create_time, ps.proc->image_path, ps.proc->command_line, ps.boot_cwd, ps.desktop_name,
                 ps.window_title, tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
-                 ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
+                 ps.boot_console_flags, ps.boot_console_group, ps.new_console}, std::ranges::equal(ps.identity, kLocalSystemSid),
                 service != services.end(), ps.account, ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{},
                 ps.default_dacl});
             reply(conn, o);

@@ -390,6 +390,15 @@ static void stop_desktop(DWORD pid) {
     CHECK(process);
     DWORD session;
     CHECK(ProcessIdToSessionId(pid, &session) && session == active_session());
+    // Cold activation creates a private console, not DcomLaunch's Session 0
+    // console or a detached server. Query ProcessConsoleHostProcess by handle.
+    typedef LONG (WINAPI *QueryProcess)(HANDLE, ULONG, void*, ULONG, ULONG*);
+    QueryProcess query_process = (QueryProcess)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    ULONG_PTR host, own_host;
+    CHECK(query_process && !query_process(process, 0x31, &host, sizeof(host), NULL));
+    CHECK(!query_process(GetCurrentProcess(), 0x31, &own_host, sizeof(own_host), NULL));
+    CHECK(host && host != own_host && host != pid);
+    CHECK(ProcessIdToSessionId((DWORD)host, &session) && session == active_session());
     CHECK(SetEvent(stop));
     CHECK(WaitForSingleObject(process, 5000) == WAIT_OBJECT_0);
     DWORD code;

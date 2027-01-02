@@ -51,13 +51,12 @@ void Server::spawn_console(Conn& conn, BufIn& in, int in_fd) {
         out.wbytes(error);
         reply(conn, out);
     };
-    // AttachProcess has authenticated the host, but boot has not yet sent
-    // SetProcessReady when a top-level CUI image allocates its console.
+    // AttachProcess authenticates a CUI image before it allocates a console
+    // and signals SetProcessReady, including a child with CREATE_NEW_CONSOLE.
     auto caller = ss.procs.find(conn.pid);
     ucred peer{};
     socklen_t length = sizeof(peer);
-    // Session 0 service workers can create CUI children (e.g. COM activation),
-    // but must never open an interactive terminal on the desktop.
+    // A Session 0 service worker can allocate only a hidden console.
     auto mode = static_cast<ConsoleMode>(in.r32());
     if ((conn.host_socket && !(mode == ConsoleMode::Hidden && services.contains(conn.pid))) ||
         caller == ss.procs.end() || caller->second->exited || !caller->second->system_kind.empty() ||
