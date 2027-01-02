@@ -50,12 +50,8 @@ struct Server {
     TraceState trace;
     WnfState wnf;
     std::map<u32, Presentation> displays;
-    HostSupervisor theme, font;
-    int theme_ready = -1;
-    std::map<int, u64> theme_waiters;
-    void start_theme();
-    void finish_theme_start(bool ready);
-    void stop_theme();
+    HostSupervisor font;
+    void configure_frame();
     int font_control = -1;
     void connect_font(Conn&);
     void stop_font();

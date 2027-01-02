@@ -309,8 +309,6 @@ static std::vector<std::u16string> default_environment() {
     if (!proxy.bypass.empty()) e.push_back("no_proxy=" + proxy.bypass);
     std::vector<std::u16string> out;
     for (auto& s : e) out.push_back(widen(s));
-    if (const char* mode = std::getenv("NTEMU_COLOR_MODE")) out.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
-    if (const char* frame = std::getenv("NTEMU_FRAME")) out.push_back(u"NTEMU_FRAME=" + widen(frame));
     // OpenSSL-based guests need a DOS path. Leave explicit child environment
     // blocks and the Windows certificate store untouched.
     char resolved[PATH_MAX];
@@ -621,6 +619,12 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
                u"LOCALAPPDATA=" + profile + u"\\AppData\\Local", u"Path=C:\\Windows\\System32;C:\\Windows",
                u"SystemDrive=C:", u"SystemRoot=C:\\Windows", u"TEMP=C:\\Windows\\Temp",
                u"TMP=C:\\Windows\\Temp", u"USERNAME=" + widen(name), u"USERPROFILE=" + profile, u"windir=C:\\Windows"};
+        // Only the embedded console login consumes desktop policy. Service
+        // processes keep their normal account-specific environment.
+        if (spec.image_fd >= 0) {
+            if (auto mode = std::getenv("NTEMU_COLOR_MODE")) env.push_back(u"NTEMU_COLOR_MODE=" + widen(mode));
+            if (auto frame = std::getenv("NTEMU_FRAME")) env.push_back(u"NTEMU_FRAME=" + widen(frame));
+        }
         for (auto& e : env) env_chars += e.size() + 1;
     } else {
         env = default_environment();

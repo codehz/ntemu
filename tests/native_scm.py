@@ -25,7 +25,7 @@ def until(probe, timeout=6):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     instance = root / 'instance'
-    env = dict(os.environ, NTEMU_LOG='3')
+    env = dict(os.environ, NTEMU_LOG='3', NTEMU_THEME='0')
     command = [NTEMU, 'exec', '--instance', instance]
     anchor = None
     fds = []
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as tmp:
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
-        with runtime(instance, env=dict(env, NTEMU_THEME='native')):
+        with runtime(instance, env=dict(env, NTEMU_THEME='1')):
             status('Themes')
             subprocess.run([*command, '--log', '0', fixture('user_theme'), '--registered'],
                            env=env, check=True, timeout=10)

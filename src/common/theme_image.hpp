@@ -1,7 +1,7 @@
 #pragma once
 
-// Private ABI between the freestanding PE theme publisher and USER.
-// GetThemeStream and GetThemeRect results in the theme publisher only.
+// Private ABI between the login client's frame sampler and USER.
+// The GetThemeStream pointer is valid only in the sampling process.
 typedef struct CaptionAtlas {
     const void* png;
     unsigned bytes;

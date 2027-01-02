@@ -216,16 +216,14 @@ nt_pe(font_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/font_host.pe"
             "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_faces.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/gdi/font_render.c"
     COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libdwrite.a libmsvcrt.a)
-nt_pe(theme_host OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/theme_host.pe"
-    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/user/theme_host.c"
-    COMPILE_OPTIONS -ffreestanding LIBS libntdll.a libadvapi32.a
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/common/theme_image.hpp")
 nt_pe(administrator OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/administrator.pe"
     SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/boot/administrator.c" "${CMAKE_CURRENT_SOURCE_DIR}/boot/session.c"
-    COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libnetapi32.a libadvapi32.a librpcrt4.a libntdll.a)
+            "${CMAKE_CURRENT_SOURCE_DIR}/boot/appearance.c"
+    COMPILE_OPTIONS -ffreestanding ${nt_wine_headers} LIBS libnetapi32.a libadvapi32.a librpcrt4.a libntdll.a
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/common/theme_image.hpp")
 
 # objcopy derives the ELF symbol names from the literal input basename.
-foreach(host font_host theme_host administrator)
+foreach(host font_host administrator)
     set(object "${CMAKE_CURRENT_BINARY_DIR}/${host}.o")
     add_custom_command(OUTPUT "${object}"
         COMMAND "${NTEMU_OBJCOPY}" -I binary -O elf64-x86-64 -B i386:x86-64

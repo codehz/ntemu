@@ -48,10 +48,10 @@ u64 parameters(Call& c, u32 dpi) {
     auto size = c.arg32(1);
     auto ptr = c.arg(2);
     switch (action) {
-    case 0x10000: // private theme host command; server checks publisher identity
+    case 0x10000: // login client: user color preferences
         if (size > 4 || ptr) return fail(87);
         return ok(client().set_theme_hook(2 + size)) ? 1 : fail(5);
-    case 0x10001: // theme host accent; CLR_INVALID restores the profile default
+    case 0x10001: // login client: CLR_INVALID restores the default accent
         if ((size > 0x1ffffff && size != UINT32_MAX) || ptr) return fail(87);
         return ok(client().set_theme_hook(7, size)) ? 1 : fail(5);
     case 0x10004: {

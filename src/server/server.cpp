@@ -174,11 +174,6 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             }
             if (op == Op::UserShared) {
                 if (table.fd() < 0) return reply_status(conn, st::NO_MEMORY);
-                // The publisher and its dependencies need USER during startup too.
-                if (theme_ready >= 0 && !conn.host_socket && session.id == ss.sessions.active_console_id) {
-                    theme_waiters[conn.fd] = conn.serial;
-                    return;
-                }
                 if (displays[session.id].await_output(*this, session, conn)) return;
                 out.w32(st::SUCCESS);
                 return reply(conn, out, table.fd());
@@ -616,6 +611,9 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
         return 1;
     }
     srv->init_namespace();
+    // UXInit can connect to the display while logging in. Set policy before
+    // its first capability report, rather than overwriting it at readiness.
+    if (!account_only) srv->configure_frame();
     if (!srv->registry.start(root, registry, srv->trace) || !srv->ss.files.start()) {
         delete srv;
         return 1;
@@ -679,7 +677,6 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             if (status == st::SUCCESS && account_only) shutdown();
             else if (status == st::SUCCESS && private_fd >= 0) {
                 ready = true;
-                srv->start_theme();
                 srv->controls.insert(private_fd);
                 srv->watch_fd(private_fd);
                 if (!control::send(private_fd, control::Op::Ready, 0, srv->instance_id)) shutdown();
@@ -690,7 +687,6 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
                 if (publication.control_fd < 0) { result = 1; shutdown(); }
                 else {
                     ready = true;
-                    srv->start_theme();
                     if (listener >= 0) srv->watch_fd(listener);
                     activation::ready();
                     std::fprintf(stderr, "Runtime ready: %s boot=%llu\n", directory.c_str(),
@@ -703,10 +699,6 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             }
         }
         Clock::time_point next_wake = srv->ss.expire_timers(now);
-        if (srv->theme_ready >= 0) {
-            if (now >= srv->theme.deadline) srv->finish_theme_start(false);
-            else next_wake = std::min(next_wake, srv->theme.deadline);
-        }
         bool running = false;
         for (auto& [id, host] : srv->hosts) {
             next_wake = std::min(next_wake, srv->monitor_host(host, now));
@@ -770,17 +762,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
                 continue;
             }
             if (srv->nsi_changes.dispatch(*srv, fd)) continue;
-            if (fd == srv->theme_ready) {
-                char byte;
-                srv->finish_theme_start(::read(fd, &byte, 1) == 1 && byte == 'R');
-                continue;
-            }
             if (srv->reap_console(fd)) continue;
-            if (fd == srv->theme.exit_watch) {
-                srv->finish_theme_start(false);
-                srv->stop_theme();
-                continue;
-            }
             if (fd == srv->font.exit_watch) {
                 srv->stop_font();
                 continue;
@@ -812,7 +794,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
                     ucred peer{};
                     socklen_t len = sizeof(peer);
                     if (!::getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &peer, &len)) {
-                        if (peer.pid == srv->theme.child || peer.pid == srv->font.child) c->host_socket = true;
+                        if (peer.pid == srv->font.child) c->host_socket = true;
                         for (const auto& [session, host] : srv->csr_hosts)
                             if (host.child > 0 && host.child == peer.pid) c->host_socket = true;
                         for (const auto& [identity, host] : srv->hosts)
@@ -881,7 +863,6 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
 
     stop_event = -1;
     ::close(stop);
-    srv->stop_theme();
     srv->consoles.clear();
     srv->stop_font();
     int reply = srv->shutdown_reply;

@@ -522,14 +522,11 @@ struct NtSession {
     };
     std::map<u16, BitmapEntry> bitmaps{};
     u32 next_bitmap = 0x4000; // first generation 1; low 14 bits select the reserved slot
-    u64 theme_publisher = 0;
-    std::shared_ptr<ServerSection> theme_control{}, theme_data{};
-    u32 theme_generation = 0, theme_flags = 0;
-    char16_t theme_initial = 0;
+    u64 theme_hook_owner = 0;
     bool theme_active = false;
     bool request_composition = false, composition_available = false;
     bool resolve_frame();
-    bool switch_theme(bool active, int profile = -1);
+    void set_profile(u32 profile);
     u32 accent = UINT32_MAX;
     bool frame_accent = false;
     void set_accent(u32 value, bool frame);
@@ -588,15 +585,13 @@ struct KernelState : ObjectStore {
         ps.default_desktop.reset();
         auto& session = sessions.entries.at(ps.proc->session_id);
         std::erase_if(session.bitmaps, [&](const auto& pair) { return pair.second.producer == ps.proc->pid; });
-        if (session.theme_publisher == ps.proc->pid) {
-            session.switch_theme(false);
+        if (session.theme_hook_owner == ps.proc->pid) {
+            session.theme_hook_owner = 0;
+            session.theme_active = false;
+            session.user_table->set_theme_hook(false);
             session.user_table->clear_glyphs();
-            auto& control = session.theme_control;
-            auto parent = kernel().ns().remove(control->name, control.get());
-            if (parent) drop_if_unused(parent);
-            control.reset();
-            session.theme_data.reset();
-            session.theme_publisher = 0;
+            session.resolve_frame();
+            session.notify_theme(false, true);
         }
         session.user_table->release_process(ps.proc->pid);
         session.atoms().release_process(ps.proc->pid);

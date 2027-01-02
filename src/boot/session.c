@@ -44,6 +44,8 @@ static DWORD notify(RPC_BINDING_HANDLE binding, DWORD method, DWORD session) {
     return error;
 }
 
+void init_appearance(void);
+
 // UXInit owns the console's ThemeSection and watches ThemesStartEvent for
 // the lifetime of the login process. The create callbacks run as SYSTEM.
 static HMODULE create_themes(void) {
@@ -78,6 +80,7 @@ DWORD notify_session(HANDLE user) {
                 typedef void (WINAPI *Logon)(DWORD);
                 Logon logon = (Logon)GetProcAddress(themes, "ThemesOnLogon");
                 if (logon) logon(0);
+                init_appearance();
             }
             if (!RevertToSelf()) ExitProcess(1);
         }

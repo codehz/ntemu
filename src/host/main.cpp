@@ -33,7 +33,6 @@
 
 using namespace nt;
 
-extern "C" const u8 _binary_theme_host_pe_start[], _binary_theme_host_pe_end[];
 extern "C" const u8 _binary_font_host_pe_start[], _binary_font_host_pe_end[];
 
 
@@ -59,20 +58,6 @@ static int font_host(const char* root) {
     boot(spec);
 }
 
-static int theme_host(const char* root) {
-    fs_init(root);
-    AddressSpace::get().init();
-    trap_init();
-    BootSpec spec;
-    spec.image = spec.cmdline = u"C:\\Windows\\System32\\themehost.exe";
-    spec.cwd = u"C:\\Windows\\System32";
-    spec.console_decided = true;
-    spec.image_fd = ::memfd_create("ntemu-theme", MFD_CLOEXEC);
-    auto size = _binary_theme_host_pe_end - _binary_theme_host_pe_start;
-    if (spec.image_fd < 0 || ::write(spec.image_fd, _binary_theme_host_pe_start, size) != size) return 70;
-    boot(spec);
-}
-
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     if (argc == 1) {
@@ -87,10 +72,9 @@ int main(int argc, char** argv) {
             return run_console_host(info.console, !std::strcmp(info.role, "console") ? "hidden" : "tty", info.log);
         }
         if (info.console[0]) return 70;
-        bool worker = !std::strcmp(info.role, "font") || !std::strcmp(info.role, "theme");
+        bool worker = !std::strcmp(info.role, "font");
         if (worker ? (info.pid || info.auth) : (!info.pid || !info.auth)) return 70;
         if (!std::strcmp(info.role, "font")) return font_host(info.root);
-        if (!std::strcmp(info.role, "theme")) return theme_host(info.root);
         if (*info.role && std::strcmp(info.role, "application") && std::strcmp(info.role, "csr")) return 70;
         fs_init(info.root);
         if (!std::strcmp(info.role, "csr")) return run_csr_host(info.pid, info.auth);

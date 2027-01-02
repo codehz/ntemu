@@ -39,6 +39,7 @@ API HANDLE LoadLibraryW(const WCHAR*);
 API DWORD CloseHandle(HANDLE);
 API __declspec(noreturn) void ExitProcess(DWORD);
 DWORD notify_session(HANDLE user);
+void watch_appearance(HANDLE user);
 static HANDLE interactive;
 
 enum { ACCOUNT_DISABLED = 2 };
@@ -72,6 +73,7 @@ static __declspec(noreturn) void finish(DWORD error) {
         // A second record confirms completion, not just authentication.
         if (!WriteFile(GetStdHandle(-11), &result.authentication_id, sizeof(QWORD), &written, 0) ||
             written != sizeof(QWORD)) ExitProcess(1);
+        watch_appearance(interactive);
         WaitForSingleObject((HANDLE)-1, 0xffffffff);
     }
     ExitProcess(error != 0);

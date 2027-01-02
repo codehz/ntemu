@@ -60,7 +60,7 @@ flowchart TB
 
 [Session USER](../src/server/session_user.cpp)协调窗口状态、焦点与输入。[USER 共享表](../src/server/user_table.cpp)供 Windows DLL 的用户态快路径读取；[显示传输](../src/server/display_transport.cpp)把顶层窗口状态和画面交给 [ntdisplay](../components/display/)，宿主事件再返回 USER。窗口对象、宿主映射和像素缓冲区各有自己的生存期，看到宿主窗口并不表示绘制或消息循环正确。
 
-软件 GDI 使用 Cairo，文字由字体宿主调用 Windows `DWrite.dll`。server 负责[启动和监督](../src/server/spawn_host.cpp)，字体请求通过客户端与宿主之间的直接通道传递；主题宿主与显示宿主也各有独立职责。显示配置和检查方式见[桌面指南](desktop.md)。
+软件 GDI 使用 Cairo，文字由字体宿主调用 Windows `DWrite.dll`。server 负责[启动和监督](../src/server/spawn_host.cpp)，字体请求通过客户端与宿主之间的直接通道传递。显示配置和检查方式见[桌面指南](desktop.md)。
 
 ## 用户态实现与原版的差异
 
@@ -72,7 +72,7 @@ flowchart TB
 | --- | --- | --- |
 | [窗口装饰](../src/user/native_frame.cpp) | 可选合成边框近似 uDWM | 核对不同 DPI 下的窗口装饰 |
 
-[主题宿主](../src/user/theme_host.c)加载 Aero 时与应用枚举相同的[显示器](../src/user/nt_monitor.cpp)。原版 UxTheme 按加载时的拓扑决定保留哪些资源，离屏请求更高 DPI 不保证有对应图像。[绘制流](../src/gdi/nt_gdi_drawstream.cpp)按调用方指定的位图、源和目标矩形、九宫格边距及裁剪绘制，不按控件或图集重选资源、重新着色。合成标题栏单独使用 DWMWindow 图集。
+[控制台登录](../src/boot/session.c)通过原版 UXInit 初始化主题会话，使用与应用相同的[显示器](../src/user/nt_monitor.cpp)。原版 UxTheme 按加载时的拓扑决定保留哪些资源，离屏请求更高 DPI 不保证有对应图像。[绘制流](../src/gdi/nt_gdi_drawstream.cpp)按调用方指定的位图、源和目标矩形、九宫格边距及裁剪绘制，不按控件或图集重选资源、重新着色。[配色与合成标题栏](../src/boot/appearance.c)单独使用用户个性化设置和 DWMWindow 图集。
 
 [菜单栏](../src/user/nt_menu.cpp)按窗口可用宽度自动换行，行数决定客户区上沿。`MFT_MENUBREAK` 和 `MFT_MENUBARBREAK` 强制菜单栏换行、弹出菜单分列，只有后者绘制列间竖线。弹出菜单各列独立测宽，高度取最高列；超过工作区或 `MENUINFO.cyMax` 时，可用键盘、滚轮和上下箭头滚动。`TrackPopupMenuEx` 定位时会尽量避开 `TPMPARAMS.rcExclude`。
 

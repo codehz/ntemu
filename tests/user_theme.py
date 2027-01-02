@@ -13,10 +13,12 @@ from runtime import runtime
 instances = tempfile.TemporaryDirectory(dir='/tmp')
 
 
-def session(mode='light', themed=False):
-    instance = Path(instances.name) / f'theme-{uuid.uuid4().hex}'
-    env = dict(os.environ, NTEMU_INSTANCE=str(instance), NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96',
-               NTEMU_COLOR_MODE=mode)
+def session(mode='light', themed=False, persistent=False):
+    env = dict(os.environ, NTEMU_X11_DPI='96', NTEMU_HEADLESS_DPI='96', NTEMU_COLOR_MODE=mode)
+    # Keep writable installation copies only for cross-boot scenarios.
+    env.pop('NTEMU_INSTANCE', None)
+    if persistent:
+        env['NTEMU_INSTANCE'] = str(Path(instances.name) / f'theme-{uuid.uuid4().hex}')
     env.setdefault('NTEMU_DISPLAY', 'headless')
     env.pop('NTEMU_THEME', None)
     env.pop('NTEMU_FRAME', None)
@@ -25,7 +27,7 @@ def session(mode='light', themed=False):
     return env
 
 
-base = [NTEMU, 'run', '--log', '0']
+base = [NTEMU, 'run', '--ephemeral', '--log', '0']
 consumer = base + [fixture('user_theme')]
 
 
@@ -106,7 +108,7 @@ for dpi in (96, 120, 144, 168, 192, 240, 288, 384):
                     raise RuntimeError(f'{exe} {mode} {dpi} arrow bounds: {output!r}')
         print(f'light/dark window arrows ok ({dpi} DPI, default and v6 manifests)')
 
-light = session(themed=True)
+light = session(themed=True, persistent=True)
 with watch(light, '--watch', 'watching') as (watcher, base, consumer):
     print(run(light, consumer + ['--immersive']), end='')
     with sp.Popen(consumer + ['--first'], env=light, text=True, stdout=sp.PIPE) as first:
@@ -127,26 +129,30 @@ with watch(light, '--watch', 'watching') as (watcher, base, consumer):
     print(run(light, base + [fixture('user_menu'), '--aero']), end='')
     print(run(light, base + [fixture('user_seamless'), '--aero']), end='')
 
-    run(light, consumer + ['--signal-classic'])
-    expect(watcher, 'classic')
-    run(light, consumer + ['--classic'])
-    run(light, consumer + ['--signal-aero'])
+    run(light, consumer + ['--contrast-on'])
+    expect(watcher, 'high contrast')
+    run(light, consumer + ['--high-contrast'])
+    run(light, consumer + ['--contrast-off'])
     for line in expected.splitlines()[:-1]:
         expect(watcher, line)
     expect(watcher, 'restored')
-    run(light, consumer + ['--signal-stop'])
-    expect(watcher, 'classic')
-    print('live Aero -> classic -> Aero -> stopped ok')
+    run(light, consumer + ['--contrast-on'])
+    expect(watcher, 'high contrast')
+    print('live Aero -> high contrast -> Aero -> high contrast ok')
 
-    classic = run(light, consumer + ['--classic'])
-    if classic != 'user_theme classic ok\n':
-        raise RuntimeError(f'classic fallback failed: {classic!r}')
-    print(classic, end='')
-    for control in ('user_common', 'user_common6'):
-        print(run(light, base + [fixture(control)]), end='')
+    print(run(light, consumer + ['--high-contrast']), end='')
+    run(light, consumer + ['--registered'])
     run(light, consumer + ['--finish'])
 
-base = [NTEMU, 'run', '--log', '0']
+# A classic restart no longer has a session registration or a visual style.
+classic = dict(light, NTEMU_THEME='0')
+with runtime(classic['NTEMU_INSTANCE'], env=classic):
+    if run(classic, consumer + ['--classic']) != 'user_theme classic ok\n':
+        raise RuntimeError('classic restart failed')
+    for control in ('user_common', 'user_common6'):
+        print(run(classic, base + [fixture(control)]), end='')
+
+base = [NTEMU, 'run', '--ephemeral', '--log', '0']
 consumer = base + [fixture('user_theme')]
 preference = session(themed=True)
 print(run(preference, consumer + ['--app-preference']), end='')
@@ -163,8 +169,10 @@ for mode, arg in [('light', '--pixels'), ('dark', '--pixels'), ('dark', '--pixel
             raise RuntimeError(f'{mode} {frame} {arg} popup pixels failed')
         print(mode, frame, arg, 'menu pixels ok')
 
-dark = dict(session('dark', themed=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
+dark = dict(session('dark', themed=True, persistent=True), NTEMU_DISPLAY='headless', NTEMU_FRAME='composited')
 socket = Path(dark['NTEMU_INSTANCE']) / 'control.sock'
+# Start with a real dark preference, so writing light is an actual change.
+run(dark, [NTEMU, 'run', '--log', '0', fixture('user_theme'), '--set-dark'])
 with watch(dark, '--watch-colors', 'watching colors') as (watcher, base, consumer):
     seamless = base + [fixture('user_seamless')]
     if not socket.is_socket():
@@ -176,7 +184,7 @@ with watch(dark, '--watch-colors', 'watching colors') as (watcher, base, consume
         raise RuntimeError('application control theme policy failed')
     print('default and explicit application theme policies ok')
     for mode in ('light', 'high-contrast', 'dark'):
-        run(dark, consumer + ['--signal-' + mode])
+        run(dark, consumer + ['--contrast-on' if mode == 'high-contrast' else '--set-' + mode])
         expect(watcher, 'colors ok')
         if mode != 'dark':
             print(run(dark, seamless + ([] if mode == 'high-contrast' else ['--composited'])), end='')

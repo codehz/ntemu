@@ -124,7 +124,7 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
         p->command_line = logon ? (provisioning ? u"setup" : u"login") : p->image_path;
         if (logon && !provisioning) {
             const char* theme = std::getenv("NTEMU_THEME");
-            if (theme && !std::strcmp(theme, "native")) p->command_line = u"login themes";
+            if (theme && !std::strcmp(theme, "1")) p->command_line = u"login themes";
         }
     }
     ps->create_time = p->create_time = t->create_time = system_time_100ns();
@@ -446,11 +446,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 reply_status(conn, st::INVALID_PARAMETER);
                 break;
             }
-            // Only embedded desktop helpers use this operation. Applications
+            // Only the embedded font helper uses this operation. Applications
             // attach to an NT process reserved before posix_spawn instead.
             if (!conn.host_socket || !desktop_logon || host_tid != host_pid ||
-                !((font.child > 0 && host_pid == static_cast<u64>(font.child)) ||
-                  (theme.child > 0 && host_pid == static_cast<u64>(theme.child))) ||
+                font.child <= 0 || host_pid != static_cast<u64>(font.child) ||
                 !peer_is(conn, static_cast<pid_t>(host_pid)))
                 return reply_status(conn, st::ACCESS_DENIED);
             auto p = std::make_shared<Process>();

@@ -146,7 +146,7 @@ void Server::stop_font() {
     font.stop();
 }
 
-void Server::start_theme() {
+void Server::configure_frame() {
     auto& session = ss.sessions.entries.at(ss.sessions.active_console_id);
     const char* frame = std::getenv("NTEMU_FRAME");
     if (frame && !std::strcmp(frame, "composited")) {
@@ -157,42 +157,6 @@ void Server::start_theme() {
     } else if (frame && std::strcmp(frame, "basic")) {
         LOG_INFO("[frame] invalid NTEMU_FRAME; using basic when Aero is active");
     }
-    const char* enabled = std::getenv("NTEMU_THEME");
-    if (!enabled || std::strcmp(enabled, "1")) return;
-    int pipe[2];
-    if (::pipe2(pipe, O_CLOEXEC | O_NONBLOCK)) return;
-    auto pid = spawn_host(getpid(), instance_id, 0, 0, "theme", system_root, g_verbose, -1, pipe[1]);
-    ::close(pipe[1]);
-    theme_ready = pipe[0];
-    theme.adopt(pid, Clock::now() + std::chrono::seconds(15));
-    if (!theme.watch(*this)) {
-        stop_theme();
-        return;
-    }
-    watch_fd(theme_ready);
-}
-
-void Server::finish_theme_start(bool ready) {
-    if (theme_ready < 0) return;
-    close_fd(theme_ready);
-    if (!ready) {
-        LOG_INFO("[theme] publisher unavailable; continuing with classic controls");
-        theme.terminate();
-    } else theme.mark_ready();
-    for (auto [fd, serial] : theme_waiters) {
-        auto it = ss.conns.find(fd);
-        if (it == ss.conns.end() || it->second->serial != serial) continue;
-        std::vector<u8> empty;
-        BufIn in(empty);
-        handle(*it->second, Op::UserShared, in, -1);
-    }
-    theme_waiters.clear();
-}
-
-// Only called after pidfd readiness or outside the dispatcher.
-void Server::stop_theme() {
-    close_fd(theme_ready);
-    theme.stop();
 }
 
 } // namespace nt::server

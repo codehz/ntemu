@@ -298,7 +298,7 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto& session = ss.sessions.entries.at(proc->second->proc->session_id);
             auto& table = session.bitmaps;
             if (op == Op::PublishCaptionGlyphs) {
-                if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
+                if (!is_logon(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
                 u32 bank = in.r32();
                 if (!in.ok || in.n - in.at != sizeof(CaptionGlyphs) ||
                     !session.user_table->publish_glyphs(bank, in.p + in.at))
@@ -306,57 +306,28 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                 return reply_status(conn, st::SUCCESS);
             }
             if (op == Op::RegisterThemeHook) {
+                if (!is_logon(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
                 u8 command = in.r8();
                 if (!in.ok || command > 8) return reply_status(conn, st::INVALID_PARAMETER);
                 if (command == 8) {
                     auto flags = in.r32();
                     if (!in.ok || in.at != in.n) return reply_status(conn, st::INVALID_PARAMETER);
-                    if (!is_logon(conn.pid)) return reply_status(conn, st::ACCESS_DENIED);
                     session.theme_active = (flags & 1) != 0;
                     session.resolve_frame();
                     session.notify_theme(false, true);
                     return reply_status(conn, st::SUCCESS);
                 }
-                if (command <= 1 && is_logon(conn.pid)) {
+                if (command <= 1) {
                     // Registration precedes publication. Neither the hook nor
                     // the bitmap producer owns the session control section.
-                    session.user_table->set_theme_hook(command == 1);
+                    session.theme_hook_owner = command ? conn.pid : 0;
+                    session.user_table->set_theme_hook(command && session.user_table->color_mode() != ColorMode::HighContrast);
+                    if (!command) {
+                        session.theme_active = false;
+                        session.resolve_frame();
+                    }
                     return reply_status(conn, st::SUCCESS);
                 }
-                bool active = command == 1;
-                if (!session.theme_publisher && active) {
-                    if (std::none_of(table.begin(), table.end(), [&](const auto& entry) {
-                            return entry.second.producer == conn.pid;
-                        })) return reply_status(conn, st::ACCESS_DENIED);
-                    auto held = [&](std::u16string name, u64 size) -> std::shared_ptr<ServerSection> {
-                        std::shared_ptr<Object> obj;
-                        if (!ok(k.ns().resolve(name, true, true, obj)) || !obj || obj->type != ObjType::Section ||
-                            !lookup_held(conn, ss.id_of(obj.get()), ObjType::Section, s)) return {};
-                        auto section = std::static_pointer_cast<ServerSection>(obj);
-                        if (section->image || !section->host_path.empty() || section->size < size ||
-                            section->prot != PAGE_READWRITE) return {};
-                        return section;
-                    };
-                    auto prefix = session_prefix(session.id) + u"\\Windows\\Theme";
-                    auto control = held(prefix + u"Section", 0x414);
-                    char16_t names[520];
-                    if (!control || pread(control->fd, names, sizeof(names), 0) != sizeof(names) ||
-                        !names[0] || !names[260] || names[519]) return reply_status(conn, st::INVALID_PARAMETER);
-                    std::u16string name(names + 260);
-                    if (!name.starts_with(prefix)) return reply_status(conn, st::INVALID_PARAMETER);
-                    auto data = held(name, 8);
-                    u32 flags;
-                    if (!data || data == control || pread(data->fd, &flags, 4, 0) != 4 || !(flags & 1))
-                        return reply_status(conn, st::INVALID_PARAMETER);
-                    session.theme_initial = names[0];
-                    session.theme_flags = flags;
-                    session.theme_control = std::move(control);
-                    session.theme_data = std::move(data);
-                    session.theme_publisher = conn.pid;
-                    session.theme_active = false;
-                    session.theme_generation = 0;
-                }
-                if (session.theme_publisher != conn.pid) return reply_status(conn, st::ACCESS_DENIED);
                 if (command == 7) {
                     auto accent = in.r32();
                     if (!in.ok || (accent > 0x1ffffff && accent != UINT32_MAX))
@@ -365,9 +336,8 @@ void Server::handle_memory(Conn& conn, Op op, BufIn& in, int in_fd) {
                                        accent != UINT32_MAX && (accent & 0x1000000));
                     return reply_status(conn, st::SUCCESS);
                 }
-                if (command >= 2) active = command != 4;
-                else if (session.user_table->color_mode() == ColorMode::HighContrast) active = false;
-                return reply_status(conn, session.switch_theme(active, int(command) - 2) ? st::SUCCESS : st::UNSUCCESSFUL);
+                session.set_profile(command - 2);
+                return reply_status(conn, st::SUCCESS);
             }
             BufOut out;
             if (op == Op::PublishSessionBitmap) {

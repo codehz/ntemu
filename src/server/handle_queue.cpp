@@ -451,30 +451,18 @@ bool NtSession::resolve_frame() {
     return true;
 }
 
-bool NtSession::switch_theme(bool active, int profile) {
+void NtSession::set_profile(u32 profile) {
     // 0/1/2 = light/dark/high contrast, 3/4 = dark system/apps only.
     auto mode = profile == 2 ? ColorMode::HighContrast :
                 profile == 1 || profile == 4 ? ColorMode::Dark : ColorMode::Default;
     bool system_dark = profile == 1 || profile == 3;
-    bool colors = profile >= 0 && (mode != user_table->color_mode() || system_dark != user_table->system_dark());
-    if (active == theme_active && !colors && theme_generation) return true;
-    // Existing clients test the low bits of the mapped session header;
-    // new clients first test the initial WCHAR of the control section.
-    // Keep both names and all image handles alive across a classic interval.
-    u32 change = theme_generation + 1;
-    u32 flags = active ? theme_flags : theme_flags & ~3u;
-    char16_t first = active ? theme_initial : 0;
-    if (pwrite(theme_data->fd, &change, 4, 4) != 4 ||
-        pwrite(theme_control->fd, &change, 4, 0x410) != 4 ||
-        pwrite(theme_data->fd, &flags, 4, 0) != 4 ||
-        pwrite(theme_control->fd, &first, 2, 0) != 2) return false;
-    theme_generation = change;
-    theme_active = active;
-    if (colors) user_table->set_colors(mode, system_dark, accent);
-    user_table->set_theme_hook(active);
+    if (mode == user_table->color_mode() && system_dark == user_table->system_dark()) return;
+    user_table->set_colors(mode, system_dark, accent);
+    // Keep the style mapped for high-contrast-aware applications, but do
+    // not install the Aero non-client hook over classic caption colors.
+    user_table->set_theme_hook(theme_hook_owner && mode != ColorMode::HighContrast);
     resolve_frame();
-    notify_theme(colors, true);
-    return true;
+    notify_theme(true, true);
 }
 
 void NtSession::set_accent(u32 value, bool frame) {

@@ -275,6 +275,18 @@ static void watch_dpi(void) {
     ExitProcess(0);
 }
 
+static void preference(BOOL contrast, DWORD value) {
+    HANDLE key;
+    CHECK(!RegCreateKeyExW((HANDLE)(long long)-2147483647, contrast ?
+        L"Control Panel\\Accessibility\\High Contrast" :
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, 0, 0, 2, 0, &key, 0));
+    if (contrast) {
+        WORD flags[] = {'0' + value, 0};
+        CHECK(!RegSetValueExW(key, L"Flags", 0, 1, flags, sizeof(flags)));
+    } else CHECK(!RegSetValueExW(key, L"AppsUseLightTheme", 0, 4, &value, sizeof(value)));
+    CHECK(!RegCloseKey(key));
+}
+
 static void signal_event(const char* name) {
     HANDLE event = OpenEventA(2 /* EVENT_MODIFY_STATE */, 0, name);
     CHECK(event && SetEvent(event) && CloseHandle(event));
@@ -307,12 +319,18 @@ static void watch(void) {
             draw_buttons(theme);
             test_out("restored\n");
         } else {
-            CHECK(!IsThemeActive() && !OpenThemeData(0, L"Button"));
-            theme = 0;
-            test_out("classic\n");
+            // High contrast changes the palette, not the existence of the
+            // Win11 visual style. This client supports themed high contrast.
+            struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
+            CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0) && (hc.flags & 1));
+            CHECK(IsThemeActive() && GetSysColor(5) == 0);
+            theme = OpenThemeData(0, L"Button");
+            CHECK(theme);
+            test_out("high contrast\n");
         }
     }
-    // Keep the stopped session alive for fresh classic clients.
+    CHECK(CloseThemeData(theme) == 0);
+    // Check new clients while the desktop is still in high contrast.
     CHECK(WaitForSingleObject(done, 120000) == 0 && CloseHandle(done));
     CHECK(DestroyWindow(parent));
     ExitProcess(0);
@@ -513,7 +531,7 @@ static void watch_colors(void) {
         }
         struct { DWORD size, flags; WORD* scheme; } hc = {sizeof(hc)};
         CHECK(SystemParametersInfoW(0x42, sizeof(hc), &hc, 0));
-        CHECK((hc.flags & 1) == (step == 1) && !!IsThemeActive() == (step != 1));
+        CHECK((hc.flags & 1) == (step == 1) && IsThemeActive());
         CHECK(dark_attribute(hwnd));
         CHECK(GetSysColor(5) == colors[step] && GetSysColorBrush(5) == brush);
         Bounds rect = {0, 0, 1, 1};
@@ -547,12 +565,10 @@ void mainCRTStartup(void) {
         ExitProcess(0);
     }
     if (!lstrcmpA(arg, "--app-preference")) app_preference();
-    if (!lstrcmpA(arg, "--signal-classic")) signal_event("Local\\ntemu.theme.classic");
-    if (!lstrcmpA(arg, "--signal-aero")) signal_event("Local\\ntemu.theme.aero");
-    if (!lstrcmpA(arg, "--signal-stop")) signal_event("Local\\ntemu.theme.stop");
-    if (!lstrcmpA(arg, "--signal-light")) signal_event("Local\\ntemu.theme.light");
-    if (!lstrcmpA(arg, "--signal-high-contrast")) signal_event("Local\\ntemu.theme.high-contrast");
-    if (!lstrcmpA(arg, "--signal-dark")) signal_event("Local\\ntemu.theme.dark");
+    if (!lstrcmpA(arg, "--contrast-on")) { preference(1, 1); ExitProcess(0); }
+    if (!lstrcmpA(arg, "--contrast-off")) { preference(1, 0); ExitProcess(0); }
+    if (!lstrcmpA(arg, "--set-light")) { preference(0, 1); ExitProcess(0); }
+    if (!lstrcmpA(arg, "--set-dark")) { preference(0, 0); preference(1, 0); ExitProcess(0); }
     if (!lstrcmpA(arg, "--finish")) signal_event("Local\\ntemu.user_theme.finish");
     if (!lstrcmpA(arg, "--watch")) watch();
     if (!lstrcmpA(arg, "--watch-dpi")) watch_dpi();
