@@ -75,6 +75,9 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         if (handled) {
             if (!nt::ok(cs)) return cs;
             init_file_wait(*cf);
+            // ConDrv receives the requested mask; the handle table stores
+            // concrete grants so DuplicateHandle can narrow them correctly.
+            duplicate_access(ObjType::File, 0x1f01ff, access);
             *gp<u64>(handle_out) = handles().insert(cf, access, handle_attributes(attrs));
             put_iosb(iosb, st::SUCCESS, FILE_OPENED);
             return st::SUCCESS;
