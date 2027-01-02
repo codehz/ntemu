@@ -5,6 +5,7 @@
 
 #include "cm_rpc.hpp"
 #include "fs.hpp"
+#include "log.hpp"
 #include "object.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
@@ -40,7 +41,7 @@ NTSTATUS attributes(u64 addr, u64& root, std::u16string& name) {
     return st::SUCCESS;
 }
 
-NTSTATUS file_path(u64 addr, std::u16string& host, bool create = false) {
+NTSTATUS file_path(u64 addr, std::u16string& host, bool create = false, u32* missing = nullptr) {
     u64 root;
     std::u16string name;
     auto s = attributes(addr, root, name);
@@ -58,17 +59,25 @@ NTSTATUS file_path(u64 addr, std::u16string& host, bool create = false) {
     if (!ok(s)) return s;
     if (!rp.device.empty() || rp.is_dir || rp.host.empty()) return st::OBJECT_NAME_INVALID;
     if (create && rp.exists) return st::OBJECT_NAME_COLLISION;
-    if (!create && !rp.exists) return st::OBJECT_NAME_NOT_FOUND;
+    if (!create && !rp.exists) {
+        if (!missing) return st::OBJECT_NAME_NOT_FOUND;
+        *missing = 1;
+    }
     host = widen(rp.host);
     return st::SUCCESS;
 }
 
-NTSTATUS mount(Call& c, Command command, u32 flags) {
+NTSTATUS mount(Call& c, Command command, u32 flags, u32 access = 0, u64 out = 0) {
     bool load = command == Command::LoadHive;
-    if (flags & ~(load ? 4u : 1u)) return st::NOT_SUPPORTED;
+    constexpr u32 load_open_handle = 0x800;
+    if (flags & ~(load ? 4u | load_open_handle : 1u)) return st::NOT_SUPPORTED;
+    if (bool(flags & load_open_handle) != bool(out)) return st::INVALID_PARAMETER;
+    if (out && !AddressSpace::get().writable(out, sizeof(u64))) return st::ACCESS_VIOLATION;
+    if (out && !access) return st::INVALID_PARAMETER;
     cm::Request req;
     req.op = command;
     req.options = flags;
+    req.access = out ? access : 0;
     u64 root;
     auto s = attributes(c.arg(0), root, req.name);
     if (!ok(s)) return s;
@@ -77,11 +86,40 @@ NTSTATUS mount(Call& c, Command command, u32 flags) {
         if (!ok(s)) return s;
     }
     if (load) {
-        s = file_path(c.arg(1), req.class_name);
+        // Extended profile mounts may introduce a new classes hive. CM
+        // creates it exclusively; it never truncates an existing file.
+        s = file_path(c.arg(1), req.class_name, false, out ? &req.type : nullptr);
         if (!ok(s)) return s;
     }
     cm::Reply reply;
-    return cm::call(req, reply);
+    s = cm::call(req, reply);
+    LOG_TRACE("[hive] %s %s source=%s flags=%x access=%x status=%08x", load ? "load" : "unload",
+              narrow(req.name).c_str(), narrow(req.class_name).c_str(), flags, access, s);
+    if (ok(s) && out) {
+        auto key = std::make_shared<Key>();
+        key->server_obj = reply.object;
+        key->name = std::move(reply.key.path);
+        *gp<u64>(out) = handles().insert(key, reply.granted, 0);
+    }
+    return s;
+}
+
+NTSTATUS extended_load(Call& c, u64 trust, u64 token) {
+    if (c.arg(7)) return st::NOT_SUPPORTED;
+    // The trust root and the file-access token are local handles. Neither
+    // grants the caller access to the loaded registry tree.
+    if (trust) {
+        cm::Request key;
+        auto s = key_arg(trust, 1, key);
+        if (!ok(s)) return s;
+    }
+    if (token) {
+        HandleEntry entry;
+        if (!handles().entry(token, entry)) return st::INVALID_HANDLE;
+        if (entry.obj->type != ObjType::Token) return st::OBJECT_TYPE_MISMATCH;
+        if (!(entry.access & 8)) return st::ACCESS_DENIED;
+    }
+    return mount(c, Command::LoadHive, c.arg32(2), c.arg32(5), c.arg(6));
 }
 
 NTSTATUS transfer(Call& c, bool save) {
@@ -124,11 +162,37 @@ NTSTATUS transfer(Call& c, bool save) {
 NTSYS(NtLoadKey) { return mount(c, Command::LoadHive, 0); }
 NTSYS(NtLoadKey2) { return mount(c, Command::LoadHive, c.arg32(2)); }
 NTSYS(NtLoadKeyEx) {
-    if (c.arg(3) || c.arg(4) || c.arg(5) || c.arg(6) || c.arg(7)) return st::NOT_SUPPORTED;
-    return mount(c, Command::LoadHive, c.arg32(2));
+    if (c.arg(4)) return st::NOT_SUPPORTED;
+    return extended_load(c, c.arg(3), 0);
+}
+NTSYS(NtLoadKey3) {
+    // ProfSvc initializes only the low byte of the first ULONG64. The
+    // remaining seven bytes are reserved, not part of the parameter type.
+    struct Parameter { u8 type, reserved[7]; u64 handle; };
+    static_assert(sizeof(Parameter) == 16 && offsetof(Parameter, handle) == 8);
+    const auto count = c.arg32(4);
+    if (count > 2) return st::NOT_SUPPORTED;
+    const auto params = c.arg(3);
+    if (count && (params & 7)) return st::INVALID_PARAMETER;
+    if (count && (!params || !AddressSpace::get().readable(params, count * sizeof(Parameter))))
+        return st::ACCESS_VIOLATION;
+    u64 trust = 0, token = 0;
+    u32 seen = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const auto param = gp<const Parameter>(params)[i];
+        if (param.type != 1 && param.type != 3) return st::NOT_SUPPORTED;
+        if (seen & (1u << param.type)) return st::INVALID_PARAMETER;
+        seen |= 1u << param.type;
+        (param.type == 1 ? trust : token) = param.handle;
+    }
+    return extended_load(c, trust, token);
 }
 NTSYS(NtUnloadKey) { return mount(c, Command::UnloadHive, 0); }
 NTSYS(NtUnloadKey2) { return mount(c, Command::UnloadHive, c.arg32(1)); }
+NTSYS(NtUnloadKeyEx) {
+    if (c.arg(1)) return st::NOT_SUPPORTED;
+    return mount(c, Command::UnloadHive, 0);
+}
 NTSYS(NtSaveKey) { return transfer(c, true); }
 NTSYS(NtSaveKeyEx) {
     if (c.arg32(2) != 2) return st::NOT_SUPPORTED;  // REG_LATEST_FORMAT

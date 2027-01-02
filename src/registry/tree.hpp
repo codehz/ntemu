@@ -14,6 +14,8 @@ struct Delta {
     u64 parent = 0, time = 0;
     std::u16string name, cls;
     bool deleted = false, transient = false, link = false;
+    // Dynamic hives use session handles even for nonvolatile keys.
+    u64 mount_root = 0;
     bool mounted = false;
     std::vector<u8> security;
     std::u16string target;
@@ -27,6 +29,7 @@ struct Batch {
     u64 next = 0;
     u64 notify = 0;
     u32 mask = 0;
+    std::string source_identity;
 };
 
 class Tree {

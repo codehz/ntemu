@@ -127,6 +127,11 @@ NTSTATUS HiveView::mount(const std::string& path) {
     std::swap(file_, next.file_);
     std::swap(root_, next.root_);
     bin_ends_.swap(next.bin_ends_);
+    // Bind the overlay to the file actually mapped, not a mount name or a
+    // path that can be reused for a different profile.
+    source_identity_ = std::to_string(info.st_dev) + "-" + std::to_string(info.st_ino) + "-" +
+                       std::to_string(info.st_size) + "-" + std::to_string(info.st_mtim.tv_sec) +
+                       "-" + std::to_string(info.st_mtim.tv_nsec);
     return st::SUCCESS;
 }
 

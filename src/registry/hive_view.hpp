@@ -37,6 +37,7 @@ public:
 
     NTSTATUS mount(const std::string& path);
     u32 root() const { return root_; }
+    const std::string& source_identity() const { return source_identity_; }
     NTSTATUS key(u32 offset, HiveKey& out) const;
     NTSTATUS child(u32 parent, u32 index, u32& offset) const;
     NTSTATUS find_child(u32 parent, NameView name, u32& offset) const;
@@ -54,6 +55,7 @@ private:
 
     const Names& names_;
     Bytes file_;
+    std::string source_identity_;
     std::vector<u32> bin_ends_;
     u32 root_ = 0xffffffffu;
 };

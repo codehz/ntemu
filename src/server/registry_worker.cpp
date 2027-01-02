@@ -349,7 +349,8 @@ void RegistryWorker::complete(Server& srv) {
             auto tx = std::make_shared<ServerTransaction>(*this, result.object);
             result.object = srv.ss.add_object(tx);
             srv.ss.acquire(conn.pid, result.object);
-        } else if (ok(job.status) && opens_key(job.request.op)) {
+        } else if (ok(job.status) && (opens_key(job.request.op) ||
+                   (job.request.op == Command::LoadHive && job.request.access))) {
             auto key = std::make_shared<ServerKey>(*this, result.key);
             key->transaction = std::move(job.transaction);
             key->view = job.request.access & 0x300;

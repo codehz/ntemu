@@ -19,7 +19,7 @@
 namespace nt {
 namespace {
 using cm::Command;
-constexpr u32 query_value = 1, set_value = 2, create_subkey = 4, enumerate = 8, notify = 16;
+constexpr u32 query_value = 1, set_value = 2, enumerate = 8, notify = 16;
 constexpr u32 delete_access = 0x10000;
 
 NTSTATUS key_ref(u64 handle, u32 rights, cm::Request& req, std::shared_ptr<Key>* key = nullptr,
@@ -76,16 +76,11 @@ NTSTATUS open_key(Call& c, Command op, u32 options, int transaction_arg = 0) {
     }
     std::shared_ptr<Key> parent;
     if (oa.RootDirectory) {
-        u32 access;
-        s = key_ref(oa.RootDirectory, 0, req, &parent, &access);
+        // A root handle supplies the namespace, not the authorization for
+        // creating a new child. CM checks the actual parent's DACL against
+        // the effective subject after resolving the relative path.
+        s = key_ref(oa.RootDirectory, 0, req, &parent);
         if (!ok(s)) return s;
-        // A create-or-open needs KEY_CREATE_SUB_KEY only for a new child.
-        // A restricted handle can still open an existing child under its own ACL.
-        if (create && !req.name.empty() && !(access & create_subkey)) {
-            if (options & cm::kCreateLink) return st::ACCESS_DENIED;
-            req.op = Command::Open;
-            req.options &= ~cm::kCreateVolatile;
-        }
     } else if (req.name.empty()) {
         return st::OBJECT_NAME_INVALID;
     }
@@ -100,8 +95,6 @@ NTSTATUS open_key(Call& c, Command op, u32 options, int transaction_arg = 0) {
     cm::Reply reply;
     std::shared_ptr<Key> key;
     s = roots::open(req, parent.get(), reply, key);
-    if (create && req.op == Command::Open && (s == st::OBJECT_PATH_NOT_FOUND || s == st::OBJECT_NAME_NOT_FOUND))
-        return st::ACCESS_DENIED;
     // NtOpenKey relative to an existing key reports a missing subkey even
     // when several components are absent. Crypt32 probes optional physical
     // stores this way and treats ERROR_PATH_NOT_FOUND as a fatal error.

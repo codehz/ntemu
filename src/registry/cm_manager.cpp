@@ -1,5 +1,6 @@
 #include "cm_manager.hpp"
 #include "hive_io.hpp"
+#include "key_security.hpp"
 #include "overlay_codec.hpp"
 #include "store.hpp"
 
@@ -18,6 +19,30 @@ namespace nt::cm {
 struct Manager::State {
     Tree tree;
     Store store;
+    std::string storage;
+    std::map<u64, Store> mounts;
+
+    NTSTATUS attach(Batch& batch, const Request& req, Reply& out) {
+        auto root = out.key.id;
+        const auto& source = batch.source_identity;
+        auto it = mounts.try_emplace(root).first;
+        auto status = it->second.open(storage + "/hive-" + source,
+            {reinterpret_cast<const u8*>(source.data()), source.size()},
+            [&](std::span<const u8> bytes, bool) { return replay_mount(bytes, batch, root); });
+        if (ok(status) && req.access)
+            status = key_access(batch.changes.at(root).security, req.access, out.granted, req.subject);
+        if (!ok(status)) mounts.erase(it);
+        return status;
+    }
+
+    NTSTATUS flush() {
+        auto status = store.flush();
+        for (auto& [root, journal] : mounts) {
+            auto result = journal.flush();
+            if (!ok(result)) status = result;
+        }
+        return status;
+    }
     struct Change { u64 key; u32 mask; u64 deleted; };
     struct Transaction {
         std::u16string name;
@@ -74,15 +99,28 @@ struct Manager::State {
     NTSTATUS publish(Batch& batch, bool durable) {
         if (batch.changes.empty()) return st::SUCCESS;
         if (durable) {
+            // A transaction cannot be committed atomically across journals.
+            std::optional<u64> owner;
             for (const auto& [id, delta] : batch.changes) {
-                if (delta.transient || (id >> 62) == 2) continue;
-                if (store.needs_checkpoint()) {
-                    auto status = store.checkpoint(encode_overlay(tree.state(), tree.next()));
+                if (delta.transient) continue;
+                if (owner && *owner != delta.mount_root) return st::NOT_SUPPORTED;
+                owner = delta.mount_root;
+            }
+            if (owner) {
+                auto root = *owner;
+                auto& journal = root ? mounts.at(root) : store;
+                if (journal.needs_checkpoint()) {
+                    auto next = root ? tree.session() : tree.next();
+                    auto status = journal.checkpoint(encode_overlay(tree.state(), next, root));
                     if (!ok(status)) return status;
                 }
-                auto status = store.append(encode_overlay(batch.changes, batch.next));
+                auto next = batch.next;
+                if (root) {
+                    next = tree.session();
+                    if (batch.changes.rbegin()->first >= next) next = batch.changes.rbegin()->first + 1;
+                }
+                auto status = journal.append(encode_overlay(batch.changes, next, root, &tree.state()));
                 if (!ok(status)) return status;
-                break;
             }
         }
         tree.apply(batch);
@@ -160,7 +198,7 @@ struct Manager::State {
                 }
             }
             return st::SUCCESS;
-        case Command::Flush: return store.flush();
+        case Command::Flush: return flush();
         case Command::LoadHive:
         case Command::UnloadHive:
         case Command::SaveHive:
@@ -189,16 +227,26 @@ struct Manager::State {
                 if (hive && !watches.empty()) {
                     for (const auto& [id, d] : batch.changes) if (d.deleted) removed.push_back(id);
                 }
-                status = publish(batch, !hive || req.op == Command::RestoreHive);
+                if (req.op == Command::LoadHive) {
+                    status = attach(batch, req, out);
+                    if (!ok(status)) return status;
+                } else if (req.op == Command::UnloadHive) {
+                    auto root = out.key.id;
+                    status = mounts.at(root).flush();
+                    if (!ok(status)) return status;
+                    mounts.erase(root);
+                }
+                status = publish(batch, req.op != Command::LoadHive && req.op != Command::UnloadHive);
                 if (!ok(status)) return status;
                 for (auto id : removed) notify(0, 0, id);
                 notify(change.key, change.mask, change.deleted);
             }
         }
-        if (req.op == Command::Create || req.op == Command::Rename) {
+        if (req.op == Command::Create || req.op == Command::Rename ||
+            (req.op == Command::LoadHive && req.access)) {
             Request query;
             query.op = Command::QueryKey;
-            query.key = req.op == Command::Create ? out.key.id : req.key;
+            query.key = req.op == Command::Rename ? req.key : out.key.id;
             bool created = out.created;
             auto granted = out.granted;
             out.key = {};
@@ -299,6 +347,7 @@ NTSTATUS Manager::init(const std::string& root, const std::string& storage) {
     auto& tree = state->tree;
     auto status = tree.init(root);
     if (!ok(status)) return status;
+    state->storage = storage;
     status = state->store.open(storage, tree.identity,
         [&](std::span<const u8> bytes, bool snapshot) -> NTSTATUS {
             if (snapshot && bytes.empty()) return st::SUCCESS;

@@ -72,14 +72,25 @@ struct Reader {
 
 }  // namespace
 
-std::vector<u8> encode_overlay(const Overlay& nodes, u64 next) {
+std::vector<u8> encode_overlay(const Overlay& nodes, u64 next, u64 mount, const Overlay* committed) {
+    // Imported cells are allocated consecutively in deterministic traversal
+    // order. Store offsets from that root, never session IDs or namespace edges.
+    constexpr u64 first = 1ull << 62;
+    auto local = [mount](u64 id) -> u64 { return mount ? first + (id - mount) : id; };
+    auto child = [&](u64 id) -> u64 {
+        if (!mount) return session(id) ? 0 : id;
+        if (!id) return 0;
+        auto it = nodes.find(id);
+        const auto& d = it != nodes.end() ? it->second : committed->at(id);
+        return d.transient ? 0 : local(id);
+    };
     Writer w;
     w.number(version);
-    w.number(next);
+    w.number(local(next));
     for (const auto& [id, d] : nodes) {
-        if (session(id) || d.transient) continue;
-        w.number(id);
-        w.number(d.parent);
+        if (d.transient || d.mount_root != mount || (!mount && session(id))) continue;
+        w.number(local(id));
+        w.number<u64>(id == mount ? 0 : local(d.parent));
         w.number(d.time);
         w.number<u32>(d.deleted | (d.link << 1));
         w.sequence(d.name);
@@ -90,7 +101,7 @@ std::vector<u8> encode_overlay(const Overlay& nodes, u64 next) {
         for (const auto& [name, target] : d.children) {
             w.sequence(name);
             // A volatile replacement may cover a previously hidden native key.
-            w.number<u64>(session(target) ? 0 : target);
+            w.number(child(target));
         }
         w.number<u64>(d.values.size());
         for (const auto& v : d.values) {
@@ -103,6 +114,35 @@ std::vector<u8> encode_overlay(const Overlay& nodes, u64 next) {
         for (const auto& name : d.hidden) w.sequence(name);
     }
     return std::move(w.bytes);
+}
+
+NTSTATUS replay_mount(std::span<const u8> bytes, Batch& load, u64 root) {
+    Batch decoded;
+    auto status = decode_overlay(bytes, decoded);
+    if (!ok(status)) return status;
+    constexpr u64 first = 1ull << 62;
+    if (decoded.next - first >= (3ull << 62) - root) return st::INSUFFICIENT_RESOURCES;
+    auto rebase = [&](u64& id) {
+        if (id < first || id >= decoded.next) return false;
+        id = root + (id - first);
+        return true;
+    };
+    for (auto& [key, d] : decoded.changes) {
+        u64 id = key;
+        if (!rebase(id)) return st::REGISTRY_CORRUPT;
+        if (id == root) {
+            if (d.deleted || d.parent) return st::REGISTRY_CORRUPT;
+            auto& slot = load.changes.at(root);
+            d.name = std::move(slot.name);
+            d.parent = slot.parent;
+            d.mounted = true;
+        } else if (!rebase(d.parent)) return st::REGISTRY_CORRUPT;
+        for (auto& [name, target] : d.children)
+            if (target && !rebase(target)) return st::REGISTRY_CORRUPT;
+        d.mount_root = root;
+        load.changes.insert_or_assign(id, std::move(d));
+    }
+    return st::SUCCESS;
 }
 
 NTSTATUS decode_overlay(std::span<const u8> bytes, Batch& batch) {

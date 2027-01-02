@@ -2,6 +2,8 @@
 #include "key_security.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -107,8 +109,12 @@ public:
 
 NTSTATUS backup(const std::u16string& path, const std::vector<u8>& image) {
     if (path.empty() || path.find(u'\0') != path.npos) return st::OBJECT_NAME_INVALID;
-    int fd = ::open(narrow(path).c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
-    if (fd < 0) return errno == EEXIST ? st::OBJECT_NAME_COLLISION : st::REGISTRY_IO_FAILED;
+    // Publish only a complete image. mkostemp uses O_EXCL; RENAME_NOREPLACE
+    // keeps a concurrently created destination intact, including symlinks.
+    const auto destination = narrow(path);
+    auto temporary = destination + ".XXXXXX";
+    int fd = ::mkostemp(temporary.data(), O_CLOEXEC);
+    if (fd < 0) return st::REGISTRY_IO_FAILED;
     size_t done = 0;
     while (done < image.size()) {
         auto n = ::write(fd, image.data() + done, image.size() - done);
@@ -117,7 +123,12 @@ NTSTATUS backup(const std::u16string& path, const std::vector<u8>& image) {
         done += n;
     }
     bool success = done == image.size() && !::fsync(fd);
-    return !::close(fd) && success ? st::SUCCESS : st::REGISTRY_IO_FAILED;
+    if (::close(fd)) success = false;
+    if (success && !::renameat2(AT_FDCWD, temporary.c_str(), AT_FDCWD,
+                                destination.c_str(), RENAME_NOREPLACE)) return st::SUCCESS;
+    auto status = success && errno == EEXIST ? st::OBJECT_NAME_COLLISION : st::REGISTRY_IO_FAILED;
+    ::unlink(temporary.c_str());
+    return status;
 }
 }  // namespace
 
@@ -132,7 +143,12 @@ NTSTATUS HiveIO::save(Tree& tree, u64 id, std::vector<u8>& result) {
         s = tree.index(key, idx);
         if (!ok(s)) return s;
         const auto& m = idx->meta;
-        if (m.subkeys > 65535 || d->name.size() > 32767 || d->cls.size() > 32767)
+        auto persistent = [&](u64 child) {
+            auto it = tree.nodes_.find(child);
+            return it == tree.nodes_.end() || (!it->second.transient && !it->second.mounted);
+        };
+        const auto count = std::count_if(idx->children.begin(), idx->children.end(), persistent);
+        if (count > 65535 || d->name.size() > 32767 || d->cls.size() > 32767)
             return st::NOT_SUPPORTED;
         std::vector<u8> sd;
         if (d->security.empty()) {
@@ -141,13 +157,13 @@ NTSTATUS HiveIO::save(Tree& tree, u64 id, std::vector<u8>& result) {
         }
         const auto& security = sd.empty() ? d->security : sd;
         if (!img.room(192 + security.size() + 2 * (d->name.size() + d->cls.size()) +
-                      4 * (idx->children.size() + idx->values.size()))) return st::INSUFFICIENT_RESOURCES;
+                      4 * (count + idx->values.size()))) return st::INSUFFICIENT_RESOURCES;
         nk = img.cell(76 + d->name.size() * 2);
         img.copy(nk, 0, "nk", 2);
         img.word(nk, 2, (parent == nil ? 12 : 0) | (d->link ? 16 : 0));
         img.copy(nk, 4, &d->time, 8);
         img.put(nk, 16, parent);
-        img.put(nk, 20, m.subkeys);
+        img.put(nk, 20, count);
         img.put(nk, 32, nil);
         img.put(nk, 36, m.values);
         img.put(nk, 44, img.security(security));
@@ -170,16 +186,18 @@ NTSTATUS HiveIO::save(Tree& tree, u64 id, std::vector<u8>& result) {
                 return st::INSUFFICIENT_RESOURCES;
             img.put(values, i * 4, img.value(v));
         }
-        u32 children = m.subkeys ? img.cell(4 + m.subkeys * 4) : nil;
+        u32 children = count ? img.cell(4 + count * 4) : nil;
         img.put(nk, 28, children);
-        if (m.subkeys) {
+        if (count) {
             img.copy(children, 0, "li", 2);
-            img.word(children, 2, m.subkeys);
-            for (u32 i = 0; i < m.subkeys; ++i) {
+            img.word(children, 2, count);
+            u32 i = 0;
+            for (auto id : idx->children) {
+                if (!persistent(id)) continue;
                 u32 child;
-                s = self(self, idx->children[i], nk, depth + 1, child);
+                s = self(self, id, nk, depth + 1, child);
                 if (!ok(s)) return s;
-                img.put(children, 4 + i * 4, child);
+                img.put(children, 4 + i++ * 4, child);
             }
         }
         return st::SUCCESS;
@@ -212,6 +230,7 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
         Request create;
         create.op = Command::Create;
         create.subject = req.subject;
+        create.access = req.access;
         create.key = req.key;
         create.name = req.name;
         create.options = kCreateVolatile;
@@ -221,7 +240,10 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
         root = reply.key.id;
         ++next_session;
         auto& d = batch.changes.at(root);
-        if (batch.changes.at(d.parent).transient) return st::NOT_SUPPORTED;
+        const auto& parent = batch.changes.at(d.parent);
+        if (parent.transient || parent.mount_root) return st::NOT_SUPPORTED;
+        d.mount_root = root;
+        d.transient = false;
         d.mounted = true;
     } else {
         if (unload) {
@@ -247,9 +269,11 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
             removed.name = old->name;
             removed.parent = old->parent;
             removed.transient = old->transient;
+            removed.mount_root = old->mount_root;
             removed.deleted = true;
         }
         if (unload) {
+            reply.key.id = root;
             const Delta* parent;
             s = tree.node(d->parent, parent);
             if (!ok(s)) return s;
@@ -269,7 +293,20 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
         return st::OBJECT_NAME_INVALID;
     HiveView view(tree.names_);
     auto s = view.mount(narrow(req.class_name));
+    if (load && req.type == 1 && s == st::OBJECT_NAME_NOT_FOUND) {
+        // Serialize the provisional root, including its inherited descriptor,
+        // without publishing anything in the live tree. Never truncate a file.
+        Tree empty;
+        empty.nodes_.emplace(root, batch.changes.at(root));
+        std::vector<u8> image;
+        s = save(empty, root, image);
+        if (!ok(s)) return s;
+        s = backup(req.class_name, image);
+        if (!ok(s)) return s;
+        s = view.mount(narrow(req.class_name));
+    }
     if (!ok(s)) return s;
+    if (load) batch.source_identity = view.source_identity();
     std::set<u32> visited;
     size_t budget = image_limit;
     auto read = [&](auto&& self, u32 offset, u64 id, u32 depth) -> NTSTATUS {
@@ -321,12 +358,13 @@ NTSTATUS HiveIO::prepare(Tree& tree, const Request& req, Batch& batch, Reply& re
             u32 child;
             status = view.child(offset, i, child);
             if (!ok(status)) return status;
-            auto& next = dst.transient ? next_session : batch.next;
+            auto& next = (dst.transient || dst.mount_root) ? next_session : batch.next;
             if ((next >> 62) != ((next + 1) >> 62)) return st::INSUFFICIENT_RESOURCES;
             u64 child_id = next++;
             auto& node = batch.changes[child_id];
             node.parent = id;
             node.transient = dst.transient;
+            node.mount_root = dst.mount_root;
             status = self(self, child, child_id, depth + 1);
             if (!ok(status)) return status;
             if (!dst.children.emplace(tree.fold(node.name), child_id).second) return st::REGISTRY_CORRUPT;

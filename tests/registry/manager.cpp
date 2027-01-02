@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <csignal>
+#include <sys/resource.h>
 
 namespace fs = std::filesystem;
 using namespace nt;
@@ -45,12 +48,89 @@ static void legacy_overlay() {
     CHECK(decode_overlay(std::span(record).first(sizeof(record) - 1), b) == st::REGISTRY_CORRUPT);
 }
 
+static void dynamic_hive(const fs::path& base, const fs::path& dir) {
+    const auto file = dir / "profile.dat";
+    const auto storage = dir / "state";
+    Request load;
+    load.op = Command::LoadHive;
+    load.name = u"\\Registry\\User\\FirstMount";
+    load.class_name = file.u16string();
+    load.type = 1;
+    load.options = 0x800;
+    load.access = 1;
+    Reply out;
+    Request value;
+    value.op = Command::SetValue;
+    value.type = 3;
+    value.name = u"payload";
+    value.data.resize(256 * 1024, 42);
+    auto contents = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    std::string original;
+    {
+        Manager manager;
+        CHECK(ok(manager.init(base, storage)));
+        CHECK(ok(manager.execute(load, out)) && out.granted == 1 && out.key.name == u"FirstMount");
+        auto root = out.key.id;
+        original = contents();
+        CHECK(original.starts_with("regf"));
+        load.type = 0;
+        auto other = load;
+        other.name = u"\\Registry\\User\\OtherMount";
+        CHECK(manager.execute(other, out) == st::SHARING_VIOLATION);
+        auto temporary = run(manager, Command::Create, root, u"temporary", kCreateVolatile).key.id;
+        run(manager, Command::Create, temporary, u"child", 0, st::CHILD_MUST_BE_VOLATILE);
+        value.key = run(manager, Command::Create, root, u"child").key.id;
+        for (u8 i = 0; i < 19; ++i) {
+            value.data.front() = i;
+            CHECK(ok(manager.execute(value, out)));
+        }
+        run(manager, Command::Rename, value.key, u"saved");
+        run(manager, Command::UnloadHive, 0, load.name);
+        run(manager, Command::QueryKey, root, {}, 0, st::KEY_DELETED);
+        CHECK(ok(manager.execute(other, out)) && out.key.name == u"OtherMount" && out.key.id != root);
+        root = out.key.id;
+        run(manager, Command::Open, root, u"temporary", 0, st::OBJECT_NAME_NOT_FOUND);
+        auto id = run(manager, Command::Open, root, u"saved").key.id;
+        CHECK(run(manager, Command::QueryValue, id, value.name).values.at(0).data == value.data);
+        run(manager, Command::Create, root, u"cold");
+        run(manager, Command::Flush, root);
+    }
+    {
+        Manager manager;
+        CHECK(ok(manager.init(base, storage)));
+        run(manager, Command::Open, 0, load.name, 0, st::OBJECT_NAME_NOT_FOUND);
+        CHECK(ok(manager.execute(load, out)));
+        auto root = out.key.id;
+        run(manager, Command::Open, root, u"cold");
+        run(manager, Command::Open, root, u"temporary", 0, st::OBJECT_NAME_NOT_FOUND);
+        auto id = run(manager, Command::Open, root, u"saved").key.id;
+        CHECK(run(manager, Command::QueryValue, id, value.name).values.at(0).data == value.data);
+        // Force append failure without modifying the source or relying on permissions.
+        struct rlimit limit{};
+        CHECK(!getrlimit(RLIMIT_FSIZE, &limit));
+        auto blocked = limit;
+        blocked.rlim_cur = 0;
+        auto previous = std::signal(SIGXFSZ, SIG_IGN);
+        CHECK(!setrlimit(RLIMIT_FSIZE, &blocked));
+        run(manager, Command::Delete, id, {}, 0, st::REGISTRY_IO_FAILED);
+        CHECK(!setrlimit(RLIMIT_FSIZE, &limit));
+        std::signal(SIGXFSZ, previous);
+        run(manager, Command::UnloadHive, 0, load.name, 0, st::REGISTRY_IO_FAILED);
+        CHECK(run(manager, Command::Open, root, u"saved").key.id == id);
+    }
+    CHECK(contents() == original);
+}
+
 int main() {
     legacy_overlay();
     const char* source = std::getenv("NTEMU_ROOT");
     auto base = fs::absolute(source && *source ? source : "rootfs");
     char path[] = "/tmp/ntemu-manager-XXXXXX";
     CHECK(mkdtemp(path));
+    dynamic_hive(base, path);
 
     constexpr auto software = u"\\Registry\\Machine\\Software";
     constexpr auto active = u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName";

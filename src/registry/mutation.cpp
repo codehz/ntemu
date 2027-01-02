@@ -58,18 +58,11 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         if (found == st::SUCCESS) return st::OBJECT_NAME_NOT_FOUND;
         if (found != st::OBJECT_NAME_NOT_FOUND) return found;
         bool transient = req.options & kCreateVolatile;
-        if (key->transient && !transient) {
-            const Delta* ancestor = key;
-            while (!ancestor->mounted && ancestor->transient) {
-                status = node(ancestor->parent, ancestor);
-                if (!ok(status)) return status;
-            }
-            if (!ancestor->mounted) return st::CHILD_MUST_BE_VOLATILE;
-            transient = true;
-        }
-        id = transient ? session_ : next_;
+        if (key->transient && !transient) return st::CHILD_MUST_BE_VOLATILE;
+        const bool session = transient || key->mount_root;
+        id = session ? session_ : next_;
         if ((id >> 62) != ((id + 1) >> 62)) return st::INSUFFICIENT_RESOURCES;
-        if (!transient) ++batch.next;
+        if (!session) ++batch.next;
         auto& updated = batch.changes.emplace(parent, *key).first->second;
         updated.children[fold(leaf)] = id;
         auto& created = batch.changes[id];
@@ -83,6 +76,7 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         created.cls = req.class_name;
         created.link = link;
         created.transient = transient;
+        created.mount_root = key->mount_root;
         batch.notify = parent;
         batch.mask = 1;
         out.created = true;
@@ -161,6 +155,7 @@ NTSTATUS Tree::prepare(const Request& req, Batch& batch, Reply& out) {
         tombstone.parent = key->parent;
         tombstone.name = key->name;
         tombstone.transient = key->transient;
+        tombstone.mount_root = key->mount_root;
         tombstone.deleted = true;
     } else {
         if (!valid_leaf(req.name)) return st::OBJECT_NAME_INVALID;
@@ -185,7 +180,8 @@ void Tree::apply(Batch& batch) {
     // nodes, leaving only replacements (now the old images) in the batch.
     for (auto& [id, image] : batch.changes) {
         cache_.erase(id);
-        if (id == session_) ++session_;
+        // Replayed mount-local IDs can have gaps (volatile keys, other mounts).
+        if ((id >> 62) == 2 && id >= session_) session_ = id + 1;
         auto it = nodes_.find(id);
         if (it != nodes_.end()) std::swap(it->second, image);
     }
