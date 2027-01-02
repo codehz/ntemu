@@ -37,6 +37,10 @@ for start, change in [(2, 'demand'), (3, 'disabled'), (4, 'auto'), (2, None)]:
                 # Manual start: UXInit can load Aero without the service.
                 assert result == 'style active', result
                 run(probe)
+        # A working UxTheme hook alone doesn't prove that the nonclient
+        # hit tests and maximized/restored frames use the same style.
+        if start != 4:
+            run(fixture('user_seamless'), '--aero')
         if change:
             run('sc.exe', 'config', 'Themes', 'start=', change)
         # Private runs also wait for SCM rundown. Measure that separately

@@ -608,7 +608,10 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 u64 tid = thread ? static_cast<Thread&>(*obj).tid : 0;
                 if (it == ss.procs.end() || it->second->exited || !it->second->logon || !desktop_logon ||
                     it->second->proc->session_id != ss.sessions.active_console_id ||
-                    it->second->authentication_id != desktop_logon->authentication_id ||
+                    // UXInit publishes the initial style from the supervised
+                    // SYSTEM login client, before user impersonation. Themes
+                    // probes that sender's thread, then its primary token.
+                    (it->second->authentication_id != desktop_logon->authentication_id && !is_logon(pid)) ||
                     !theme_request(conn.pid, pid, tid, &impersonating)) return reply_status(conn, st::ACCESS_DENIED);
                 if (impersonating) return reply_status(conn, st::NOT_SUPPORTED);
                 if (thread) return reply_status(conn, st::NO_TOKEN);
