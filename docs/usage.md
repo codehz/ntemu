@@ -94,7 +94,7 @@ ntemu exec [--profile NAME | --instance DIR] [--cwd WINDOWS_PATH] [--env KEY=VAL
 - `--env KEY=VALUE` 可重复，为本次 Windows 程序设置环境变量。含空格时把整个赋值引起来，如 `--env 'GREETING=hello world'`。它不修改共享运行时的显示、网络或日志配置。
 - `--cwd` 指定 Windows 进程工作目录，默认 `C:\`，不改变宿主查找程序的目录。
 - `PROGRAM` 可以是带盘符的 Windows 路径或现有宿主文件。只写文件名时，宿主当前目录的文件优先，其次是 `C:\Windows\System32` 和 `C:\Windows`。程序名之后的参数都交给程序。
-- 前台 `exec` 等待程序退出，返回退出码的低 8 位。交互终端通过伪终端转发输入、输出和尺寸变化，重定向的流仍可用于管道或文件。`--detach` 在启动确认后返回，不等待程序退出，标准流接到 `/dev/null`。
+- 前台 `exec` 等待程序退出，返回退出码的低 8 位。交互终端通过伪终端和原版 `conhost.exe` 的 VT 接口转发输入、输出和尺寸变化。重定向只改变相应的标准流，不决定进程是否附着控制台；程序仍可用 `CONIN$`、`CONOUT$` 访问已附着的控制台。`--detach` 在启动确认后返回，不等待程序退出，标准流接到 `/dev/null`。
 - `--log` 级别：`0` 静默，`1` 信息，`2` 跟踪调用、返回值和调用模块，`3` 增加对象、文件与内存细节。默认查看运行时的标准错误（`run` 在当前终端）；`exec --trace FILE` 把 guest 日志写入文件，不要只重定向 CLI 的标准错误。
 
 ## 命名配置
@@ -144,7 +144,7 @@ log_level = 1
 | `display` | `backend`：`auto`、`headless`、`x11`、`wayland`；`headless_dpi`：96–480；`clipboard`：`disabled` 或 `bidirectional`（同时设置 X11 和 Wayland）；`host_drag`：`true` 或 `false` |
 | `desktop` | `frame`：`basic` 或 `composited`；`color_mode`：`light`、`dark` 或 `high-contrast` |
 | `network` | `proxy`：`desktop`（GIO）、`direct` 或 `http://` 代理地址；`trust`：`system` 或 CA 包绝对路径 |
-| `console` | `terminal`：非空终端命令字符串 |
+| `console` | `terminal`：新建独立控制台时使用的外部终端可执行文件名或路径；不指定时在交互桌面使用原版 `conhost.exe` 窗口。前台终端仍在原处交互，Session 0 或无桌面时不弹窗。 |
 | `diagnostics` | `log_level`：0–3 |
 
 旧配置请删除 `[desktop]` 下的 `theme` 键。视觉样式默认启用；经典模式通过实例内的 [Themes 服务](services.md)设置，不再由宿主环境变量或配置文件控制。

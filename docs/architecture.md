@@ -29,7 +29,9 @@ flowchart TB
 3. `LdrInitializeThunk` 由 Windows 自己执行，负责加载依赖、解析 API Set、调用 DLL 初始化代码。`NtContinue` 恢复上下文，进入 `RtlUserThreadStart`。结构布局和定位加载失败的线索见 [ABI 参考](reference.md)。
 4. 每个 guest 线程都启用 Syscall User Dispatch。Windows 代码执行 `syscall` 时，[陷阱处理器](../src/runtime/trap.cpp)从 `SIGSYS` 的保存现场取参数，[分发器](../src/runtime/syscall.cpp)调用对应入口。普通返回写回 `RAX`；继续执行、异常分发等路径可替换整个上下文。
 
-`NtCreateUserProcess` 创建的子进程附着到同一运行时，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。`\Device\ConDrv` 请求由[控制台子系统](../src/console/)与独立 console host 处理。
+`NtCreateUserProcess` 创建的子进程附着到同一运行时，但重新建立自己的地址空间。普通子进程继承父进程主身份，身份、Session 和是否由 SCM 管理是三件不同的事。只有控制台子系统程序自动创建或继承控制台；图形程序仍可显式申请、附加或重定向。
+
+每个控制台由镜像里的 `Windows\System32\conhost.exe` 处理屏幕、输入编辑、代码页和控制事件。它是同一 Session 中有独立 NT PID 的 PE 进程，不是用户工作负载。运行时实现 [ConDrv 设备](../src/server/condrv.cpp)，在[客户端](../src/console/)和原版宿主之间传递请求、完成状态和缓冲区。控制台文件可随子进程继承；切换活动屏幕不会把先前打开的输出句柄重定向到新屏幕。
 
 ## 状态由谁维护
 
@@ -92,7 +94,7 @@ flowchart TB
 
 **其次区分服务替代与没有实际效果的成功回复。** 缺少完整 Windows 启动环境时，独立宿主可以提供有限服务，但应明确其数据来源和不支持的操作。优先检查以下可观察差异：
 
-- [控制台](../src/console/host.cpp)由独立的 ntemu 宿主而非镜像内的 `conhost.exe` 处理。`SetConsoleWindowInfo` 调整缓冲区的可见区域，不改变宿主终端尺寸；[伪终端回归](../tests/console_tty.py)检查窗口读回、越界失败、绘制裁剪和光标跟随。当前只有一个屏幕缓冲区，`SetActiveScreenBuffer` 和未知请求仍可能未改变状态却返回成功。
+- [控制台](../src/console/)使用镜像内的 `conhost.exe`。前台终端通过 ConPTY 传输 VT 字节流；独立控制台窗口使用 Win32 显示后端。隐藏控制台仍可通过 `CONIN$`、`CONOUT$` 操作。`guest.console_buffers` 检查活动屏幕切换、输入等待和大块读写；[伪终端回归](../tests/console_tty.py)分别检查传统控制台的可见区域和终端的尺寸、绘制、行编辑及控制事件。
 - [CSR](services.md#csr启动期的另一条路径)由每个 Session 按需启动的[原生宿主](../src/host/csr_host.cpp)提供，使用真实 NT PID 和 LPC/ALPC 端口，不运行镜像内的 `csrss.exe`。启动期在应用进程构建激活上下文，显式 `CreateActCtxW` 由 CSR 构建；两条路径共用 [SxS 绑定与编码](../src/memory/sxs.cpp)，不替代 NTDLL 加载器。
 - [网络](network.md)使用原版 Winsock 命名空间提供程序和 Dnscache。显式 PAC 由镜像内的 `pacjsworker.exe` 执行。SSPICLI 通过本地 RPC 向 Session 0 的原版 `lsass.exe` 查询 Schannel、WDigest 等安全包。
 - [用户态服务](services.md)由 Session 0 的原版 `services.exe` 管理。端点映射、本地 COM 解析、自动代理、DNS 和 NSI 由原版 `svchost.exe` 加载服务 DLL；这些不是 ALPC 传输本身的功能。

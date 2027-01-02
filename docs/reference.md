@@ -247,25 +247,22 @@ ntemu 的初始 `CONTEXT` 放在栈顶下方，`Rip = RtlUserThreadStart`、`Rcx
 9. `NtContinue` → `RtlUserThreadStart` → exe 入口 → `ExitProcess` → `NtTerminateProcess`。
    退出途中 ntdll 还会调用 `NtOpenProcessToken`、`NtQueryInformationToken` 等做清理。
 
-### KernelBase 控制台初始化（失败路径的定位）
+### KernelBase 控制台初始化
 
-KernelBase 的 `BaseDllInitialize` 在 `ConsoleHandle` 为 0 / -2 / -3 时调用 `ConsoleInitialize`
-（本镜像 RVA `0xBF41C`，调用点 RVA `0xBECA6`）。其流程：
+进程参数里的 `ConsoleHandle` 不一定是已经打开的连接。启动器可以先创建控制台，传给进程一个 `Reference`，再由 KernelBase 打开 `Connect`。另一路径是由 KernelBase 请求创建宿主（本镜像 `ConsoleInitialize` RVA `0xBF41C`，调用点 RVA `0xBECA6`）：
 
 1. `NtCreateFile(L"\\Device\\ConDrv\\Server", access=0x12019f, disposition=FILE_CREATE, share=7)`
 2. 失败则 `NtSetSystemInformation(0x84, {1}, 4)`，再重复一次
 3. 打开成功后再以 server 句柄为 RootDirectory 打开 `\Reference`
 4. 对 Reference 句柄发 `NtDeviceIoControlFile(IOCTL_LAUNCH_SERVER=0x500037)` 启动 conhost
 
-失败会返回错误，最终 DllMain 返回 FALSE，进程以 `0xC0000142` (`STATUS_DLL_INIT_FAILED`) 结束。
-排查时先区分打开 ConDrv、创建 Reference 和启动 console host 哪一步失败，再看[控制台实现](../src/console/)。
+排查 `STATUS_DLL_INIT_FAILED` (`0xC0000142`) 时，先看启动走了哪条路径，再检查镜像内的 `conhost.exe` 是否能加载、注册输入事件并发出首个 `READ_IO`。宿主已就绪不等于应用已附着；还需检查 `Connect` 的完成状态。`AttachConsole` 找到同 Session 的目标后使用已有宿主，`FreeConsole` 只断开当前进程。详见 [ConDrv 文件接口](../src/console/console.cpp)。
 
 ### 对象路径 RootDirectory 语义
 
 KernelBase 打开 `\Device\ConDrv\Server` 下的 `\Reference` 时，`OBJECT_ATTRIBUTES.ObjectName`
 是 `L"\\Reference"` 且 `RootDirectory = server handle`。对象管理器把这当作相对名字：
-`root_path + name`（即使 name 以 `\` 开头），随后简化重复的 `\`。`src/fs/fs.cpp:object_path`
-已按此处理。对文件对象，`RootDirectory` 指向目录句柄时同样做前缀拼接。
+`root_path + name`（即使 name 以 `\` 开头），随后简化重复的 `\`。对文件对象，`RootDirectory` 指向目录句柄时同样做前缀拼接。
 
 另外 `NtCreateSection` 的 `ObjectAttributes` 可以为 NULL（匿名 section）；此时应返回成功且
 path 为空，不能返回 `STATUS_INVALID_PARAMETER`。
