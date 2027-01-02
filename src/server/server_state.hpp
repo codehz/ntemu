@@ -351,6 +351,7 @@ struct ProcState {
     u64 initial_tid = 0;
     std::u16string boot_cwd;
     std::u16string desktop_name;
+    std::u16string window_title;
     std::shared_ptr<Object> window_station, default_desktop;
     std::string boot_console;
     u32 boot_console_flags = 0;

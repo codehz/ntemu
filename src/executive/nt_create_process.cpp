@@ -257,17 +257,22 @@ NTSYS(NtCreateUserProcess) {
     std::u16string image = read_pp_ustr(pp, 0x60, normalized);
     std::u16string cmdline = read_pp_ustr(pp, 0x70, normalized);
     std::u16string cwd = read_pp_ustr(pp, 0x38, normalized);
-    std::u16string desktop;
-    auto& vm = AddressSpace::get();
-    if (vm.readable(pp + 0xc0, sizeof(UnicodeString))) {
-        const auto us = *gp<UnicodeString>(pp + 0xc0);
-        if (us.Length & 1 || us.Length > us.MaximumLength || us.Length > 1022) return st::INVALID_PARAMETER;
-        if (us.Length) {
-            u64 addr = us.Buffer + (normalized ? 0 : pp);
-            if (!us.Buffer || !vm.readable(addr, us.Length)) return st::ACCESS_VIOLATION;
-            desktop.assign(gp<const char16_t>(addr), us.Length / 2);
-        }
-    }
+    auto read_startup_string = [&](u32 offset, u32 limit, std::u16string& result) -> NTSTATUS {
+        auto& vm = AddressSpace::get();
+        if (!vm.readable(pp + offset, sizeof(UnicodeString))) return st::SUCCESS;
+        const auto us = *gp<const UnicodeString>(pp + offset);
+        if (us.Length & 1 || us.Length > us.MaximumLength || us.Length > limit) return st::INVALID_PARAMETER;
+        if (!us.Length) return st::SUCCESS;
+        u64 addr = us.Buffer + (normalized ? 0 : pp);
+        if (!us.Buffer || addr < us.Buffer || !vm.readable(addr, us.Length)) return st::ACCESS_VIOLATION;
+        result.assign(gp<const char16_t>(addr), us.Length / 2);
+        return st::SUCCESS;
+    };
+    std::u16string desktop, window_title;
+    auto startup_status = read_startup_string(upp::DesktopInfo, 1022, desktop);
+    if (!ok(startup_status)) return startup_status;
+    startup_status = read_startup_string(upp::WindowTitle, 0xfffc, window_title);
+    if (!ok(startup_status)) return startup_status;
     LOG_TRACE("[process] NtCreateUserProcess flags=%x thread=%x ppflags=%x image=%s cwd=%s ci=%llx",
               process_flags, thread_flags, pp_flags, narrow(image).c_str(), narrow(cwd).c_str(),
               (unsigned long long)ci_ptr);
@@ -433,8 +438,8 @@ NTSYS(NtCreateUserProcess) {
         env_fd = child_environment_fd(env, env_bytes);
         if (env_fd < 0) return st::INSUFFICIENT_RESOURCES;
     }
-    auto ci = client().create_process(image, cmdline, cwd, desktop, create_flags, inherited, child_console_key,
-                                      std_want[0], std_want[1], std_want[2], console_flags, console_group,
+    auto ci = client().create_process(image, cmdline, cwd, desktop, window_title, create_flags, inherited,
+                                      child_console_key, std_want[0], std_want[1], std_want[2], console_flags, console_group,
                                       filter ? &*filter : nullptr, service, env_fd);
     if (env_fd >= 0) ::close(env_fd);
     if (!nt::ok(ci.status)) {

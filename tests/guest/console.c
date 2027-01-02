@@ -5,6 +5,7 @@
 #define NEW_CONSOLE 0x10u
 #define DETACHED 8u
 __declspec(dllimport) DWORD GetConsoleOutputCP(void);
+__declspec(dllimport) DWORD GetConsoleOriginalTitleW(WORD*, DWORD);
 __declspec(dllimport) BOOL SetConsoleOutputCP(DWORD);
 __declspec(dllimport) BOOL GetConsoleMode(HANDLE, DWORD*);
 __declspec(dllimport) DWORD GetCurrentProcessId(void);
@@ -38,6 +39,7 @@ static HANDLE start_image(const char* image, const WORD* role, DWORD flags, HAND
     test_sibling(path, sizeof(path), image);
     test_copy(cmd, path);
     CHECK(SetEnvironmentVariableW(L"CONSOLE_ROLE", role));
+    if (role[0] == 'n') si.lpTitle = "Separate console";
     if (output) {
         si.dwFlags = 0x100; // STARTF_USESTDHANDLES, deliberately leave stdin NULL
         si.hStdOutput = si.hStdError = output;
@@ -99,12 +101,18 @@ void mainCRTStartup(void) {
             members(2);
             CHECK(SetConsoleOutputCP(936));
             break;
-        case 'n':
+        case 'n': {
+            // The original title identifies the console's saved settings, not the executable alone.
+            WORD title[64];
+            const WORD expected[] = L"Separate console";
+            CHECK(GetConsoleOriginalTitleW(title, 64) == sizeof(expected) / sizeof(WORD) - 1);
+            for (unsigned i = 0; i < sizeof(expected) / sizeof(WORD); ++i) CHECK(title[i] == expected[i]);
             CHECK(GetConsoleOutputCP() == 936);
             members(1);
             CHECK(GetConsoleMode(out, &mode));
             CHECK(GetConsoleMode(GetStdHandle((DWORD)-10), &mode));
             break;
+        }
         case 'd':
             CHECK(!GetConsoleOutputCP());
             members(0);

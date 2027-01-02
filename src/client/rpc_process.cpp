@@ -322,18 +322,20 @@ NTSTATUS KernelClient::set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 s
 }
 
 CreateProcessInfo KernelClient::create_process(const std::u16string& image_path, const std::u16string& cmdline,
-                                               const std::u16string& cwd, const std::u16string& desktop, u32 flags,
+                                               const std::u16string& cwd, const std::u16string& desktop,
+                                               const std::u16string& window_title, u32 flags,
                                                const std::vector<InheritedHandle>& inherited,
                                                const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
                                                u32 console_flags, u32 console_group, const ChildFilter* filter,
                                                ServicePrimary primary, int env_fd) {
-    wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, flags, inherited,
+    wire::CreateProcess<true> request{image_path, cmdline, cwd, desktop, window_title, flags, inherited,
         {console_key, wire::Handle{std_in}, wire::Handle{std_out}, wire::Handle{std_err}, console_flags, console_group}, {}};
     if (filter) request.filter = *filter;
     request.primary = primary;
     request.default_dacl = filter ? filter->default_dacl : current_primary_token()->snapshot().default_dacl;
     BufOut body;
     wire::encode(body, request);
+    if (body.b.size() > proto::kMaxPayload) return {.status = st::NAME_TOO_LONG};
     std::span<const u8> bytes;
     int ready_fd = -1;
     call(Op::CreateProcess, body.b, bytes, env_fd, &ready_fd);
@@ -393,6 +395,7 @@ AttachProcessInfo KernelClient::attach_process(u64 pid, u64 auth, const std::str
     out.cmdline = std::move(b.cmdline);
     out.cwd = std::move(b.cwd);
     out.desktop = std::move(b.desktop);
+    out.window_title = std::move(b.window_title);
     out.suspended = b.suspended;
     out.inherited = std::move(b.inherited);
     out.console_key = std::move(b.console.key);

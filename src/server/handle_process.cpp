@@ -815,7 +815,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             bool supplied = in_fd >= 0;
             bool received = supplied && control::receive(in_fd, files, MSG_DONTWAIT);
             close_in_fd();
-            auto& [image, cmdline, cwd, desktop, flags, inh, console, filter, default_dacl, primary] = req;
+            auto& [image, cmdline, cwd, desktop, window_title, flags, inh, console, filter, default_dacl, primary] = req;
             if (default_dacl && !cm::valid_dacl(*default_dacl)) {
                 reply_status(conn, cm::invalid_acl);
                 break;
@@ -982,6 +982,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto ps = std::make_unique<ProcState>();
             ps->proc = p;
             ps->desktop_name = std::move(desktop);
+            ps->window_title = std::move(window_title);
             // A creator's inherited station name is local to its session.
             // Resolve the target's input desktop instead when crossing sessions.
             if (run_as && owner.proc->session_id != p->session_id && ps->desktop_name == owner.desktop_name)
@@ -1186,7 +1187,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                 wire::Pid{ps.parent_pid}, wire::Session{ps.proc->session_id}, wire::Session{ss.sessions.active_console_id},
                 ps.authentication_id,
                 ps.create_time, ps.proc->image_path, ps.proc->command_line, ps.boot_cwd, ps.desktop_name,
-                tit->second->suspended.load() != 0, ps.inherited,
+                ps.window_title, tit->second->suspended.load() != 0, ps.inherited,
                 {ps.boot_console, wire::Handle{ps.boot_std[0]}, wire::Handle{ps.boot_std[1]}, wire::Handle{ps.boot_std[2]},
                  ps.boot_console_flags, ps.boot_console_group}, std::ranges::equal(ps.identity, kLocalSystemSid),
                 service != services.end(), ps.account, ps.logon != nullptr, ps.logon ? *ps.logon : LogonToken{},

@@ -148,6 +148,7 @@ template<bool B = false> struct CreateProcess {
     Field<B, std::u16string> cmdline;
     Field<B, std::u16string> cwd;
     Field<B, std::u16string> desktop;
+    Field<B, std::u16string> window_title;
     u32 flags;
     Field<B, std::vector<InheritedHandle>> inherited;
     Console<B> console;
@@ -160,6 +161,7 @@ template<bool B> inline void encode(BufOut& o, const CreateProcess<B>& r) {
     o.wstr(r.cmdline);
     o.wstr(r.cwd);
     o.wstr(r.desktop);
+    o.wstr(r.window_title);
     o.w32(r.flags);
     encode(o, r.inherited);
     encode(o, r.console);
@@ -187,6 +189,7 @@ inline void decode(BufIn& i, CreateProcess<>& r) {
     r.cmdline = i.rstr();
     r.cwd = i.rstr();
     r.desktop = i.rstr();
+    r.window_title = i.rstr();
     r.flags = i.r32();
     decode(i, r.inherited);
     decode(i, r.console);
@@ -234,6 +237,7 @@ template<bool B = false> struct AttachReply {
     Field<B, std::u16string> cmdline;
     Field<B, std::u16string> cwd;
     Field<B, std::u16string> desktop;
+    Field<B, std::u16string> window_title;
     bool suspended;
     Field<B, std::vector<InheritedHandle>> inherited;
     Console<B> console;
@@ -255,6 +259,7 @@ template<bool B> inline void encode(BufOut& o, const AttachReply<B>& r) {
     o.wstr(r.cmdline);
     o.wstr(r.cwd);
     o.wstr(r.desktop);
+    o.wstr(r.window_title);
     o.w8(r.suspended);
     encode(o, r.inherited);
     encode(o, r.console);
@@ -276,6 +281,7 @@ inline void decode(BufIn& i, AttachReply<>& r) {
     r.cmdline = i.rstr();
     r.cwd = i.rstr();
     r.desktop = i.rstr();
+    r.window_title = i.rstr();
     r.suspended = i.r8() != 0;
     decode(i, r.inherited);
     decode(i, r.console);

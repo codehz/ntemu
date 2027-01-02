@@ -27,6 +27,7 @@ struct BootSpec {
     std::u16string image;    // DOS path (C:\...) or NT path
     std::u16string cmdline;
     std::u16string cwd;
+    std::u16string window_title;
     std::string console_key;  // attach to an existing console host
     u32 console_flags = 0;
     u32 console_group = 0;

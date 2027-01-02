@@ -672,7 +672,9 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
         for (auto& e : env) env_chars += e.size() + 1;
     }
     const std::u16string image_dos = spec.image_fd >= 0 ? spec.image : host_to_dos(g_exe->host_path);
-    u64 pp_extra = env_chars * 2 + (cmdline.size() + image_dos.size() * 3 + cwd.size() + ids.desktop.size() + 32) * 2 + 0x1000;
+    const auto& title = spec.window_title.empty() ? image_dos : spec.window_title;
+    u64 pp_extra = env_chars * 2 + (cmdline.size() + image_dos.size() + title.size() + cwd.size() +
+                                    ids.desktop.size() + 32) * 2 + 0x1000;
     u64 pp = alloc_guest(align_up(upp::Size + pp_extra, 0x1000));
     u64 pool = pp + align_up(upp::Size, 16);
     std::memset(gp<void>(pp), 0, upp::Size);
@@ -690,7 +692,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     put_ustr(pp + upp::DllPath, pool, u"");
     put_ustr(pp + upp::ImagePathName, pool, image_dos);
     put_ustr(pp + upp::CommandLine, pool, cmdline);
-    put_ustr(pp + upp::WindowTitle, pool, image_dos);
+    put_ustr(pp + upp::WindowTitle, pool, title);
     put_ustr(pp + upp::DesktopInfo, pool, ids.desktop);
     put_ustr(pp + upp::ShellInfo, pool, u"");
     {
@@ -813,6 +815,7 @@ static void enter_loader(u64 stack_base, u64 start, u64 param) {
     spec.image = ap.image_path;
     spec.cmdline = ap.cmdline;
     spec.cwd = ap.cwd;
+    spec.window_title = std::move(ap.window_title);
     ids.desktop = std::move(ap.desktop);
     spec.console_key = ap.console_key;
     spec.console_flags = ap.console_flags;

@@ -61,6 +61,7 @@ struct AttachProcessInfo {
     u64 parent_pid = 0, create_time = 0;
     std::u16string image_path, cmdline, cwd;
     std::u16string desktop;
+    std::u16string window_title;
     bool suspended = false;
     bool local_system = false;
     bool managed_service = false;
@@ -290,7 +291,8 @@ public:
     void disconnect();
     NTSTATUS set_thread_info(u64 objid, u64 teb, u64 stack_base, u64 stack_alloc, int* gate_fd = nullptr);
     CreateProcessInfo create_process(const std::u16string& image_path, const std::u16string& cmdline,
-                                     const std::u16string& cwd, const std::u16string& desktop, u32 flags,
+                                     const std::u16string& cwd, const std::u16string& desktop,
+                                     const std::u16string& window_title, u32 flags,
                                      const std::vector<InheritedHandle>& inherited,
                                      const std::string& console_key, u64 std_in, u64 std_out, u64 std_err,
                                      u32 console_flags, u32 console_group, const ChildFilter* filter,
