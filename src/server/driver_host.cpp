@@ -11,7 +11,7 @@ struct Channel {
     bool open() { return !::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends); }
 };
 
-int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int work, int commands) {
+int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int work, int commands, int image_fd) {
     auto exe = companion("ntemu-driver");
     auto id = std::to_string(peer);
     char* args[] = {exe.data(), const_cast<char*>(image), const_cast<char*>(role), peer ? id.data() : nullptr, nullptr};
@@ -23,7 +23,8 @@ int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int 
     if (!error) error = posix_spawn_file_actions_adddup2(&actions, commands, 4);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     if (!error) error = posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
-    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, 5);
+    if (!error && image_fd >= 0) error = posix_spawn_file_actions_adddup2(&actions, image_fd, 5);
+    if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions, image_fd >= 0 ? 6 : 5);
     if (!error) error = ::posix_spawn(&pid, exe.c_str(), &actions, nullptr, args, environ);
     posix_spawn_file_actions_destroy(&actions);
     return error;
@@ -33,13 +34,25 @@ int spawn_driver(pid_t& pid, const char* image, const char* role, u64 peer, int 
 
 DriverHost::~DriverHost() { stop(); }
 
-bool DriverHost::start(const char* image, const char* role, u64 peer) {
+bool DriverHost::start_service(int image_fd, std::u16string_view service) {
+    // The trusted snapshot, not a path resolved from guest data, becomes
+    // fd 5. Send the UTF-16 service name before the first management call.
+    if (!start("/proc/self/fd/5", "--service", 0, image_fd)) return false;
+    ssize_t n;
+    auto bytes = service.size() * sizeof(char16_t);
+    do n = ::send(peer_, service.data(), bytes, MSG_DONTWAIT | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+    if (n == ssize_t(bytes)) return true;
+    stop();
+    return false;
+}
+
+bool DriverHost::start(const char* image, const char* role, u64 peer, int image_fd) {
     if (active()) { errno = EBUSY; return false; }
     Channel work, commands;
     if (!work.open() || !commands.open() || ::fcntl(work.ends[0], F_SETFL, O_NONBLOCK) ||
         !server_.watch_fd(work.ends[0]) || (!peer && !server_.watch_fd(commands.ends[0]))) return false;
     pid_t pid;
-    int error = spawn_driver(pid, image, role, peer, work.ends[1], commands.ends[1]);
+    int error = spawn_driver(pid, image, role, peer, work.ends[1], commands.ends[1], image_fd);
     if (error) {
         errno = error;
         return false;
@@ -119,7 +132,11 @@ bool DriverHost::accept(driver_io::Completion completion) {
         if (!r.id && (r.information || r.output_size)) return false;
         return receive(std::move(completion));
     }
-    if (r.id || r.status != st::SUCCESS) return false;
+    if (r.id) return false;
+    if (r.status != st::SUCCESS) {
+        if (!ok(r.status) && !r.output_size && !r.information) entry_status = r.status;
+        return false;
+    }
     if (!r.information) {
         if (r.output_size) return false;
         sealed_ = true;

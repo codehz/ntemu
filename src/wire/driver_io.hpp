@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 namespace nt::driver_io {
+inline constexpr u32 LoadPrivilege = 1u << 10; // SeLoadDriverPrivilege
+inline constexpr std::u16string_view Services = u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\";
 // Private SOCK_SEQPACKET channel. Only opaque identities and captured bytes
 // cross the process boundary. The device adapter resolves files and embedded
 // handles; no guest pointers are meaningful in the driver process.

@@ -31,7 +31,9 @@ public:
 
 protected:
     // fd 4 belongs to the manager unless handed to an adapter's peer.
-    bool start(const char* image, const char* role = "--managed", u64 peer = 0);
+    bool start(const char* image, const char* role = "--managed", u64 peer = 0, int image_fd = -1);
+    bool start_service(int image_fd, std::u16string_view service);
+    NTSTATUS entry_status = st::INVALID_IMAGE_FORMAT;
     int take_peer() { return std::exchange(peer_, -1); }
     bool arm(bool queued);
     bool ready() const { return sealed_; }

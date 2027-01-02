@@ -67,6 +67,7 @@ add_library(nt_core STATIC
     io/nt_directory.cpp
     io/nt_file.cpp
     io/driver_file.cpp
+    io/nt_driver.cpp
     io/nt_file_control.cpp
     io/nt_file_info.cpp
     io/nt_file_io.cpp

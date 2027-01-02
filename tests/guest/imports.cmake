@@ -3,6 +3,7 @@ foreach(name IN ITEMS seh stack_guard iocp token security namespace lowbox lpc c
 endforeach()
 list(APPEND libs_driver_files libntdll.a)
 list(APPEND libs_driver_manager libntdll.a)
+list(APPEND libs_driver_service libntdll.a)
 list(APPEND libs_driver_raw_condrv libntdll.a)
 list(APPEND libs_system_dlls libntdll.a)
 list(APPEND libs_worker_factory_starvation libntdll.a)

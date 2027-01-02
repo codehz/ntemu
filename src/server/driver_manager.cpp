@@ -5,6 +5,9 @@
 #include "driver_host.hpp"
 #include <deque>
 #include <filesystem>
+#include <sys/mman.h>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
 
 namespace nt::server {
 using DOp = driver_io::Op;
@@ -21,6 +24,7 @@ class DriverManager {
     };
     Server& server;
     std::deque<std::string> images;
+    std::map<std::u16string, driver_io::Fd> trusted;
     std::vector<std::unique_ptr<DriverFiles>> hosts;
     Clock::time_point deadline;
     bool started = false;
@@ -33,6 +37,9 @@ public:
     explicit DriverManager(Server& s);
     ~DriverManager();
     bool boot();
+    void service(Conn& c, BufIn& in);
+    void load(Conn& c, const std::u16string& service, std::u16string image);
+    void monitor(Clock::time_point now, Clock::time_point& wake);
     NTSTATUS update(DriverFiles& host, BufIn& in);
     void detach(DriverFiles& host);
     void disconnect(u64 pid);
@@ -59,6 +66,25 @@ class DriverFiles final : public DriverHost {
     std::map<u64, Job> jobs;
     std::deque<Packet> queue;
     u64 next_id = 1;
+    // Only one lifecycle operation can own a service. A disconnected client
+    // must never deliver its delayed response to another user of that fd.
+    int caller = -1;
+    u64 serial = 0;
+    Clock::time_point expires;
+    bool demand = false, unloading = false, acknowledged = false;
+
+    void wait_for_driver(Conn& c) {
+        caller = c.fd;
+        serial = c.serial;
+        expires = Clock::now() + std::chrono::seconds(5);
+    }
+
+    void complete(NTSTATUS status) {
+        if (caller < 0) return;
+        auto it = server.ss.conns.find(std::exchange(caller, -1));
+        if (it != server.ss.conns.end() && it->second->serial == serial && !it->second->dead)
+            server.reply_status(*it->second, status);
+    }
 
     bool management(int socket) override {
         // One request in flight per driver. The driver can call us from
@@ -75,13 +101,17 @@ class DriverFiles final : public DriverHost {
         return n == sizeof(status);
     }
 
-    bool registered() override { return true; }
+    bool registered() override {
+        complete(st::SUCCESS);
+        return true;
+    }
 
     void lost() override {
         manager.detach(*this);
         queue.clear();
         jobs.clear();
         files.clear();
+        complete(unloading ? (acknowledged ? st::SUCCESS : st::UNSUCCESSFUL) : entry_status);
     }
 
     bool send_one(int socket) override {
@@ -115,6 +145,10 @@ class DriverFiles final : public DriverHost {
 
     bool receive(driver_io::Completion completion) override {
         auto& r = completion.result;
+        if (unloading && !r.id) {
+            acknowledged = r.status == st::SUCCESS && jobs.empty() && files.empty();
+            return false; // detach names and finish the waiting unload
+        }
         auto job = jobs.extract(r.id);
         if (!job) return false;
         auto& j = job.mapped();
@@ -130,6 +164,7 @@ class DriverFiles final : public DriverHost {
             --files.at(j.pin).pins;
             retire(j.pin);
         }
+        if (unloading) drain();
         return arm(!queue.empty());
     }
 
@@ -137,9 +172,48 @@ public:
     DriverFiles(Server& s, DriverManager& m) : DriverHost(s), server(s), manager(m) {}
     using DriverHost::start;
     using DriverHost::ready;
+    bool accepting() const { return ready() && !unloading; }
+
+    bool load(Conn& c, int image, const std::u16string& service) {
+        if (!start_service(image, service)) return false;
+        demand = true;
+        wait_for_driver(c);
+        return true;
+    }
+
+    void unload(Conn& c) {
+        if (!demand) return server.reply_status(c, st::ACCESS_DENIED);
+        if (!accepting()) return server.reply_status(c, st::DEVICE_BUSY);
+        // Last-close is queued asynchronously. Permit its rundown, but not
+        // an outstanding CREATE or a file with any live guest handles.
+        for (const auto& [id, f] : files) if (!f.closing) return server.reply_status(c, st::DEVICE_BUSY);
+        for (const auto& [id, j] : jobs)
+            if (j.work.op == DOp::Create) return server.reply_status(c, st::DEVICE_BUSY);
+        unloading = true;
+        wait_for_driver(c);
+        drain();
+    }
+
+    void drain() {
+        if (unloading && files.empty() && jobs.empty()) {
+            queue.push_back({{}, {}}); // Stop after all relative CLOSEs
+            arm(true);
+        }
+    }
+
+    void monitor(Clock::time_point now, Clock::time_point& wake) {
+        if (caller < 0) return;
+        if (now < expires) {
+            wake = std::min(wake, expires);
+            return;
+        }
+        stop();
+        manager.detach(*this);
+        complete(st::IO_TIMEOUT);
+    }
 
     void request(Conn& c, DOp op, u64 device, BufIn& in, driver_io::Fd fd) {
-        if (!ready()) return server.reply_status(c, st::PIPE_DISCONNECTED);
+        if (!accepting()) return server.reply_status(c, st::PIPE_DISCONNECTED);
         u64 file = in.r64();
         if (op == DOp::Cancel || op == DOp::Close) {
             if (!in.ok || in.at != in.n || fd.value >= 0) return server.reply_status(c, st::INVALID_PARAMETER);
@@ -198,17 +272,53 @@ public:
     }
 };
 
+namespace {
+// Resolve host authorization once, before any Guest can modify a path or
+// its contents. Demand starts always use these immutable image bytes.
+driver_io::Fd snapshot(const std::string& path) {
+    driver_io::Fd input, image;
+    input.value = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    struct stat file{};
+    if (input.value < 0 || ::fstat(input.value, &file) || !S_ISREG(file.st_mode) ||
+        file.st_size <= 0 || file.st_size > (64 << 20)) return {};
+    image.value = ::memfd_create("ntemu-sys", MFD_ALLOW_SEALING | MFD_CLOEXEC | MFD_NOEXEC_SEAL);
+    if (image.value < 0) return {};
+    off_t offset = 0;
+    while (offset < file.st_size) {
+        auto n = ::sendfile(image.value, input.value, &offset, file.st_size - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return {};
+    }
+    if (::fcntl(image.value, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL)) return {};
+    return image;
+}
+} // namespace
+
 DriverManager::DriverManager(Server& s) : server(s) {
     if (auto single = std::getenv("NTEMU_NATIVE_DRIVER"); single && *single) images.emplace_back(single);
-    if (auto list = std::getenv("NTEMU_NATIVE_DRIVERS")) {
+    auto paths = [](const char* variable, auto consume) {
+        auto list = std::getenv(variable);
+        if (!list) return;
         std::string_view paths(list);
         while (!paths.empty()) {
             auto end = paths.find(':');
-            if (end) images.emplace_back(paths.substr(0, end));
+            if (end) consume(std::string(paths.substr(0, end)));
             if (end == paths.npos) break;
             paths.remove_prefix(end + 1);
         }
-    }
+    };
+    paths("NTEMU_NATIVE_DRIVERS", [&](std::string path) { images.push_back(std::move(path)); });
+    paths("NTEMU_DRIVER_ALLOWLIST", [&](const std::string& path) {
+        auto leaf = driver_io::name_key(std::filesystem::path(path).filename().u16string());
+        if (path.front() == '/' && leaf.ends_with(u".SYS") && !trusted.contains(leaf)) {
+            auto image = snapshot(path);
+            if (image.value >= 0) {
+                trusted.emplace(std::move(leaf), std::move(image));
+                return;
+            }
+        }
+        std::fprintf(stderr, "[driver] invalid or duplicate trusted image: %s\n", path.c_str());
+    });
 }
 
 DriverManager::~DriverManager() {
@@ -250,6 +360,50 @@ bool DriverManager::boot() {
     }
     started = true;
     return true;
+}
+
+void DriverManager::service(Conn& c, BufIn& in) {
+    auto unload = in.r8();
+    auto path = in.rstr();
+    constexpr auto root = driver_io::Services;
+    if (!in.ok || in.at != in.n || unload > 1 || !driver_io::valid_name(path) ||
+        path.size() <= root.size() || path.size() > root.size() + 256 ||
+        upcase(path.substr(0, root.size())) != upcase(std::u16string(root)))
+        return server.reply_status(c, st::INVALID_PARAMETER);
+    path.erase(0, root.size());
+    if (path.find_first_of(u"\\/:*?\"<>|") != path.npos || path == u"." || path == u"..")
+        return server.reply_status(c, st::OBJECT_NAME_INVALID);
+    auto it = names.find(driver_io::name_key(u"\\Driver\\" + path));
+    if (unload) {
+        if (it == names.end()) return server.reply_status(c, st::OBJECT_NAME_NOT_FOUND);
+        return it->second.owner->unload(c);
+    }
+    if (it != names.end()) return server.reply_status(c, st::IMAGE_ALREADY_LOADED);
+    if (trusted.empty()) return server.reply_status(c, st::ACCESS_DENIED);
+    server.registry.driver_service(c, std::move(path));
+}
+
+void DriverManager::load(Conn& c, const std::u16string& service, std::u16string image) {
+    auto source = trusted.find(driver_io::name_key(std::move(image)));
+    if (source == trusted.end()) return server.reply_status(c, st::ACCESS_DENIED);
+    auto host = std::make_unique<DriverFiles>(server, *this);
+    // Publishing the driver name serializes concurrent registry completions.
+    auto status = publish(*host, 0, u"\\Driver\\" + service, std::make_shared<Object>(ObjType::Driver));
+    if (!ok(status)) return server.reply_status(c, status == st::OBJECT_NAME_COLLISION ? st::IMAGE_ALREADY_LOADED : status);
+    if (!host->load(c, source->second.value, service)) {
+        detach(*host);
+        return server.reply_status(c, st::DEVICE_NOT_READY);
+    }
+    hosts.push_back(std::move(host));
+}
+
+void DriverManager::monitor(Clock::time_point now, Clock::time_point& wake) {
+    if (!started) return;
+    // Never destroy a host from inside its own dispatch callback.
+    std::erase_if(hosts, [&](auto& host) {
+        host->monitor(now, wake);
+        return !host->active();
+    });
 }
 
 NTSTATUS DriverManager::publish(DriverFiles& host, u64 local, std::u16string path, std::shared_ptr<Object> obj) {
@@ -349,7 +503,7 @@ void DriverManager::lookup(Conn& c, BufIn& in) {
         }
         if (it == names.end()) return server.reply_status(c, st::OBJECT_NAME_NOT_FOUND);
         auto& entry = it->second;
-        if (!entry.owner->ready()) return server.reply_status(c, st::DEVICE_NOT_READY);
+        if (!entry.owner->accepting()) return server.reply_status(c, st::DEVICE_NOT_READY);
         auto& obj = *entry.object;
         path.erase(0, prefix.size());
         if (obj.type == ObjType::SymbolicLink) {
@@ -381,6 +535,17 @@ bool Server::boot_drivers() {
     return drivers->boot();
 }
 
+void Server::monitor_drivers(Clock::time_point now, Clock::time_point& wake) {
+    if (drivers) drivers->monitor(now, wake);
+}
+
+void Server::driver_configured(Conn& c, std::u16string service, NTSTATUS status, std::u16string image) {
+    if (!ok(status)) return reply_status(c, status);
+    auto ps = ss.procs.find(c.pid);
+    if (c.dead || ps == ss.procs.end() || ps->second->exited) return;
+    drivers->load(c, service, std::move(image));
+}
+
 void Server::handle_driver(Conn& c, Op op, BufIn& in, int fd) {
     driver_io::Fd input;
     input.value = fd;
@@ -389,6 +554,14 @@ void Server::handle_driver(Conn& c, Op op, BufIn& in, int fd) {
         (ps->second->logon && ps->second->logon->restrictions.package.active()))
         return reply_status(c, st::ACCESS_DENIED);
     if (!drivers) return reply_status(c, st::OBJECT_NAME_NOT_FOUND);
+    if (op == Op::DriverService) {
+        if (fd >= 0) return reply_status(c, st::INVALID_PARAMETER);
+        const auto& token = ps->second->logon;
+        if (!token || !(token->available_privileges & driver_io::LoadPrivilege))
+            return reply_status(c, st::PRIVILEGE_NOT_HELD);
+        if (token->restrictions.filtered) return reply_status(c, st::ACCESS_DENIED);
+        return drivers->service(c, in);
+    }
     if (op == Op::DriverResolve) {
         if (fd >= 0) return reply_status(c, st::INVALID_PARAMETER);
         return drivers->lookup(c, in);

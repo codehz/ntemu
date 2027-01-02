@@ -86,6 +86,8 @@ enum { Create = 0, Close = 2, Read = 3, Write = 4, Control = 14, Cleanup = 18 };
 enum { DO_BUFFERED_IO = 4, DO_DEVICE_INITIALIZING = 0x80 };
 static Byte data[64 * 1024];
 static Dword used;
+static Word registry_path[128];
+static Word registry_bytes;
 
 static int valid_open(File* file) {
     if (!file->related) return !file->name.length;
@@ -120,6 +122,12 @@ static Dword dispatch(Device* device, Irp* irp) {
         for (Dword i = 0; i < count; ++i) buffer[i] = data[i];
         break;
     case Control:
+        if (stack->parameters.ioctl.code == IOCTL_REGISTRY_PATH) {
+            count = registry_bytes;
+            if (count > stack->parameters.ioctl.output) count = stack->parameters.ioctl.output;
+            for (Dword i = 0; i < count; ++i) buffer[i] = ((Byte*)registry_path)[i];
+            break;
+        }
         if (stack->parameters.ioctl.code == IOCTL_ALIAS_ADD) {
             status = IoCreateSymbolicLink(&dynamic_link, &dynamic_target);
             break;
@@ -153,7 +161,11 @@ static void unload(Driver* driver) {
 }
 
 Dword DriverEntry(Driver* driver, UnicodeString* registry) {
-    (void)registry;
+    // RegistryPath belongs to the caller and is only valid during DriverEntry.
+    if (registry && registry->length <= sizeof(registry_path)) {
+        registry_bytes = registry->length;
+        for (unsigned i = 0; i < registry_bytes / sizeof(Word); ++i) registry_path[i] = registry->text[i];
+    }
     Device* device;
     Dword status = IoCreateDevice(driver, 0, &name, 0x22, 0, 0, &device);
     if (status) return status;

@@ -197,6 +197,7 @@ public:
     NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data);
     bool spawn_console(const std::string& key, proto::ConsoleMode mode, std::string& error);
     proto::BufIn console_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr);
+    NTSTATUS driver_service(bool unload, const std::u16string& path);
     NTSTATUS driver_resolve(const std::u16string& path, u64& device, std::u16string& suffix);
     NTSTATUS driver_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr, u64* id = nullptr);
     NTSTATUS get_console(u64 pid, std::string& key);

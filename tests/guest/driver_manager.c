@@ -2,50 +2,8 @@
 #include "driver/protocol.h"
 
 __declspec(dllimport) HANDLE CreateFileW(const WORD*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
-__declspec(dllimport) DWORD NtOpenSymbolicLinkObject(HANDLE*, DWORD, Attributes*);
-__declspec(dllimport) DWORD NtQuerySymbolicLinkObject(HANDLE, Name*, DWORD*);
 
 #define PIPE_DISCONNECTED 0xc00000b0u
-#define NAME_NOT_FOUND 0xc0000034u
-
-static WORD bytes(const WORD* text) {
-    WORD n = 0;
-    while (text[n]) ++n;
-    return n * sizeof(WORD);
-}
-
-static void check_link(const WORD* path, const WORD* expected) {
-    WORD size = bytes(path);
-    Name name = {size, size + 2, path};
-    Attributes attributes = {sizeof(attributes), 0, &name, 0x40, 0, 0};
-    HANDLE link = 0;
-    DWORD status = NtOpenSymbolicLinkObject(&link, 1, &attributes);
-    if (!expected) {
-        CHECK(status == NAME_NOT_FOUND);
-        return;
-    }
-    CHECK(status == 0 && link);
-    WORD buffer[64];
-    Name target = {0, sizeof(buffer), buffer};
-    DWORD required = 0;
-    CHECK(NtQuerySymbolicLinkObject(link, &target, &required) == 0);
-    CHECK(target.length == bytes(expected) && required == target.length + sizeof(WORD));
-    for (DWORD i = 0; i < required / sizeof(WORD); ++i) CHECK(buffer[i] == expected[i]);
-    CHECK(NtClose(link) == 0);
-}
-
-static void put(HANDLE file, DWORD value) {
-    IoStatus io = {Pending, 0};
-    CHECK(NtWriteFile(file, 0, 0, 0, &io, &value, sizeof(value), 0, 0) == 0);
-    CHECK(io.status == 0 && io.information == sizeof(value));
-}
-
-static void expect(HANDLE file, DWORD expected) {
-    DWORD value = 0;
-    IoStatus io = {Pending, 0};
-    CHECK(NtReadFile(file, 0, 0, 0, &io, &value, sizeof(value), 0, 0) == 0);
-    CHECK(io.status == 0 && io.information == sizeof(value) && value == expected);
-}
 
 static DWORD alias_control(HANDLE file, DWORD code) {
     IoStatus io = {Pending, 0};

@@ -4,6 +4,7 @@
 #include "restrictions_wire.hpp"
 #include "process_start.hpp"
 #include <algorithm>
+#include <cstring>
 #include <latch>
 #include <sys/stat.h>
 
@@ -60,6 +61,65 @@ bool carries_subject(Command op) {
         return false;
     }
 }
+
+NTSTATUS driver_image(const RegValue& value, std::u16string& image) {
+    if ((value.type != 1 && value.type != 2) || value.data.empty() || value.data.size() % 2)
+        return st::INVALID_PARAMETER;
+    std::u16string path(value.data.size() / 2, u'\0');
+    std::memcpy(path.data(), value.data.data(), value.data.size());
+    if (path.back() == u'\0') path.pop_back();
+    if (path.empty() || path.find(u'\0') != path.npos) return st::INVALID_PARAMETER;
+
+    const auto split = path.rfind(u'\\');
+    if (split == path.npos) return st::ACCESS_DENIED;
+    const auto dir = upcase(path.substr(0, split));
+    if (dir != u"SYSTEM32\\DRIVERS" && dir != u"\\SYSTEMROOT\\SYSTEM32\\DRIVERS" &&
+        dir != u"%SYSTEMROOT%\\SYSTEM32\\DRIVERS" && dir != u"C:\\WINDOWS\\SYSTEM32\\DRIVERS" &&
+        dir != u"\\??\\C:\\WINDOWS\\SYSTEM32\\DRIVERS") return st::ACCESS_DENIED;
+    path.erase(0, split + 1);
+    if (path.size() <= 4 || upcase(path.substr(path.size() - 4)) != u".SYS" ||
+        path.find_first_of(u"/:*?\"<>|") != path.npos) return st::ACCESS_DENIED;
+    image = std::move(path);
+    return st::SUCCESS;
+}
+
+NTSTATUS read_driver(cm::Manager& manager, const std::u16string& service, std::u16string& image) {
+    cm::Request req;
+    req.name = u"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" + service;
+    req.subject.system = true;
+    req.subject.integrity = 0x4000;
+    req.access = 1; // KEY_QUERY_VALUE
+    cm::Reply out;
+    auto status = manager.execute(req, out);
+    if (status != st::SUCCESS) return status;
+
+    req.key = out.key.id;
+    req.op = Command::QueryMultiple;
+    req.names = {u"Type", u"Start"};
+    status = manager.execute(req, out);
+    if (status == st::OBJECT_NAME_NOT_FOUND) return st::INVALID_PARAMETER;
+    if (status != st::SUCCESS) return status;
+    u32 type, start;
+    auto dword = [](const RegValue& v, u32& n) {
+        if (v.type != 4 || v.data.size() != sizeof(n)) return false;
+        std::memcpy(&n, v.data.data(), sizeof(n));
+        return true;
+    };
+    if (!dword(out.values[0], type) || !dword(out.values[1], start)) return st::INVALID_PARAMETER;
+    if (type != 1) return st::NOT_SUPPORTED;
+    if (start == 4) return 0xC000036B; // STATUS_DRIVER_BLOCKED
+    if (start > 3) return st::INVALID_PARAMETER;
+
+    req.op = Command::QueryValue;
+    req.name = u"ImagePath";
+    out.values.clear();
+    status = manager.execute(req, out);
+    if (status == st::OBJECT_NAME_NOT_FOUND) {
+        image = service + u".sys";
+        return st::SUCCESS;
+    }
+    return status == st::SUCCESS ? driver_image(out.values.front(), image) : status;
+}
 }  // namespace
 
 bool RegistryWorker::start(const std::string& root, const std::string& dir, TraceState& trace) {
@@ -114,6 +174,14 @@ void RegistryWorker::release_transaction(u64 id) {
     Job job;
     job.request.op = Command::ReleaseTransaction;
     job.request.transaction = id;
+    submit(std::move(job));
+}
+
+void RegistryWorker::driver_service(Conn& conn, std::u16string service) {
+    Job job;
+    job.client = conn.fd;
+    job.serial = conn.serial;
+    job.service = std::move(service);
     submit(std::move(job));
 }
 
@@ -240,7 +308,9 @@ void RegistryWorker::run(cm::Manager& manager, NTSTATUS init_status) {
             job = std::move(pending.front());
             pending.pop_front();
         }
-        job.status = ok(init_status) ? manager.execute(job.request, job.result, job.event) : init_status;
+        if (!ok(init_status)) job.status = init_status;
+        else if (!job.service.empty()) job.status = read_driver(manager, job.service, job.image);
+        else job.status = manager.execute(job.request, job.result, job.event);
         if (job.event >= 0) ::close(job.event);
         if (job.client < 0) continue;
         bool wake;
@@ -272,6 +342,10 @@ void RegistryWorker::complete(Server& srv) {
             continue;
         }
         auto& conn = *it->second;
+        if (!job.service.empty()) {
+            srv.driver_configured(conn, std::move(job.service), job.status, std::move(job.image));
+            continue;
+        }
         auto& result = job.result;
         if (opened_tx) {
             auto tx = std::make_shared<ServerTransaction>(*this, result.object);

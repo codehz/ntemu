@@ -52,6 +52,15 @@ NTEMU_NATIVE_DRIVERS="$PWD/build/tests/driver_files.sys:$PWD/build/tests/driver_
     build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_manager.exe
 ```
 
+`driver.service` 验证按需加载。`NTEMU_DRIVER_ALLOWLIST` 是由 Runtime 启动者指定的可信 `.sys` 绝对路径列表（冒号分隔），与预加载列表独立。Runtime 在启动时按文件名保存只读快照，不从 Guest 可写路径加载代码。仅使用普通文件（单个不超过 64 MiB），替换镜像后需重启 Runtime。
+
+```bash
+NTEMU_DRIVER_ALLOWLIST="$PWD/build/tests/driver_files.sys" \
+    build/ntemu run --ephemeral --root rootfs --log 0 build/tests/driver_service.exe
+```
+
+调用方须启用 `SeLoadDriverPrivilege`，向 `NtLoadDriver` 传入 `\Registry\Machine\System\CurrentControlSet\Services\服务名`。服务配置读取实例注册表的 `Type`（DWORD，1）、`Start`（DWORD，0–3 允许显式加载，4 禁用）及 `ImagePath`（SZ/EXPAND_SZ，例如 `\SystemRoot\System32\drivers\driver_files.sys`，省略时使用 `服务名.sys`）。不自动扫描或启动注册表中的驱动。关闭所有设备句柄后用同一服务路径调用 `NtUnloadDriver`；不允许 Guest 卸载宿主预加载的驱动。
+
 按镜像选择索引。`build/ntemu-driver FILE.sys` 单独验证初始化和卸载；追加 `--probe-condrv` 测试 Connect、分段传输、异步取消和断开。`NTEMU_NATIVE_CONDRV` 单独启用原装控制台驱动与 `conhost.exe` 的适配路径，例如 `NTEMU_NATIVE_CONDRV="$PWD/build/kdriver/condrv.sys" build/ntemu run --ephemeral --root rootfs --log 0 build/tests/console_buffers.exe`。实验仍由 Runtime 启动 conhost、管理进程和句柄继承。清空 `NTEMU_CONDRV_IMAGE` 取消专项注册。
 
 ## 选择专项

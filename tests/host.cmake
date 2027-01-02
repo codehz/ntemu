@@ -52,6 +52,10 @@ if(NTEMU_CONDRV_IMAGE)
         INPUTS ntemu-driver guest_driver_sys guest_driver_files
         ENVIRONMENT "NTEMU_NATIVE_DRIVER=${fixtures}/driver_files.sys"
         COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_files --stdout-only "--expect=driver files ok")
+    nt_scenario(driver.service LABELS guest driver TIMEOUT 30
+        INPUTS ntemu-driver guest_driver_sys guest_driver_service
+        ENVIRONMENT "NTEMU_DRIVER_ALLOWLIST=${fixtures}/driver_files.sys"
+        COMMAND "${Python3_EXECUTABLE}" tests/run_case.py driver_service --stdout-only "--expect=driver service ok")
     nt_scenario(driver.manager LABELS guest driver TIMEOUT 30
         INPUTS ntemu-driver guest_driver_sys guest_driver_peer_sys guest_driver_manager
         ENVIRONMENT "NTEMU_NATIVE_DRIVERS=${fixtures}/driver_files.sys:${fixtures}/driver_peer.sys"

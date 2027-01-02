@@ -21,6 +21,7 @@ struct RegistryWorker {
     ~RegistryWorker();
     bool start(const std::string& root, const std::string& dir, TraceState& trace);
     void dispatch(Server&, Conn&, proto::BufIn&, int);
+    void driver_service(Conn& conn, std::u16string service);
     void complete(Server&);
     void cancel(const std::u16string& token);
     void release_transaction(u64 id);
@@ -33,6 +34,7 @@ private:
         int event = -1, client = -1;
         u64 serial = 0;
         std::shared_ptr<ServerTransaction> transaction;
+        std::u16string service, image;
     };
     std::mutex mutex;
     std::condition_variable work;

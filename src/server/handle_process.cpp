@@ -112,7 +112,7 @@ NTSTATUS Server::bootstrap(Conn& c, Identity identity, u64 generation, bool csr)
             // Restore must be explicitly enabled.
             constexpr u32 enabled = (1u << 16) | (1u << 20) | (1u << 29) | (1u << 30);
             token->privileges |= enabled;
-            token->available_privileges |= enabled | (1u << 3) | (1u << 5) | (1u << 17) | (1u << 18);
+            token->available_privileges |= enabled | (1u << 3) | (1u << 5) | (1u << 10) | (1u << 17) | (1u << 18);
         }
         ps->logon = std::move(token);
     }

@@ -273,6 +273,7 @@ void Server::handle(Conn& conn, Op op, BufIn& in, int in_fd) {
             return handle_condrv(conn, in, in_fd);
         case Op::DriverResolve:
         case Op::DriverIo:
+        case Op::DriverService:
             return handle_driver(conn, op, in, in_fd);
         case Op::SpawnConsole:
             return spawn_console(conn, in, in_fd);
@@ -732,6 +733,7 @@ int run_server(const InstancePaths& paths, const std::string& profile, bool acco
             running |= host.child != 0;
         }
         srv->monitor_services(now);
+        srv->monitor_drivers(now, next_wake);
         for (auto it = srv->guests.begin(); it != srv->guests.end();) {
             auto& host = it->second;
             if (now >= host.deadline || (stopping && srv->services.empty())) host.terminate();

@@ -65,6 +65,8 @@ struct Server {
     bool boot_drivers();
     void handle_driver(Conn&, Op, BufIn&, int);
     void disconnect_driver(u64 pid);
+    void driver_configured(Conn&, std::u16string service, NTSTATUS status, std::u16string image);
+    void monitor_drivers(Clock::time_point now, Clock::time_point& wake);
     void spawn_console(Conn&, BufIn&, int);
     std::map<std::string, std::shared_ptr<ConsoleDevice>> console_devices;
     u64 next_console_endpoint = 1;

@@ -165,6 +165,15 @@ proto::BufIn KernelClient::console_request(const proto::BufOut& out, int send_fd
     return BufIn(bytes);
 }
 
+NTSTATUS KernelClient::driver_service(bool unload, const std::u16string& path) {
+    BufOut q;
+    q.w8(unload);
+    q.wstr(path);
+    std::span<const u8> bytes;
+    call(Op::DriverService, q.b, bytes);
+    return bytes.size() == sizeof(NTSTATUS) ? BufIn(bytes).r32() : st::UNSUCCESSFUL;
+}
+
 NTSTATUS KernelClient::driver_resolve(const std::u16string& path, u64& device, std::u16string& suffix) {
     BufOut q;
     q.wstr(path);
