@@ -19,7 +19,7 @@ import sys
 CONDRV = "Windows/System32/drivers/condrv.sys"
 
 FILES = [
-    "Users/Default/NTUSER.DAT",
+    "Users/Default",  # ProfSvc copies the default profile, including empty shell folders.
     "Windows/Globalization/Sorting/SortDefault.nls",
     CONDRV,
 ] + [f"Windows/System32/{name}" for name in (
@@ -33,6 +33,7 @@ FILES = [
     "findstr.exe", "where.exe", "sort.exe",
     "dbghelp.dll", "dbgcore.dll", "psapi.dll", "shell32.dll",  # Windows Node.js
     "userenv.dll", "winmm.dll", "shcore.dll", "profapi.dll",
+    "profsvc.dll", "profsvcext.dll", "zh-CN/profsvc.dll.mui",
     "C_437.NLS",
     "user32.dll", "win32u.dll", "gdi32.dll", "gdi32full.dll", "msvcp_win.dll", "kbdus.dll",
     "TextShaping.dll",  # GDI32Full script cache used by headless USER controls

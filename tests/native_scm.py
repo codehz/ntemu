@@ -67,11 +67,13 @@ with tempfile.TemporaryDirectory() as tmp:
         # the old login's LSM host must be gone before the next desktop starts.
         with runtime(instance, env=env) as server:
             old_lsm = child(status('LSM'))
+            status('ProfSvc')
             server.terminate()
             server.wait(timeout=15)
             assert b'[host] SCM shutdown pid=' in os.pread(server.log.fileno(), server.log.tell(), 0)
         exited(old_lsm)
         with runtime(instance, env=env):
+            status('ProfSvc')
             status('Themes')
             subprocess.run([*command, '--log', '0', fixture('user_theme'), '--registered'],
                            env=env, check=True, timeout=10)
