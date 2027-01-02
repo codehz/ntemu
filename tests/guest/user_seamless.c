@@ -267,6 +267,14 @@ static LONG_PTR __stdcall proc(HANDLE hwnd, unsigned msg, ULONG_PTR wp, LONG_PTR
             return 1;
         }
         break;
+    case 0x7b: // WM_CONTEXTMENU: applications recheck the release through UxTheme.
+        if (resize_probe && hwnd == frame) {
+            CHECK(wp == (ULONG_PTR)hwnd && !GetCapture());
+            CHECK(DefWindowProcW(hwnd, 0x84, 0, lp) == 2);
+            test_out("caption menu\n");
+            return 0;
+        }
+        break;
     case 0xa1: // Report real sizing presses without starting a modal drag under Xvfb.
         if (hwnd == frame && composited && resize_probe && wp >= 10 && wp <= 17) {
             char text[] = "hit 10\n";

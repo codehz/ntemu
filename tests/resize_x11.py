@@ -154,6 +154,15 @@ def run(dpi, tmp, mode):
                     return False
                 return pixels[:3] == (0x305074, 0x35d7ad, 0x1c2740) and corners_hit(win, *initial)
             wait(ready, 'initial frame')
+            # After a host-only move the new caption overlaps the old client.
+            # Right-click must agree with the guest's themed WM_NCHITTEST.
+            if mode and dpi in (96, 192):
+                for top in (180, 80):
+                    sp.run(['xdotool', 'windowmove', str(win), str(scale(80)), str(scale(top)),
+                            'mousemove', '--window', str(win), str(scale(140)), str(scale(18)),
+                            'click', '3'], check=True)
+                    assert select.select([guest.stdout], [], [], 2)[0], 'missing caption menu'
+                    assert guest.stdout.readline() == b'caption menu\n'
             if composited and dpi == 96:
                 w, h = initial
                 for hit, (a, b) in enumerate([(1, h//2), (w-2, h//2), (w//2, 1), (1, 1),

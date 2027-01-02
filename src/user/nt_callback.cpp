@@ -1,10 +1,13 @@
 #include "abi/callbacks.hpp"
 #include "abi/environment.hpp"
+#include "abi/user_shared.hpp"
 #include "boot.hpp"
 #include "callback.hpp"
 #include "vm.hpp"
 #include "kernel_client.hpp"
 #include "window_call.hpp"
+#include "user_view.hpp"
+#include "image.hpp"
 
 namespace nt {
 namespace {
@@ -105,6 +108,19 @@ NTSTATUS enter_activation(Call& c, u64 handle, SavedActivation& saved) {
     return st::SUCCESS;
 }
 
+// NtUserInitializeClientPfnArrays isn't called in every GUI process. Fetch
+// this process's registered USER32 thunks from NTDLL while in guest mode.
+using RetrievePfn = NTSTATUS (__attribute__((ms_abi)) *)(u64**, u64**, u64**);
+using ClientProc = u64 (__attribute__((ms_abi)) *)(u64, u32, u64, u64, u64);
+
+__attribute__((ms_abi, no_stack_protector))
+u64 dispatch_position(u64 hwnd, u32 message, RetrievePfn retrieve, u64 lp, u64 proc) {
+    u64 *ansi, *wide, *worker;
+    if (retrieve(&ansi, &wide, &worker) == 0)
+        return reinterpret_cast<ClientProc>(wide[21])(hwnd, message, 0, lp, proc);
+    return reinterpret_cast<ClientProc>(proc)(hwnd, message, 0, lp, 0);
+}
+
 }  // namespace
 
 u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, WindowCompletion done) {
@@ -113,6 +129,26 @@ u64 call_window_proc(Call& c, const WindowInfo& w, u32 message, u64 wp, u64 lp, 
     SavedActivation activation{};
     if (!ok(enter_activation(c, w.activation_context, activation))) return done(c, 0);
     auto dpi = enter_window_dpi(w);
+    // UxTheme updates its cached screen rectangles in USER32's pre/post
+    // WndProc hooks for WM_WINDOWPOSCHANGED, not in DefWindowProc. Calling
+    // the application directly leaves the old client area hit-testable.
+    if (message == 0x47 && !wp && !w.parent) {
+        static const auto retrieve = pe_export(g_ntdll.base, "RtlRetrieveNtUserPfn");
+        auto view = user_view();
+        if (retrieve && view && view->windows[u16(w.hwnd)].theme_data) {
+            struct CallbackWindow { u64 hwnd, wnd, activation; };
+            auto slot = gp<CallbackWindow>(t_self->teb + teb::CallbackWindow);
+            auto saved = *slot;
+            *slot = {w.hwnd, reinterpret_cast<u64>(&view->windows[u16(w.hwnd)]), w.activation_context};
+            packet.wparam = retrieve; // WM_WINDOWPOSCHANGED has no wParam.
+            packet.extra = w.proc;
+            packet.procedure = reinterpret_cast<u64>(dispatch_position);
+            done = [slot, saved, resume = std::move(done)](Call& next, u64 result) {
+                *slot = saved;
+                return resume(next, result);
+            };
+        }
+    }
     auto finish = [dpi, activation, done = std::move(done)](Call& next, NTSTATUS status, u64 buffer, u32 size) {
         activation.restore(next);
         dpi.restore();

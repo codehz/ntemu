@@ -121,7 +121,7 @@ struct MessageQueue {
     u64 waiting = 0;
     Clock::time_point last_pump = Clock::now();
     std::deque<PostedMessage> messages;
-    std::deque<PostedMessage> dpi_changes;
+    std::deque<PostedMessage> window_changes;
     std::deque<WinEvent> events;
     UserInput input;
     std::optional<PostedMessage> quitting;
@@ -172,7 +172,7 @@ struct MessageQueue {
         if (event >= 0) ::close(event);
     }
 
-    bool has_sent() const { return !pending.empty() || !dpi_changes.empty() || !events.empty(); }
+    bool has_sent() const { return !pending.empty() || !window_changes.empty() || !events.empty(); }
 
     u32 present() const {
         return input.present() | (messages.empty() && !quitting ? 0 : post_bits) | (has_sent() ? sent : 0) |
@@ -205,9 +205,9 @@ struct MessageQueue {
 
     u32 take_sent(PostedMessage& msg, WinEvent& event) {
         changed &= ~sent;
-        if (!dpi_changes.empty()) {
-            msg = dpi_changes.front();
-            dpi_changes.pop_front();
+        if (!window_changes.empty()) {
+            msg = window_changes.front();
+            window_changes.pop_front();
             return 2;
         }
         if (!events.empty()) {
@@ -397,7 +397,7 @@ void forget_window_messages(NtSession& session, u64 tid, u64 hwnd) {
         q.complete(call, {});
         return true;
     });
-    std::erase_if(q.dpi_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
+    std::erase_if(q.window_changes, [hwnd](const auto& m) { return m.hwnd == hwnd; });
     if (!q.has_sent()) q.changed &= ~sent;
     q.input.destroy(hwnd);
     q.changed &= ~input_bits | q.present();
@@ -427,9 +427,16 @@ void post_display_message(NtSession& session, u64 tid, PostedMessage msg) {
     auto it = session.queues.find(tid);
     if (it == session.queues.end()) return;
     auto& queue = *it->second;
-    if (msg.message == 0x2e0 || msg.message == 0x2e2 || msg.message == 0x2e3) {
+    if (msg.message == 0x47 || msg.message == 0x2e0 || msg.message == 0x2e2 || msg.message == 0x2e3) {
         // These are synchronous window notifications, never guest MSGs (even PM_NOREMOVE).
-        queue.dpi_changes.push_back(msg);
+        auto& changes = queue.window_changes;
+        // The callback reads the latest bounds. Retain both kinds of change
+        // across a burst of host configurations, never across a DPI change.
+        if (msg.message == 0x47 && !changes.empty() && changes.back().message == msg.message &&
+            changes.back().hwnd == msg.hwnd) {
+            changes.back().wparam |= msg.wparam;
+            changes.back().lparam |= msg.lparam;
+        } else changes.push_back(msg);
         queue.changed |= sent;
         if (queue.mask & sent) queue.wake();
     } else if (msg.message == paint) {

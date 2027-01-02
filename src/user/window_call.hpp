@@ -15,6 +15,7 @@ u64 paint_serial();
 u64 default_paint(Call&, u64 hwnd);
 u64 send_paint(Call&, u64 hwnd);
 u64 dispatch_sent_message(Call& c, const struct QueueReply& reply, WindowCompletion done);
+u64 notify_host_position(Call&, const WindowInfo&, bool moved, bool resized, WindowCompletion);
 struct SavedWindowDpi {
     u32* field;
     u32 raw_context, monitor_dpi;

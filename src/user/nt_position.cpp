@@ -93,6 +93,7 @@ struct Change {
     bool resized = false, moved = false;
     WindowCompletion done;
     std::optional<WindowPlacement> placement;
+    bool from_host = false;
 
     u64 finish(Call& c, u32 error = 0) const {
         c.reg(REG_RSP) = rsp;
@@ -103,7 +104,8 @@ struct Change {
     u64 notify(Call& c, u64) const {
         if (!resized && !moved) return finish(c);
         auto current = lookup(hwnd);
-        if (current.error) return finish(c, current.error);
+        // A destroyed window ends host notification, not the interrupted message pump.
+        if (current.error) return finish(c, from_host ? 0 : current.error);
         auto& w = current.window;
         auto frame = frame_insets(w);
         if (resized) {
@@ -351,6 +353,19 @@ NTSYS(NtUserSetWindowPlacement) {
 
 NTSYS(NtUserShowWindow) { return show_window(c, c.arg(0), i32(c.arg32(1))); }
 } // namespace
+
+// Unlike SetWindowPos, a host configure has no proposal to constrain or
+// commit. Use the same notification sequence without echoing it to the host.
+u64 notify_host_position(Call& c, const WindowInfo& w, bool moved, bool resized, WindowCompletion done) {
+    auto address = align_down(c.rsp() - sizeof(WindowPos), 16);
+    if (!AddressSpace::get().writable(address, sizeof(WindowPos))) return done(c, 0);
+    u32 flags = no_order | no_activate | (moved ? 0 : no_move) | (resized ? 0 : no_size);
+    *gp<WindowPos>(address) = {w.hwnd, 0, w.x, w.y, w.width, w.height, flags};
+    Change change{w.hwnd, c.rsp(), address, -1, false, resized, moved, std::move(done), {}, true};
+    c.reg(REG_RSP) = address;
+    return call_window_proc(c, w, 0x47, 0, address,
+                            [change](Call& next, u64 r) { return change.notify(next, r); });
+}
 
 u64 show_window(Call& c, u64 hwnd, int command) {
     if (command < 0 || command > 11) return fail(87);

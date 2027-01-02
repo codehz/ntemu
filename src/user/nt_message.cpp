@@ -274,11 +274,12 @@ u64 dispatch_sent_message(Call& c, const QueueReply& reply, WindowCompletion don
         return messages::run_callback(c, node.mapped(), msg.wparam, std::move(done));
     }
     auto target = messages::lookup(msg.hwnd);
-    // Server-originated DPI notifications have no waiting sender. Never put
-    // a pointer on the wire: build a separate RECT for each nested callback.
+    // Build pointer-bearing server notifications on the receiving guest's stack.
     if (!msg.cookie) {
         if (target.error) return done(c, 0);
         const auto& w = target.window;
+        if (msg.message == 0x47)
+            return notify_host_position(c, w, msg.wparam, msg.lparam, std::move(done));
         if (msg.message != 0x2e0) return call_window_proc(c, w, msg.message, 0, 0, std::move(done));
         const u64 rsp = c.rsp(), ptr = align_down(rsp - sizeof(WindowRect), 16);
         if (!AddressSpace::get().writable(ptr, sizeof(WindowRect))) return done(c, 0);

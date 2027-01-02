@@ -248,11 +248,9 @@ void Presentation::configure(Server& srv, NtSession& s, const WindowInfo& w, Vie
     auto reply = s.windows.request(r, *s.user_table, w.pid, w.tid, s.input_desktop);
     if (reply.error) return;
     const auto& current = reply.window; // Server may have reflowed the menu bar.
-    auto f = frame_insets(current);
-    if (moved) post(s, current.hwnd, 3, 0, u16(u32(current.x) + f.left) | ((u32(current.y) + f.top) << 16));
-    if (resized) post(s, current.hwnd, 5, (style & 0x20000000) ? 1 : (style & 0x01000000) ? 2 : 0,
-                      u16(std::max(0, current.width - f.left - f.right)) |
-                      (u32(std::max(0, current.height - f.top - f.bottom)) << 16));
+    // The host has already committed the geometry. Notify the owner thread
+    // before further input so UxTheme refreshes its screen-space hit regions.
+    post(s, current.hwnd, 0x47, moved, resized); // WM_WINDOWPOSCHANGED
     update(srv, s, current, view, true);
 }
 
