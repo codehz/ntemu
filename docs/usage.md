@@ -79,7 +79,7 @@ ntemu instance create --instance .work/demo --root rootfs
 ntemu run --instance .work/demo cmd.exe /c set USERNAME
 ```
 
-`ntemu instance create --instance DIR --root DIR` 从只读安装模板创建可写实例。`ntemu run --ephemeral --root DIR PROGRAM` 不需要预先创建实例。`ntemu run --instance DIR [--root DIR] [--log N] PROGRAM [ARG...]` 可用 `NTEMU_ROOT` 和 `NTEMU_INSTANCE` 提供模板和持久实例路径；显式路径优先。不要用 `run` 加入已在使用的实例，应改用 `exec`。
+`ntemu instance create --instance DIR --root DIR` 从安装模板创建可写实例。`ntemu run --ephemeral --root DIR PROGRAM` 不需要预先创建实例。`ntemu run --instance DIR [--root DIR] [--log N] PROGRAM [ARG...]` 可用 `NTEMU_ROOT` 和 `NTEMU_INSTANCE` 提供模板和持久实例路径；显式路径优先。不要用 `run` 加入已在使用的实例，应改用 `exec`。
 
 未指定实例也未设置 `NTEMU_INSTANCE` 时，`run` 按安装模板的规范路径选择默认持久实例，位于 `$XDG_STATE_HOME/ntemu/instances/`（默认 `~/.local/state/ntemu/instances/`）。`run` 不接受 `--detach`，会等待普通子孙进程退出并完成关机，返回主程序的退出码；服务和后台激活工作进程不延长这次运行。
 
@@ -203,7 +203,9 @@ systemctl --user stop ntemu@default.service
 
 **实例由目录的实际路径标识。** 同一目录同时只运行一个 kernel server，启动多个程序会共享进程命名空间、命名对象、窗口、服务、`C:` 和注册表。相对路径、绝对路径和指向该目录的符号链接等价。需要同时运行两个独立环境时，指定不同的实例目录。
 
-创建时从安装模板复制独立的 `C:`（实例的 `rootfs/`），注册表日志、快照和实例锁位于实例的 `registry/`，不在 `C:` 内。`Z:` 对应宿主 `/`，不能用来直接打开当前安装目录或其他实例的存储目录。停止运行时不会重置持久实例。
+创建时从安装模板复制独立的 `C:`（实例的 `rootfs/`），注册表日志、快照和实例锁位于实例的 `registry/`，不在 `C:` 内。写入 `C:` 不会修改模板或其他实例。停止运行时不会重置持久实例。
+
+**实例隔离不是安全沙箱。** `Z:` 对应宿主 `/`，不屏蔽安装模板、当前实例或其他实例的目录。权限允许时，通过 `Z:` 写入会直接修改宿主文件，临时实例退出也不会撤销。只运行可信程序，不要直接修改运行中的实例数据。
 
 新实例默认启用并自动登录 Windows 内置本地 `Administrator`（RID 500）。
 
@@ -215,7 +217,7 @@ systemctl --user stop ntemu@default.service
 
 **更新与重置**：首次创建优先用写时复制（reflink），不支持时需要完整副本的时间和空间。普通文件链接复制为独立文件，目录符号链接和特殊文件不支持。更新模板不会覆盖已有实例；要使用新文件集，换一个新实例目录。重置前退出使用该实例的所有程序并等 server 退出，再备份或移走整个实例目录，不要单独替换 hive 或注册表日志。
 
-旧安装根的 `.ntemu/` 和 `registry.db` 及其日志不会被导入或删除；以前直接写入安装根的其他文件仍是模板内容。要获得干净模板，请另行提取到空目录。实例隔离不等于安全沙箱，宿主其他路径仍可通过 `Z:` 读写，只运行可信程序。
+旧安装根的 `.ntemu/` 和 `registry.db` 及其日志不会被导入或删除；以前直接写入安装根的其他文件仍是模板内容。要获得干净模板，请另行提取到空目录。
 
 ## 启动失败时
 

@@ -4,7 +4,7 @@ ntemu 在 Linux x86_64 用户态运行未经修改的 Windows x64 PE 程序。�
 
 可以从 `cmd.exe`、Windows Python 或经典记事本开始尝试。桌面程序可在 X11/XWayland 或原生 Wayland 下显示独立窗口。项目不提供完整的 Windows 桌面环境，其他版本的系统 DLL 也不一定兼容。
 
-**只运行可信程序。** ntemu 不是沙箱。Windows 程序执行原生代码，可通过 `Z:` 访问宿主文件系统，也能使用宿主网络。
+**只运行可信程序。** ntemu 不是沙箱。Windows 程序执行原生代码，可通过 `Z:` 访问宿主文件系统（包括安装模板和其他实例），也能使用宿主网络。
 
 ## 快速开始
 
@@ -24,7 +24,7 @@ cmake --build build
 ./build/ntemu run --ephemeral --root rootfs --log 0 'C:\Windows\System32\cmd.exe' /c echo hello world
 ```
 
-两条命令都应输出 `hello world` 并返回 0。前者运行仓库构建的测试程序，后者运行镜像中的原版 `cmd.exe`。每次都从只读模板 `rootfs` 创建临时实例，结束后清理。临时实例不会撤销对宿主文件的修改。
+两条命令都应输出 `hello world` 并返回 0。前者运行仓库构建的测试程序，后者运行镜像中的原版 `cmd.exe`。每次都从安装模板 `rootfs` 创建临时实例，结束后清理。临时实例不会撤销对宿主文件的修改。
 
 要保留 `C:` 和注册表，创建一次持久实例。下面在终端 A 前台启动运行时，在终端 B 启动程序，结束后显式关机：
 

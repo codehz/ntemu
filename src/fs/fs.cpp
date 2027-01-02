@@ -21,7 +21,7 @@
 namespace nt {
 
 static std::string g_root;
-static std::string g_installation, g_instance;
+static std::string g_installation;
 static constexpr const char16_t* kVolumePrefix = u"\\Device\\HarddiskVolume3";
 
 NTSTATUS errno_status(int e) {
@@ -79,7 +79,6 @@ void fs_init(const std::string& root) {
     else g_root = root;
     while (!g_root.empty() && g_root.back() == '/') g_root.pop_back();
     if (auto* path = std::getenv("NTEMU_ROOT")) g_installation = path;
-    if (auto* path = std::getenv("NTEMU_INSTANCE")) g_instance = path;
     LOG_INFO("[fs] root %s", g_root.c_str());
 }
 
@@ -97,18 +96,9 @@ static bool ieq_bytes(const std::string& a, const std::string& b) {
 static int open_component_at(int dirfd, const std::string& name, bool confined) {
     open_how how{};
     how.flags = O_PATH | O_CLOEXEC;
-    how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
-    if (confined) how.resolve |= RESOLVE_NO_SYMLINKS;
+    // Only C: is confined. Ordinary Z: symlinks resolve against the host filesystem.
+    how.resolve = confined ? RESOLVE_IN_ROOT | RESOLVE_NO_SYMLINKS : RESOLVE_NO_MAGICLINKS;
     return static_cast<int>(::syscall(SYS_openat2, dirfd, name.c_str(), &how, sizeof(how)));
-}
-
-// A host path may name another instance, not just the one selected at boot.
-// Check the layout at the directory itself, before exposing its children.
-static bool instance_directory(int fd) {
-    struct stat sb;
-    return !::fstatat(fd, "installation", &sb, AT_SYMLINK_NOFOLLOW) && S_ISREG(sb.st_mode) &&
-           !::fstatat(fd, "rootfs", &sb, AT_SYMLINK_NOFOLLOW) && S_ISDIR(sb.st_mode) &&
-           !::fstatat(fd, "registry", &sb, AT_SYMLINK_NOFOLLOW) && S_ISDIR(sb.st_mode);
 }
 
 // Finds the entry of dirfd whose name matches comp case-insensitively and opens it.
@@ -288,11 +278,6 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
             }
             break;
         }
-        if (drive == u'Z' && instance_directory(child)) {
-            ::close(child);
-            ::close(cur_fd);
-            return st::ACCESS_DENIED;
-        }
         cur += (cur == "/" ? "" : "/") + real;
         if (i + 1 == parts.size()) {
             last_exists = true;
@@ -317,13 +302,6 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
         last_exists = true;
         last_is_dir = true;
         cur = base;
-    }
-    if (drive == u'Z' && ok) {
-        // Z: is still a host drive, but not an alternate path to the
-        // template or to the instance's registry and binding metadata.
-        std::error_code ec;
-        auto real = std::filesystem::weakly_canonical(cur, ec);
-        if (ec || under_path(real, g_installation) || under_path(real, g_instance)) return st::ACCESS_DENIED;
     }
     out.host = cur;
     out.exists = last_exists;

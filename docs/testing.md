@@ -74,7 +74,7 @@ ctest --test-dir build-extra -L '^compat$' --no-tests=error --output-on-failure
 
 | 专项 | 可选标签及准备工作 |
 | --- | --- |
-| [system](../tests/suites/system.cmake) | `compat`：原版 CMD 的环境、子进程、管道、批处理和退出码，缺 `findstr.exe`、`where.exe` 或 `sort.exe` 时部分用例会跳过。`architecture-baseline`：退出、句柄、I/O、窗口和 CSR。`file-slow`：慢文件操作期间的响应性。`instance-isolation`：安装模板保护、私有 `C:`、实例独占与重启。`registry-cold`：实例隔离、同实例多进程共享、重启恢复和易失键。`server-orphan`、`host-lifecycle`：[宿主生命周期](services.md) |
+| [system](../tests/suites/system.cmake) | `compat`：原版 CMD 的环境、子进程、管道、批处理和退出码，缺 `findstr.exe`、`where.exe` 或 `sort.exe` 时部分用例会跳过。`architecture-baseline`：退出、句柄、I/O、窗口和 CSR。`file-slow`：慢文件操作期间的响应性。`instance-isolation`：私有 `C:`、通过 `Z:` 访问模板和其他实例、实例独占与重启。`registry-cold`：实例隔离、同实例多进程共享、重启恢复和易失键。`server-orphan`、`host-lifecycle`：[宿主生命周期](services.md) |
 | [desktop](../tests/suites/desktop.cmake) | `gui-baseline`、`user-theme`、`user-dlu`、`menu-audit`、`user-font-host`。启动探针与交互验收的区别见[桌面指南](desktop.md) |
 | [wayland](../tests/suites/wayland.cmake) | `wayland-dpi`：要求启用 Wayland 后端并安装 Sway、`swaymsg`，使用独立合成器 |
 | [network](../tests/suites/network.cmake) | 按[网络指南](network.md)选择 HTTP、HTTPS、HTTP/2、WebSocket 或代理回归 |

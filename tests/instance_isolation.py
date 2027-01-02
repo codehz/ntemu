@@ -106,13 +106,15 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
             assert (b / 'rootfs/second.txt').read_bytes() == seed.read_bytes()
             assert not (a / 'registry/registry.log').samefile(b / 'registry/registry.log')
 
-            # Host interop remains available, except for the installation and private state.
-            for path in (seed, alias / 'new.txt', a / 'installation', b / 'rootfs/seed.txt'):
-                cmd(f'echo forbidden>{z(path)} & exit /b 0', a, live=True)
+            # Explicit Z: paths see the host files, not a remapped C: snapshot.
+            assert cmd(f'type {z(seed)}', a, live=True) == b'original'
+            assert cmd(f'type {z(private / "seed.txt")}', a, live=True) == b'changed'
+            assert cmd(f'type {z(a / "installation")}', a, live=True) == str(template).encode()
+            cmd(f'echo shared>{z(b / "rootfs/seed.txt")}', a, live=True)
+            assert cmd(r'type C:\seed.txt', b, live=True) == b'shared'
+            assert cmd(r'type C:\seed.txt', a, live=True) == b'changed'
             cmd(f'echo allowed>{z(work / "host.txt")}', a, live=True)
             assert (work / 'host.txt').read_bytes().strip() == b'allowed'
-            assert (a / 'installation').read_text() == str(template)
-            assert (b / 'rootfs/seed.txt').read_bytes() == seed.read_bytes()
     cmd('echo default>C:\\seed.txt')
     assert cmd(r'type C:\seed.txt', root=alias, NTEMU_SERVER=str(legacy)) == b'default'
     assert not legacy.exists() and not Path(str(legacy) + '.instance').exists()
@@ -127,4 +129,9 @@ with tempfile.TemporaryDirectory(prefix='ntemu-storage-', dir='/tmp') as tmp:
     assert cmd(r'type C:\seed.txt', a) == b'changed'
     assert not endpoint.exists() and not control.exists()
     assert state() == before
-    print('PASS independent C: snapshots, template protection and cold restart')
+
+    # Only an explicit host write changes the template, even through an alias.
+    cmd(f'echo updated>{z(alias / "new.txt")}', a)
+    assert (template / 'new.txt').read_bytes().strip() == b'updated'
+    assert not (private / 'new.txt').exists()
+    print('PASS independent C: snapshots, direct Z: access and cold restart')
