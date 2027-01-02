@@ -198,7 +198,7 @@ public:
     ProcIds new_process(u64 host_pid, const std::u16string& image_path, const std::u16string& cmdline);
     void set_process_image(u64 pid, const std::u16string& image_path, const std::u16string& cmdline);
     ProcessInfo open_process(u64 pid);
-    NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data);
+    NTSTATUS query_service_token(u64 object, u32 access, LogonToken& data, u32 request = 0);
     bool spawn_console(const std::string& key, proto::ConsoleMode mode, std::string& error);
     proto::BufIn console_request(const proto::BufOut& out, int send_fd = -1, int* recv_fd = nullptr);
     NTSTATUS driver_service(bool unload, const std::u16string& path);
@@ -209,7 +209,7 @@ public:
     ThreadInfo open_thread(u64 pid, u64 tid);
     // Returns true if this was the last live thread of its process.
     bool terminate_thread(u64 thread_objid, NTSTATUS status);
-    void terminate_process(u64 proc_objid, NTSTATUS status);
+    NTSTATUS terminate_process(u64 proc_objid, NTSTATUS status);
     std::vector<ProcessInfo> list_processes();
 
     NameInfo lookup_name(const std::u16string& name, u32 flags = 0x40, bool follow_final = true, bool sync = false);

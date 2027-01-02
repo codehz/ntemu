@@ -2,6 +2,7 @@
 #include "win.h"
 
 __declspec(dllimport) HANDLE __stdcall OpenProcess(DWORD access, BOOL inherit, DWORD pid);
+__declspec(dllimport) DWORD __stdcall GetLastError(void);
 
 void mainCRTStartup(void) {
     char path[600];
@@ -53,6 +54,10 @@ void mainCRTStartup(void) {
     si.cb = sizeof(si);
     if (!CreateProcessA(path, cmd, 0, 0, 0, 0, 0, 0, &si, &pi))
         test_fail("process: create sleeper failed\n", 3);
+    HANDLE query = OpenProcess(0x1000, 0, pi.dwProcessId);
+    if (!query || TerminateProcess(query, 98) || GetLastError() != 5)
+        test_fail("process: query handle granted terminate\n", 13);
+    CloseHandle(query);
     if (!TerminateProcess(pi.hProcess, 99)) test_fail("process: terminate failed\n", 4);
     wr = WaitForSingleObject(pi.hProcess, 3000);
     code = 0;

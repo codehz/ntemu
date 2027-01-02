@@ -556,9 +556,9 @@ static cm::Subject port_subject(const ProcState& ps) {
 // Follow only pending impersonation-capable transactions. A message ID
 // alone does not identify the recipient, and a completed call grants nothing.
 static const KernelState::Endpoint* pending_sender(const KernelState& state, u64 recipient,
-                                                   u32 message, PortRole role) {
+                                                   u32 message, PortRole role, u32 binding_level = 2) {
     for (const auto& [id, client] : state.ipc_ports) {
-        if (client->closed || client->role != role || client->security_level != 2) continue;
+        if (client->closed || client->role != role || client->security_level != binding_level) continue;
         auto call = client->requests.find(message);
         if (call == client->requests.end() || call->second.status != st::PENDING ||
             call->second.security_level != 2) continue;
@@ -702,6 +702,50 @@ const ProcState* Server::activation_client(u64 launcher, u32 message) const {
     auto user = activation_origin(*this, launcher, message);
     if (!user || user->logon->restrictions.package.active() || user->package_objects[0]) return nullptr;
     return user;
+}
+
+// Resolve a dynamic, impersonation-level call on an identification binding.
+// Recheck the exported listener, service generation and held caller context
+// at the point of use, not just when RPCRT4 first identified the sender.
+const ProcState* Server::delegated_client(u64 receiver, u32 message, u64 service) const {
+    if (!message || !desktop_logon || stopping_services()) return nullptr;
+    auto target = com_exporter(*this, receiver);
+    if (!target || target->draining || !target->service_owner || !target->logon->service_account()) return nullptr;
+    auto sender = pending_sender(ss, receiver, message, PortRole::Ordinary, 1);
+    if (!sender || (service && sender->owner != service)) return nullptr;
+    auto source = service_worker(sender->owner);
+    if (!source || source->draining || !source->logon->system_account()) return nullptr;
+    // A callback can itself require another out-of-process object lookup.
+    // Walk only older, still-pending edges between these exact endpoints;
+    // a closed port, cycle or transaction counter wrap fails closed.
+    for (;;) {
+        auto listener = ss.ipc_ports.find(ss.ipc_ports.at(sender->peer)->parent);
+        if (listener == ss.ipc_ports.end() || listener->second->closed || !listener->second->listener ||
+            listener->second->owner != receiver || std::ranges::none_of(listener->second->activation_callers,
+                [&](const auto& caller) { return caller.lock() == source->proc; })) return nullptr;
+        const auto& call = sender->requests.at(message);
+        if (call.impersonation) break;
+        if (!call.origin || call.origin >= message) return nullptr;
+        auto reverse = pending_sender(ss, sender->owner, call.origin, PortRole::Ordinary);
+        if (!reverse || reverse->owner != receiver) return nullptr;
+        message = reverse->requests.at(call.origin).origin;
+        if (!message || message >= call.origin) return nullptr;
+        auto outer = pending_sender(ss, receiver, message, PortRole::Ordinary, 1);
+        if (!outer || outer->owner != sender->owner) return nullptr;
+        sender = outer;
+    }
+    const auto& call = sender->requests.at(message);
+    if (!ss.holds_ref(sender->owner, call.impersonation)) return nullptr;
+    auto ctx = std::dynamic_pointer_cast<CallerContext>(ss.find_object(call.impersonation));
+    if (!ctx || ctx->service != sender->owner || ctx->message != call.origin) return nullptr;
+    auto it = ss.procs.find(ctx->client);
+    if (it == ss.procs.end()) return nullptr;
+    const auto& client = *it->second;
+    if (client.exited || client.draining || client.proc != ctx->process.lock() || !client.logon ||
+        client.authentication_id != desktop_logon->authentication_id || client.logon->restrictions.filtered ||
+        client.logon->restrictions.package.active() || client.proc->session_id != ss.sessions.active_console_id)
+        return nullptr;
+    return &client;
 }
 
 // Registry and file probes under impersonation retain the desktop caller's
@@ -1102,15 +1146,10 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             // An introduction cannot lend SYSTEM to the worker. Impersonation
             // requires a retained client token and this new pending call.
             const auto& call = request->second;
-            if (call.impersonation) {
-                auto ctx = std::dynamic_pointer_cast<CallerContext>(ss.find_object(call.impersonation));
-                if (!ctx || ctx->service != sender.owner || ctx->message != call.origin ||
-                    !ss.holds_ref(sender.owner, call.impersonation)) return st::ACCESS_DENIED;
-                auto client = ss.procs.find(ctx->client);
-                if (client == ss.procs.end() || client->second->exited || client->second->proc != ctx->process.lock() ||
-                    !desktop_logon || client->second->authentication_id != desktop_logon->authentication_id ||
-                    client->second->proc->session_id != ss.sessions.active_console_id) return st::ACCESS_DENIED;
-                return identify(*client->second->logon, client->second->proc->session_id, level);
+            if (call.impersonation || call.origin) {
+                auto client = delegated_client(c.pid, io.id);
+                if (!client) return st::ACCESS_DENIED;
+                return identify(*client->logon, client->proc->session_id, level);
             }
             if (call.impersonating && !call.system_context) return st::ACCESS_DENIED;
             level = 1;
@@ -1191,6 +1230,12 @@ NTSTATUS Server::ipc(Conn& c, Ipc& io, int& fd) {
             // service SID in its primary. Record the exact initial group mask.
             peer->second->service_origin = io.id;
             peer->second->service_groups = source.logon->groups;
+        }
+        if (service && sender.role == PortRole::Ordinary && request->second.origin && source.service_owner &&
+            service_worker(c.pid) && target.logon->system_account()) {
+            auto client = delegated_client(sender.owner, request->second.origin, c.pid);
+            if (!client) return st::ACCESS_DENIED;
+            return identify(*client->logon, client->proc->session_id, level);
         }
         if (service && sender.role == PortRole::Ordinary && !request->second.impersonating &&
             source.logon && !source.account && desktop_logon && source.authentication_id == desktop_logon->authentication_id &&

@@ -83,7 +83,7 @@ constexpr size_t kHeaderSize = 2 * sizeof(u32);
 constexpr size_t kMaxPayload = kMaxMessage - kHeaderSize;
 // Bump on incompatible changes to a request, response, or shared mapping.
 constexpr u32 kAbiProfile = 1; // Win11 x64 shared layouts, independent of OS build number
-constexpr u32 kProtocolVersion = 61; // Child console allocation mode in CreateProcess and AttachProcess.
+constexpr u32 kProtocolVersion = 62; // QueryServiceToken includes the impersonated RPC request.
 constexpr u32 kTemporaryWnfTag = 0x574e5400u;
 constexpr u64 kLuidBatch = 256;
 constexpr u32 kCompletionBatch = (kMaxPayload - 2 * sizeof(u32)) / sizeof(CompletionPacket);

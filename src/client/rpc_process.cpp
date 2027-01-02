@@ -130,8 +130,8 @@ ProcessInfo KernelClient::open_process(u64 pid) {
     return pi;
 }
 
-NTSTATUS KernelClient::query_service_token(u64 object, u32 access, LogonToken& data) {
-    auto r = typed_call(wire::QueryServiceToken{wire::ObjectId{object}, access});
+NTSTATUS KernelClient::query_service_token(u64 object, u32 access, LogonToken& data, u32 request) {
+    auto r = typed_call(wire::QueryServiceToken{wire::ObjectId{object}, access, request});
     if (ok(r.status)) data = r.body.logon;
     return r.status;
 }
@@ -173,12 +173,14 @@ bool KernelClient::terminate_thread(u64 thread_objid, NTSTATUS status) {
     return in.r8() != 0;
 }
 
-void KernelClient::terminate_process(u64 proc_objid, NTSTATUS status) {
+NTSTATUS KernelClient::terminate_process(u64 proc_objid, NTSTATUS status) {
     BufOut o;
     o.w64(proc_objid);
     o.w32(status);
     std::span<const u8> rsp;
     call(Op::TerminateProcess, o.b, rsp);
+    BufIn in(rsp);
+    return in.r32();
 }
 
 std::vector<ProcessInfo> KernelClient::list_processes() {

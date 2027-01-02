@@ -609,6 +609,23 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
             auto req = wire::request<wire::QueryServiceToken>(in, in_fd);
             close_in_fd();
             if (!in.ok) return reply_status(conn, st::INVALID_PARAMETER);
+            if (req.request) {
+                // A delegated query is a read-only snapshot of a process in
+                // the same desktop logon. Never return a duplicable primary.
+                auto caller = delegated_client(conn.pid, req.request);
+                if (!caller || (req.access & ~0x20008u) || !(req.access & 8)) return reply_status(conn, st::ACCESS_DENIED);
+                auto obj = lookup_held(conn, req.object.value, ObjType::Process, s);
+                if (!obj) return reply_status(conn, s);
+                auto it = ss.procs.find(static_cast<Process&>(*obj).pid);
+                if (it == ss.procs.end() || it->second->proc != obj || it->second->exited || !it->second->logon)
+                    return reply_status(conn, st::INVALID_HANDLE);
+                const auto& target = *it->second;
+                if (target.authentication_id != caller->authentication_id || target.identity != caller->identity ||
+                    target.proc->session_id != caller->proc->session_id || target.logon->integrity > caller->logon->integrity)
+                    return reply_status(conn, st::ACCESS_DENIED);
+                auto result = wire::success(wire::ServiceTokenReply{*target.logon});
+                return reply(conn, result);
+            }
 
             if (req.access == 0x20008 && ss.holds_ref(conn.pid, req.object.value)) {
                 auto object = ss.find_object(req.object.value);
@@ -905,6 +922,7 @@ void Server::handle_process(Conn& conn, Op op, BufIn& in, int in_fd) {
                     !service_image(std::u16string_view(image).substr(4))) return reply_status(conn, st::ACCESS_DENIED);
                 if (primary.activation) {
                     activation = activation_client(conn.pid, primary.activation);
+                    if (!activation) activation = delegated_client(conn.pid, primary.activation);
                     if (service) return reply_status(conn, st::ACCESS_DENIED);
                     if (activation) {
                         default_dacl = activation->default_dacl;

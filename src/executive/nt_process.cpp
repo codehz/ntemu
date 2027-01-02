@@ -326,13 +326,14 @@ NTSYS(NtTerminateProcess) {
     if (h == kCurrentProcess) {
         o = process_ref();
     } else {
-        o = handles().get(h);
-        if (!o || o->type != ObjType::Process) return st::INVALID_HANDLE;
+        HandleEntry entry;
+        if (!handles().entry(h, entry) || entry.obj->type != ObjType::Process) return st::INVALID_HANDLE;
+        if (!(entry.access & 1)) return st::ACCESS_DENIED; // PROCESS_TERMINATE
+        o = entry.obj;
     }
     if (o.get() == &process()) exit_process(status);
     if (!o->server_obj) return st::INVALID_HANDLE;
-    client().terminate_process(o->server_obj, status);
-    return st::SUCCESS;
+    return client().terminate_process(o->server_obj, status);
 }
 
 NTSYS(NtGetCurrentProcessorNumber) { return 0; }

@@ -305,10 +305,11 @@ static NTSTATUS open_process_token(u64 h, u32 access, u32 attrs, u64 out) {
 
     // The broker checks the caller, target and requested grant. A dynamic
     // ALPC caller can offer impersonation rights; never expand generic masks.
-    if (((access & ~0x20008u) && access != 0xe) || !(access & 8) || thread_ref()->impersonation.load())
-        return st::ACCESS_DENIED;
+    auto caller = thread_ref()->impersonation.load();
+    if (((access & ~0x20008u) && access != 0xe) || !(access & 8) ||
+        (caller && (caller->level < 2 || !caller->alpc_request || access == 0xe))) return st::ACCESS_DENIED;
     LogonToken data;
-    auto s = client().query_service_token(entry.obj->server_obj, access, data);
+    auto s = client().query_service_token(entry.obj->server_obj, access, data, caller ? caller->alpc_request : 0);
     if (!ok(s)) return s;
     // No server object: the snapshot cannot be exported as an issued token.
     return open_token(out, access, attrs, make_logon_token(data, data.session));

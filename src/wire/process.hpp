@@ -83,9 +83,18 @@ struct QueryServiceToken {
     using Reply = ServiceTokenReply;
     ObjectId object;
     u32 access;
+    u32 request;
 };
-inline void encode(BufOut& o, const QueryServiceToken& r) { o.w64(r.object.value); o.w32(r.access); }
-inline void decode(BufIn& i, QueryServiceToken& r) { r.object = ObjectId{i.r64()}; r.access = i.r32(); }
+inline void encode(BufOut& o, const QueryServiceToken& r) {
+    o.w64(r.object.value);
+    o.w32(r.access);
+    o.w32(r.request);
+}
+inline void decode(BufIn& i, QueryServiceToken& r) {
+    r.object = ObjectId{i.r64()};
+    r.access = i.r32();
+    r.request = i.r32();
+}
 
 template<bool B = false> struct NewReply {
     ProcessIds ids;
